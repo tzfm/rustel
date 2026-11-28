@@ -13,7 +13,9 @@
 //!    `smtms` → `sometimes`), the tighter the better;
 //! 5. the name a slip of the fingers away (`lpff` → `lpf`), by edit
 //!    distance;
-//! 6. the word somewhere in what the name is *about* - a summary - which
+//! 6. a contiguous substring anywhere in the name, for queries of at least
+//!    three characters (`pitch` → `apitchbend`), the earlier the better;
+//! 7. the word somewhere in what the name is *about* - a summary - which
 //!    is the weakest reason to offer something and is ranked last.
 //!
 //! A shorter name wins a tie, because `chord` is a likelier answer to
@@ -28,6 +30,7 @@ const PREFIX: Score = 800;
 const PART_PREFIX: Score = 600;
 const SUBSEQUENCE: Score = 400;
 const TYPO: Score = 200;
+const SUBSTRING: Score = 175;
 const SHARED: Score = 150;
 const ABOUT: Score = 100;
 
@@ -129,6 +132,16 @@ pub fn name_score(query: &str, name: &str) -> Option<Score> {
         if distance <= allowed {
             return Some(TYPO - distance as Score + brevity / 4);
         }
+    }
+    // A query of at least three characters matches unbroken anywhere in
+    // the name, so `pitch` finds `apitchbend` while shorter queries stay
+    // anchored to name and part starts. Checked after typos so a slip
+    // like `gian` still prefers `gain` over `phrygian`.
+    if query_letters.len() >= 3
+        && let Some(byte_index) = lowered.find(&query_lowered)
+    {
+        let start = lowered[..byte_index].chars().count();
+        return Some(SUBSTRING + brevity / 4 - start as Score);
     }
     // Half a name is still a question: `someto` finds the `sometimes`
     // family, which no rule above reaches - nothing contains it and every
@@ -256,5 +269,59 @@ mod tests {
         let by_about = score("delay", "room", &[], "a delay in the room").expect("about");
         assert!(by_name > by_about);
         assert!(score("delay", "room", &[], "nothing to do with it").is_none());
+    }
+
+    /// A query of at least three characters matches unbroken anywhere in
+    /// the name, ranked below subsequence and typo matches and above a
+    /// shared-prefix fallback.
+    #[test]
+    fn a_mid_name_substring_matches_below_typo_matches() {
+        assert!(name_score("pitch", "apitchbend").is_some());
+        assert!(name_score("pitch", "APITCHBEND").is_some());
+        assert!(name_score("pit", "apitchbend").is_some());
+        assert_eq!(name_score("pi", "apitchbend"), None);
+
+        let names = [
+            "pitzz",
+            "apitchbend",
+            "pitxh",
+            "p_i_t_c_h",
+            "lfo_pitch",
+            "oscPitch",
+            "pitchbend",
+            "pitch",
+        ];
+        let ranked: Vec<&str> = rank("pitch", names.iter().copied())
+            .into_iter()
+            .map(|index| names[index])
+            .collect();
+        assert_eq!(
+            ranked,
+            [
+                "pitch",
+                "pitchbend",
+                "oscPitch",
+                "lfo_pitch",
+                "p_i_t_c_h",
+                "pitxh",
+                "apitchbend",
+                "pitzz",
+            ]
+        );
+
+        let typo_vs_substring = ["phrygian", "gain"];
+        let ranked_typo: Vec<&str> = rank("gian", typo_vs_substring.iter().copied())
+            .into_iter()
+            .map(|index| typo_vs_substring[index])
+            .collect();
+        assert_eq!(ranked_typo, ["gain", "phrygian"]);
+
+        let earlier = name_score("pitch", "apitchxy").expect("earlier substring");
+        let later = name_score("pitch", "abpitchx").expect("later substring");
+        assert!(earlier > later);
+
+        let shorter = name_score("pitch", "apitchx").expect("shorter substring");
+        let longer = name_score("pitch", "apitchbend").expect("longer substring");
+        assert!(shorter > longer);
     }
 }
