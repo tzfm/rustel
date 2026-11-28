@@ -96,6 +96,8 @@ pub enum BindAction {
     Undo,
     Redo,
     Copy,
+    /// Copy the active score with its referenced prebake definitions inlined.
+    CopyWithPrebakes,
     Cut,
     Paste,
     SelectAll,
@@ -139,7 +141,7 @@ pub enum BindAction {
 
 impl BindAction {
     /// Every action, in the order the Keybinds page lists them.
-    pub const ALL: [BindAction; 60] = [
+    pub const ALL: [BindAction; 61] = [
         // Transport
         Self::Evaluate,
         Self::Stop,
@@ -174,6 +176,7 @@ impl BindAction {
         Self::Undo,
         Self::Redo,
         Self::Copy,
+        Self::CopyWithPrebakes,
         Self::Cut,
         Self::Paste,
         Self::SelectAll,
@@ -243,6 +246,7 @@ impl BindAction {
             Self::Undo => "undo",
             Self::Redo => "redo",
             Self::Copy => "copy",
+            Self::CopyWithPrebakes => "copy-with-prebakes",
             Self::Cut => "cut",
             Self::Paste => "paste",
             Self::SelectAll => "select-all",
@@ -316,6 +320,7 @@ impl BindAction {
             Self::Undo => "undo",
             Self::Redo => "redo",
             Self::Copy => "copy",
+            Self::CopyWithPrebakes => "copy with prebakes",
             Self::Cut => "cut",
             Self::Paste => "paste",
             Self::SelectAll => "select all",
@@ -416,6 +421,7 @@ impl BindAction {
             Self::Undo => ctrl(Char('z')),
             Self::Redo => ctrl_shift(Char('z')),
             Self::Copy => ctrl(Char('c')),
+            Self::CopyWithPrebakes => plain(F(12)), // unused: ships unbound; Edit > Copy with prebakes or learn a key
             Self::Cut => ctrl(Char('x')),
             Self::Paste => ctrl(Char('v')),
             Self::SelectAll => ctrl(Char('a')),
@@ -1193,6 +1199,7 @@ pub const SHIPS_UNBOUND: &[BindAction] = &[
     BindAction::Visualizers,
     BindAction::OpenGlobalPrebake,
     BindAction::OpenLocalPrebake,
+    BindAction::CopyWithPrebakes,
     BindAction::ShowFile,
     BindAction::RenameFile,
     BindAction::DeleteSample,

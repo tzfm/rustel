@@ -251,6 +251,10 @@ impl App {
                 self.dispatch_editor(Command::Copy)?;
                 Ok(true)
             }
+            Do::CopyWithPrebakes => {
+                self.copy_score_with_prebakes();
+                Ok(true)
+            }
             Do::Cut => {
                 self.dispatch_editor(Command::Cut)?;
                 Ok(true)

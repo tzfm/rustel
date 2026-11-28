@@ -263,6 +263,7 @@ pub(crate) const EXTENSION: Extension = Extension {
     value_callables: VALUE_CALLABLES,
     reference_groups: &[SURFACE_REFERENCES, PREBAKE_REFERENCES],
     reference_numbers: REFERENCE_NUMBERS,
+    prebake_source: include_str!("../../assets/switch_angel.strudel"),
 };
 
 fn install(registry: &mut Registry) {

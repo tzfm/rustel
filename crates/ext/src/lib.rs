@@ -33,6 +33,9 @@ pub struct Extension {
     /// The travel and step a slider gives each numeric parameter of the
     /// collection's entries.
     reference_numbers: &'static [ReferenceNumber],
+    /// Curated Strudel JavaScript definitions for the collection's shipped
+    /// extensions, used when bundling a standalone score for sharing.
+    prebake_source: &'static str,
 }
 
 /// Every extension collection compiled into this binary.
@@ -181,6 +184,26 @@ pub fn reference_numbers() -> impl Iterator<Item = &'static ReferenceNumber> {
 /// entries.
 pub fn reference_number(entry: &str, parameter: &str) -> Option<&'static ReferenceNumber> {
     reference_numbers().find(|number| number.entry == entry && number.parameter == parameter)
+}
+
+/// Curated Strudel JavaScript prebake source for every shipped extension,
+/// concatenated once for tree-shaken bundling.
+pub fn prebake_js() -> &'static str {
+    static PREBAKE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PREBAKE.get_or_init(|| {
+        let mut out = String::new();
+        for extension in EXTENSIONS {
+            let source = extension.prebake_source.trim();
+            if source.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(source);
+        }
+        out
+    })
 }
 
 #[cfg(test)]

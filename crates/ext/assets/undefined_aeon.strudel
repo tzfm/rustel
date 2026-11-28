@@ -1,0 +1,13 @@
+// Curated Strudel JavaScript equivalents for Rustel's native undefined_aeon
+// extensions. Single quotes only, verified hap-for-hap by
+// crates/ext/tests/prebake_parity.rs.
+
+register('inspire', (scaleName, density, octaves, seed, bars, pat) =>
+  pat
+    .n(rand.range(0, 12 * octaves))
+    .scale(scaleName)
+    .sometimesBy(1 - density, (x) => x.mask(rand.round()))
+    .early(rand2.range(-0.001, 0.001))
+    .fill()
+    .rib(seed, bars)
+);

@@ -461,4 +461,25 @@ y
         typed(&mut app, "p");
         assert_eq!(app.editor().source(), "x\nx\ny\n");
     }
+
+    #[test]
+    fn copy_with_prebakes_runs_from_a_vim_action_mapping() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut app = vim_app(
+            directory.path(),
+            "$: n('0 1').sw()\n",
+            "nnoremap <Space>b <Action:copy-with-prebakes>\n",
+        );
+        app.persist_prebake(
+            PrebakeScope::Local,
+            "register('sw', (pat) => pat.gain(0.5))\n",
+        );
+        app.focus = Focus::Editor;
+        typed(&mut app, " b");
+
+        let copied = app.clipboard.get_text().expect("clipboard text");
+        assert!(copied.contains("register('sw', (pat) => pat.gain(0.5))"));
+        assert!(copied.ends_with("$: n('0 1').sw()\n"));
+        assert_eq!(app.status, "copied score with 1 prebake definition");
+    }
 }

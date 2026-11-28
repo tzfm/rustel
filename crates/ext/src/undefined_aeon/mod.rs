@@ -32,6 +32,7 @@ pub(crate) const EXTENSION: Extension = Extension {
     value_callables: &[],
     reference_groups: &[REFERENCE_ENTRIES],
     reference_numbers: REFERENCE_NUMBERS,
+    prebake_source: include_str!("../../assets/undefined_aeon.strudel"),
 };
 
 fn install(registry: &mut Registry) {

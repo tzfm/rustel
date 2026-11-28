@@ -165,7 +165,7 @@ pub use render::{
 pub use rustel_audio::TakeoverCut;
 pub use rustel_jsruntime::{forget_mini_literals, outline_node_is_native};
 pub use rustel_scheduler::LaneControls;
-pub use rustel_transpiler::{OutlineForm, OutlineNode, outline};
+pub use rustel_transpiler::{OutlineForm, OutlineNode, PrebakeBundle, outline};
 pub use samples::{
     BUILTIN_SOURCES, DEFAULT_VIDEO_FILE_BYTES, LOCAL_FILES, MAX_VIDEO_FILE_BYTES,
     SCORE_SAMPLE_CACHE_MAX_BYTES, SCORE_SAMPLE_CACHE_MAX_ENTRIES,
@@ -191,3 +191,54 @@ pub use watch::{
     FileWatch, MAX_WATCH_SOURCE_BYTES, ReloadEvent, ReloadStatus, WatchLanguage, WatchPoll,
     WatchTarget,
 };
+
+/// Bundle `score` with only the built-in extension and user prebake statements
+/// it directly or transitively references.
+///
+/// `user_prebakes` are ordered lowest-to-highest precedence (for example global
+/// then local). Built-in extension prebakes sit underneath so any user prebake
+/// overrides them.
+pub fn bundle_score_with_prebakes(score: &str, user_prebakes: &[&str]) -> PrebakeBundle {
+    let mut layers = Vec::with_capacity(user_prebakes.len() + 1);
+    #[cfg(feature = "extensions")]
+    layers.push(rustel_ext::prebake_js());
+    layers.extend_from_slice(user_prebakes);
+    rustel_transpiler::bundle_score_with_prebakes(score, &layers)
+}
+
+#[cfg(test)]
+mod prebake_bundle_tests {
+    use super::bundle_score_with_prebakes;
+
+    #[test]
+    fn bundles_user_prebakes_in_precedence_order() {
+        let bundled = bundle_score_with_prebakes(
+            "$: n('0 1').sw()\n",
+            &[
+                "register('unused', (pat) => pat.gain(0.5))\n\
+                 register('width', (w, pat) => pat.add(note(w)))\n",
+                "register('sw', (pat) => pat.width(0.05))\n",
+            ],
+        );
+        assert_eq!(bundled.included_statements, 2);
+        assert!(bundled.source.contains("register('width'"));
+        assert!(bundled.source.contains("register('sw'"));
+        assert!(!bundled.source.contains("unused"));
+    }
+
+    #[cfg(feature = "extensions")]
+    #[test]
+    fn bundles_builtin_extensions_under_user_overrides() {
+        let bundled = bundle_score_with_prebakes(r#"$: s("sawtooth").trancegate(0.5, 42, 4)"#, &[]);
+        assert_eq!(bundled.included_statements, 2);
+        assert!(bundled.source.contains("register('fill'"));
+        assert!(bundled.source.contains("register('trancegate'"));
+
+        let overridden = bundle_score_with_prebakes(
+            r#"$: s("sawtooth").trancegate(0.5, 42, 4)"#,
+            &["register('fill', (pat) => pat.gain(0.25))"],
+        );
+        assert!(overridden.source.contains("pat.gain(0.25)"));
+        assert!(!overridden.source.contains("new TimeSpan"));
+    }
+}

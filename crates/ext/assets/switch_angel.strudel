@@ -1,0 +1,728 @@
+// Curated Strudel JavaScript equivalents for Rustel's native Switch Angel
+// extensions, adapted from https://github.com/switchangel/strudel-scripts
+// (blob e85abf952bf718d2ee8bb4e78a074bede21ea328) under AGPL-3.0-or-later.
+// Single quotes and mini() only so Strudel's mini-notation transpiler leaves
+// strings untouched. Verified hap-for-hap by crates/ext/tests/prebake_parity.rs.
+
+register('fill', (pat) =>
+  new Pattern((state) => {
+    const haps = pat.query(
+      state.withSpan((span) => new TimeSpan(span.begin.sub(1), span.end.add(1)))
+    );
+    const onsets = haps
+      .map((hap) => hap.whole.begin)
+      .sort((a, b) => a.compare(b))
+      .filter((x, i, arr) => i === arr.length - 1 || x.ne(arr[i + 1]));
+    const newHaps = [];
+    for (const hap of haps) {
+      if (hap.part.begin.gte(state.span.end)) {
+        continue;
+      }
+      const next = onsets.find((onset) => onset.gte(hap.whole.end));
+      if (next === undefined || next.lte(state.span.begin)) {
+        continue;
+      }
+      const whole = new TimeSpan(hap.whole.begin, next);
+      const partBegin = hap.part.begin.gt(state.span.begin) ? hap.part.begin : state.span.begin;
+      const partEnd = next.lt(state.span.end) ? next : state.span.end;
+      const part = new TimeSpan(partBegin, partEnd);
+      newHaps.push(new Hap(whole, part, hap.value, hap.context));
+    }
+    return newHaps;
+  })
+);
+
+Pattern.prototype.col = function (col) {
+  const colors = ['#50d1f8', '#E91E63', '#8EDF5F', '#995CD0', '#EC7744', '#5549B7', '#F9E03D'];
+  return this.color(pick(colors, reify(col)));
+};
+
+register('dly', (amt, pat) => {
+  amt = reify(amt);
+  return pat.delay(amt.mul(0.8)).delayfeedback(amt.pow(2)).mask(amt.floor().inv());
+}, false);
+
+register('acidenv', (x, pat) =>
+  pat.lpf(100).lpenv(reify(x).mul(9)).lps(0.2).lpd(0.12).lpq(2), false);
+
+register('accent', (amount, pat) => {
+  if (amount == 0) {
+    return pat;
+  }
+  return pat
+    .mul(velocity(1 + amount / 8))
+    .mul(lpenv(1 + amount / 5))
+    .lpd(0.13)
+    .lpa(0.01);
+});
+
+register('acid', (pat) =>
+  pat
+    .s('supersaw')
+    .detune(0.5)
+    .unison(1)
+    .lpf(100)
+    .lpsustain(0.2)
+    .lpd(0.2)
+    .lpenv(2)
+    .lpq(12)
+);
+
+globalThis.blockArrange = function (patArr, modifiers = []) {
+  return stack(
+    ...patArr.map(([pat, maskPat]) => {
+      pat = [pat].flat();
+      return reify(maskPat)
+        .fmap((m) =>
+          stack(
+            ...pat
+              .map((p) => {
+                if (m == 0) return;
+                const ms = m.toString();
+                let newPat = reify(p);
+                if (ms.includes('R')) {
+                  newPat = newPat.restart(1);
+                }
+                if (ms.includes('B')) {
+                  newPat = newPat.rev().speed(-1);
+                }
+                for (const [mod, callback] of modifiers) {
+                  if (mod(ms)) {
+                    newPat = callback(newPat);
+                  }
+                }
+                return newPat;
+              })
+              .filter(Boolean)
+          )
+        )
+        .innerJoin();
+    })
+  );
+};
+
+const _saChordShapes = [
+  '0,4', '0,2,4', '-7,0,2,4,7', '-7,0,2,3,7', '0,2,4,6', '0,2,3,6',
+  '0,4,7,9', '0,4,7,8', '0,4,6,9', '0,2,6,9', '0,2,6,10', '0,2,4,6,8',
+  '-7,0,2,6,9', '0,4,7,9,13', '0,4,8,9,13', '0,2,7,8,11', '0,2,8,9,11',
+  '-7,0,2,3,7', '0,3,4', '0,1,4', '0,2,3,4', '0,2,4,8', '0,2,4,9',
+  '0,4,6,8', '0,2,5,9', '0,4,7,11', '0,7,9,11', '0,2,7,11', '-7,0,4,7',
+  '-7,0,4,6', '-7,0,2,9', '-7,0,4,9', '-7,0,2,4,9', '-7,0,2,4,6,9',
+  '-7,0,2,4,8', '-7,0,3,7,10', '0,2,4,8,11', '0,2,4,6,11', '0,2,4,9,11',
+  '0,2,6,9,11', '0,4,6,8,11', '0,2,3,7,11', '0,1,4,8,11', '0,1,2,4,11',
+  '0,2,4,5,9', '0,4,5,9,11', '0,1,4,7', '0,1,3,7', '0,4,5,7', '0,5,7',
+  '0,5,7,10', '0,5,10', '-7,0,5,7', '-7,0,1,5', '-7,-3,0,5', '0,1,5,8',
+  '0,3,5,8', '0,2,4,7', '0,4,7,11,14', '-7,0,2,4,7,11', '0,2,4,6,9,11',
+  '0,7,11,14', '0,2,9,11,14', '-12,0,4,7,11', '-12,-7,0,4,7', '0,1,2',
+  '0,1,2,4', '0,2,3,5,8', '0,4,5,8,9', '0,2,5,7,11', '0,3,7,10,14',
+  '0,2,4,7,9,11', '0,1,4,6,11', '0,2,6,7,11', '0,4,8,11,14',
+];
+
+globalThis.chrd = function (chords) {
+  return reify(chords).outerBind((val) => {
+    const [degree, variation = 0] = Array.isArray(val) ? val : [val, 0];
+    const index = Math.trunc(Math.min(Number(variation), _saChordShapes.length - 1));
+    const shape = index >= 0 ? _saChordShapes[index] : undefined;
+    if (shape == null) {
+      return silence;
+    }
+    return n(mini(shape)).add(n(Number(degree)));
+  });
+};
+
+register('colorparty', (p, pat) => {
+  const colors = ['blue', 'yellow', 'violet', 'green', 'orange', 'cyan', 'magenta', 'white'];
+  return pat.color(colors.at(Math.floor(p * colors.length)) ?? 'undefined');
+});
+
+let _saCue = pure('0');
+
+globalThis.getCue = () => _saCue;
+
+globalThis.setCue = function (cue) {
+  _saCue = reify(cue);
+};
+
+globalThis.cue = function (...inp) {
+  return pick(inp, _saCue);
+};
+
+Pattern.prototype.cue = function (cues, cb) {
+  cues = reify(cues);
+  return _saCue.innerBind((c) =>
+    cues.innerBind((cs) => {
+      cs = [cs].flat();
+      if (cs.includes(c)) {
+        return (cb ? cb(this) : this).col(c);
+      }
+      if (cb == null) {
+        return silence;
+      }
+      return this.col(c);
+    })
+  );
+};
+
+Pattern.prototype.oncue = function (cues, cb) {
+  cues = reify(cues);
+  return _saCue.innerBind((c) =>
+    cues.innerBind((cs) => {
+      cs = [cs].flat();
+      if (!cs.includes(c)) {
+        return this;
+      }
+      return cb(this.col(c));
+    })
+  );
+};
+
+globalThis.DX = (env = 8, fm = 2, harm = 2) =>
+  s('sine').fm(fm).fmenv(env).fmh(harm).fmdecay(0.2);
+
+register('filtval', (key, val, func, pat) =>
+  pat.when(
+    pat.fmap((v) => v[key] === val),
+    func
+  )
+);
+
+register('flood', (amt, pat) => {
+  amt = reify(amt);
+  return pat.room(amt.mul(1.1)).dry(amt.mul(-2).add(2).fmap((v) => clamp(v, 0, 1)));
+}, false);
+
+register('fmtime', (start, length, pat) => {
+  const modu = time.mod(length).add(start);
+  return pat.fm(modu).fmh(modu);
+});
+
+register('glide', (time, pat) => {
+  time = reify(time);
+  let prev = null;
+  let curr = null;
+  const remember = (voice) => {
+    if (
+      curr &&
+      !curr.voices.some(
+        (v) => Object.is(v.initialHz, voice.initialHz) && Object.is(v.targetHz, voice.targetHz)
+      )
+    ) {
+      curr.voices.push(voice);
+    }
+  };
+  const enter = (onset, opens) => {
+    if (curr && curr.onset === onset) return true;
+    if (curr && onset < curr.onset && !opens) return false;
+    prev = curr;
+    curr = { onset, voices: [] };
+    return true;
+  };
+  const initialHz = (onset, targetHz, glideT) => {
+    if (!prev || !prev.voices.length) return targetHz;
+    const phase = glideT > 0 ? clamp((onset - prev.onset) / glideT, 0, 1) : 1;
+    return prev.voices.reduce((closest, v) => {
+      const cand = v.initialHz + phase * (v.targetHz - v.initialHz);
+      if (closest == null) return cand;
+      return Math.abs(cand - targetHz) < Math.abs(closest - targetHz) ? cand : closest;
+    }, null);
+  };
+  return new Pattern((state) => {
+    const trig = Boolean(state.controls._cps);
+    const haps = pat.query(state);
+    const items = haps.map((hap, index) => {
+      const whole = hap.whole;
+      const targetHz = getFrequencyFromValue(hap.value, hap.value.s === 'sbd' ? 29 : 36);
+      return { hap, whole, targetHz, index };
+    });
+    const ordered = trig
+      ? [...items].sort((a, b) => a.whole.begin.compare(b.whole.begin) || a.index - b.index)
+      : items;
+    const produced = [];
+    for (const item of ordered) {
+      const { hap, whole, targetHz, index } = item;
+      const onset = Number(whole.begin);
+      const rem = trig && enter(onset, whole.begin.gte(state.span.begin));
+      if (trig && !rem && curr && Number(whole.end) > curr.onset) {
+        remember({ initialHz: targetHz, targetHz });
+      }
+      for (const glideHap of time.query(state.setSpan(hap.wholeOrPart()))) {
+        const part = hap.part.intersection(glideHap.part);
+        if (!part) continue;
+        const glideT = Number(glideHap.value);
+        const initHz = initialHz(onset, targetHz, glideT);
+        if (rem) {
+          remember({ initialHz: initHz, targetHz });
+        }
+        const value =
+          Math.abs(targetHz - initHz) > 1e-6
+            ? {
+                ...hap.value,
+                panchor: 0,
+                psustain: 0,
+                pattack: 0,
+                pdecay: glideT,
+                penv: -12 * Math.log2(targetHz / initHz),
+              }
+            : hap.value;
+        produced.push({
+          index,
+          hap: new Hap(whole, part, value, hap.combineContext(glideHap)),
+        });
+      }
+    }
+    if (trig) {
+      produced.sort((a, b) => a.index - b.index);
+    }
+    return produced.map((entry) => entry.hap);
+  });
+}, false);
+
+register('glitch', (amount, pat) => {
+  amount = reify(amount);
+  return new Pattern((state) => {
+    const seed = typeof state.controls.randSeed === 'number' ? state.controls.randSeed : 0;
+    const output = [];
+    const outerHaps = amount.query(state);
+    for (let amountIndex = 0; amountIndex < outerHaps.length; amountIndex++) {
+      const outer = outerHaps[amountIndex];
+      const amt = Number(outer.value);
+      const innerHaps = pat.query(state.setSpan(outer.part));
+      for (let hapIndex = 0; hapIndex < innerHaps.length; hapIndex++) {
+        const inner = innerHaps[hapIndex];
+        const t = Number(inner.wholeOrPart().begin);
+        const stream = seed + 65537 + amountIndex * 1009 + hapIndex * 9973;
+        let value = inner.value;
+        if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+          const keys = Object.keys(value);
+          const random = getRandsAtTime(t, keys.length * 2, stream);
+          const next = { ...value };
+          let cursor = 0;
+          for (const key of keys) {
+            const signed = (random[cursor++] ?? 0.5) * 2 - 1;
+            if (key === 'orbit' || key === 'duckorbit') continue;
+            const current = next[key];
+            if (key === 'note' && typeof current !== 'number') {
+              const upward = random[cursor++] ?? 0.5;
+              const midi = typeof current === 'string' ? noteToMidi(current) : NaN;
+              next[key] = Math.round(Math.max(midi * (1 + amt * 0.5 * upward), 24));
+            } else if (typeof current === 'number') {
+              next[key] = current * (1 + signed * amt);
+            }
+          }
+          value = next;
+        }
+        output.push(new Hap(inner.whole, inner.part, value, outer.combineContext(inner)));
+      }
+    }
+    return output;
+  });
+}, false);
+
+register('grab', (scale, pat) => {
+  const targets = (Array.isArray(scale) ? scale.flat() : [scale])
+    .map((val) =>
+      typeof val === 'number' ? val : typeof val === 'string' ? noteToMidi(val) - 48 : null
+    )
+    .filter((val) => val !== null);
+  if (!targets.length) {
+    return pat;
+  }
+  return pat.withValue((v) => {
+    const isObj = v !== null && typeof v === 'object' && !Array.isArray(v);
+    const raw = isObj ? (v.n !== undefined ? v.n : v.note) : v;
+    const note =
+      typeof raw === 'number' ? raw : typeof raw === 'string' ? noteToMidi(raw) : null;
+    if (note === null) {
+      return v;
+    }
+    const transpose = Math.trunc(note / 12) * 12;
+    const goal = note - transpose;
+    const nearest = targets.reduce((best, cand) =>
+      Math.abs(cand - goal) < Math.abs(best - goal) ? cand : best
+    );
+    const snapped = nearest + transpose;
+    if (!isObj) {
+      return snapped;
+    }
+    const { n: _drop, ...rest } = v;
+    return { ...rest, note: snapped };
+  });
+});
+
+register('humanize', (amount, pat) => {
+  amount = reify(amount);
+  return new Pattern((state) => {
+    const seed = typeof state.controls.randSeed === 'number' ? state.controls.randSeed : 0;
+    const output = [];
+    const outerHaps = amount.query(state);
+    for (let amountIndex = 0; amountIndex < outerHaps.length; amountIndex++) {
+      const outer = outerHaps[amountIndex];
+      const amt = clamp(Number(outer.value), 0, 1);
+      const innerHaps = pat.query(state.setSpan(outer.part));
+      for (let hapIndex = 0; hapIndex < innerHaps.length; hapIndex++) {
+        const inner = innerHaps[hapIndex];
+        const t = Number(inner.wholeOrPart().begin);
+        const stream = seed + 131071 + amountIndex * 1009 + hapIndex * 9973;
+        const [r0, r1] = getRandsAtTime(t, 2, stream);
+        const offset = Fraction(0.1 * amt * (2 * r0 - 1));
+        const velDelta = 0.5 * amt * (2 * r1 - 1);
+        const moved = inner.withSpan((span) => span.withTime((pos) => pos.add(offset)));
+        const v = inner.value;
+        const next =
+          v !== null && typeof v === 'object' && !Array.isArray(v)
+            ? { ...v, velocity: (typeof v.velocity === 'number' ? v.velocity : 1) + velDelta }
+            : { value: v, velocity: 1 + velDelta };
+        output.push(new Hap(moved.whole, moved.part, next, outer.combineContext(inner)));
+      }
+    }
+    return output;
+  });
+}, false);
+
+register('ifit', (cycles, pat) => pat.inside(cycles, fit).slow(cycles).clip(1));
+
+globalThis.irando = (ipat) => reify(ipat).outerBind(irand);
+
+Pattern.prototype.max = function (bound) {
+  return this.fmap((v) => (b) => (v < b ? v : b)).appLeft(reify(bound));
+};
+
+Pattern.prototype.min = function (bound) {
+  return this.fmap((v) => (b) => (v > b ? v : b)).appLeft(reify(bound));
+};
+
+register('mpan', (orbits, amount, pat) => {
+  const list = Array.isArray(orbits) ? orbits : [orbits];
+  if (!list.length) {
+    return pat;
+  }
+  const index = Math.round(amount * (list.length - 1));
+  return pat.orbit(list[index]).pan((amount * list.length) % 1);
+});
+
+globalThis.noisehat = function (seg = 16, modu = tri, _speed = 4, min = 0.05, max = 0.12) {
+  return s('white').seg(seg).decay(reify(modu).fast(4).range(min, max));
+};
+
+Pattern.prototype.noisehat = function (...args) {
+  return this.set(globalThis.noisehat(...args));
+};
+
+register('notearp', (indices, pat) => pat.arp(indices), false);
+
+Pattern.prototype.oneshot = function (grid = 1) {
+  const now = getTime();
+  return reify(grid).innerBind((g) => {
+    const start = Math.ceil(now / g) * g;
+    return this.filterHaps((hap) => {
+      if (!hap.whole) return false;
+      const onset = Number(hap.whole.begin);
+      return onset >= start && onset < start + 1;
+    });
+  });
+};
+
+Pattern.prototype.over = function (...inp) {
+  return this.set.out(stack(...inp));
+};
+
+Pattern.prototype.overin = function (...inp) {
+  return this.set.in(stack(...inp));
+};
+
+globalThis.p = stack;
+
+register('pg', (pgain, pat) => pat.mul(postgain(pgain)));
+
+globalThis.pk = function (...args) {
+  const control = args.length > 2 ? args.pop() : 0;
+  return pick(args, control);
+};
+
+globalThis.randm = (division) => irand(division).div(division);
+
+register('rlpf', (x, pat) => pat.lpf(reify(x).mul(12).pow(4)), false);
+
+register('rhpf', (x, pat) => pat.hpf(reify(x).mul(12).pow(4)), false);
+
+globalThis.roller = (wt = 0) =>
+  s('wt_digi')
+    .wt(wt)
+    .wtenv(0)
+    .wtdecay(0.2)
+    .warp(0)
+    .warpmode(7)
+    .warpenv(0.5)
+    .warpdecay(0.1)
+    .decay(0.2)
+    .lpq(0)
+    .room(0.7)
+    .roomsize(4)
+    .lpf(100)
+    .lpenv(3.96)
+    .lpsustain(0.2)
+    .lpdecay(0.12)
+    .diode(1)
+    .dly(0.8);
+
+globalThis.roller2 = (envelope = 0.5) =>
+  s(mini('bstab:1:.6,supersaw:1:.6,white:0:.3'))
+    .detune(rand)
+    .begin(mini('<0 .02>/4'))
+    .room(0.5)
+    .lpq(0)
+    .postgain(1.2)
+    .sustain(0.45)
+    .decay(0.2)
+    .diode([2.5, 0.6])
+    .acidenv(envelope);
+
+register('sb', (p, cb, pat) => pat.sometimesBy(p, cb));
+
+let _saScale = pure('e:minor');
+
+globalThis.setScale = function (scale) {
+  _saScale = reify(scale);
+};
+
+Pattern.prototype.sc = function (mode) {
+  return _saScale.innerBind((scale) => {
+    if (mode == null) {
+      return this.scale(scale);
+    }
+    const root = Array.isArray(scale)
+      ? scale[0]
+      : typeof scale === 'string'
+        ? scale.split(':')[0]
+        : scale;
+    return reify(mode).innerBind((m) => this.scale([root, m]));
+  });
+};
+
+Pattern.prototype.nsc = function (pat = 0, oct = 3) {
+  return this.set.out(n(reify(pat)).sc()).octave(oct);
+};
+
+Pattern.prototype.sf = function (cycles, segments = 16) {
+  cycles = reify(cycles);
+  return this.scrub(saw.seg(cycles.mul(segments))).slow(cycles).sustain(1);
+};
+
+register('sq', (pat) => pat.fmap((v) => v * v));
+
+register('strum', (amt, pat) =>
+  pat.collect().withHaps((haps) =>
+    flatten(
+      haps.map((hap) => {
+        const collected = hap.value;
+        if (collected.length <= 1) {
+          return collected;
+        }
+        const last = collected.length - 1;
+        return collected.map((h, idx) => {
+          const offset = Fraction(2 * idx).div(last).sub(1).mul(amt);
+          return h.withSpan((span) => span.withTime((t) => t.add(offset)));
+        });
+      })
+    )
+  )
+);
+
+register('stxt', (text, pat) => {
+  const bytes = [];
+  for (const ch of String(text)) {
+    const cp = ch.codePointAt(0);
+    if (cp < 0x80) {
+      bytes.push(cp);
+    } else if (cp < 0x800) {
+      bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f)
+      );
+    }
+  }
+  if (!bytes.length) {
+    return pat;
+  }
+  const ranges = [
+    ['lpf', 100, 3000, false],
+    ['room', 0, 1, false],
+    ['vib', 0, 16, false],
+    ['vibmod', 0, 0.3, false],
+    ['wt', 0, 1, false],
+    ['note', -12, 8, true],
+    ['wtrate', 0, 5, false],
+    ['wtdepth', 0, 1, false],
+    ['delay', 0, 1, false],
+    ['delaytime', 0, 0.66, false],
+    ['delayfeedback', 0, 0.6, false],
+    ['decay', 0.1, 1, false],
+    ['attack', 0, 0.1, false],
+    ['lpenv', 0, 8, false],
+    ['lpd', 0, 1, false],
+    ['lpa', 0, 0.5, false],
+    ['detune', 0, 0.8, false],
+  ];
+  const sounds = [
+    'sawtooth',
+    'supersaw',
+    'wt_digital',
+    'wt_digital_bad_day',
+    'wt_digital_basique',
+    'wt_digital_echoes',
+    'sine',
+    'triangle',
+    'pulse',
+  ];
+  let acc = 0;
+  for (let i = 0; i < ranges.length; i++) {
+    const [name, min, max, round] = ranges[i];
+    const byte = bytes[i % bytes.length];
+    acc += byte;
+    const adjusted = (byte + acc) % 255;
+    let val = ((max - min) / 255) * adjusted + min;
+    if (round) {
+      val = Math.round(val);
+    }
+    pat = pat[name](val);
+  }
+  const byte = bytes[ranges.length % bytes.length];
+  acc += byte;
+  const adjusted = (byte + acc) % 255;
+  return pat.s(sounds[adjusted % sounds.length]);
+});
+
+register('swap', (find, rep, pat) => pat.withValue((v) => (v === find ? rep : v)));
+
+register('tgate', (amt, cycle, length, pat) => {
+  const cycleSubstitute = new Map([
+    [0, 45], [1, 116], [2, 99], [3, 100], [4, 107], [5, 53], [6, 57], [7, 58],
+    [8, 67], [9, 81], [10, 89], [11, 115], [12, 8], [13, 118], [14, 120],
+    [15, 144], [16, 149], [17, 161], [18, 197], [19, 206], [20, 209], [21, 230],
+    [22, 269], [23, 274], [24, 295], [25, 308], [31, 37], [32, 40], [33, 59],
+    [34, 63], [35, 65], [36, 68], [37, 225],
+  ]);
+  cycle = reify(cycle).withValue((v) => cycleSubstitute.get(v) ?? v);
+  amt = reify(amt);
+  return pat
+    .struct(mini('x!16').degradeBy(amt.mul(-1).add(1)).rib(cycle, length))
+    .fill()
+    .clip(0.7);
+}, false);
+
+globalThis.toMajorKey = function (input) {
+  const notes = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const offsets = { major: 0, minor: 3, phrygian: 3, locrian: 1, pentatonic: 0 };
+  const [root, scale = 'major'] = Array.isArray(input) ? input : [input, 'major'];
+  const index = notes.indexOf(root.toUpperCase());
+  if (index < 0) {
+    return undefined;
+  }
+  const offset = offsets[scale.toLowerCase()] ?? 0;
+  return notes[(index + offset) % 12];
+};
+
+globalThis.track = function (...input) {
+  const patterns = input.shift();
+  const mods = input.length % 2 === 1 && Array.isArray(input.at(-1)) ? input.pop() : undefined;
+  if (input.length % 2 !== 0) {
+    throw new Error('track needs one length for each arrangement pattern');
+  }
+  const sects = [];
+  let total = 0;
+  for (let i = 0; i < input.length; i += 2) {
+    const [cycles, start = 0] = [input[i]].flat();
+    total += cycles;
+    const cpat = reify(input[i + 1]).innerBind((str) => {
+      const pats = [];
+      str.split(/-+/).forEach((val, index) => {
+        if (val == false) return;
+        let p = patterns[index];
+        if (p == null) return;
+        p = reify(p);
+        if (mods) {
+          for (const [mod, callback] of mods) {
+            if (val == mod) {
+              p = callback(p);
+            }
+          }
+        }
+        pats.push(p);
+      });
+      return stack(...pats);
+    });
+    sects.push([cycles, cpat.ribbon(start, cycles).fast(cycles)]);
+  }
+  return stepcat(...sects).slow(total);
+};
+
+globalThis.trancearp = function (notes, rst = 0, rytm = 0) {
+  const rstPresets = [
+    mini('F'),
+    mini('B'),
+    mini('<F@3 F@3 F@3 F@3 F@2 F@2>*16'),
+    mini('F B F B'),
+    mini('F@3 B@3 F F'),
+    mini('F@12 F@2 F@2'),
+  ];
+  const rytmPresets = [
+    mini('x!16'),
+    mini('<1 1 _ 1 1 1 1 1>*16'),
+    mini('<1 1@2 1 1@2 1 1@2 1 1@2 1 1 1 1>*16'),
+  ];
+  if (typeof rst === 'number') {
+    rst = pickmod(rstPresets, rst);
+  }
+  if (typeof rytm === 'number') {
+    rytm = pickmod(rytmPresets, rytm);
+  }
+  const pats = {
+    F: mini('<0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15>*16'),
+    B: mini('<15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0>*16'),
+  };
+  return pickmod(notes, pickRestart(pats, rst)).struct(rytm);
+};
+
+register('trancegate', (density, seed, length, pat) => {
+  density = reify(density).add(0.5);
+  return pat
+    .struct(rand.mul(density).round().seg(16).rib(seed, length))
+    .fill()
+    .clip(0.7);
+}, false);
+
+register('up', (vals, pat) =>
+  pat
+    .withValue((v) => (vNew) => {
+      if (vNew === null || typeof vNew !== 'object' || Array.isArray(vNew)) {
+        return v;
+      }
+      const base = v !== null && typeof v === 'object' && !Array.isArray(v) ? v : {};
+      const vUp = Object.fromEntries(
+        Object.entries(vNew).filter(([, val]) => val !== undefined)
+      );
+      return { ...base, ...vUp };
+    })
+    .appBoth(reify(vals)), false);
+
+register('vstruct', (ipat, pat) =>
+  reify(ipat).outerBind((vel) => pat.keepif.out(Math.ceil(vel)).velocity(Number(vel))), false);
+
+globalThis.zap = function (amount = 0.8, speed = 0.1, noteVal = 'c3') {
+  return s('sine')
+    .penv(reify(amount).mul(120))
+    .note(noteVal)
+    .pdecay(speed)
+    .decay(speed)
+    .orbit(8);
+};
+
+Pattern.prototype.zap = function (...args) {
+  return this.set(globalThis.zap(...args));
+};

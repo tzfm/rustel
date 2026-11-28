@@ -702,6 +702,14 @@ fn shortcut_rows_with_keybinds(
             ),
             "copy / cut / paste",
         ),
+        HelpRow::new(
+            shortcut_or_menu(
+                keybinds,
+                BindAction::CopyWithPrebakes,
+                "Edit > Copy with prebakes",
+            ),
+            "copy the score with its used prebakes",
+        ),
         HelpRow::new("Shift+movement", "extend the text selection"),
         HelpRow::new(
             "Shift+Home/End",
