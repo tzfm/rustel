@@ -1132,6 +1132,8 @@ mod tests {
                     launch: Launch::Now,
                     rewind: false,
                     record: false,
+                    live_reinstall: false,
+                    live_numbers: None,
                 },
             );
             app.handle_evaluation(EvaluationOutcome {

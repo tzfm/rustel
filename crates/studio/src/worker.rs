@@ -147,6 +147,9 @@ enum EngineCommand {
         /// The document of the text, as the scene id of its tab: see
         /// [`StudioEngine::mark_next_install_document`].
         document: u64,
+        /// The live numbers of `source` applied atomically before this
+        /// evaluation, when the host carries live numbers for this text.
+        live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
     },
     /// Setup JavaScript for the session heap.
     ///
@@ -493,6 +496,35 @@ impl StudioWorker {
             rewind,
             false,
             document,
+            None,
+        )
+    }
+
+    /// [`Self::try_evaluate_document`] carrying the live numbers of `source`
+    /// atomically in the same command, so a full queue cannot separate the
+    /// live-number set from the evaluation that reads it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_evaluate_document_with_live_numbers(
+        &self,
+        request_id: u64,
+        editor_revision: u64,
+        source: Arc<str>,
+        mini: bool,
+        launch: Launch,
+        rewind: bool,
+        document: u64,
+        live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
+    ) -> Result<(), EvaluationSendError> {
+        self.send_evaluate(
+            request_id,
+            editor_revision,
+            source,
+            mini,
+            launch,
+            rewind,
+            false,
+            document,
+            live_numbers,
         )
     }
 
@@ -520,6 +552,7 @@ impl StudioWorker {
             rewind,
             true,
             document,
+            None,
         )
     }
 
@@ -534,6 +567,7 @@ impl StudioWorker {
         rewind: bool,
         preview: bool,
         document: u64,
+        live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
     ) -> Result<(), EvaluationSendError> {
         if self.shutdown_requested.load(Ordering::Acquire) {
             return Err(EvaluationSendError::Disconnected(source));
@@ -549,6 +583,7 @@ impl StudioWorker {
             rewind,
             preview,
             document,
+            live_numbers,
         }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(EngineCommand::Evaluate { source, .. })) => {
@@ -1483,6 +1518,7 @@ fn process_command(
             rewind,
             preview,
             document,
+            live_numbers,
         } => {
             let cancelled = || {
                 shutdown_requested.load(Ordering::Acquire)
@@ -1537,6 +1573,11 @@ fn process_command(
             // until the next mark.
             engine.mark_next_install_preview(preview);
             engine.mark_next_install_document(document);
+            if !cancelled()
+                && let Some(numbers) = live_numbers
+            {
+                engine.set_live_numbers(&source, numbers.to_vec());
+            }
             if let Launch::Quantised { unit_cycles } = launch
                 && !cancelled()
             {
@@ -3042,6 +3083,7 @@ mod tests {
                 rewind: false,
                 preview: false,
                 document: 0,
+                live_numbers: None,
             },
             &epoch,
             &shutdown,
@@ -3075,6 +3117,7 @@ mod tests {
             rewind: true,
             preview: false,
             document: 0,
+            live_numbers: None,
         }
     }
 
@@ -3641,6 +3684,7 @@ mod tests {
             rewind: false,
             preview: false,
             document: 0,
+            live_numbers: None,
         };
         press(&mut engine, command, &mut armed, &mut pending);
         collect_outcomes(&mut pending, &mut outcomes);

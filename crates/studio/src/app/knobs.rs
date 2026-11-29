@@ -57,6 +57,8 @@ pub(super) struct CallParse {
     open: usize,
     /// The call's `)`, when the score has it.
     close: Option<usize>,
+    /// The options object's `{`, when the call takes an options object.
+    object_open: Option<usize>,
     /// The plugin the call names, when it is a `vst` or `vsti` call.
     plugin: Option<String>,
     /// The call is an audio control, such as `lpf` or `gain`: it takes a
@@ -214,20 +216,9 @@ fn same_call(editor: Option<&Editor>, held: Option<&CallAt>, now: Option<&CallAt
     }
 }
 
-/// The bytes that take entry `at` out of an object: the entry's own code
-/// and one comma beside it, so the object stays a list. Comments stay
-/// where they are, and a line the entry had to itself goes with it.
-/// Ranges of `source`, in order, none overlapping.
-fn entry_cuts(
-    source: &str,
-    code: &str,
-    entries: &[Range<usize>],
-    at: usize,
-) -> Option<Vec<Range<usize>>> {
-    // The entry's code: from its first byte that is no space and no
-    // comment - a quoted key is code, though the checked text blanks it -
-    // to the end of its value.
-    let member = entries.get(at)?.clone();
+/// The first byte of an object entry's own code (past any leading
+/// whitespace or comments), within `member`.
+fn entry_code_start(source: &str, member: Range<usize>) -> usize {
     let mut start = member.start;
     loop {
         let rest = &source[start..member.end];
@@ -244,6 +235,24 @@ fn entry_cuts(
             0
         };
     }
+    start
+}
+
+/// The bytes that take entry `at` out of an object: the entry's own code
+/// and one comma beside it, so the object stays a list. Comments stay
+/// where they are, and a line the entry had to itself goes with it.
+/// Ranges of `source`, in order, none overlapping.
+fn entry_cuts(
+    source: &str,
+    code: &str,
+    entries: &[Range<usize>],
+    at: usize,
+) -> Option<Vec<Range<usize>>> {
+    // The entry's code: from its first byte that is no space and no
+    // comment - a quoted key is code, though the checked text blanks it -
+    // to the end of its value.
+    let member = entries.get(at)?.clone();
+    let start = entry_code_start(source, member.clone());
     let entry = start..trimmed(code, member)?.end;
     let spaces = |text: &str| text.len() - text.trim_start_matches([' ', '\t']).len();
     let spaces_back = |text: &str| text.len() - text.trim_end_matches([' ', '\t']).len();
@@ -322,6 +331,7 @@ pub(super) fn parse_call(source: &str, caret: usize) -> Option<CallParse> {
     let mut entries = Vec::new();
     let mut keys = Vec::new();
     let mut preset = None;
+    let mut object_open_at = None;
     let mut entries_closed = close.is_some();
     for (at, arg) in args.iter().enumerate() {
         if Some(at) == object {
@@ -329,6 +339,7 @@ pub(super) fn parse_call(source: &str, caret: usize) -> Option<CallParse> {
                 .find('{')
                 .expect("the member starts with a brace")
                 + arg.start;
+            object_open_at = Some(object_open);
             // A still-open object: its last member runs to the end of
             // the file, so the panel takes no entry out of it until it
             // closes.
@@ -385,6 +396,7 @@ pub(super) fn parse_call(source: &str, caret: usize) -> Option<CallParse> {
         name,
         open,
         close,
+        object_open: object_open_at,
         plugin,
         control,
         preset,
@@ -2000,7 +2012,7 @@ impl App {
             (Some(state), Some(_)) if bounds_moved => {
                 self.write_fader_bounds(state, value, min, max, step)
             }
-            (Some(_), _) => self.set_knob(&target, value),
+            (Some(_), _) => self.set_knob(&target, value).is_some(),
             // An absent entry comes back with the form's value.
             (None, _) => self.knob_on(&target, value),
         };
@@ -2107,8 +2119,8 @@ impl App {
             rail_stepped(travel, value, knob.min, knob.max, knob.step, notches)
         };
         let moved = snap_value(target, knob.min, knob.max, knob.step);
-        self.set_knob(&knob, moved);
-        self.knob_status(&knob, moved);
+        let waits = self.set_knob(&knob, moved).unwrap_or(knob.waits);
+        self.knob_status(&knob, moved, waits);
     }
 
     /// Home and End: the rail's ends, in value. Home at an optional rail
@@ -2137,8 +2149,8 @@ impl App {
             self.knob_on(&knob, value);
             return;
         }
-        self.set_knob(&knob, value);
-        self.knob_status(&knob, value);
+        let waits = self.set_knob(&knob, value).unwrap_or(knob.waits);
+        self.knob_status(&knob, value, waits);
     }
 
     /// The call the panel reads now, as the hand keys what it holds.
@@ -2200,8 +2212,8 @@ impl App {
 
     /// Say what a move did, the way the inline sliders do: the value and
     /// the step, so the next move is a known quantity.
-    fn knob_status(&mut self, knob: &Knob, value: f64) {
-        let waits = if knob.waits {
+    fn knob_status(&mut self, knob: &Knob, value: f64, waits: bool) {
+        let waits = if waits {
             " · plays after an update"
         } else {
             ""
@@ -2219,20 +2231,20 @@ impl App {
     /// a fader there - the engine hears it without a re-evaluation - or
     /// through a live number when the rail is a control's own number and
     /// the set plays, or else as one control edit of the text, which the
-    /// next update or auto evaluate picks up.
-    fn set_knob(&mut self, knob: &Knob, value: f64) -> bool {
+    /// next update or auto evaluate picks up. Returns `Some(waits)` when
+    /// handled (indicating whether the move waits for an update), or `None`
+    /// when the edit failed.
+    fn set_knob(&mut self, knob: &Knob, value: f64) -> Option<bool> {
         let scene = self.scenes.current().id;
         let value = value.clamp(knob.min, knob.max);
-        let Some(state) = knob.state.as_ref() else {
-            return false;
-        };
+        let state = knob.state.as_ref()?;
         if let Some(chip) = self
             .live_chips(scene)
             .into_iter()
             .find(|chip| chip.span.from <= state.literal.start && state.literal.end <= chip.span.to)
         {
             self.set_slider_with_smoothing(scene, &chip, value, false);
-            return true;
+            return Some(false);
         }
         // The number, or the text a write would leave, is already there: a
         // drag that stays on one cell is no edit, no undo step and no
@@ -2246,15 +2258,19 @@ impl App {
                 .slice(ByteOffset(literal.start)..ByteOffset(literal.end))
                 .is_ok_and(|written| written == text);
         if unchanged {
-            return true;
+            return Some(knob.waits);
         }
+        let waits_if_edit = !self.ui_settings.auto_evaluate && self.plays_live(scene);
         if self.knob_may_move_live(knob)
             && let Some(held) = self.knob_live_held(knob, &self.editor().source())
-            && self.move_live_number(held, literal.clone(), value, &text)
         {
-            return true;
+            match self.move_live_number(held, literal.clone(), value, &text) {
+                super::live_numbers::LiveMove::Live => return Some(false),
+                super::live_numbers::LiveMove::WroteAsEdit => return Some(waits_if_edit),
+                super::live_numbers::LiveMove::NotMoved => {}
+            }
         }
-        self.knobs_write(literal, &text)
+        self.knobs_write(literal, &text).then_some(waits_if_edit)
     }
 
     /// Mark the rails a move of which waits for the next update while the
@@ -2321,14 +2337,11 @@ impl App {
                 })
     }
 
-    /// The bytes of `source`, the current score, that a live move of the
-    /// rail's number relies on - from the call's name to the number - when
-    /// a live cell can stand in for that number: see
-    /// [`super::live_numbers::takes_a_live_number`]. While the playing
-    /// score holds those bytes as they are, its number there is the one the
-    /// rail moves. An entry of an options object is read as it is written,
-    /// so a cell there would not be a number, unless a plugin reads it.
-    fn knob_live_held(&self, knob: &Knob, source: &str) -> Option<Range<usize>> {
+    /// The anchor in `source`, the current score, that a live move of the
+    /// rail's number relies on - from the call's name to the number for a
+    /// positional argument, or the call head through `{` plus the entry
+    /// itself for a plugin options entry so sibling edits leave it live.
+    fn knob_live_held(&self, knob: &Knob, source: &str) -> Option<super::live_numbers::LiveHeld> {
         if !self.knob_may_move_live(knob) {
             return None;
         }
@@ -2339,7 +2352,23 @@ impl App {
         }
         let before = source.get(..call.open)?.trim_end();
         let start = before.strip_suffix(call.name.as_str())?.len();
-        (start <= literal.start).then_some(start..literal.end)
+        if matches!(knob.place, KnobPlace::Entry(_))
+            && let Some(object_open) = call.object_open
+            && let Some(member) = call
+                .entries
+                .iter()
+                .find(|entry| entry.start <= literal.start && literal.end <= entry.end)
+        {
+            let head_end = object_open + 1;
+            let entry_start = entry_code_start(source, member.clone());
+            if start <= head_end && head_end <= entry_start && entry_start <= literal.start {
+                return Some(super::live_numbers::LiveHeld::ObjectEntry {
+                    call_head: start..head_end,
+                    entry: entry_start..literal.end,
+                });
+            }
+        }
+        (start <= literal.start).then_some(super::live_numbers::LiveHeld::Span(start..literal.end))
     }
 
     /// A rail's value as the score writes it: a plugin parameter to three
@@ -2846,8 +2875,8 @@ impl App {
             self.knob_on(&knob, value);
             return;
         }
-        self.set_knob(&knob, value);
-        self.knob_status(&knob, value);
+        let waits = self.set_knob(&knob, value).unwrap_or(knob.waits);
+        self.knob_status(&knob, value, waits);
         let hint = self.fine_drag_hint();
         self.status.push_str(&hint);
     }

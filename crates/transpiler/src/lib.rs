@@ -3135,13 +3135,19 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
         }
     }
     // Live numbers come after the slots and the slider labels: a number
-    // is neither, and a recorded call keeps the numbers inside it.
+    // is neither, and a recorded call keeps the numbers inside its own
+    // arguments. A chained visual method like `._pianoroll()` spans its
+    // whole receiver expression in `call_from..call_to`, so only its own
+    // argument list is taken - never the chain before it.
     let taken: Vec<_> = widgets
         .iter()
         .zip(&sites)
-        .filter(|(_, site)| !matches!(site, CallSite::AsWritten))
-        .map(|(widget, _)| {
-            widget.call_from - options.block_offset..widget.call_to - options.block_offset
+        .filter_map(|(widget, site)| match site {
+            CallSite::Slider { .. } => {
+                Some(widget.call_from - options.block_offset..widget.call_to - options.block_offset)
+            }
+            CallSite::Method { open } => Some(*open..widget.call_to - options.block_offset),
+            CallSite::AsWritten | CallSite::Number { .. } => None,
         })
         .chain(
             kabelsalat

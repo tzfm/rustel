@@ -128,8 +128,9 @@ fn decimal_value(value: f64, decimals: usize) -> f64 {
 impl App {
     /// Place the audible generation's sliders in its own text.
     pub(super) fn rebuild_slider_spans(&mut self) {
-        let mut previous = std::mem::take(&mut self.sliders);
-        previous.extend(self.live_number_spans());
+        self.follow_slider_spans();
+        let mut previous = self.live_number_spans();
+        previous.extend(std::mem::take(&mut self.sliders));
         self.sliders_revision = None;
         let Some(revision) = self.visual_revision else {
             return;
@@ -137,11 +138,10 @@ impl App {
         let Some(layout) = self.visual.layout() else {
             return;
         };
-        let Some(editor) = self
-            .audible_scene
-            .and_then(|id| self.scenes.get(id))
-            .map(|scene| &scene.editor)
-        else {
+        let Some(audible) = self.audible_scene else {
+            return;
+        };
+        let Some(editor) = self.scenes.get(audible).map(|scene| &scene.editor) else {
             return;
         };
         let mut spans = Vec::with_capacity(layout.sliders.len());
@@ -161,6 +161,7 @@ impl App {
         }
         self.sliders = spans;
         self.sliders_revision = Some(editor.revision());
+        self.sync_scene_pins(audible);
     }
 
     /// Carry the slider spans through whatever was edited since they were
@@ -169,11 +170,12 @@ impl App {
         let Some(revision) = self.sliders_revision else {
             return;
         };
-        let Some(editor) = self
-            .audible_scene
-            .and_then(|id| self.scenes.get(id))
-            .map(|scene| &scene.editor)
-        else {
+        let Some(audible) = self.audible_scene else {
+            self.sliders.clear();
+            self.sliders_revision = None;
+            return;
+        };
+        let Some(editor) = self.scenes.get(audible).map(|scene| &scene.editor) else {
             self.sliders.clear();
             self.sliders_revision = None;
             return;
@@ -194,6 +196,7 @@ impl App {
         }
         self.sliders = kept;
         self.sliders_revision = Some(current);
+        self.sync_scene_pins(audible);
     }
 
     /// Whether the editor's caret sits on a live slider's call, where
@@ -758,6 +761,7 @@ impl App {
         }
         self.sliders = kept;
         self.sliders_revision = Some(after);
+        self.sync_scene_pins(scene_id);
         self.owe_slider(id, engine_value, smooth);
         self.slider_tape_due = Some(Instant::now() + TAPE_GESTURE_SETTLE);
         self.flush_pending_sliders();

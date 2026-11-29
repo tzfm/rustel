@@ -278,6 +278,13 @@ impl EditTrail {
         self.pinned.retain(|pinned| *pinned != revision);
     }
 
+    fn set_pins(&mut self, revisions: &[Revision]) {
+        self.pinned.clear();
+        for &revision in revisions {
+            self.pin(revision);
+        }
+    }
+
     /// Index of the first retained entry applied after `revision`, or the
     /// entry count when `revision` is already the newest recorded state.
     /// `None` when that revision has aged out of the trail.
@@ -687,6 +694,11 @@ impl Editor {
 
     pub fn unpin_revision(&mut self, revision: Revision) {
         self.edits_since.unpin(revision);
+    }
+
+    /// Replace the full set of pinned edit-trail boundaries for this editor.
+    pub fn set_pinned_revisions(&mut self, revisions: &[Revision]) {
+        self.edits_since.set_pins(revisions);
     }
 
     /// Follow a single source offset from `revision` into current

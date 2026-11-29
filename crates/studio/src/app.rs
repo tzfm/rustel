@@ -1271,6 +1271,9 @@ struct App {
     /// Generation the engine installed whose layout has not landed yet.
     /// Until it lands, `evaluated_source` names the score before it.
     layout_due: Option<u64>,
+    /// Whether `layout_due` is an in-place live-number reinstall of the same
+    /// playing score rather than a newer score update.
+    layout_due_is_live_reinstall: bool,
     /// Generation of the last layout that landed.
     layout_generation: Option<u64>,
     /// The text the footer's update message is about: the scene and the
@@ -1906,6 +1909,7 @@ impl App {
             evaluation_revisions,
             installed_revision: None,
             layout_due: None,
+            layout_due_is_live_reinstall: false,
             layout_generation: None,
             inflight: HashMap::new(),
             update_failure: None,

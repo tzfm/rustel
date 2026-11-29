@@ -340,6 +340,7 @@ impl App {
         self.moved_slider_values.clear();
         // No layout is owed by a set that stopped.
         self.layout_due = None;
+        self.layout_due_is_live_reinstall = false;
         self.layout_generation = None;
         self.launch_arming.cancel();
         #[cfg(feature = "hydra")]
@@ -1245,6 +1246,8 @@ mod tests {
                     source: Arc::from("$: s(\"bd\")"),
                     launch: Launch::Quantised { unit_cycles: 1.0 },
                     rewind: false,
+                    live_reinstall: false,
+                    live_numbers: None,
                 },
             );
             app.inflight.insert(
@@ -1257,6 +1260,8 @@ mod tests {
                     source: Arc::from("$: s(\"hh\")"),
                     launch: Launch::Now,
                     rewind: false,
+                    live_reinstall: false,
+                    live_numbers: None,
                 },
             );
             app.handle_control(StudioControlEvent::Stopped(Box::new(

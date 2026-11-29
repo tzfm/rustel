@@ -139,11 +139,17 @@ pub(super) struct PendingEvaluation {
     /// re-install a prebake triggers: the artist changed no score, and a
     /// tape saying they did would replay a gesture that never happened.
     pub(super) record: bool,
+    /// Whether this evaluation is an in-place live-number reinstall of the
+    /// already playing score rather than a newer score update.
+    pub(super) live_reinstall: bool,
+    /// The live numbers carried atomically into the engine with this
+    /// evaluation, when the scene has live numbers.
+    pub(super) live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
 }
 
 /// The launch options of the next queued evaluation. A gesture sets them
 /// for the evaluation it dispatches, and that evaluation takes them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct LaunchRequest {
     pub(super) launch: Launch,
     /// The score starts from its own cycle zero.
@@ -151,6 +157,10 @@ pub(super) struct LaunchRequest {
     /// The install sounds as the score playing does, so it lands at once:
     /// no launch line is waited for, whatever the launch setting says.
     pub(super) in_place: bool,
+    /// Whether this request is a live-number reinstall of `evaluated_source`.
+    pub(super) live_reinstall: bool,
+    /// The live numbers already prepared for a `live_reinstall` request.
+    pub(super) live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
 }
 
 impl Default for LaunchRequest {
@@ -160,6 +170,8 @@ impl Default for LaunchRequest {
             launch: Launch::Now,
             rewind: false,
             in_place: false,
+            live_reinstall: false,
+            live_numbers: None,
         }
     }
 }
@@ -190,20 +202,43 @@ pub(super) struct AwaitedSwap {
 }
 
 impl App {
-    /// Keep the evaluated revision mappable in the audible editor however
-    /// many edits follow - a held slider key is one per repeat, and the
-    /// widgets and marks are all expressed in that revision's coordinates.
-    pub(super) fn pin_visual_revision(&mut self) {
-        if let Some((scene, revision)) = self.visual_pin.take()
-            && let Some(previous) = self.scenes.get_mut(scene)
+    /// Keep the evaluated revision and any live-control revisions mappable in
+    /// the scene's edit trail however many edits follow - a held slider key
+    /// or pixel drag is one revision per step, and layout anchors, slider
+    /// spans and live numbers all map forward from their pinned revisions.
+    pub(super) fn sync_scene_pins(&mut self, scene: SceneId) {
+        let mut pins = Vec::with_capacity(4);
+        if let Some((pinned_scene, revision)) = self.visual_pin
+            && pinned_scene == scene
         {
-            previous.editor.unpin_revision(revision);
+            pins.push(revision);
         }
-        if let (Some(scene), Some(revision)) = (self.audible_scene, self.visual_revision)
-            && let Some(current) = self.scenes.get_mut(scene)
+        if self.audible_scene == Some(scene)
+            && let Some(revision) = self.sliders_revision
         {
-            current.editor.pin_revision(revision);
+            pins.push(revision);
+        }
+        if let Some(revision) = self.live_numbers_revision(scene) {
+            pins.push(revision);
+        }
+        if let Some(set) = self.live_sliders.get(&scene) {
+            pins.push(set.revision);
+        }
+        if let Some(entry) = self.scenes.get_mut(scene) {
+            entry.editor.set_pinned_revisions(&pins);
+        }
+    }
+
+    pub(super) fn pin_visual_revision(&mut self) {
+        let previous = self.visual_pin.take().map(|(scene, _)| scene);
+        if let (Some(scene), Some(revision)) = (self.audible_scene, self.visual_revision) {
             self.visual_pin = Some((scene, revision));
+            self.sync_scene_pins(scene);
+        }
+        if let Some(previous) = previous
+            && Some(previous) != self.audible_scene
+        {
+            self.sync_scene_pins(previous);
         }
     }
 
@@ -748,8 +783,12 @@ impl App {
             scene,
             replay_block,
         );
-        self.bind_live_sliders(scene, revision, &source);
-        self.send_live_numbers(scene, revision, &source);
+        let live_numbers = if request.live_reinstall {
+            request.live_numbers
+        } else {
+            self.bind_live_sliders(scene, revision, &source);
+            self.prepare_live_numbers_for_eval(scene, revision, &revision_hash)
+        };
         // From zero, or joining the cycle already running.
         //
         // A replay is on its own clock and is not rewound here. What is
@@ -806,9 +845,13 @@ impl App {
             launch,
             rewind,
             record,
+            live_reinstall: request.live_reinstall,
+            live_numbers,
         });
-        self.refused_swap = None;
-        self.status = EVALUATING.into();
+        if !request.live_reinstall {
+            self.refused_swap = None;
+            self.status = EVALUATING.into();
+        }
         self.flush_pending_evaluation();
     }
 
@@ -832,6 +875,7 @@ impl App {
                     sliders: rustel_runtime::ui_events::literal_sliders(source),
                 },
             );
+            self.sync_scene_pins(scene);
         }
     }
 
@@ -884,21 +928,29 @@ impl App {
             return;
         };
         let (preview, document) = self.install_mark(&pending);
-        let send = if preview {
-            StudioWorker::try_evaluate_snippet_preview
+        let send_result = if preview {
+            self.worker.try_evaluate_snippet_preview(
+                pending.request_id,
+                pending.editor_revision.0,
+                Arc::clone(&pending.source),
+                self.options.mini,
+                pending.launch,
+                pending.rewind,
+                document,
+            )
         } else {
-            StudioWorker::try_evaluate_document
+            self.worker.try_evaluate_document_with_live_numbers(
+                pending.request_id,
+                pending.editor_revision.0,
+                Arc::clone(&pending.source),
+                self.options.mini,
+                pending.launch,
+                pending.rewind,
+                document,
+                pending.live_numbers.clone(),
+            )
         };
-        match send(
-            &self.worker,
-            pending.request_id,
-            pending.editor_revision.0,
-            Arc::clone(&pending.source),
-            self.options.mini,
-            pending.launch,
-            pending.rewind,
-            document,
-        ) {
+        match send_result {
             Ok(()) => {
                 self.inflight.insert(pending.request_id, pending);
             }
@@ -988,6 +1040,7 @@ impl App {
                 self.layout_generation = Some(generation);
                 if self.layout_due.is_some_and(|due| due <= generation) {
                     self.layout_due = None;
+                    self.layout_due_is_live_reinstall = false;
                 }
                 let evaluated = self.evaluation_revisions.get(&hash);
                 match &evaluated {
@@ -1001,11 +1054,14 @@ impl App {
                         // Widgets leave a scene that stopped being the
                         // audible one, so switching back to it does not show
                         // rows for music that is no longer playing.
-                        if self.audible_scene != Some(entry.scene)
-                            && let Some(previous) =
+                        if self.audible_scene != Some(entry.scene) {
+                            if let Some(previous) =
                                 self.audible_scene.and_then(|id| self.scenes.get_mut(id))
-                        {
-                            previous.editor.clear_virtual_rows();
+                            {
+                                previous.editor.clear_virtual_rows();
+                            }
+                            self.sliders.clear();
+                            self.sliders_revision = None;
                         }
                         self.visual_revision = entry.revision;
                         self.visual_replay_block = entry.replay_block;
@@ -1015,6 +1071,7 @@ impl App {
                         if let Some(revision) = entry.revision {
                             self.install_virtual_rows(revision);
                         }
+                        self.accept_live_numbers_layout(entry.scene, &hash, entry.revision);
                     }
                     None => {
                         self.visual_revision = None;
@@ -1291,56 +1348,65 @@ impl App {
             }
             Ok(install) => {
                 self.visual.start();
+                let is_live_reinstall = sent.as_ref().is_some_and(|sent| sent.live_reinstall);
                 // A held update can land its layout before this answer:
                 // then nothing is due. Generations, not hashes: a reinstall
                 // of the same text still owes its own layout.
-                self.layout_due = self
+                if self
                     .layout_generation
                     .is_none_or(|landed| landed < install.generation)
-                    .then_some(install.generation);
+                {
+                    self.layout_due = Some(install.generation);
+                    self.layout_due_is_live_reinstall = is_live_reinstall;
+                } else {
+                    self.layout_due = None;
+                    self.layout_due_is_live_reinstall = false;
+                }
                 if let Some(sent) = &sent.as_ref().filter(|sent| sent.record) {
                     self.record_save(SaveStatus::Installed, &sent.source, None, None);
                 }
-                // The status line is read mid-set, over the music, by someone
-                // whose hands are busy. It says what happened, not how it was
-                // arranged: "prefetched" and "cuts over atomically" describe a
-                // guarantee the engine owes itself, and the log below keeps
-                // that wording for anyone debugging.
-                self.awaited_swap = install.pending_cutover.then(|| AwaitedSwap {
-                    generation: install.generation,
-                    text: sent.as_ref().map(|sent| (sent.scene, sent.editor_revision)),
-                });
-                let stage = if install.pending_cutover {
-                    UPDATE_SWAPS_IN
-                } else {
-                    "playing from the top"
-                };
-                self.status = stage.to_owned();
-                if let Some(clock) = self.snapshot.as_ref().map(|snapshot| &snapshot.clock) {
-                    let source = clock.in_port.clone();
-                    if let Some(source) = source {
-                        self.status = format!("updated - following {source} for tempo");
-                    }
-                }
-                self.log.push(
-                    LogLevel::Info,
-                    "update",
-                    format!(
-                        "generation {} installed - {}",
-                        install.generation,
-                        if install.pending_cutover {
-                            "replacement prefetched; audio cuts over atomically"
-                        } else {
-                            "playback started at cycle zero"
+                if !is_live_reinstall {
+                    // The status line is read mid-set, over the music, by someone
+                    // whose hands are busy. It says what happened, not how it was
+                    // arranged: "prefetched" and "cuts over atomically" describe a
+                    // guarantee the engine owes itself, and the log below keeps
+                    // that wording for anyone debugging.
+                    self.awaited_swap = install.pending_cutover.then(|| AwaitedSwap {
+                        generation: install.generation,
+                        text: sent.as_ref().map(|sent| (sent.scene, sent.editor_revision)),
+                    });
+                    let stage = if install.pending_cutover {
+                        UPDATE_SWAPS_IN
+                    } else {
+                        "playing from the top"
+                    };
+                    self.status = stage.to_owned();
+                    if let Some(clock) = self.snapshot.as_ref().map(|snapshot| &snapshot.clock) {
+                        let source = clock.in_port.clone();
+                        if let Some(source) = source {
+                            self.status = format!("updated - following {source} for tempo");
                         }
-                    ),
-                );
-                if let Some(sent) = &sent {
-                    self.resolve_evaluation_alert(sent.scene, sent.editor_revision);
-                    self.retire_other_scene_failure(sent.scene);
-                }
-                if self.update_failure.is_none() {
-                    self.clear_error(ErrorOwner::Evaluation);
+                    }
+                    self.log.push(
+                        LogLevel::Info,
+                        "update",
+                        format!(
+                            "generation {} installed - {}",
+                            install.generation,
+                            if install.pending_cutover {
+                                "replacement prefetched; audio cuts over atomically"
+                            } else {
+                                "playback started at cycle zero"
+                            }
+                        ),
+                    );
+                    if let Some(sent) = &sent {
+                        self.resolve_evaluation_alert(sent.scene, sent.editor_revision);
+                        self.retire_other_scene_failure(sent.scene);
+                    }
+                    if self.update_failure.is_none() {
+                        self.clear_error(ErrorOwner::Evaluation);
+                    }
                 }
             }
             Err(failure) => {
@@ -2029,6 +2095,8 @@ mod tests {
                     launch: Launch::Now,
                     rewind: false,
                     record: true,
+                    live_reinstall: false,
+                    live_numbers: None,
                 },
             );
 
@@ -2220,6 +2288,8 @@ mod tests {
                         launch: Launch::Quantised { unit_cycles: 1.0 },
                         rewind: true,
                         record: true,
+                        live_reinstall: false,
+                        live_numbers: None,
                     },
                 );
             }
@@ -2553,6 +2623,8 @@ mod tests {
                     launch: Launch::Quantised { unit_cycles: 1.0 },
                     rewind: false,
                     record: false,
+                    live_reinstall: false,
+                    live_numbers: None,
                 },
             );
 
@@ -2837,6 +2909,8 @@ mod tests {
                     launch: Launch::Now,
                     rewind: false,
                     record: false,
+                    live_reinstall: false,
+                    live_numbers: None,
                 },
             );
             owner

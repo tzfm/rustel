@@ -298,6 +298,8 @@ mod tests {
                     launch: Launch::Now,
                     rewind: false,
                     record: false,
+                    live_reinstall: false,
+                    live_numbers: None,
                 },
             );
             app.poll_remote().expect("poll final edit and update");

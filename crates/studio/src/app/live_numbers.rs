@@ -99,6 +99,32 @@ fn bound(code: &str, name: &str) -> bool {
     })
 }
 
+/// What text in the current score ties a numeric literal to the playing
+/// score: a contiguous span from the call's name through the literal for a
+/// positional argument, or the call head plus the entry itself for a named
+/// property of a plugin's `{ ... }` options object so an unevaluated edit to
+/// one sibling property leaves the others live.
+#[derive(Clone, Debug)]
+pub(super) enum LiveHeld {
+    Span(Range<usize>),
+    ObjectEntry {
+        call_head: Range<usize>,
+        entry: Range<usize>,
+    },
+}
+
+/// What [`App::move_live_number`] did with a rail move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LiveMove {
+    /// The number could not move live; nothing was written.
+    NotMoved,
+    /// The number was written and moves live in the playing score.
+    Live,
+    /// The number was written as an ordinary edit because the reinstall
+    /// landed with no cell for it.
+    WroteAsEdit,
+}
+
 /// A scene's live numbers, pinned to the text revision they were placed in
 /// and mapped forward from it at the point of use, as [`LiveSliderSet`] is.
 pub(super) struct LiveNumberSet {
@@ -108,7 +134,8 @@ pub(super) struct LiveNumberSet {
 
 #[derive(Clone)]
 struct LiveNumber {
-    /// The cell's id in the last text the engine was sent with it.
+    /// The cell's id in the currently playing score (or the pending
+    /// live-number reinstall of it).
     id: String,
     /// The number's literal at the set's revision.
     range: Range<usize>,
@@ -117,9 +144,19 @@ struct LiveNumber {
     moved: Option<f64>,
     /// The text that move wrote. Other text there was typed.
     written: Option<String>,
+    /// Cell ids prepared for queued score updates (`(source_revision, id)`)
+    /// that have not landed yet, so a failed or cancelled update leaves `id`
+    /// intact while a landed update adopts its new id cleanly.
+    pending_ids: Vec<(String, String)>,
 }
 
 impl App {
+    /// The revision `scene`'s live numbers are currently pinned to, for
+    /// keeping that boundary reachable in the editor's edit trail.
+    pub(super) fn live_numbers_revision(&self, scene: SceneId) -> Option<Revision> {
+        self.live_numbers.get(&scene).map(|set| set.revision)
+    }
+
     /// The scene's live numbers in its current text. A number whose
     /// literal an edit replaced or deleted is gone.
     fn live_numbers_now(&self, scene: SceneId) -> Vec<LiveNumber> {
@@ -138,6 +175,7 @@ impl App {
                     range,
                     moved: number.moved,
                     written: number.written.clone(),
+                    pending_ids: number.pending_ids.clone(),
                 })
             })
             .collect()
@@ -150,72 +188,140 @@ impl App {
         };
         self.live_numbers
             .insert(scene, LiveNumberSet { revision, numbers });
+        self.sync_scene_pins(scene);
     }
 
-    /// Tell the engine which numbers an evaluation of the scene's text at
-    /// `revision` makes live, ahead of that evaluation. Only for the
-    /// scene's current text, and only once the scene has had a live
-    /// number: any other text keeps what the engine was told for it.
-    pub(super) fn send_live_numbers(&mut self, scene: SceneId, revision: Revision, source: &str) {
+    /// Prepare the live numbers to send atomically with an evaluation of
+    /// `scene`'s text at `revision` (hashed as `revision_hash`). Only for
+    /// the scene's current text, and only once the scene has had a live
+    /// number. Each number keeps its currently playing `id` and `moved`
+    /// state until the new layout actually lands, recording its future id
+    /// under `revision_hash` so a failed or cancelled update leaves the
+    /// playing score's live numbers untouched.
+    pub(super) fn prepare_live_numbers_for_eval(
+        &mut self,
+        scene: SceneId,
+        revision: Revision,
+        revision_hash: &str,
+    ) -> Option<Arc<[EngineLiveNumber]>> {
         let current = self
             .scenes
             .get(scene)
             .is_some_and(|entry| entry.editor.revision() == revision);
         if !current || !self.live_numbers.contains_key(&scene) {
-            return;
+            return None;
         }
-        // The numbers this text carries take their ids and values from it.
-        let numbers: Vec<LiveNumber> = self
-            .live_numbers_now(scene)
-            .into_iter()
-            .map(|number| LiveNumber {
-                id: live_number_id(number.range.clone()),
-                range: number.range,
-                moved: None,
-                written: None,
-            })
-            .collect();
-        let sent = numbers
-            .iter()
-            .map(|number| EngineLiveNumber {
+        let mut numbers = self.live_numbers_now(scene);
+        let mut sent = Vec::with_capacity(numbers.len());
+        for number in &mut numbers {
+            let next_id = live_number_id(number.range.clone());
+            number.pending_ids.retain(|(hash, _)| hash != revision_hash);
+            number.pending_ids.push((revision_hash.to_owned(), next_id));
+            sent.push(EngineLiveNumber {
                 literal: number.range.clone(),
                 value: None,
-            })
-            .collect();
-        if !self.worker.try_set_live_numbers(Arc::from(source), sent) {
-            // A full queue: the evaluation plays every number as written,
-            // and the next move of a rail makes its number live again.
-            self.live_numbers.remove(&scene);
-            return;
+            });
         }
         self.place_live_numbers(scene, numbers);
+        Some(Arc::from(sent))
+    }
+
+    /// Reconcile `scene`'s live numbers once a layout for `hash` (evaluated
+    /// at `evaluated_revision`) lands. Matched numbers adopt their landed
+    /// cell id and clear `moved` when untouched since `evaluated_revision`
+    /// (preserving moves made during a quantised countdown or reinstall).
+    pub(super) fn accept_live_numbers_layout(
+        &mut self,
+        scene: SceneId,
+        hash: &str,
+        evaluated_revision: Option<Revision>,
+    ) {
+        if !self.live_numbers.contains_key(&scene) {
+            return;
+        }
+        let Some(layout) = self.visual.layout() else {
+            return;
+        };
+        let landed_live: Vec<(String, Range<usize>)> = layout
+            .sliders
+            .iter()
+            .filter(|slider| live_number_range(&slider.id).is_some())
+            .map(|slider| (slider.id.clone(), slider.from..slider.to))
+            .collect();
+        let still_pending = self.reinstall_on_its_way();
+        let active_hashes: Vec<String> = self
+            .inflight
+            .values()
+            .chain(self.pending_evaluation.as_ref())
+            .map(|pending| source_revision(&pending.source))
+            .collect();
+        let numbers = self.live_numbers_now(scene);
+        let Some(editor) = self.scenes.get(scene).map(|entry| &entry.editor) else {
+            return;
+        };
+        let mut updated = Vec::with_capacity(numbers.len());
+        for mut number in numbers {
+            let matched = landed_live
+                .iter()
+                .find(|(id, _)| *id == number.id)
+                .or_else(|| {
+                    landed_live.iter().find(|(id, _)| {
+                        number.pending_ids.iter().any(|(pending_hash, pending_id)| {
+                            pending_hash == hash && pending_id == id
+                        })
+                    })
+                })
+                .or_else(|| {
+                    let rev = evaluated_revision?;
+                    landed_live.iter().find(|(_, range)| {
+                        editor.map_range_since(rev, range.clone()).as_ref() == Some(&number.range)
+                    })
+                });
+            number.pending_ids.retain(|(pending_hash, _)| {
+                pending_hash != hash && active_hashes.contains(pending_hash)
+            });
+            if let Some((slider_id, slider_range)) = matched {
+                number.id = slider_id.clone();
+                let untouched_since_eval = evaluated_revision.is_some_and(|rev| {
+                    editor.map_range_since(rev, slider_range.clone()).as_ref()
+                        == Some(&number.range)
+                });
+                if untouched_since_eval {
+                    number.moved = None;
+                    number.written = None;
+                }
+                updated.push(number);
+            } else if still_pending {
+                updated.push(number);
+            }
+        }
+        self.place_live_numbers(scene, updated);
     }
 
     /// Move a number of the current score to `value`, written as `text`, as
     /// a live number: its cell is set, and a number of the playing score
-    /// that is not live yet becomes live. `held` is the text from the
-    /// call's name to the number: the playing score must hold it as it is.
-    /// False when the number cannot be moved live - the set is stopped, or
-    /// another score plays, or another update is on its way - and the
-    /// caller writes it as an edit.
+    /// that is not live yet becomes live. `held` anchors the number in the
+    /// playing score. Returns [`LiveMove::NotMoved`] when the number cannot
+    /// be moved live (stopped, another score plays, or a score update is on
+    /// its way) so the caller writes it as an edit.
     pub(super) fn move_live_number(
         &mut self,
-        held: Range<usize>,
+        held: LiveHeld,
         literal: Range<usize>,
         value: f64,
         text: &str,
-    ) -> bool {
+    ) -> LiveMove {
         let scene = self.scenes.current().id;
         if !self.plays_live(scene) {
-            return false;
+            return LiveMove::NotMoved;
         }
         self.follow_slider_spans();
         let live = self
             .live_numbers_now(scene)
             .iter()
             .any(|number| number.range == literal);
-        if !live && !self.make_live(scene, held, literal.clone()) {
-            return false;
+        if !live && !self.make_live(scene, held, literal.clone(), value) {
+            return LiveMove::NotMoved;
         }
         self.write_live_number(scene, literal, value, text)
     }
@@ -231,39 +337,81 @@ impl App {
     }
 
     /// Whether a rail moves the scene's number at `literal` live: it is
-    /// live already, or the playing score holds it as it is, with the text
-    /// `held` that leads to it, and the layout has room for its cell.
+    /// live already, or no newer score update is on its way, the layout has
+    /// room for its cell, and the playing score holds it at `held`.
     /// `source` is the scene's current text.
     pub(super) fn number_moves_live(
         &self,
         scene: SceneId,
         source: &str,
-        held: Range<usize>,
+        held: LiveHeld,
         literal: Range<usize>,
     ) -> bool {
         self.live_numbers_now(scene)
             .iter()
             .any(|number| number.range == literal)
-            || (self.sliders.len() < MAX_UI_LAYOUT_SLIDERS
+            || (!self.score_update_on_its_way()
+                && self.has_live_slider_room(scene)
                 && self.playing_literal(scene, source, held, literal).is_some())
     }
 
+    /// Whether the layout still has room for another live-number cell
+    /// alongside the score's inline sliders and existing live numbers.
+    fn has_live_slider_room(&self, scene: SceneId) -> bool {
+        let inline = self
+            .sliders
+            .iter()
+            .filter(|span| live_number_range(&span.id).is_none())
+            .count();
+        self.sliders.len() < MAX_UI_LAYOUT_SLIDERS
+            && inline + self.live_numbers_now(scene).len() < MAX_UI_LAYOUT_SLIDERS
+    }
+
     /// The number at `literal`, a range of `source`, the scene's current
-    /// text, as the playing score holds it. `held`, the text from the
-    /// call's name to the number, is the same text there (modulo any earlier
-    /// live numbers in the same call moved by rails), which the edits since
-    /// moved to where it is now. A number typed or retyped since, or a call
+    /// text, as the playing score holds it. `held` anchors the call and
+    /// parameter so a number typed or retyped since, or a call or key
     /// renamed since, is not in the playing score.
     fn playing_literal(
         &self,
         scene: SceneId,
         source: &str,
-        held: Range<usize>,
+        held: LiveHeld,
         literal: Range<usize>,
     ) -> Option<Range<usize>> {
         let installed = self.evaluated_source.as_deref()?;
         let at = self.visual_revision?;
         let editor = &self.scenes.get(scene)?.editor;
+        let held = match held {
+            LiveHeld::ObjectEntry { call_head, entry } => {
+                let head_text = source.get(call_head.clone())?;
+                let entry_text = source.get(entry.clone())?;
+                let offset = literal.start.checked_sub(entry.start)?;
+                let installed_head = installed
+                    .match_indices(head_text)
+                    .map(|(start, _)| start..start + head_text.len())
+                    .find(|range| {
+                        editor.map_range_since(at, range.clone()).as_ref() == Some(&call_head)
+                    })?;
+                let installed_entry = installed
+                    .match_indices(entry_text)
+                    .map(|(start, _)| start..start + entry_text.len())
+                    .find(|range| {
+                        editor.map_range_since(at, range.clone()).as_ref() == Some(&entry)
+                    })?;
+                let brace = installed_head.end.checked_sub(1)?;
+                let installed_code = rustel_runtime::lint::code_only(installed);
+                let installed_members = super::args::members(&installed_code, brace, true)?;
+                if !installed_members.iter().any(|member| {
+                    member.start <= installed_entry.start && installed_entry.end <= member.end
+                }) {
+                    return None;
+                }
+                return Some(
+                    installed_entry.start + offset..installed_entry.start + offset + literal.len(),
+                );
+            }
+            LiveHeld::Span(held) => held,
+        };
         if let Some(text) = source.get(held.clone())
             && let Some(offset) = literal.start.checked_sub(held.start)
             && let Some(range) = installed
@@ -346,11 +494,11 @@ impl App {
     pub(super) fn playing_number(
         &self,
         source: &str,
-        held: Range<usize>,
+        held: LiveHeld,
         literal: Range<usize>,
     ) -> Option<(Revision, Range<usize>)> {
         let scene = self.scenes.current().id;
-        if !self.plays_live(scene) || self.reinstall_on_its_way() {
+        if !self.plays_live(scene) || self.score_update_on_its_way() {
             return None;
         }
         let playing = match self
@@ -441,7 +589,7 @@ impl App {
             || !self.plays_live(scene)
             || self.reinstall_on_its_way()
             || self.launch_arming.is_armed()
-            || self.sliders.len() >= MAX_UI_LAYOUT_SLIDERS
+            || !self.has_live_slider_room(scene)
         {
             return false;
         }
@@ -459,6 +607,7 @@ impl App {
             range: literal,
             moved: None,
             written: None,
+            pending_ids: Vec::new(),
         });
         self.place_live_numbers(scene, numbers);
         self.next_evaluation = LaunchRequest {
@@ -475,14 +624,20 @@ impl App {
     /// range of the current text - as a live cell, beside the numbers that
     /// are live already. False when that cannot be done without changing
     /// what plays.
-    fn make_live(&mut self, scene: SceneId, held: Range<usize>, literal: Range<usize>) -> bool {
+    fn make_live(
+        &mut self,
+        scene: SceneId,
+        held: LiveHeld,
+        literal: Range<usize>,
+        value: f64,
+    ) -> bool {
         let Some(source) = self.scenes.get(scene).map(|entry| entry.editor.source()) else {
             return false;
         };
         let Some(new) = self.playing_literal(scene, &source, held, literal.clone()) else {
             return false;
         };
-        self.make_live_at(scene, literal, new, None)
+        self.make_live_at(scene, literal, new, Some(value))
     }
 
     /// [`Self::make_live`] for the playing score's number at `new`, which
@@ -498,12 +653,10 @@ impl App {
         self.follow_slider_spans();
         // An update on its way installs a newer text: this one must not
         // replace it, and the move is written as an edit for it to carry.
-        // So must an update whose layout has not landed: until it lands,
-        // the installed text named here is the score before it.
-        if self.reinstall_on_its_way()
-            || self.launch_arming.is_armed()
-            || self.sliders.len() >= MAX_UI_LAYOUT_SLIDERS
-        {
+        // Another in-place live-number reinstall of the same playing score
+        // is safe to extend: the newer reinstall carries every live number
+        // from both.
+        if self.score_update_on_its_way() {
             return false;
         }
         let (Some(installed), Some(at)) = (self.evaluated_source.clone(), self.visual_revision)
@@ -511,22 +664,31 @@ impl App {
             return false;
         };
         // The numbers that are live already, by the cells the playing score
-        // holds for them, each with the value its rail left it at. A number
-        // with no cell there is not live in it.
-        let mut live: Vec<LiveNumber> =
-            self.live_numbers_now(scene)
-                .into_iter()
-                .filter_map(|number| {
-                    let span = self.sliders.iter().find(|span| {
-                        span.from < number.range.end && number.range.start < span.to
-                    })?;
+        // holds for them, each with the value its rail left it at. While an
+        // earlier live-number reinstall of `installed` is still on its way,
+        // numbers queued for it keep their pending cell ids too.
+        let live_reinstall_pending = self.live_reinstall_on_its_way();
+        let mut live: Vec<LiveNumber> = self
+            .live_numbers_now(scene)
+            .into_iter()
+            .filter_map(|number| {
+                if let Some(span) = self
+                    .sliders
+                    .iter()
+                    .find(|span| span.from < number.range.end && number.range.start < span.to)
+                {
                     live_number_range(&span.id)?;
-                    Some(LiveNumber {
+                    return Some(LiveNumber {
                         id: span.id.clone(),
                         ..number
-                    })
-                })
-                .collect();
+                    });
+                }
+                if live_reinstall_pending && live_number_range(&number.id).is_some() {
+                    return Some(number);
+                }
+                None
+            })
+            .collect();
         let mut sent: Vec<EngineLiveNumber> = live
             .iter()
             .filter_map(|number| {
@@ -541,16 +703,18 @@ impl App {
         let id = live_number_id(new.clone());
         live.retain(|number| number.id != id);
         sent.retain(|number| number.literal != new);
+        let inline_sliders = self
+            .sliders
+            .iter()
+            .filter(|span| live_number_range(&span.id).is_none())
+            .count();
+        if inline_sliders + sent.len() >= MAX_UI_LAYOUT_SLIDERS {
+            return false;
+        }
         sent.push(EngineLiveNumber {
             literal: new.clone(),
             value: moved,
         });
-        if !self
-            .worker
-            .try_set_live_numbers(Arc::clone(&installed), sent)
-        {
-            return false;
-        }
         // A value the rail already wrote is the text there now.
         let written = moved
             .and_then(|_| self.scenes.get(scene))
@@ -566,10 +730,13 @@ impl App {
             range: literal,
             moved,
             written,
+            pending_ids: Vec::new(),
         });
         self.place_live_numbers(scene, live);
         self.next_evaluation = LaunchRequest {
             in_place: true,
+            live_reinstall: true,
+            live_numbers: Some(Arc::from(sent)),
             ..LaunchRequest::default()
         };
         // Nobody changed the score, so the tape has nothing to keep.
@@ -586,19 +753,19 @@ impl App {
         literal: Range<usize>,
         value: f64,
         text: &str,
-    ) -> bool {
+    ) -> LiveMove {
         let numbers = self.live_numbers_now(scene);
         // The running score already plays the value, so this write owes no
         // auto update. One the typing owed before it is still owed.
         let update_owed = self.auto_evaluate_due;
         let Some(before) = self.control_edit(vec![(literal.clone(), text.to_owned())]) else {
-            return false;
+            return LiveMove::NotMoved;
         };
         self.auto_evaluate_due = update_owed;
         // The write replaces the literal whole, so its own number is placed
         // by hand and the rest follow the write.
         let Some(editor) = self.scenes.get(scene).map(|entry| &entry.editor) else {
-            return false;
+            return LiveMove::NotMoved;
         };
         let written = literal.start..literal.start + text.len();
         let numbers: Vec<LiveNumber> = numbers
@@ -625,7 +792,7 @@ impl App {
             || self.reinstall_on_its_way()
         {
             self.place_live_numbers(scene, numbers);
-            return true;
+            return LiveMove::Live;
         }
         // The reinstall landed with no cell for it: the number stays as
         // written there. The move is an edit, as any other rail's.
@@ -636,13 +803,39 @@ impl App {
         self.place_live_numbers(scene, numbers);
         self.auto_evaluate_due = false;
         self.auto_evaluate();
-        true
+        LiveMove::WroteAsEdit
     }
 
     /// An install of this app is on its way, or installed with its layout
     /// still to land.
     fn reinstall_on_its_way(&self) -> bool {
         self.pending_evaluation.is_some() || !self.inflight.is_empty() || self.layout_due.is_some()
+    }
+
+    /// A real score update (not an in-place live-number reinstall of the
+    /// currently playing score) is queued, armed, in flight, or awaiting its
+    /// layout.
+    fn score_update_on_its_way(&self) -> bool {
+        self.launch_arming.is_armed()
+            || self
+                .pending_evaluation
+                .as_ref()
+                .is_some_and(|pending| !pending.live_reinstall)
+            || self
+                .inflight
+                .values()
+                .any(|pending| !pending.live_reinstall)
+            || (self.layout_due.is_some() && !self.layout_due_is_live_reinstall)
+    }
+
+    /// An in-place live-number reinstall of the currently playing score is
+    /// queued, in flight, or awaiting its layout.
+    fn live_reinstall_on_its_way(&self) -> bool {
+        self.pending_evaluation
+            .as_ref()
+            .is_some_and(|pending| pending.live_reinstall)
+            || self.inflight.values().any(|pending| pending.live_reinstall)
+            || (self.layout_due.is_some() && self.layout_due_is_live_reinstall)
     }
 
     /// Where the audible spans lost a live number to a write - its literal
@@ -1329,5 +1522,402 @@ mod tests {
             !app.install_would_be_redundant(scene, &reverted),
             "re-evaluating after undoing a moved live number must not be skipped"
         );
+    }
+
+    /// Rebuilding slider spans after an earlier literal changed length must
+    /// follow existing spans first so later live numbers keep their true byte
+    /// offsets instead of keeping stale pre-edit ranges.
+    #[test]
+    fn rebuilding_spans_follows_length_changing_edits_before_layout() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let installed = "$: s(\"sine\").seg(4).vst(\"ott\", { gainl: 0.372, depth: 0.61 })\n";
+        let mut app = playing_with_an_unevaluated_edit(directory.path(), installed, "0.61");
+        app.ui_settings.auto_evaluate = false;
+        let rail = Rect::new(0, 0, 24, 1);
+        app.refresh_knobs(Rect::default());
+        let row_of = |app: &App, label: &str| {
+            app.knobs_rows
+                .as_ref()
+                .and_then(|rows| rows.knobs.iter().position(|knob| knob.label == label))
+                .expect("the rail")
+        };
+        let gainl_row = row_of(&app, "gainl");
+        let depth_row = row_of(&app, "depth");
+        let cell = |needle: &str| {
+            let start = installed.find(needle).expect("literal");
+            start..start + needle.len()
+        };
+        let (gainl_cell, depth_cell) = (cell("0.372"), cell("0.61"));
+
+        // Make `depth` live and land its layout.
+        app.drag_knob(depth_row, rail, 16);
+        app.worker.wait_until_taken();
+        app.inflight.clear();
+        app.pending_evaluation = None;
+        let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            installed,
+            2,
+            &as_written(std::slice::from_ref(&depth_cell)),
+        )
+        .expect("layout");
+        app.handle_control(StudioControlEvent::Layout(layout));
+
+        // Now move `gainl` to a different byte length (`0.372` -> `1`, 4 bytes
+        // shorter), shifting `depth` left before `gainl` has a slider span.
+        app.drag_knob(gainl_row, rail, 23);
+        let after_gainl = app.editor().source();
+        assert!(
+            after_gainl.contains("gainl: 1,"),
+            "gainl shrank to a 1-byte literal: {after_gainl}"
+        );
+        app.worker.wait_until_taken();
+        app.inflight.clear();
+        app.pending_evaluation = None;
+        let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            installed,
+            3,
+            &as_written(&[gainl_cell, depth_cell.clone()]),
+        )
+        .expect("layout");
+        app.handle_control(StudioControlEvent::Layout(layout));
+
+        // `depth`'s slider span must point at the shifted literal in the current
+        // text, not the stale pre-edit byte offset.
+        let depth_id = live_number_id(depth_cell);
+        let depth_span = app
+            .sliders
+            .iter()
+            .find(|span| span.id == depth_id)
+            .expect("depth span");
+        let depth_text = &after_gainl[depth_span.from..depth_span.to];
+        assert!(
+            depth_text.parse::<f64>().is_ok(),
+            "depth span must cover its shifted numeric literal, got {depth_text:?} in {after_gainl}"
+        );
+        let before_sent = sent(&app).len();
+        app.drag_knob(depth_row, rail, 8);
+        assert_eq!(
+            sent(&app).len(),
+            before_sent,
+            "depth still moves live with no reinstall"
+        );
+        app.refresh_knobs(Rect::default());
+        assert!(!app.knobs_rows.as_ref().expect("rows").knobs[depth_row].waits);
+    }
+
+    /// Dragging a second knob while the first knob's live-number reinstall is
+    /// still in flight keeps both knobs live instead of demoting the second to
+    /// a waiting edit.
+    #[test]
+    fn rapidly_dragging_a_second_knob_before_the_first_reinstall_lands_keeps_both_live() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let installed = "$: s(\"sine\").seg(4).vst(\"ott\", { gainl: 0.372, depth: 0.61 })\n";
+        let mut app = playing_with_an_unevaluated_edit(directory.path(), installed, "0.61");
+        app.ui_settings.auto_evaluate = false;
+        let rail = Rect::new(0, 0, 24, 1);
+        app.refresh_knobs(Rect::default());
+        let row_of = |app: &App, label: &str| {
+            app.knobs_rows
+                .as_ref()
+                .and_then(|rows| rows.knobs.iter().position(|knob| knob.label == label))
+                .expect("the rail")
+        };
+        let gainl_row = row_of(&app, "gainl");
+        let depth_row = row_of(&app, "depth");
+        let cell = |needle: &str| {
+            let start = installed.find(needle).expect("literal");
+            start..start + needle.len()
+        };
+        let (gainl_cell, depth_cell) = (cell("0.372"), cell("0.61"));
+
+        // Drag `depth` first; its reinstall is in flight (not landed yet).
+        app.drag_knob(depth_row, rail, 16);
+        assert!(app.live_reinstall_on_its_way());
+        app.refresh_knobs(Rect::default());
+        assert!(
+            !app.knobs_rows.as_ref().expect("rows").knobs[gainl_row].waits,
+            "sibling knob stays live while a live reinstall is in flight"
+        );
+
+        // Immediately drag `gainl` before `depth`'s layout lands.
+        app.drag_knob(gainl_row, rail, 10);
+        let scene = app.scenes.current().id;
+        assert_eq!(
+            app.live_numbers_now(scene).len(),
+            2,
+            "both knobs stay registered as live"
+        );
+
+        // Even if the first reinstall's layout (with only `depth`) lands while
+        // the second reinstall is still inflight, dragging `gainl` does not drop it.
+        let layout_first = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            installed,
+            2,
+            &as_written(std::slice::from_ref(&depth_cell)),
+        )
+        .expect("layout");
+        app.handle_control(StudioControlEvent::Layout(layout_first));
+        app.drag_knob(gainl_row, rail, 14);
+        assert_eq!(
+            app.live_numbers_now(scene).len(),
+            2,
+            "gainl is kept while its own reinstall is still pending"
+        );
+
+        // Once the second reinstall lands with both cells, both are live spans.
+        app.worker.wait_until_taken();
+        app.inflight.clear();
+        app.pending_evaluation = None;
+        let layout_both = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            installed,
+            3,
+            &as_written(&[gainl_cell.clone(), depth_cell.clone()]),
+        )
+        .expect("layout");
+        app.handle_control(StudioControlEvent::Layout(layout_both));
+        let gainl_id = live_number_id(gainl_cell);
+        let depth_id = live_number_id(depth_cell);
+        assert!(app.sliders.iter().any(|s| s.id == gainl_id));
+        assert!(app.sliders.iter().any(|s| s.id == depth_id));
+        app.refresh_knobs(Rect::default());
+        let knobs = &app.knobs_rows.as_ref().expect("rows").knobs;
+        assert!(!knobs[gainl_row].waits);
+        assert!(!knobs[depth_row].waits);
+    }
+
+    /// An unevaluated edit to one sibling entry in a plugin options object
+    /// leaves untouched later entries live, while renaming the plugin marks
+    /// every entry waiting.
+    #[test]
+    fn an_unevaluated_sibling_edit_in_a_plugin_object_keeps_other_options_live() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let installed =
+            "$: s(\"sine\").seg(4).vst(\"ott\", { gainl: 0.372, threshh: 0.496, depth: 0.348 })\n";
+        let mut app = playing_with_an_unevaluated_edit(directory.path(), installed, "0.348");
+        app.ui_settings.auto_evaluate = false;
+        // Manually edit `gainl` without evaluating.
+        let gainl_at = app.editor().source().find("0.372").expect("gainl");
+        app.editor_mut()
+            .dispatch(
+                Command::ReplaceRange {
+                    from: ByteOffset(gainl_at),
+                    to: ByteOffset(gainl_at + "0.372".len()),
+                    text: "0.9".into(),
+                },
+                HistoryMoment(2),
+                &mut MemoryClipboard::default(),
+            )
+            .expect("sibling edit");
+        let caret = app.editor().source().find("0.348").expect("depth");
+        app.editor_mut()
+            .set_selection(Selection::caret(ByteOffset(caret)))
+            .expect("caret");
+        app.open_knobs_panel(true);
+        app.refresh_knobs(Rect::default());
+        let rows = app.knobs_rows.as_ref().expect("rows");
+        let waits_of = |label: &str| {
+            rows.knobs
+                .iter()
+                .find(|knob| knob.label == label)
+                .expect("knob")
+                .waits
+        };
+        assert!(waits_of("gainl"), "the manually edited entry waits");
+        assert!(!waits_of("threshh"), "untouched sibling stays live");
+        assert!(!waits_of("depth"), "untouched later sibling stays live");
+
+        // Dragging `depth` moves it live via `installed`, keeping `gainl: 0.9` unevaluated.
+        let depth_row = rows
+            .knobs
+            .iter()
+            .position(|knob| knob.label == "depth")
+            .expect("depth");
+        app.drag_knob(depth_row, Rect::new(0, 0, 24, 1), 18);
+        assert_eq!(
+            sent(&app)
+                .iter()
+                .map(|source| source.as_ref())
+                .collect::<Vec<_>>(),
+            [installed]
+        );
+        assert!(app.editor().source().contains("gainl: 0.9"));
+
+        // Renaming the plugin invalidates untouched entries in that call.
+        let ott = app.editor().source().find("ott").expect("plugin name");
+        app.editor_mut()
+            .dispatch(
+                Command::ReplaceRange {
+                    from: ByteOffset(ott),
+                    to: ByteOffset(ott + 3),
+                    text: "diva".into(),
+                },
+                HistoryMoment(3),
+                &mut MemoryClipboard::default(),
+            )
+            .expect("rename plugin");
+        app.refresh_knobs(Rect::default());
+        let rows = app.knobs_rows.as_ref().expect("rows");
+        assert!(
+            rows.knobs
+                .iter()
+                .find(|knob| knob.label == "threshh")
+                .expect("threshh")
+                .waits,
+            "renaming the plugin makes its entries wait"
+        );
+    }
+
+    /// A queued score update that fails leaves existing live numbers intact,
+    /// while one that lands adopts the new cell id and preserves any drag made
+    /// while it was armed.
+    #[test]
+    fn queued_update_failure_preserves_live_numbers_and_landing_keeps_countdown_drags() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let installed = CUTOFF;
+        let mut app = playing_with_an_unevaluated_edit(directory.path(), installed, "4000");
+        app.ui_settings.auto_evaluate = false;
+        let scene = app.scenes.current().id;
+        let rail = Rect::new(0, 0, 24, 1);
+
+        // Make cutoff live in `installed`.
+        app.drag_knob(0, rail, 4);
+        let cutoff = installed.find("4000").expect("cutoff");
+        let cell_v1 = cutoff..cutoff + 4;
+        app.worker.wait_until_taken();
+        app.inflight.clear();
+        app.pending_evaluation = None;
+        let layout_v1 = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            installed,
+            2,
+            &as_written(std::slice::from_ref(&cell_v1)),
+        )
+        .expect("layout");
+        app.handle_control(StudioControlEvent::Layout(layout_v1));
+        let id_v1 = live_number_id(cell_v1);
+        assert_eq!(app.live_numbers_now(scene)[0].id, id_v1);
+
+        // Queue a quantised update for the newer score (`seg(16)`, shifted cutoff).
+        let source_v2: Arc<str> = Arc::from(app.editor().source());
+        let rev_v2 = app.editor().revision();
+        app.next_evaluation = LaunchRequest {
+            launch: Launch::Quantised { unit_cycles: 0.5 },
+            ..LaunchRequest::default()
+        };
+        app.queue_evaluation_for(scene, rev_v2, Arc::clone(&source_v2), true);
+        let req_id = app
+            .inflight
+            .keys()
+            .copied()
+            .next()
+            .or_else(|| app.pending_evaluation.as_ref().map(|p| p.request_id))
+            .expect("queued");
+
+        // Cancel that update: `cutoff` must still carry `id_v1`.
+        app.handle_evaluation(EvaluationOutcome {
+            request_id: req_id,
+            editor_revision: rev_v2.0,
+            result: Err(crate::EngineFailure {
+                kind: "cancelled".into(),
+                message: "launch was superseded".into(),
+                recoverable: true,
+                playback_stopped: false,
+            }),
+        });
+        assert_eq!(
+            app.live_numbers_now(scene)[0].id,
+            id_v1,
+            "cancelled update leaves playing live-number id intact"
+        );
+
+        // Queue again, drag cutoff during the countdown, then land `v2`.
+        app.next_evaluation = LaunchRequest {
+            launch: Launch::Quantised { unit_cycles: 0.5 },
+            ..LaunchRequest::default()
+        };
+        app.queue_evaluation_for(scene, rev_v2, Arc::clone(&source_v2), true);
+        app.drag_knob(0, rail, 20);
+        let countdown_written: f64 = {
+            let src = app.editor().source();
+            let start = src.find("lpf(").expect("lpf") + 4;
+            let end = start + src[start..].find(')').expect("paren");
+            src[start..end].parse().expect("number")
+        };
+
+        let v2_start = source_v2.find("lpf(").expect("lpf") + 4;
+        let v2_end = v2_start + source_v2[v2_start..].find(')').expect("paren");
+        let cell_v2 = v2_start..v2_end;
+        app.inflight.clear();
+        app.pending_evaluation = None;
+        app.launch_arming.disarm();
+        let layout_v2 = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            &source_v2,
+            3,
+            &as_written(std::slice::from_ref(&cell_v2)),
+        )
+        .expect("layout");
+        app.handle_control(StudioControlEvent::Layout(layout_v2));
+
+        let id_v2 = live_number_id(cell_v2);
+        assert_eq!(
+            app.live_numbers_now(scene)[0].id,
+            id_v2,
+            "landed update adopts the new cell id"
+        );
+        let span_v2 = app
+            .sliders
+            .iter()
+            .find(|span| span.id == id_v2)
+            .expect("new span");
+        assert_eq!(
+            span_v2.value, countdown_written,
+            "drag performed during the quantised countdown is handed to the new generation"
+        );
+    }
+
+    /// Live numbers and audible slider spans keep their revisions pinned in the
+    /// edit trail, so more than 256 unrelated edits do not fold them away.
+    #[test]
+    fn live_numbers_survive_more_than_256_unrelated_edits() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let installed = CUTOFF;
+        let mut app = playing_with_an_unevaluated_edit(directory.path(), installed, "4000");
+        let scene = app.scenes.current().id;
+        let rail = Rect::new(0, 0, 24, 1);
+
+        app.drag_knob(0, rail, 4);
+        let cutoff = installed.find("4000").expect("cutoff");
+        let cell = cutoff..cutoff + 4;
+        app.worker.wait_until_taken();
+        app.inflight.clear();
+        app.pending_evaluation = None;
+        let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            installed,
+            2,
+            &as_written(std::slice::from_ref(&cell)),
+        )
+        .expect("layout");
+        app.handle_control(StudioControlEvent::Layout(layout));
+
+        // Make 300 edits before `lpf(...)` without touching `live_numbers`.
+        for step in 0..300_u64 {
+            app.editor_mut()
+                .dispatch(
+                    Command::ReplaceRange {
+                        from: ByteOffset(0),
+                        to: ByteOffset(0),
+                        text: " ".into(),
+                    },
+                    HistoryMoment(10 + step),
+                    &mut MemoryClipboard::default(),
+                )
+                .expect("unrelated edit");
+        }
+        assert_eq!(
+            app.live_numbers_now(scene).len(),
+            1,
+            "live number survives >256 edits"
+        );
+        app.follow_slider_spans();
+        assert_eq!(app.sliders.len(), 1, "slider span survives >256 edits");
     }
 }

@@ -472,3 +472,418 @@ fn the_presets_of_a_plugin_call_write_the_score() {
         column.join("\n")
     );
 }
+
+/// Locate a rail in the knobs column by its label: returns `(start_x, end_x, y)`
+/// for its rail cells on screen.
+fn rail_geometry(studio: &mut Hermetic, label: &str) -> (u16, u16, u16) {
+    let rows = studio.rows();
+    let column = column_text(&rows);
+    let label_row = column
+        .iter()
+        .position(|row| {
+            let trimmed = row.trim_start_matches(['│', ' ']);
+            trimmed.starts_with(label)
+                && trimmed
+                    .get(label.len()..)
+                    .is_some_and(|rest| rest.starts_with(' '))
+        })
+        .unwrap_or_else(|| panic!("rail for {label:?}:\n{}", column.join("\n")));
+    let y = label_row as u16 + 1;
+    let width = rows[0].chars().count() as u16;
+    let start_x = rows[y as usize]
+        .chars()
+        .enumerate()
+        .skip(width as usize - 26)
+        .find(|(_, glyph)| matches!(glyph, '·' | '─' | '╌' | '█'))
+        .map(|(x, _)| x as u16)
+        .unwrap_or_else(|| panic!("rail start for {label:?}:\n{}", column.join("\n")));
+    let end_x = rows[y as usize]
+        .chars()
+        .enumerate()
+        .skip(width as usize - 26)
+        .filter(|(_, glyph)| matches!(glyph, '·' | '─' | '╌' | '█'))
+        .map(|(x, _)| x as u16)
+        .last()
+        .expect("rail end");
+    (start_x, end_x, y)
+}
+
+/// Inspect a rail row in the knobs column: returns `true` when the rail is live
+/// (solid `─`), `false` when it waits for an update (dashed `╌`). Also asserts
+/// that the label row never renders the removed `"not live"` text tag.
+fn rail_is_live(studio: &mut Hermetic, label: &str) -> bool {
+    let rows = studio.rows();
+    let column = column_text(&rows);
+    let label_row = column
+        .iter()
+        .position(|row| {
+            let trimmed = row.trim_start_matches(['│', ' ']);
+            trimmed.starts_with(label)
+                && trimmed
+                    .get(label.len()..)
+                    .is_some_and(|rest| rest.starts_with(' '))
+        })
+        .unwrap_or_else(|| panic!("rail for {label:?}:\n{}", column.join("\n")));
+    assert!(
+        !column[label_row].contains("not live"),
+        "the label row must not carry an inline 'not live' tag:\n{}",
+        column[label_row]
+    );
+    let rail = &column[label_row + 1];
+    let solid = rail.contains('─');
+    let dashed = rail.contains('╌');
+    assert!(
+        solid ^ dashed,
+        "rail for {label:?} should be strictly solid or dashed:\n{}",
+        column.join("\n")
+    );
+    solid
+}
+
+/// Drag a rail across several horizontal positions, pumping between moves so
+/// real worker layouts can land mid-gesture just as they do during live use.
+/// When `pause_mid_drag` is true, waits briefly mid-drag so the worker's
+/// reinstall layout lands before the drag continues.
+fn drag_rail(studio: &mut Hermetic, label: &str, fractions: &[f64], pause_mid_drag: bool) {
+    let (start_x, end_x, y) = rail_geometry(studio, label);
+    let span = f64::from(end_x.saturating_sub(start_x + 1).max(1));
+    let x_at = |frac: f64| start_x + 1 + (frac.clamp(0.0, 1.0) * span).round() as u16;
+    let first = x_at(fractions[0]);
+    studio.mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        first,
+        y,
+        KeyModifiers::NONE,
+    );
+    let mid = fractions.len() / 2;
+    for (step, &frac) in fractions[1..].iter().enumerate() {
+        if pause_mid_drag && step + 1 == mid {
+            studio.settle();
+        } else {
+            studio.pump();
+        }
+        studio.mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x_at(frac),
+            y,
+            KeyModifiers::NONE,
+        );
+    }
+    let last = x_at(*fractions.last().expect("at least one drag point"));
+    studio.mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        last,
+        y,
+        KeyModifiers::NONE,
+    );
+}
+
+/// Real-engine regression for issue #364: a multiline vsti + vst chain ending
+/// in `._pianoroll()` with auto-evaluate off must keep every knob live across
+/// multi-step mouse drags, rapid multi-knob switches, length-changing edits,
+/// and unevaluated edits to sibling entries, without showing `"not live"`.
+#[test]
+fn live_knobs_stay_live_on_a_vst_chain_with_pianoroll_and_rapid_drags() {
+    let mut studio = hermetic();
+    let (_folder, _presets) = fixture_with_presets();
+    let score = concat!(
+        "setcpm(120/4)\n",
+        "$: note(\"c3 e3 g3 b3\")\n",
+        ".vsti(\"Rustel Fixture Tone\", { gain: 0.702, brightness: 0.478 })\n",
+        ".vst(\"Rustel Fixture\", { gain: 0.372, beatgate: 0.46, delay: 0.348 })\n",
+        "._pianoroll()",
+    );
+    studio.chord("ctrl+a");
+    studio.paste(score);
+    studio.chord("ctrl+s");
+    studio.pump_until(
+        std::time::Duration::from_secs(20),
+        "the vst score plays",
+        |studio| studio.is_playing(),
+    );
+    studio.settle();
+    assert_eq!(studio.errors(), None, "score plays cleanly");
+
+    // Caret starts at end of `._pianoroll()`: move up one line into `.vst(...)`.
+    studio.press(KeyCode::Up, KeyModifiers::NONE);
+    studio.press(KeyCode::Left, KeyModifiers::NONE);
+    studio.press(KeyCode::Left, KeyModifiers::NONE);
+    open_knobs(&mut studio);
+    studio.pump_until(
+        std::time::Duration::from_secs(20),
+        "plugin knobs loaded",
+        |studio| {
+            let col = column_text(&studio.rows());
+            col.iter().any(|r| r.contains("knobs · vst"))
+                && col
+                    .iter()
+                    .any(|r| r.contains("delay") && r.contains("0.348"))
+        },
+    );
+
+    for label in ["gain", "beatgate", "delay"] {
+        assert!(
+            rail_is_live(&mut studio, label),
+            "{label} should start live:\n{}",
+            column_text(&studio.rows()).join("\n")
+        );
+    }
+
+    // Multi-step mouse drag on `delay` with a mid-drag settle so the real
+    // worker's reinstall layout lands right in the middle of the drag gesture.
+    drag_rail(&mut studio, "delay", &[0.45, 0.62, 0.50, 0.78], true);
+    studio.settle();
+    assert!(
+        !studio.score().contains("delay: 0.348"),
+        "delay updated in score:\n{}",
+        studio.score()
+    );
+    assert!(
+        !studio.status().contains("plays after an update"),
+        "delay drag stayed live: {}",
+        studio.status()
+    );
+    for label in ["gain", "beatgate", "delay"] {
+        assert!(
+            rail_is_live(&mut studio, label),
+            "{label} should stay live after dragging delay:\n{}",
+            column_text(&studio.rows()).join("\n")
+        );
+    }
+
+    // Rapidly drag the first key (`gain`, changing literal length) and
+    // immediately drag `beatgate` before waiting for `gain`'s reinstall.
+    drag_rail(&mut studio, "gain", &[1.0, 0.25, 0.5], false);
+    drag_rail(&mut studio, "beatgate", &[0.2, 0.7, 0.4], false);
+    studio.settle();
+    for label in ["gain", "beatgate", "delay"] {
+        assert!(
+            rail_is_live(&mut studio, label),
+            "{label} should stay live after rapid multi-knob drags:\n{}",
+            column_text(&studio.rows()).join("\n")
+        );
+    }
+
+    // Drag `delay` again after `gain` shrank to prove its slider span followed.
+    let before = studio.score();
+    drag_rail(&mut studio, "delay", &[0.22, 0.66], false);
+    studio.settle();
+    assert_ne!(studio.score(), before, "delay moved again");
+    assert!(
+        !studio.status().contains("plays after an update"),
+        "second delay drag stayed live: {}",
+        studio.status()
+    );
+    assert!(rail_is_live(&mut studio, "delay"));
+
+    // Move caret up into `.vsti("Rustel Fixture Tone", ...)` and verify both
+    // its knobs stay live across drags too.
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.press(KeyCode::Up, KeyModifiers::NONE);
+    studio.settle();
+    studio.pump_until(
+        std::time::Duration::from_secs(10),
+        "vsti knobs shown",
+        |studio| {
+            column_text(&studio.rows())
+                .iter()
+                .any(|r| r.contains("brightness"))
+        },
+    );
+    drag_rail(&mut studio, "gain", &[0.5, 0.35], true);
+    drag_rail(&mut studio, "brightness", &[0.8, 0.3], false);
+    studio.settle();
+    for label in ["gain", "brightness"] {
+        assert!(
+            rail_is_live(&mut studio, label),
+            "vsti {label} should stay live:\n{}",
+            column_text(&studio.rows()).join("\n")
+        );
+    }
+
+    // Manually edit one sibling parameter (`gain` in `.vst(...)`) without
+    // pressing Ctrl+S: `gain` should draw dashed (no `"not live"` text), while
+    // untouched siblings (`beatgate`, `delay`) stay solid and live.
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.press(KeyCode::Down, KeyModifiers::NONE);
+    studio.press(KeyCode::Home, KeyModifiers::NONE);
+    // Advance caret to the value after `gain: ` and type an extra digit.
+    let line = studio
+        .score()
+        .lines()
+        .find(|line| line.contains("Rustel Fixture\","))
+        .expect("vst line")
+        .to_owned();
+    let gain_val_col = line.find("gain: ").expect("gain") + "gain: ".len();
+    for _ in 0..gain_val_col {
+        studio.press(KeyCode::Right, KeyModifiers::NONE);
+    }
+    studio.type_text("0");
+    studio.settle();
+    assert!(
+        !rail_is_live(&mut studio, "gain"),
+        "manually edited sibling waits (dashed rail, no 'not live' tag)"
+    );
+    assert!(
+        rail_is_live(&mut studio, "beatgate"),
+        "untouched sibling stays live:\n{}",
+        column_text(&studio.rows()).join("\n")
+    );
+    assert!(
+        rail_is_live(&mut studio, "delay"),
+        "untouched later sibling stays live:\n{}",
+        column_text(&studio.rows()).join("\n")
+    );
+    assert_eq!(studio.errors(), None);
+}
+
+/// Real-engine regression with quantised launch (`2 cycles`) enabled:
+/// making a knob live bypasses launch quantisation, dragging an already-live
+/// knob during an armed quantised countdown preserves the dragged value when
+/// the launch lands, and the knob remains live afterward.
+#[test]
+fn live_knobs_survive_quantised_updates_and_countdown_drags() {
+    let mut studio = hermetic();
+    // Turn on 2-cycle launch quantisation via Settings (`off` -> `beat` -> `cycle` -> `2 cycles`).
+    studio.chord("ctrl+o");
+    for _ in 0..30 {
+        if studio.rows().iter().any(|row| row.contains("▸ launch on")) {
+            break;
+        }
+        studio.press(KeyCode::Down, KeyModifiers::NONE);
+    }
+    for _ in 0..6 {
+        if studio
+            .rows()
+            .iter()
+            .any(|row| row.contains("▸ launch on") && row.contains("2 cycles"))
+        {
+            break;
+        }
+        studio.press(KeyCode::Right, KeyModifiers::NONE);
+    }
+    assert!(
+        studio
+            .rows()
+            .iter()
+            .any(|row| row.contains("▸ launch on") && row.contains("2 cycles")),
+        "launch on set to 2 cycles:\n{}",
+        studio.rows().join("\n")
+    );
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.settle();
+
+    let score = "setcpm(60)\n$: note(\"c3 e3\").s(\"sine\").lpf(4000).gain(0.5)\n._pianoroll()";
+    studio.chord("ctrl+a");
+    studio.paste(score);
+    studio.chord("ctrl+s");
+    studio.pump_until(
+        std::time::Duration::from_secs(10),
+        "score starts playing",
+        |studio| studio.is_playing(),
+    );
+    studio.settle();
+
+    // Place caret inside `.lpf(4000)`.
+    studio.press(KeyCode::Up, KeyModifiers::NONE);
+    studio.press(KeyCode::Home, KeyModifiers::NONE);
+    let line = studio
+        .score()
+        .lines()
+        .find(|line| line.contains(".lpf(4000)"))
+        .expect("lpf line")
+        .to_owned();
+    let lpf_col = line.find("4000").expect("4000");
+    for _ in 0..lpf_col {
+        studio.press(KeyCode::Right, KeyModifiers::NONE);
+    }
+    open_knobs(&mut studio);
+    studio.settle();
+    assert!(rail_is_live(&mut studio, "frequency"));
+
+    // First drag makes `lpf` live in-place despite launch quantisation.
+    drag_rail(&mut studio, "frequency", &[0.3, 0.55], true);
+    studio.settle();
+    assert!(
+        rail_is_live(&mut studio, "frequency"),
+        "lpf stays live under quantised launch:\n{}",
+        column_text(&studio.rows()).join("\n")
+    );
+    assert!(!studio.score().contains("lpf(4000)"));
+
+    // Edit the score (`e3` -> `g3`) and press Ctrl+S to arm a quantised launch,
+    // then immediately drag `lpf` while the launch is armed.
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.press(KeyCode::Home, KeyModifiers::NONE);
+    let e3_col = studio
+        .score()
+        .lines()
+        .find(|line| line.contains("c3 e3"))
+        .expect("note line")
+        .find("e3")
+        .expect("e3");
+    for _ in 0..e3_col {
+        studio.press(KeyCode::Right, KeyModifiers::NONE);
+    }
+    studio.press(KeyCode::Delete, KeyModifiers::NONE);
+    studio.type_text("g");
+    // Move caret back into `.lpf(...)` before pressing Ctrl+S.
+    let updated_line = studio
+        .score()
+        .lines()
+        .find(|line| line.contains(".lpf("))
+        .expect("lpf line")
+        .to_owned();
+    let lpf_now = updated_line.find(".lpf(").expect("lpf") + 5;
+    studio.press(KeyCode::Home, KeyModifiers::NONE);
+    for _ in 0..lpf_now {
+        studio.press(KeyCode::Right, KeyModifiers::NONE);
+    }
+    studio.chord("ctrl+s");
+    studio.pump_until(
+        std::time::Duration::from_secs(2),
+        "quantised update armed before countdown drag",
+        |studio| {
+            studio
+                .rows()
+                .iter()
+                .take(3)
+                .any(|row| row.contains(" in ") || row.contains('»'))
+        },
+    );
+    // Drag `frequency` while the quantised update is armed.
+    drag_rail(&mut studio, "frequency", &[0.75, 0.85], false);
+    let after_countdown_drag = studio.score();
+
+    // Wait for the 2-cycle quantised launch to land (<= 2s at 60 cpm).
+    studio.pump_until(
+        std::time::Duration::from_secs(8),
+        "quantised launch settles",
+        |studio| {
+            !studio.rows().iter().take(3).any(|row| row.contains(" in "))
+                && !studio.status().contains("evaluating")
+        },
+    );
+    studio.settle();
+
+    assert_eq!(
+        studio.score(),
+        after_countdown_drag,
+        "countdown drag value stays intact"
+    );
+    assert!(
+        rail_is_live(&mut studio, "frequency"),
+        "lpf remains live after quantised launch lands:\n{}",
+        column_text(&studio.rows()).join("\n")
+    );
+    // One more drag confirms it still moves live cleanly.
+    drag_rail(&mut studio, "frequency", &[0.4, 0.25], false);
+    studio.settle();
+    assert!(
+        !studio.status().contains("plays after an update"),
+        "post-launch drag stayed live: {}",
+        studio.status()
+    );
+    assert!(rail_is_live(&mut studio, "frequency"));
+    assert_eq!(studio.errors(), None);
+}

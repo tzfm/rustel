@@ -221,4 +221,50 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn numbers_on_a_chain_before_a_visual_widget_still_go_live() {
+        let source = "$: n(0)\n.vsti(\"diva\", { output: 0.702 })\n.vst(\"ott\", { depth: 0.348 })\n._pianoroll({ labels: 1 })";
+        let output = range_of(source, "0.702");
+        let depth = range_of(source, "0.348");
+        let labels = range_of(source, "1");
+        let result = transpile(
+            source,
+            &TranspileOptions {
+                add_return: false,
+                default_widget_methods: true,
+                live_numbers: vec![output.clone(), depth.clone(), labels],
+                ..TranspileOptions::default()
+            },
+        );
+        let live: Vec<_> = result
+            .widgets
+            .iter()
+            .filter(|widget| widget.widget_type == LIVE_NUMBER_WIDGET)
+            .collect();
+        assert_eq!(live.len(), 2, "{}", result.output);
+        assert_eq!((live[0].from, live[0].to), (output.start, output.end));
+        assert_eq!((live[1].from, live[1].to), (depth.start, depth.end));
+        assert!(
+            result.output.contains(&format!(
+                "output: sliderWithID('{}', 0.702)",
+                live_number_id(output)
+            )),
+            "{}",
+            result.output
+        );
+        assert!(
+            result.output.contains(&format!(
+                "depth: sliderWithID('{}', 0.348)",
+                live_number_id(depth)
+            )),
+            "{}",
+            result.output
+        );
+        assert!(
+            result.output.contains("labels: 1"),
+            "painter arguments stay as written: {}",
+            result.output
+        );
+    }
 }

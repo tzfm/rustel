@@ -541,6 +541,8 @@ mod tests {
                 launch: Launch::Now,
                 rewind: false,
                 record: true,
+                live_reinstall: false,
+                live_numbers: None,
             };
             let pending = request(2);
             app.inflight.insert(1, request(1));
@@ -919,6 +921,8 @@ mod tests {
                         launch: Launch::Now,
                         rewind: false,
                         record: true,
+                        live_reinstall: false,
+                        live_numbers: None,
                     },
                 );
                 app.handle_evaluation(EvaluationOutcome {

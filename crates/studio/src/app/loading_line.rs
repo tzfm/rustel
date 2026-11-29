@@ -325,6 +325,8 @@ mod tests {
                     launch: Launch::Now,
                     rewind: false,
                     record: true,
+                    live_reinstall: false,
+                    live_numbers: None,
                 },
             );
             loading(&mut app, Some(cue(0, 1, true)), Duration::ZERO);
@@ -356,6 +358,8 @@ mod tests {
                         launch: Launch::Now,
                         rewind: false,
                         record: true,
+                        live_reinstall: false,
+                        live_numbers: None,
                     },
                 );
                 app.evaluating_since = Some(Instant::now());

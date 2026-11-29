@@ -26,9 +26,6 @@ pub const KNOBS_WIDTH: u16 = 26;
 /// The least rows the column draws: a title, a rail, and two hint rows.
 pub const KNOBS_HEIGHT: u16 = 6;
 
-/// The word a rail that waits for an update carries beside its reading.
-const WAITS_TAG: &str = "not live";
-
 /// The rows one knob takes: its name and reading, then its rail.
 const KNOB_ROWS: u16 = 2;
 
@@ -715,19 +712,6 @@ impl KnobsView<'_> {
             usize::from(area.right() - x),
             style(if on { theme.accent } else { theme.muted }),
         );
-        // A rail that waits for an update says so between its name and its
-        // reading, where the row has room for the word.
-        let label = knob.label.chars().count() as u16;
-        let tag_x = x.saturating_sub(WAITS_TAG.len() as u16 + 1);
-        if knob.waits && tag_x > area.x + label {
-            buffer.set_stringn(
-                tag_x,
-                area.y,
-                WAITS_TAG,
-                WAITS_TAG.len(),
-                style(theme.muted).add_modifier(Modifier::ITALIC),
-            );
-        }
     }
 
     fn draw_rail(
@@ -907,11 +891,11 @@ mod tests {
         assert_eq!(rail_cell(rail, false, Some(0.0)), 0);
     }
 
-    /// A rail that waits for an update says "not live" beside its reading,
-    /// on a dashed rail. A live rail says neither. The title says when the
-    /// fine lock is on.
+    /// A rail that waits for an update draws a dashed rail without an inline
+    /// text tag. A live rail draws a solid rail. The title says when the fine
+    /// lock is on.
     #[test]
-    fn a_waiting_rail_says_it_is_not_live() {
+    fn a_waiting_rail_draws_dashed_without_an_inline_tag() {
         let knob = |waits| Knob {
             label: "segments".into(),
             place: KnobPlace::Argument(0),
@@ -951,7 +935,7 @@ mod tests {
                     .map(|x| buffer[(x, y)].symbol().to_owned())
                     .collect::<String>()
             };
-            assert_eq!(row(1).contains("not live"), waits, "{}", row(1));
+            assert!(!row(1).contains("not live"), "{}", row(1));
             assert_eq!(row(2).contains('╌'), waits, "{}", row(2));
             assert_eq!(row(0).contains("· fine"), waits, "the lock: {}", row(0));
         }
