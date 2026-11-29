@@ -45,6 +45,7 @@ mod loading;
 use loading::*;
 mod lookup;
 pub use lookup::closest_note_key;
+pub(crate) use lookup::strip_bank_prefix;
 use lookup::*;
 mod manifests;
 pub use cache::{

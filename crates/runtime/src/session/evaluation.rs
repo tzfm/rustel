@@ -2626,10 +2626,9 @@ mod tests {
             assert!(library.knows_sound("kick"));
             assert!(check.eval_error.is_none(), "{check:?}");
             assert!(
-                check
-                    .diagnostics
-                    .iter()
-                    .any(|diagnostic| diagnostic.message == "unknown sound \"kik\""),
+                check.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.message == "unknown sound \"kik\" - did you mean \"kick\"?"
+                }),
                 "{check:?}"
             );
             assert!(!check.is_ok());

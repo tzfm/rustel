@@ -68,6 +68,30 @@ pub(super) fn lookup<T>(
     Some(take(Named::Bank(bank)))
 }
 
+/// Visit every unambiguous local filename stem [`lookup`] can resolve.
+pub(super) fn visit_names(shared: &Shared, mut visit: impl FnMut(&str)) {
+    let custom = shared.custom_file_names.read().expect("custom filenames");
+    let global = shared.global_file_names.read().expect("global filenames");
+    for (name, custom_bank) in custom.iter() {
+        let Some(a) = custom_bank else {
+            continue;
+        };
+        let unambiguous = match global.get(name) {
+            None => true,
+            Some(Some(b)) => same_file(a, b),
+            Some(None) => false,
+        };
+        if unambiguous {
+            visit(name);
+        }
+    }
+    for (name, global_bank) in global.iter() {
+        if global_bank.is_some() && !custom.contains_key(name) {
+            visit(name);
+        }
+    }
+}
+
 fn read_order(folder: &Path) -> Result<Order, String> {
     let path = folder.join(ORDER_FILE);
     let meta = match std::fs::symlink_metadata(&path) {

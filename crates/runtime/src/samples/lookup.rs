@@ -368,6 +368,100 @@ impl SampleLibrary {
     pub fn knows(&self, s: &str) -> bool {
         self.look_up(s, |_| ()).is_some()
     }
+
+    /// Visit every sound name [`Self::knows_sound`] can play without a bank:
+    /// sample banks, General MIDI fonts, unambiguous local filenames, and
+    /// native synths.
+    pub(crate) fn visit_sound_names(&self, mut visit: impl FnMut(&str)) {
+        self.visit_library_keys(&mut visit);
+        local_names::visit_names(&self.shared, &mut visit);
+        for &synth in rustel_voice::NATIVE_SYNTH_SOUNDS {
+            visit(synth);
+        }
+    }
+
+    /// Visit every sound name playable under at least one of `banks`
+    /// (`{bank}_{sound}`, matched without regard to case) plus native synths.
+    pub(crate) fn visit_bank_sound_names(&self, banks: &[String], mut visit: impl FnMut(&str)) {
+        let folded: Vec<String> = banks.iter().map(|bank| bank.to_lowercase()).collect();
+        let mut emit = |known: &str| {
+            for bank in &folded {
+                if let Some(sound) = strip_bank_prefix(known, bank) {
+                    visit(sound);
+                }
+            }
+        };
+        self.visit_library_keys(&mut emit);
+        local_names::visit_names(&self.shared, &mut emit);
+        for &synth in rustel_voice::NATIVE_SYNTH_SOUNDS {
+            visit(synth);
+        }
+    }
+
+    /// Visit every bank family prefix [`Self::knows_bank`] recognizes: every
+    /// non-empty prefix before `_` in a sample bank or General MIDI key.
+    pub(crate) fn visit_bank_names(&self, mut visit: impl FnMut(&str)) {
+        self.visit_library_keys(|known| {
+            for (at, _) in known.match_indices('_') {
+                if at > 0 && at + 1 < known.len() {
+                    visit(&known[..at]);
+                }
+            }
+        });
+    }
+
+    fn visit_library_keys(&self, mut visit: impl FnMut(&str)) {
+        for key in self.custom.read().expect("custom banks").keys() {
+            visit(key);
+        }
+        for key in self.global.read().expect("global banks").keys() {
+            visit(key);
+        }
+        for key in self.gm.keys() {
+            visit(key);
+        }
+        for key in self.banks.read().expect("default banks").keys() {
+            visit(key);
+        }
+    }
+}
+
+/// The sound suffix of `known` under `bank_lower` (`{bank}_{sound}` matched
+/// without regard to case), or `None` when `known` does not belong to it.
+pub(crate) fn strip_bank_prefix<'a>(known: &'a str, bank_lower: &str) -> Option<&'a str> {
+    if bank_lower.is_empty() {
+        return None;
+    }
+    if bank_lower.is_ascii() {
+        let prefix_len = bank_lower.len();
+        let bytes = known.as_bytes();
+        if bytes.len() <= prefix_len + 1 || bytes[prefix_len] != b'_' {
+            return None;
+        }
+        if !bytes[..prefix_len].eq_ignore_ascii_case(bank_lower.as_bytes()) {
+            return None;
+        }
+        return Some(&known[prefix_len + 1..]);
+    }
+    let mut target = bank_lower.chars();
+    let mut chars = known.char_indices();
+    while let Some(expected) = target.next() {
+        let (_, actual) = chars.next()?;
+        let mut lowered = actual.to_lowercase();
+        if lowered.next() != Some(expected) {
+            return None;
+        }
+        for extra in lowered {
+            if target.next() != Some(extra) {
+                return None;
+            }
+        }
+    }
+    let (underscore_at, '_') = chars.next()? else {
+        return None;
+    };
+    let rest = &known[underscore_at + 1..];
+    (!rest.is_empty()).then_some(rest)
 }
 
 #[cfg(test)]

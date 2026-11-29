@@ -483,7 +483,9 @@ fn lint_with_scan(
                             // strudel.cc.
                             let without = library.banks_missing_sound(head, &banks);
                             if without.len() == banks.len() {
-                                return refusal(format!("unknown sound \"{head}\""));
+                                return refusal(unknown_sound_message(
+                                    head, library, &banks, &map_names,
+                                ));
                             }
                             if !without.is_empty() {
                                 let plays_from = banks
@@ -501,7 +503,7 @@ fn lint_with_scan(
                                 ));
                             }
                         } else if !library.knows_sound(head) {
-                            return refusal(format!("unknown sound \"{head}\""));
+                            return refusal(unknown_sound_message(head, library, &[], &map_names));
                         }
                         let index = word.split(':').nth(1)?;
                         // `bd:1ssd` is not a sample number, and the engine would
@@ -538,7 +540,7 @@ fn lint_with_scan(
                 "bank" if registers_samples => None,
                 "bank" => sounds
                     .filter(|library| !library.knows_bank(head))
-                    .map(|_| format!("unknown bank \"{head}\"")),
+                    .map(|library| unknown_bank_message(head, library)),
                 // The LFO shapes the voice refuses by name: a word that is not
                 // one of them silences the voice when it plays, so it is an
                 // error now. A number picks a shape by its index.
@@ -1216,24 +1218,193 @@ fn check_midi_port(
     });
 }
 
+fn unknown_sound_message(
+    head: &str,
+    library: &SampleLibrary,
+    banks: &[String],
+    map_names: &[String],
+) -> String {
+    let mut matcher = ClosestOwned::new(head);
+    if banks.is_empty() {
+        library.visit_sound_names(|name| matcher.consider(name));
+        for name in map_names {
+            matcher.consider(name);
+        }
+    } else {
+        library.visit_bank_sound_names(banks, |name| matcher.consider(name));
+        if !map_names.is_empty() {
+            for bank in banks {
+                let bank_lower = bank.to_lowercase();
+                for name in map_names {
+                    if let Some(sound) = crate::samples::strip_bank_prefix(name, &bank_lower) {
+                        matcher.consider(sound);
+                    }
+                }
+            }
+        }
+    }
+    match matcher.finish() {
+        Some(near) => format!("unknown sound \"{head}\" - did you mean \"{near}\"?"),
+        None => format!("unknown sound \"{head}\""),
+    }
+}
+
+fn unknown_bank_message(head: &str, library: &SampleLibrary) -> String {
+    let mut matcher = ClosestOwned::new(head);
+    library.visit_bank_names(|name| matcher.consider(name));
+    match matcher.finish() {
+        Some(near) => format!("unknown bank \"{head}\" - did you mean \"{near}\"?"),
+        None => format!("unknown bank \"{head}\""),
+    }
+}
+
+/// Reusable bounded OSA edit-distance search for [`closest`] and the streaming
+/// sound and bank matchers.
+struct ClosestSearch {
+    word: Vec<char>,
+    allowed: usize,
+    candidate: Vec<char>,
+    prev2: Vec<usize>,
+    prev1: Vec<usize>,
+    curr: Vec<usize>,
+}
+
+impl ClosestSearch {
+    fn new(word: &str) -> Self {
+        let word: Vec<char> = word.to_lowercase().chars().collect();
+        let allowed = (word.len() / 3).max(1);
+        Self {
+            word,
+            allowed,
+            candidate: Vec::new(),
+            prev2: Vec::new(),
+            prev1: Vec::new(),
+            curr: Vec::new(),
+        }
+    }
+
+    /// Edit distance to `name` when it lies in `1..=limit`, else `None`.
+    fn distance_within(&mut self, name: &str, limit: usize) -> Option<usize> {
+        if name.is_ascii() && name.len().abs_diff(self.word.len()) > limit {
+            return None;
+        }
+        self.candidate.clear();
+        if name.is_ascii() {
+            self.candidate
+                .extend(name.bytes().map(|b| char::from(b.to_ascii_lowercase())));
+        } else {
+            self.candidate.extend(name.to_lowercase().chars());
+        }
+        let n = self.candidate.len();
+        let m = self.word.len();
+        if m.abs_diff(n) > limit {
+            return None;
+        }
+        let cols = n + 1;
+        self.prev2.clear();
+        self.prev2.resize(cols, 0);
+        self.prev1.clear();
+        self.prev1.extend(0..cols);
+        self.curr.clear();
+        self.curr.resize(cols, 0);
+        let mut prev1_min = 0usize;
+        for i in 1..=m {
+            self.curr[0] = i;
+            let mut row_min = i;
+            let left_ch = self.word[i - 1];
+            for j in 1..=n {
+                let right_ch = self.candidate[j - 1];
+                let cost = usize::from(left_ch != right_ch);
+                let mut best = (self.prev1[j] + 1)
+                    .min(self.curr[j - 1] + 1)
+                    .min(self.prev1[j - 1] + cost);
+                if i > 1
+                    && j > 1
+                    && left_ch == self.candidate[j - 2]
+                    && self.word[i - 2] == right_ch
+                {
+                    best = best.min(self.prev2[j - 2] + 1);
+                }
+                self.curr[j] = best;
+                row_min = row_min.min(best);
+            }
+            // Row `i + 1` reads `curr` with cost >= 0 and `prev1` with cost +1
+            // (transposition), so once both rows exceed `limit` no later cell
+            // can reach `<= limit`.
+            if row_min > limit && prev1_min >= limit {
+                return None;
+            }
+            prev1_min = row_min;
+            std::mem::swap(&mut self.prev2, &mut self.prev1);
+            std::mem::swap(&mut self.prev1, &mut self.curr);
+        }
+        let distance = self.prev1[n];
+        (distance > 0 && distance <= limit).then_some(distance)
+    }
+}
+
+struct ClosestOwned {
+    search: ClosestSearch,
+    best: Option<(usize, String)>,
+}
+
+impl ClosestOwned {
+    fn new(word: &str) -> Self {
+        Self {
+            search: ClosestSearch::new(word),
+            best: None,
+        }
+    }
+
+    fn consider(&mut self, name: &str) {
+        if self.best.as_ref().is_some_and(|(_, best)| best == name) {
+            return;
+        }
+        let limit = self.best.as_ref().map_or(self.search.allowed, |(d, _)| *d);
+        let Some(distance) = self.search.distance_within(name, limit) else {
+            return;
+        };
+        let better = match &self.best {
+            None => true,
+            Some((best_distance, best_name)) => {
+                (distance, name.len(), name) < (*best_distance, best_name.len(), best_name.as_str())
+            }
+        };
+        if better {
+            match &mut self.best {
+                Some((best_distance, best_name)) => {
+                    *best_distance = distance;
+                    best_name.clear();
+                    best_name.push_str(name);
+                }
+                None => self.best = Some((distance, name.to_owned())),
+            }
+        }
+    }
+
+    fn finish(self) -> Option<String> {
+        self.best.map(|(_, name)| name)
+    }
+}
+
 /// The name closest to `word` among `names`, when one is close enough to
 /// be a typing slip and not a different word: at most one edit for a short
 /// word, and one edit per three characters for a longer one.
 pub fn closest<'a>(word: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let word = word.to_lowercase();
-    let allowed = (word.chars().count() / 3).max(1);
-    names
-        .filter_map(|name| {
-            let distance = edit_distance(&word, &name.to_lowercase());
-            (distance <= allowed && distance > 0).then_some((distance, name))
-        })
-        .min_by(|left, right| {
-            left.0
-                .cmp(&right.0)
-                .then_with(|| left.1.len().cmp(&right.1.len()))
-                .then_with(|| left.1.cmp(right.1))
-        })
-        .map(|(_, name)| name)
+    let mut search = ClosestSearch::new(word);
+    let mut best: Option<(usize, &'a str)> = None;
+    for name in names {
+        let limit = best.map_or(search.allowed, |(distance, _)| distance);
+        let Some(distance) = search.distance_within(name, limit) else {
+            continue;
+        };
+        if best.is_none_or(|(best_distance, best_name)| {
+            (distance, name.len(), name) < (best_distance, best_name.len(), best_name)
+        }) {
+            best = Some((distance, name));
+        }
+    }
+    best.map(|(_, name)| name)
 }
 
 /// Edits between two words, a swap of neighbours counting as one.
@@ -4193,7 +4364,10 @@ $: keys(".5").filterValues(x => x.log()).s("hh:4")"#;
         // and nothing else, and the eval says so instead of vouching.
         let diagnostics = checked("s(\"bd:3 hh sine\").bank(\"RolandTR909\")");
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(diagnostics[0].message, "unknown sound \"bd\"");
+        assert_eq!(
+            diagnostics[0].message,
+            "unknown sound \"bd\" - did you mean \"sbd\"?"
+        );
         let diagnostics = checked("s(\"bd abcde\")");
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(diagnostics[0].message, "unknown sound \"abcde\"");
@@ -4251,7 +4425,10 @@ $: keys(".5").filterValues(x => x.log()).s("hh:4")"#;
         // A voice no machine holds never sounds: the refusal it always was.
         let diagnostics = machines("s(\"sh\").bank(\"BossDR110 AkaiXR10\")");
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(diagnostics[0].message, "unknown sound \"sh\"");
+        assert_eq!(
+            diagnostics[0].message,
+            "unknown sound \"sh\" - did you mean \"sd\"?"
+        );
         // Both machines hold `sd`, so it is valid. The engine wraps an
         // out-of-range number (`sound_index`), so `sd:1` plays on both;
         // the machine with the most samples judges the number.
@@ -4272,7 +4449,10 @@ $: keys(".5").filterValues(x => x.log()).s("hh:4")"#;
         );
         let diagnostics = machines("s(\"sh\").bank(\"bossdr110 AKAIxr10\")");
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(diagnostics[0].message, "unknown sound \"sh\"");
+        assert_eq!(
+            diagnostics[0].message,
+            "unknown sound \"sh\" - did you mean \"sd\"?"
+        );
 
         // A bank the General MIDI names alone carry is a bank all the same:
         // the voice builds `gm_pad_halo` out of `halo` and `gm_pad`.
@@ -4281,7 +4461,22 @@ $: keys(".5").filterValues(x => x.log()).s("hh:4")"#;
         assert!(fonts("s(\"halo choir\").bank(\"gm_pad\")").is_empty());
         let diagnostics = fonts("s(\"halo\").bank(\"gm_pads\")");
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(diagnostics[0].message, "unknown bank \"gm_pads\"");
+        assert_eq!(
+            diagnostics[0].message,
+            "unknown bank \"gm_pads\" - did you mean \"gm_pad\"?"
+        );
+        let diagnostics = fonts("s(\"gm_acoustic_bass,gm_synth_bass\")");
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(
+            diagnostics[0].message,
+            "unknown sound \"gm_synth_bass\" - did you mean \"gm_synth_bass_1\"?"
+        );
+        let diagnostics = fonts("s(\"superswa\")");
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(
+            diagnostics[0].message,
+            "unknown sound \"superswa\" - did you mean \"supersaw\"?"
+        );
     }
 
     /// A score that brings its own samples is held to them once they are
@@ -4301,7 +4496,10 @@ $: keys(".5").filterValues(x => x.log()).s("hh:4")"#;
             Some(&library),
         );
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(diagnostics[0].message, "unknown sound \"b\"");
+        assert_eq!(
+            diagnostics[0].message,
+            "unknown sound \"b\" - did you mean \"bd\"?"
+        );
         // A map that has not arrived, a spec only built from a known one,
         // or a map the checker cannot read back: the names stay the score's.
         for score in [
@@ -4320,6 +4518,16 @@ $: keys(".5").filterValues(x => x.log()).s("hh:4")"#;
         );
         assert_eq!(object_form.len(), 1, "{object_form:?}");
         assert_eq!(object_form[0].message, "unknown sound \"swpad\"");
+        let object_typo = lint(
+            "samples({kick: 'k.wav'}, 'https://x/')\n$: s(\"kik\")",
+            false,
+            Some(&library),
+        );
+        assert_eq!(object_typo.len(), 1, "{object_typo:?}");
+        assert_eq!(
+            object_typo[0].message,
+            "unknown sound \"kik\" - did you mean \"kick\"?"
+        );
         // A map this text cannot read leaves the names alone.
         let opaque = lint(
             "const banks = {}; samples(banks)\n$: s(\"swpad\")",
