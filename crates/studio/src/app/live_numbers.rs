@@ -868,6 +868,7 @@ impl App {
             return;
         };
         let mut owed = Vec::new();
+        let mut has_moved = false;
         for number in self.live_numbers_now(scene) {
             let Some(moved) = number.moved else {
                 continue;
@@ -875,6 +876,7 @@ impl App {
             let Some(span) = self.sliders.iter().find(|span| span.id == number.id) else {
                 continue;
             };
+            has_moved = true;
             let needs_send = moved != span.value;
             if needs_send {
                 // Both `owed` and `moved_slider_values` own the control id.
@@ -889,8 +891,11 @@ impl App {
                 span.value = value;
             }
             self.owe_slider(id, value, false);
+        }
+        if has_moved {
             // A move made before its cell existed goes on the tape once the
-            // cell plays it. A move handed to its cell armed the tape then.
+            // cell plays it, including when the reinstall seeded the cell with
+            // that value directly. `record_sounding_sliders` skips duplicates.
             self.slider_tape_due = Some(Instant::now() + TAPE_GESTURE_SETTLE);
         }
         self.flush_pending_sliders();
@@ -1919,5 +1924,44 @@ mod tests {
         );
         app.follow_slider_spans();
         assert_eq!(app.sliders.len(), 1, "slider span survives >256 edits");
+    }
+
+    /// When a live-number reinstall seeds the new cell with the rail's moved
+    /// value directly, `span.value == moved` on landing; `sync_live_numbers`
+    /// still arms `slider_tape_due` so the settled move reaches the tape.
+    #[test]
+    fn first_live_knob_move_arms_tape_when_reinstall_seeds_moved_value() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let installed = CUTOFF;
+        let mut app = playing_with_an_unevaluated_edit(directory.path(), installed, "4000");
+        let scene = app.scenes.current().id;
+        let rail = Rect::new(0, 0, 24, 1);
+
+        app.drag_knob(0, rail, 4);
+        let moved = app.live_numbers_now(scene)[0]
+            .moved
+            .expect("the rail recorded the move");
+        assert!(app.slider_tape_due.is_none());
+
+        let cutoff = installed.find("4000").expect("cutoff");
+        let cell = cutoff..cutoff + 4;
+        app.worker.wait_until_taken();
+        app.inflight.clear();
+        app.pending_evaluation = None;
+        let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            installed,
+            2,
+            &[EngineLiveNumber {
+                literal: cell,
+                value: Some(moved),
+            }],
+        )
+        .expect("layout");
+        app.handle_control(StudioControlEvent::Layout(layout));
+
+        assert!(
+            app.slider_tape_due.is_some(),
+            "first live knob move arms the tape even when the layout starts at the moved value"
+        );
     }
 }
