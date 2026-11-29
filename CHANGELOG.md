@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v0.1.11
+
+- Faster audio DSP rendering, reverb impulse generation, and filter/supersaw paths with lower memory use (~8 MiB less RAM).
+- Studio **Edit ▸ Copy with prebakes** (and bindable `copy-with-prebakes` action) copies the active score with only the built-in extensions, global prebakes, and local prebakes it uses inlined for sharing.
+- Added top-level `each(transform)` to apply a transform to every lane before stacking and running `all()`.
+- Unknown sound and bank lint errors suggest the closest known name (`did you mean ...?`). Fuzzy search matches mid-name queries (3+ letters), and scale search ranks by scale name rather than tonic.
+- Fixed: live knobs stay live on patterns ending with inline visualizers (`._pianoroll()`, `._scope()`), during rapid multi-knob drags and quantised launch countdowns, and across sibling VST/VSTi parameters; removed the `"not live"` text label in favour of the dashed rail.
+
 ## v0.1.10
 
 - Faster score evaluation, live edits, and pattern querying with lower memory use. `rustel bench` reports engine tier, CPU time, allocations, and memory.
