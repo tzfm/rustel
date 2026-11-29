@@ -396,6 +396,8 @@ const EDGES: &[&str] = &[
     "all(pianoroll)",
     "all(pianoroll({ labels: 1 }))",
     "all(x => x.room(0.5))",
+    "each(s(\"bd\")._scope())",
+    "each(x => x.fast(2))",
     "samples('x')",
     "s(\"bd\").midi()",
     "arrange([1, s(\"bd\")])",

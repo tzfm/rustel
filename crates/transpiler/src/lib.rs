@@ -1353,7 +1353,7 @@ pub fn call_form(name: &str) -> CallForm {
         });
         let mut named: Vec<_> = other
             .chain(widgets)
-            .chain([("all", CallForm::Page)])
+            .chain([("all", CallForm::Page), ("each", CallForm::Page)])
             .collect();
         named.sort_unstable_by_key(|(name, _)| *name);
         named.dedup_by_key(|(name, _)| *name);

@@ -16,6 +16,8 @@ const TAGS: usize = 5;
 const MUTED: usize = 6;
 /// The pattern of the last `.q()`, for the lane call after it. See `quiet`.
 const QUIET: usize = 7;
+/// The transform of the last `each`, for every lane before the stack. See `finish`.
+const EACH_TRANSFORM: usize = 8;
 
 fn bare_object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {
     let object = rquickjs::Object::new(ctx.clone())?;
@@ -33,6 +35,15 @@ fn all<'js>(
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     let state = state(&ctx)?;
     state.set(ALL_TRANSFORM, common::argument(&ctx, &args.0, 0))?;
+    state.get(SILENCE)
+}
+
+fn each<'js>(
+    ctx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let state = state(&ctx)?;
+    state.set(EACH_TRANSFORM, common::argument(&ctx, &args.0, 0))?;
     state.get(SILENCE)
 }
 
@@ -127,12 +138,13 @@ fn reset<'js>(ctx: Ctx<'js>) -> rquickjs::Result<()> {
     state.set(MUTED, bare_object(&ctx)?)?;
     state.set(QUIET, common::undefined(&ctx))?;
     state.set(ANONYMOUS_INDEX, 0_u32)?;
-    state.set(ALL_TRANSFORM, rquickjs::Value::new_null(ctx))
+    state.set(ALL_TRANSFORM, rquickjs::Value::new_null(ctx.clone()))?;
+    state.set(EACH_TRANSFORM, rquickjs::Value::new_null(ctx))
 }
 
 /// The REPL's `hush()`: drops every lane collected so far, muted lanes too,
-/// and the `all` transform, and returns silence. Lanes collected after the
-/// call still play.
+/// and the `all` and `each` transforms, and returns silence. Lanes collected
+/// after the call still play.
 fn hush<'js>(ctx: Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
     reset(ctx.clone())?;
     state(&ctx)?.get(SILENCE)
@@ -195,16 +207,50 @@ fn tagged_value(value: &Value, tag: &str) -> Option<Value> {
     Some(Value::Object(controls))
 }
 
+fn read_transform<'js>(
+    ctx: &Ctx<'js>,
+    state: &rquickjs::Array<'js>,
+    slot: usize,
+    name: &str,
+) -> rquickjs::Result<Option<Function<'js>>> {
+    let transform: rquickjs::Value = state.get(slot)?;
+    if rquickjs::Coerced::<bool>::from_js(ctx, transform.clone())?.0 {
+        let error = || throw_type_error(ctx, &format!("{name} transform is not a function"));
+        Ok(Some(transform.into_function().ok_or_else(error)?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn apply_transform<'js>(
+    ctx: &Ctx<'js>,
+    transform: &Function<'js>,
+    pattern: rquickjs::Value<'js>,
+    name: &str,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let result: rquickjs::Value = transform.call((pattern,))?;
+    // Undefined would read as a score with no pattern and play silence.
+    if result.is_undefined() {
+        return Err(throw_type_error(
+            ctx,
+            &format!("{name} transform returned undefined, not a pattern"),
+        ));
+    }
+    Ok(result)
+}
+
 /// The shadow of a score when its evaluation ran a plugin call: the lanes
-/// that do not play, each with its tag, through the `all` transform. The
-/// transform runs a second time here, in `scope`, the plugin scope before
-/// its first run. A note then has the bindings it has when it plays. The
-/// console lines of the second run go, and a throw drops the shadow.
+/// that do not play, each through the `each` transform and with its tag,
+/// stacked through the `all` transform. The transforms run a second time
+/// here, in `scope`, the plugin scope before their first run. A note then
+/// has the bindings it has when it plays. The console lines of the second
+/// run go, and a throw drops the shadow.
 fn shadow_of<'js>(
     ctx: &Ctx<'js>,
     state: &rquickjs::Array<'js>,
     lanes: Vec<(String, rquickjs::Value<'js>)>,
-    transform: Option<&Function<'js>>,
+    each: Option<&Function<'js>>,
+    all: Option<&Function<'js>>,
     scope: Option<PluginScope>,
     logs: &RefCell<Vec<String>>,
 ) -> rquickjs::Result<Option<rquickjs::Class<'js, NativePatternWrapper<'js>>>> {
@@ -215,12 +261,16 @@ fn shadow_of<'js>(
     let build = || -> rquickjs::Result<rquickjs::Value<'js>> {
         let mut shadow = Vec::with_capacity(lanes.len());
         for (tag, pattern) in lanes {
+            let pattern = match each {
+                Some(transform) => apply_transform(ctx, transform, pattern, "each")?,
+                None => pattern,
+            };
             shadow.push(tagged(ctx, &pattern, tag)?);
         }
         let stack: Function = state.get(STACK)?;
         let shadow = common::call(&stack, common::undefined(ctx), shadow)?;
-        match transform {
-            Some(transform) => transform.call((shadow,)),
+        match all {
+            Some(transform) => apply_transform(ctx, transform, shadow, "all"),
             None => Ok(shadow),
         }
     };
@@ -253,7 +303,10 @@ fn finish<'js>(
     for name in patterns.keys::<String>() {
         solo_active |= solo(&name?);
     }
-    let ran_plugins =
+    let each_transform = read_transform(&ctx, &state, EACH_TRANSFORM, "each")?;
+    // The plugin scope before the transforms: see `shadow_of`.
+    let scope = with_bridge_frame(|frame: &BridgeFrame<'js>| frame.copy_plugin_scope()).flatten();
+    let mut ran_plugins =
         with_bridge_frame(|frame: &BridgeFrame<'js>| frame.ran_plugin_calls()).unwrap_or(false);
     let tag_lanes =
         with_bridge_frame(|frame: &BridgeFrame<'js>| frame.tag_lanes()).unwrap_or(false);
@@ -276,6 +329,15 @@ fn finish<'js>(
         ordinal = ordinal.saturating_add(1);
         let tag = tag.unwrap_or(name);
         if plays {
+            let pattern = match &each_transform {
+                Some(transform) => apply_transform(&ctx, transform, pattern, "each")?,
+                None => pattern,
+            };
+            if each_transform.is_some() && !ran_plugins {
+                ran_plugins =
+                    with_bridge_frame(|frame: &BridgeFrame<'js>| frame.ran_plugin_calls())
+                        .unwrap_or(false);
+            }
             let (pat, sidecar) = reify_bridged(&ctx, &pattern)?;
             let pat = if ran_plugins || pat.may_have_plugin_notes() {
                 lane_tagged(&pat, tag)
@@ -299,6 +361,10 @@ fn finish<'js>(
     }
 
     let mut result = if lane_patterns.is_empty() {
+        let returned = match &each_transform {
+            Some(transform) => apply_transform(&ctx, transform, returned, "each")?,
+            None => returned,
+        };
         if tag_lanes && let Ok((pat, sidecar)) = reify_bridged(&ctx, &returned) {
             derive_wrapper(ctx.clone(), pat.with_lane(0), &[sidecar])?.into_value()
         } else {
@@ -312,24 +378,9 @@ fn finish<'js>(
         )?
         .into_value()
     };
-    let transform: rquickjs::Value = state.get(ALL_TRANSFORM)?;
-    let transform = if rquickjs::Coerced::<bool>::from_js(&ctx, transform.clone())?.0 {
-        let error = || throw_type_error(&ctx, "all transform is not a function");
-        Some(transform.into_function().ok_or_else(error)?)
-    } else {
-        None
-    };
-    // The plugin scope before the transform: see `shadow_of`.
-    let scope = with_bridge_frame(|frame: &BridgeFrame<'js>| frame.copy_plugin_scope()).flatten();
-    if let Some(transform) = &transform {
-        result = transform.call((result,))?;
-        // Undefined would read as a score with no pattern and play silence.
-        if result.is_undefined() {
-            return Err(throw_type_error(
-                &ctx,
-                "all transform returned undefined, not a pattern",
-            ));
-        }
+    let all_transform = read_transform(&ctx, &state, ALL_TRANSFORM, "all")?;
+    if let Some(transform) = &all_transform {
+        result = apply_transform(&ctx, transform, result, "all")?;
     }
     // The shadow does the work above a second time, for the lanes that do
     // not play. A shadow that runs past the deadline refuses the score.
@@ -339,7 +390,15 @@ fn finish<'js>(
         .get()
         .is_none_or(|at| at.saturating_duration_since(std::time::Instant::now()) > took * 2);
     let shadow = if fits {
-        shadow_of(&ctx, &state, shadow, transform.as_ref(), scope, logs)?
+        shadow_of(
+            &ctx,
+            &state,
+            shadow,
+            each_transform.as_ref(),
+            all_transform.as_ref(),
+            scope,
+            logs,
+        )?
     } else {
         None
     };
@@ -397,6 +456,9 @@ pub(super) fn install<'js>(
         .set(ALL_TRANSFORM, rquickjs::Value::new_null(ctx.clone()))
         .map_err(|error| error.to_string())?;
     state
+        .set(EACH_TRANSFORM, rquickjs::Value::new_null(ctx.clone()))
+        .map_err(|error| error.to_string())?;
+    state
         .set(
             SILENCE,
             globals
@@ -427,6 +489,12 @@ pub(super) fn install<'js>(
     let all = Function::new(ctx.clone(), all).map_err(|error| error.to_string())?;
     configure_function(&all, "", 1, false).map_err(|error| error.to_string())?;
     globals.set("all", all).map_err(|error| error.to_string())?;
+
+    let each = Function::new(ctx.clone(), each).map_err(|error| error.to_string())?;
+    configure_function(&each, "", 1, false).map_err(|error| error.to_string())?;
+    globals
+        .set("each", each)
+        .map_err(|error| error.to_string())?;
 
     let hush = Function::new(ctx.clone(), hush).map_err(|error| error.to_string())?;
     configure_function(&hush, "hush", 0, false).map_err(|error| error.to_string())?;

@@ -471,6 +471,21 @@ mod tests {
             .replace("$: s(", "_$: s(");
         assert_eq!(shadow(&muted), [synth, drums]);
         assert_eq!(runtime.take_logs(), ["all"]);
+        // `each` runs per lane before stacking in the shadow too, with no
+        // second console line, followed by `all`.
+        let each_and_all = r#"
+          each(x => (console.log('each'), x.fast(2)));
+          all(x => (console.log('all'), x.vst("tail")));
+          $: note("c3").vsti("synth");
+          _$: note("e3").vsti("synth");
+        "#;
+        let expected_shadow = [note("#1", &["p1", "p2"]), note("#1", &["p1", "p2"])];
+        assert_eq!(shadow(each_and_all), expected_shadow);
+        assert_eq!(
+            query_bindings(&runtime, 0),
+            [note("#0", &["p0", "p2"]), note("#0", &["p0", "p2"])]
+        );
+        assert_eq!(runtime.take_logs(), ["each", "all"]);
         // A throw of the second run drops the shadow, and the score plays.
         let again = r#"
           let runs = 0;
@@ -479,6 +494,14 @@ mod tests {
           _$: note("e3").vsti("synth");
         "#;
         assert!(shadow(again).is_empty());
+        assert_eq!(query_bindings(&runtime, 0), [note("#0", &["p0"])]);
+        let each_again = r#"
+          let runs = 0;
+          each(x => { if (runs++) throw new Error('again'); return x; });
+          $: note("c3").vsti("synth");
+          _$: note("e3").vsti("synth");
+        "#;
+        assert!(shadow(each_again).is_empty());
         assert_eq!(query_bindings(&runtime, 0), [note("#0", &["p0"])]);
         // A second run with no time left before the deadline gives no
         // shadow, and the score plays.

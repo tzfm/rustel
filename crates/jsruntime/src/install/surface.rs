@@ -721,6 +721,18 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         origin: "rustel",
     },
     ReferenceEntry {
+        name: "each",
+        synonyms: &[],
+        summary: "Applies a function to each of the running patterns separately.",
+        description: "Applies a function to each of the running patterns separately. This is intended for future use with upcoming 'stepwise' features. See `all` for a version that applies the function to all the patterns stacked together into a single pattern.\n\nNote: Patterns must be labeled (e.g. with `$:`) to be picked up by `each`. An unlabeled\npattern such as `note(\"c4\")` is not registered and will produce no audio when `each` is present.\nUse `$: note(\"c4\")` instead.\n```\n$: sound(\"bd - cp sd\")\n$: sound(\"hh*8\")\neach(fast(\"<2 3>\"))\n```",
+        params: &[],
+        examples: &[],
+        tags: &["combiners"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
         name: "edo",
         synonyms: &[],
         summary: "The ratios of an equal division of the octave.",

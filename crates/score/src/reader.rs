@@ -2166,7 +2166,7 @@ mod tests {
             match name {
                 "scope" => CallForm::Widget { slot: true },
                 "markcss" => CallForm::Widget { slot: false },
-                "all" => CallForm::Page,
+                "all" | "each" => CallForm::Page,
                 _ => CallForm::Written,
             }
         }
@@ -2191,6 +2191,7 @@ mod tests {
             "s(\"bd\").scope /* c */ ()",
             "s(\"bd\").scope({ a: 1 })",
             "all(s(\"bd\").scope())",
+            "each(s(\"bd\").scope())",
         ] {
             assert!(read(text, form).is_none(), "{text}");
         }
@@ -2301,7 +2302,7 @@ mod tests {
         let form = |name: &str| match name {
             "K" => CallForm::Other,
             "scope" => CallForm::Widget { slot: true },
-            "all" => CallForm::Page,
+            "all" | "each" => CallForm::Page,
             _ => CallForm::Written,
         };
         // A method the route rewrites, and a widget in a page: the reader
@@ -2309,6 +2310,10 @@ mod tests {
         assert_eq!(left_at("s(\"saw\")\n  .K(\n    saw(1)\n  )", form), Some(2));
         assert_eq!(
             left_at("all(\n  s(\"bd\").scope(\n    1\n  )\n)", form),
+            Some(2)
+        );
+        assert_eq!(
+            left_at("each(\n  s(\"bd\").scope(\n    1\n  )\n)", form),
             Some(2)
         );
     }
