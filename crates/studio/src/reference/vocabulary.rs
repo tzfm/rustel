@@ -532,14 +532,20 @@ impl ReferencePanel {
             return names;
         }
         // `C:maj` asks for major on C: match the written form too, and
-        // keep the list's own order among equals.
+        // keep the list's own order among equals. Only a query with a `:`
+        // names a tonic, or `gian` would find `G:dorian` before `phrygian`.
+        let with_tonic = query.contains(':');
         let mut scored = names
             .into_iter()
             .filter_map(|name| {
-                let written = CHORD_ROOTS
-                    .iter()
-                    .map(|tonic| format!("{tonic}:{name}"))
-                    .collect::<Vec<_>>();
+                let written = if with_tonic {
+                    CHORD_ROOTS
+                        .iter()
+                        .map(|tonic| format!("{tonic}:{name}"))
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
                 let score = super::super::fuzzy::score(query, &name, &written, "")?;
                 Some((score, name))
             })

@@ -2527,6 +2527,13 @@ mod tests {
                 panel.scale_names().first().map(String::as_str),
                 Some("dorian")
             );
+
+            // A name alone never matches through a tonic: `gian` is
+            // `phrygian`, not `G:dorian`.
+            panel.scale_query = "gian".into();
+            let names = panel.scale_names();
+            assert_eq!(names.first().map(String::as_str), Some("phrygian"));
+            assert!(!names.iter().any(|name| name == "dorian"), "{names:?}");
         }
 
         /// A search box that swallowed a line of a score finds nothing, and
