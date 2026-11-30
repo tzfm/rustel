@@ -113,17 +113,25 @@ fn scalar_event_at(
     floor: f64,
 ) -> Result<rustel_audio::OnsetEvent, rustel_voice::VoiceError> {
     let cps = onset.cps_or(cps);
-    let value = match &onset.value {
-        crate::ValueJson::Null => serde_json::Value::Null,
-        crate::ValueJson::Bool(flag) => serde_json::Value::Bool(*flag),
-        crate::ValueJson::Number(midi) => serde_json::Number::from_f64(*midi)
-            .map(serde_json::Value::Number)
-            .ok_or_else(|| format!("MIDI note must be finite, got {midi}"))?,
-        crate::ValueJson::String(note) => serde_json::Value::String(note.clone()),
-        crate::ValueJson::Raw(raw) => raw.clone(),
+    let owned_value;
+    let value: &serde_json::Value = match &onset.value {
+        crate::ValueJson::Null => &serde_json::Value::Null,
+        crate::ValueJson::Bool(true) => &serde_json::Value::Bool(true),
+        crate::ValueJson::Bool(false) => &serde_json::Value::Bool(false),
+        crate::ValueJson::Number(midi) => {
+            owned_value = serde_json::Number::from_f64(*midi)
+                .map(serde_json::Value::Number)
+                .ok_or_else(|| format!("MIDI note must be finite, got {midi}"))?;
+            &owned_value
+        }
+        crate::ValueJson::String(note) => {
+            owned_value = serde_json::Value::String(note.clone());
+            &owned_value
+        }
+        crate::ValueJson::Raw(raw) => raw,
     };
     rustel_voice::resolve_voice_with_origin(
-        &value,
+        value,
         onset.onset_id,
         onset.duration_secs,
         target_time,
@@ -1427,6 +1435,99 @@ pub fn write_scalar_wav_controlled(
     .map(|(bytes, ..)| bytes)
 }
 
+/// Wraps a [`rustel_voice::SampleLookup`] to record whether any onset actually
+/// asked for a sample, custom IR, wavetable, or soundfont range.
+struct ProbeLookup<'a> {
+    inner: &'a dyn rustel_voice::SampleLookup,
+    touched: std::cell::Cell<bool>,
+}
+
+impl<'a> ProbeLookup<'a> {
+    fn new(inner: &'a dyn rustel_voice::SampleLookup) -> Self {
+        Self {
+            inner,
+            touched: std::cell::Cell::new(false),
+        }
+    }
+}
+
+impl rustel_voice::SampleLookup for ProbeLookup<'_> {
+    fn resolve(&self, s: &str, n: f64, midi: f64) -> rustel_voice::SampleResolution {
+        self.touched.set(true);
+        self.inner.resolve(s, n, midi)
+    }
+
+    fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
+        self.inner.bus_names()
+    }
+
+    fn insert(
+        &self,
+        request: &rustel_voice::PluginRequest<'_>,
+    ) -> Result<Option<rustel_audio::InsertControls>, String> {
+        self.inner.insert(request)
+    }
+
+    fn insert_param(&self, name: &str, instrument: bool, param: &str) -> Option<(u32, f64)> {
+        self.inner.insert_param(name, instrument, param)
+    }
+
+    fn insert_speech(
+        &self,
+        request: &rustel_voice::SpeechRequest<'_>,
+    ) -> Result<rustel_voice::SampleResolution, String> {
+        self.touched.set(true);
+        self.inner.insert_speech(request)
+    }
+
+    fn csound(
+        &self,
+        request: &rustel_voice::CsoundRequest<'_>,
+    ) -> Result<rustel_audio::InsertControls, String> {
+        self.inner.csound(request)
+    }
+
+    fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
+        self.touched.set(true);
+        self.inner.note_range(s, n)
+    }
+}
+
+/// True when at least one local onset needs the host sample library (for a
+/// sample, soundfont, custom IR, speech asset, VST plugin, or named bus).
+/// Pure-synth scores return `false` and avoid starting the default library.
+pub(crate) fn onsets_need_sample_library(
+    onsets: &[OnsetEventJson],
+    sample_rate: u32,
+    cps: f64,
+) -> bool {
+    let bundled = rustel_voice::BundledOnly;
+    let probe = ProbeLookup::new(&bundled);
+    let (needed, _notices) = rustel_voice::with_diagnostic_policy(false, || {
+        for onset in onsets.iter().filter(|onset| plays_locally(onset)) {
+            let need = match &onset.value {
+                crate::ValueJson::Raw(raw) => rustel_voice::onset_host_lookup_need(raw),
+                // Non-object scalars fail before any host lookup.
+                crate::ValueJson::Null
+                | crate::ValueJson::Bool(_)
+                | crate::ValueJson::Number(_)
+                | crate::ValueJson::String(_) => rustel_voice::HostLookupNeed::None,
+            };
+            match need {
+                rustel_voice::HostLookupNeed::None => continue,
+                rustel_voice::HostLookupNeed::Required => return true,
+                rustel_voice::HostLookupNeed::Probe => {}
+            }
+            let _ = tallied_scalar_event(onset, sample_rate, cps, &probe, 0, None);
+            if probe.touched.get() {
+                return true;
+            }
+        }
+        false
+    });
+    needed
+}
+
 /// [`write_scalar_wav_controlled`] with the prepared kernel selection and
 /// voice budget. Answers the bytes written, the distinct voices, plugin
 /// calls and plugin copies the render refused, and the plugin lines that
@@ -1481,9 +1582,10 @@ pub(crate) fn write_scalar_wav_controlled_with_dispatch(
         let mut dropped = notice_tally();
         let mut spoke_at = std::time::Instant::now();
         for round in 0..3 {
+            let probe = ProbeLookup::new(lookup);
             for onset in onsets.iter().filter(|onset| plays_locally(onset)) {
                 stop.check()?;
-                let _ = tallied_scalar_event(onset, sample_rate, cps, lookup, 0, dropped.as_mut());
+                let _ = tallied_scalar_event(onset, sample_rate, cps, &probe, 0, dropped.as_mut());
                 if report && spoke_at.elapsed() >= std::time::Duration::from_secs(2) {
                     spoke_at = std::time::Instant::now();
                     report_progress(
@@ -1509,6 +1611,9 @@ pub(crate) fn write_scalar_wav_controlled_with_dispatch(
                 stop.stopped()
             });
             stop.check()?;
+            if !probe.touched.get() {
+                break;
+            }
         }
     }
     if has_csound(onsets)
@@ -1600,32 +1705,41 @@ pub(crate) fn write_scalar_wav_controlled_with_dispatch(
         fader,
         ..
     } = control;
+    let needs_observer = report || observer.is_some();
     let mut spoke_at = std::time::Instant::now();
+    let mut tick_count = 0u64;
     let mut observed = |tick: rustel_audio::RenderTick<'_>| {
-        if report && spoke_at.elapsed() >= std::time::Duration::from_secs(2) {
-            spoke_at = std::time::Instant::now();
-            let written = (tick.frames_written as f64 / f64::from(sample_rate)).round();
-            let total = (tick.frames_total as f64 / f64::from(sample_rate)).round();
-            let percent =
-                (tick.frames_written as f64 / tick.frames_total.max(1) as f64 * 100.0).round();
-            report_progress(
-                serde_json::json!({
-                    "render_progress": {
-                        "phase": "audio",
-                        "secs_written": written,
-                        "of_secs": total,
-                        "percent": percent,
-                    }
-                }),
-                || format!("rendering: {written} s of {total} s ({percent}%)"),
-            );
+        if report {
+            tick_count += 1;
+            if (tick_count & 63) == 0 && spoke_at.elapsed() >= std::time::Duration::from_secs(2) {
+                spoke_at = std::time::Instant::now();
+                let written = (tick.frames_written as f64 / f64::from(sample_rate)).round();
+                let total = (tick.frames_total as f64 / f64::from(sample_rate)).round();
+                let percent =
+                    (tick.frames_written as f64 / tick.frames_total.max(1) as f64 * 100.0).round();
+                report_progress(
+                    serde_json::json!({
+                        "render_progress": {
+                            "phase": "audio",
+                            "secs_written": written,
+                            "of_secs": total,
+                            "percent": percent,
+                        }
+                    }),
+                    || format!("rendering: {written} s of {total} s ({percent}%)"),
+                );
+            }
         }
         if let Some(observer) = observer.as_deref_mut() {
             observer(tick);
         }
     };
     let control = rustel_audio::RenderControl {
-        observer: Some(&mut observed),
+        observer: if needs_observer {
+            Some(&mut observed)
+        } else {
+            None
+        },
         cancelled: stop
             .transport
             .as_deref()

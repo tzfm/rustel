@@ -1947,13 +1947,16 @@ fn watch_for_interrupt(transport: std::sync::Arc<rustel_scheduler::Transport>) -
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = done.clone();
     let handle = std::thread::spawn(move || {
-        while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+        while !flag.load(std::sync::atomic::Ordering::Acquire) {
             // Reapply the stop each poll: `play` can call `transport.start()`
             // after an early signal, clearing an earlier stop.
             if interrupted_by().is_some() {
                 transport.stop();
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            if flag.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            std::thread::park_timeout(std::time::Duration::from_millis(10));
         }
     });
     InterruptWatcher {
@@ -1969,9 +1972,11 @@ struct InterruptWatcher {
 
 impl Drop for InterruptWatcher {
     fn drop(&mut self) {
-        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
-        // Join so the watcher releases its transport before this guard is dropped.
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+        // Unpark and join so exit returns immediately instead of waiting out
+        // the 10ms poll timeout, while still releasing the transport cleanly.
         if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }
@@ -3027,13 +3032,8 @@ fn run_command(
             load_source(&mut session, &input, &EVALUATION_CANCELLED)?;
             if let Some(options) = midi_options {
                 session.set_midi_export_options(options)?;
-            } else if let Err(error) = session.enable_default_samples() {
-                notice(
-                    serde_json::json!({
-                        "sample_library": { "status": "unavailable", "message": error.to_string() }
-                    }),
-                    || format!("warning: the sample library is unavailable - {error}"),
-                );
+            } else {
+                session.enable_default_samples_on_demand();
             }
             let score_cps = session.config().cps;
             let (mut duration, whole_cycles) = length.on_a_cycle(score_cps);

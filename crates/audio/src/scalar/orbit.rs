@@ -72,6 +72,11 @@ impl DuckSegments {
 }
 
 impl OrbitDuck {
+    #[inline]
+    pub(super) fn is_active(&self) -> bool {
+        self.current.active
+    }
+
     pub(super) fn value_at(&self, frame: u64) -> f32 {
         if self.current.active && frame <= self.current.capture_frame {
             // Before the new hold point the OLD curve is still in charge.
@@ -192,6 +197,15 @@ impl ScalarBackend {
     /// Route each orbit to an output pair; pair 0 is the main mix.
     pub fn set_orbit_pairs(&mut self, pairs: [u8; MAX_ORBITS]) {
         self.orbit_pairs = pairs;
+        if self.orbit_mix.is_empty() && pairs.iter().any(|&pair| pair != 0) {
+            debug_assert!(
+                self.mode != RenderMode::Live,
+                "live init must preallocate orbit_mix"
+            );
+            if self.mode != RenderMode::Live {
+                self.orbit_mix = vec![0.0; MAX_ORBITS * ORBIT_MIX_FRAMES * 2];
+            }
+        }
     }
 
     /// Keep the orbit taps of a stems render: every block after this
@@ -267,6 +281,15 @@ impl ScalarBackend {
 
     pub fn set_ui_visual_capture_mask(&mut self, mask: u64) {
         self.ui_visual_capture_mask = mask;
+        if mask != 0 && self.ui_visual_mix.is_empty() {
+            debug_assert!(
+                self.mode != RenderMode::Live,
+                "live init must preallocate ui_visual_mix"
+            );
+            if self.mode != RenderMode::Live {
+                self.ui_visual_mix = vec![[0.0; UI_VISUAL_MIX_FRAMES * 2]; MAX_UI_AUDIO_VISUALS];
+            }
+        }
     }
 
     pub fn set_ui_visual_capture_generation_floor(&mut self, generation: u64) {
@@ -306,7 +329,9 @@ impl ScalarBackend {
             if duck.is_empty() {
                 return;
             }
-            if self.pending_ducks.len() == self.pending_ducks.capacity() {
+            if (self.mode != RenderMode::Offline || self.sample_rate == 0)
+                && self.pending_ducks.len() == self.pending_ducks.capacity()
+            {
                 // Full queue: dropping one duck dip beats allocating on the
                 // audio thread. Capacity matches the voice budget.
                 return;
@@ -350,6 +375,9 @@ impl ScalarBackend {
         let Some(destinations) = channels else {
             return (left, right);
         };
+        if destinations == [1, 2] {
+            return (left, right);
+        }
         let mut out = [0.0f32; 2];
         for (source, destination) in [left, right].into_iter().zip(destinations) {
             if destination == 0 {

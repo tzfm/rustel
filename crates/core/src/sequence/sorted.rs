@@ -1347,8 +1347,7 @@ pub(crate) fn try_query_single_uniform_window(
         } else {
             0
         };
-    let packed_ctx =
-        PackedLocations::from_words([dress.before_packed[0], dress.before_packed[1], 0, 0]);
+    let packed_ctx = PackedLocations::from_pair(dress.before_packed[0], dress.before_packed[1]);
     let dress_keys = dress.keys();
     let keys_empty = dress_keys.is_empty();
     let span_bd_nz = std::num::NonZeroU16::new(sbd_u16).expect("positive span denom <= 65535");
@@ -1636,7 +1635,7 @@ pub(crate) fn query_multi_window_sorted_budgeted(
                         }
                     }
                 }
-                let packed_ctx = PackedLocations::from_words([before0, before1, 0, 0]);
+                let packed_ctx = PackedLocations::from_pair(before0, before1);
                 let ticks_pow2 = ticks_u32
                     .is_power_of_two()
                     .then(|| ticks_u32.trailing_zeros());
@@ -1798,11 +1797,19 @@ pub(crate) fn query_multi_window_sorted_budgeted(
                     }
                 }
                 let packed_ctx = if step_loc == 0 {
-                    PackedLocations::from_words([before0, before1, 0, 0])
+                    PackedLocations::from_pair(before0, before1)
                 } else {
                     let begin = grid_base + u32::from(step_loc >> SmallGridStep::LENGTH_BITS);
                     let length = u32::from((step_loc & SmallGridStep::LENGTH_MASK) - 1);
-                    let Some(sp) = Locations::pack_small(begin, length) else {
+                    let Some(packed) = Locations::pack_small(begin, length).and_then(|sp| {
+                        if before0 == 0 {
+                            Some(PackedLocations::from_pair(sp, 0))
+                        } else if before1 == 0 {
+                            Some(PackedLocations::from_pair(before0, sp))
+                        } else {
+                            PackedLocations::try_from_words([before0, before1, sp, 0])
+                        }
+                    }) else {
                         match query_layer_window_slow(
                             layers,
                             layer_idx,
@@ -1835,13 +1842,7 @@ pub(crate) fn query_multi_window_sorted_budgeted(
                             }
                         }
                     };
-                    if before0 == 0 {
-                        PackedLocations::from_words([sp, 0, 0, 0])
-                    } else if before1 == 0 {
-                        PackedLocations::from_words([before0, sp, 0, 0])
-                    } else {
-                        PackedLocations::from_words([before0, before1, sp, 0])
-                    }
+                    packed
                 };
                 let static_int = if single_builtin_id != 0 {
                     crate::value::static_int_of(&layer.values[usize::from(step_val)])

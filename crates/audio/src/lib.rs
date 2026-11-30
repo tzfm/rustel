@@ -14,6 +14,7 @@ pub use live::TakeoverCut;
 pub mod assets;
 pub mod backend;
 mod biquad;
+mod biquad_kernel;
 mod buffer;
 pub mod bytebeat;
 pub mod confirmation;
@@ -31,6 +32,7 @@ pub mod live_control;
 pub mod meter;
 #[cfg(windows)]
 pub mod mmcss;
+mod oscillator_kernel;
 mod output_options;
 mod partials;
 mod periodic_wave;

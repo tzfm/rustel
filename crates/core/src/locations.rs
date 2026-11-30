@@ -11,18 +11,27 @@ later version.
 //! The source locations of a hap: `[begin, end)` byte ranges of the score,
 //! oldest first. They drive the editor's highlighting.
 //!
-//! Every query copies them into each hap it returns, so the common case
-//! stays off the heap in 16 bytes: up to [`INLINE`] (4) compact ranges are kept
-//! in place as `(begin << 11) | (length + 1)` (`begin < 2^20`, `length <= 2046`),
-//! covering scores up to 1 MiB. Every non-zero packed word has its top bit clear,
-//! so the final slot's high byte supplies a niche for the inline-vs-shared tag
-//! in 100% safe Rust. Longer lists (5..=7 compact ranges) spill into a single
-//! 48-byte `Arc<SharedLocs::Packed>`; only 8+ or wide ranges use a boxed slice.
+//! Every query copies them into each hap it returns, so on 64-bit targets
+//! [`Locations`] is an 8-byte tagged pointer (`NonNull<SharedLocs>`):
+//!
+//! ```text
+//! bit 0 == 1  ->  (packed_63 << 1) | 1    provenance-free inline payload
+//! bit 0 == 0  ->  Arc::into_raw(SharedLocs)  heap-shared (2-byte aligned)
+//!
+//! packed_63 layout (bit 63 of the u64 is always 0):
+//!   bit 62 == 0     : 0..=2 wide 31-bit spans  (begin < 2^20, len <= 2046)
+//!   bits 62..=61=10 : 3 medium 20-bit spans    (begin < 16384, len <= 63)
+//!   bits 62..=61=11 : 4 compact 15-bit spans   (begin < 4096, 1 <= len <= 8)
+//! ```
+//!
+//! Lists that do not fit inline spill into `Arc<SharedLocs::Packed>` for up to
+//! 7 compact ranges (single 48-byte allocation) or `SharedLocs::Wide` beyond
+//! that.
 
 use std::fmt;
 use std::sync::Arc;
 
-/// Compact ranges kept in place before the list moves to the heap.
+/// Maximum ranges kept inline before the list moves to the heap.
 const INLINE: usize = 4;
 /// Compact ranges kept in a single-allocation `SharedLocs::Packed`.
 const SHARED_PACKED: usize = 7;
@@ -32,171 +41,15 @@ const PACKED_LEN_MASK: u32 = (1 << PACKED_LEN_BITS) - 1;
 const PACKED_MAX_LEN: u32 = PACKED_LEN_MASK - 1;
 const PACKED_BEGIN_LIMIT: u32 = 1 << (31 - PACKED_LEN_BITS);
 
-macro_rules! define_hi7 {
-    ($($name:ident = $val:literal),* $(,)?) => {
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        #[repr(u8)]
-        enum Hi7 {
-            $($name = $val,)*
-        }
-
-        impl Hi7 {
-            #[inline(always)]
-            const fn from_u8(b: u8) -> Self {
-                match b {
-                    $($val => Self::$name,)*
-                    _ => panic!("Hi7 value out of 7-bit range"),
-                }
-            }
-
-            #[inline(always)]
-            const fn as_u8(self) -> u8 {
-                self as u8
-            }
-        }
-    };
-}
-
-define_hi7!(
-    V0 = 0,
-    V1 = 1,
-    V2 = 2,
-    V3 = 3,
-    V4 = 4,
-    V5 = 5,
-    V6 = 6,
-    V7 = 7,
-    V8 = 8,
-    V9 = 9,
-    V10 = 10,
-    V11 = 11,
-    V12 = 12,
-    V13 = 13,
-    V14 = 14,
-    V15 = 15,
-    V16 = 16,
-    V17 = 17,
-    V18 = 18,
-    V19 = 19,
-    V20 = 20,
-    V21 = 21,
-    V22 = 22,
-    V23 = 23,
-    V24 = 24,
-    V25 = 25,
-    V26 = 26,
-    V27 = 27,
-    V28 = 28,
-    V29 = 29,
-    V30 = 30,
-    V31 = 31,
-    V32 = 32,
-    V33 = 33,
-    V34 = 34,
-    V35 = 35,
-    V36 = 36,
-    V37 = 37,
-    V38 = 38,
-    V39 = 39,
-    V40 = 40,
-    V41 = 41,
-    V42 = 42,
-    V43 = 43,
-    V44 = 44,
-    V45 = 45,
-    V46 = 46,
-    V47 = 47,
-    V48 = 48,
-    V49 = 49,
-    V50 = 50,
-    V51 = 51,
-    V52 = 52,
-    V53 = 53,
-    V54 = 54,
-    V55 = 55,
-    V56 = 56,
-    V57 = 57,
-    V58 = 58,
-    V59 = 59,
-    V60 = 60,
-    V61 = 61,
-    V62 = 62,
-    V63 = 63,
-    V64 = 64,
-    V65 = 65,
-    V66 = 66,
-    V67 = 67,
-    V68 = 68,
-    V69 = 69,
-    V70 = 70,
-    V71 = 71,
-    V72 = 72,
-    V73 = 73,
-    V74 = 74,
-    V75 = 75,
-    V76 = 76,
-    V77 = 77,
-    V78 = 78,
-    V79 = 79,
-    V80 = 80,
-    V81 = 81,
-    V82 = 82,
-    V83 = 83,
-    V84 = 84,
-    V85 = 85,
-    V86 = 86,
-    V87 = 87,
-    V88 = 88,
-    V89 = 89,
-    V90 = 90,
-    V91 = 91,
-    V92 = 92,
-    V93 = 93,
-    V94 = 94,
-    V95 = 95,
-    V96 = 96,
-    V97 = 97,
-    V98 = 98,
-    V99 = 99,
-    V100 = 100,
-    V101 = 101,
-    V102 = 102,
-    V103 = 103,
-    V104 = 104,
-    V105 = 105,
-    V106 = 106,
-    V107 = 107,
-    V108 = 108,
-    V109 = 109,
-    V110 = 110,
-    V111 = 111,
-    V112 = 112,
-    V113 = 113,
-    V114 = 114,
-    V115 = 115,
-    V116 = 116,
-    V117 = 117,
-    V118 = 118,
-    V119 = 119,
-    V120 = 120,
-    V121 = 121,
-    V122 = 122,
-    V123 = 123,
-    V124 = 124,
-    V125 = 125,
-    V126 = 126,
-    V127 = 127,
-);
-
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<Locations>() == 16);
+const _: () = assert!(std::mem::size_of::<Locations>() == 8);
 
 /// The source locations of a hap. See the module documentation.
 #[derive(Clone)]
 pub struct Locations(Repr);
 
 enum SharedLocs {
-    /// 5..=7 compact ranges in a single 32-byte `Arc` payload (1 allocation).
+    /// Up to 7 compact ranges in a single `Arc` payload (1 allocation).
     Packed {
         len: u8,
         spans: [u32; SHARED_PACKED],
@@ -247,65 +100,354 @@ impl SharedLocs {
     }
 }
 
-#[derive(Clone)]
-enum Repr {
-    /// Up to 4 compact non-zero ranges (zero-terminated), each packed as
-    /// `(begin << 11) | (length + 1)` (`begin < 2^20`, `length <= 2046`).
-    /// `s3` is split so `s3_hi: Hi7` provides the enum discriminant niche.
-    Packed(PackedLocations),
-    /// 5+ ranges, or any range exceeding 20-bit begin / 2046-byte length.
-    /// Thin `Arc` pointer keeps `Locations` at 16 bytes.
-    Shared(Arc<SharedLocs>),
-}
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::align_of::<SharedLocs>() >= 2);
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SharedLocs>();
+};
 
-/// Already-split copyable snapshot of `Repr::Packed` so hot loops copy 16 bytes
-/// directly into `Locations` with zero bit-unpacking or discriminant checks.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(C, align(8))]
-pub(crate) struct PackedLocations {
-    s0: u32,
-    s1: u32,
-    s2: u32,
-    s3_lo: [u8; 3],
-    s3_hi: Hi7,
-}
+/// Tagged 8-byte storage on 64-bit targets: odd pointer values carry a
+/// provenance-free 63-bit [`PackedLocations`] payload (`(bits << 1) | 1`),
+/// while even pointers own one strong count of `Arc<SharedLocs>`.
+#[cfg(target_pointer_width = "64")]
+struct Repr(std::ptr::NonNull<SharedLocs>);
 
-impl PackedLocations {
-    pub(crate) const EMPTY: Self = Self {
-        s0: 0,
-        s1: 0,
-        s2: 0,
-        s3_lo: [0; 3],
-        s3_hi: Hi7::V0,
-    };
+// SAFETY: `Repr` owns either a plain 63-bit integer tag or one strong count of
+// `Arc<SharedLocs>`, and `SharedLocs` is `Send + Sync`.
+#[cfg(target_pointer_width = "64")]
+unsafe impl Send for Repr {}
+// SAFETY: shared reads only inspect immutable `SharedLocs` behind `Arc`.
+#[cfg(target_pointer_width = "64")]
+unsafe impl Sync for Repr {}
 
+#[cfg(target_pointer_width = "64")]
+impl Clone for Repr {
     #[inline(always)]
-    const fn to_words(self) -> [u32; INLINE] {
-        [self.s0, self.s1, self.s2, join_s3(self.s3_lo, self.s3_hi)]
-    }
-
-    #[inline(always)]
-    pub(crate) const fn from_words(spans: [u32; INLINE]) -> Self {
-        let (s3_lo, s3_hi) = split_s3(spans[3]);
-        Self {
-            s0: spans[0],
-            s1: spans[1],
-            s2: spans[2],
-            s3_lo,
-            s3_hi,
+    fn clone(&self) -> Self {
+        if (self.0.addr().get() & 1) != 0 {
+            Self(self.0)
+        } else {
+            // SAFETY: even pointer comes from `Arc::into_raw` and remains live for `&self`.
+            unsafe { Arc::increment_strong_count(self.0.as_ptr()) };
+            Self(self.0)
         }
     }
 }
 
-#[inline(always)]
-const fn split_s3(s3: u32) -> ([u8; 3], Hi7) {
-    let b = s3.to_le_bytes();
-    ([b[0], b[1], b[2]], Hi7::from_u8(b[3]))
+#[cfg(target_pointer_width = "64")]
+impl Drop for Repr {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if (self.0.addr().get() & 1) == 0 {
+            // SAFETY: even pointer owns one strong count from `Arc::into_raw`.
+            unsafe { drop(Arc::from_raw(self.0.as_ptr())) };
+        }
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+impl Repr {
+    #[inline(always)]
+    const fn packed(p: PackedLocations) -> Self {
+        let tagged = ((p.0 << 1) | 1) as usize;
+        // SAFETY: `tagged` has bit 0 set, so it is always non-zero.
+        Self(unsafe { std::ptr::NonNull::new_unchecked(std::ptr::without_provenance_mut(tagged)) })
+    }
+
+    #[inline(always)]
+    fn shared(arc: Arc<SharedLocs>) -> Self {
+        let raw = Arc::into_raw(arc).cast_mut();
+        debug_assert!((raw.addr() & 1) == 0);
+        // SAFETY: `Arc::into_raw` never returns null.
+        Self(unsafe { std::ptr::NonNull::new_unchecked(raw) })
+    }
+
+    #[inline(always)]
+    fn as_packed(&self) -> Option<PackedLocations> {
+        let addr = self.0.addr().get();
+        if (addr & 1) != 0 {
+            Some(PackedLocations((addr as u64) >> 1))
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn as_shared(&self) -> Option<&SharedLocs> {
+        if (self.0.addr().get() & 1) == 0 {
+            // SAFETY: even pointer owns an active `Arc<SharedLocs>` for `&self`.
+            Some(unsafe { self.0.as_ref() })
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn is_packed(&self) -> bool {
+        (self.0.addr().get() & 1) != 0
+    }
+
+    #[inline(always)]
+    fn shared_ptr_eq(&self, other: &Self) -> bool {
+        !self.is_packed() && !other.is_packed() && std::ptr::eq(self.0.as_ptr(), other.0.as_ptr())
+    }
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+#[derive(Clone)]
+enum Repr {
+    Packed(PackedLocations),
+    Shared(Arc<SharedLocs>),
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+impl Repr {
+    #[inline(always)]
+    const fn packed(p: PackedLocations) -> Self {
+        Self::Packed(p)
+    }
+
+    #[inline(always)]
+    fn shared(arc: Arc<SharedLocs>) -> Self {
+        Self::Shared(arc)
+    }
+
+    #[inline(always)]
+    fn as_packed(&self) -> Option<PackedLocations> {
+        match self {
+            Self::Packed(p) => Some(*p),
+            Self::Shared(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    fn as_shared(&self) -> Option<&SharedLocs> {
+        match self {
+            Self::Packed(_) => None,
+            Self::Shared(arc) => Some(arc),
+        }
+    }
+
+    #[inline(always)]
+    fn is_packed(&self) -> bool {
+        matches!(self, Self::Packed(_))
+    }
+
+    #[inline(always)]
+    fn shared_ptr_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Shared(a), Self::Shared(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// Copyable 63-bit inline snapshot of [`Locations`].
+///
+/// Bit 63 is always zero; the remaining 63 bits hold variable-width spans:
+/// - bit 62 == 0: 0, 1, or 2 wide 31-bit spans (`begin < 2^20`, `len <= 2046`)
+/// - bits 62..=61 == `0b10`: 3 medium 20-bit spans (`begin < 16384`, `len <= 63`)
+/// - bits 62..=61 == `0b11`: 4 compact 15-bit spans (`begin < 4096`, `1 <= len <= 8`)
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub(crate) struct PackedLocations(u64);
+
+const MODE_WIDE_BIT: u64 = 1u64 << 62;
+const MODE_TAG_MASK: u64 = 0b11u64 << 61;
+const MODE_THREE_TAG: u64 = 0b10u64 << 61;
+const MODE_FOUR_TAG: u64 = 0b11u64 << 61;
+const WIDE_SLOT_MASK: u64 = (1u64 << 31) - 1;
+const MED_BEGIN_LIMIT: u32 = 1 << 14;
+const MED_MAX_LEN: u32 = 63;
+const COMPACT_BEGIN_LIMIT: u32 = 1 << 12;
+const COMPACT_MAX_LEN: u32 = 8;
+
+impl PackedLocations {
+    pub(crate) const EMPTY: Self = Self(0);
+
+    #[inline(always)]
+    const fn from_bits(bits: u64) -> Self {
+        Self(bits)
+    }
+
+    #[inline(always)]
+    const fn to_bits(self) -> u64 {
+        self.0
+    }
+
+    #[inline(always)]
+    pub(crate) const fn from_pair(s0: u32, s1: u32) -> Self {
+        debug_assert!((s0 & (1 << 31)) == 0 && (s1 & (1 << 31)) == 0);
+        debug_assert!(s0 != 0 || s1 == 0);
+        Self::from_bits((s0 as u64) | ((s1 as u64) << 31))
+    }
+
+    #[inline(always)]
+    const fn len(self) -> usize {
+        let bits = self.to_bits();
+        if (bits & MODE_WIDE_BIT) == 0 {
+            if bits == 0 {
+                0
+            } else if (bits >> 31) == 0 {
+                1
+            } else {
+                2
+            }
+        } else if (bits & MODE_TAG_MASK) == MODE_THREE_TAG {
+            3
+        } else {
+            4
+        }
+    }
+
+    #[inline(always)]
+    const fn is_empty(self) -> bool {
+        self.to_bits() == 0
+    }
+
+    #[inline(always)]
+    const fn get_word(self, index: usize) -> u32 {
+        let bits = self.to_bits();
+        if (bits & MODE_WIDE_BIT) == 0 {
+            match index {
+                0 => (bits & WIDE_SLOT_MASK) as u32,
+                1 => ((bits >> 31) & WIDE_SLOT_MASK) as u32,
+                _ => 0,
+            }
+        } else if (bits & MODE_TAG_MASK) == MODE_THREE_TAG {
+            if index >= 3 {
+                return 0;
+            }
+            let raw = ((bits >> (index * 20)) & 0xf_ffff) as u32;
+            let begin = raw >> 6;
+            let len = raw & 0x3f;
+            (begin << PACKED_LEN_BITS) | (len + 1)
+        } else {
+            if index >= 4 {
+                return 0;
+            }
+            let raw = ((bits >> (index * 15)) & 0x7fff) as u32;
+            let begin = raw >> 3;
+            let len = (raw & 0x7) + 1;
+            (begin << PACKED_LEN_BITS) | (len + 1)
+        }
+    }
+
+    #[inline(always)]
+    const fn to_words(self) -> [u32; INLINE] {
+        let bits = self.to_bits();
+        if (bits & MODE_WIDE_BIT) == 0 {
+            [
+                (bits & WIDE_SLOT_MASK) as u32,
+                ((bits >> 31) & WIDE_SLOT_MASK) as u32,
+                0,
+                0,
+            ]
+        } else if (bits & MODE_TAG_MASK) == MODE_THREE_TAG {
+            let r0 = (bits & 0xf_ffff) as u32;
+            let r1 = ((bits >> 20) & 0xf_ffff) as u32;
+            let r2 = ((bits >> 40) & 0xf_ffff) as u32;
+            [
+                ((r0 >> 6) << PACKED_LEN_BITS) | ((r0 & 0x3f) + 1),
+                ((r1 >> 6) << PACKED_LEN_BITS) | ((r1 & 0x3f) + 1),
+                ((r2 >> 6) << PACKED_LEN_BITS) | ((r2 & 0x3f) + 1),
+                0,
+            ]
+        } else {
+            let r0 = (bits & 0x7fff) as u32;
+            let r1 = ((bits >> 15) & 0x7fff) as u32;
+            let r2 = ((bits >> 30) & 0x7fff) as u32;
+            let r3 = ((bits >> 45) & 0x7fff) as u32;
+            [
+                ((r0 >> 3) << PACKED_LEN_BITS) | ((r0 & 0x7) + 2),
+                ((r1 >> 3) << PACKED_LEN_BITS) | ((r1 & 0x7) + 2),
+                ((r2 >> 3) << PACKED_LEN_BITS) | ((r2 & 0x7) + 2),
+                ((r3 >> 3) << PACKED_LEN_BITS) | ((r3 & 0x7) + 2),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) const fn try_from_words(spans: [u32; INLINE]) -> Option<Self> {
+        if spans[2] == 0 {
+            return Some(Self::from_pair(spans[0], spans[1]));
+        }
+        if spans[3] == 0 {
+            debug_assert!(
+                (spans[0] & PACKED_LEN_MASK) > 0
+                    && (spans[1] & PACKED_LEN_MASK) > 0
+                    && (spans[2] & PACKED_LEN_MASK) > 0
+            );
+            let b0 = spans[0] >> PACKED_LEN_BITS;
+            let l0 = (spans[0] & PACKED_LEN_MASK) - 1;
+            let b1 = spans[1] >> PACKED_LEN_BITS;
+            let l1 = (spans[1] & PACKED_LEN_MASK) - 1;
+            let b2 = spans[2] >> PACKED_LEN_BITS;
+            let l2 = (spans[2] & PACKED_LEN_MASK) - 1;
+            if b0 < MED_BEGIN_LIMIT
+                && l0 <= MED_MAX_LEN
+                && b1 < MED_BEGIN_LIMIT
+                && l1 <= MED_MAX_LEN
+                && b2 < MED_BEGIN_LIMIT
+                && l2 <= MED_MAX_LEN
+            {
+                let v0 = ((b0 << 6) | l0) as u64;
+                let v1 = ((b1 << 6) | l1) as u64;
+                let v2 = ((b2 << 6) | l2) as u64;
+                return Some(Self::from_bits(
+                    MODE_THREE_TAG | v0 | (v1 << 20) | (v2 << 40),
+                ));
+            }
+            return None;
+        }
+        debug_assert!(
+            (spans[0] & PACKED_LEN_MASK) > 0
+                && (spans[1] & PACKED_LEN_MASK) > 0
+                && (spans[2] & PACKED_LEN_MASK) > 0
+                && (spans[3] & PACKED_LEN_MASK) > 0
+        );
+        let b0 = spans[0] >> PACKED_LEN_BITS;
+        let l0 = (spans[0] & PACKED_LEN_MASK) - 1;
+        let b1 = spans[1] >> PACKED_LEN_BITS;
+        let l1 = (spans[1] & PACKED_LEN_MASK) - 1;
+        let b2 = spans[2] >> PACKED_LEN_BITS;
+        let l2 = (spans[2] & PACKED_LEN_MASK) - 1;
+        let b3 = spans[3] >> PACKED_LEN_BITS;
+        let l3 = (spans[3] & PACKED_LEN_MASK) - 1;
+        if b0 < COMPACT_BEGIN_LIMIT
+            && l0 >= 1
+            && l0 <= COMPACT_MAX_LEN
+            && b1 < COMPACT_BEGIN_LIMIT
+            && l1 >= 1
+            && l1 <= COMPACT_MAX_LEN
+            && b2 < COMPACT_BEGIN_LIMIT
+            && l2 >= 1
+            && l2 <= COMPACT_MAX_LEN
+            && b3 < COMPACT_BEGIN_LIMIT
+            && l3 >= 1
+            && l3 <= COMPACT_MAX_LEN
+        {
+            let v0 = ((b0 << 3) | (l0 - 1)) as u64;
+            let v1 = ((b1 << 3) | (l1 - 1)) as u64;
+            let v2 = ((b2 << 3) | (l2 - 1)) as u64;
+            let v3 = ((b3 << 3) | (l3 - 1)) as u64;
+            return Some(Self::from_bits(
+                MODE_FOUR_TAG | v0 | (v1 << 15) | (v2 << 30) | (v3 << 45),
+            ));
+        }
+        None
+    }
 }
 
 #[inline(always)]
-const fn join_s3(lo: [u8; 3], hi: Hi7) -> u32 {
-    u32::from_le_bytes([lo[0], lo[1], lo[2], hi.as_u8()])
+fn shared_from_packed_words(words: &[u32]) -> Repr {
+    let mut spans = [0u32; SHARED_PACKED];
+    spans[..words.len()].copy_from_slice(words);
+    Repr::shared(Arc::new(SharedLocs::Packed {
+        len: words.len() as u8,
+        spans,
+    }))
 }
 
 /// Pack `(begin, end)` into a non-zero 31-bit `u32` when `begin < 2^20` and `length <= 2046`.
@@ -328,20 +470,17 @@ fn unpack_range(packed: u32) -> (usize, usize) {
 impl Locations {
     /// No ranges.
     pub const fn new() -> Self {
-        Self(Repr::Packed(PackedLocations::EMPTY))
+        Self(Repr::packed(PackedLocations::EMPTY))
     }
 
     #[inline(always)]
-    pub(crate) const fn as_packed_copy(&self) -> Option<PackedLocations> {
-        match self.0 {
-            Repr::Packed(p) => Some(p),
-            Repr::Shared(_) => None,
-        }
+    pub(crate) fn as_packed_copy(&self) -> Option<PackedLocations> {
+        self.0.as_packed()
     }
 
     #[inline(always)]
     pub(crate) const fn from_packed_copy(packed: PackedLocations) -> Self {
-        Self(Repr::Packed(packed))
+        Self(Repr::packed(packed))
     }
 
     /// Pack `(begin, length)` into the canonical non-zero 31-bit format.
@@ -367,23 +506,21 @@ impl Locations {
     }
 
     #[inline(always)]
-    pub(crate) const fn from_packed(spans: [u32; INLINE]) -> Self {
-        Self(Repr::Packed(PackedLocations::from_words(spans)))
+    pub(crate) fn from_packed(spans: [u32; INLINE]) -> Self {
+        if let Some(packed) = PackedLocations::try_from_words(spans) {
+            return Self(Repr::packed(packed));
+        }
+        let len = if spans[3] != 0 { 4 } else { 3 };
+        Self(shared_from_packed_words(&spans[..len]))
     }
 
     /// The one range that begins at `begin` and is `length` long.
     pub(crate) fn one(begin: u32, length: u16) -> Self {
         if let Some(first) = Self::pack_small(begin, u32::from(length)) {
-            return Self(Repr::Packed(PackedLocations {
-                s0: first,
-                s1: 0,
-                s2: 0,
-                s3_lo: [0; 3],
-                s3_hi: Hi7::V0,
-            }));
+            return Self(Repr::packed(PackedLocations::from_pair(first, 0)));
         }
         let start = begin as usize;
-        Self(Repr::Shared(SharedLocs::from_ranges(&[(
+        Self(Repr::shared(SharedLocs::from_ranges(&[(
             start,
             start + usize::from(length),
         )])))
@@ -392,64 +529,65 @@ impl Locations {
     /// How many ranges there are.
     #[inline]
     pub fn len(&self) -> usize {
-        match &self.0 {
-            Repr::Packed(p) => {
-                if p.s0 == 0 {
-                    0
-                } else if p.s1 == 0 {
-                    1
-                } else if p.s2 == 0 {
-                    2
-                } else if join_s3(p.s3_lo, p.s3_hi) == 0 {
-                    3
-                } else {
-                    4
-                }
-            }
-            Repr::Shared(shared) => shared.len(),
+        if let Some(p) = self.0.as_packed() {
+            p.len()
+        } else {
+            self.0.as_shared().map_or(0, SharedLocs::len)
         }
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        match &self.0 {
-            Repr::Packed(p) => p.s0 == 0,
-            Repr::Shared(shared) => shared.len() == 0,
+        if let Some(p) = self.0.as_packed() {
+            p.is_empty()
+        } else {
+            self.0.as_shared().is_none_or(|s| s.len() == 0)
         }
     }
 
     /// Prepend one or two canonical packed ranges (`0` = absent) directly into
-    /// a `Packed` list in place. Returns `false` if not `Packed` or full.
+    /// a `Packed` list in place. Returns `false` if not `Packed` or does not fit.
     #[inline]
     pub(crate) fn prepend_packed(&mut self, p0: u32, p1: u32) -> bool {
         if p0 == 0 {
             return true;
         }
-        let Repr::Packed(p) = &mut self.0 else {
+        let Some(p) = self.0.as_packed() else {
             return false;
         };
-        if p1 == 0 {
-            if join_s3(p.s3_lo, p.s3_hi) != 0 {
+        let bits = p.to_bits();
+        if (bits & MODE_WIDE_BIT) == 0 {
+            let cur0 = (bits & WIDE_SLOT_MASK) as u32;
+            let cur1 = ((bits >> 31) & WIDE_SLOT_MASK) as u32;
+            if p1 == 0 {
+                if cur1 == 0 {
+                    self.0 = Repr::packed(PackedLocations::from_pair(p0, cur0));
+                    return true;
+                }
+                if let Some(next) = PackedLocations::try_from_words([p0, cur0, cur1, 0]) {
+                    self.0 = Repr::packed(next);
+                    return true;
+                }
                 return false;
             }
-            let (lo, hi) = split_s3(p.s2);
-            p.s3_lo = lo;
-            p.s3_hi = hi;
-            p.s2 = p.s1;
-            p.s1 = p.s0;
-            p.s0 = p0;
-        } else {
-            if p.s2 != 0 {
-                return false;
+            if cur0 == 0 {
+                self.0 = Repr::packed(PackedLocations::from_pair(p0, p1));
+                return true;
             }
-            let (lo, hi) = split_s3(p.s1);
-            p.s3_lo = lo;
-            p.s3_hi = hi;
-            p.s2 = p.s0;
-            p.s1 = p1;
-            p.s0 = p0;
+            if let Some(next) = PackedLocations::try_from_words([p0, p1, cur0, cur1]) {
+                self.0 = Repr::packed(next);
+                return true;
+            }
+            return false;
         }
-        true
+        if p1 == 0 && (bits & MODE_TAG_MASK) == MODE_THREE_TAG {
+            let w = p.to_words();
+            if let Some(next) = PackedLocations::try_from_words([p0, w[0], w[1], w[2]]) {
+                self.0 = Repr::packed(next);
+                return true;
+            }
+        }
+        false
     }
 
     /// Prepend `prefix` before `self` in place when both fit in `Packed`.
@@ -459,15 +597,19 @@ impl Locations {
             return;
         }
         if let (Some(cur), Some(pre)) = (self.as_packed_copy(), prefix.as_packed_copy()) {
-            let cur_len = self.len();
-            let pre_len = prefix.len();
+            let cur_len = cur.len();
+            let pre_len = pre.len();
             if cur_len + pre_len <= INLINE {
                 let cw = cur.to_words();
                 let pw = pre.to_words();
                 let mut merged = [0u32; INLINE];
                 merged[..pre_len].copy_from_slice(&pw[..pre_len]);
                 merged[pre_len..pre_len + cur_len].copy_from_slice(&cw[..cur_len]);
-                self.0 = Repr::Packed(PackedLocations::from_words(merged));
+                if let Some(packed) = PackedLocations::try_from_words(merged) {
+                    self.0 = Repr::packed(packed);
+                    return;
+                }
+                self.0 = shared_from_packed_words(&merged[..pre_len + cur_len]);
                 return;
             }
         }
@@ -479,35 +621,30 @@ impl Locations {
     /// Whether the ranges are kept in place, owning no heap memory.
     #[cfg(test)]
     pub(crate) fn is_inline(&self) -> bool {
-        matches!(self.0, Repr::Packed(_))
+        self.0.is_packed()
     }
 
     /// Fast `(begin, length)` extraction when stored as a single compact packed range.
     #[inline]
     pub(crate) fn single_packed_raw(&self) -> Option<(u32, u32)> {
-        match &self.0 {
-            Repr::Packed(p) if p.s0 != 0 && p.s1 == 0 => {
-                Some((p.s0 >> PACKED_LEN_BITS, (p.s0 & PACKED_LEN_MASK) - 1))
-            }
-            _ => None,
+        let p = self.0.as_packed()?;
+        let bits = p.to_bits();
+        if bits != 0 && (bits >> 31) == 0 {
+            let s0 = bits as u32;
+            Some((s0 >> PACKED_LEN_BITS, (s0 & PACKED_LEN_MASK) - 1))
+        } else {
+            None
         }
     }
 
     /// The range at `index`, oldest first.
     #[inline]
     pub fn get(&self, index: usize) -> Option<(usize, usize)> {
-        match &self.0 {
-            Repr::Packed(p) => {
-                let word = match index {
-                    0 => p.s0,
-                    1 => p.s1,
-                    2 => p.s2,
-                    3 => join_s3(p.s3_lo, p.s3_hi),
-                    _ => 0,
-                };
-                (word != 0).then(|| unpack_range(word))
-            }
-            Repr::Shared(shared) => shared.get(index),
+        if let Some(p) = self.0.as_packed() {
+            let word = p.get_word(index);
+            (word != 0).then(|| unpack_range(word))
+        } else {
+            self.0.as_shared().and_then(|shared| shared.get(index))
         }
     }
 
@@ -536,31 +673,30 @@ impl Locations {
     /// Pass these locations as a contiguous slice without heap allocation when
     /// stored inline or in `SharedLocs::Packed`/`Wide`.
     pub(crate) fn with_slice<R>(&self, f: impl FnOnce(&[(usize, usize)]) -> R) -> R {
-        match &self.0 {
-            Repr::Packed(p) => {
-                let words = p.to_words();
-                let mut buf = [(0usize, 0usize); INLINE];
-                let mut count = 0usize;
-                for &w in &words {
-                    if w == 0 {
-                        break;
-                    }
-                    buf[count] = unpack_range(w);
-                    count += 1;
+        if let Some(p) = self.0.as_packed() {
+            let words = p.to_words();
+            let mut buf = [(0usize, 0usize); INLINE];
+            let mut count = 0usize;
+            for &w in &words {
+                if w == 0 {
+                    break;
+                }
+                buf[count] = unpack_range(w);
+                count += 1;
+            }
+            return f(&buf[..count]);
+        }
+        match self.0.as_shared() {
+            Some(SharedLocs::Packed { len, spans }) => {
+                let count = usize::from(*len);
+                let mut buf = [(0usize, 0usize); SHARED_PACKED];
+                for (slot, &w) in buf[..count].iter_mut().zip(&spans[..count]) {
+                    *slot = unpack_range(w);
                 }
                 f(&buf[..count])
             }
-            Repr::Shared(shared) => match &**shared {
-                SharedLocs::Packed { len, spans } => {
-                    let count = usize::from(*len);
-                    let mut buf = [(0usize, 0usize); SHARED_PACKED];
-                    for (slot, &w) in buf[..count].iter_mut().zip(&spans[..count]) {
-                        *slot = unpack_range(w);
-                    }
-                    f(&buf[..count])
-                }
-                SharedLocs::Wide(ranges) => f(ranges),
-            },
+            Some(SharedLocs::Wide(ranges)) => f(ranges),
+            None => f(&[]),
         }
     }
 
@@ -572,26 +708,26 @@ impl Locations {
     /// when it fits, avoiding `usize` round-trips for grid run decoding.
     #[inline]
     pub(crate) fn push_narrow(&mut self, begin: u32, length: u32) {
-        if let Repr::Packed(p) = &mut self.0
+        if let Some(p) = self.0.as_packed()
             && let Some(packed) = Self::pack_small(begin, length)
         {
-            if p.s0 == 0 {
-                p.s0 = packed;
+            let bits = p.to_bits();
+            if bits == 0 {
+                self.0 = Repr::packed(PackedLocations::from_pair(packed, 0));
                 return;
             }
-            if p.s1 == 0 {
-                p.s1 = packed;
+            if (bits >> 31) == 0 {
+                self.0 = Repr::packed(PackedLocations::from_pair(bits as u32, packed));
                 return;
             }
-            if p.s2 == 0 {
-                p.s2 = packed;
-                return;
-            }
-            if join_s3(p.s3_lo, p.s3_hi) == 0 {
-                let (lo, hi) = split_s3(packed);
-                p.s3_lo = lo;
-                p.s3_hi = hi;
-                return;
+            let cur_len = p.len();
+            if cur_len < INLINE {
+                let mut words = p.to_words();
+                words[cur_len] = packed;
+                if let Some(next) = PackedLocations::try_from_words(words) {
+                    self.0 = Repr::packed(next);
+                    return;
+                }
             }
         }
         let start = begin as usize;
@@ -602,26 +738,26 @@ impl Locations {
     /// whole list, so a caller with several ranges extends once instead.
     #[inline]
     pub fn push(&mut self, range: (usize, usize)) {
-        if let Repr::Packed(p) = &mut self.0
+        if let Some(p) = self.0.as_packed()
             && let Some(packed) = pack_range(range)
         {
-            if p.s0 == 0 {
-                p.s0 = packed;
+            let bits = p.to_bits();
+            if bits == 0 {
+                self.0 = Repr::packed(PackedLocations::from_pair(packed, 0));
                 return;
             }
-            if p.s1 == 0 {
-                p.s1 = packed;
+            if (bits >> 31) == 0 {
+                self.0 = Repr::packed(PackedLocations::from_pair(bits as u32, packed));
                 return;
             }
-            if p.s2 == 0 {
-                p.s2 = packed;
-                return;
-            }
-            if join_s3(p.s3_lo, p.s3_hi) == 0 {
-                let (lo, hi) = split_s3(packed);
-                p.s3_lo = lo;
-                p.s3_hi = hi;
-                return;
+            let cur_len = p.len();
+            if cur_len < INLINE {
+                let mut words = p.to_words();
+                words[cur_len] = packed;
+                if let Some(next) = PackedLocations::try_from_words(words) {
+                    self.0 = Repr::packed(next);
+                    return;
+                }
             }
         }
         self.extend_from_slice(&[range]);
@@ -649,7 +785,11 @@ impl Locations {
                     }
                 }
                 if fits {
-                    self.0 = Repr::Packed(PackedLocations::from_words(merged));
+                    if let Some(packed) = PackedLocations::try_from_words(merged) {
+                        self.0 = Repr::packed(packed);
+                    } else {
+                        self.0 = shared_from_packed_words(&merged[..total]);
+                    }
                     return;
                 }
             } else if total <= SHARED_PACKED {
@@ -665,7 +805,7 @@ impl Locations {
                     }
                 }
                 if fits {
-                    self.0 = Repr::Shared(Arc::new(SharedLocs::Packed {
+                    self.0 = Repr::shared(Arc::new(SharedLocs::Packed {
                         len: total as u8,
                         spans,
                     }));
@@ -673,8 +813,7 @@ impl Locations {
                 }
             }
         } else if total <= SHARED_PACKED
-            && let Repr::Shared(shared) = &self.0
-            && let SharedLocs::Packed { len, spans } = &**shared
+            && let Some(SharedLocs::Packed { len, spans }) = self.0.as_shared()
         {
             let start = usize::from(*len);
             let mut merged = *spans;
@@ -688,7 +827,7 @@ impl Locations {
                 }
             }
             if fits {
-                self.0 = Repr::Shared(Arc::new(SharedLocs::Packed {
+                self.0 = Repr::shared(Arc::new(SharedLocs::Packed {
                     len: total as u8,
                     spans: merged,
                 }));
@@ -696,7 +835,7 @@ impl Locations {
             }
         }
         let all: Vec<(usize, usize)> = self.iter().chain(more.iter().copied()).collect();
-        self.0 = Repr::Shared(SharedLocs::from_ranges(&all));
+        self.0 = Repr::shared(SharedLocs::from_ranges(&all));
     }
 
     /// Append every range of `other`, after this list's own.
@@ -710,22 +849,26 @@ impl Locations {
             return;
         }
         if let (Some(own), Some(add)) = (self.as_packed_copy(), other.as_packed_copy()) {
-            let start = self.len();
-            let count = other.len();
+            let start = own.len();
+            let count = add.len();
             let total = start + count;
             let ow = own.to_words();
             let aw = add.to_words();
             if total <= INLINE {
                 let mut merged = ow;
                 merged[start..total].copy_from_slice(&aw[..count]);
-                self.0 = Repr::Packed(PackedLocations::from_words(merged));
+                if let Some(packed) = PackedLocations::try_from_words(merged) {
+                    self.0 = Repr::packed(packed);
+                } else {
+                    self.0 = shared_from_packed_words(&merged[..total]);
+                }
                 return;
             }
             if total <= SHARED_PACKED {
                 let mut spans = [0u32; SHARED_PACKED];
                 spans[..start].copy_from_slice(&ow[..start]);
                 spans[start..total].copy_from_slice(&aw[..count]);
-                self.0 = Repr::Shared(Arc::new(SharedLocs::Packed {
+                self.0 = Repr::shared(Arc::new(SharedLocs::Packed {
                     len: total as u8,
                     spans,
                 }));
@@ -739,19 +882,24 @@ impl Locations {
         other.with_slice(|slice| self.extend_from_slice(slice));
     }
 
+    /// Fast equality relying on canonical storage: every constructor stores a
+    /// list inline iff it fits in [`PackedLocations`], so a packed and a shared
+    /// list never hold identical ranges.
     #[inline]
     fn fast_eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Repr::Packed(a), Repr::Packed(b)) => a == b,
-            (Repr::Shared(a), Repr::Shared(b)) => Arc::ptr_eq(a, b) || self == other,
-            _ => false,
+        if let (Some(a), Some(b)) = (self.0.as_packed(), other.0.as_packed()) {
+            return a == b;
         }
+        if self.0.shared_ptr_eq(&other.0) {
+            return true;
+        }
+        !self.0.is_packed() && !other.0.is_packed() && self == other
     }
 }
 
 /// Stack-resident deduplication cache for batch `Locations` merges (e.g.
 /// `pickRestart`, `join`, `AddContext`) when a fixed prefix or suffix pushes
-/// repeated haps past the 4-inline limit. Keeps identical spilled location
+/// repeated haps past the inline limit. Keeps identical spilled location
 /// lists sharing one `Arc<SharedLocs>` with zero TLS or retained heap memory.
 pub(crate) struct LocMergeCache {
     slots: [(Locations, Locations); 8],
@@ -779,16 +927,18 @@ impl LocMergeCache {
             return;
         }
         if let (Some(cur), Some(pre)) = (target.as_packed_copy(), prefix.as_packed_copy()) {
-            let cur_len = target.len();
-            let pre_len = prefix.len();
+            let cur_len = cur.len();
+            let pre_len = pre.len();
             if cur_len + pre_len <= INLINE {
                 let cw = cur.to_words();
                 let pw = pre.to_words();
                 let mut merged = [0u32; INLINE];
                 merged[..pre_len].copy_from_slice(&pw[..pre_len]);
                 merged[pre_len..pre_len + cur_len].copy_from_slice(&cw[..cur_len]);
-                target.0 = Repr::Packed(PackedLocations::from_words(merged));
-                return;
+                if let Some(packed) = PackedLocations::try_from_words(merged) {
+                    target.0 = Repr::packed(packed);
+                    return;
+                }
             }
         }
         self.prepend_spilled(prefix, target);
@@ -827,15 +977,17 @@ impl LocMergeCache {
             return;
         }
         if let (Some(own), Some(add)) = (target.as_packed_copy(), suffix.as_packed_copy()) {
-            let start = target.len();
-            let count = suffix.len();
+            let start = own.len();
+            let count = add.len();
             if start + count <= INLINE {
                 let ow = own.to_words();
                 let aw = add.to_words();
                 let mut merged = ow;
                 merged[start..start + count].copy_from_slice(&aw[..count]);
-                target.0 = Repr::Packed(PackedLocations::from_words(merged));
-                return;
+                if let Some(packed) = PackedLocations::try_from_words(merged) {
+                    target.0 = Repr::packed(packed);
+                    return;
+                }
             }
         }
         self.append_spilled(target, suffix);
@@ -870,7 +1022,7 @@ impl LocMergeCache {
             return;
         }
         if let Some(cur) = target.as_packed_copy() {
-            let cur_len = target.len();
+            let cur_len = cur.len();
             let total = cur_len + more.len();
             if total <= INLINE {
                 let mut merged = cur.to_words();
@@ -883,8 +1035,8 @@ impl LocMergeCache {
                         break;
                     }
                 }
-                if fits {
-                    target.0 = Repr::Packed(PackedLocations::from_words(merged));
+                if fits && let Some(packed) = PackedLocations::try_from_words(merged) {
+                    target.0 = Repr::packed(packed);
                     return;
                 }
             }
@@ -1095,5 +1247,51 @@ mod tests {
             vec![(7, 8), (5, 6), (3, 4), (1, 2)]
         );
         assert_eq!(format!("{left:?}"), "[(1, 2), (3, 4), (5, 6), (7, 8)]");
+    }
+
+    #[test]
+    fn shared_repr_clone_drop_and_send() {
+        let wide = Locations::one(u32::MAX, 3);
+        let shared_packed = Locations::from(vec![(20_000, 20_001); 3]);
+        for loc in [wide, shared_packed] {
+            assert!(!loc.is_inline());
+            let cloned = loc.clone();
+            assert_eq!(loc, cloned);
+            drop(loc);
+            let moved = std::thread::spawn(move || cloned.to_vec())
+                .join()
+                .expect("thread");
+            assert!(!moved.is_empty());
+        }
+        let mut cache = LocMergeCache::new();
+        let pre = Locations::from(vec![(1, 2); 5]);
+        for _ in 0..10 {
+            let mut target = Locations::from(vec![(3, 4)]);
+            cache.prepend_into(&pre, &mut target);
+            assert_eq!(target.len(), 6);
+        }
+    }
+
+    #[test]
+    fn packed_encoding_boundaries_round_trip() {
+        let cases: &[(&[(usize, usize)], bool)] = &[
+            // 3-span medium boundary: begin 16383 vs 16384, len 0/63 vs 64.
+            (&[(0, 0), (16_383, 16_383 + 63), (10, 10)], true),
+            (&[(16_384, 16_385), (1, 2), (3, 4)], false),
+            (&[(0, 64), (1, 2), (3, 4)], false),
+            // 4-span compact boundary: begin 4095 vs 4096, len 1/8 vs 0/9.
+            (&[(0, 1), (4_095, 4_095 + 8), (10, 12), (20, 28)], true),
+            (&[(4_096, 4_097), (1, 2), (3, 4), (5, 6)], false),
+            (&[(0, 0), (1, 2), (3, 4), (5, 6)], false),
+            (&[(0, 9), (1, 2), (3, 4), (5, 6)], false),
+        ];
+        for &(ranges, expect_inline) in cases {
+            let loc = Locations::from(ranges);
+            assert_eq!(loc.is_inline(), expect_inline, "{ranges:?}");
+            assert_eq!(loc.to_vec(), ranges);
+            for (idx, &expected) in ranges.iter().enumerate() {
+                assert_eq!(loc.get(idx), Some(expected));
+            }
+        }
     }
 }

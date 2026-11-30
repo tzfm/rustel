@@ -86,9 +86,9 @@ impl<K> From<OscillatorControls<K>> for VoiceRenderControls {
 impl Voice {
     /// Whether this voice TAKES from a bus, either as its source or as a
     /// modulation input. Used only to order receivers after senders.
+    #[inline]
     pub(super) fn reads_a_bus(&self) -> bool {
-        matches!(self.source, VoiceSource::Bus { .. })
-            || self.controls.bus_mods.iter().any(Option::is_some)
+        self.reads_bus
     }
 
     /// Whether `event` has the sound of this voice: the same frequency, and
@@ -813,6 +813,9 @@ impl PendingEvents {
         confirmation: Option<crate::confirmation::ConfirmationOnset>,
         expected_sample_identity: Option<u64>,
     ) {
+        let onset = event.onset_frame;
+        self.min_onset = Some(self.min_onset.map_or(onset, |min| min.min(onset)));
+        self.has_sbd |= matches!(event.synth, Some(crate::backend::SynthSource::Sbd { .. }));
         let index = match self.free {
             Some(index) => {
                 self.free = self.slots[index].next_free;
@@ -855,17 +858,23 @@ impl PendingEvents {
         ) -> bool,
     ) {
         let mut write = 0;
+        let mut min_onset: Option<u64> = None;
+        let mut has_sbd = false;
         for read in 0..self.order.len() {
             let index = self.order[read];
+            let event = self.slots[index]
+                .event
+                .as_ref()
+                .expect("pending order may only contain occupied slots");
             let keep_event = keep(
-                self.slots[index]
-                    .event
-                    .as_ref()
-                    .expect("pending order may only contain occupied slots"),
+                event,
                 self.slots[index].confirmation,
                 self.slots[index].expected_sample_identity,
             );
             if keep_event {
+                let onset = event.onset_frame;
+                min_onset = Some(min_onset.map_or(onset, |min| min.min(onset)));
+                has_sbd |= matches!(event.synth, Some(crate::backend::SynthSource::Sbd { .. }));
                 self.order[write] = index;
                 write += 1;
             } else {
@@ -877,12 +886,16 @@ impl PendingEvents {
             }
         }
         self.order.truncate(write);
+        self.min_onset = min_onset;
+        self.has_sbd = has_sbd;
     }
 
     pub(super) fn clear(&mut self) {
         self.slots.clear();
         self.order.clear();
         self.free = None;
+        self.min_onset = None;
+        self.has_sbd = false;
     }
 }
 
@@ -1219,6 +1232,7 @@ impl ScalarBackend {
         }
         if let Some(slot) = self.pending_chokes.iter_mut().find(|slot| slot.is_none()) {
             *slot = Some((event.onset_frame, group));
+            self.has_pending_chokes = true;
             return true;
         }
         false
@@ -1232,6 +1246,10 @@ impl ScalarBackend {
     ) -> bool {
         if event.controls.choke_only {
             return self.queue_choke(event);
+        }
+        if event.controls.instrument.is_some() || event.controls.effects.iter().any(Option::is_some)
+        {
+            self.has_any_inserts = true;
         }
         // The LIVE consumer arms the sidechain at ring intake (arm_duck_at),
         // the first time it SEES the event - a schedule lead before the
@@ -1262,6 +1280,9 @@ impl ScalarBackend {
                 consumer.admission(tag, musical, event.generation, false);
             }
             return false;
+        }
+        if self.mode == RenderMode::Offline {
+            self.ensure_offline_pools_for_event(&event);
         }
         #[cfg(feature = "device-audio")]
         if let (Some(consumer), Some(tag)) = (&mut self.confirmations, confirmation) {

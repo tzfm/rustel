@@ -10,13 +10,41 @@ use std::arch::wasm32::{
 
 use rustfft::num_complex::Complex;
 
-use super::ConvolutionKernel;
+use super::{ConvolutionKernel, portable_pack_stereo, portable_unpack_stereo};
 
 const COMPLEX_PER_VECTOR: usize = 2;
 
 pub(super) const WASM_SIMD128: ConvolutionKernel = ConvolutionKernel {
     multiply_accumulate: wasm_simd128_multiply_accumulate,
+    multiply_accumulate_4: wasm_simd128_multiply_accumulate_4,
+    unpack_stereo: portable_unpack_stereo,
+    pack_stereo: portable_pack_stereo,
 };
+
+/// # Safety
+///
+/// The caller must compile with WebAssembly `simd128` enabled.
+unsafe fn wasm_simd128_multiply_accumulate_4(
+    accumulator: &mut [Complex<f32>],
+    spectra: [&[Complex<f32>]; 4],
+    partitions: [&[Complex<f32>]; 4],
+) {
+    let len = accumulator
+        .len()
+        .min(spectra[0].len())
+        .min(spectra[1].len())
+        .min(spectra[2].len())
+        .min(spectra[3].len())
+        .min(partitions[0].len())
+        .min(partitions[1].len())
+        .min(partitions[2].len())
+        .min(partitions[3].len());
+    let acc = &mut accumulator[..len];
+    for k in 0..4 {
+        // SAFETY: target feature verified by caller.
+        unsafe { wasm_simd128_multiply_accumulate(acc, &spectra[k][..len], &partitions[k][..len]) };
+    }
+}
 
 /// # Safety
 ///

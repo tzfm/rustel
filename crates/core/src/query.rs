@@ -2557,29 +2557,72 @@ pub(crate) fn query_segment_signal_onto(
             let inv_count = 1.0 / f64::from(steps);
             let mut cur_k = first_i64;
             let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
+            let unit_range = matches!(mode, rng::RngMode::Legacy)
+                && ((first_i64 as f64) * inv_count + seed).abs() < 300.0
+                && (((last_i64 - 1) as f64) * inv_count + seed).abs() < 300.0;
             while cur_k < last_i64 {
                 if cur_k != first_i64 && thread.stop_requested() {
                     out.truncate(from);
                     return;
                 }
                 let chunk_end = (cur_k + 256).min(last_i64);
-                out.extend((cur_k..chunk_end).map(|k| {
-                    let (bn, bd) = (cur_bn, cur_bd);
-                    let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                    cur_bn = en;
-                    cur_bd = ed;
-                    let val =
-                        rng::rand_at_time_with_mode(mode, (k as f64) * inv_count, seed, seed_i32);
-                    Hap::of_whole_parts(
-                        bn,
-                        bd,
-                        en,
-                        ed,
-                        Value::F64(val),
-                        Locations::new(),
-                        ContextKeys::default(),
-                    )
-                }));
+                if unit_range && seed == 0.0 {
+                    out.extend((cur_k..chunk_end).map(|k| {
+                        let (bn, bd) = (cur_bn, cur_bd);
+                        let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
+                        cur_bn = en;
+                        cur_bd = ed;
+                        let val = rng::legacy_rand_dyadic_unit(k, shift);
+                        Hap::of_whole_parts(
+                            bn,
+                            bd,
+                            en,
+                            ed,
+                            Value::F64(val),
+                            Locations::new(),
+                            ContextKeys::default(),
+                        )
+                    }));
+                } else if unit_range {
+                    out.extend((cur_k..chunk_end).map(|k| {
+                        let (bn, bd) = (cur_bn, cur_bd);
+                        let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
+                        cur_bn = en;
+                        cur_bd = ed;
+                        let val = rng::legacy_rand_unit_range((k as f64) * inv_count + seed);
+                        Hap::of_whole_parts(
+                            bn,
+                            bd,
+                            en,
+                            ed,
+                            Value::F64(val),
+                            Locations::new(),
+                            ContextKeys::default(),
+                        )
+                    }));
+                } else {
+                    out.extend((cur_k..chunk_end).map(|k| {
+                        let (bn, bd) = (cur_bn, cur_bd);
+                        let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
+                        cur_bn = en;
+                        cur_bd = ed;
+                        let val = rng::rand_at_time_with_mode(
+                            mode,
+                            (k as f64) * inv_count,
+                            seed,
+                            seed_i32,
+                        );
+                        Hap::of_whole_parts(
+                            bn,
+                            bd,
+                            en,
+                            ed,
+                            Value::F64(val),
+                            Locations::new(),
+                            ContextKeys::default(),
+                        )
+                    }));
+                }
                 cur_k = chunk_end;
             }
         } else {

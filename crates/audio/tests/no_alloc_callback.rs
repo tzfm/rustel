@@ -710,8 +710,8 @@ fn fx_reverb_test_controls(params: rustel_audio::reverb::ReverbParams) -> Oscill
 fn degenerate_reverbs_retain_the_accounted_return_slot_minimum() {
     let source = DecodedSample::from_parts(48_000, 1, vec![1.0]).expect("one-frame IR");
     let minimum = 2
-        * 4
-        * (2 * rustel_audio::reverb::REVERB_BLOCK)
+        * (2 * (rustel_audio::reverb::REVERB_BLOCK + 1)
+            + 2 * (2 * rustel_audio::reverb::REVERB_BLOCK))
         * std::mem::size_of::<rustfft::num_complex::Complex<f32>>();
     for sample_rate in [0, 1, 48_000] {
         for size_secs in [0.0, f32::NAN] {
@@ -803,7 +803,7 @@ fn fx_reverb_eviction_preserves_a_leased_room_without_callback_allocation() {
     backend.forbid_inline_reverb();
     let params = |lp_end_hz| rustel_audio::reverb::ReverbParams {
         ir: None,
-        size_secs: 6.0,
+        size_secs: 10.0,
         fade_secs: 0.1,
         lp_start_hz: 15_000.0,
         lp_end_hz,
@@ -877,7 +877,7 @@ fn an_oversized_fx_reverb_is_refused_without_eviction_or_callback_allocation() {
     let mut backend = ScalarBackend::prepared(48_000, 1).expect("prepared backend");
     let params = rustel_audio::reverb::ReverbParams {
         ir: None,
-        size_secs: 6.0,
+        size_secs: 8.0,
         fade_secs: 0.1,
         lp_start_hz: 15_000.0,
         lp_end_hz: 1_000.0,

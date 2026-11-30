@@ -79,7 +79,9 @@ use voice::supersaw_spread_geometry;
 pub(crate) use voice::{next_saw_phase, render_static_supersaw_lanes, saw_blep, saw_step};
 
 use crate::biquad::FilterChain;
-use crate::periodic_wave::{PeriodicWaveTables, TableSelection, prepared_tables};
+use crate::periodic_wave::{
+    PeriodicWaveTables, TableSelection, prepared_tables, prepared_tables_lazy,
+};
 #[cfg(feature = "device-audio")]
 use crate::pressure::RealtimePressureObservation;
 use crate::pressure::{REALTIME_POOL_COUNT, RealtimePool};
@@ -220,13 +222,12 @@ struct KabelState {
     time: f64,
 }
 
-// Each stereo reverb accounts for at least one partition, matching history,
-// work and accumulator per channel, even for an empty IR. Scratch and tails
-// only increase that minimum. Reserve return slots for every box the existing
-// byte budget can admit, including boxes currently leased to voices.
+// Each stereo reverb accounts for at least one Hermitian head partition,
+// matching history, work and accumulator per channel, even for an empty IR.
+// Scratch and tails only increase that minimum. Reserve return slots for every
+// box the existing byte budget can admit, including boxes currently leased.
 const MIN_FX_REVERB_BYTES: usize = 2
-    * 4
-    * (2 * crate::reverb::REVERB_BLOCK)
+    * (2 * (crate::reverb::REVERB_BLOCK + 1) + 2 * (2 * crate::reverb::REVERB_BLOCK))
     * std::mem::size_of::<rustfft::num_complex::Complex<f32>>();
 const MAX_INSTALLED_FX_REVERBS: usize = MAX_FX_REVERB_BYTES / MIN_FX_REVERB_BYTES;
 
@@ -361,6 +362,15 @@ struct Voice {
     ui_visuals: u64,
     preview_epoch: u64,
     piano: bool,
+    /// Immutable eligibility for the tight sample path, computed once at voice
+    /// creation. Dynamic mid-life changes (fades, sub-quantum skips) are
+    /// checked per block in `plain_sample_voice`.
+    plain_base: bool,
+    /// Immutable 1-operator unenveloped sine FM `(harmonicity, amount)`,
+    /// computed once at voice creation.
+    simple_fm_base: Option<(f32, f32)>,
+    /// Immutable flag for whether this voice reads a bus as source or modulator.
+    reads_bus: bool,
     /// Whether the tight sample path of `render_plain_stereo_sample` may
     /// render this voice; recomputed every render by `plain_sample_voice`.
     plain: bool,
@@ -1294,6 +1304,10 @@ struct PendingEvents {
     slots: Vec<PendingEventSlot>,
     order: Vec<usize>,
     free: Option<usize>,
+    /// Earliest `onset_frame` among queued events, or `None` when empty.
+    min_onset: Option<u64>,
+    /// True while any queued event is an `Sbd` voice (which activates early).
+    has_sbd: bool,
 }
 
 struct PendingEventSlot {
@@ -1926,6 +1940,8 @@ pub struct ScalarBackend {
     /// Per-orbit stereo reverb SEND accumulation (post-pan, scaled by wet).
     reverb_sends: Vec<[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
     mode: RenderMode,
+    /// Bitmask of heavy voice pools already populated in [`RenderMode::Offline`].
+    offline_pools_warmed: u8,
     /// Onsets whose orbit reverb was not installed yet: the voice plays DRY
     /// this time, like a still-loading skip.
     missing_reverb_events: u64,
@@ -1947,6 +1963,11 @@ pub struct ScalarBackend {
     /// Independent, fixed release capacity: computer piano has 15 keys.
     /// Key-ups must still be admitted when the voice/pending pools are full.
     pending_chokes: [Option<(u64, u32)>; 16],
+    has_pending_chokes: bool,
+    /// True once any installed plugin insert, chain room, or insert note has
+    /// touched this backend. Setting a provider alone does not flip this flag.
+    /// When false, the render path skips insert bus scans.
+    has_any_inserts: bool,
     /// Mutable FM operator state, leased only by voices that use FM. The pool
     /// keeps every activation allocation-free without making ordinary voices
     /// stride over phases and noise generators they never read.
@@ -2124,7 +2145,9 @@ impl ScalarBackend {
             .find(|target| target.binding == update.binding)
         {
             *target = update;
-        } else if self.live_control_targets.len() < self.live_control_targets.capacity() {
+        } else if (self.mode == RenderMode::Offline && self.sample_rate > 0)
+            || self.live_control_targets.len() < self.live_control_targets.capacity()
+        {
             self.live_control_targets.push(update);
         } else if !self.live_control_targets.is_empty() {
             // Bounded history: even an exceptionally large score cannot make
@@ -2169,7 +2192,9 @@ impl ScalarBackend {
                 .insert_values
                 .last_mut()
                 .expect("the list has the entry") = value;
-        } else if self.insert_values.len() < self.insert_values.capacity() {
+        } else if (self.mode == RenderMode::Offline && self.sample_rate > 0)
+            || self.insert_values.len() < self.insert_values.capacity()
+        {
             self.insert_values.push(value);
         } else if !self.insert_values.is_empty() {
             // Bounded, so a move never allocates in the callback.
@@ -2379,6 +2404,7 @@ impl ScalarBackend {
     pub fn reset_at(&mut self, frame: u64) {
         self.pending.clear();
         self.pending_chokes.fill(None);
+        self.has_pending_chokes = false;
         self.preview_epoch = 0;
         if let Some(stems) = self.stems.as_mut() {
             stems.reset();

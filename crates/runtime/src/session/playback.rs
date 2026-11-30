@@ -715,6 +715,7 @@ impl Session {
                 .then_with(|| a.onset_id.cmp(&b.onset_id))
         });
         onsets.dedup_by_key(|onset| onset.onset_id);
+        self.ensure_default_samples_for_onsets(&onsets);
         let csound = self.csound().with_render_timeline(csound_saves);
 
         // The mp3 door is the same render; only the container differs, so a
@@ -931,6 +932,7 @@ impl Session {
     /// [`RuntimeError::Cancelled`], as it ends a bounce to a file.
     pub fn render_pcm(&mut self, duration_secs: f64) -> Result<Vec<f32>, RuntimeError> {
         let play = self.play(duration_secs)?;
+        self.ensure_default_samples_for_onsets(&play.onsets);
         self.render_under_diagnostic_policy(|session| {
             crate::render::render_scalar_pcm_with_refusals(
                 session.config.sample_rate,
@@ -955,6 +957,32 @@ impl Session {
         crate::render::RenderStop {
             transport: Some(Arc::clone(&self.transport)),
             finish,
+        }
+    }
+
+    /// Start the default sample library when deferred on-demand loading is
+    /// armed and at least one onset needs host sample/IR/plugin resolution.
+    fn ensure_default_samples_for_onsets(&mut self, onsets: &[OnsetEventJson]) {
+        if self.default_samples_on_demand
+            && self.samples.is_none()
+            && crate::render::onsets_need_sample_library(
+                onsets,
+                self.config.sample_rate,
+                self.config.cps,
+            )
+            && let Err(error) = self.enable_default_samples()
+        {
+            let message = error.to_string();
+            let record = serde_json::json!({
+                "sample_library": { "status": "unavailable", "message": message }
+            });
+            if self.direct_diagnostic_logging {
+                crate::render::report_progress(record, || {
+                    format!("warning: the sample library is unavailable - {error}")
+                });
+            } else {
+                self.report_diagnostic("sample-library-unavailable", message, record);
+            }
         }
     }
 
@@ -1022,6 +1050,12 @@ impl Session {
         let play = play?;
         // A bounce of cycles knows its length only once it has played.
         let duration_secs = play.duration_secs;
+        if matches!(
+            format,
+            RenderFormat::ScalarWav | RenderFormat::ScalarF32Wav | RenderFormat::ScalarMp3
+        ) {
+            self.ensure_default_samples_for_onsets(&play.onsets);
+        }
         // `--until-silence` ends the file early, so the requested duration is
         // a ceiling rather than a fact. Report what is actually on disk. The
         // scheduler stopped at the length; the audio may run on into the

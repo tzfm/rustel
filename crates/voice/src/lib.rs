@@ -2129,6 +2129,55 @@ pub fn is_native_synth_sound(name: &str) -> bool {
         .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
+/// Static classification of whether a hap value needs a host [`SampleLookup`]
+/// (samples, wavetables, custom IRs, speech, VST/VSTi plugins, or named buses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostLookupNeed {
+    /// Definitely does not consult the host lookup.
+    None,
+    /// Definitely needs the host lookup (plugins, speech, or audio buses).
+    Required,
+    /// May consult the host lookup; resolve against a probe to decide.
+    Probe,
+}
+
+/// Classify whether `value` needs a host [`SampleLookup`] during voice
+/// resolution without allocating or running full voice parsing.
+pub fn onset_host_lookup_need(value: &serde_json::Value) -> HostLookupNeed {
+    let Some(object) = value.as_object() else {
+        return HostLookupNeed::None;
+    };
+    if object.contains_key("vst")
+        || object.contains_key("vsti")
+        || object.contains_key("bus")
+        || object.contains_key("bmod")
+        || object.contains_key("talkit")
+        || matches!(object.get("s"), Some(serde_json::Value::String(name)) if name == "bus")
+    {
+        return HostLookupNeed::Required;
+    }
+    if object.contains_key("ir")
+        || object.contains_key("FX")
+        || matches!(object.get("bank"), Some(v) if !v.is_null())
+    {
+        return HostLookupNeed::Probe;
+    }
+    match object.get("s") {
+        None => HostLookupNeed::None,
+        Some(serde_json::Value::String(name)) => {
+            if !name.starts_with("wt_")
+                && is_native_synth_sound(name)
+                && !native_synth_yields_to_sample(name)
+            {
+                HostLookupNeed::None
+            } else {
+                HostLookupNeed::Probe
+            }
+        }
+        Some(_) => HostLookupNeed::Probe,
+    }
+}
+
 /// True when the source node has no `frequency` param of its own, so a
 /// modulator aimed at one lands on `detune` instead.
 ///
@@ -8062,5 +8111,58 @@ mod lfo_time_base_tests {
         // An entry point with no cycle takes the musical time from the clock.
         let clocked = resolve_voice(&value, 1, 0.25, 10.4, 48_000, 0.5).expect("resolve");
         assert_eq!(clocked.controls.tremolo.expect("tremolo").time_secs, 10.4);
+    }
+
+    #[test]
+    fn onset_host_lookup_need_classifies_native_bus_and_probe_onsets() {
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "note": "c4" })),
+            HostLookupNeed::None
+        );
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "s": "supersaw", "note": "c3" })),
+            HostLookupNeed::None
+        );
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "s": "sawtooth", "bank": null })),
+            HostLookupNeed::None
+        );
+        // `s("bus")` must require the host even alongside `FX`, `ir`, or `bank`.
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "s": "bus", "FX": [{ "lpf": 800 }] })),
+            HostLookupNeed::Required
+        );
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "s": "bus", "ir": "hall" })),
+            HostLookupNeed::Required
+        );
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "vst": "synth" })),
+            HostLookupNeed::Required
+        );
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "vsti": "keys" })),
+            HostLookupNeed::Required
+        );
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "talkit": "hello" })),
+            HostLookupNeed::Required
+        );
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "s": "one" })),
+            HostLookupNeed::Probe
+        );
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "s": "wt_digital" })),
+            HostLookupNeed::Probe
+        );
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "s": "sine", "bank": "RolandTR909" })),
+            HostLookupNeed::Probe
+        );
+        assert_eq!(
+            onset_host_lookup_need(&serde_json::json!({ "s": 1 })),
+            HostLookupNeed::Probe
+        );
     }
 }

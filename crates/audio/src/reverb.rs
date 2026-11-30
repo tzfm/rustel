@@ -21,6 +21,8 @@
 //! only preplanned transforms into preallocated scratch.
 
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
 
 use rustfft::Fft;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,20 +35,62 @@ use crate::DspDispatch;
 use crate::convolution_kernel::ConvolutionKernel;
 
 #[cfg(not(target_arch = "wasm32"))]
-struct FftPlanSource(FftPlanner<f32>);
+struct CachedFftPlans {
+    head_fwd: Arc<dyn Fft<f32>>,
+    head_inv: Arc<dyn Fft<f32>>,
+    stage_fwd: [Arc<dyn Fft<f32>>; TAIL_STAGE_COUNT],
+    stage_inv: [Arc<dyn Fft<f32>>; TAIL_STAGE_COUNT],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cached_fft_plans() -> &'static CachedFftPlans {
+    static PLANS: OnceLock<CachedFftPlans> = OnceLock::new();
+    PLANS.get_or_init(|| {
+        let mut planner = FftPlanner::new();
+        let stage_fwd = TAIL_STAGES.map(|(block, _)| planner.plan_fft_forward(2 * block));
+        let stage_inv = TAIL_STAGES.map(|(block, _)| planner.plan_fft_inverse(2 * block));
+        CachedFftPlans {
+            head_fwd: planner.plan_fft_forward(FFT_SIZE),
+            head_inv: planner.plan_fft_inverse(FFT_SIZE),
+            stage_fwd,
+            stage_inv,
+        }
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FftPlanSource;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl FftPlanSource {
     fn new() -> Self {
-        Self(FftPlanner::new())
+        Self
     }
 
     fn forward(&mut self, len: usize) -> Arc<dyn Fft<f32>> {
-        self.0.plan_fft_forward(len)
+        let plans = cached_fft_plans();
+        if len == FFT_SIZE {
+            return Arc::clone(&plans.head_fwd);
+        }
+        for (idx, &(block, _)) in TAIL_STAGES.iter().enumerate() {
+            if len == 2 * block {
+                return Arc::clone(&plans.stage_fwd[idx]);
+            }
+        }
+        FftPlanner::new().plan_fft_forward(len)
     }
 
     fn inverse(&mut self, len: usize) -> Arc<dyn Fft<f32>> {
-        self.0.plan_fft_inverse(len)
+        let plans = cached_fft_plans();
+        if len == FFT_SIZE {
+            return Arc::clone(&plans.head_inv);
+        }
+        for (idx, &(block, _)) in TAIL_STAGES.iter().enumerate() {
+            if len == 2 * block {
+                return Arc::clone(&plans.stage_inv[idx]);
+            }
+        }
+        FftPlanner::new().plan_fft_inverse(len)
     }
 }
 
@@ -72,6 +116,7 @@ impl FftPlanSource {
 /// same 128 frames as WebAudio's graph quantum.
 pub const REVERB_BLOCK: usize = 128;
 const FFT_SIZE: usize = 256;
+const HEAD_BINS: usize = FFT_SIZE / 2 + 1;
 
 /// `roomsize`/`roomfade`/`roomlp`/`roomdim`, with the generate defaults
 /// (2 / 0.1 / 15000 / 1000) already applied by the resolver.
@@ -148,7 +193,7 @@ impl RampedLowpass {
     }
 
     #[inline]
-    fn process(&mut self, x: f64, frequency_hz: f64, inv_nyquist: f64, inv_2res: f64) -> f64 {
+    fn update_coefficients(&mut self, frequency_hz: f64, inv_nyquist: f64, inv_2res: f64) {
         // biquad.cc lowpass with Q in dB (0.0001), normalized frequency.
         if frequency_hz != self.last_freq {
             self.last_freq = frequency_hz;
@@ -176,6 +221,10 @@ impl RampedLowpass {
             self.a1 = a1;
             self.a2 = a2;
         }
+    }
+
+    #[inline]
+    fn step(&mut self, x: f64) -> f64 {
         let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
             - self.a1 * self.y1
             - self.a2 * self.y2;
@@ -185,10 +234,44 @@ impl RampedLowpass {
         self.y1 = y;
         y
     }
+
+    #[cfg(test)]
+    #[inline]
+    fn process(&mut self, x: f64, frequency_hz: f64, inv_nyquist: f64, inv_2res: f64) -> f64 {
+        self.update_coefficients(frequency_hz, inv_nyquist, inv_2res);
+        self.step(x)
+    }
 }
 
-/// One channel of the generated impulse response.
-fn generate_channel(sample_rate: u32, params: ReverbParams, noise: &mut u64) -> Vec<f32> {
+/// Generate raw decayed + faded noise for one IR channel.
+fn generate_noise_channel(
+    total_frames: usize,
+    fade_frames: usize,
+    decay_base: f64,
+    noise: &mut u64,
+) -> Vec<f32> {
+    let mut channel: Vec<f32> = Vec::with_capacity(total_frames);
+    let mut envelope = 1.0f64;
+    for _ in 0..total_frames {
+        channel.push((f64::from(noise_sample(noise)) * envelope) as f32);
+        envelope *= decay_base;
+    }
+    let fade_len = fade_frames.min(total_frames);
+    let fade_f32 = fade_frames as f32;
+    for (j, value) in channel.iter_mut().enumerate().take(fade_len) {
+        *value *= j as f32 / fade_f32;
+    }
+    channel
+}
+
+/// Both channels of the generated impulse response, sharing one ramped-lowpass
+/// coefficient evaluation per frame while preserving the exact sequential noise
+/// stream and bit-identical per-channel filtering.
+fn generate_stereo_channels(
+    sample_rate: u32,
+    params: ReverbParams,
+    noise: &mut u64,
+) -> (Vec<f32>, Vec<f32>) {
     let sr = f64::from(sample_rate);
     let decay_time = f64::from(params.size_secs.clamp(0.001, MAX_REVERB_SECONDS));
     let total_time = decay_time * 1.5;
@@ -198,17 +281,53 @@ fn generate_channel(sample_rate: u32, params: ReverbParams, noise: &mut u64) -> 
     // 60 dB is a factor of 1000 in amplitude.
     let decay_base = (1.0f64 / 1000.0).powf(1.0 / decay_frames);
 
-    let mut channel: Vec<f32> = Vec::with_capacity(total_frames);
-    let mut envelope = 1.0f64;
-    for _ in 0..total_frames {
-        channel.push((f64::from(noise_sample(noise)) * envelope) as f32);
-        envelope *= decay_base;
-    }
-    for (j, value) in channel.iter_mut().enumerate().take(fade_frames) {
-        *value *= j as f32 / fade_frames as f32;
-    }
+    // Draw left then right in order, matching `generate_channel` twice.
+    let mut left = generate_noise_channel(total_frames, fade_frames, decay_base, noise);
+    let mut right = generate_noise_channel(total_frames, fade_frames, decay_base, noise);
 
     // applyGradualLowpass: skipped entirely when lpFreqStart is 0.
+    if params.lp_start_hz != 0.0 {
+        let lp_start = f64::from(params.lp_start_hz).min(sr / 2.0);
+        let lp_end = f64::from(params.lp_end_hz).min(sr / 2.0);
+        let inv_nyquist = 2.0 / sr;
+        let inv_2res = 0.5 / 10.0f64.powf(0.0001 / 20.0);
+        let inv_sr = 1.0 / sr;
+        let inv_decay = 1.0 / decay_time;
+        let mut left_filter = RampedLowpass::new();
+        let mut right_filter = RampedLowpass::new();
+        for (j, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+            let t = j as f64 * inv_sr;
+            let frequency = if t >= decay_time {
+                lp_end
+            } else {
+                lp_start + (lp_end - lp_start) * (t * inv_decay)
+            };
+            left_filter.update_coefficients(frequency, inv_nyquist, inv_2res);
+            right_filter.b0 = left_filter.b0;
+            right_filter.b1 = left_filter.b1;
+            right_filter.b2 = left_filter.b2;
+            right_filter.a1 = left_filter.a1;
+            right_filter.a2 = left_filter.a2;
+            *l = left_filter.step(f64::from(*l)) as f32;
+            *r = right_filter.step(f64::from(*r)) as f32;
+        }
+    }
+    (left, right)
+}
+
+/// One channel of the generated impulse response.
+#[cfg(test)]
+fn generate_channel(sample_rate: u32, params: ReverbParams, noise: &mut u64) -> Vec<f32> {
+    let sr = f64::from(sample_rate);
+    let decay_time = f64::from(params.size_secs.clamp(0.001, MAX_REVERB_SECONDS));
+    let total_time = decay_time * 1.5;
+    let decay_frames = (decay_time * sr).round().max(1.0);
+    let total_frames = (total_time * sr).round() as usize;
+    let fade_frames = (f64::from(params.fade_secs.max(0.0)) * sr).round() as usize;
+    let decay_base = (1.0f64 / 1000.0).powf(1.0 / decay_frames);
+
+    let mut channel = generate_noise_channel(total_frames, fade_frames, decay_base, noise);
+
     if params.lp_start_hz != 0.0 {
         let lp_start = f64::from(params.lp_start_hz).min(sr / 2.0);
         let lp_end = f64::from(params.lp_end_hz).min(sr / 2.0);
@@ -230,34 +349,31 @@ fn generate_channel(sample_rate: u32, params: ReverbParams, noise: &mut u64) -> 
     channel
 }
 
-/// Where the head stops and the tail begins, in samples of impulse response.
+/// Where the head stops and the first coarse tail stage begins, in samples.
 ///
-/// The head must stay at [`REVERB_BLOCK`] so a note can be heard through the
-/// reverb within one 128-frame callback. Everything past this point is tail:
-/// it is already delayed by more than a tail block, so a tail block's own
-/// latency costs nothing, and partitioning it coarsely is free accuracy-wise.
-const TAIL_START: usize = 2048;
+/// The head stays at [`REVERB_BLOCK`] (128 frames, 16 partitions covering
+/// `[0, 2048)`) so a note is heard within one 128-frame callback. Later IR
+/// offsets step up to `2048` (`[2048, 8192)`) and `8192` (`[8192, end)`),
+/// keeping every FFT size an L2-resident power of four (`256`, `4096`, `16384`)
+/// with zero extra latency.
+const TAIL_START: usize = 2_048;
+const TAIL_STAGE_COUNT: usize = 2;
+const TAIL_STAGES: [(usize, usize); TAIL_STAGE_COUNT] = [(2_048, 8_192), (8_192, usize::MAX)];
 
-/// Tail partition size. Cost per sample falls as this grows - a 2-second room
-/// is 750 head-sized partitions but only 46 tail-sized ones - while the FFT
-/// grows only as `log`. 2048 puts a 2-second room near a hundred complex
-/// multiply-accumulates per sample instead of fifteen hundred.
-const TAIL_BLOCK: usize = TAIL_START;
-const TAIL_FFT: usize = 2 * TAIL_BLOCK;
+/// Impulse responses shorter than this stay on two stages (`128` + `2048`) to
+/// avoid paying an extra 16384-point FFT pair for only 1-2 far partitions.
+const FAR_STAGE_MIN_IR: usize = 24_576;
 
-/// Head hops per tail hop. A tail hop transforms a whole tail block at once,
-/// so one live callback in this many carries it.
-const TAIL_HOPS: usize = TAIL_BLOCK / REVERB_BLOCK;
+#[inline]
+fn stage_bounds_for_ir(ir_len: usize) -> [(usize, usize); TAIL_STAGE_COUNT] {
+    if ir_len <= FAR_STAGE_MIN_IR {
+        [(2_048, usize::MAX), (usize::MAX, usize::MAX)]
+    } else {
+        TAIL_STAGES
+    }
+}
 
 /// Fill a spectrum's upper half with the conjugates of its lower half.
-///
-/// Both convolvers multiply-accumulate only the bins up to the middle and
-/// let this build the rest: the transform of real audio is Hermitian, so
-/// the bins above the middle hold the conjugates of the bins below it.
-/// The transform's own rounding means a directly computed upper bin can
-/// differ from the conjugate by its last bit; filling by conjugation
-/// makes the output differ from the full computation by float rounding
-/// alone, well below hearing.
 fn fill_conjugate_half(spectrum: &mut [Complex<f32>]) {
     let len = spectrum.len();
     for k in 1..len / 2 {
@@ -269,20 +385,93 @@ fn fill_conjugate_half(spectrum: &mut [Complex<f32>]) {
     }
 }
 
-/// The tail half of a non-uniform partitioned convolution.
+/// Accumulate `count` partitioned half-spectra (`bins` complex values each)
+/// from flat ring `history` and flat `partitions` in exact lag order `0..count`,
+/// tiling across frequency bins so the active accumulator slice stays in L1d
+/// cache while register-blocking four partitions per pass.
+#[inline]
+fn accumulate_flat(
+    kernel: ConvolutionKernel,
+    accumulator: &mut [Complex<f32>],
+    history: &[Complex<f32>],
+    partitions: &[Complex<f32>],
+    head: usize,
+    count: usize,
+    bins: usize,
+) {
+    const BIN_TILE: usize = 1024;
+    let acc = &mut accumulator[..bins];
+    let mut base = 0usize;
+    while base < bins {
+        let end = (base + BIN_TILE).min(bins);
+        let acc_tile = &mut acc[base..end];
+        acc_tile.fill(Complex::default());
+        let mut lag = 0usize;
+        while lag + 4 <= count {
+            let s0 = (head + count - lag) % count;
+            let s1 = (head + count - (lag + 1)) % count;
+            let s2 = (head + count - (lag + 2)) % count;
+            let s3 = (head + count - (lag + 3)) % count;
+            kernel.multiply_accumulate_4(
+                acc_tile,
+                [
+                    &history[s0 * bins + base..s0 * bins + end],
+                    &history[s1 * bins + base..s1 * bins + end],
+                    &history[s2 * bins + base..s2 * bins + end],
+                    &history[s3 * bins + base..s3 * bins + end],
+                ],
+                [
+                    &partitions[lag * bins + base..lag * bins + end],
+                    &partitions[(lag + 1) * bins + base..(lag + 1) * bins + end],
+                    &partitions[(lag + 2) * bins + base..(lag + 2) * bins + end],
+                    &partitions[(lag + 3) * bins + base..(lag + 3) * bins + end],
+                ],
+            );
+            lag += 4;
+        }
+        while lag < count {
+            let slot = (head + count - lag) % count;
+            kernel.multiply_accumulate(
+                acc_tile,
+                &history[slot * bins + base..slot * bins + end],
+                &partitions[lag * bins + base..lag * bins + end],
+            );
+            lag += 1;
+        }
+        base = end;
+    }
+}
+
+/// Update `silent_frames` over a contiguous slice identically to the
+/// per-sample silence counter.
+#[inline]
+fn update_silent_frames(silent_frames: &mut usize, samples: &[f32]) {
+    if let Some(last_loud) = samples.iter().rposition(|&s| s.abs() > SILENCE_EPSILON) {
+        *silent_frames = samples.len() - 1 - last_loud;
+    } else {
+        *silent_frames = silent_frames.saturating_add(samples.len());
+    }
+}
+
+/// One coarse stage of a Gardner non-uniform partitioned convolution.
 ///
-/// Handles impulse-response offsets `[TAIL_START, end)` only. Because every
-/// offset it owns is at least one tail block old, a hop can compute the NEXT
-/// block of output from input it already has: partition `k` here is IR block
-/// `k + 1` in tail-block units, and skipping block 0 is exactly what removes
-/// the latency that would otherwise make a coarse partition unusable.
+/// Handles impulse-response offsets `[block_size, stage_end)`. Because every
+/// offset it owns is at least one `block_size` old, a hop computes the NEXT
+/// block of output from input it already has, adding zero latency.
 struct TailConvolver {
     kernel: ConvolutionKernel,
+    block_size: usize,
+    fft_size: usize,
+    bins: usize,
     fft: Arc<dyn Fft<f32>>,
     ifft: Arc<dyn Fft<f32>>,
-    /// Shared by the reverbs made from one [`ReverbResponse`].
-    partitions: Arc<[Vec<Complex<f32>>]>,
-    history: Vec<Vec<Complex<f32>>>,
+    /// Flat contiguous Hermitian half-spectra (`partition_count * bins`),
+    /// shared by the reverbs made from one [`ReverbResponse`].
+    partitions: Arc<[Complex<f32>]>,
+    partition_count: usize,
+    /// Flat contiguous input history (`partition_count * bins`, or empty
+    /// when held inside a [`ReverbResponse`]).
+    history: Box<[Complex<f32>]>,
     head: usize,
     previous_block: Vec<f32>,
     stage: Vec<f32>,
@@ -290,6 +479,7 @@ struct TailConvolver {
     work: Vec<Complex<f32>>,
     accumulator: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
+    scratch_len: usize,
     /// Output for the block now being played, produced one hop ahead.
     wet: Vec<f32>,
     wet_read: usize,
@@ -301,85 +491,234 @@ struct TailConvolver {
 impl TailConvolver {
     fn approx_bytes(&self) -> usize {
         let complex = std::mem::size_of::<Complex<f32>>();
-        let spectra: usize = self
-            .partitions
-            .iter()
-            .chain(self.history.iter())
-            .map(Vec::len)
-            .sum();
-        spectra * complex
-            + (self.work.len() + self.accumulator.len() + self.scratch.len()) * complex
-            + (self.previous_block.len() + self.stage.len()) * std::mem::size_of::<f32>()
+        (self.partitions.len()
+            + self.history.len()
+            + self.work.len()
+            + self.accumulator.len()
+            + self.scratch.len())
+            * complex
+            + (self.previous_block.len() + self.stage.len() + self.wet.len())
+                * std::mem::size_of::<f32>()
     }
 
-    /// `None` when the impulse response is too short to have a tail.
-    fn new(ir: &[f32], planner: &mut FftPlanSource, kernel: ConvolutionKernel) -> Option<Self> {
-        let tail = ir.get(TAIL_START..)?;
-        if tail.is_empty() {
-            return None;
+    #[allow(clippy::too_many_arguments)]
+    fn from_partitions(
+        block_size: usize,
+        partitions: Arc<[Complex<f32>]>,
+        partition_count: usize,
+        fft: Arc<dyn Fft<f32>>,
+        ifft: Arc<dyn Fft<f32>>,
+        scratch_len: usize,
+        kernel: ConvolutionKernel,
+    ) -> Self {
+        let fft_size = 2 * block_size;
+        let bins = block_size + 1;
+        let history = vec![Complex::default(); partition_count * bins].into_boxed_slice();
+        Self {
+            kernel,
+            block_size,
+            fft_size,
+            bins,
+            fft,
+            ifft,
+            partitions,
+            partition_count,
+            history,
+            head: 0,
+            previous_block: vec![0.0; block_size],
+            stage: vec![0.0; block_size],
+            stage_fill: 0,
+            work: vec![Complex::default(); fft_size],
+            accumulator: vec![Complex::default(); fft_size],
+            scratch: vec![Complex::default(); scratch_len],
+            scratch_len,
+            wet: vec![0.0; block_size],
+            wet_read: 0,
+            phase: 0,
         }
-        let fft = planner.forward(TAIL_FFT);
-        let ifft = planner.inverse(TAIL_FFT);
+    }
+
+    fn stage_slice(ir: &[f32], start: usize, end: usize) -> Option<&[f32]> {
+        let end = end.min(ir.len());
+        (start < end).then(|| &ir[start..end])
+    }
+
+    /// Build one coarse tail stage covering `ir[block_size..stage_end]`.
+    fn new_stage(
+        ir: &[f32],
+        block_size: usize,
+        stage_end: usize,
+        planner: &mut FftPlanSource,
+        kernel: ConvolutionKernel,
+    ) -> Option<Self> {
+        let tail = Self::stage_slice(ir, block_size, stage_end)?;
+        let fft_size = 2 * block_size;
+        let bins = block_size + 1;
+        let fft = planner.forward(fft_size);
+        let ifft = planner.inverse(fft_size);
         let scratch_len = fft
             .get_inplace_scratch_len()
             .max(ifft.get_inplace_scratch_len());
         let mut scratch = vec![Complex::default(); scratch_len];
-        let mut partitions = Vec::with_capacity(tail.len().div_ceil(TAIL_BLOCK));
-        for chunk in tail.chunks(TAIL_BLOCK) {
-            let mut spectrum = vec![Complex::default(); TAIL_FFT];
-            for (bin, sample) in spectrum.iter_mut().zip(chunk) {
-                bin.re = *sample;
+        let mut work = vec![Complex::default(); fft_size];
+        let count = tail.len().div_ceil(block_size);
+        let mut partitions = vec![Complex::default(); count * bins];
+        for (p, chunk) in tail.chunks(block_size).enumerate() {
+            work.fill(Complex::default());
+            for (bin, &sample) in work.iter_mut().zip(chunk) {
+                bin.re = sample;
             }
-            fft.process_with_scratch(&mut spectrum, &mut scratch);
-            partitions.push(spectrum);
+            fft.process_with_scratch(&mut work, &mut scratch);
+            partitions[p * bins..(p + 1) * bins].copy_from_slice(&work[..bins]);
         }
-        let history = vec![vec![Complex::default(); TAIL_FFT]; partitions.len()];
-        Some(Self {
-            kernel,
+        Some(Self::from_partitions(
+            block_size,
+            partitions.into(),
+            count,
             fft,
             ifft,
-            partitions: partitions.into(),
-            history,
-            head: 0,
-            previous_block: vec![0.0; TAIL_BLOCK],
-            stage: vec![0.0; TAIL_BLOCK],
-            stage_fill: 0,
-            work: vec![Complex::default(); TAIL_FFT],
-            accumulator: vec![Complex::default(); TAIL_FFT],
-            scratch,
-            wet: vec![0.0; TAIL_BLOCK],
-            wet_read: 0,
-            phase: 0,
-        })
+            scratch_len,
+            kernel,
+        ))
+    }
+
+    fn new_stages(
+        ir: &[f32],
+        planner: &mut FftPlanSource,
+        kernel: ConvolutionKernel,
+    ) -> [Option<Self>; TAIL_STAGE_COUNT] {
+        stage_bounds_for_ir(ir.len())
+            .map(|(block, end)| Self::new_stage(ir, block, end, planner, kernel))
+    }
+
+    /// Build left and right tail stages together using one stereo-packed FFT
+    /// per IR partition when both channels share the same stage length.
+    fn new_stereo_stage(
+        left_ir: &[f32],
+        right_ir: &[f32],
+        block_size: usize,
+        stage_end: usize,
+        planner: &mut FftPlanSource,
+        kernel: ConvolutionKernel,
+    ) -> (Option<Self>, Option<Self>) {
+        let left_tail = Self::stage_slice(left_ir, block_size, stage_end);
+        let right_tail = Self::stage_slice(right_ir, block_size, stage_end);
+        let (Some(lt), Some(rt)) = (left_tail, right_tail) else {
+            return (
+                Self::new_stage(left_ir, block_size, stage_end, planner, kernel),
+                Self::new_stage(right_ir, block_size, stage_end, planner, kernel),
+            );
+        };
+        if lt.len() != rt.len() {
+            return (
+                Self::new_stage(left_ir, block_size, stage_end, planner, kernel),
+                Self::new_stage(right_ir, block_size, stage_end, planner, kernel),
+            );
+        }
+        let fft_size = 2 * block_size;
+        let bins = block_size + 1;
+        let fft = planner.forward(fft_size);
+        let ifft = planner.inverse(fft_size);
+        let scratch_len = fft
+            .get_inplace_scratch_len()
+            .max(ifft.get_inplace_scratch_len());
+        let mut scratch = vec![Complex::default(); scratch_len];
+        let mut work = vec![Complex::default(); fft_size];
+        let count = lt.len().div_ceil(block_size);
+        let mut left_parts = vec![Complex::default(); count * bins];
+        let mut right_parts = vec![Complex::default(); count * bins];
+        for (p, (lc, rc)) in lt.chunks(block_size).zip(rt.chunks(block_size)).enumerate() {
+            work.fill(Complex::default());
+            for (bin, (&l, &r)) in work.iter_mut().zip(lc.iter().zip(rc.iter())) {
+                *bin = Complex::new(l, r);
+            }
+            fft.process_with_scratch(&mut work, &mut scratch);
+            kernel.unpack_stereo(
+                &work,
+                &mut left_parts[p * bins..(p + 1) * bins],
+                &mut right_parts[p * bins..(p + 1) * bins],
+            );
+        }
+        let left = Self::from_partitions(
+            block_size,
+            left_parts.into(),
+            count,
+            Arc::clone(&fft),
+            Arc::clone(&ifft),
+            scratch_len,
+            kernel,
+        );
+        let right = Self::from_partitions(
+            block_size,
+            right_parts.into(),
+            count,
+            fft,
+            ifft,
+            scratch_len,
+            kernel,
+        );
+        (Some(left), Some(right))
+    }
+
+    fn new_stereo_stages(
+        left_ir: &[f32],
+        right_ir: &[f32],
+        planner: &mut FftPlanSource,
+        kernel: ConvolutionKernel,
+    ) -> (
+        [Option<Self>; TAIL_STAGE_COUNT],
+        [Option<Self>; TAIL_STAGE_COUNT],
+    ) {
+        let mut left: [Option<Self>; TAIL_STAGE_COUNT] = [const { None }; TAIL_STAGE_COUNT];
+        let mut right: [Option<Self>; TAIL_STAGE_COUNT] = [const { None }; TAIL_STAGE_COUNT];
+        let bounds = stage_bounds_for_ir(left_ir.len().max(right_ir.len()));
+        for (idx, &(block, end)) in bounds.iter().enumerate() {
+            let (l, r) = Self::new_stereo_stage(left_ir, right_ir, block, end, planner, kernel);
+            left[idx] = l;
+            right[idx] = r;
+        }
+        (left, right)
     }
 
     /// A tail with the same response and no input. With `history` false it
-    /// holds no input history and must not run.
+    /// holds no input history or working buffers and must not run.
     fn share(&self, history: bool) -> Self {
-        let count = if history { self.partitions.len() } else { 0 };
+        let (hist_len, work_len, scratch_len, buf_len) = if history {
+            (
+                self.partition_count * self.bins,
+                self.fft_size,
+                self.scratch_len,
+                self.block_size,
+            )
+        } else {
+            (0, 0, 0, 0)
+        };
         Self {
             kernel: self.kernel,
+            block_size: self.block_size,
+            fft_size: self.fft_size,
+            bins: self.bins,
             fft: Arc::clone(&self.fft),
             ifft: Arc::clone(&self.ifft),
             partitions: Arc::clone(&self.partitions),
-            history: vec![vec![Complex::default(); TAIL_FFT]; count],
+            partition_count: self.partition_count,
+            history: vec![Complex::default(); hist_len].into_boxed_slice(),
             head: 0,
-            previous_block: vec![0.0; TAIL_BLOCK],
-            stage: vec![0.0; TAIL_BLOCK],
+            previous_block: vec![0.0; buf_len],
+            stage: vec![0.0; buf_len],
             stage_fill: 0,
-            work: vec![Complex::default(); TAIL_FFT],
-            accumulator: vec![Complex::default(); TAIL_FFT],
-            scratch: vec![Complex::default(); self.scratch.len()],
-            wet: vec![0.0; TAIL_BLOCK],
+            work: vec![Complex::default(); work_len],
+            accumulator: vec![Complex::default(); work_len],
+            scratch: vec![Complex::default(); scratch_len],
+            scratch_len: self.scratch_len,
+            wet: vec![0.0; buf_len],
             wet_read: 0,
             phase: 0,
         }
     }
 
     fn reset(&mut self) {
-        for spectrum in &mut self.history {
-            spectrum.fill(Complex::default());
-        }
+        self.history.fill(Complex::default());
         self.previous_block.fill(0.0);
         self.stage.fill(0.0);
         self.wet.fill(0.0);
@@ -391,7 +730,8 @@ impl TailConvolver {
     /// Stages `hops` head hops of silence, so the tail hops come that much
     /// sooner. Only for a tail that has run no hop since its reset.
     fn set_phase(&mut self, hops: usize) {
-        self.phase = hops % TAIL_HOPS * REVERB_BLOCK;
+        let stage_hops = self.block_size / REVERB_BLOCK;
+        self.phase = (hops % stage_hops) * REVERB_BLOCK;
         self.stage_fill = self.phase;
         self.wet_read = self.phase;
     }
@@ -403,7 +743,7 @@ impl TailConvolver {
         self.wet_read += 1;
         self.stage[self.stage_fill] = sample;
         self.stage_fill += 1;
-        if self.stage_fill == TAIL_BLOCK {
+        if self.stage_fill == self.block_size {
             self.run_hop();
             self.wet_read = 0;
         }
@@ -411,34 +751,43 @@ impl TailConvolver {
     }
 
     /// Advance the tail's staging without transforming anything.
-    ///
-    /// Called when the head has established that the whole response is
-    /// multiplying silence. The tail must still consume its share of the
-    /// sample clock, or it would fall out of step with the head the moment
-    /// audio returns.
     fn skip_hop(&mut self) {
-        for _ in 0..REVERB_BLOCK {
-            self.stage[self.stage_fill] = 0.0;
-            self.stage_fill += 1;
-            if self.stage_fill == TAIL_BLOCK {
-                self.previous_block.copy_from_slice(&self.stage);
-                self.stage_fill = 0;
-                self.wet.fill(0.0);
-                self.wet_read = 0;
-            }
+        self.stage[self.stage_fill..self.stage_fill + REVERB_BLOCK].fill(0.0);
+        self.stage_fill += REVERB_BLOCK;
+        self.wet_read += REVERB_BLOCK;
+        if self.stage_fill == self.block_size {
+            self.previous_block.copy_from_slice(&self.stage);
+            self.stage_fill = 0;
+            self.wet.fill(0.0);
+            self.wet_read = 0;
         }
     }
 
+    #[inline]
+    fn accumulate(&mut self) {
+        accumulate_flat(
+            self.kernel,
+            &mut self.accumulator,
+            &self.history,
+            &self.partitions,
+            self.head,
+            self.partition_count,
+            self.bins,
+        );
+    }
+
     fn run_hop(&mut self) {
-        for (slot, sample) in self.work.iter_mut().zip(self.previous_block.iter()) {
+        let block = self.block_size;
+        let bins = self.bins;
+        for (slot, &sample) in self.work.iter_mut().zip(self.previous_block.iter()) {
             *slot = Complex {
-                re: *sample,
+                re: sample,
                 im: 0.0,
             };
         }
-        for (slot, sample) in self.work[TAIL_BLOCK..].iter_mut().zip(self.stage.iter()) {
+        for (slot, &sample) in self.work[block..].iter_mut().zip(self.stage.iter()) {
             *slot = Complex {
-                re: *sample,
+                re: sample,
                 im: 0.0,
             };
         }
@@ -447,33 +796,74 @@ impl TailConvolver {
 
         self.fft
             .process_with_scratch(&mut self.work, &mut self.scratch);
-        self.head = (self.head + 1) % self.history.len();
-        self.history[self.head].copy_from_slice(&self.work);
+        self.head = (self.head + 1) % self.partition_count;
+        let off = self.head * bins;
+        self.history[off..off + bins].copy_from_slice(&self.work[..bins]);
 
-        self.accumulator.fill(Complex::default());
-        let count = self.history.len();
-        // A transform of real audio is Hermitian: the bins above the
-        // middle carry the conjugates of the bins below it. Multiply-
-        // accumulate the lower half and fill the upper half by
-        // conjugation, which is half the work for the same spectrum -
-        // the products differ only in the transform's own rounding.
-        let bins = self.accumulator.len() / 2 + 1;
-        for (lag, partition) in self.partitions.iter().enumerate() {
-            let slot = (self.head + count - lag) % count;
-            let spectrum = &self.history[slot];
-            self.kernel.multiply_accumulate(
-                &mut self.accumulator[..bins],
-                &spectrum[..bins],
-                &partition[..bins],
-            );
-        }
+        self.accumulate();
         fill_conjugate_half(&mut self.accumulator);
         self.ifft
             .process_with_scratch(&mut self.accumulator, &mut self.scratch);
-        let scale = 1.0 / TAIL_FFT as f32;
-        for (slot, bin) in self.wet.iter_mut().zip(&self.accumulator[TAIL_BLOCK..]) {
+        let scale = 1.0 / self.fft_size as f32;
+        for (slot, bin) in self.wet.iter_mut().zip(&self.accumulator[block..]) {
             *slot = bin.re * scale;
         }
+    }
+}
+
+/// Run left and right tail hops together with one stereo-packed forward FFT
+/// and one stereo-packed inverse FFT.
+fn run_stereo_tail_hop(left: &mut TailConvolver, right: &mut TailConvolver) {
+    let block = left.block_size;
+    let bins = left.bins;
+    for (slot, (&l, &r)) in left
+        .work
+        .iter_mut()
+        .zip(left.previous_block.iter().zip(right.previous_block.iter()))
+    {
+        *slot = Complex::new(l, r);
+    }
+    for (slot, (&l, &r)) in left.work[block..]
+        .iter_mut()
+        .zip(left.stage.iter().zip(right.stage.iter()))
+    {
+        *slot = Complex::new(l, r);
+    }
+    left.previous_block.copy_from_slice(&left.stage);
+    right.previous_block.copy_from_slice(&right.stage);
+    left.stage_fill = 0;
+    right.stage_fill = 0;
+
+    left.fft
+        .process_with_scratch(&mut left.work, &mut left.scratch);
+    left.head = (left.head + 1) % left.partition_count;
+    right.head = (right.head + 1) % right.partition_count;
+    let l_off = left.head * bins;
+    let r_off = right.head * bins;
+    left.kernel.unpack_stereo(
+        &left.work,
+        &mut left.history[l_off..l_off + bins],
+        &mut right.history[r_off..r_off + bins],
+    );
+
+    left.accumulate();
+    right.accumulate();
+    left.kernel.pack_stereo(
+        &left.accumulator[..bins],
+        &right.accumulator[..bins],
+        &mut left.work,
+    );
+    left.ifft
+        .process_with_scratch(&mut left.work, &mut left.scratch);
+    let scale = 1.0 / left.fft_size as f32;
+    for ((wl, wr), bin) in left
+        .wet
+        .iter_mut()
+        .zip(right.wet.iter_mut())
+        .zip(&left.work[block..])
+    {
+        *wl = bin.re * scale;
+        *wr = bin.im * scale;
     }
 }
 
@@ -484,11 +874,12 @@ struct MonoConvolver {
     kernel: ConvolutionKernel,
     fft: Arc<dyn Fft<f32>>,
     ifft: Arc<dyn Fft<f32>>,
-    /// IR block spectra, oldest lag first. Shared by the reverbs made from
-    /// one [`ReverbResponse`].
-    partitions: Arc<[Vec<Complex<f32>>]>,
-    /// Ring of recent input-block spectra; `head` is the newest.
-    history: Vec<Vec<Complex<f32>>>,
+    /// Flat contiguous IR block half-spectra (`partition_count * HEAD_BINS`),
+    /// oldest lag first. Shared by the reverbs made from one [`ReverbResponse`].
+    partitions: Arc<[Complex<f32>]>,
+    partition_count: usize,
+    /// Flat contiguous ring of recent input-block half-spectra; `head` is the newest.
+    history: Box<[Complex<f32>]>,
     head: usize,
     previous_block: [f32; REVERB_BLOCK],
     /// Any input processed since the last reset (guards the reset cost).
@@ -496,6 +887,7 @@ struct MonoConvolver {
     work: Vec<Complex<f32>>,
     accumulator: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
+    scratch_len: usize,
     /// Input staging: a hop runs only on exactly REVERB_BLOCK gathered
     /// frames. Live hosts deliver callback buffers that are NOT multiples of
     /// 128 (pulse: 2062-frame blocks), so the caller's final sub-block is
@@ -511,8 +903,10 @@ struct MonoConvolver {
     wet: [f32; WET_CAP],
     wet_head: usize,
     wet_len: usize,
-    /// Impulse-response offsets past `TAIL_START`, partitioned coarsely.
-    tail: Option<TailConvolver>,
+    /// Impulse-response offsets past `TAIL_START`, partitioned across Gardner stages.
+    tails: [Option<TailConvolver>; TAIL_STAGE_COUNT],
+    /// Largest active tail stage block size (`0` when all taps fit in the head).
+    max_tail_block: usize,
     /// How long the impulse response is, and how long the input has been
     /// silent. Once the second exceeds the first, every remaining
     /// contribution multiplies silence by the response, so the output is
@@ -575,29 +969,27 @@ const WET_CAP: usize = 2 * REVERB_BLOCK;
 impl MonoConvolver {
     fn approx_bytes(&self) -> usize {
         let complex = std::mem::size_of::<Complex<f32>>();
-        let spectra = self.partitions.len() + self.history.len();
-        spectra * FFT_SIZE * complex
-            + (self.work.len() + self.accumulator.len() + self.scratch.len()) * complex
-            + self.tail.as_ref().map_or(0, TailConvolver::approx_bytes)
+        (self.partitions.len()
+            + self.history.len()
+            + self.work.len()
+            + self.accumulator.len()
+            + self.scratch.len())
+            * complex
+            + self
+                .tails
+                .iter()
+                .flatten()
+                .map(TailConvolver::approx_bytes)
+                .sum::<usize>()
     }
 
+    #[cfg(test)]
     fn new(ir: &[f32], planner: &mut FftPlanSource, kernel: ConvolutionKernel) -> Self {
-        Self::build(ir, planner, false, kernel)
+        Self::build_partitioned(ir, planner, None, kernel)
     }
 
-    /// For a convolver that will be fed a sample at a time rather than in
-    /// aligned 128-frame blocks. See [`MonoConvolver::direct`].
-    fn new_streaming(ir: &[f32], planner: &mut FftPlanSource, kernel: ConvolutionKernel) -> Self {
-        Self::build(ir, planner, true, kernel)
-    }
-
-    fn build(
-        ir: &[f32],
-        planner: &mut FftPlanSource,
-        streaming: bool,
-        kernel: ConvolutionKernel,
-    ) -> Self {
-        let (direct, ir) = if streaming {
+    fn split_direct(ir: &[f32], streaming: bool) -> (Option<Box<DirectHead>>, &[f32]) {
+        if streaming {
             let mut taps = [0.0f32; REVERB_BLOCK];
             for (slot, sample) in taps.iter_mut().zip(ir) {
                 *slot = *sample;
@@ -613,8 +1005,54 @@ impl MonoConvolver {
             )
         } else {
             (None, ir)
-        };
-        Self::build_partitioned(ir, planner, direct, kernel)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parts(
+        partitions: Arc<[Complex<f32>]>,
+        partition_count: usize,
+        fft: Arc<dyn Fft<f32>>,
+        ifft: Arc<dyn Fft<f32>>,
+        scratch_len: usize,
+        tails: [Option<TailConvolver>; TAIL_STAGE_COUNT],
+        ir_frames: usize,
+        direct: Option<Box<DirectHead>>,
+        kernel: ConvolutionKernel,
+    ) -> Self {
+        let history = vec![Complex::default(); partition_count * HEAD_BINS].into_boxed_slice();
+        let max_tail_block = tails
+            .iter()
+            .flatten()
+            .map(|t| t.block_size)
+            .max()
+            .unwrap_or(0);
+        Self {
+            kernel,
+            fft,
+            ifft,
+            partitions,
+            partition_count,
+            history,
+            head: 0,
+            previous_block: [0.0; REVERB_BLOCK],
+            dirty: false,
+            work: vec![Complex::default(); FFT_SIZE],
+            accumulator: vec![Complex::default(); FFT_SIZE],
+            scratch: vec![Complex::default(); scratch_len],
+            scratch_len,
+            stage: [0.0; REVERB_BLOCK],
+            stage_fill: 0,
+            wet: [0.0; WET_CAP],
+            wet_head: 0,
+            wet_len: 0,
+            tails,
+            max_tail_block,
+            ir_frames,
+            // Starts idle: nothing has been fed in yet, so nothing can ring.
+            silent_frames: usize::MAX / 2,
+            direct,
+        }
     }
 
     fn build_partitioned(
@@ -629,69 +1067,132 @@ impl MonoConvolver {
             .get_inplace_scratch_len()
             .max(ifft.get_inplace_scratch_len());
         let mut scratch = vec![Complex::default(); scratch_len];
+        let mut work = vec![Complex::default(); FFT_SIZE];
         let head = &ir[..ir.len().min(TAIL_START)];
         let count = head.len().div_ceil(REVERB_BLOCK).max(1);
-        let mut partitions = Vec::with_capacity(count);
-        for chunk in head.chunks(REVERB_BLOCK) {
-            let mut spectrum = vec![Complex::default(); FFT_SIZE];
-            for (bin, sample) in spectrum.iter_mut().zip(chunk) {
-                bin.re = *sample;
+        let mut partitions = vec![Complex::default(); count * HEAD_BINS];
+        for (p, chunk) in head.chunks(REVERB_BLOCK).enumerate() {
+            work.fill(Complex::default());
+            for (bin, &sample) in work.iter_mut().zip(chunk) {
+                bin.re = sample;
             }
-            fft.process_with_scratch(&mut spectrum, &mut scratch);
-            partitions.push(spectrum);
+            fft.process_with_scratch(&mut work, &mut scratch);
+            partitions[p * HEAD_BINS..(p + 1) * HEAD_BINS].copy_from_slice(&work[..HEAD_BINS]);
         }
-        if partitions.is_empty() {
-            partitions.push(vec![Complex::default(); FFT_SIZE]);
-        }
-        let history = vec![vec![Complex::default(); FFT_SIZE]; partitions.len()];
-        let tail = TailConvolver::new(ir, planner, kernel);
-        Self {
-            kernel,
+        let tails = TailConvolver::new_stages(ir, planner, kernel);
+        Self::from_parts(
+            partitions.into(),
+            count,
             fft,
             ifft,
-            partitions: partitions.into(),
-            history,
-            head: 0,
-            previous_block: [0.0; REVERB_BLOCK],
-            dirty: false,
-            work: vec![Complex::default(); FFT_SIZE],
-            accumulator: vec![Complex::default(); FFT_SIZE],
-            scratch,
-            stage: [0.0; REVERB_BLOCK],
-            stage_fill: 0,
-            wet: [0.0; WET_CAP],
-            wet_head: 0,
-            wet_len: 0,
-            tail,
-            ir_frames: ir.len(),
-            // Starts idle: nothing has been fed in yet, so nothing can ring.
-            silent_frames: usize::MAX / 2,
+            scratch_len,
+            tails,
+            ir.len(),
             direct,
+            kernel,
+        )
+    }
+
+    /// Build left and right convolvers together using stereo-packed FFTs for
+    /// both head and tail IR partitions.
+    fn build_stereo_pair(
+        left_ir: &[f32],
+        right_ir: &[f32],
+        planner: &mut FftPlanSource,
+        streaming: bool,
+        kernel: ConvolutionKernel,
+    ) -> (Self, Self) {
+        let (left_direct, left_ir) = Self::split_direct(left_ir, streaming);
+        let (right_direct, right_ir) = Self::split_direct(right_ir, streaming);
+        if left_ir.len() != right_ir.len() {
+            return (
+                Self::build_partitioned(left_ir, planner, left_direct, kernel),
+                Self::build_partitioned(right_ir, planner, right_direct, kernel),
+            );
         }
+        let fft = planner.forward(FFT_SIZE);
+        let ifft = planner.inverse(FFT_SIZE);
+        let scratch_len = fft
+            .get_inplace_scratch_len()
+            .max(ifft.get_inplace_scratch_len());
+        let mut scratch = vec![Complex::default(); scratch_len];
+        let mut work = vec![Complex::default(); FFT_SIZE];
+        let head_len = left_ir.len().min(TAIL_START);
+        let count = head_len.div_ceil(REVERB_BLOCK).max(1);
+        let mut left_parts = vec![Complex::default(); count * HEAD_BINS];
+        let mut right_parts = vec![Complex::default(); count * HEAD_BINS];
+        for (p, (lc, rc)) in left_ir[..head_len]
+            .chunks(REVERB_BLOCK)
+            .zip(right_ir[..head_len].chunks(REVERB_BLOCK))
+            .enumerate()
+        {
+            work.fill(Complex::default());
+            for (bin, (&l, &r)) in work.iter_mut().zip(lc.iter().zip(rc.iter())) {
+                *bin = Complex::new(l, r);
+            }
+            fft.process_with_scratch(&mut work, &mut scratch);
+            kernel.unpack_stereo(
+                &work,
+                &mut left_parts[p * HEAD_BINS..(p + 1) * HEAD_BINS],
+                &mut right_parts[p * HEAD_BINS..(p + 1) * HEAD_BINS],
+            );
+        }
+        let (left_tails, right_tails) =
+            TailConvolver::new_stereo_stages(left_ir, right_ir, planner, kernel);
+        let left = Self::from_parts(
+            left_parts.into(),
+            count,
+            Arc::clone(&fft),
+            Arc::clone(&ifft),
+            scratch_len,
+            left_tails,
+            left_ir.len(),
+            left_direct,
+            kernel,
+        );
+        let right = Self::from_parts(
+            right_parts.into(),
+            count,
+            fft,
+            ifft,
+            scratch_len,
+            right_tails,
+            right_ir.len(),
+            right_direct,
+            kernel,
+        );
+        (left, right)
     }
 
     /// A convolver with the same response and no input. With `history`
-    /// false it holds no input history and must not run.
+    /// false it holds no input history or working buffers and must not run.
     fn share(&self, history: bool) -> Self {
-        let count = if history { self.partitions.len() } else { 0 };
+        let (hist_len, work_len, scratch_len) = if history {
+            (self.partition_count * HEAD_BINS, FFT_SIZE, self.scratch_len)
+        } else {
+            (0, 0, 0)
+        };
         Self {
             kernel: self.kernel,
             fft: Arc::clone(&self.fft),
             ifft: Arc::clone(&self.ifft),
             partitions: Arc::clone(&self.partitions),
-            history: vec![vec![Complex::default(); FFT_SIZE]; count],
+            partition_count: self.partition_count,
+            history: vec![Complex::default(); hist_len].into_boxed_slice(),
             head: 0,
             previous_block: [0.0; REVERB_BLOCK],
             dirty: false,
-            work: vec![Complex::default(); FFT_SIZE],
-            accumulator: vec![Complex::default(); FFT_SIZE],
-            scratch: vec![Complex::default(); self.scratch.len()],
+            work: vec![Complex::default(); work_len],
+            accumulator: vec![Complex::default(); work_len],
+            scratch: vec![Complex::default(); scratch_len],
+            scratch_len: self.scratch_len,
             stage: [0.0; REVERB_BLOCK],
             stage_fill: 0,
             wet: [0.0; WET_CAP],
             wet_head: 0,
             wet_len: 0,
-            tail: self.tail.as_ref().map(|tail| tail.share(history)),
+            tails: std::array::from_fn(|i| self.tails[i].as_ref().map(|t| t.share(history))),
+            max_tail_block: self.max_tail_block,
             ir_frames: self.ir_frames,
             silent_frames: usize::MAX / 2,
             direct: self.direct.as_ref().map(|head| {
@@ -708,20 +1209,20 @@ impl MonoConvolver {
     /// response share.
     fn response_bytes(&self) -> usize {
         let complex = std::mem::size_of::<Complex<f32>>();
-        let tail = self
-            .tail
-            .as_ref()
-            .map_or(0, |tail| tail.partitions.len() * TAIL_FFT);
-        (self.partitions.len() * FFT_SIZE + tail) * complex
+        let tail: usize = self
+            .tails
+            .iter()
+            .flatten()
+            .map(|t| t.partitions.len())
+            .sum();
+        (self.partitions.len() + tail) * complex
     }
 
     fn reset(&mut self) {
         if !self.dirty {
             return;
         }
-        for spectrum in &mut self.history {
-            spectrum.fill(Complex::default());
-        }
+        self.history.fill(Complex::default());
         self.previous_block.fill(0.0);
         if let Some(head) = self.direct.as_mut() {
             head.history.fill(0.0);
@@ -732,28 +1233,64 @@ impl MonoConvolver {
         self.wet_len = 0;
         self.dirty = false;
         self.silent_frames = usize::MAX / 2;
-        if let Some(tail) = self.tail.as_mut() {
+        for tail in self.tails.iter_mut().flatten() {
             tail.reset();
         }
     }
 
     /// See [`TailConvolver::set_phase`]. A convolver that ran since its
     /// reset keeps its phase.
+    #[cfg(test)]
     fn set_tail_phase(&mut self, hops: usize) {
         if self.dirty {
             return;
         }
-        if let Some(tail) = self.tail.as_mut() {
+        for tail in self.tails.iter_mut().flatten() {
             tail.set_phase(hops);
         }
     }
 
+    fn spread_tail_phases(&mut self, frame: u64, slot: usize, channel: usize) {
+        if self.dirty {
+            return;
+        }
+        for tail in self.tails.iter_mut().flatten() {
+            let stage_hops = tail.block_size / REVERB_BLOCK;
+            let block = (frame / REVERB_BLOCK as u64 % stage_hops as u64) as usize;
+            let target = (2 * slot + channel) % stage_hops;
+            tail.set_phase(block + stage_hops - target);
+        }
+    }
+
+    /// Minimum silence margin beyond `ir_frames` so every head history slot
+    /// (and any active tail stage) is flushed with zeros before idle-skipping.
+    #[inline]
+    fn idle_margin(&self) -> usize {
+        self.max_tail_block.max(2 * REVERB_BLOCK)
+    }
+
     /// Whether the output can still be other than zero while the input is
-    /// zero from now on. A hop is skipped once the input was silent for the
-    /// response and its margin, see [`Self::run_hop`], and the wet FIFO
-    /// still holds the output of the hop before for one more block.
+    /// zero from now on.
     fn rings(&self) -> bool {
-        self.silent_frames < self.ir_frames + TAIL_BLOCK + 2 * REVERB_BLOCK
+        self.silent_frames < self.ir_frames + self.idle_margin() + 2 * REVERB_BLOCK
+    }
+
+    #[inline]
+    fn is_idle_hop(&self) -> bool {
+        self.silent_frames >= self.ir_frames + self.idle_margin() + REVERB_BLOCK
+    }
+
+    #[inline]
+    fn accumulate(&mut self) {
+        accumulate_flat(
+            self.kernel,
+            &mut self.accumulator,
+            &self.history,
+            &self.partitions,
+            self.head,
+            self.partition_count,
+            HEAD_BINS,
+        );
     }
 
     /// Convolve one ≤128-frame block and ADD the wet result into `out`.
@@ -796,43 +1333,28 @@ impl MonoConvolver {
     /// One overlap-save hop over the gathered stage; wet lands in the FIFO.
     fn run_hop(&mut self) {
         debug_assert!(self.wet_len + REVERB_BLOCK <= WET_CAP);
-        // An orbit that has been quiet for longer than its own impulse
-        // response cannot be ringing: every partition is multiplying silence,
-        // and the sum is zero. Skipping is exact, not an approximation, and
-        // avoids convolution work for idle orbits.
-        //
-        // The history stays correct while idle: each skipped hop would have
-        // pushed the spectrum of silence, which is zero, and the ring is
-        // already all zeros by the time this triggers. Resuming needs no
-        // repair.
-        // The margin is required. `silent_frames` counts silence ending at
-        // the block just staged, but this hop emits output for the whole
-        // block. Its first sample needs the response to end before the block
-        // begins, not before the block ends. One more tail block covers the
-        // coarse half, which computes one block ahead. Without the margin the
-        // tail stops mid-decay: a 2047-sample response goes silent at 1920.
-        if self.silent_frames >= self.ir_frames + TAIL_BLOCK + REVERB_BLOCK {
+        if self.is_idle_hop() {
             self.previous_block.copy_from_slice(&self.stage);
             self.stage_fill = 0;
             for _ in 0..REVERB_BLOCK {
                 self.wet[(self.wet_head + self.wet_len) % WET_CAP] = 0.0;
                 self.wet_len += 1;
             }
-            if let Some(tail) = self.tail.as_mut() {
+            for tail in self.tails.iter_mut().flatten() {
                 tail.skip_hop();
             }
             return;
         }
         // Overlap-save frame: previous block then this one.
-        for (slot, sample) in self.work.iter_mut().zip(self.previous_block.iter()) {
+        for (slot, &sample) in self.work.iter_mut().zip(self.previous_block.iter()) {
             *slot = Complex {
-                re: *sample,
+                re: sample,
                 im: 0.0,
             };
         }
-        for (slot, sample) in self.work[REVERB_BLOCK..].iter_mut().zip(self.stage.iter()) {
+        for (slot, &sample) in self.work[REVERB_BLOCK..].iter_mut().zip(self.stage.iter()) {
             *slot = Complex {
-                re: *sample,
+                re: sample,
                 im: 0.0,
             };
         }
@@ -842,39 +1364,23 @@ impl MonoConvolver {
 
         self.fft
             .process_with_scratch(&mut self.work, &mut self.scratch);
-        self.head = (self.head + 1) % self.history.len();
-        self.history[self.head].copy_from_slice(&self.work);
+        self.head = (self.head + 1) % self.partition_count;
+        let off = self.head * HEAD_BINS;
+        self.history[off..off + HEAD_BINS].copy_from_slice(&self.work[..HEAD_BINS]);
 
-        self.accumulator.fill(Complex::default());
-        let count = self.partitions.len();
-        // The same Hermitian half as the tail: the head's spectra come off
-        // real audio too, so its upper half is filled by conjugation.
-        let bins = self.accumulator.len() / 2 + 1;
-        for (lag, partition) in self.partitions.iter().enumerate() {
-            let slot = (self.head + count - lag) % count;
-            let spectrum = &self.history[slot];
-            self.kernel.multiply_accumulate(
-                &mut self.accumulator[..bins],
-                &spectrum[..bins],
-                &partition[..bins],
-            );
-        }
+        self.accumulate();
         fill_conjugate_half(&mut self.accumulator);
         self.ifft
             .process_with_scratch(&mut self.accumulator, &mut self.scratch);
         // rustfft's inverse is unnormalized; the valid overlap-save half is
         // the SECOND 128 samples.
         let scale = 1.0 / FFT_SIZE as f32;
-        for (bin, sample) in self.accumulator[REVERB_BLOCK..].iter().zip(staged.iter()) {
-            // The tail advances on the hop clock, not the sample clock, so it
-            // shares the head's staging and its wet FIFO. That is what keeps
-            // the two halves aligned when a host delivers a short buffer and
-            // the head bridges one silent hop to resynchronise.
-            let tail = match self.tail.as_mut() {
-                Some(tail) => tail.step(*sample),
-                None => 0.0,
-            };
-            self.wet[(self.wet_head + self.wet_len) % WET_CAP] = bin.re * scale + tail;
+        for (bin, &sample) in self.accumulator[REVERB_BLOCK..].iter().zip(staged.iter()) {
+            let mut sum = bin.re * scale;
+            for tail in self.tails.iter_mut().flatten() {
+                sum += tail.step(sample);
+            }
+            self.wet[(self.wet_head + self.wet_len) % WET_CAP] = sum;
             self.wet_len += 1;
         }
     }
@@ -889,6 +1395,206 @@ impl MonoConvolver {
             self.wet[(self.wet_head + offset) % WET_CAP] = 0.0;
         }
         self.wet_len += REVERB_BLOCK;
+    }
+}
+
+/// Core stereo-packed head FFT + accumulate + IFFT step. Leaves the 128 valid
+/// overlap-save samples in `left.work[REVERB_BLOCK..FFT_SIZE]` (`re` = left,
+/// `im` = right).
+#[inline]
+fn compute_stereo_head_wet(
+    left: &mut MonoConvolver,
+    right: &mut MonoConvolver,
+    in_l: &[f32],
+    in_r: &[f32],
+) {
+    for (slot, (&l, &r)) in left
+        .work
+        .iter_mut()
+        .zip(left.previous_block.iter().zip(right.previous_block.iter()))
+    {
+        *slot = Complex::new(l, r);
+    }
+    for (slot, (&l, &r)) in left.work[REVERB_BLOCK..]
+        .iter_mut()
+        .zip(in_l.iter().zip(in_r.iter()))
+    {
+        *slot = Complex::new(l, r);
+    }
+    left.previous_block.copy_from_slice(in_l);
+    right.previous_block.copy_from_slice(in_r);
+
+    left.fft
+        .process_with_scratch(&mut left.work, &mut left.scratch);
+    left.head = (left.head + 1) % left.partition_count;
+    right.head = (right.head + 1) % right.partition_count;
+    let l_off = left.head * HEAD_BINS;
+    let r_off = right.head * HEAD_BINS;
+    left.kernel.unpack_stereo(
+        &left.work,
+        &mut left.history[l_off..l_off + HEAD_BINS],
+        &mut right.history[r_off..r_off + HEAD_BINS],
+    );
+
+    left.accumulate();
+    right.accumulate();
+    left.kernel.pack_stereo(
+        &left.accumulator[..HEAD_BINS],
+        &right.accumulator[..HEAD_BINS],
+        &mut left.work,
+    );
+    left.ifft
+        .process_with_scratch(&mut left.work, &mut left.scratch);
+}
+
+/// Advance one stereo tail stage by one 128-frame block, running one
+/// stereo-packed tail hop when both channels wrap on the same block.
+#[inline]
+fn advance_stereo_tail_stage(
+    left_tail: &mut TailConvolver,
+    right_tail: &mut TailConvolver,
+    in_l: &[f32],
+    in_r: &[f32],
+) {
+    let block = left_tail.block_size;
+    left_tail.stage[left_tail.stage_fill..left_tail.stage_fill + REVERB_BLOCK]
+        .copy_from_slice(in_l);
+    right_tail.stage[right_tail.stage_fill..right_tail.stage_fill + REVERB_BLOCK]
+        .copy_from_slice(in_r);
+    left_tail.stage_fill += REVERB_BLOCK;
+    right_tail.stage_fill += REVERB_BLOCK;
+    left_tail.wet_read += REVERB_BLOCK;
+    right_tail.wet_read += REVERB_BLOCK;
+    if left_tail.stage_fill == block && right_tail.stage_fill == block {
+        run_stereo_tail_hop(left_tail, right_tail);
+        left_tail.wet_read = 0;
+        right_tail.wet_read = 0;
+    } else {
+        if left_tail.stage_fill == block {
+            left_tail.run_hop();
+            left_tail.wet_read = 0;
+        }
+        if right_tail.stage_fill == block {
+            right_tail.run_hop();
+            right_tail.wet_read = 0;
+        }
+    }
+}
+
+/// Advance one mono tail stage by one 128-frame block.
+#[inline]
+fn advance_mono_tail_stage(tail: &mut TailConvolver, input: &[f32]) {
+    tail.stage[tail.stage_fill..tail.stage_fill + REVERB_BLOCK].copy_from_slice(input);
+    tail.stage_fill += REVERB_BLOCK;
+    tail.wet_read += REVERB_BLOCK;
+    if tail.stage_fill == tail.block_size {
+        tail.run_hop();
+        tail.wet_read = 0;
+    }
+}
+
+/// Aligned 128-frame stereo-packed hop writing head + tail wet directly into
+/// `out_left` and `out_right` without touching the wet FIFO ring.
+fn run_stereo_hop_direct(
+    left: &mut MonoConvolver,
+    right: &mut MonoConvolver,
+    in_l: &[f32],
+    in_r: &[f32],
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+) {
+    compute_stereo_head_wet(left, right, in_l, in_r);
+    let scale = 1.0 / FFT_SIZE as f32;
+    let mut wet_l = [0.0f32; REVERB_BLOCK];
+    let mut wet_r = [0.0f32; REVERB_BLOCK];
+    for k in 0..REVERB_BLOCK {
+        let z = left.work[REVERB_BLOCK + k];
+        wet_l[k] = z.re * scale;
+        wet_r[k] = z.im * scale;
+    }
+    for (lt_opt, rt_opt) in left.tails.iter_mut().zip(right.tails.iter_mut()) {
+        match (lt_opt.as_mut(), rt_opt.as_mut()) {
+            (Some(lt), Some(rt)) => {
+                let wl = &lt.wet[lt.wet_read..lt.wet_read + REVERB_BLOCK];
+                let wr = &rt.wet[rt.wet_read..rt.wet_read + REVERB_BLOCK];
+                for k in 0..REVERB_BLOCK {
+                    wet_l[k] += wl[k];
+                    wet_r[k] += wr[k];
+                }
+                advance_stereo_tail_stage(lt, rt, in_l, in_r);
+            }
+            (Some(lt), None) => {
+                let wl = &lt.wet[lt.wet_read..lt.wet_read + REVERB_BLOCK];
+                for k in 0..REVERB_BLOCK {
+                    wet_l[k] += wl[k];
+                }
+                advance_mono_tail_stage(lt, in_l);
+            }
+            (None, Some(rt)) => {
+                let wr = &rt.wet[rt.wet_read..rt.wet_read + REVERB_BLOCK];
+                for k in 0..REVERB_BLOCK {
+                    wet_r[k] += wr[k];
+                }
+                advance_mono_tail_stage(rt, in_r);
+            }
+            (None, None) => {}
+        }
+    }
+    for k in 0..REVERB_BLOCK {
+        out_l[k] += wet_l[k];
+        out_r[k] += wet_r[k];
+    }
+}
+
+/// Misaligned/streaming stereo-packed hop pushing wet into the per-channel wet
+/// FIFOs using the exact same stereo-packed FFTs as [`run_stereo_hop_direct`].
+fn run_stereo_hop_fifo(left: &mut MonoConvolver, right: &mut MonoConvolver) {
+    let staged_l = left.stage;
+    let staged_r = right.stage;
+    left.stage_fill = 0;
+    right.stage_fill = 0;
+    compute_stereo_head_wet(left, right, &staged_l, &staged_r);
+    let scale = 1.0 / FFT_SIZE as f32;
+    let mut wet_l = [0.0f32; REVERB_BLOCK];
+    let mut wet_r = [0.0f32; REVERB_BLOCK];
+    for k in 0..REVERB_BLOCK {
+        let z = left.work[REVERB_BLOCK + k];
+        wet_l[k] = z.re * scale;
+        wet_r[k] = z.im * scale;
+    }
+    for (lt_opt, rt_opt) in left.tails.iter_mut().zip(right.tails.iter_mut()) {
+        match (lt_opt.as_mut(), rt_opt.as_mut()) {
+            (Some(lt), Some(rt)) => {
+                let wl = &lt.wet[lt.wet_read..lt.wet_read + REVERB_BLOCK];
+                let wr = &rt.wet[rt.wet_read..rt.wet_read + REVERB_BLOCK];
+                for k in 0..REVERB_BLOCK {
+                    wet_l[k] += wl[k];
+                    wet_r[k] += wr[k];
+                }
+                advance_stereo_tail_stage(lt, rt, &staged_l, &staged_r);
+            }
+            (Some(lt), None) => {
+                let wl = &lt.wet[lt.wet_read..lt.wet_read + REVERB_BLOCK];
+                for k in 0..REVERB_BLOCK {
+                    wet_l[k] += wl[k];
+                }
+                advance_mono_tail_stage(lt, &staged_l);
+            }
+            (None, Some(rt)) => {
+                let wr = &rt.wet[rt.wet_read..rt.wet_read + REVERB_BLOCK];
+                for k in 0..REVERB_BLOCK {
+                    wet_r[k] += wr[k];
+                }
+                advance_mono_tail_stage(rt, &staged_r);
+            }
+            (None, None) => {}
+        }
+    }
+    for k in 0..REVERB_BLOCK {
+        left.wet[(left.wet_head + left.wet_len) % WET_CAP] = wet_l[k];
+        left.wet_len += 1;
+        right.wet[(right.wet_head + right.wet_len) % WET_CAP] = wet_r[k];
+        right.wet_len += 1;
     }
 }
 
@@ -1014,19 +1720,13 @@ impl OrbitReverb {
         }
         let mut planner = FftPlanSource::new();
         let kernel = dispatch.convolution();
+        let (left, right) =
+            MonoConvolver::build_stereo_pair(left_ir, right_ir, &mut planner, streaming, kernel);
         Self {
             params,
             dispatch,
-            left: if streaming {
-                MonoConvolver::new_streaming(left_ir, &mut planner, kernel)
-            } else {
-                MonoConvolver::new(left_ir, &mut planner, kernel)
-            },
-            right: if streaming {
-                MonoConvolver::new_streaming(right_ir, &mut planner, kernel)
-            } else {
-                MonoConvolver::new(right_ir, &mut planner, kernel)
-            },
+            left,
+            right,
         }
     }
 
@@ -1048,8 +1748,7 @@ impl OrbitReverb {
         dispatch: DspDispatch,
     ) -> Self {
         let mut noise = 0x5EEDC0DE_u64;
-        let mut left_ir = generate_channel(sample_rate, params, &mut noise);
-        let mut right_ir = generate_channel(sample_rate, params, &mut noise);
+        let (mut left_ir, mut right_ir) = generate_stereo_channels(sample_rate, params, &mut noise);
         let power_frames = left_ir.len() + right_ir.len();
         Self::normalize_and_plan_mode(
             sample_rate,
@@ -1076,8 +1775,7 @@ impl OrbitReverb {
         // Fixed stream; both channels draw from it in order, mirroring the
         // two-channel loop in generateReverb.
         let mut noise = 0x5EEDC0DE_u64;
-        let mut left_ir = generate_channel(sample_rate, params, &mut noise);
-        let mut right_ir = generate_channel(sample_rate, params, &mut noise);
+        let (mut left_ir, mut right_ir) = generate_stereo_channels(sample_rate, params, &mut noise);
         Self::normalize_and_plan(sample_rate, params, &mut left_ir, &mut right_ir, dispatch)
     }
 
@@ -1091,7 +1789,7 @@ impl OrbitReverb {
         let kernel = dispatch.convolution();
         for convolver in [&mut self.left, &mut self.right] {
             convolver.kernel = kernel;
-            if let Some(tail) = convolver.tail.as_mut() {
+            for tail in convolver.tails.iter_mut().flatten() {
                 tail.kernel = kernel;
             }
         }
@@ -1106,9 +1804,8 @@ impl OrbitReverb {
     ///
     /// The struct size of a convolver does not show its memory cost: the FFT
     /// of the impulse response and the matching input history dominate, and
-    /// both grow with `roomsize`. Measured resident cost is 2.7 MiB at
-    /// roomsize 0.5, 7.0 MiB at the default 2, and 24.8 MiB at 6. A pool
-    /// bounded by instance count therefore does not bound memory.
+    /// both grow with `roomsize`. A pool bounded by instance count therefore
+    /// does not bound memory.
     pub fn approx_bytes(&self) -> usize {
         self.left.approx_bytes() + self.right.approx_bytes()
     }
@@ -1134,10 +1831,8 @@ impl OrbitReverb {
     /// callback. Live orbits that each take their own slot hop apart. The
     /// silence in front of the input moves the output by float rounding only.
     pub(crate) fn spread_tail_hops(&mut self, frame: u64, slot: usize) {
-        let block = (frame / REVERB_BLOCK as u64 % TAIL_HOPS as u64) as usize;
         for (channel, convolver) in [&mut self.left, &mut self.right].into_iter().enumerate() {
-            let target = (2 * slot + channel) % TAIL_HOPS;
-            convolver.set_tail_phase(block + TAIL_HOPS - target);
+            convolver.spread_tail_phases(frame, slot, channel);
         }
     }
 
@@ -1167,6 +1862,133 @@ impl OrbitReverb {
         out_left: &mut [f32],
         out_right: &mut [f32],
     ) {
+        if input_left.is_empty() && input_right.is_empty() {
+            return;
+        }
+        let len = input_left.len();
+        // Aligned 128-frame fast path: stereo-packed FFT + direct wet addition
+        // with no intermediate wet FIFO staging.
+        if len == REVERB_BLOCK
+            && input_right.len() == REVERB_BLOCK
+            && out_left.len() >= REVERB_BLOCK
+            && out_right.len() >= REVERB_BLOCK
+            && self.left.direct.is_none()
+            && self.right.direct.is_none()
+            && self.left.stage_fill == 0
+            && self.right.stage_fill == 0
+            && self.left.wet_len == 0
+            && self.right.wet_len == 0
+        {
+            self.left.dirty = true;
+            self.right.dirty = true;
+            update_silent_frames(&mut self.left.silent_frames, input_left);
+            update_silent_frames(&mut self.right.silent_frames, input_right);
+            let left_idle = self.left.is_idle_hop();
+            let right_idle = self.right.is_idle_hop();
+            if left_idle && right_idle {
+                self.left.previous_block.copy_from_slice(input_left);
+                self.right.previous_block.copy_from_slice(input_right);
+                for tail in self.left.tails.iter_mut().flatten() {
+                    tail.skip_hop();
+                }
+                for tail in self.right.tails.iter_mut().flatten() {
+                    tail.skip_hop();
+                }
+                return;
+            }
+            if !left_idle && !right_idle {
+                run_stereo_hop_direct(
+                    &mut self.left,
+                    &mut self.right,
+                    input_left,
+                    input_right,
+                    &mut out_left[..REVERB_BLOCK],
+                    &mut out_right[..REVERB_BLOCK],
+                );
+                return;
+            }
+            // One channel active, one channel idle: stage each through `run_hop`.
+            self.left.stage.copy_from_slice(input_left);
+            self.left.stage_fill = REVERB_BLOCK;
+            self.left.run_hop();
+            self.right.stage.copy_from_slice(input_right);
+            self.right.stage_fill = REVERB_BLOCK;
+            self.right.run_hop();
+            for k in 0..REVERB_BLOCK {
+                out_left[k] += self.left.wet[self.left.wet_head];
+                self.left.wet_head = (self.left.wet_head + 1) % WET_CAP;
+                self.left.wet_len -= 1;
+                out_right[k] += self.right.wet[self.right.wet_head];
+                self.right.wet_head = (self.right.wet_head + 1) % WET_CAP;
+                self.right.wet_len -= 1;
+            }
+            return;
+        }
+
+        // General / misaligned / streaming stereo path: stage L and R in
+        // lockstep so hops still execute the exact same stereo-packed FFTs as
+        // the aligned fast path (bit-identical wet stream across chunking).
+        if input_right.len() == len && self.left.stage_fill == self.right.stage_fill {
+            debug_assert!(len <= REVERB_BLOCK && out_left.len() >= len && out_right.len() >= len);
+            self.left.dirty = true;
+            self.right.dirty = true;
+            for (&sl, &sr) in input_left.iter().zip(input_right.iter()) {
+                if sl.abs() > SILENCE_EPSILON {
+                    self.left.silent_frames = 0;
+                } else {
+                    self.left.silent_frames = self.left.silent_frames.saturating_add(1);
+                }
+                if sr.abs() > SILENCE_EPSILON {
+                    self.right.silent_frames = 0;
+                } else {
+                    self.right.silent_frames = self.right.silent_frames.saturating_add(1);
+                }
+                self.left.stage[self.left.stage_fill] = sl;
+                self.left.stage_fill += 1;
+                self.right.stage[self.right.stage_fill] = sr;
+                self.right.stage_fill += 1;
+                if self.left.stage_fill == REVERB_BLOCK {
+                    if !self.left.is_idle_hop() && !self.right.is_idle_hop() {
+                        run_stereo_hop_fifo(&mut self.left, &mut self.right);
+                    } else {
+                        self.left.run_hop();
+                        self.right.run_hop();
+                    }
+                }
+            }
+            if self.left.wet_len < len {
+                self.left.bridge_underflow();
+            }
+            if self.right.wet_len < len {
+                self.right.bridge_underflow();
+            }
+            for ((ol, &sl), (or, &sr)) in out_left[..len]
+                .iter_mut()
+                .zip(input_left)
+                .zip(out_right[..len].iter_mut().zip(input_right))
+            {
+                let wl = self.left.wet[self.left.wet_head];
+                self.left.wet_head = (self.left.wet_head + 1) % WET_CAP;
+                self.left.wet_len -= 1;
+                let wr = self.right.wet[self.right.wet_head];
+                self.right.wet_head = (self.right.wet_head + 1) % WET_CAP;
+                self.right.wet_len -= 1;
+                *ol += wl
+                    + self
+                        .left
+                        .direct
+                        .as_mut()
+                        .map_or(0.0, |head| head.process(sl));
+                *or += wr
+                    + self
+                        .right
+                        .direct
+                        .as_mut()
+                        .map_or(0.0, |head| head.process(sr));
+            }
+            return;
+        }
+
         self.left.process_block(input_left, out_left);
         self.right.process_block(input_right, out_right);
     }
@@ -1302,7 +2124,7 @@ mod tests {
         let mut expected =
             OrbitReverb::generate_with_dispatch(24_000, params, DspDispatch::portable());
         let fft = Arc::clone(&actual.left.fft);
-        let tail_fft = Arc::clone(&actual.left.tail.as_ref().expect("long IR tail").fft);
+        let tail_fft = Arc::clone(&actual.left.tails[0].as_ref().expect("long IR tail").fft);
         for block in 0..64 {
             if block == 23 {
                 actual.set_dispatch(DspDispatch::portable());
@@ -1313,19 +2135,14 @@ mod tests {
                             .kernel
                             .same_implementation(ConvolutionKernel::PORTABLE)
                     );
-                    assert!(
-                        convolver
-                            .tail
-                            .as_ref()
-                            .expect("long IR tail")
-                            .kernel
-                            .same_implementation(ConvolutionKernel::PORTABLE)
-                    );
+                    for tail in convolver.tails.iter().flatten() {
+                        assert!(tail.kernel.same_implementation(ConvolutionKernel::PORTABLE));
+                    }
                 }
                 assert!(Arc::ptr_eq(&fft, &actual.left.fft));
                 assert!(Arc::ptr_eq(
                     &tail_fft,
-                    &actual.left.tail.as_ref().unwrap().fft
+                    &actual.left.tails[0].as_ref().unwrap().fft
                 ));
             }
             let input = std::array::from_fn::<_, REVERB_BLOCK, _>(|index| {
@@ -1511,18 +2328,27 @@ mod tests {
         }
         // The planned convolver is the bounded IR, not the source.
         let planned = OrbitReverb::generate_custom(rate, params(1.0, 0.0), &over);
-        let tail_partitions = (max_frames + 1 - TAIL_START).div_ceil(TAIL_BLOCK);
+        let bounded_len = max_frames + 1;
+        let expected_tail_parts: usize = stage_bounds_for_ir(bounded_len)
+            .iter()
+            .map(|&(block, end)| {
+                let slice_end = end.min(bounded_len);
+                if block < slice_end {
+                    (slice_end - block).div_ceil(block)
+                } else {
+                    0
+                }
+            })
+            .sum();
         for convolver in [&planned.left, &planned.right] {
-            assert_eq!(convolver.ir_frames, max_frames + 1);
-            assert_eq!(
-                convolver
-                    .tail
-                    .as_ref()
-                    .expect("a ceiling-length IR has a coarse tail")
-                    .partitions
-                    .len(),
-                tail_partitions
-            );
+            assert_eq!(convolver.ir_frames, bounded_len);
+            let actual_parts: usize = convolver
+                .tails
+                .iter()
+                .flatten()
+                .map(|t| t.partition_count)
+                .sum();
+            assert_eq!(actual_parts, expected_tail_parts);
         }
     }
 
@@ -1687,7 +2513,7 @@ mod tests {
             // The response is 3 600 frames, 28 blocks.
             assert!(last_sound >= 28, "the tail sounded {last_sound} blocks");
             // The margin of the idle skip.
-            let margin = (TAIL_BLOCK + 2 * REVERB_BLOCK) / REVERB_BLOCK + 1;
+            let margin = (reverb.left.max_tail_block + 2 * REVERB_BLOCK) / REVERB_BLOCK + 1;
             assert!(
                 quiet_from <= last_sound + margin,
                 "{quiet_from} after {last_sound}"
@@ -1720,7 +2546,7 @@ mod tests {
         };
         let reference = run(None);
         let peak = reference.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
-        for hops in 1..TAIL_HOPS {
+        for hops in 1..16 {
             let got = run(Some(hops));
             let worst = got
                 .iter()
@@ -1764,5 +2590,85 @@ mod tests {
         }
         drop((made, shared));
         assert!(!response.in_use());
+    }
+
+    #[test]
+    fn three_stage_asymmetric_stereo_matches_portable_and_direct_convolution() {
+        // Exercises the 8192-sample third Gardner stage (ir_len > 24_576) with
+        // distinct L/R signals and verifies zero L/R crosstalk plus bit-exact
+        // automatic-vs-portable parity.
+        let params = ReverbParams {
+            ir: None,
+            size_secs: 0.4,
+            fade_secs: 0.02,
+            lp_start_hz: 15_000.0,
+            lp_end_hz: 1_000.0,
+        };
+        let mut auto =
+            OrbitReverb::generate_with_dispatch(48_000, params, DspDispatch::automatic());
+        let mut portable =
+            OrbitReverb::generate_with_dispatch(48_000, params, DspDispatch::portable());
+        assert!(auto.left.ir_frames > FAR_STAGE_MIN_IR);
+        assert!(auto.left.tails[1].is_some());
+        let blocks = 240; // > 30_720 frames, spanning multiple 8192-frame hops.
+        for b in 0..blocks {
+            let mut in_l = [0.0f32; REVERB_BLOCK];
+            let mut in_r = [0.0f32; REVERB_BLOCK];
+            if b == 0 {
+                in_l[0] = 1.0;
+            } else if b == 3 {
+                in_r[17] = -0.75;
+            }
+            let (mut al, mut ar) = ([0.0f32; REVERB_BLOCK], [0.0f32; REVERB_BLOCK]);
+            let (mut pl, mut pr) = ([0.0f32; REVERB_BLOCK], [0.0f32; REVERB_BLOCK]);
+            auto.process_block(&in_l, &in_r, &mut al, &mut ar);
+            portable.process_block(&in_l, &in_r, &mut pl, &mut pr);
+            for i in 0..REVERB_BLOCK {
+                assert_eq!(al[i].to_bits(), pl[i].to_bits(), "L {b}:{i}");
+                assert_eq!(ar[i].to_bits(), pr[i].to_bits(), "R {b}:{i}");
+            }
+            // Before R receives any signal (b < 3), R output must stay silent.
+            if b < 3 {
+                assert!(ar.iter().all(|&s| s == 0.0), "L leaked into R at block {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn short_ir_idle_resume_flushes_head_history_completely() {
+        // Short IR (max_tail_block == 0, partition_count == 2) must flush all
+        // head history slots before idling so resuming after a large impulse
+        // matches a freshly reset convolver.
+        let mut ir = vec![0.0f32; 200];
+        ir[0] = 0.5;
+        ir[150] = 0.25;
+        let kernel = ConvolutionKernel::automatic();
+        let mut planner = FftPlanSource::new();
+        let mut resumed = MonoConvolver::new(&ir, &mut planner, kernel);
+        let mut fresh = MonoConvolver::new(&ir, &mut planner, kernel);
+        let mut loud = [0.0f32; REVERB_BLOCK];
+        loud[0] = 1_000_000.0;
+        let zeros = [0.0f32; REVERB_BLOCK];
+        let mut out = [0.0f32; REVERB_BLOCK];
+        resumed.process_block(&loud, &mut out);
+        // Feed silence until idle triggers and stays idle for several blocks.
+        for _ in 0..10 {
+            out.fill(0.0);
+            resumed.process_block(&zeros, &mut out);
+        }
+        assert!(resumed.is_idle_hop());
+        // Resume with a tiny unit impulse and compare against a fresh convolver.
+        let mut tiny = [0.0f32; REVERB_BLOCK];
+        tiny[0] = 1.0;
+        for step in 0..4 {
+            let input = if step == 0 { &tiny } else { &zeros };
+            let mut got = [0.0f32; REVERB_BLOCK];
+            let mut want = [0.0f32; REVERB_BLOCK];
+            resumed.process_block(input, &mut got);
+            fresh.process_block(input, &mut want);
+            for i in 0..REVERB_BLOCK {
+                assert_eq!(got[i].to_bits(), want[i].to_bits(), "step {step}:{i}");
+            }
+        }
     }
 }

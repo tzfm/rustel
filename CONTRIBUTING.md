@@ -295,7 +295,7 @@ Maintainers should dispatch heavy CI for changes to the engine, scheduler, audio
 
 ### Unsafe code and Miri
 
-[Miri](https://github.com/rust-lang/miri) interprets Rust code and stops on undefined behavior: a read outside a buffer, a freed pointer, uninitialized memory, a data race or a leak. `.github/scripts/miri.sh` runs the tests of the hand-written `unsafe` code under Miri: the audio rings, the unchecked sample reads, the AVX2 kernels, the callback host pointers, the QuickJS allocator and the bridge frame stack.
+[Miri](https://github.com/rust-lang/miri) interprets Rust code and stops on undefined behavior: a read outside a buffer, a freed pointer, uninitialized memory, a data race or a leak. `.github/scripts/miri.sh` runs the tests of the hand-written `unsafe` code under Miri: the audio rings, the unchecked sample reads, the AVX2 kernels, the tagged location pointers, the callback host pointers, the QuickJS allocator and the bridge frame stack.
 
 ```sh
 bash .github/scripts/miri.sh

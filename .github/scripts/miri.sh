@@ -30,12 +30,12 @@ miri() {
   fi
 }
 
-# Callback host, metrics and cancel pointers. The byte copies of table
-# entries, the meetings made in those copies, and the sort that moves each
-# hap once.
+# Callback host, metrics, cancel pointers, tagged location pointers, and
+# dyadic spare-capacity fill. The byte copies of table entries, the meetings
+# made in those copies, and the sort that moves each hap once.
 miri -p rustel-core --lib -- callback_query_metrics_tests value::tests \
   table::tests::bitwise_copies table::tests::meetings_made_in_byte_copies \
-  stable_sort_tests
+  stable_sort_tests locations::tests fused::tests
 miri -p rustel-core --test js_query_refusal --test stack_failure_isolation \
   --test review_remediations
 
@@ -65,7 +65,8 @@ MIRIFLAGS="$MIRIFLAGS -Zmiri-many-seeds=0..16" \
 
 # AVX2 kernels. Miri reports only the CPU features of the build, so this build
 # turns AVX2 on.
-RUSTFLAGS="-C target-feature=+avx2" miri -p rustel-audio --lib -- _kernel::
+RUSTFLAGS="-C target-feature=+avx2" miri -p rustel-audio --lib -- _kernel:: \
+  distortion::tests::block_distortion_matches_per_sample_apply_bit_for_bit
 
 # The plugin main-thread step queue. The queue and its panic transfer are
 # plain Rust; the macOS run-loop calls behind it are FFI and stay outside

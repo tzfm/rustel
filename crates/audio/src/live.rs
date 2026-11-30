@@ -1608,15 +1608,15 @@ mod tests {
         fn a_refusal_that_fills_the_return_ring_defers_the_next_install() {
             let mut live = LiveScalarBackend::new(48_000, 8).expect("live backend");
             let channel = SampleChannel::new();
-            let first = room(6.0);
+            let first = room(10.0);
             let bytes = first.approx_bytes();
             assert!(2 * bytes <= crate::scalar::MAX_FX_REVERB_BYTES);
             assert!(3 * bytes > crate::scalar::MAX_FX_REVERB_BYTES);
             assert!(live.scalar.install_fx_reverb(first).is_none());
-            assert!(live.scalar.install_fx_reverb(room(6.0)).is_none());
+            assert!(live.scalar.install_fx_reverb(room(10.0)).is_none());
             fill_returns(&channel, channel.fx_reverb_returns.capacity() - 1);
-            let refused = enqueue(&channel, room(6.0));
-            enqueue(&channel, room(6.0));
+            let refused = enqueue(&channel, room(10.0));
+            enqueue(&channel, room(10.0));
 
             live.drain_reverb_installs(&channel);
             assert_eq!(channel.fx_reverb_installs.len(), 1);
