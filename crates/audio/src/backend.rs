@@ -70,8 +70,8 @@ pub struct FilterEnvelope {
 }
 
 /// The `ftype` filter model: '12db' (one biquad stage), '24db' (two), or
-/// 'ladder' (the 4-pole tanh ladder, which replaces the biquad for every
-/// enabled section).
+/// 'ladder' (the 4-pole tanh ladder, which replaces the low-pass biquad;
+/// high-pass and band-pass keep one biquad stage).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FilterStages {
     #[default]

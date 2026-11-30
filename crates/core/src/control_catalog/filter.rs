@@ -32,7 +32,7 @@ pub(super) const BANDQ: ControlRow = ControlRow {
         name: "bpq",
         synonyms: &["bandq"],
         summary: "Sets the band-pass q-factor (resonance).",
-        description: "Sets the band-pass q-factor (resonance).\n\nDefaults to 1 and requires bpf; resonance alone creates no filter. It is a unitless Q value. The ladder model uses its own resonance mapping; see ftype.",
+        description: "Sets the band-pass q-factor (resonance).\n\nDefaults to 1 and requires bpf; resonance alone creates no filter. It is a unitless Q value.",
         params: &[
             ReferenceParam {
                 name: "q",
@@ -56,8 +56,8 @@ pub(super) const DRIVE: ControlRow = ControlRow {
     reference: ReferenceEntry {
         name: "drive",
         synonyms: &[],
-        summary: "Input drive for enabled ladder filters.",
-        description: "Defaults to 0.69. Requires ftype(\"ladder\") and an enabled lpf, hpf, or bpf section. The DSP exponentiates this unitless amount and bounds the resulting multiplier to 0.1..2000. It has no effect with the default biquad models or without a filter. Applies to any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
+        summary: "Input drive for the ladder low-pass filter.",
+        description: "Defaults to 0.69. Requires ftype(\"ladder\") and an enabled lpf section. The DSP exponentiates this unitless amount and bounds the resulting multiplier to 0.1..2000. It has no effect on hpf or bpf, with the default biquad models, or without a filter. Applies to any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
         params: &[
             ReferenceParam {
                 name: "amount",
@@ -483,7 +483,7 @@ pub(super) const FTYPE: ControlRow = ControlRow {
         name: "ftype",
         synonyms: &[],
         summary: "Choose the model of each enabled filter section.",
-        description: "Defaults to 12db, one biquad stage. 24db uses two stages; the string ladder replaces each enabled section with a nonlinear four-pole ladder. Numeric values wrap through 0/1 (one biquad) and 2 (two biquads); numbers do not select the ladder. Requires lpf, hpf, or bpf; a model alone creates no filter. drive affects only the ladder. Applies to any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
+        description: "Defaults to 12db, one biquad stage. 24db uses two stages; the string ladder replaces the lpf section with a nonlinear four-pole ladder, and hpf and bpf keep one biquad stage. Numeric values wrap through 0/1 (one biquad) and 2 (two biquads); numbers do not select the ladder. Requires lpf, hpf, or bpf; a model alone creates no filter. drive affects only the ladder. Applies to any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
         params: &[
             ReferenceParam {
                 name: "type",
@@ -1055,7 +1055,7 @@ pub(super) const HRESONANCE: ControlRow = ControlRow {
         name: "hpq",
         synonyms: &["hresonance"],
         summary: "Controls the high-pass q-value.",
-        description: "Controls the high-pass q-value.\n\nDefaults to 1 and requires hpf; resonance alone creates no filter. It is a decibel resonance control for the biquad models. The ladder model uses its own resonance mapping; see ftype.",
+        description: "Controls the high-pass q-value.\n\nDefaults to 1 and requires hpf; resonance alone creates no filter. It is a decibel resonance control.",
         params: &[
             ReferenceParam {
                 name: "q",

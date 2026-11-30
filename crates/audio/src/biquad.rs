@@ -866,6 +866,11 @@ pub(crate) struct FilterChain {
 
 impl FilterChain {
     pub(crate) fn new(controls: FilterControls, sample_rate: u32) -> Self {
+        // The ladder is a low-pass, so it replaces only the low-pass section.
+        let biquad_stages = match controls.stages {
+            FilterStages::Ladder => FilterStages::One,
+            stages => stages,
+        };
         Self {
             lowpass: controls.lowpass.map(|filter| {
                 FilterStage::new(
@@ -882,7 +887,7 @@ impl FilterChain {
                     Kind::Highpass,
                     filter,
                     controls.highpass_envelope,
-                    controls.stages,
+                    biquad_stages,
                     controls.drive,
                     sample_rate,
                 )
@@ -892,7 +897,7 @@ impl FilterChain {
                     Kind::Bandpass,
                     filter,
                     controls.bandpass_envelope,
-                    controls.stages,
+                    biquad_stages,
                     controls.drive,
                     sample_rate,
                 )

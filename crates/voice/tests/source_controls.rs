@@ -621,7 +621,7 @@ fn filter_lfos_require_a_cutoff_and_explicit_hertz_depth_overrides_relative_dept
 }
 
 #[test]
-fn drive_requires_an_enabled_ladder_filter() {
+fn drive_requires_a_ladder_lowpass() {
     let plain = render("sawtooth", json!({}));
     assert!(render("sawtooth", json!({"drive": 3, "ftype": "ladder"})) == plain);
     let biquad = render("sawtooth", json!({"cutoff": 600}));
@@ -632,6 +632,18 @@ fn drive_requires_an_enabled_ladder_filter() {
             json!({"cutoff": 600, "ftype": "ladder", "drive": 3})
         ) != render("sawtooth", json!({"cutoff": 600, "ftype": "ladder"}))
     );
+    // The ladder is a low-pass: hpf and bpf keep one biquad stage.
+    for cutoff in ["hcutoff", "bandf"] {
+        let mut fields = json!({});
+        fields[cutoff] = json!(400);
+        let biquad = render("sawtooth", fields.clone());
+        fields["ftype"] = json!("ladder");
+        fields["drive"] = json!(3);
+        assert!(
+            render("sawtooth", fields) == biquad,
+            "the ladder changed the {cutoff} section"
+        );
+    }
 }
 
 #[test]
