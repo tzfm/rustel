@@ -3,6 +3,7 @@
 //! once at start and written when a choice is made, so a set opens the way
 //! it was left.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -91,6 +92,10 @@ pub struct StudioPrefs {
     pub clock_out: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock_in: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_offset_ms: Option<i32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub midi_port_offsets_ms: BTreeMap<String, i32>,
     /// The MIDI destinations this machine is allowed to open, by port name.
     /// A port not named here is never opened, and a score that asks for it
     /// is told so rather than playing into nothing.
@@ -904,6 +909,11 @@ impl StudioPrefs {
                 .unwrap_or(defaults.load_mode),
             clock_out: self.clock_out.clone(),
             clock_in: self.clock_in.clone(),
+            midi_offsets: rustel_runtime::midi_bridge::MidiOffsets {
+                global_ms: self.midi_offset_ms.unwrap_or(0),
+                per_port_ms: self.midi_port_offsets_ms.clone(),
+            }
+            .clamped(),
             animation: self.animation.unwrap_or(defaults.animation),
             highlights: self.highlights.unwrap_or(defaults.highlights),
             evaluation_flash: self
@@ -1096,6 +1106,9 @@ impl StudioPrefs {
         self.frame_rate = Some(settings.frame_rate.key().to_owned());
         self.clock_out = settings.clock_out.clone();
         self.clock_in = settings.clock_in.clone();
+        let offsets = settings.midi_offsets.clamped();
+        self.midi_offset_ms = (offsets.global_ms != 0).then_some(offsets.global_ms);
+        self.midi_port_offsets_ms = offsets.per_port_ms;
         self.quantise = Some(settings.quantise.key());
         self.auto_evaluate = Some(settings.auto_evaluate);
         self.typing_pause = Some(settings.typing_pause.key().to_owned());
@@ -2619,5 +2632,41 @@ mod tests {
         let unreadable: StudioPrefs =
             serde_json::from_str(r#"{"load_mode":"sometimes"}"#).expect("prefs read");
         assert_eq!(unreadable.ui_settings().load_mode, LoadMode::Wait);
+    }
+
+    #[test]
+    fn midi_offsets_round_trip_and_clamp() {
+        let mut prefs = StudioPrefs::default();
+        assert!(
+            !serde_json::to_string(&prefs)
+                .unwrap()
+                .contains("midi_offset")
+        );
+
+        let mut settings = prefs.ui_settings();
+        settings.midi_offsets.global_ms = -12;
+        settings
+            .midi_offsets
+            .per_port_ms
+            .insert("Synth".into(), -20);
+        settings.midi_offsets.per_port_ms.insert("Zero".into(), 0);
+        prefs.set_ui_settings(&settings);
+
+        let decoded: StudioPrefs =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(decoded.ui_settings().midi_offsets, settings.midi_offsets);
+
+        let extreme: StudioPrefs =
+            serde_json::from_str(r#"{"midi_offset_ms":-999,"midi_port_offsets_ms":{"S":999}}"#)
+                .unwrap();
+        let loaded = extreme.ui_settings().midi_offsets;
+        assert_eq!(
+            loaded.global_ms,
+            rustel_runtime::midi_bridge::MIN_MIDI_OFFSET_MS
+        );
+        assert_eq!(
+            loaded.effective_ms("S"),
+            rustel_runtime::midi_bridge::MAX_MIDI_OFFSET_MS
+        );
     }
 }

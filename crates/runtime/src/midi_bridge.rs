@@ -20,7 +20,7 @@ later version.
 //! send it to MIDI, stack it with its `.midi()` copy.
 
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::atomic::{AtomicU64, Ordering},
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
@@ -64,6 +64,53 @@ const MAX_SLEW_WINDOW: Duration = Duration::from_millis(250);
 /// offsets too large for `Duration::from_secs_f64`. Such ticks remain beyond
 /// the scheduling horizon after clamping.
 pub(crate) const MAX_OFFSET_SECS: f64 = 3600.0;
+
+/// Supported MIDI latency offset bounds, in milliseconds (`-` earlier, `+` later).
+pub const MIN_MIDI_OFFSET_MS: i32 = -500;
+pub const MAX_MIDI_OFFSET_MS: i32 = 500;
+
+pub fn clamp_midi_offset_ms(ms: i32) -> i32 {
+    ms.clamp(MIN_MIDI_OFFSET_MS, MAX_MIDI_OFFSET_MS)
+}
+
+/// Global and per-port MIDI output latency offsets, in milliseconds.
+/// Negative sends MIDI earlier; positive delays it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MidiOffsets {
+    pub global_ms: i32,
+    pub per_port_ms: BTreeMap<String, i32>,
+}
+
+impl MidiOffsets {
+    pub fn clamped(&self) -> Self {
+        Self {
+            global_ms: clamp_midi_offset_ms(self.global_ms),
+            per_port_ms: self
+                .per_port_ms
+                .iter()
+                .map(|(port, &ms)| (port.clone(), clamp_midi_offset_ms(ms)))
+                .collect(),
+        }
+    }
+
+    pub fn effective_ms(&self, port: &str) -> i32 {
+        clamp_midi_offset_ms(
+            self.per_port_ms
+                .get(port)
+                .copied()
+                .unwrap_or(self.global_ms),
+        )
+    }
+
+    pub fn effective_secs(&self, port: &str) -> f64 {
+        f64::from(self.effective_ms(port)) / 1000.0
+    }
+}
+
+/// Shift `base` forward or backward by `secs` without panicking on underflow.
+pub fn shift_instant(base: Instant, secs: f64) -> Instant {
+    offset(base, secs)
+}
 
 fn offset(base: Instant, secs: f64) -> Instant {
     if !secs.is_finite() {
@@ -1205,6 +1252,14 @@ impl MidiOutputs {
     pub fn reserve_generation_port(&mut self, generation: u64, port: &str) -> Result<bool, String> {
         self.reap_retiring();
         Ok(self.ensure_entry(generation, port)?.is_some())
+    }
+
+    pub fn resolved_port_name(&self, port: &str) -> Option<&str> {
+        self.open
+            .iter()
+            .find(|entry| entry.name == port)
+            .and_then(|entry| entry.sender.as_ref())
+            .map(MidiSender::port_name)
     }
 
     /// Nonblocking compatibility probe. New live code should submit a whole
@@ -3753,5 +3808,32 @@ mod tests {
             port: "Wavetable".into(),
         });
         assert!(outputs.poll_notices_at(0, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn midi_offsets_clamp_override_and_preserve_note_order() {
+        let mut offsets = MidiOffsets {
+            global_ms: -12,
+            per_port_ms: BTreeMap::from([("Synth".into(), 8), ("Zero".into(), 0)]),
+        };
+        assert_eq!(offsets.effective_ms("Other"), -12);
+        assert_eq!(offsets.effective_ms("Synth"), 8);
+        assert_eq!(offsets.effective_ms("Zero"), 0);
+        offsets.global_ms = -999;
+        assert_eq!(offsets.clamped().global_ms, MIN_MIDI_OFFSET_MS);
+
+        let anchor = Instant::now() + Duration::from_secs(1);
+        assert_eq!(
+            anchor.duration_since(shift_instant(anchor, -0.012)),
+            Duration::from_millis(12)
+        );
+        let mut ordering = NoteOrdering::new();
+        let note = [
+            (0.0, rustel_midi::MidiMessage::note_on(1, 60, 100)),
+            (0.099, rustel_midi::MidiMessage::note_off(1, 60)),
+        ];
+        let first = ordering.stamp_batch("Synth", 0.0, shift_instant(anchor, 0.020), &note);
+        let second = ordering.stamp_batch("Synth", 0.1, shift_instant(anchor, -0.020), &note);
+        assert!(second[0].0 >= first[1].0);
     }
 }

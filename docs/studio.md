@@ -484,10 +484,17 @@ when comparing latency between systems.
 
 ### Clock sync and external output
 
-Press Ctrl+P and use Tab to go to the MIDI tab of Devices. The `clock in` and
-`clock out` rows are below the ports. Press Left or Right on a row to select
-a port. The `clock in` row offers only the ports with a ticked `in` box. The
-`clock out` row offers only the ports with a ticked `out` box.
+Press Ctrl+P and use Tab to go to the MIDI tab of Devices. The `clock in`,
+`clock out`, and `offset` rows are below the ports. Press Left or Right on a
+clock row to select a port. The `clock in` row offers only the ports with a
+ticked `in` box. The `clock out` row offers only the ports with a ticked `out`
+box.
+
+The `offset` row sets a global MIDI output latency offset (`-500` to `+500` ms;
+negative sends earlier, positive delays) using Left/Right or `-`/`+` (1 ms),
+Shift+Left/Right or `[`/`]` (5 ms), and `0`/Delete to reset. On any output port
+row, `-`/`+` and `[`/`]` set a per-port override and Delete returns to `global`.
+The effective offset applies live to both `.midi()` output and `clock out`.
 
 Incoming clock can control tempo, but does not start the score. While it is
 active, its tempo takes precedence over the score tempo.

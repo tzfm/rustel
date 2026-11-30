@@ -1772,6 +1772,8 @@ pub struct UiSettings {
     pub clock_out: Option<String>,
     /// MIDI clock in, by port; none to keep the studio's own clock.
     pub clock_in: Option<String>,
+    /// Global and per-port MIDI output latency offsets, in milliseconds.
+    pub midi_offsets: rustel_runtime::midi_bridge::MidiOffsets,
     pub animation: bool,
     pub highlights: bool,
     pub evaluation_flash: EvaluationFlashMode,
@@ -1955,6 +1957,7 @@ impl Default for UiSettings {
             load_mode: LoadMode::Wait,
             clock_out: None,
             clock_in: None,
+            midi_offsets: rustel_runtime::midi_bridge::MidiOffsets::default(),
             animation: true,
             highlights: true,
             evaluation_flash: EvaluationFlashMode::Full,

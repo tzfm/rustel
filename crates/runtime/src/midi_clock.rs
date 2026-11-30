@@ -72,18 +72,23 @@ pub struct ClockOut {
     /// The next tick index to schedule, in ticks since cycle zero.
     next_tick: i64,
     scheduled_until: Instant,
+    last_offset_secs: f64,
 }
 
 impl ClockOut {
     pub fn open(port: &str) -> Result<Self, String> {
-        let sender = MidiSender::open(Some(port))?;
-        Ok(Self {
+        Ok(Self::with_sender(MidiSender::open(Some(port))?))
+    }
+
+    pub fn with_sender(sender: MidiSender) -> Self {
+        Self {
             port: sender.port_name().to_owned(),
             sender,
             transport: OutTransport::Idle,
             next_tick: 0,
             scheduled_until: Instant::now(),
-        })
+            last_offset_secs: 0.0,
+        }
     }
 
     pub fn port(&self) -> &str {
@@ -95,17 +100,45 @@ impl ClockOut {
     /// on a Start goes out and the tick count restarts from cycle zero's
     /// grid, when it turns off a Stop goes out.
     pub fn advance(&mut self, playing: bool, cycle_now: f64, cps: f64, now: Instant) {
+        self.advance_with_offset(playing, cycle_now, cps, now, 0.0);
+    }
+
+    /// Like [`Self::advance`], shifted by `offset_secs` (`-` earlier, `+` later).
+    /// Stop always goes out immediately at `now`.
+    pub fn advance_with_offset(
+        &mut self,
+        playing: bool,
+        cycle_now: f64,
+        cps: f64,
+        now: Instant,
+        offset_secs: f64,
+    ) {
+        let offset_secs = if offset_secs.is_finite() {
+            offset_secs.clamp(-MAX_OFFSET_SECS, MAX_OFFSET_SECS)
+        } else {
+            0.0
+        };
         if let Some(message) = self.transport.play(playing, cycle_now) {
-            let _ = self.sender.send_at(now, message);
+            let due = if playing && offset_secs > 0.0 {
+                now + Duration::from_secs_f64(offset_secs)
+            } else {
+                now
+            };
+            let _ = self.sender.send_at(due, message);
             if playing {
                 self.next_tick = (cycle_now * TICKS_PER_CYCLE).ceil() as i64;
                 self.scheduled_until = now;
+                self.last_offset_secs = offset_secs;
             }
         }
         if !playing || !(cps.is_finite() && cps > 0.0) {
             return;
         }
-        let horizon = now + SCHEDULE_AHEAD;
+        let horizon = now + SCHEDULE_AHEAD + Duration::from_secs_f64(offset_secs.max(0.0));
+        if (offset_secs - self.last_offset_secs).abs() > 1e-9 {
+            self.scheduled_until = now;
+            self.last_offset_secs = offset_secs;
+        }
         if self.scheduled_until >= horizon {
             return;
         }
@@ -113,7 +146,7 @@ impl ClockOut {
         let mut batch = Vec::with_capacity(16);
         loop {
             let tick_cycle = self.next_tick as f64 / TICKS_PER_CYCLE;
-            let offset = (tick_cycle - cycle_now) / cps;
+            let offset = (tick_cycle - cycle_now) / cps + offset_secs;
             let due = if offset >= 0.0 {
                 // Very small positive tempos can exceed Duration's range.
                 // Clamping is safe here: such ticks remain beyond the horizon.
@@ -428,13 +461,7 @@ mod tests {
             eprintln!("no virtual MIDI port here; skipping");
             return;
         };
-        let mut out = ClockOut {
-            port: sender.port_name().to_owned(),
-            sender,
-            transport: OutTransport::Idle,
-            next_tick: 0,
-            scheduled_until: Instant::now(),
-        };
+        let mut out = ClockOut::with_sender(sender);
         std::thread::sleep(Duration::from_millis(200));
         let Ok(input) = ClockIn::open("rustel clock test") else {
             eprintln!("cannot listen to the virtual port; skipping");
@@ -581,16 +608,7 @@ mod tests {
     fn captured_clock(name: &str) -> (ClockOut, rustel_midi::CapturePort) {
         let capture = rustel_midi::CapturePort::new();
         let sender = MidiSender::with_port(Box::new(capture.clone()), name.to_owned());
-        (
-            ClockOut {
-                port: name.to_owned(),
-                sender,
-                transport: OutTransport::Idle,
-                next_tick: 0,
-                scheduled_until: Instant::now(),
-            },
-            capture,
-        )
+        (ClockOut::with_sender(sender), capture)
     }
 
     /// Wait for the worker to have sent `count` messages, with the same
@@ -757,5 +775,87 @@ mod tests {
                 since_start: Some(0)
             }
         );
+    }
+
+    #[test]
+    fn clock_out_applies_offsets_and_handles_live_changes() {
+        #[derive(Clone, Default)]
+        struct ScheduledPort(Arc<Mutex<Vec<rustel_midi::CapturedMessage>>>);
+        impl rustel_midi::MidiPort for ScheduledPort {
+            fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+                self.send_scheduled(Instant::now(), bytes)
+            }
+            fn send_scheduled(&mut self, due: Instant, bytes: &[u8]) -> Result<(), String> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((due, bytes.to_vec()));
+                Ok(())
+            }
+        }
+        let open = |name: &str| {
+            let cap = ScheduledPort::default();
+            let sender = MidiSender::with_port(Box::new(cap.clone()), name.into());
+            (ClockOut::with_sender(sender), cap)
+        };
+        let wait = |cap: &ScheduledPort, n: usize| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let msgs = cap.0.lock().unwrap().clone();
+                if msgs.len() >= n {
+                    return msgs;
+                }
+                assert!(Instant::now() < deadline, "MIDI capture timed out");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        // Positive (+25 ms): Start and ticks delay together; Stop stays immediate.
+        let (mut pos, pos_cap) = open("pos");
+        let now = Instant::now();
+        pos.advance_with_offset(true, 0.0, 0.5, now, 0.025);
+        let sent = wait(&pos_cap, 3);
+        assert_eq!(
+            sent[0],
+            (
+                now + Duration::from_millis(25),
+                MidiMessage::start().as_slice().to_vec()
+            )
+        );
+        assert_eq!(
+            sent[1],
+            (
+                now + Duration::from_millis(25),
+                MidiMessage::clock().as_slice().to_vec()
+            )
+        );
+        let stop_at = Instant::now();
+        pos.advance_with_offset(false, 0.1, 0.5, stop_at, 0.025);
+        let after = wait(&pos_cap, sent.len() + 1);
+        assert!(
+            after
+                .iter()
+                .any(|(t, b)| *t == stop_at && b == MidiMessage::stop().as_slice())
+        );
+
+        // Negative (-25 ms): ticks shift 25 ms earlier; live change adds newly due ticks without duplicates.
+        let (mut zero, zero_cap) = open("zero");
+        let (mut neg, neg_cap) = open("neg");
+        let t0 = Instant::now();
+        zero.advance_with_offset(true, -0.05, 0.5, t0, 0.0);
+        neg.advance_with_offset(true, -0.05, 0.5, t0, -0.025);
+        let z = wait(&zero_cap, 5);
+        let n = wait(&neg_cap, 5);
+        assert_eq!(n[0].1, MidiMessage::start().as_slice());
+        assert!(
+            z[4].0
+                .duration_since(n[4].0)
+                .abs_diff(Duration::from_millis(25))
+                < Duration::from_millis(1)
+        );
+
+        let before = zero.next_tick;
+        zero.advance_with_offset(true, -0.05, 0.5, t0, -0.030);
+        assert!(zero.next_tick > before);
     }
 }

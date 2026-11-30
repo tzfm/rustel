@@ -1302,6 +1302,7 @@ pub struct StudioEngine {
     /// Which ports this machine may open, either way. A score naming one
     /// that is not enabled is refused rather than quietly playing into it.
     midi_enabled: super::devices::MidiEnablement,
+    midi_offsets: rustel_runtime::midi_bridge::MidiOffsets,
     /// The refusals already said, so a score striking a disabled port four
     /// times a bar says it once rather than once an onset.
     midi_disabled_reported: std::collections::BTreeSet<String>,
@@ -1870,6 +1871,7 @@ impl StudioEngine {
             midi_outputs: rustel_runtime::midi_bridge::MidiOutputs::new(),
             midi_inputs: None,
             midi_enabled: super::devices::MidiEnablement::default(),
+            midi_offsets: rustel_runtime::midi_bridge::MidiOffsets::default(),
             midi_disabled_reported: std::collections::BTreeSet::new(),
             midi_keys_seen: 0,
             midi_clock: rustel_runtime::midi_bridge::MidiClock::new(),

@@ -261,22 +261,23 @@ impl MidiEnablement {
     }
 }
 
-/// The rows under the MIDI ports: clock in, then clock out.
-pub const MIDI_CLOCK_ROWS: usize = 2;
+/// The rows under the MIDI ports: clock in, clock out, and global offset.
+pub const MIDI_EXTRA_ROWS: usize = 3;
 
 /// The Link tab's one row: the session and its checkbox.
 pub const LINK_ROWS: usize = 1;
 
 /// What a row of the MIDI tab is, by its index in the list.
 ///
-/// The ports come first and the clock rows after, so a device plugged in
-/// pushes the clock rows down rather than moving a port out from under the
+/// The ports come first and the clock/offset rows after, so a device plugged in
+/// pushes those rows down rather than moving a port out from under the
 /// selection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MidiPanelRow {
     Port(usize),
     ClockIn,
     ClockOut,
+    Offset,
 }
 
 impl MidiPanelRow {
@@ -285,6 +286,7 @@ impl MidiPanelRow {
             None => Some(Self::Port(index)),
             Some(0) => Some(Self::ClockIn),
             Some(1) => Some(Self::ClockOut),
+            Some(2) => Some(Self::Offset),
             Some(_) => None,
         }
     }
@@ -323,6 +325,7 @@ pub struct MidiRow {
     pub has_out: bool,
     pub in_enabled: bool,
     pub out_enabled: bool,
+    pub offset_override: Option<i32>,
 }
 
 impl MidiRow {
@@ -351,6 +354,25 @@ impl MidiRow {
         } else {
             "[ ]"
         }
+    }
+
+    pub fn offset_label(&self) -> String {
+        if !self.has_out {
+            return "   -  ".to_owned();
+        }
+        match self.offset_override {
+            Some(ms) if ms > 0 => format!("{:>6}", format!("+{ms}ms")),
+            Some(ms) => format!("{:>6}", format!("{ms}ms")),
+            None => "global".to_owned(),
+        }
+    }
+}
+
+pub fn format_midi_offset_ms(ms: i32) -> String {
+    if ms > 0 {
+        format!("+{ms} ms")
+    } else {
+        format!("{ms} ms")
     }
 }
 
@@ -416,7 +438,7 @@ impl DeviceInventory {
     /// where a row is.
     pub fn row_count(&self, kind: DeviceKind) -> usize {
         match kind {
-            DeviceKind::Midi => self.midi_device_count() + MIDI_CLOCK_ROWS,
+            DeviceKind::Midi => self.midi_device_count() + MIDI_EXTRA_ROWS,
             DeviceKind::Link => LINK_ROWS,
             _ => self.entries(kind).len(),
         }
@@ -450,7 +472,11 @@ impl DeviceInventory {
     /// Order follows the host's own, not the alphabet: the list a player has
     /// already learned the shape of is the one the host gave, and re-sorting
     /// it here would move rows under a hand that had stopped reading them.
-    pub fn midi_rows(&self, enabled: &MidiEnablement) -> Vec<MidiRow> {
+    pub fn midi_rows(
+        &self,
+        enabled: &MidiEnablement,
+        offsets: &rustel_runtime::midi_bridge::MidiOffsets,
+    ) -> Vec<MidiRow> {
         let mut rows: Vec<MidiRow> = Vec::new();
         let mut push = |name: &str, direction: MidiDirection| {
             if let Some(row) = rows.iter_mut().find(|row| row.name == name) {
@@ -466,6 +492,7 @@ impl DeviceInventory {
                 has_out: direction == MidiDirection::Out,
                 in_enabled: false,
                 out_enabled: false,
+                offset_override: None,
             });
         };
         for port in &self.midi_outputs {
@@ -477,6 +504,10 @@ impl DeviceInventory {
         for row in &mut rows {
             row.in_enabled = row.has_in && enabled.is_enabled(MidiDirection::In, &row.name);
             row.out_enabled = row.has_out && enabled.is_enabled(MidiDirection::Out, &row.name);
+            row.offset_override = row
+                .has_out
+                .then(|| offsets.per_port_ms.get(&row.name).copied())
+                .flatten();
         }
         rows
     }
@@ -881,6 +912,29 @@ impl PanelGeometry {
         })
     }
 
+    pub fn midi_offset_at(self, x: u16, y: u16) -> Option<(usize, i32)> {
+        let index = self.entry_at(x, y)?;
+        let start = midi_offset_x(self.list);
+        (x >= start && x < self.list.right()).then(|| {
+            (
+                index,
+                if x < start + MIDI_OFFSET_WIDTH / 2 {
+                    -1
+                } else {
+                    1
+                },
+            )
+        })
+    }
+
+    pub fn midi_global_offset_step_at(self, x: u16) -> i32 {
+        if x < self.list.x.saturating_add(17) {
+            -1
+        } else {
+            1
+        }
+    }
+
     /// Tab under a pointer, if it is over the tab row.
     pub fn tab_at(self, x: u16, y: u16) -> Option<DeviceKind> {
         if y != self.tabs.y || x < self.tabs.x {
@@ -900,13 +954,17 @@ impl PanelGeometry {
 
 /// The width of a box: `[x]`.
 const MIDI_BOX_WIDTH: u16 = 3;
-/// The space between the two boxes.
+/// The space between adjacent columns.
 const MIDI_BOX_GAP: u16 = 2;
+/// The width of the per-port offset column (`global`, `-500ms`, `+500ms`).
+const MIDI_OFFSET_WIDTH: u16 = 6;
 
-/// Where a direction's box sits on a MIDI row: the right-hand columns, with
-/// `out` last, so the boxes line up under their header however long a name.
+fn midi_offset_x(list: Rect) -> u16 {
+    list.right().saturating_sub(MIDI_OFFSET_WIDTH)
+}
+
 fn midi_box_x(list: Rect, direction: MidiDirection) -> u16 {
-    let out = list.right().saturating_sub(MIDI_BOX_WIDTH);
+    let out = midi_offset_x(list).saturating_sub(MIDI_BOX_WIDTH + MIDI_BOX_GAP);
     match direction {
         MidiDirection::Out => out,
         MidiDirection::In => out.saturating_sub(MIDI_BOX_WIDTH + MIDI_BOX_GAP),
@@ -948,6 +1006,7 @@ pub struct DevicePanelView<'a> {
     pub clock_in: Option<&'a str>,
     /// The port MIDI clock is sent to, or `None` to send none.
     pub clock_out: Option<&'a str>,
+    pub midi_offset_ms: i32,
     /// Whether the Link session was asked for, and what it last said.
     pub link_enabled: bool,
     pub link: Option<rustel_runtime::link::LinkStatus>,
@@ -1152,6 +1211,13 @@ impl DevicePanelView<'_> {
                         + MIDI_BOX_WIDTH.saturating_sub(width) / 2;
                     buffer.set_stringn(x, geometry.header.y, label, usize::from(width), muted);
                 }
+                buffer.set_stringn(
+                    midi_offset_x(geometry.list),
+                    geometry.header.y,
+                    "offset",
+                    usize::from(MIDI_OFFSET_WIDTH),
+                    muted,
+                );
             }
         }
         // Names stop short of the boxes rather than running under them.
@@ -1212,6 +1278,18 @@ impl DevicePanelView<'_> {
                             style,
                         );
                     }
+                    let offset_colour = if device.has_out && device.offset_override.is_some() {
+                        self.theme.ok
+                    } else {
+                        self.theme.muted
+                    };
+                    buffer.set_stringn(
+                        midi_offset_x(geometry.list),
+                        y,
+                        device.offset_label(),
+                        usize::from(MIDI_OFFSET_WIDTH),
+                        Style::default().fg(offset_colour),
+                    );
                 }
                 MidiPanelRow::ClockIn | MidiPanelRow::ClockOut => {
                     let (label, port) = if kind == MidiPanelRow::ClockIn {
@@ -1227,6 +1305,39 @@ impl DevicePanelView<'_> {
                         usize::from(geometry.list.width),
                         Style::default().fg(colour),
                     );
+                }
+                MidiPanelRow::Offset => {
+                    let lead = format!(
+                        "  offset     < {} >",
+                        format_midi_offset_ms(self.midi_offset_ms)
+                    );
+                    let colour = if self.midi_offset_ms != 0 {
+                        self.theme.ok
+                    } else {
+                        text
+                    };
+                    buffer.set_stringn(
+                        geometry.list.x,
+                        y,
+                        &lead,
+                        usize::from(geometry.list.width),
+                        Style::default().fg(colour),
+                    );
+                    let note = match self.midi_offset_ms.cmp(&0) {
+                        std::cmp::Ordering::Less => "  earlier",
+                        std::cmp::Ordering::Greater => "  later",
+                        std::cmp::Ordering::Equal => "  - earlier · + later",
+                    };
+                    let used = UnicodeWidthStr::width(lead.as_str()) as u16;
+                    if used < geometry.list.width {
+                        buffer.set_stringn(
+                            geometry.list.x + used,
+                            y,
+                            note,
+                            usize::from(geometry.list.width - used),
+                            muted,
+                        );
+                    }
                 }
             }
         }
@@ -1305,7 +1416,7 @@ impl Widget for DevicePanelView<'_> {
         // ports are there": the app decides it once, pinning included, and
         // the drawing, the keys and the clicks all count the same list.
         let rows = if self.panel.kind == DeviceKind::Midi {
-            self.midi_rows.len() + MIDI_CLOCK_ROWS
+            self.midi_rows.len() + MIDI_EXTRA_ROWS
         } else {
             self.inventory.row_count(self.panel.kind)
         };
@@ -1474,7 +1585,7 @@ impl Widget for DevicePanelView<'_> {
             DeviceKind::Gamepad => {
                 "click copies gamepad(n) and stays · Enter copies and closes · Esc closes"
             }
-            DeviceKind::Midi => "Space ticks · ←/→ column or clock · Enter copies · Tab next",
+            DeviceKind::Midi => "Space ticks · ←/→ col/clock/ms · -/+ port ms · Del resets",
             DeviceKind::Link => "Space joins or leaves · off at each start · Tab next",
         };
         buffer.set_stringn(
@@ -1649,6 +1760,7 @@ mod tests {
             midi_rows: &[],
             clock_in: None,
             clock_out: None,
+            midi_offset_ms: 0,
             link_enabled: false,
             link: None,
             latency: None,
@@ -1749,6 +1861,7 @@ mod tests {
                 midi_rows: &[],
                 clock_in: None,
                 clock_out: None,
+                midi_offset_ms: 0,
                 link_enabled: false,
                 link: None,
                 latency: None,
@@ -1899,7 +2012,12 @@ mod tests {
         };
         let mut enabled = MidiEnablement::from_prefs(Some(&[]), Some(&[]), &inventory);
         enabled.toggle(MidiDirection::Out, "Maschine");
-        let rows = inventory.midi_rows(&enabled);
+        let mut offsets = rustel_runtime::midi_bridge::MidiOffsets {
+            global_ms: -12,
+            per_port_ms: std::collections::BTreeMap::new(),
+        };
+        offsets.per_port_ms.insert("Maschine".into(), 5);
+        let rows = inventory.midi_rows(&enabled, &offsets);
         let panel = DevicePanel {
             kind: DeviceKind::Midi,
             ..DevicePanel::default()
@@ -1910,6 +2028,7 @@ mod tests {
             midi_rows: &rows,
             clock_in: None,
             clock_out: Some("Maschine"),
+            midi_offset_ms: offsets.global_ms,
             link_enabled: false,
             link: None,
             latency: None,
@@ -1942,18 +2061,24 @@ mod tests {
             maschine.find("[ ]") < maschine.find("[x]"),
             "in comes before out: {maschine}"
         );
+        assert!(maschine.contains("+5ms"), "{maschine}");
         let synth = line("Synth");
         assert!(
             synth.contains(" - "),
             "no port in: a dash, not a box: {synth}"
         );
-        assert!(synth.contains("[ ]"), "{synth}");
+        assert!(synth.contains("[ ]") && synth.contains("global"), "{synth}");
 
-        let header = line(" in ");
-        assert!(header.contains("out"), "the columns are named: {header}");
+        let header = line("out  offset");
+        assert!(header.contains("in"), "the columns are named: {header}");
 
         assert!(line("clock in").contains("< none >"));
         assert!(line("clock out").contains("< Maschine >"));
+        let global = line("  offset  ");
+        assert!(
+            global.contains("< -12 ms >") && global.contains("earlier"),
+            "{global}"
+        );
     }
 
     #[test]
@@ -2118,6 +2243,7 @@ mod latency_draw_tests {
                 midi_rows: &[],
                 clock_in: None,
                 clock_out: None,
+                midi_offset_ms: 0,
                 link_enabled: enabled,
                 link,
                 latency: None,
@@ -2250,7 +2376,10 @@ mod midi_enablement_tests {
         let mut enabled = MidiEnablement::from_prefs(Some(&[]), Some(&[]), &present);
         enabled.toggle(MidiDirection::Out, "Maschine");
 
-        let rows = present.midi_rows(&enabled);
+        let rows = present.midi_rows(
+            &enabled,
+            &rustel_runtime::midi_bridge::MidiOffsets::default(),
+        );
         let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["Maschine", "Synth", "Keys"], "hosts order, merged");
 

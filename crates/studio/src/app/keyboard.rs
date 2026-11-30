@@ -335,7 +335,7 @@ impl App {
             PanelKind::Reference => {
                 self.handle_reference_key_with_modifiers(code, primary, shift, alt)?
             }
-            PanelKind::Devices => self.handle_panel_key(code, primary)?,
+            PanelKind::Devices => self.handle_panel_key_with_modifiers(code, primary, shift)?,
             PanelKind::Set if self.regions.sidebar_hidden && self.set_prompt.is_none() => false,
             PanelKind::Set if alt && !primary && self.set_prompt.is_none() => {
                 self.handle_set_file_key(code)

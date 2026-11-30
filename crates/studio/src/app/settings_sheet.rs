@@ -223,6 +223,7 @@ impl App {
         // Clock ports reach the engine when they change; the engine says
         // in the log if a port cannot be opened.
         self.push_clock_ports();
+        self.push_midi_offsets();
         self.configure_piano();
         self.worker
             .master()
