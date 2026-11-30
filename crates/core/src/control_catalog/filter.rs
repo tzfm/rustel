@@ -483,7 +483,7 @@ pub(super) const FTYPE: ControlRow = ControlRow {
         name: "ftype",
         synonyms: &[],
         summary: "Choose the model of each enabled filter section.",
-        description: "Defaults to 12db, one biquad stage. 24db uses two stages; the string ladder replaces the lpf section with a nonlinear four-pole ladder, and hpf and bpf keep one biquad stage. Numeric values wrap through 0/1 (one biquad) and 2 (two biquads); numbers do not select the ladder. Requires lpf, hpf, or bpf; a model alone creates no filter. drive affects only the ladder. Applies to any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
+        description: "Defaults to 12db, one biquad stage. 24db uses two stages; the string ladder replaces the lpf section with a nonlinear four-pole ladder, and hpf and bpf keep one biquad stage. Numeric values wrap through 0 (12db), 1 (ladder) and 2 (24db). Requires lpf, hpf, or bpf; a model alone creates no filter. drive affects only the ladder. Applies to any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
         params: &[
             ReferenceParam {
                 name: "type",

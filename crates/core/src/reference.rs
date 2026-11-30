@@ -230,11 +230,11 @@ const WARP_MODES: &[ReferenceChoice] = &[
 const FILTER_TYPES: &[ReferenceChoice] = &[
     ReferenceChoice {
         value: "12db",
-        description: "Gentle 12 dB/octave filter: one biquad stage. Numbers 0 and 1 also select it.",
+        description: "Gentle 12 dB/octave filter: one biquad stage. Number 0 also selects it.",
     },
     ReferenceChoice {
         value: "ladder",
-        description: "Aggressive resonant four-pole ladder filter.",
+        description: "Aggressive resonant four-pole ladder filter. Number 1 also selects it.",
     },
     ReferenceChoice {
         value: "24db",

@@ -647,6 +647,28 @@ fn drive_requires_a_ladder_lowpass() {
 }
 
 #[test]
+fn a_numeric_ftype_wraps_through_12db_ladder_and_24db() {
+    for (number, model) in [
+        (json!(0), "12db"),
+        (json!(1), "ladder"),
+        (json!(1.5), "ladder"),
+        (json!(2), "24db"),
+        (json!(4), "ladder"),
+        (json!(-1), "24db"),
+    ] {
+        assert!(
+            render("sawtooth", json!({"cutoff": 600, "ftype": number}))
+                == render("sawtooth", json!({"cutoff": 600, "ftype": model})),
+            "ftype({number}) does not render as {model}"
+        );
+    }
+    assert!(
+        render("sawtooth", json!({"cutoff": 600, "ftype": 1}))
+            != render("sawtooth", json!({"cutoff": 600, "ftype": "12db"}))
+    );
+}
+
+#[test]
 fn generated_reverb_damping_does_not_modify_a_loaded_custom_response() {
     for fields in [
         json!({"roomlp": 400}),

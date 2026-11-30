@@ -7156,20 +7156,13 @@ fn filter_controls(
         Some(serde_json::Value::String(model)) if model == "ladder" => {
             Some(rustel_audio::FilterStages::Ladder)
         }
-        // A numeric ftype never selects the ladder: 0 and 1 both select one
-        // biquad and 2 selects two. The string `ftype("ladder")` is the only
-        // way to the ladder.
-        //
-        // Verified against Chromium: `ftype(0)`, `ftype(1)` and `ftype("12db")`
-        // render bit-identically, `ftype(2)` matches `ftype("24db")`, and
-        // `ftype("ladder")` matches neither. The docs' own
-        // `.ftype("<0 1 2>")` example sweeps through 1, so 1 must not select
-        // the ladder.
+        // A numeric ftype wraps through 0 (12db), 1 (ladder) and 2 (24db).
         Some(serde_json::Value::Number(model)) => {
             model
                 .as_f64()
                 .and_then(|model| match model.rem_euclid(3.0).floor() {
-                    0.0 | 1.0 => Some(rustel_audio::FilterStages::One),
+                    0.0 => Some(rustel_audio::FilterStages::One),
+                    1.0 => Some(rustel_audio::FilterStages::Ladder),
                     2.0 => Some(rustel_audio::FilterStages::Two),
                     _ => None,
                 })
