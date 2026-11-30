@@ -364,6 +364,128 @@ impl App {
     pub(super) fn moment(&self) -> HistoryMoment {
         HistoryMoment(self.started.elapsed().as_millis() as u64)
     }
+
+    /// Format the focused score or prebake with the configured formatting rules.
+    ///
+    /// Applies as one undoable edit without evaluating, preserves the caret's
+    /// logical line and column, and refuses syntax errors without changing text.
+    pub(super) fn format_current_score(&mut self) {
+        let scene_id = self.scenes.current().id;
+        let source = self.scenes.current().editor.source();
+        let options = self.ui_settings.format.options;
+        match rustel_runtime::format_score(&source, &options) {
+            Ok(formatted) if formatted == source => {
+                self.status = "already formatted".into();
+                self.dirty_frame = true;
+            }
+            Ok(formatted) => {
+                if self.apply_formatted_source(scene_id, &source, formatted) {
+                    self.status = "formatted".into();
+                }
+                self.dirty_frame = true;
+            }
+            Err(diag) => {
+                self.status = format!("cannot format: {}", diag.message);
+                self.dirty_frame = true;
+            }
+        }
+    }
+
+    /// Format the focused score or prebake before saving when `format_on_save`
+    /// is enabled. Silently leaves unparseable text untouched so a syntax error
+    /// never blocks saving work in progress.
+    pub(super) fn format_current_for_save(&mut self) -> bool {
+        if !self.ui_settings.format.format_on_save {
+            return false;
+        }
+        let scene = self.scenes.current();
+        if scene.is_replay() {
+            return false;
+        }
+        let scene_id = scene.id;
+        let source = scene.editor.source();
+        let options = self.ui_settings.format.options;
+        let Ok(formatted) = rustel_runtime::format_score(&source, &options) else {
+            return false;
+        };
+        if formatted == source {
+            return false;
+        }
+        self.apply_formatted_source(scene_id, &source, formatted)
+    }
+
+    fn apply_formatted_source(
+        &mut self,
+        scene_id: SceneId,
+        previous_source: &str,
+        formatted: String,
+    ) -> bool {
+        let moment = self.moment();
+        let Some(entry) = self.scenes.get_mut(scene_id) else {
+            return false;
+        };
+        let caret = entry
+            .editor
+            .primary_selection()
+            .head
+            .0
+            .min(previous_source.len());
+        let (line, col) = line_and_column_at(previous_source, caret);
+        let restored_offset = offset_for_line_and_column(&formatted, line, col);
+        let before = entry.editor.revision();
+        let ok = entry
+            .editor
+            .dispatch(
+                Command::ReplaceRange {
+                    from: ByteOffset(0),
+                    to: ByteOffset(previous_source.len()),
+                    text: formatted,
+                },
+                moment,
+                &mut *self.clipboard,
+            )
+            .is_ok();
+        if !ok {
+            return false;
+        }
+        let _ = entry
+            .editor
+            .set_selection(crate::editor::Selection::caret(ByteOffset(restored_offset)));
+        let _ = entry.editor.normalize_after_input();
+        self.after_edit(scene_id, before, false);
+        true
+    }
+}
+
+fn line_and_column_at(text: &str, offset: usize) -> (usize, usize) {
+    let mut safe = offset.min(text.len());
+    while safe > 0 && !text.is_char_boundary(safe) {
+        safe -= 1;
+    }
+    let before = &text[..safe];
+    let line = before.bytes().filter(|byte| *byte == b'\n').count();
+    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+    let col = before[line_start..].chars().count();
+    (line, col)
+}
+
+fn offset_for_line_and_column(text: &str, target_line: usize, target_col: usize) -> usize {
+    let mut line_start = 0usize;
+    for (current_line, segment) in text.split_inclusive('\n').enumerate() {
+        if current_line == target_line {
+            let line = segment.trim_end_matches(['\r', '\n']);
+            let mut offset = line_start;
+            for (count, ch) in line.chars().enumerate() {
+                if count >= target_col {
+                    break;
+                }
+                offset += ch.len_utf8();
+            }
+            return offset;
+        }
+        line_start += segment.len();
+    }
+    text.len()
 }
 
 /// Whether a command changes the document - the ones that, arriving while a
@@ -537,6 +659,58 @@ mod tests {
                 .set_selection(crate::editor::Selection::caret(ByteOffset(end)))
                 .expect("place caret");
             assert!(app.nudge_slider_at_caret(-1.0), "nudge from the far edge");
+        }
+
+        #[test]
+        fn format_score_respects_rules_is_undoable_and_supports_format_on_save() {
+            use crate::app::tests::support::plain_app;
+            use crate::menu::MenuAction;
+            use rustel_runtime::{ChainStyle, LaneSpacing};
+
+            let directory = tempfile::tempdir().expect("temp dir");
+            let initial = "$: s(\"bd*4\").gain(.8).lpf(1200)\n$: s(\"hh*8\").gain(.4)";
+            let (mut app, _scene) = plain_app(directory.path(), "");
+            app.scenes.current_mut().editor = crate::editor::Editor::new(initial).expect("editor");
+            app.ui_settings.format.options.chain_style = ChainStyle::Multiline;
+            app.ui_settings.format.options.blank_lines_between_lanes = LaneSpacing::One;
+            let installs = app.next_request_id;
+
+            app.dispatch_menu_action(MenuAction::FormatScore)
+                .expect("format via menu");
+            assert_eq!(app.status, "formatted");
+            assert_eq!(
+                app.next_request_id, installs,
+                "formatting does not evaluate"
+            );
+            let formatted = app.editor().source();
+            assert_eq!(
+                formatted,
+                "$: s(\"bd*4\")\n  .gain(.8)\n  .lpf(1200)\n\n$: s(\"hh*8\")\n  .gain(.4)\n"
+            );
+
+            // Second press is a clean no-op.
+            app.dispatch_bind_action(BindAction::FormatScore, false)
+                .expect("format via bind action");
+            assert_eq!(app.status, "already formatted");
+
+            // One Undo restores the original score verbatim.
+            app.dispatch_editor(Command::Undo).expect("undo");
+            assert_eq!(app.editor().source(), initial);
+
+            // Format on save formats valid scores before writing to disk.
+            app.ui_settings.format.format_on_save = true;
+            app.save_scene();
+            app.wait_for_saves();
+            assert_eq!(app.editor().source(), formatted);
+            let on_disk = std::fs::read_to_string(&app.scenes.current().path).expect("read saved");
+            assert_eq!(on_disk, formatted);
+
+            // Syntax errors are refused without modifying the buffer.
+            let broken = "$: s(\"bd\"";
+            app.scenes.current_mut().editor = crate::editor::Editor::new(broken).expect("editor");
+            app.format_current_score();
+            assert!(app.status.starts_with("cannot format:"), "{}", app.status);
+            assert_eq!(app.editor().source(), broken);
         }
     }
 }

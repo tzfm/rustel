@@ -53,6 +53,7 @@ impl App {
     /// sound left as it is. A score takes its name from `@title` first, as
     /// on an update.
     pub(super) fn save_scene(&mut self) {
+        self.format_current_for_save();
         let scene = self.scenes.current();
         let (id, source) = (scene.id, Arc::<str>::from(scene.editor.source()));
         if let Some(scope) = scene.prebake() {

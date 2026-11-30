@@ -482,4 +482,37 @@ y
         assert!(copied.ends_with("$: n('0 1').sw()\n"));
         assert_eq!(app.status, "copied score with 1 prebake definition");
     }
+
+    #[test]
+    fn format_score_and_visual_stack_lanes_work_in_vim_mode() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut app = vim_app(
+            directory.path(),
+            "$: s(\"bd\")\n$: s(\"hh\")\n$: s(\"cp\")\n",
+            "nnoremap <Space>f <Action:format-score>\n",
+        );
+        app.focus = Focus::Editor;
+
+        // Vim linewise Visual over lanes 1 and 2 (`Vj`), then Ctrl+J -> Enter stacks them.
+        typed(&mut app, "Vj");
+        press(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+        let (_, rows) = app
+            .smart_action_view()
+            .expect("quick action opens from Visual");
+        assert!(rows[0].contains("stack"), "{rows:?}");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(
+            app.editor().source(),
+            "$: stack(\n  s(\"bd\"),\n  s(\"hh\"),\n)\n$: s(\"cp\")\n"
+        );
+        assert!(app.editor().vim_is_normal(), "returned to Normal mode");
+
+        // Mapped `<Action:format-score>` formats the score without leaving Normal.
+        typed(&mut app, " f");
+        assert_eq!(
+            app.editor().source(),
+            "$: stack(\n  s(\"bd\"),\n  s(\"hh\"),\n)\n\n$: s(\"cp\")\n"
+        );
+        assert_eq!(app.status, "formatted");
+    }
 }

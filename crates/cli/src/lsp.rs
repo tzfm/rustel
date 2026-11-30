@@ -242,6 +242,12 @@ impl LspServer {
                     write_result(writer, id, result)?;
                 }
             }
+            "textDocument/formatting" => {
+                if let Some(id) = id {
+                    let result = self.handle_formatting(params);
+                    write_result(writer, id, result)?;
+                }
+            }
             _ => {
                 if let Some(id) = id {
                     write_error(
@@ -291,6 +297,52 @@ impl LspServer {
             return Value::Null;
         }
         format_signature_help(&entry, active_param)
+    }
+
+    fn handle_formatting(&self, params: &Value) -> Value {
+        let Some(uri) = params
+            .get("textDocument")
+            .and_then(|doc| doc.get("uri"))
+            .and_then(Value::as_str)
+        else {
+            return json!([]);
+        };
+        let Some(doc) = self.documents.get(uri) else {
+            return json!([]);
+        };
+        let prefs = rustel_studio::prefs::StudioPrefs::load().format;
+        let mut options = prefs
+            .as_ref()
+            .map_or_else(rustel_runtime::FormatOptions::default, |p| {
+                p.to_settings().options
+            });
+        // Honor LSP tabSize / insertSpaces when not explicitly pinned in studio.json.
+        if let Some(lsp_opts) = params.get("options") {
+            if prefs.as_ref().and_then(|p| p.indent_width).is_none()
+                && let Some(tab_size) = lsp_opts.get("tabSize").and_then(Value::as_u64)
+            {
+                options.indent_width = tab_size as usize;
+            }
+            if prefs.as_ref().and_then(|p| p.use_tabs).is_none()
+                && let Some(insert_spaces) = lsp_opts.get("insertSpaces").and_then(Value::as_bool)
+            {
+                options.use_tabs = !insert_spaces;
+            }
+        }
+        let Ok(formatted) = rustel_runtime::format_score(doc, &options) else {
+            return json!([]);
+        };
+        if formatted == *doc {
+            return json!([]);
+        }
+        let (end_line, end_char) = offset_to_utf16_position(doc, doc.len());
+        json!([{
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": end_line, "character": end_char },
+            },
+            "newText": formatted,
+        }])
     }
 
     fn handle_hover(&self, params: &Value) -> Value {
@@ -702,6 +754,7 @@ fn initialize_result() -> Value {
                 "triggerCharacters": [".", "\"", "'"]
             },
             "hoverProvider": true,
+            "documentFormattingProvider": true,
             "signatureHelpProvider": {
                 "triggerCharacters": ["(", ","]
             }
@@ -1719,5 +1772,101 @@ mod tests {
             kabel.iter().any(|l| l == "sine"),
             "KabelSalat completions inside K(...): {kabel:?}"
         );
+    }
+
+    #[test]
+    fn document_formatting_formats_strudel_scores_and_skips_syntax_errors() {
+        let uri = "file:///score.strudel";
+        let broken_uri = "file:///broken.strudel";
+        let mut input = Vec::new();
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "strudel",
+                    "version": 1,
+                    "text": "$: s(\"bd\")\n$: s(\"hh\")"
+                }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": broken_uri,
+                    "languageId": "strudel",
+                    "version": 1,
+                    "text": "$: s(\"bd\""
+                }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/formatting",
+            "params": {
+                "textDocument": { "uri": uri },
+                "options": { "tabSize": 2, "insertSpaces": true }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/formatting",
+            "params": {
+                "textDocument": { "uri": broken_uri },
+                "options": { "tabSize": 2, "insertSpaces": true }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "shutdown"
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        })));
+
+        let mut output = Vec::new();
+        serve(io::Cursor::new(input), &mut output).expect("serve");
+        let messages = read_all_frames(&output);
+
+        let init = messages
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(1)))
+            .expect("init response");
+        assert_eq!(
+            init["result"]["capabilities"]["documentFormattingProvider"],
+            true
+        );
+
+        let formatted_edits = messages
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(2)))
+            .expect("format response")["result"]
+            .as_array()
+            .expect("edits");
+        assert_eq!(formatted_edits.len(), 1);
+        let new_text = formatted_edits[0]["newText"].as_str().expect("newText");
+        assert!(new_text.contains("$: s(\"bd\")"), "{new_text}");
+        assert!(new_text.contains("$: s(\"hh\")"), "{new_text}");
+
+        let broken_edits = messages
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(3)))
+            .expect("broken format response")["result"]
+            .as_array()
+            .expect("edits");
+        assert!(broken_edits.is_empty());
     }
 }

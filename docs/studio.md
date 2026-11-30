@@ -670,9 +670,15 @@ that is the value of a plugin key moves the parameter value at once: see
 [plugins](plugins.md#names-and-values). Any other control changes from the
 next note.
 
-Ctrl+J opens the quick action at the caret. On a number, it can create a slider.
-On a slider, it can change or remove the control. These source edits require
-an update before they change playback.
+Ctrl+J opens the quick action at the caret or selection. On a number, it can
+create a slider. On a slider, it can change or remove the control. When two or
+more lanes are selected (including from Vim Visual mode), it folds them into a
+single `stack(...)` lane while keeping comments and muted lanes silent. When
+the caret or selection sits on a `stack(...)` or `.stack(...)` lane, it splits
+the voices back into separate lanes and carries any trailing method chain onto
+each voice. Selecting a subset of voices inside a three-or-more voice
+`stack(...)` also offers pulling just the selected voices out into separate
+lanes. These source edits require an update before they change playback.
 
 The sliders page in Settings can bind a MIDI knob or controller axis to a
 slider. The keybinds page can bind a button to any studio action, Update and
@@ -1021,6 +1027,41 @@ folder is `~/.rustel`, including `%USERPROFILE%\.rustel` on Windows.
 `RUSTEL_CONFIG_DIR` selects another folder. Zen mode lasts for the current
 session only.
 
+### Score formatting
+
+Edit > Format score (bindable as `format-score` in Keybinds or
+`<Action:format-score>` in Vim mappings, and served over LSP
+`textDocument/formatting`) formats the active score or prebake without changing
+Strudel quote semantics (`"..."` mini-notation, `'...'` plain strings, and
+template literals stay intact) and refuses scores with syntax errors.
+
+Settings > General > Formatting controls the everyday options (indent, line
+width, method chain wrapping, blank lines between lanes, and format on save).
+All formatting rules can also be edited directly under `"format"` in
+`studio.json`:
+
+```json
+{
+  "format": {
+    "indent_width": 2,
+    "use_tabs": false,
+    "line_width": 80,
+    "chain_style": "auto",
+    "blank_lines_between_lanes": "one",
+    "trailing_commas": "multiline",
+    "semicolons": false,
+    "format_on_save": false
+  }
+}
+```
+
+`chain_style` accepts `auto`, `multiline`, or `compact`.
+`blank_lines_between_lanes` accepts `one` (`1`), `none` (`0`), or `keep`.
+`trailing_commas` accepts `multiline` or `none`. Custom values set in
+`studio.json` are preserved across Settings saves, and stack/unstack quick
+actions follow the same indent, lane spacing, trailing comma, and semicolon
+rules.
+
 Use Automatic rendering unless you need a specific mode. Available modes
 depend on terminal glyphs, colors, image support, and reported dimensions.
 An unsupported choice falls back to Automatic. Image rendering can cost more
@@ -1175,7 +1216,7 @@ The stable names for `<Action:...>` are:
   `visuals-two`, `visualizers`, `log`, `log-sticky`, `focus-panels`, `jobs`,
   `memory`, `export`, `smart-action`, `split`, `hop-pane`
 - Editor: `undo`, `redo`, `copy`, `copy-with-prebakes`, `cut`, `paste`,
-  `select-all`, `comment`, `find`, `first-error`
+  `select-all`, `comment`, `format-score`, `find`, `first-error`
 - Scenes: `new-scene`, `duplicate-scene`, `save-scene`, `record-take`, `record-sample`,
   `rename-scene`, `close-scene`, `learn-pad`, `forget-pad`, `scene-rewind`,
   `previous-scene`, `next-scene`

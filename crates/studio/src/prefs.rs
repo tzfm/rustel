@@ -224,6 +224,10 @@ pub struct StudioPrefs {
     /// `on-update` or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub syntax_check_mode: Option<String>,
+    /// Score formatting rules editable in `studio.json` (and basic behavior
+    /// switches in Settings > General > Formatting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<FormatPrefs>,
     /// The log panel opens showing the running commentary too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_verbose: Option<bool>,
@@ -588,6 +592,111 @@ pub struct KnobRange {
     pub min: String,
     pub max: String,
     pub step: String,
+}
+
+/// Score formatting rules stored under `"format"` in `studio.json`.
+///
+/// Every field is optional so users can override just the rules they care about
+/// in `studio.json`, while Studio preserves all rules on save.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct FormatPrefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indent_width: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_tabs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_width: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_style: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_lane_spacing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub blank_lines_between_lanes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_commas: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semicolons: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_on_save: Option<bool>,
+}
+
+fn deserialize_lane_spacing<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Str(String),
+        Int(u64),
+    }
+    Ok(
+        Option::<Raw>::deserialize(deserializer)?.map(|raw| match raw {
+            Raw::Str(text) => text,
+            Raw::Int(0) => "none".to_owned(),
+            Raw::Int(1) => "one".to_owned(),
+            Raw::Int(other) => other.to_string(),
+        }),
+    )
+}
+
+impl FormatPrefs {
+    pub fn to_settings(&self) -> super::settings::FormatSettings {
+        let mut options = rustel_runtime::FormatOptions::default();
+        if let Some(width) = self.indent_width {
+            options.indent_width = width;
+        }
+        if let Some(use_tabs) = self.use_tabs {
+            options.use_tabs = use_tabs;
+        }
+        if let Some(line_width) = self.line_width {
+            options.line_width = line_width;
+        }
+        if let Some(style) = self
+            .chain_style
+            .as_deref()
+            .and_then(rustel_runtime::ChainStyle::parse)
+        {
+            options.chain_style = style;
+        }
+        if let Some(spacing) = self
+            .blank_lines_between_lanes
+            .as_deref()
+            .and_then(rustel_runtime::LaneSpacing::parse)
+        {
+            options.blank_lines_between_lanes = spacing;
+        }
+        if let Some(commas) = self
+            .trailing_commas
+            .as_deref()
+            .and_then(rustel_runtime::TrailingCommas::parse)
+        {
+            options.trailing_commas = commas;
+        }
+        if let Some(semicolons) = self.semicolons {
+            options.semicolons = semicolons;
+        }
+        super::settings::FormatSettings {
+            options: options.normalized(),
+            format_on_save: self.format_on_save.unwrap_or(false),
+        }
+    }
+
+    pub fn from_settings(settings: super::settings::FormatSettings) -> Self {
+        let options = settings.options.normalized();
+        Self {
+            indent_width: Some(options.indent_width),
+            use_tabs: Some(options.use_tabs),
+            line_width: Some(options.line_width),
+            chain_style: Some(options.chain_style.key().to_owned()),
+            blank_lines_between_lanes: Some(options.blank_lines_between_lanes.key().to_owned()),
+            trailing_commas: Some(options.trailing_commas.key().to_owned()),
+            semicolons: Some(options.semicolons),
+            format_on_save: Some(settings.format_on_save),
+        }
+    }
 }
 
 impl Default for StudioPrefs {
@@ -997,6 +1106,10 @@ impl StudioPrefs {
                 .as_deref()
                 .map(super::settings::SyntaxCheck::parse)
                 .unwrap_or(defaults.syntax_check),
+            format: self
+                .format
+                .as_ref()
+                .map_or(defaults.format, FormatPrefs::to_settings),
             log_verbose: self.log_verbose.unwrap_or(defaults.log_verbose),
             examples_stack: self.examples_stack.unwrap_or(defaults.examples_stack),
             auto_preview: self.auto_preview.unwrap_or(defaults.auto_preview),
@@ -1162,6 +1275,9 @@ impl StudioPrefs {
         self.brackets = Some(settings.brackets);
         self.caret_shape = Some(settings.caret_shape.key().to_owned());
         self.syntax_check_mode = Some(settings.syntax_check.key().to_owned());
+        if self.format.is_some() || settings.format != super::settings::FormatSettings::default() {
+            self.format = Some(FormatPrefs::from_settings(settings.format));
+        }
         self.log_verbose = Some(settings.log_verbose);
         self.examples_stack = Some(settings.examples_stack);
         self.auto_preview = Some(settings.auto_preview);
@@ -2619,5 +2735,54 @@ mod tests {
         let unreadable: StudioPrefs =
             serde_json::from_str(r#"{"load_mode":"sometimes"}"#).expect("prefs read");
         assert_eq!(unreadable.ui_settings().load_mode, LoadMode::Wait);
+    }
+
+    #[test]
+    fn format_rules_round_trip_and_preserve_custom_studio_json_values() {
+        use rustel_runtime::{ChainStyle, LaneSpacing, TrailingCommas};
+
+        let raw = r#"{
+            "format": {
+                "indent_width": 3,
+                "use_tabs": false,
+                "line_width": 96,
+                "chain_style": "multiline",
+                "blank_lines_between_lanes": 0,
+                "trailing_commas": "none",
+                "semicolons": true,
+                "format_on_save": true
+            }
+        }"#;
+        let mut prefs: StudioPrefs = serde_json::from_str(raw).expect("format prefs parse");
+        let mut settings = prefs.ui_settings();
+        assert_eq!(settings.format.options.indent_width, 3);
+        assert!(!settings.format.options.use_tabs);
+        assert_eq!(settings.format.options.line_width, 96);
+        assert_eq!(settings.format.options.chain_style, ChainStyle::Multiline);
+        assert_eq!(
+            settings.format.options.blank_lines_between_lanes,
+            LaneSpacing::None
+        );
+        assert_eq!(
+            settings.format.options.trailing_commas,
+            TrailingCommas::None
+        );
+        assert!(settings.format.options.semicolons);
+        assert!(settings.format.format_on_save);
+        assert_eq!(settings.format.indent_label(), "3 spaces");
+
+        // Changing one Settings UI control preserves all hand-edited studio.json rules.
+        settings.format.step_chain_style(true);
+        assert_eq!(settings.format.options.chain_style, ChainStyle::Compact);
+        prefs.set_ui_settings(&settings);
+        let encoded = serde_json::to_string(&prefs).expect("serialize");
+        let restored: StudioPrefs = serde_json::from_str(&encoded).expect("deserialize");
+        let back = restored.ui_settings();
+        assert_eq!(back.format.options.indent_width, 3);
+        assert_eq!(back.format.options.line_width, 96);
+        assert_eq!(back.format.options.chain_style, ChainStyle::Compact);
+        assert_eq!(back.format.options.trailing_commas, TrailingCommas::None);
+        assert!(back.format.options.semicolons);
+        assert!(back.format.format_on_save);
     }
 }

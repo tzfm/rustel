@@ -151,6 +151,17 @@ impl Widget for SettingsSheetView<'_> {
                 Row::Brackets => on_off(self.settings.brackets),
                 Row::CaretShape => self.settings.caret_shape.label().to_owned(),
                 Row::SyntaxCheck => self.settings.syntax_check.label().to_owned(),
+                Row::FormatIndent => self.settings.format.indent_label(),
+                Row::FormatLineWidth => format!("{} cols", self.settings.format.options.line_width),
+                Row::FormatChainStyle => self.settings.format.options.chain_style.key().to_owned(),
+                Row::FormatLaneSpacing => self
+                    .settings
+                    .format
+                    .options
+                    .blank_lines_between_lanes
+                    .key()
+                    .to_owned(),
+                Row::FormatOnSave => on_off(self.settings.format.format_on_save),
                 Row::SliderSmoothing => on_off(self.settings.slider_smoothing),
                 Row::FrequencySliderLog => {
                     if self.settings.frequency_slider_log {

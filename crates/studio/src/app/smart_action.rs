@@ -247,11 +247,42 @@ pub(super) fn spans_one_whole_call(source: &str, range: &std::ops::Range<usize>)
     depth == 0 && !inside.contains("slider(")
 }
 
+/// One selectable row in the quick action popup menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuChoice {
+    SliderForm,
+    UnwrapSlider,
+    LaneStack(usize),
+    PasteSample,
+}
+
+fn lane_action_label(kind: &rustel_runtime::LaneStackKind) -> String {
+    match kind {
+        rustel_runtime::LaneStackKind::StackLanes { count } => {
+            format!("stack  fold {count} lanes into stack")
+        }
+        rustel_runtime::LaneStackKind::UnstackSelected { selected: 1, .. } => {
+            "unstack selected  pull voice out".to_owned()
+        }
+        rustel_runtime::LaneStackKind::UnstackSelected { selected, .. } => {
+            format!("unstack selected  pull {selected} voices")
+        }
+        rustel_runtime::LaneStackKind::UnstackAll { count } => {
+            format!("unstack  split {count} voices to lanes")
+        }
+    }
+}
+
 /// The quick action, open at the caret.
 #[derive(Clone, Debug)]
 pub(super) struct SmartAction {
     pub(super) scene: SceneId,
     target: Target,
+    /// Stack/unstack lane actions available for the selection or caret.
+    lane_actions: Vec<rustel_runtime::LaneStackAction>,
+    /// Whether lane stack/unstack rows lead the menu (true for non-numeric
+    /// text selections, where the user explicitly chose lanes or voices).
+    lane_actions_first: bool,
     /// The latest recorded sample, `recordings:2`, when the caret had a
     /// place to paste it as the menu opened: the menu's last row.
     sample: Option<String>,
@@ -268,25 +299,48 @@ pub(super) struct SmartAction {
 }
 
 impl SmartAction {
-    /// The menu's rows, caret offers first, then the latest sample if
-    /// there is one. The first is the one Enter takes.
-    fn menu_rows(&self) -> Vec<String> {
-        let mut rows: Vec<String> = self
+    fn choices(&self) -> Vec<(MenuChoice, String)> {
+        let mut target_choices: Vec<(MenuChoice, String)> = self
             .target
             .rows()
             .iter()
-            .map(|row| (*row).to_owned())
+            .enumerate()
+            .map(|(idx, row)| {
+                let choice = if matches!(self.target, Target::Slider { .. }) && idx == 1 {
+                    MenuChoice::UnwrapSlider
+                } else {
+                    MenuChoice::SliderForm
+                };
+                (choice, (*row).to_owned())
+            })
             .collect();
+        let mut lane_choices: Vec<(MenuChoice, String)> = self
+            .lane_actions
+            .iter()
+            .enumerate()
+            .map(|(idx, action)| (MenuChoice::LaneStack(idx), lane_action_label(&action.kind)))
+            .collect();
+
+        let mut rows = Vec::with_capacity(
+            target_choices.len() + lane_choices.len() + usize::from(self.sample.is_some()),
+        );
+        if self.lane_actions_first {
+            rows.append(&mut lane_choices);
+            rows.append(&mut target_choices);
+        } else {
+            rows.append(&mut target_choices);
+            rows.append(&mut lane_choices);
+        }
         if let Some(sound) = &self.sample {
-            rows.push(format!("paste  {sound}"));
+            rows.push((MenuChoice::PasteSample, format!("paste  {sound}")));
         }
         rows
     }
 
-    /// The paste row's index, when the latest sample is on the menu.
-    fn paste_row(&self) -> Option<usize> {
-        self.sample.as_ref()?;
-        Some(self.target.rows().len())
+    /// The menu's rows, most relevant offer first, then the latest sample if
+    /// there is one. The first is the one Enter takes.
+    fn menu_rows(&self) -> Vec<String> {
+        self.choices().into_iter().map(|(_, row)| row).collect()
     }
 }
 
@@ -517,6 +571,19 @@ fn in_slider_call(code: &str, at: usize) -> bool {
     false
 }
 
+fn selected_is_number(source: &str, from: usize, to: usize) -> bool {
+    if from >= to {
+        return false;
+    }
+    let trimmed = source[from..to].trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let offset = source[from..to].find(trimmed).unwrap_or(0);
+    let range = from + offset..from + offset + trimmed.len();
+    source[range.clone()].parse::<f64>().is_ok() && stands_alone(source, range)
+}
+
 /// The number a press is about: a selection that is a number outright,
 /// else the number the caret stands on.
 ///
@@ -677,6 +744,7 @@ impl App {
             return true;
         }
         in_slider_call(&code, caret)
+            || rustel_runtime::has_lane_stack_action(&source, from..to)
             || self
                 .last_recorded_sample
                 .as_deref()
@@ -697,6 +765,16 @@ impl App {
             selection.anchor.0.min(selection.head.0),
             selection.anchor.0.max(selection.head.0),
         );
+        let format_options = self.ui_settings.format.options;
+        let lane_actions = rustel_runtime::lane_stack_actions(&source, from..to, &format_options);
+        let selected_number = from < to && selected_is_number(&source, from, to);
+        let lane_actions_first = from < to && !selected_number && !lane_actions.is_empty();
+        let stacking_selection = lane_actions.iter().any(|action| {
+            matches!(
+                action.kind,
+                rustel_runtime::LaneStackKind::StackLanes { .. }
+            )
+        });
         // What the caret is on, in the order the answers get more
         // specific. A number already inside a `slider(…)` is that fader;
         // otherwise it is a number, and a number is only offerable where
@@ -704,9 +782,15 @@ impl App {
         // that, so this and the linter agree about a `//` inside a string
         // and a quote inside a comment, and about a template literal that
         // runs over several lines.
-        let number = number_meant(&source, from, to, caret);
+        let number = if stacking_selection {
+            None
+        } else {
+            number_meant(&source, from, to, caret)
+        };
         let on_number = number.is_some();
-        let target = if let Some(widget) = rustel_runtime::ui_events::literal_sliders(&source)
+        let target = if stacking_selection {
+            Target::Nothing("")
+        } else if let Some(widget) = rustel_runtime::ui_events::literal_sliders(&source)
             .into_iter()
             .find(|live| live.call.0 <= caret && caret <= live.call.1)
         {
@@ -762,17 +846,17 @@ impl App {
             .last_recorded_sample
             .clone()
             .filter(|sound| sample_paste(&source, caret, sound).is_some());
-        let status = match (&target, &sample) {
-            (Target::Nothing(why), None) => {
+        let status = match (&target, lane_actions.is_empty(), &sample) {
+            (Target::Nothing(why), true, None) => {
                 self.status = format!("quick action: {why}");
                 self.dirty_frame = true;
                 return;
             }
             // A number the fader refuses is still said, beside the paste.
-            (Target::Nothing(why), Some(sound)) if on_number => {
+            (Target::Nothing(why), true, Some(sound)) if on_number => {
                 format!("quick action: {why} \u{b7} Enter pastes {sound}")
             }
-            (Target::Nothing(_), Some(sound)) => {
+            (Target::Nothing(_), true, Some(sound)) => {
                 format!("quick action: Enter pastes {sound} \u{b7} Esc closes")
             }
             _ => "quick action: Enter chooses \u{b7} Esc closes".into(),
@@ -781,6 +865,8 @@ impl App {
         self.smart_action = Some(SmartAction {
             scene,
             target,
+            lane_actions,
+            lane_actions_first,
             sample,
             anchor,
             selected: 0,
@@ -1077,19 +1163,74 @@ impl App {
 
     /// The row under the keys, taken.
     fn choose_smart_action(&mut self) {
-        let Some(state) = self.smart_action.as_ref() else {
+        let Some(choice) = self
+            .smart_action
+            .as_ref()
+            .and_then(|state| state.choices().get(state.selected).map(|(c, _)| *c))
+        else {
             return;
         };
-        if Some(state.selected) == state.paste_row() {
-            self.paste_latest_sample();
+        match choice {
+            MenuChoice::SliderForm => self.open_slider_form(),
+            MenuChoice::UnwrapSlider => self.unwrap_slider(),
+            MenuChoice::LaneStack(index) => self.apply_lane_stack(index),
+            MenuChoice::PasteSample => self.paste_latest_sample(),
+        }
+    }
+
+    /// Apply a lane stack/unstack edit as one undoable change without evaluating.
+    fn apply_lane_stack(&mut self, index: usize) {
+        let Some(state) = self.smart_action.take() else {
+            return;
+        };
+        let Some(action) = state.lane_actions.get(index).cloned() else {
+            self.smart_action = Some(state);
+            return;
+        };
+        let scene = state.scene;
+        if self.scenes.current().id != scene
+            || self
+                .scenes
+                .get(scene)
+                .is_none_or(|entry| entry.editor.source() != state.original)
+        {
+            self.smart_action = Some(state);
+            self.status = format!("quick action: {STALE_SOURCE}");
+            self.dirty_frame = true;
             return;
         }
-        let unwrap = matches!(state.target, Target::Slider { .. }) && state.selected == 1;
-        if unwrap {
-            self.unwrap_slider();
-        } else {
-            self.open_slider_form();
+        let caret_after = action.range.start;
+        if self
+            .replace_range_in_scene(scene, action.range, &action.replacement)
+            .is_none()
+        {
+            self.smart_action = Some(state);
+            self.status = "could not rewrite lanes - close and reopen quick action".into();
+            self.dirty_frame = true;
+            return;
         }
+        if let Some(entry) = self.scenes.get_mut(scene) {
+            let _ = entry
+                .editor
+                .set_selection(crate::editor::Selection::caret(ByteOffset(caret_after)));
+            let _ = entry.editor.normalize_after_input();
+        }
+        self.status = match action.kind {
+            rustel_runtime::LaneStackKind::StackLanes { count } => {
+                format!("stacked {count} lanes")
+            }
+            rustel_runtime::LaneStackKind::UnstackSelected { selected: 1, .. } => {
+                "unstacked 1 voice".into()
+            }
+            rustel_runtime::LaneStackKind::UnstackSelected { selected, .. } => {
+                format!("unstacked {selected} voices")
+            }
+            rustel_runtime::LaneStackKind::UnstackAll { count } => {
+                format!("unstacked into {count} lanes")
+            }
+        };
+        self.lint_pending = true;
+        self.dirty_frame = true;
     }
 
     /// Write the latest recorded sample where [`sample_paste`] lands it
@@ -2660,6 +2801,68 @@ mod tests {
             assert!(!live(&app), "a note takes nothing");
             caret(&mut app, line_end);
             assert!(!live(&app), "the end of a call takes nothing");
+        }
+
+        #[test]
+        fn quick_action_stacks_and_unstacks_lanes_from_selection_and_caret() {
+            use crate::menu::{MenuAction, MenuItemKind};
+            use rustel_runtime::LaneSpacing;
+
+            let directory = tempfile::tempdir().expect("temp dir");
+            let initial =
+                "setcpm(120/4)\n$: s(\"bd*4\").gain(1)\n$: s(\"hh*8\").gain(.4)\n$: s(\"cp\")\n";
+            let (mut app, _) = plain_app(directory.path(), "");
+            app.scenes.current_mut().editor = crate::editor::Editor::new(initial).expect("editor");
+            app.ui_settings.format.options.blank_lines_between_lanes = LaneSpacing::None;
+            let installs = app.next_request_id;
+
+            let live = |app: &App| {
+                app.menus()
+                    .into_iter()
+                    .flat_map(|menu| menu.items)
+                    .find(|item| item.kind == MenuItemKind::Action(MenuAction::SmartAction))
+                    .expect("Quick action row")
+                    .enabled
+            };
+
+            let start = initial.find("$: s(\"bd").unwrap();
+            let end = initial.find(".gain(.4)").unwrap() + ".gain(.4)".len();
+            app.editor_mut()
+                .set_selection(Selection::range(ByteOffset(start), ByteOffset(end)))
+                .expect("select two lanes");
+            assert!(
+                live(&app),
+                "Quick action lights up for multi-lane selection"
+            );
+
+            precision_key(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+            let (_, rows) = app.smart_action_view().expect("menu opens");
+            assert!(rows[0].contains("stack"), "stack row leads: {rows:?}");
+
+            precision_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(app.smart_action_view().is_none(), "menu closes after apply");
+            assert_eq!(app.status, "stacked 2 lanes");
+            assert_eq!(app.next_request_id, installs, "stacking does not evaluate");
+            let stacked = app.editor().source();
+            assert_eq!(
+                stacked,
+                "setcpm(120/4)\n$: stack(\n  s(\"bd*4\").gain(1),\n  s(\"hh*8\").gain(.4),\n)\n$: s(\"cp\")\n"
+            );
+
+            let caret = stacked.find("stack(").unwrap() + 1;
+            app.editor_mut()
+                .set_selection(Selection::caret(ByteOffset(caret)))
+                .expect("caret on stack");
+            assert!(live(&app), "Quick action lights up on stack lane");
+            precision_key(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+            let (_, rows) = app.smart_action_view().expect("unstack menu opens");
+            assert!(rows[0].contains("unstack"), "unstack row leads: {rows:?}");
+            precision_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(app.status, "unstacked into 2 lanes");
+            assert_eq!(app.editor().source(), initial);
+
+            app.dispatch_editor(Command::Undo).expect("undo unstack");
+            assert_eq!(app.editor().source(), stacked);
         }
     }
 }

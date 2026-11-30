@@ -35,7 +35,9 @@ use std::path::Path;
 
 mod arrange_marks;
 mod callback_ir;
+mod format;
 mod frequency_sliders;
+mod lane_stack;
 mod live_numbers;
 mod outline;
 mod prebake_bundle;
@@ -46,7 +48,13 @@ pub use callback_ir::{
     MAX_CALLBACK_TRANSFORM_DEPTH, PatternTransformCandidate, PatternTransformFallbackReason,
     lower_pattern_transform_callback,
 };
+pub use format::{
+    ChainStyle, DEFAULT_INDENT_WIDTH, DEFAULT_LINE_WIDTH, FormatOptions, LaneSpacing,
+    MAX_INDENT_WIDTH, MAX_LINE_WIDTH, MIN_INDENT_WIDTH, MIN_LINE_WIDTH, TrailingCommas,
+    format_score,
+};
 pub use frequency_sliders::is_frequency_control;
+pub use lane_stack::{LaneStackAction, LaneStackKind, has_lane_stack_action, lane_stack_actions};
 pub use live_numbers::{LIVE_NUMBER_WIDGET, live_number_id, live_number_range};
 pub use outline::{OutlineForm, OutlineNode, outline};
 pub use prebake_bundle::{PrebakeBundle, bundle_score_with_prebakes};
@@ -305,10 +313,10 @@ fn regex_can_start_here(bytes: &[u8], slash: usize) -> bool {
 /// byte before `/`: the same slash is a regex after an `if (…)` control head,
 /// but division after a call, a postfix increment, or an intervening comment.
 #[derive(Default)]
-struct RegexLiteralRanges(Vec<(usize, usize)>);
+pub(crate) struct RegexLiteralRanges(Vec<(usize, usize)>);
 
 impl RegexLiteralRanges {
-    fn parse(source: &str) -> Self {
+    pub(crate) fn parse(source: &str) -> Self {
         if !has_code_slash(source) {
             return Self::default();
         }
@@ -580,7 +588,7 @@ impl<'a> Visit<'a> for HydraImageStringCollector {
 /// literal. Most scores have none, so they avoid the extra parser pass used to
 /// obtain exact regex spans. This is deliberately conservative: division also
 /// returns true and is then distinguished exactly by the parser.
-fn has_code_slash(source: &str) -> bool {
+pub(crate) fn has_code_slash(source: &str) -> bool {
     let bytes = source.as_bytes();
     let mut index = 0usize;
     while index < bytes.len() {
@@ -611,7 +619,7 @@ fn next_significant(bytes: &[u8], index: usize) -> Option<u8> {
 
 /// Index of the first byte at or after `index` that is neither whitespace,
 /// a line terminator, nor a comment; `bytes.len()` when none is left.
-fn skip_trivia(bytes: &[u8], mut index: usize) -> usize {
+pub(crate) fn skip_trivia(bytes: &[u8], mut index: usize) -> usize {
     loop {
         while index < bytes.len() {
             let width = if bytes[index].is_ascii_whitespace() {
@@ -4635,24 +4643,24 @@ fn ends_mid_expression(chain: &str) -> bool {
 }
 
 /// A top-level statement of a score, in byte offsets of its text.
-struct Scanned {
-    start: usize,
+pub(crate) struct Scanned {
+    pub(crate) start: usize,
     /// The end of the identifier the statement starts with. With `colon`,
     /// that identifier is the label.
-    name_end: usize,
+    pub(crate) name_end: usize,
     /// The colon of the label.
-    colon: Option<usize>,
+    pub(crate) colon: Option<usize>,
     /// The first code after the label. With no label, `start`.
-    body_start: usize,
+    pub(crate) body_start: usize,
     /// The end of the statement, before its `;`.
-    end: usize,
+    pub(crate) end: usize,
 }
 
 /// Whether a labeled statement has code to play. A label with no code -
 /// a `$:` at the end of the text, still waiting for its chain - is no
 /// lane: its `.p()` would glue onto the chain of the statement above,
 /// which stacks that lane a second time.
-fn label_has_code(source: &str, statement: &Scanned, regexes_are_present: bool) -> bool {
+pub(crate) fn label_has_code(source: &str, statement: &Scanned, regexes_are_present: bool) -> bool {
     let body = &source[statement.body_start..statement.end];
     let (chain, _) = split_trailing_trivia(body, regexes_are_present);
     !chain.trim().is_empty()
@@ -4662,7 +4670,7 @@ fn label_has_code(source: &str, statement: &Scanned, regexes_are_present: bool) 
 ///
 /// The label rewrite and [`lane_statements`] share this scan, so they find
 /// the same labeled statements.
-fn scan_statements(source: &str, regexes_are_present: bool) -> Vec<Scanned> {
+pub(crate) fn scan_statements(source: &str, regexes_are_present: bool) -> Vec<Scanned> {
     let bytes = source.as_bytes();
     let regexes = RegexLiteralRanges::parse_if_present(source, regexes_are_present);
     let mut statements = Vec::new();
@@ -5076,7 +5084,7 @@ fn comment_end_at(bytes: &[u8], index: usize) -> Option<usize> {
 /// Split `code` into (statements, trailing trivia), where trivia is the run of
 /// comments and whitespace after the last code-bearing byte.
 ///
-fn split_trailing_trivia(code: &str, regexes_are_present: bool) -> (&str, &str) {
+pub(crate) fn split_trailing_trivia(code: &str, regexes_are_present: bool) -> (&str, &str) {
     let bytes = code.as_bytes();
     let regexes = RegexLiteralRanges::parse_if_present(code, regexes_are_present);
     let mut index = 0usize;

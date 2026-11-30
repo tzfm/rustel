@@ -165,7 +165,12 @@ pub use render::{
 pub use rustel_audio::TakeoverCut;
 pub use rustel_jsruntime::{forget_mini_literals, outline_node_is_native};
 pub use rustel_scheduler::LaneControls;
-pub use rustel_transpiler::{OutlineForm, OutlineNode, PrebakeBundle, outline};
+pub use rustel_transpiler::{
+    ChainStyle, DEFAULT_INDENT_WIDTH, DEFAULT_LINE_WIDTH, FormatOptions, LaneSpacing,
+    LaneStackAction, LaneStackKind, MAX_INDENT_WIDTH, MAX_LINE_WIDTH, MIN_INDENT_WIDTH,
+    MIN_LINE_WIDTH, OutlineForm, OutlineNode, ParseDiagnostic, PrebakeBundle, TrailingCommas,
+    format_score, has_lane_stack_action, lane_stack_actions, outline,
+};
 pub use samples::{
     BUILTIN_SOURCES, DEFAULT_VIDEO_FILE_BYTES, LOCAL_FILES, MAX_VIDEO_FILE_BYTES,
     SCORE_SAMPLE_CACHE_MAX_BYTES, SCORE_SAMPLE_CACHE_MAX_ENTRIES,

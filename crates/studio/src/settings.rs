@@ -1733,6 +1733,105 @@ impl MappingSource {
     }
 }
 
+/// Score formatting settings: the transpiler's [`rustel_runtime::FormatOptions`]
+/// plus whether saving a scene formats it automatically.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FormatSettings {
+    pub options: rustel_runtime::FormatOptions,
+    pub format_on_save: bool,
+}
+
+impl FormatSettings {
+    pub fn indent_label(self) -> String {
+        if self.options.use_tabs {
+            "tabs".to_owned()
+        } else if self.options.indent_width == 1 {
+            "1 space".to_owned()
+        } else {
+            format!("{} spaces", self.options.indent_width)
+        }
+    }
+
+    pub fn step_indent(&mut self, forwards: bool) {
+        const LADDER: [(bool, usize); 3] = [(false, 2), (false, 4), (true, 2)];
+        let current = (self.options.use_tabs, self.options.indent_width);
+        let at = LADDER.iter().position(|&item| {
+            if item.0 {
+                current.0
+            } else {
+                !current.0 && current.1 == item.1
+            }
+        });
+        let next = match at {
+            Some(index) => {
+                if forwards {
+                    (index + 1) % LADDER.len()
+                } else {
+                    (index + LADDER.len() - 1) % LADDER.len()
+                }
+            }
+            None => {
+                if forwards {
+                    1
+                } else {
+                    0
+                }
+            }
+        };
+        self.options.use_tabs = LADDER[next].0;
+        if !LADDER[next].0 {
+            self.options.indent_width = LADDER[next].1;
+        }
+    }
+
+    pub fn step_line_width(&mut self, forwards: bool) {
+        const LADDER: [usize; 4] = [60, 80, 100, 120];
+        let current = self.options.line_width;
+        self.options.line_width = if forwards {
+            LADDER
+                .into_iter()
+                .find(|&width| width > current)
+                .unwrap_or(LADDER[0])
+        } else {
+            LADDER
+                .into_iter()
+                .rev()
+                .find(|&width| width < current)
+                .unwrap_or(LADDER[LADDER.len() - 1])
+        };
+    }
+
+    pub fn step_chain_style(&mut self, forwards: bool) {
+        use rustel_runtime::ChainStyle;
+        let ladder = ChainStyle::ALL;
+        let at = ladder
+            .iter()
+            .position(|&s| s == self.options.chain_style)
+            .unwrap_or(0);
+        let next = if forwards {
+            (at + 1) % ladder.len()
+        } else {
+            (at + ladder.len() - 1) % ladder.len()
+        };
+        self.options.chain_style = ladder[next];
+    }
+
+    pub fn step_lane_spacing(&mut self, forwards: bool) {
+        use rustel_runtime::LaneSpacing;
+        let ladder = LaneSpacing::ALL;
+        let at = ladder
+            .iter()
+            .position(|&s| s == self.options.blank_lines_between_lanes)
+            .unwrap_or(0);
+        let next = if forwards {
+            (at + 1) % ladder.len()
+        } else {
+            (at + ladder.len() - 1) % ladder.len()
+        };
+        self.options.blank_lines_between_lanes = ladder[next];
+    }
+}
+
 /// The switches, as remembered.
 ///
 /// `PartialEq` and not `Eq`: the limiter's ceiling is a decibel figure,
@@ -1853,6 +1952,8 @@ pub struct UiSettings {
     /// an error the same way in every mode, and says why in the footer and
     /// the log: the setting is the studio's, not the engine's.
     pub syntax_check: SyntaxCheck,
+    /// Score formatting rules (also editable under `"format"` in `studio.json`).
+    pub format: FormatSettings,
     /// The log panel shows the studio's running commentary as well as the
     /// events worth interrupting a set for. Off, so the panel opens on
     /// what happened rather than on everything that happened.
@@ -1981,6 +2082,7 @@ impl Default for UiSettings {
             brackets: true,
             caret_shape: CaretShape::default(),
             syntax_check: SyntaxCheck::Full,
+            format: FormatSettings::default(),
             log_verbose: false,
             examples_stack: false,
             auto_preview: false,
@@ -2110,6 +2212,11 @@ enum Row {
     /// When the editor marks the checker's findings: as they are typed,
     /// on an update, or never.
     SyntaxCheck,
+    FormatIndent,
+    FormatLineWidth,
+    FormatChainStyle,
+    FormatLaneSpacing,
+    FormatOnSave,
     SliderSmoothing,
     FrequencySliderLog,
     #[cfg(feature = "hydra")]
@@ -2317,6 +2424,11 @@ const ROWS: &[Row] = &[
     Row::VideoCeiling,
     Row::PreviewBudget,
     Row::UnusedSampleIdle,
+    Row::FormatIndent,
+    Row::FormatLineWidth,
+    Row::FormatChainStyle,
+    Row::FormatLaneSpacing,
+    Row::FormatOnSave,
 ];
 
 /// The appearance page: everything about how the studio looks - the chrome,
@@ -2548,6 +2660,11 @@ impl Row {
             | Self::Brackets
             | Self::CaretShape
             | Self::SyntaxCheck => "Editor",
+            Self::FormatIndent
+            | Self::FormatLineWidth
+            | Self::FormatChainStyle
+            | Self::FormatLaneSpacing
+            | Self::FormatOnSave => "Formatting",
             Self::SetsFolder
             | Self::RecordingsFolder
             | Self::GlobalPrebake
@@ -2605,6 +2722,11 @@ impl Row {
             Self::Brackets => "bracket match",
             Self::CaretShape => "caret shape",
             Self::SyntaxCheck => "syntax check",
+            Self::FormatIndent => "indent",
+            Self::FormatLineWidth => "line width",
+            Self::FormatChainStyle => "method chains",
+            Self::FormatLaneSpacing => "lane spacing",
+            Self::FormatOnSave => "format on save",
             Self::SliderSmoothing => "slider smoothing",
             Self::FrequencySliderLog => "frequency travel",
 
@@ -2693,6 +2815,13 @@ impl Row {
             Self::Brackets => "the bracket under the caret and its partner",
             Self::CaretShape => "bar, block or underline · steady or blinking",
             Self::SyntaxCheck => "full: as you type · on update: only when refused",
+            Self::FormatIndent => "indentation for Edit > Format score · more rules in studio.json",
+            Self::FormatLineWidth => "column width before chains and calls wrap",
+            Self::FormatChainStyle => {
+                "auto: wrap long chains · multiline: one per line · compact: pack"
+            }
+            Self::FormatLaneSpacing => "blank line between lanes · one, none, or keep",
+            Self::FormatOnSave => "format valid scores automatically on Save or :w",
             Self::FrequencySliderLog => "low frequencies get more travel on Hz sliders",
             Self::SliderSmoothing => "ramps mouse changes \u{b7} keys stay immediate",
             #[cfg(feature = "hydra")]
@@ -3821,6 +3950,11 @@ impl SettingsSheet {
                     settings.caret_shape = settings.caret_shape.step(forwards);
                 }
                 Row::SyntaxCheck => settings.syntax_check = settings.syntax_check.step(forwards),
+                Row::FormatIndent => settings.format.step_indent(forwards),
+                Row::FormatLineWidth => settings.format.step_line_width(forwards),
+                Row::FormatChainStyle => settings.format.step_chain_style(forwards),
+                Row::FormatLaneSpacing => settings.format.step_lane_spacing(forwards),
+                Row::FormatOnSave => set_switch(&mut settings.format.format_on_save),
                 Row::SliderSmoothing => set_switch(&mut settings.slider_smoothing),
                 Row::FrequencySliderLog => set_switch(&mut settings.frequency_slider_log),
                 #[cfg(feature = "hydra")]
@@ -8615,5 +8749,60 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("▸ Kick"), "{text}");
+    }
+
+    #[test]
+    fn formatting_rows_step_indent_width_chains_spacing_and_format_on_save() {
+        use rustel_runtime::{ChainStyle, LaneSpacing};
+
+        let mut settings = UiSettings::default();
+        let mut sheet = SettingsSheet::default();
+        let features = TerminalFeatures::default();
+
+        // Walk down to the Formatting group at the end of General.
+        let total = sheet.rows().len();
+        sheet.selected = total - 5;
+        assert_eq!(
+            sheet.key(KeyCode::Right, &mut settings, &features),
+            SettingsAction::Changed
+        );
+        assert_eq!(settings.format.indent_label(), "4 spaces");
+        assert_eq!(
+            sheet.key(KeyCode::Right, &mut settings, &features),
+            SettingsAction::Changed
+        );
+        assert_eq!(settings.format.indent_label(), "tabs");
+        assert!(settings.format.options.use_tabs);
+
+        sheet.selected = total - 4;
+        assert_eq!(
+            sheet.key(KeyCode::Right, &mut settings, &features),
+            SettingsAction::Changed
+        );
+        assert_eq!(settings.format.options.line_width, 100);
+
+        sheet.selected = total - 3;
+        assert_eq!(
+            sheet.key(KeyCode::Right, &mut settings, &features),
+            SettingsAction::Changed
+        );
+        assert_eq!(settings.format.options.chain_style, ChainStyle::Multiline);
+
+        sheet.selected = total - 2;
+        assert_eq!(
+            sheet.key(KeyCode::Right, &mut settings, &features),
+            SettingsAction::Changed
+        );
+        assert_eq!(
+            settings.format.options.blank_lines_between_lanes,
+            LaneSpacing::None
+        );
+
+        sheet.selected = total - 1;
+        assert_eq!(
+            sheet.key(KeyCode::Right, &mut settings, &features),
+            SettingsAction::Changed
+        );
+        assert!(settings.format.format_on_save);
     }
 }
