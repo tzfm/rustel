@@ -44,14 +44,19 @@ pub struct LaneStackAction {
     pub replacement: String,
 }
 
-/// Fast per-frame check for whether [`lane_stack_actions`] has at least one
-/// offer at `selection`.
+/// Fast per-frame check for whether [`lane_stack_actions`] can have an offer
+/// at `selection`. It does not parse the score after each edit, so it can say
+/// yes where [`lane_stack_actions`] then has none.
 pub fn has_lane_stack_action(source: &str, selection: Range<usize>) -> bool {
     let (start, end) = clamp_selection(source, selection);
-    if start == end && !source.contains("stack(") {
+    if (start == end && !source.contains("stack(")) || crate::check_nesting(source).is_err() {
         return false;
     }
-    !lane_stack_actions(source, start..end, &FormatOptions::default()).is_empty()
+    let options = FormatOptions::default().normalized();
+    crate::on_parse_stack(source, move |source| {
+        !find_actions(source, start..end, options).is_empty()
+    })
+    .unwrap_or_default()
 }
 
 /// Inspect `source` at `selection` (`start..end`, empty for a bare caret) and
@@ -662,7 +667,7 @@ fn decompose_stack_body(body_code: &str, options: FormatOptions) -> Option<Stack
         let obj_span = member.object.span();
         raw_voices.push((
             obj_span.start as usize..obj_span.end as usize,
-            needs_parens_for_member(&member.object),
+            needs_parens_for_tail(&member.object),
         ));
         member.object.span().start as usize
     } else {
@@ -679,7 +684,7 @@ fn decompose_stack_body(body_code: &str, options: FormatOptions) -> Option<Stack
         let span = expr.span();
         raw_voices.push((
             span.start as usize..span.end as usize,
-            needs_parens_for_member(expr),
+            needs_parens_for_tail(expr),
         ));
     }
 
@@ -1033,6 +1038,16 @@ fn needs_parens_for_member(expr: &Expression<'_>) -> bool {
     )
 }
 
+/// [`needs_parens_for_member`] for a voice. A method after `a?.b` or after
+/// `new A` would be part of that expression.
+fn needs_parens_for_tail(expr: &Expression<'_>) -> bool {
+    needs_parens_for_member(expr)
+        || matches!(
+            expr,
+            Expression::ChainExpression(_) | Expression::NewExpression(_)
+        )
+}
+
 /// Whether `.p()` can be called on a `stack()` argument. `stack()` makes
 /// patterns from arrays and numbers, but a lane does not.
 fn can_be_lane(expr: &Expression<'_>) -> bool {
@@ -1366,6 +1381,12 @@ mod tests {
                 "$: t ? s(\"bd\") : s(\"hh\")\n$: s(\"cp\")\n",
                 "$: t ? s(\"bd\") : s(\"hh\")\n$: s(\"cp\")",
                 None,
+            ),
+            (
+                "an optional chain and a `new` with no parentheses",
+                "$: stack(a?.b, new A).late(1)\n",
+                "stack",
+                Some("$: (a?.b).late(1)\n$: (new A).late(1)\n"),
             ),
             (
                 "an array voice",
