@@ -64,7 +64,7 @@ pub use rustel_score::{
     ScoreStatement, Written,
 };
 pub use surface_writes::{SurfaceWrites, surface_writes};
-pub use tidal::{MAX_TIDAL_SOURCE_BYTES, compile_tidal};
+pub use tidal::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseDiagnostic {

@@ -1,0 +1,9 @@
+/*
+  @by rustel maintainers
+  @origin regressions
+  @duration 4
+*/
+tidal`
+  d1 $ every 2 (fast 2) $ s "bd*2 ~ bd ~" # gain 0.85
+  d2 $ note "c3 e3 g3 b3" # s "sawtooth" # lpf 1200 # gain 0.3
+`

@@ -1,5 +1,5 @@
 /*
-tidal.rs - Bounded Haskell/Tidal expression parser and JS compiler
+tidal.rs - Bounded Haskell/Tidal expression parser
 Operator semantics follow Strudel packages/tidal/tidal.mjs and packages/hs2js.
 Copyright (C) 2022 Strudel contributors
 
@@ -12,9 +12,7 @@ Software Foundation, either version 3 of the License, or (at your option) any
 later version.
 */
 
-//! Bounded Haskell/Tidal parser and JavaScript compiler for `tidal\`...\``.
-
-use std::collections::HashSet;
+//! Bounded Haskell/Tidal parser for `tidal\`...\``.
 
 pub const MAX_TIDAL_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_TIDAL_TOKENS: usize = 8_192;
@@ -351,50 +349,63 @@ fn operator_info(op: &str) -> Option<(u8, Assoc)> {
     })
 }
 
-enum Stmt {
+/// A parsed Tidal program consisting of top-level bindings and expressions.
+#[derive(Clone, Debug)]
+pub struct TidalProgram {
+    pub stmts: Vec<TidalStmt>,
+}
+
+/// One top-level statement in a Tidal program.
+#[derive(Clone, Debug)]
+pub enum TidalStmt {
     Bind {
         name: String,
         params: Vec<String>,
-        body: Expr,
+        body: TidalExpr,
     },
-    Expr(Expr),
+    Expr(TidalExpr),
 }
 
-enum Expr {
-    Number(String),
-    Neg(Box<Expr>),
+/// One parsed Tidal expression node.
+#[derive(Clone, Debug)]
+pub enum TidalExpr {
+    Number(f64),
+    Neg(Box<TidalExpr>),
     MiniString {
         value: String,
         byte_start: usize,
     },
     Var(String),
-    Apply(Box<Expr>, Box<Expr>),
+    Apply(Box<TidalExpr>, Box<TidalExpr>),
     Infix {
         op: String,
-        left: Box<Expr>,
-        right: Box<Expr>,
+        left: Box<TidalExpr>,
+        right: Box<TidalExpr>,
     },
     OpFn(String),
     LeftSection {
-        left: Box<Expr>,
+        left: Box<TidalExpr>,
         op: String,
     },
     RightSection {
         op: String,
-        right: Box<Expr>,
+        right: Box<TidalExpr>,
     },
     Lambda {
         params: Vec<String>,
-        body: Box<Expr>,
+        body: Box<TidalExpr>,
     },
-    List(Vec<Expr>),
-    Range(Box<Expr>, Box<Expr>),
+    List(Vec<TidalExpr>),
+    Range(Box<TidalExpr>, Box<TidalExpr>),
     Let {
-        bindings: Vec<(String, Vec<String>, Expr)>,
-        body: Box<Expr>,
+        bindings: Vec<(String, Vec<String>, TidalExpr)>,
+        body: Box<TidalExpr>,
     },
     Unit,
 }
+
+type Stmt = TidalStmt;
+type Expr = TidalExpr;
 
 struct Parser {
     tokens: Vec<Token>,
@@ -594,7 +605,7 @@ impl Parser {
                 let operand = self.parse_app(layout_col)?;
                 self.count_node()?;
                 return Ok(match operand {
-                    Expr::Number(n) => Expr::Number(format!("-{n}")),
+                    Expr::Number(n) => Expr::Number(-n),
                     other => Expr::Neg(Box::new(other)),
                 });
             }
@@ -696,7 +707,12 @@ impl Parser {
         match tok.kind {
             TokenKind::Number(n) => {
                 self.bump();
-                Ok(Expr::Number(n))
+                let value = n
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| format!("tidal: invalid numeric literal '{n}'"))?;
+                Ok(Expr::Number(value))
             }
             TokenKind::String(value) => {
                 self.bump();
@@ -809,180 +825,6 @@ impl Parser {
     }
 }
 
-fn mangle_local(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 4);
-    out.push_str("__h_");
-    for ch in name.chars() {
-        if ch == '\'' {
-            out.push_str("$p");
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn push_js_string(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-struct Emitter {
-    out: String,
-    scopes: Vec<HashSet<String>>,
-    base_offset: Option<usize>,
-}
-
-impl Emitter {
-    fn new(base_offset: Option<usize>) -> Self {
-        Self {
-            out: String::new(),
-            scopes: vec![HashSet::new()],
-            base_offset,
-        }
-    }
-
-    fn is_local(&self, name: &str) -> bool {
-        self.scopes.iter().rev().any(|scope| scope.contains(name))
-    }
-
-    fn emit_binding_rhs(&mut self, params: &[String], body: &Expr) {
-        if params.is_empty() {
-            self.emit_expr(body);
-            return;
-        }
-        self.scopes.push(params.iter().cloned().collect());
-        for param in params {
-            self.out.push('(');
-            self.out.push_str(&mangle_local(param));
-            self.out.push_str(")=>");
-        }
-        self.out.push('(');
-        self.emit_expr(body);
-        self.out.push(')');
-        self.scopes.pop();
-    }
-
-    fn emit_expr(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Number(n) => self.out.push_str(n),
-            Expr::Neg(inner) => {
-                self.out.push_str("__t.neg(");
-                self.emit_expr(inner);
-                self.out.push(')');
-            }
-            Expr::MiniString { value, byte_start } => {
-                self.out.push_str("__t.m(");
-                push_js_string(&mut self.out, value);
-                if let Some(base) = self.base_offset {
-                    use std::fmt::Write as _;
-                    let _ = write!(self.out, ",{}", base.saturating_add(*byte_start));
-                } else {
-                    self.out.push_str(",-1");
-                }
-                self.out.push(')');
-            }
-            Expr::Var(name) => {
-                if self.is_local(name) {
-                    self.out.push_str(&mangle_local(name));
-                } else {
-                    self.out.push_str("__t.get(");
-                    push_js_string(&mut self.out, name);
-                    self.out.push(')');
-                }
-            }
-            Expr::Apply(func, arg) => {
-                self.out.push_str("__t.app(");
-                self.emit_expr(func);
-                self.out.push(',');
-                self.emit_expr(arg);
-                self.out.push(')');
-            }
-            Expr::Infix { op, left, right } => {
-                self.out.push_str("__t.op(");
-                push_js_string(&mut self.out, op);
-                self.out.push(',');
-                self.emit_expr(left);
-                self.out.push(',');
-                self.emit_expr(right);
-                self.out.push(')');
-            }
-            Expr::OpFn(op) => {
-                self.out.push_str("((__l)=>(__r)=>__t.op(");
-                push_js_string(&mut self.out, op);
-                self.out.push_str(",__l,__r))");
-            }
-            Expr::LeftSection { left, op } => {
-                self.out.push_str("((__r)=>__t.op(");
-                push_js_string(&mut self.out, op);
-                self.out.push(',');
-                self.emit_expr(left);
-                self.out.push_str(",__r))");
-            }
-            Expr::RightSection { op, right } => {
-                self.out.push_str("((__l)=>__t.op(");
-                push_js_string(&mut self.out, op);
-                self.out.push_str(",__l,");
-                self.emit_expr(right);
-                self.out.push_str("))");
-            }
-            Expr::Lambda { params, body } => self.emit_binding_rhs(params, body),
-            Expr::List(items) => {
-                self.out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        self.out.push(',');
-                    }
-                    self.emit_expr(item);
-                }
-                self.out.push(']');
-            }
-            Expr::Range(start, end) => {
-                self.out.push_str("__t.range(");
-                self.emit_expr(start);
-                self.out.push(',');
-                self.emit_expr(end);
-                self.out.push(')');
-            }
-            Expr::Let { bindings, body } => {
-                self.out.push_str("(()=>{");
-                self.scopes.push(HashSet::new());
-                for (name, _, _) in bindings {
-                    self.scopes.last_mut().expect("scope").insert(name.clone());
-                }
-                for (name, params, rhs) in bindings {
-                    self.out.push_str("const ");
-                    self.out.push_str(&mangle_local(name));
-                    self.out.push('=');
-                    self.emit_binding_rhs(params, rhs);
-                    self.out.push(';');
-                }
-                self.out.push_str("return ");
-                self.emit_expr(body);
-                self.out.push_str(";})()");
-                self.scopes.pop();
-            }
-            Expr::Unit => self.out.push_str("undefined"),
-        }
-    }
-}
-
 /// Mini-notation leaf byte spans inside a Tidal snippet, shifted by `base_offset`.
 pub fn tidal_mini_locations(source: &str, base_offset: usize) -> Vec<(usize, usize)> {
     if source.len() > MAX_TIDAL_SOURCE_BYTES {
@@ -1008,11 +850,8 @@ pub fn tidal_mini_locations(source: &str, base_offset: usize) -> Vec<(usize, usi
     spans
 }
 
-/// Compile a bounded Haskell/Tidal snippet into a JS function `(__t) => { ... }`.
-///
-/// When `base_offset` is `Some(offset)`, every string literal passes
-/// `offset + token_byte_start` to `__t.m` for live source highlighting.
-pub fn compile_tidal(source: &str, base_offset: Option<usize>) -> Result<String, String> {
+/// Parse a bounded Haskell/Tidal snippet into a native Rust AST.
+pub fn parse_tidal(source: &str) -> Result<TidalProgram, String> {
     if source.len() > MAX_TIDAL_SOURCE_BYTES {
         return Err(format!(
             "tidal: source exceeds {MAX_TIDAL_SOURCE_BYTES} bytes"
@@ -1020,38 +859,9 @@ pub fn compile_tidal(source: &str, base_offset: Option<usize>) -> Result<String,
     }
     let tokens = Lexer::new(source).tokenize()?;
     if tokens.is_empty() {
-        return Ok("(__t)=>__t.get(\"silence\")".to_owned());
+        return Ok(TidalProgram { stmts: Vec::new() });
     }
     let mut parser = Parser::new(tokens);
     let stmts = parser.parse_program()?;
-    let mut emitter = Emitter::new(base_offset);
-    emitter
-        .out
-        .push_str("(__t)=>{let __res=__t.get(\"silence\");");
-    // Pre-register top-level bindings so mutual/recursive helpers resolve cleanly.
-    for stmt in &stmts {
-        if let Stmt::Bind { name, .. } = stmt {
-            emitter.scopes[0].insert(name.clone());
-        }
-    }
-    for stmt in &stmts {
-        match stmt {
-            Stmt::Bind { name, params, body } => {
-                emitter.out.push_str("const ");
-                emitter.out.push_str(&mangle_local(name));
-                emitter.out.push('=');
-                emitter.emit_binding_rhs(params, body);
-                emitter.out.push_str(";__res=");
-                emitter.out.push_str(&mangle_local(name));
-                emitter.out.push(';');
-            }
-            Stmt::Expr(expr) => {
-                emitter.out.push_str("__res=");
-                emitter.emit_expr(expr);
-                emitter.out.push(';');
-            }
-        }
-    }
-    emitter.out.push_str("return __res;}");
-    Ok(emitter.out)
+    Ok(TidalProgram { stmts })
 }

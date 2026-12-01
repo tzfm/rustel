@@ -351,7 +351,7 @@ fn lint_with_scan(
         {
             if !literal.open {
                 let content = &source[literal.content.clone()];
-                if let Err(message) = rustel_transpiler::compile_tidal(content, None) {
+                if let Err(message) = rustel_transpiler::parse_tidal(content) {
                     let from = clamp_boundary(source, literal.content.start);
                     let to = literal.content.end.max(next_boundary(source, from));
                     diagnostics.push(Diagnostic {
