@@ -13,9 +13,11 @@ One small binary. No browser. No server.
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-c45ec8)](LICENSE)
 [![Platforms: Linux, macOS, Windows](https://img.shields.io/badge/platforms-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-6eb8c2)](rustelup/README.md)
 [![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-d8dde6)](docs/building.md)
+[![Discord](https://img.shields.io/badge/discord-TZFM-5865F2?logo=discord&logoColor=white)](https://discord.gg/C8kAUU48gR)
 [![Donate: Ethereum](https://img.shields.io/badge/donate-Ethereum-8a92b2?logo=ethereum&logoColor=white)](#support-rustel)
 
 [Website](https://rustel.cc) ·
+[Discord](https://discord.gg/C8kAUU48gR) ·
 [Install](rustelup/README.md) ·
 [Studio guide](docs/studio.md) ·
 [CLI guide](docs/cli.md) ·
@@ -201,7 +203,7 @@ against the same goldens. Add that run when you change the DSP kernels.
 - [Studio guide](docs/studio.md) · [Installation and updates](rustelup/README.md)
 - [VST3 plugins](docs/plugins.md) · [Csound](docs/csound.md) · [Hardware](docs/hardware.md)
 - [Strudel compatibility](docs/compatibility.md) · [Engine overview](docs/overview.md)
-- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+- [Discord](https://discord.gg/C8kAUU48gR) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## Support Rustel
 
