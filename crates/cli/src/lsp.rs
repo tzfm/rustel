@@ -306,7 +306,7 @@ impl LspServer {
     }
 
     fn format_options_for(params: &Value) -> rustel_runtime::FormatOptions {
-        let prefs = rustel_studio::prefs::StudioPrefs::load().format;
+        let prefs = rustel_studio::prefs::StudioPrefs::read_only().format;
         let mut options = prefs
             .as_ref()
             .map_or_else(rustel_runtime::FormatOptions::default, |p| {

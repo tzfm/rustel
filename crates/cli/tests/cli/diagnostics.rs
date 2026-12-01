@@ -109,3 +109,47 @@ fn doc_hydra_names_link_to_setup_in_human_and_json_modes() {
         "a shared name must retain its musical reference entry: {entry}"
     );
 }
+
+/// The studio moves a preferences file that does not read aside and says so.
+/// The language server only reads it.
+#[cfg(feature = "studio")]
+#[test]
+fn lsp_formatting_leaves_an_unreadable_preferences_file_in_place() {
+    use std::io::Write as _;
+
+    let config = tempfile::tempdir().expect("tempdir created");
+    let prefs = config.path().join("studio.json");
+    let broken = "{ \"theme\": \"x\", }\n";
+    std::fs::write(&prefs, broken).expect("the preferences");
+    let mut child = rustel()
+        .arg("lsp")
+        .env("RUSTEL_CONFIG_DIR", config.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn rustel");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let uri = "file:///score.strudel";
+    for message in [
+        serde_json::json!({ "id": 1, "method": "initialize", "params": {} }),
+        serde_json::json!({ "method": "textDocument/didOpen", "params": { "textDocument": {
+            "uri": uri, "languageId": "strudel", "version": 1, "text": "s( \"bd\" )\n",
+        } } }),
+        serde_json::json!({ "id": 2, "method": "textDocument/formatting", "params": {
+            "textDocument": { "uri": uri }, "options": {},
+        } }),
+        serde_json::json!({ "id": 3, "method": "shutdown" }),
+        serde_json::json!({ "method": "exit" }),
+    ] {
+        let mut message = message;
+        message["jsonrpc"] = "2.0".into();
+        let body = message.to_string();
+        write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("a message");
+    }
+    drop(stdin);
+    let output = super::wait_within(child, &["lsp"], super::RUN_LIMIT);
+    assert!(output.status.success(), "{output:?}");
+    let replies = String::from_utf8(output.stdout).expect("utf-8 output");
+    assert!(replies.contains(r#""newText":"s(\"bd\")\n""#), "{replies}");
+    assert_eq!(std::fs::read_to_string(&prefs).expect("in place"), broken);
+}
