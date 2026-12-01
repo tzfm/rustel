@@ -294,6 +294,9 @@ pub struct StudioConfig {
     /// What the permissions page permits a score's `samples()`, images and
     /// videos to read, over what `session` permits.
     pub sample_grants: SampleGrants,
+    /// The `ws://` addresses of the permissions page, added to what `session`
+    /// already permits for `websocket(url)`.
+    pub websocket_addresses: Vec<String>,
     /// Whether native orchestras run. The studio turns them on at start -
     /// an installed library is the opt-in - and the permissions page can
     /// flip the switch during a run. The default is the studio's rule, so
@@ -319,6 +322,7 @@ impl Default for StudioConfig {
             open_default_input: true,
             import_origins: Vec::new(),
             sample_grants: SampleGrants::default(),
+            websocket_addresses: Vec::new(),
             csound_allowed: true,
         }
     }
@@ -372,6 +376,19 @@ pub(super) fn import_access(
         let _ = access.permit_origin(origin);
     }
     access.set_csound(csound);
+    access
+}
+
+/// The `ws://` addresses that `session` allows for `websocket(url)`, with the
+/// permissions page's `addresses` added.
+pub(super) fn websocket_access(
+    session: &SessionConfig,
+    addresses: &[String],
+) -> rustel_runtime::ScoreWebSocketAccess {
+    let mut access = session.score_websocket_access.clone();
+    for address in addresses {
+        let _ = access.permit_address(address);
+    }
     access
 }
 
@@ -1317,6 +1334,10 @@ pub struct StudioEngine {
     midi_keys_seen: u64,
     /// Host keyboard held-key change counter last seen by `hear_held_keys_now`.
     held_keys_seen: u64,
+    /// Last WebSocket value-change counter observed by the producer, plus
+    /// rate-limit timestamp so high-frequency streams do not thrash requery.
+    websocket_changes_seen: u64,
+    websocket_requeried_at: Option<Instant>,
     midi_clock: rustel_runtime::midi_bridge::MidiClock,
     /// Where each key's queued note-offs were stamped: drift the clock slew
     /// absorbs over a whole note would otherwise sort the next note-on before
@@ -1810,6 +1831,10 @@ impl StudioEngine {
             config.csound_allowed,
         ));
         session.set_score_sample_access(sample_access(&config.session, &config.sample_grants));
+        session.set_score_websocket_access(websocket_access(
+            &config.session,
+            &config.websocket_addresses,
+        ));
         session.set_query_hap_budget(STUDIO_QUERY_HAP_BUDGET)?;
         let master = Arc::new(StudioMasterBus::default());
         master.set_max_polyphony(config.session.max_polyphony);
@@ -1890,6 +1915,8 @@ impl StudioEngine {
             midi_disabled_reported: std::collections::BTreeSet::new(),
             midi_keys_seen: 0,
             held_keys_seen: 0,
+            websocket_changes_seen: 0,
+            websocket_requeried_at: None,
             midi_clock: rustel_runtime::midi_bridge::MidiClock::new(),
             midi_note_order: rustel_runtime::midi_bridge::NoteOrdering::new(),
             midi_report: rustel_midi::MidiReport::default(),
@@ -2272,6 +2299,7 @@ impl StudioEngine {
         self.open_score_midi_inputs();
         self.hear_midi_keys_now();
         self.hear_held_keys_now();
+        self.hear_websocket_now();
         if let Some(live) = self.live.as_ref() {
             self.session
                 .flush_due_trigger_hooks(live.device.clock_seconds());

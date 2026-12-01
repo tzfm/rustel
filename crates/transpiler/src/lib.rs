@@ -424,7 +424,7 @@ impl OrdinaryStringLiteralRanges {
 /// `.midi("Pilote IAC Bus 1")` reaches the call as four words: `Pilote`,
 /// `IAC`, `Bus`, `1`. The transpiler leaves the string unchanged, so a
 /// name means the same in single and double quotes.
-const PORT_NAMED_CALLS: [(&str, usize); 25] = [
+const PORT_NAMED_CALLS: [(&str, usize); 26] = [
     ("midi", 0),
     ("midin", 0),
     ("midikeys", 0),
@@ -445,6 +445,8 @@ const PORT_NAMED_CALLS: [(&str, usize); 25] = [
     ("mondo", 0),
     ("mondolang", 0),
     ("mondi", 0),
+    // WebSocket URL is an address, not mini-notation.
+    ("websocket", 0),
     // A bank to fetch and the base it hangs off: a URL and a path, both
     // of which mini-notation would cut into words at every space.
     ("samples", 0),

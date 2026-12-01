@@ -2186,6 +2186,8 @@ pub(super) fn play_live(
     let mut next_ui_trace_prune = Instant::now();
     let mut next_ui_audio = Instant::now();
     let mut pending_ui_control_cutover: Option<PendingUiControlCutover> = None;
+    let mut websocket_changes_seen: u64 = 0;
+    let mut websocket_requeried_at: Option<Instant> = None;
     let mut ui_audition = rustel_runtime::audition::AuditionTracker::new();
     let mut last_slider_runtime_error: Option<String> = None;
     // Ten minutes at 48 kHz, after which the capture simply stops growing.
@@ -2325,6 +2327,15 @@ pub(super) fn play_live(
             );
         } else if slider_runtime_failure.is_none() {
             last_slider_runtime_error = None;
+        }
+        let ws_changes = session.websocket_changes();
+        if ws_changes != websocket_changes_seen
+            && websocket_requeried_at
+                .is_none_or(|at| Instant::now().duration_since(at) >= Duration::from_millis(50))
+        {
+            websocket_changes_seen = ws_changes;
+            websocket_requeried_at = Some(Instant::now());
+            control_changed = true;
         }
         if restart_requested || control_changed {
             let transition = if restart_requested {

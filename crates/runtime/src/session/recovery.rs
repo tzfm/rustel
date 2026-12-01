@@ -292,6 +292,14 @@ impl Session {
         fresh.scheduler.set_pattern_tempo(checkpoint.pattern_tempo);
         fresh.samples = self.samples.clone();
         fresh.csound = self.csound.clone();
+        if let Some(hub) = self.websocket_hub.take() {
+            let provider: Arc<dyn rustel_core::host_value::WebSocketProvider> =
+                Arc::clone(&hub) as Arc<dyn rustel_core::host_value::WebSocketProvider>;
+            fresh
+                .js
+                .set_websocket_bus(Some(rustel_core::host_value::WebSocketBus::new(provider)));
+            fresh.websocket_hub = Some(hub);
+        }
         fresh.direct_diagnostic_logging = self.direct_diagnostic_logging;
         fresh.audio_input_channels = self.audio_input_channels;
         fresh.schedule_lead = self.schedule_lead;

@@ -120,6 +120,68 @@ impl App {
         true
     }
 
+    /// Put what the engine refused a score's `websocket(url)` on the page.
+    /// The status line names the newest.
+    pub(super) fn note_refused_websockets(&mut self) {
+        let refused = self
+            .options
+            .session
+            .score_websocket_access
+            .take_refused_addresses();
+        if let Some(address) = refused
+            .into_iter()
+            .filter(|address| self.note_refused_websocket(address))
+            .last()
+        {
+            self.status = format!(
+                "{address} is not allowed for websocket - Settings → Permissions allows it"
+            );
+        }
+    }
+
+    fn note_refused_websocket(&mut self, address: &str) -> bool {
+        let mut allowed = rustel_runtime::ScoreWebSocketAccess::denied();
+        for kept in &self.prefs.websocket_addresses {
+            let _ = allowed.permit_address(kept);
+        }
+        if allowed.allows(address) {
+            return false;
+        }
+        note_blocked(&mut self.blocked_websockets, address);
+        true
+    }
+
+    /// The WebSocket rows: saved addresses, command-line addresses, then refused.
+    fn websocket_rows(&self) -> impl Iterator<Item = PermissionRow> + '_ {
+        let host = self.options.session.score_websocket_access.addresses();
+        let added = self
+            .prefs
+            .websocket_addresses
+            .iter()
+            .map(|address| PermissionRow::WebSocket {
+                address: address.clone(),
+                allowed: true,
+                fixed: false,
+            });
+        let command_line = host
+            .iter()
+            .filter(|address| !self.prefs.websocket_addresses.contains(address))
+            .map(|address| PermissionRow::WebSocket {
+                address: address.clone(),
+                allowed: true,
+                fixed: true,
+            });
+        let refused = self
+            .blocked_websockets
+            .iter()
+            .map(|address| PermissionRow::WebSocket {
+                address: address.clone(),
+                allowed: false,
+                fixed: false,
+            });
+        added.chain(command_line).chain(refused)
+    }
+
     /// The source rows: the player's sources, the ones the command line
     /// named, then the refused. The built-in sources have no row.
     fn sample_source_rows(&self) -> impl Iterator<Item = PermissionRow> + '_ {
@@ -176,6 +238,7 @@ impl App {
     pub(super) fn permission_rows(&self) -> Vec<PermissionRow> {
         let mut rows: Vec<_> = self.sample_source_rows().collect();
         rows.extend(self.local_folder_row());
+        rows.extend(self.websocket_rows());
         let trusted = self
             .prefs
             .import_origins
@@ -210,7 +273,8 @@ impl App {
         match self.permission_rows().into_iter().nth(at) {
             Some(
                 PermissionRow::Source { fixed: true, .. }
-                | PermissionRow::LocalFolder { fixed: true, .. },
+                | PermissionRow::LocalFolder { fixed: true, .. }
+                | PermissionRow::WebSocket { fixed: true, .. },
             ) => {
                 self.status = "the command line set this for the run".into();
             }
@@ -223,6 +287,14 @@ impl App {
             }
             Some(PermissionRow::Source { rule, .. }) => self.allow_source(&rule),
             Some(PermissionRow::LocalFolder { .. }) => {}
+            Some(PermissionRow::WebSocket {
+                address,
+                allowed: true,
+                ..
+            }) => {
+                self.status = format!("{address} is allowed · Space turns it off");
+            }
+            Some(PermissionRow::WebSocket { address, .. }) => self.allow_websocket(&address),
             Some(PermissionRow::Origin {
                 origin,
                 allowed: true,
@@ -274,6 +346,18 @@ impl App {
                 note_blocked(&mut self.blocked_imports, &origin);
                 self.status = format!("{origin} off · its scripts no longer load");
             }
+            Some(PermissionRow::WebSocket {
+                address,
+                allowed: true,
+                fixed: false,
+            }) => {
+                self.prefs
+                    .websocket_addresses
+                    .retain(|kept| *kept != address);
+                self.websocket_addresses_changed();
+                note_blocked(&mut self.blocked_websockets, &address);
+                self.status = format!("{address} off · websocket disconnected");
+            }
             Some(PermissionRow::Csound { allowed }) => {
                 let unblocked = self.set_csound(!allowed);
                 if allowed {
@@ -299,7 +383,8 @@ impl App {
         match self.permission_rows().into_iter().nth(at) {
             Some(
                 PermissionRow::Source { fixed: true, .. }
-                | PermissionRow::LocalFolder { fixed: true, .. },
+                | PermissionRow::LocalFolder { fixed: true, .. }
+                | PermissionRow::WebSocket { fixed: true, .. },
             ) => self.permit_row(at),
             Some(PermissionRow::Source {
                 rule,
@@ -319,6 +404,22 @@ impl App {
                     self.sample_grants_changed();
                 }
                 self.status = "local folder forgotten · samples('local:') reads nothing".into();
+            }
+            Some(PermissionRow::WebSocket {
+                address,
+                allowed: true,
+                ..
+            }) => {
+                self.prefs
+                    .websocket_addresses
+                    .retain(|kept| *kept != address);
+                self.websocket_addresses_changed();
+                self.status = format!("{address} removed · websocket disconnected");
+            }
+            Some(PermissionRow::WebSocket { address, .. }) => {
+                self.blocked_websockets
+                    .retain(|blocked| *blocked != address);
+                self.status = format!("{address} dismissed");
             }
             Some(PermissionRow::Origin {
                 origin,
@@ -357,7 +458,8 @@ impl App {
                 self.editing_source = Some(rule.clone());
                 Some(rule)
             }
-            Some(PermissionRow::Source { fixed: true, .. }) => {
+            Some(PermissionRow::Source { fixed: true, .. })
+            | Some(PermissionRow::WebSocket { fixed: true, .. }) => {
                 self.status = "the command line set this for the run".into();
                 None
             }
@@ -428,6 +530,27 @@ impl App {
         } else {
             format!("{rule} allowed · the next update reads it")
         };
+    }
+
+    /// Allow one refused WebSocket address.
+    fn allow_websocket(&mut self, address: &str) {
+        let mut rule = rustel_runtime::ScoreWebSocketAccess::denied();
+        let canonical = match rule.permit_address(address) {
+            Ok(canonical) => canonical,
+            Err(_) => return,
+        };
+        self.blocked_websockets
+            .retain(|blocked| blocked != &canonical && !rule.allows(blocked));
+        if !self
+            .prefs
+            .websocket_addresses
+            .iter()
+            .any(|kept| kept == &canonical)
+        {
+            self.prefs.websocket_addresses.push(canonical.clone());
+        }
+        self.websocket_addresses_changed();
+        self.status = format!("{canonical} allowed · connecting websocket");
     }
 
     /// Trust one refused script origin.
@@ -586,6 +709,24 @@ impl App {
                 .try_set_import_origins(self.prefs.import_origins.clone())
         {
             self.import_origins_owed = false;
+        }
+    }
+
+    fn websocket_addresses_changed(&mut self) {
+        self.save_prefs_soon();
+        self.websocket_addresses_owed = true;
+        self.send_websocket_addresses();
+    }
+
+    /// Give the engine the permitted WebSocket addresses, when it does not
+    /// have them yet.
+    pub(super) fn send_websocket_addresses(&mut self) {
+        if self.websocket_addresses_owed
+            && self
+                .worker
+                .try_set_websocket_addresses(self.prefs.websocket_addresses.clone())
+        {
+            self.websocket_addresses_owed = false;
         }
     }
 }

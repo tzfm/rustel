@@ -388,6 +388,36 @@ impl StudioEngine {
         }
     }
 
+    /// Re-query the active score promptly when a WebSocket message updates a
+    /// live value or a revoked socket clears its state. Rate-limited so a fast
+    /// sensor stream cannot starve the audio producer.
+    pub(super) fn hear_websocket_now(&mut self) {
+        let seen = self.session.websocket_changes();
+        if seen == self.websocket_changes_seen {
+            return;
+        }
+        let now_instant = Instant::now();
+        if self
+            .websocket_requeried_at
+            .is_some_and(|at| now_instant.duration_since(at) < Duration::from_millis(50))
+        {
+            return;
+        }
+        self.websocket_changes_seen = seen;
+        self.websocket_requeried_at = Some(now_instant);
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        if live.initial_start_generation.is_some() {
+            return;
+        }
+        let now = live.device.clock_seconds();
+        if let Ok(Some((before, after))) = self.session.requery_active_at(now) {
+            let live = self.live.as_mut().expect("checked");
+            live.producer.arm_control_requery(before, after);
+        }
+    }
+
     /// Open the ports the evaluated score asks to listen to, and close the
     /// ones it stopped asking for.
     ///

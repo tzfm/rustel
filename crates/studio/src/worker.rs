@@ -253,6 +253,9 @@ enum EngineCommand {
     /// The orchestra switch of the permissions page, after the player
     /// flipped it.
     SetCsound(bool),
+    /// The `ws://` addresses of the permissions page, after the player
+    /// changed them.
+    SetWebSocketAddresses(Vec<String>),
     /// What the performer can reach without a wait: the tabs whose sounds
     /// no memory policy may drop, and those kept by recency.
     SetLiveMaterial(super::engine::LiveMaterial),
@@ -837,6 +840,14 @@ impl StudioWorker {
             && self
                 .commands
                 .try_send(EngineCommand::SetCsound(allowed))
+                .is_ok()
+    }
+
+    pub fn try_set_websocket_addresses(&self, addresses: Vec<String>) -> bool {
+        !self.shutdown_requested.load(Ordering::Acquire)
+            && self
+                .commands
+                .try_send(EngineCommand::SetWebSocketAddresses(addresses))
                 .is_ok()
     }
 
@@ -1906,6 +1917,10 @@ fn process_command(
         }
         EngineCommand::SetCsound(allowed) => {
             engine.set_csound(allowed);
+            false
+        }
+        EngineCommand::SetWebSocketAddresses(addresses) => {
+            engine.set_websocket_addresses(&addresses);
             false
         }
         EngineCommand::SetLiveMaterial(material) => {

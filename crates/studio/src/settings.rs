@@ -4923,6 +4923,14 @@ pub enum PermissionRow {
     /// read, as the page shows it. `fixed` when `--allow-local-samples`
     /// named one for the run.
     LocalFolder { folder: Option<String>, fixed: bool },
+    /// A `ws://` address that `websocket(url)` may connect to, as
+    /// `--allow-websocket` allows one. `fixed` when the command line named it
+    /// for the run.
+    WebSocket {
+        address: String,
+        allowed: bool,
+        fixed: bool,
+    },
     /// The native orchestra switch. It lasts one studio run: the studio
     /// does not keep it, and the next start turns it on.
     Csound { allowed: bool },
@@ -4934,19 +4942,24 @@ impl PermissionRow {
         match self {
             Self::Origin { allowed, .. }
             | Self::Source { allowed, .. }
+            | Self::WebSocket { allowed, .. }
             | Self::Csound { allowed } => *allowed,
             Self::LocalFolder { folder, fixed } => *fixed || folder.is_some(),
         }
     }
 
-    /// Whether `other` is this row, on or off: a source or an origin moves
-    /// between the allowed and the refused, and the selection follows it.
+    /// Whether `other` is this row, on or off: a source, address or origin
+    /// moves between the allowed and the refused, and the selection follows it.
     pub fn is_same_row(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Origin { origin, .. }, Self::Origin { origin: other, .. })
-            | (Self::Source { rule: origin, .. }, Self::Source { rule: other, .. }) => {
-                origin == other
-            }
+            | (Self::Source { rule: origin, .. }, Self::Source { rule: other, .. })
+            | (
+                Self::WebSocket {
+                    address: origin, ..
+                },
+                Self::WebSocket { address: other, .. },
+            ) => origin == other,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }

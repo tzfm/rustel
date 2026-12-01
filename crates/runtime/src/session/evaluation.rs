@@ -848,6 +848,11 @@ impl Session {
             .as_ref()
             .unwrap_or(&DEFAULT_SCORE_TRANSPILE_OPTIONS);
         let program = read.as_ref().map(|read| &read.program);
+        if self.websocket_hub.is_none()
+            && (read.is_none() || self.js.script_engine_started() || source.contains("websocket"))
+        {
+            self.ensure_websocket_bus();
+        }
         let evaluated = match seed {
             Some((settings, _, _)) => self
                 .js

@@ -250,15 +250,18 @@ impl App {
         self.send_sample_memory();
         self.send_import_origins();
         self.send_sample_grants();
+        self.send_websocket_addresses();
         self.send_csound();
         self.send_owed_lookups();
         self.note_refused_samples();
+        self.note_refused_websockets();
         // A permit that unblocked a refused update re-runs it here, once
         // the sends above have put the permission in the engine's hands -
         // a re-run ahead of them would be refused by the old state.
         let permits_in_force = !self.csound_owed
             && !self.import_origins_owed
             && !self.sample_grants_owed
+            && !self.websocket_addresses_owed
             && self.sample_grants_in_force();
         if self.refused_update_owed && permits_in_force {
             self.refused_update_owed = false;

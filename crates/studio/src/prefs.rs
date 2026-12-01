@@ -388,6 +388,10 @@ pub struct StudioPrefs {
     /// `--allow-local-samples` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_sample_root: Option<String>,
+    /// The `ws://` addresses the player allows for `websocket(url)`, as
+    /// `--allow-websocket` does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub websocket_addresses: Vec<String>,
     /// What an imported bank was renamed to, by the name it arrived under.
     /// An overlay: the files are untouched, and removing the entry brings
     /// the old name back.

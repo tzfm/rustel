@@ -64,6 +64,7 @@ use crate::producer::{ProducerPhase, ProducerTurnRecord};
 use crate::render::{RenderFormat, write_onset_dump_until, write_silent_wav};
 use crate::samples::ScoreSampleAccess;
 use crate::score_import::ScoreImportAccess;
+use crate::websocket::ScoreWebSocketAccess;
 
 const DEFAULT_CPS: f64 = 0.5;
 /// The scheduling horizon a fresh session keeps ahead of the clock, in seconds.
@@ -560,6 +561,9 @@ pub struct SessionConfig {
     pub score_osc_access: ScoreOscAccess,
     #[cfg(feature = "mqtt")]
     pub score_mqtt_access: ScoreMqttAccess,
+    /// `ws://` addresses that score `websocket(url)` calls may connect to.
+    /// Empty by default.
+    pub score_websocket_access: ScoreWebSocketAccess,
     /// The host's pointer, which the score's `mousex` and `mousey` read.
     /// Without one they read 0.
     pub pointer: Option<Pointer>,
@@ -583,6 +587,7 @@ impl Default for SessionConfig {
             score_osc_access: ScoreOscAccess::loopback_only(),
             #[cfg(feature = "mqtt")]
             score_mqtt_access: ScoreMqttAccess::loopback_only(),
+            score_websocket_access: ScoreWebSocketAccess::denied(),
             pointer: None,
             held_keys: None,
         }
@@ -649,6 +654,12 @@ impl SessionConfig {
     #[cfg(feature = "mqtt")]
     pub fn with_score_mqtt_access(mut self, access: ScoreMqttAccess) -> Self {
         self.score_mqtt_access = access;
+        self
+    }
+
+    /// Grant `ws://` addresses for `websocket(url)`.
+    pub fn with_score_websocket_access(mut self, access: ScoreWebSocketAccess) -> Self {
+        self.score_websocket_access = access;
         self
     }
 
@@ -1168,6 +1179,9 @@ pub struct Session {
     /// The orchestra store of this session, made at the first use: a score
     /// with no orchestra pays for none.
     csound: OnceCell<crate::csound::State>,
+    /// Lazy WebSocket hub behind `websocket(url)`, allocated only when a
+    /// score or setup needs JS bindings or `websocket(...)`.
+    websocket_hub: Option<Arc<crate::websocket::WebSocketHub>>,
     /// The text of each imported script, by the specifier that names it. A
     /// script is fetched once and runs again in a rebuilt realm.
     import_sources: std::collections::BTreeMap<String, Arc<str>>,
@@ -1450,6 +1464,7 @@ impl Session {
             samples: None,
             default_samples_on_demand: false,
             csound: OnceCell::new(),
+            websocket_hub: None,
             import_sources: std::collections::BTreeMap::new(),
             import_errors: std::collections::BTreeMap::new(),
             direct_diagnostic_logging: rustel_voice::default_direct_diagnostic_logging(),
@@ -1805,6 +1820,26 @@ impl Session {
         self.config.score_sample_access = access;
         self.sync_sample_duration_lookup();
         self.sync_soundfont_loader();
+    }
+
+    /// Replace the `ws://` addresses that `websocket(url)` may connect to.
+    /// Revoked connections close immediately; newly allowed addresses already
+    /// named by the active score connect right away.
+    pub fn set_score_websocket_access(&mut self, mut access: ScoreWebSocketAccess) {
+        if self.websocket_hub.is_some() {
+            access.enable_refused_tracking();
+        }
+        if let Some(hub) = &self.websocket_hub {
+            hub.set_access(access.clone());
+        }
+        self.config.score_websocket_access = access;
+    }
+
+    /// Monotonic counter incremented whenever a WebSocket message updates a
+    /// live value or a revoked socket clears its value. Zero until a score
+    /// uses `websocket(url)`.
+    pub fn websocket_changes(&self) -> u64 {
+        self.websocket_hub.as_ref().map_or(0, |hub| hub.changes())
     }
 
     pub fn csound_snapshot(&self) -> crate::CsoundSnapshot {

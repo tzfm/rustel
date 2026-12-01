@@ -1579,6 +1579,10 @@ struct SampleAccessArgs {
     #[cfg(feature = "mqtt")]
     #[arg(long = "allow-mqtt-host", value_name = "IP")]
     mqtt_hosts: Vec<String>,
+    /// Permit `websocket(url)` connections to this ws:// address (or origin
+    /// prefix). Repeatable. By default all WebSocket connections are off.
+    #[arg(long = "allow-websocket", value_name = "URL")]
+    websocket_addresses: Vec<String>,
 }
 
 fn with_sample_access(
@@ -1634,6 +1638,12 @@ fn with_sample_access(
                 .map_err(RuntimeError::Message)?;
         }
         config.score_mqtt_access = mqtt_access;
+    }
+    for address in &args.websocket_addresses {
+        config
+            .score_websocket_access
+            .permit_address(address)
+            .map_err(RuntimeError::Message)?;
     }
     Ok(config)
 }

@@ -251,12 +251,28 @@ impl Session {
         Ok(Some((generation_before, generation_after)))
     }
 
+    /// Attach the lazy WebSocket hub once, when JavaScript or `websocket()`
+    /// is about to run. Native-only scores never allocate it.
+    pub(super) fn ensure_websocket_bus(&mut self) {
+        if self.websocket_hub.is_some() {
+            return;
+        }
+        self.config.score_websocket_access.enable_refused_tracking();
+        let hub = crate::websocket::WebSocketHub::new(self.config.score_websocket_access.clone());
+        let provider: Arc<dyn rustel_core::host_value::WebSocketProvider> =
+            Arc::clone(&hub) as Arc<dyn rustel_core::host_value::WebSocketProvider>;
+        self.js
+            .set_websocket_bus(Some(rustel_core::host_value::WebSocketBus::new(provider)));
+        self.websocket_hub = Some(hub);
+    }
+
     /// Install the score surface, once. A score the native tier evaluates
     /// needs none, so score evaluation installs it only when JavaScript
     /// runs. See `JsRuntime::ensure_surface`.
     pub(super) fn ensure_bindings(&mut self) -> Result<(), RuntimeError> {
         self.sync_sample_duration_lookup();
         self.sync_soundfont_loader();
+        self.ensure_websocket_bus();
         self.js.ensure_surface().map_err(RuntimeError::Js)
     }
 

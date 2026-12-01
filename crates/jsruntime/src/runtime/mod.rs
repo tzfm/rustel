@@ -457,6 +457,9 @@ pub struct JsRuntime {
     pub(super) last_good_timeline: RefCell<Option<BTreeMap<String, Fraction>>>,
     /// The host's pointer that `mousex` and `mousey` read, if it has one.
     pub(super) pointer: Option<rustel_core::host_value::Pointer>,
+    /// Shared slot for the host's WebSocket provider behind `websocket(url)`.
+    pub(super) websocket_bus:
+        OnceCell<Arc<std::sync::RwLock<Option<rustel_core::host_value::WebSocketBus>>>>,
     /// Whether score JavaScript may have run since the last check for a
     /// native panic it caught. See [`JsRuntime::raise_caught_native_panic`].
     pub(super) script_may_have_run: Cell<bool>,

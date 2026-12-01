@@ -562,6 +562,10 @@ fn run_once(mut options: StudioOptions) -> Result<Session, RuntimeError> {
         .session
         .held_keys
         .get_or_insert_with(Default::default);
+    options
+        .session
+        .score_websocket_access
+        .enable_refused_tracking();
     let starter = if options.mini {
         DEFAULT_MINI_SCORE
     } else {
@@ -662,6 +666,7 @@ fn run_once(mut options: StudioOptions) -> Result<Session, RuntimeError> {
             unused_sample_idle: sample_settings.unused_sample_idle.duration(),
             import_origins: prefs.import_origins.clone(),
             sample_grants: prefs.sample_grants(),
+            websocket_addresses: prefs.websocket_addresses.clone(),
             // `csound_allowed` stays at its default: on, because an
             // installed Csound library is the studio's opt-in. The
             // permissions page takes it back for a run, and the one-shot
@@ -1316,6 +1321,11 @@ struct App {
     /// Folders the engine refused a score's samples or media from in this
     /// studio, oldest first.
     blocked_samples: Vec<String>,
+    /// `ws://` addresses refused by the engine in this studio, oldest first.
+    blocked_websockets: Vec<String>,
+    /// The permissions page's WebSocket list changed and the engine does not
+    /// have it yet.
+    websocket_addresses_owed: bool,
     /// A score asked for `local:` files with no folder chosen, so the
     /// permissions page shows the folder row.
     local_files_asked: bool,
@@ -1943,6 +1953,8 @@ impl App {
             csound_owed: false,
             import_origins_owed: false,
             blocked_samples: Vec::new(),
+            blocked_websockets: Vec::new(),
+            websocket_addresses_owed: false,
             local_files_asked: false,
             editing_source: None,
             lookups_owed: Vec::new(),
@@ -3075,6 +3087,11 @@ mod tests {
                 memory_clipboard: true,
                 ..StudioOptions::default()
             };
+            let mut options = options;
+            options
+                .session
+                .score_websocket_access
+                .enable_refused_tracking();
             let theme = Theme::resolve(None).expect("theme");
             let worker = StudioWorker::spawn(
                 StudioConfig {

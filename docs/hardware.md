@@ -316,6 +316,41 @@ Use an enumerated USB-serial adapter. On Windows, a com0com pair works if
 its ports appear in the system list. Read the peer port at the same baud.
 Pseudo-terminal paths from `socat` are not accepted on Linux or macOS.
 
+## WebSocket input
+
+`websocket(url)` connects to a `ws://` WebSocket server and turns the latest
+JSON message into a continuous pattern:
+
+```javascript
+const sensor = websocket('ws://127.0.0.1:8080')
+$: s("sawtooth").note("c3 e3 g3").lpf(sensor.fmap(m => m.cutoff ?? 800))
+```
+
+Before the server sends valid JSON, the pattern reads `{}`. Malformed JSON
+leaves the previous value in place. When the server disconnects, rustel retries
+with an increasing delay.
+
+WebSocket connections are off by default. Allow each address on the command
+line with `--allow-websocket`:
+
+```sh
+rustel play song.strudel --allow-websocket ws://127.0.0.1:8080
+rustel studio song.strudel --allow-websocket ws://192.168.1.25:8080
+```
+
+Repeat `--allow-websocket` for multiple servers. Allowing an origin such as
+`ws://127.0.0.1:8080` also allows paths under it such as
+`ws://127.0.0.1:8080/sensor`.
+
+In Studio, a refused address appears on the Permissions page of Settings as a
+`socket` row turned off. Press Enter or Space on that row to connect right away
+and save the address. Press Space again to disconnect and reset the pattern
+back to `{}`.
+
+Only `ws://` is supported. Messages are capped at 64 KiB and 32 levels of
+nesting, and a session holds at most 8 active WebSocket connections. Offline
+bounces in Studio do not open WebSocket connections.
+
 ## Output latency
 
 If sound crackles, increase **audio out latency** in Settings ▸ advanced,
@@ -439,6 +474,8 @@ The default build and the release binaries include the `midi` and `serial`
 features. With these features, live scores can access the MIDI and serial
 ports visible to the user without a separate grant. Play only scores that you
 trust with those devices, or use a build without these features. Non-loopback
-OSC and MQTT destinations always need `--allow-osc-host` or `--allow-mqtt-host`.
+OSC and MQTT destinations always need `--allow-osc-host` or `--allow-mqtt-host`,
+and `websocket(url)` always needs `--allow-websocket` or a grant in Studio
+Settings.
 These routes do not provide general JavaScript device, socket, or filesystem
 access. See [SECURITY.md](../SECURITY.md).

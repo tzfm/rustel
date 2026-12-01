@@ -61,6 +61,7 @@ impl JsRuntime {
             last_good_active: RefCell::new(None),
             last_good_timeline: RefCell::new(None),
             pointer,
+            websocket_bus: OnceCell::new(),
             script_may_have_run: Cell::new(true),
             lane_tagging: Cell::new(false),
             sample_duration_lookup_init: RefCell::new(None),
@@ -512,6 +513,19 @@ impl JsRuntime {
         seed: &rustel_core::settings::RuntimeSettings,
     ) -> rustel_core::settings::RuntimeSettings {
         self.core_settings.detached_from(seed)
+    }
+
+    /// Attach or detach the WebSocket provider used by `websocket(url)`.
+    pub fn set_websocket_bus(&self, bus: Option<rustel_core::host_value::WebSocketBus>) {
+        if bus.is_none() && self.websocket_bus.get().is_none() {
+            return;
+        }
+        let slot = self
+            .websocket_bus
+            .get_or_init(|| Arc::new(std::sync::RwLock::new(None)));
+        *slot
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = bus;
     }
 
     /// Take over `bus` as this realm's MIDI input bus, with its ports and

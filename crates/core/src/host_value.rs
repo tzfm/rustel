@@ -344,6 +344,40 @@ impl fmt::Debug for HeldKeys {
     }
 }
 
+/// Host-owned WebSocket JSON input bridge behind `websocket(url)`.
+pub trait WebSocketProvider: Send + Sync + 'static {
+    /// Ask the host to connect to `url` if its access policy permits it.
+    /// Returns the canonical address key on valid `ws://` URLs (even when
+    /// currently denied by policy; refusal is recorded rather than thrown).
+    fn request(&self, url: &str) -> Result<String, String>;
+    /// Latest parsed JSON message received for canonical `url`, or `{}`.
+    fn latest(&self, canonical_url: &str) -> Value;
+}
+
+/// Shared handle to the host's [`WebSocketProvider`].
+#[derive(Clone)]
+pub struct WebSocketBus(Arc<dyn WebSocketProvider>);
+
+impl WebSocketBus {
+    pub fn new(provider: Arc<dyn WebSocketProvider>) -> Self {
+        Self(provider)
+    }
+
+    pub fn request(&self, url: &str) -> Result<String, String> {
+        self.0.request(url)
+    }
+
+    pub fn latest(&self, canonical_url: &str) -> Value {
+        self.0.latest(canonical_url)
+    }
+}
+
+impl fmt::Debug for WebSocketBus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WebSocketBus(..)")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

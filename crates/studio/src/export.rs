@@ -679,7 +679,8 @@ pub(super) fn session_config(
             import_origins,
             csound_allowed,
         ))
-        .with_score_sample_access(super::engine::sample_access(default, sample_grants));
+        .with_score_sample_access(super::engine::sample_access(default, sample_grants))
+        .with_score_websocket_access(rustel_runtime::ScoreWebSocketAccess::denied());
     config.pointer = None;
     config
 }

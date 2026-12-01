@@ -207,6 +207,29 @@ permitted by default. Any other IP literal requires `--allow-mqtt-host <IP>`
 (or `SessionConfig::score_mqtt_access`). Hostnames other than `localhost`,
 non-unicast addresses, embedded URL credentials, and TLS schemes are refused.
 
+## WebSocket input
+
+`websocket(url)` is a host-mediated RFC 6455 client, not a JavaScript socket.
+All WebSocket connections are off by default. Evaluating a score never opens an
+outbound socket unless the host explicitly permits that `ws://` address:
+
+```sh
+rustel play song.strudel --allow-websocket ws://127.0.0.1:8080
+```
+
+Repeat `--allow-websocket` once per address or origin prefix. Studio keeps its
+saved addresses on the Permissions page of Settings and adds them to the
+command-line flags. Applications embedding `Session` configure the same policy
+through `SessionConfig::score_websocket_access`.
+
+A refused address records itself for Studio's Permissions page and reads as `{}`
+without opening a connection. Revoking an address in Studio closes the socket
+and clears its value back to `{}`. Only `ws://` URLs without credentials or
+fragments are accepted. Unspecified, multicast, and broadcast IP addresses are
+refused both in the URL and after DNS resolution. Active connections are capped
+at 8 per session, messages at 64 KiB, and parsed JSON at 32 levels of nesting
+and 4,096 values. Offline Studio bounces never open WebSocket connections.
+
 ## MIDI and serial devices
 
 The `midi` and `serial` Cargo features are host-level capabilities. The

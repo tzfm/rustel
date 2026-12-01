@@ -136,7 +136,7 @@ impl Studio {
         })?;
         let theme = Theme::resolve(options.theme.as_deref())
             .map_err(|error| RuntimeError::Message(error.to_string()))?;
-        let studio_options = StudioOptions {
+        let mut studio_options = StudioOptions {
             path: Some(directory.clone()),
             mini: false,
             // As `run_once` does: the session reads the terminal pointer and held keys.
@@ -171,6 +171,11 @@ impl Studio {
             // the environment pins - never in the runner's real home.
             memory_clipboard: true,
         };
+        studio_options
+            .session
+            .score_websocket_access
+            .enable_refused_tracking();
+        let prefs = crate::prefs::StudioPrefs::load();
         let worker = StudioWorker::spawn(
             StudioConfig {
                 output: studio_options.output.clone(),
@@ -190,8 +195,9 @@ impl Studio {
                 // gives it.
                 session: studio_options.session.clone(),
                 // As `run_once` does: the permissions page of the last studio.
-                import_origins: crate::prefs::StudioPrefs::load().import_origins,
-                sample_grants: crate::prefs::StudioPrefs::load().sample_grants(),
+                import_origins: prefs.import_origins.clone(),
+                sample_grants: prefs.sample_grants(),
+                websocket_addresses: prefs.websocket_addresses,
                 ..Default::default()
             },
             #[cfg(feature = "hydra")]

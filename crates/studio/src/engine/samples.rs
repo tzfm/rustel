@@ -421,6 +421,18 @@ impl StudioEngine {
         ));
     }
 
+    /// Replace the `ws://` addresses permitted by the permissions page.
+    /// Revoked connections close immediately and newly permitted addresses
+    /// already requested by the score connect right away.
+    pub fn set_websocket_addresses(&mut self, addresses: &[String]) {
+        self.config.websocket_addresses = addresses.to_vec();
+        self.session.set_score_websocket_access(websocket_access(
+            &self.config.session,
+            &self.config.websocket_addresses,
+        ));
+        self.hear_websocket_now();
+    }
+
     /// Preview RAM policy from the settings sheet. Zero budget means no
     /// ceiling; zero idle means unused samples are never dropped by time.
     pub fn set_sample_memory_policy(&mut self, budget_bytes: usize, idle: Duration) {

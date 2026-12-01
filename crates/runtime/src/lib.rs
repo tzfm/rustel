@@ -98,6 +98,8 @@ pub mod video;
 #[cfg(feature = "vst")]
 pub mod vst;
 mod watch;
+/// Permission-gated WebSocket JSON input behind `websocket(url)`.
+pub mod websocket;
 
 pub use capabilities::{
     AccelerationPreference, AccelerationPreferenceParseError, AudioHost, AudioInputFacts,
@@ -200,6 +202,9 @@ pub use watch::{
     FileWatch, MAX_WATCH_SOURCE_BYTES, ReloadEvent, ReloadStatus, WatchLanguage, WatchPoll,
     WatchTarget,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use websocket::WebSocketTestServer;
+pub use websocket::{ScoreWebSocketAccess, canonicalize_websocket_address};
 
 /// Bundle `score` with only the built-in extension and user prebake statements
 /// it directly or transitively references.
