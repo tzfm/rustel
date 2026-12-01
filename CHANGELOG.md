@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Sound changes
+
+- Changed: `ftype(1)` selects the ladder filter. The ladder replaces only the low-pass; `hpf` and `bpf` keep one biquad stage.
+
 ## v0.1.11
 
 - Faster audio DSP rendering, reverb impulse generation, and filter/supersaw paths with lower memory use (~8 MiB less RAM).

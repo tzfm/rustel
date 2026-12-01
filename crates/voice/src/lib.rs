@@ -1841,6 +1841,14 @@ mod tests {
         );
         assert!(two[2].is_none(), "only two stages were named");
 
+        // A stage that names no ftype takes the voice's; its own ftype wins.
+        let models = stages(
+            r#"{"s": "sine", "ftype": 1, "FX": [{"cutoff": 500}, {"hcutoff": 80, "ftype": "24db"}]}"#,
+        );
+        let model = |index: usize| models[index].as_ref().map(|stage| stage.filters.stages);
+        assert_eq!(model(0), Some(rustel_audio::FilterStages::Ladder));
+        assert_eq!(model(1), Some(rustel_audio::FilterStages::Two));
+
         // Past the capacity a stage is dropped with a log, never silently
         // folded into another one.
         let many = stages(
@@ -2923,7 +2931,7 @@ fn resolve_voice_at(
                 velocity: checked_f32(velocity, "velocity")?,
                 postgain: checked_f32(postgain, "postgain")?,
                 pan,
-                filters: filter_controls(object)?,
+                filters: filter_controls(object, None)?,
                 distort,
                 limit,
                 delay,
@@ -7039,9 +7047,10 @@ fn kabel_controls(
 }
 
 /// One `.FX(...)` stage - a complete per-voice effects chain per entry of
-/// `FX`.
+/// `FX`. A stage that names no `ftype` takes `voice_ftype`.
 fn fx_stage_controls(
     object: &serde_json::Map<String, serde_json::Value>,
+    voice_ftype: Option<&serde_json::Value>,
     target_time: f64,
     musical_time: f64,
     cps: f64,
@@ -7061,7 +7070,7 @@ fn fx_stage_controls(
     Ok(rustel_audio::FxStage {
         kabel: kabel_controls(object, target_time, target_time, target_time)?,
         gain: checked_f32(gain, "gain")?,
-        filters: filter_controls(object)?,
+        filters: filter_controls(object, voice_ftype)?,
         stretch: optional_f64(object.get("stretch"), "stretch")?
             .map(|v| checked_f32(v, "stretch"))
             .transpose()?,
@@ -7130,6 +7139,7 @@ fn fx_stages(
         }
         stages[index] = Some(fx_stage_controls(
             entry,
+            object.get("ftype"),
             target_time,
             musical_time,
             cps,
@@ -7139,13 +7149,16 @@ fn fx_stages(
     Ok(stages)
 }
 
+/// The filter sections `object` names. An `object` that names no `ftype`
+/// takes `inherited_ftype`, which is the voice's own for an `.FX()` stage.
 fn filter_controls(
     object: &serde_json::Map<String, serde_json::Value>,
+    inherited_ftype: Option<&serde_json::Value>,
 ) -> Result<rustel_audio::FilterControls, String> {
     let lowpass = static_filter(object, "cutoff", "resonance")?;
     let highpass = static_filter(object, "hcutoff", "hresonance")?;
     let bandpass = static_filter(object, "bandf", "bandq")?;
-    let model = match object.get("ftype") {
+    let model = match object.get("ftype").or(inherited_ftype) {
         None => Some(rustel_audio::FilterStages::One),
         Some(serde_json::Value::String(model)) if model == "12db" => {
             Some(rustel_audio::FilterStages::One)
