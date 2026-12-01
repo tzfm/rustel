@@ -2897,7 +2897,26 @@ impl ScalarBackend {
                     e.onset_frame
                 };
             if graph_start_frame < end {
-                if let Some(update) = e.controls.group_update {
+                if let Some(mut update) = e.controls.group_update {
+                    // As for a note, the last move of a slider wins over the
+                    // value of the query.
+                    let bindings = e.controls.live_controls;
+                    if bindings != [0; 4] {
+                        let values = [
+                            &mut update.gain,
+                            &mut update.cutoff_hz,
+                            &mut update.resonance,
+                            &mut update.fm_index,
+                        ];
+                        for (value, binding) in values.into_iter().zip(bindings) {
+                            let moved = live_control_targets
+                                .iter()
+                                .find(|target| target.binding == binding);
+                            if let (Some(value), Some(target)) = (value, moved) {
+                                *value = target.value;
+                            }
+                        }
+                    }
                     let mut accepted = true;
                     if let Some(group) = e.controls.group {
                         let change = GroupChange {
@@ -2906,6 +2925,7 @@ impl ScalarBackend {
                             group,
                             preview_epoch: e.controls.preview_epoch,
                             update,
+                            bindings,
                         };
                         // Each note of a chord makes the same update.
                         let first = group_changes.partition_point(|held| held.frame < change.frame);
@@ -5119,7 +5139,11 @@ impl ScalarBackend {
                                             && change.preview_epoch == v.preview_epoch
                                             && change.musical >= v.musical
                                         {
-                                            v.update_group(change.update, sample_rate);
+                                            v.update_group(
+                                                change.update,
+                                                change.bindings,
+                                                sample_rate,
+                                            );
                                         }
                                     }
                                 }

@@ -60,6 +60,23 @@ fn the_notes_take_the_first_values_and_each_step_makes_an_update() {
     });
 }
 
+/// The slots of a live control: gain, cutoff, resonance and FM index.
+#[test]
+fn a_slider_in_the_modulator_stays_bound_in_the_note_and_the_updates() {
+    on_score_thread(|| {
+        let haps =
+            session("$: note(60).group(1).groupmod(lpf(slider(400, 100, 1000)).fast(2)).lpq(2)")
+                .query(Fraction::ZERO, Fraction::ONE)
+                .expect("query");
+        let bound: Vec<[bool; 4]> = haps
+            .iter()
+            .filter(|hap| hap.has_onset())
+            .map(|hap| hap.live_controls().map(|binding| binding != 0))
+            .collect();
+        assert_eq!(bound, [[false, true, false, false]; 3]);
+    });
+}
+
 #[test]
 fn an_update_repeats_no_log_line_of_its_note() {
     on_score_thread(|| {

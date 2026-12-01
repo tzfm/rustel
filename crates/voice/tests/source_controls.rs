@@ -647,6 +647,12 @@ fn drive_requires_a_ladder_lowpass() {
 }
 
 #[test]
+fn a_group_update_keeps_its_time_with_stretch() {
+    let update = json!({"gain": 0.5, "dough": "update_group", "group": 1, "stretch": 1});
+    assert_eq!(resolve(&update, 1.0, 1.0).onset_frame, 8_000);
+}
+
+#[test]
 fn a_numeric_ftype_wraps_through_12db_ladder_and_24db() {
     for (number, model) in [
         (json!(0), "12db"),

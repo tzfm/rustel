@@ -1686,6 +1686,9 @@ struct GroupChange {
     /// A preview and the score never change each other.
     preview_epoch: u64,
     update: crate::backend::GroupUpdate,
+    /// The slider of each value, in the order of
+    /// [`OscillatorControls::live_controls`](crate::OscillatorControls).
+    bindings: [u64; 4],
 }
 
 /// Group updates that one render holds without an allocation.

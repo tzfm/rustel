@@ -3080,7 +3080,10 @@ fn resolve_voice_at(
     // reference's does. Separate `.FX()` stretch stages keep their delay.
     // A compensated onset before the render begins starts at `floor`.
     let source_time = target_time;
-    let target_time = if value.get("stretch").is_some_and(|value| !value.is_null()) {
+    // A group update acts after the stage, so it keeps its time.
+    let target_time = if controls.group_update.is_none()
+        && value.get("stretch").is_some_and(|value| !value.is_null())
+    {
         let lag_secs =
             f64::from(rustel_audio::stretch::QUANTUM_LAG_FRAMES) / f64::from(sample_rate);
         (target_time - STRETCH_LATENCY_SECS - lag_secs).max(floor)
@@ -7185,11 +7188,13 @@ fn group_update(
             .map(|value| checked_f32(value, name))
             .transpose()
     };
-    for name in object.keys() {
+    // `groupmod` puts the controls of its modulator before `dough`. The ones
+    // after it are for the whole chain, and the note has them already.
+    for name in object.keys().take_while(|name| *name != "dough") {
         if !name.starts_with("__")
             && !matches!(
                 name.as_str(),
-                "dough" | "group" | "gain" | "cutoff" | "resonance" | "fmi"
+                "group" | "gain" | "cutoff" | "resonance" | "fmi"
             )
         {
             let message = format!(

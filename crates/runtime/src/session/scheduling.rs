@@ -1731,8 +1731,9 @@ impl Session {
         // did before this check: a note that renders or goes out on an
         // external route (an invalid voice beside it is skipped, as in
         // steady state), silence, rests longer than the look-ahead, and
-        // samples still loading.
-        if replaces_score && onsets.is_empty() && !self.has_pending_external_output() {
+        // samples still loading. An update of `groupmod` is no note.
+        let no_note_onset = onsets.iter().all(|onset| onset.is_group_update());
+        if replaces_score && no_note_onset && !self.has_pending_external_output() {
             match self.replacement_renders_ahead(now, sample_rate, lookup) {
                 ReplacementLookAhead::InvalidControl {
                     message,
@@ -2501,6 +2502,27 @@ mod tests {
                     assert_refused_candidate(&mut session, &mut producer, &output, candidate);
                 }
             }
+        }
+
+        /// A first window with only `groupmod` updates holds no note either.
+        #[test]
+        fn a_first_window_of_group_updates_is_judged_on_the_notes_ahead() {
+            let (mut session, mut producer, output) = confirmed_score();
+            let cycle = session.scheduled_to_cycle().floor().max(0.0) as usize;
+            let horizon = REPLACEMENT_LOOK_AHEAD_CYCLES as usize;
+            // As above, with a held note under `now` for the updates.
+            let lanes = (0..horizon)
+                .map(|lane| match (lane + horizon - cycle % horizon) % horizon {
+                    1 => rustel_core::silence(),
+                    _ => voice("unknown-test-sample", 1.0),
+                })
+                .collect();
+            let gain = pure(Value::object([("gain".into(), Value::F64(0.5))]));
+            let candidate = rustel_core::combinators::group_mod(
+                &rustel_core::slowcat(lanes),
+                &gain.fast(Fraction::int(64)),
+            );
+            assert_refused_candidate(&mut session, &mut producer, &output, candidate);
         }
 
         #[test]

@@ -225,6 +225,53 @@ fn the_newest_values_win() {
     assert_eq!(outputs[0], outputs[1]);
 }
 
+/// A slider that moves while an update waits sets the value of the update.
+/// An update from a number takes the control off the slider.
+#[test]
+fn a_waiting_update_takes_the_last_move_of_its_slider() {
+    let _serial = SERIAL.lock().unwrap_or_else(|held| held.into_inner());
+    const SLIDER: u64 = 7;
+    let bound = |mut event: OnsetEvent| {
+        event.controls.live_controls[0] = SLIDER;
+        event
+    };
+    let level = |step: OnsetEvent, moves: &[(usize, f32)]| {
+        let mut backend = ScalarBackend::prepared(RATE, 16).expect("the backend prepares");
+        for event in [bound(note(Some(1.0), 0, PLAIN)), step] {
+            assert!(backend.try_note_prepared(event.into_prepared()));
+        }
+        let mut output = vec![0.0; 512];
+        let mut peak = 0.0f32;
+        for block in 0..80 {
+            if let Some((_, value)) = moves.iter().find(|(at, _)| *at == block) {
+                backend.set_live_control(rustel_audio::live_control::LiveControlUpdate {
+                    binding: SLIDER,
+                    value: *value,
+                    smooth: false,
+                });
+            }
+            backend.process_block(&mut output, 256);
+            if block >= 70 {
+                peak = output.iter().fold(peak, |peak, at| peak.max(at.abs()));
+            }
+        }
+        peak
+    };
+    let near = |found: f32, gain: f32| {
+        let steady = level(update(2.0, CHANGE, GroupUpdate::default()), &[(0, 0.8)]);
+        assert!(
+            (found - steady * gain / 0.8).abs() < 1e-3,
+            "{found} is not a gain of {gain}"
+        );
+    };
+    // `CHANGE` is in block 37.
+    near(
+        level(bound(update(1.0, CHANGE, gain(0.8))), &[(10, 0.2)]),
+        0.2,
+    );
+    near(level(update(1.0, CHANGE, gain(0.4)), &[(50, 0.2)]), 0.4);
+}
+
 #[test]
 fn waiting_updates_take_no_voice_from_a_note() {
     let _serial = SERIAL.lock().unwrap_or_else(|held| held.into_inner());

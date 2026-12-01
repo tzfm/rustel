@@ -281,22 +281,17 @@ pub fn group_mod<P: PatOps>(pat: &P, modulator: &P) -> P {
     let notes = compose(pat, modulator, ComposeOp::Set, Alignment::In);
     // A log line or a visual before `groupmod` is for the notes only.
     let voices = pat.map_haps_native_static(|hap| Some(hap.clone().without_outputs()));
-    let updates = modulator.outer_bind(move |controls| {
-        let mut update = match controls {
-            Value::Object(controls) => controls.clone(),
-            _ => Default::default(),
-        };
-        update.insert("dough".into(), Value::Str("update_group".into()));
-        voices.fmap(move |note| {
-            let mut update = update.clone();
-            if let Value::Object(note) = note
-                && let Some(group) = note.get("group")
-            {
-                update.insert("group".into(), group.clone());
-            }
-            Value::Object(update)
-        })
+    let groups = voices.fmap(|note| {
+        let mut marks = vec![("dough".into(), Value::Str("update_group".into()))];
+        if let Value::Object(note) = note
+            && let Some(group) = note.get("group")
+        {
+            marks.push(("group".into(), group.clone()));
+        }
+        Value::object(marks)
     });
+    // A slider in the modulator stays bound to its control in the update.
+    let updates = compose(modulator, &groups, ComposeOp::Set, Alignment::In);
     P::pat_stack(vec![notes, updates])
 }
 

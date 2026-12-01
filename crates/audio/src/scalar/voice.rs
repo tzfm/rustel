@@ -87,9 +87,15 @@ impl<K> From<OscillatorControls<K>> for VoiceRenderControls {
 
 impl Voice {
     /// Glides each control `update` names to its new value, so a sounding
-    /// voice never steps.
-    pub(super) fn update_group(&mut self, update: crate::backend::GroupUpdate, sample_rate: u32) {
-        for (ramp, value, octaves) in [
+    /// voice never steps. The control then follows its slider in `bindings`,
+    /// and no other.
+    pub(super) fn update_group(
+        &mut self,
+        update: crate::backend::GroupUpdate,
+        bindings: [u64; 4],
+        sample_rate: u32,
+    ) {
+        let controls = [
             (&mut self.live_gain, update.gain, false),
             (
                 &mut self.live_cutoff,
@@ -100,8 +106,13 @@ impl Voice {
             ),
             (&mut self.live_resonance, update.resonance, false),
             (&mut self.live_fm_index, update.fm_index, false),
-        ] {
+        ];
+        for ((ramp, value, octaves), binding) in controls.into_iter().zip(bindings) {
             if let Some(value) = value {
+                ramp.binding = match binding {
+                    0 => crate::live_control::GROUP_BINDING,
+                    binding => binding,
+                };
                 ramp.glide_to(value, octaves, sample_rate);
             }
         }
