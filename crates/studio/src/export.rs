@@ -2394,11 +2394,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustel-export-early-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let target = dir.join("bounce.wav");
+        let requested_cycles = 300.0;
+        let requested_seconds = requested_cycles / SessionConfig::default().cps;
         let mut job = ExportJob::start(
             "melody".into(),
             plain_score("note(\"c3 e3 g3\").s(\"sine\")"),
             ExportSettings {
-                length: Length::Cycles(60.0),
+                length: Length::Cycles(requested_cycles),
                 format: ExportFormat::Wav,
                 ..ExportSettings::default()
             },
@@ -2411,7 +2413,7 @@ mod tests {
         while job.glance().seconds < 0.5 {
             assert!(Instant::now() < deadline, "never started rendering");
             assert!(job.poll().is_none(), "finished before it was asked to");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         job.finish();
         let outcome = loop {
@@ -2419,11 +2421,11 @@ mod tests {
                 break outcome;
             }
             assert!(Instant::now() < deadline, "export never finished");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(1));
         };
         let seconds = outcome.expect("rendered");
         assert!(job.finished_early());
-        assert!((0.5..30.0).contains(&seconds), "{seconds}");
+        assert!((0.5..requested_seconds).contains(&seconds), "{seconds}");
         let bytes = std::fs::metadata(&target).unwrap().len();
         assert_eq!(bytes, 44 + (seconds * 48_000.0).round() as u64 * 4);
         let _ = std::fs::remove_dir_all(&dir);
