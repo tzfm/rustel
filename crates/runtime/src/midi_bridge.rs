@@ -666,6 +666,7 @@ impl Drop for MidiOpenManager {
 struct PendingMidiBatch {
     generation: u64,
     onset_frame: u64,
+    delay_frames: u64,
     expires_at_frame: Option<u64>,
     messages: Vec<(Instant, rustel_midi::MidiMessage)>,
 }
@@ -686,6 +687,10 @@ struct MidiOutputEntry {
     /// continuity takeover. One deadline covers arbitrarily many rapid slider
     /// generations without retaining an unbounded generation set.
     retain_until_frame: u64,
+    /// The longest delay after its onset frame of any batch submitted here.
+    /// A port that leaves the score stays open for this long after the
+    /// takeover, so that the last delayed notes go out.
+    max_delay_frames: u64,
     retry_at: Instant,
     failure_reported: bool,
     attempts: u64,
@@ -696,9 +701,9 @@ struct RetiringMidiSender {
     completion: rustel_midi::MidiSenderCompletion,
 }
 
-/// A note of the outgoing generation that sounds at its port at a takeover,
-/// from the takeover frame on. The incoming generation plays that onset
-/// again, and this note stands in for its copy.
+/// A note that its port has played at a takeover, with its onset from the
+/// takeover frame on. The incoming generation plays that onset again, and
+/// this note stands in for its copy.
 struct KeptNote {
     /// The name of the port's entry.
     port: String,
@@ -845,6 +850,7 @@ impl MidiOutputs {
                 generations,
                 published: false,
                 retain_until_frame: 0,
+                max_delay_frames: 0,
                 retry_at: now + MIDI_OUTPUT_RETRY_BACKOFF,
                 failure_reported: true,
                 attempts: 0,
@@ -857,6 +863,7 @@ impl MidiOutputs {
             generations,
             published: false,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: now,
             failure_reported: false,
             attempts: 0,
@@ -1029,6 +1036,7 @@ impl MidiOutputs {
                 sender.send_batch_for_generation_with_expiry_at(
                     batch.generation,
                     batch.onset_frame,
+                    batch.delay_frames,
                     batch.expires_at_frame,
                     &batch.messages,
                 );
@@ -1173,6 +1181,20 @@ impl MidiOutputs {
         onset_frame: u64,
         messages: Vec<(Instant, rustel_midi::MidiMessage)>,
     ) -> Result<bool, String> {
+        self.submit_delayed_batch_for_generation_at(generation, port, onset_frame, 0, messages)
+    }
+
+    /// [`Self::submit_batch_for_generation_at`] for a batch that is due
+    /// `delay_frames` after its onset frame. If its onset is before a
+    /// takeover, the batch still goes out for that long after the takeover.
+    pub fn submit_delayed_batch_for_generation_at(
+        &mut self,
+        generation: u64,
+        port: &str,
+        onset_frame: u64,
+        delay_frames: u64,
+        messages: Vec<(Instant, rustel_midi::MidiMessage)>,
+    ) -> Result<bool, String> {
         self.reap_retiring();
         if messages.is_empty() {
             return Ok(false);
@@ -1183,8 +1205,16 @@ impl MidiOutputs {
         if self.kept_note_stands_in(generation, port, onset_frame, &messages) {
             return Ok(true);
         }
-        if let Some(sender) = self.open[index].sender.as_ref() {
-            return Ok(sender.send_batch_for_generation_at(generation, onset_frame, &messages));
+        let entry = &mut self.open[index];
+        entry.max_delay_frames = entry.max_delay_frames.max(delay_frames);
+        if let Some(sender) = entry.sender.as_ref() {
+            return Ok(sender.send_batch_for_generation_with_expiry_at(
+                generation,
+                onset_frame,
+                delay_frames,
+                None,
+                &messages,
+            ));
         }
         if !self.start_open(index)? {
             return Ok(false);
@@ -1195,6 +1225,7 @@ impl MidiOutputs {
             PendingMidiBatch {
                 generation,
                 onset_frame,
+                delay_frames,
                 expires_at_frame: None,
                 messages,
             },
@@ -1300,7 +1331,7 @@ impl MidiOutputs {
     }
 
     fn prune_pending_generation(&mut self, generation: u64, takeover_frame: u64) {
-        let mut marked_expiry = false;
+        let next_expiry = &mut self.next_pending_expiry_frame;
         self.pending.retain(|_, batches| {
             batches.retain_mut(|batch| {
                 if batch.generation != generation {
@@ -1309,23 +1340,17 @@ impl MidiOutputs {
                 if batch.onset_frame >= takeover_frame {
                     return false;
                 }
-                batch.expires_at_frame = Some(
-                    batch
-                        .expires_at_frame
-                        .map_or(takeover_frame, |deadline| deadline.min(takeover_frame)),
-                );
-                marked_expiry = true;
+                let expiry = takeover_frame.saturating_add(batch.delay_frames);
+                let expiry = batch
+                    .expires_at_frame
+                    .map_or(expiry, |known| known.min(expiry));
+                batch.expires_at_frame = Some(expiry);
+                *next_expiry = Some(next_expiry.map_or(expiry, |known| known.min(expiry)));
                 true
             });
             !batches.is_empty()
         });
         self.recount_pending();
-        if marked_expiry {
-            self.next_pending_expiry_frame = Some(
-                self.next_pending_expiry_frame
-                    .map_or(takeover_frame, |known| known.min(takeover_frame)),
-            );
-        }
     }
 
     fn prune_expired_pending(&mut self, current_frame: u64) {
@@ -1371,8 +1396,8 @@ impl MidiOutputs {
         self.prune_generation_reporting_started(generation, frame);
     }
 
-    /// [`Self::prune_generation_from`], with each note the senders keep
-    /// because its batch has started, under the name of its port.
+    /// [`Self::prune_generation_from`], with each note from `frame` on that
+    /// has started, under the name of its port.
     fn prune_generation_reporting_started(
         &mut self,
         generation: u64,
@@ -1441,12 +1466,13 @@ impl MidiOutputs {
     /// generation plays the onsets from `takeover_frame` again. A control
     /// requery can publish after that frame. The port then has the outgoing
     /// note of an onset between the two, and the incoming copy would sound
-    /// it again. So an outgoing note from the takeover frame on stands in
-    /// for its copy if its note-on has started and its note-off is still
-    /// queued when this call runs: the next batch of `next_generation` with
-    /// that note on that port at that onset frame is left out. The note
-    /// keeps its own note-off. A note that has ended by then has no
-    /// stand-in, and its copy goes out.
+    /// it again. A negative latency offset does the same for each onset it
+    /// sends before the flip. So a note from the takeover frame on whose
+    /// note-on has started when this call runs stands in for its copy: the
+    /// next batch of `next_generation` with that note on that port at that
+    /// onset frame is left out. The note keeps its own note-off, and can
+    /// have ended. It can also be of an older generation than
+    /// `previous_generation`, which then left its own copy out.
     ///
     /// A cut starts the score again, and a flip without a takeover frame
     /// starts a new lifetime. Their onsets are not copies: all are sent.
@@ -1486,9 +1512,12 @@ impl MidiOutputs {
             self.kept_notes.extend(
                 started
                     .into_iter()
-                    .filter(|(_, started)| started.onset_frame >= takeover_frame)
+                    .filter(|(_, started)| {
+                        started.generation != next_generation
+                            && started.onset_frame >= takeover_frame
+                    })
                     .filter_map(|(port, started)| {
-                        let (channel, note, _) = note_key(&started.note_off)?;
+                        let (channel, note, _) = note_key(&started.note_on)?;
                         Some(KeptNote {
                             port,
                             incoming: next_generation,
@@ -1498,11 +1527,18 @@ impl MidiOutputs {
                         })
                     }),
             );
+        } else {
+            // A later takeover must not match a note from before the restart.
+            for sender in self.open.iter().filter_map(|entry| entry.sender.as_ref()) {
+                sender.forget_started_except(next_generation);
+            }
         }
         for entry in &mut self.open {
             let was_previous = entry.generations.remove(&previous_generation);
             if was_previous && !entry.published {
-                entry.retain_until_frame = entry.retain_until_frame.max(takeover_frame);
+                entry.retain_until_frame = entry
+                    .retain_until_frame
+                    .max(takeover_frame.saturating_add(entry.max_delay_frames));
             }
         }
         // Do not install an asynchronous result here: this callback runs
@@ -1617,6 +1653,7 @@ impl MidiOutputs {
         for mut entry in std::mem::take(&mut self.open) {
             entry.generations.clear();
             entry.retain_until_frame = 0;
+            entry.max_delay_frames = 0;
             if entry.published {
                 if let Some(sender) = entry.sender.as_ref() {
                     sender.silence_all();
@@ -1731,6 +1768,7 @@ impl MidiOutputs {
             generations: std::collections::BTreeSet::new(),
             published: true,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -2300,6 +2338,7 @@ mod tests {
                     generations: std::collections::BTreeSet::from([1]),
                     published: false,
                     retain_until_frame: 0,
+                    max_delay_frames: 0,
                     retry_at: Instant::now(),
                     failure_reported: false,
                     attempts: 1,
@@ -2347,6 +2386,7 @@ mod tests {
                 generations: std::collections::BTreeSet::from([index as u64 + 10]),
                 published: false,
                 retain_until_frame: 100,
+                max_delay_frames: 0,
                 retry_at: Instant::now(),
                 failure_reported: true,
                 attempts: 1,
@@ -2379,6 +2419,7 @@ mod tests {
             generations: [1].into(),
             published: false,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -2429,6 +2470,7 @@ mod tests {
             generations: std::collections::BTreeSet::from([1]),
             published: false,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -2473,6 +2515,7 @@ mod tests {
             generations: [1].into(),
             published: false,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -2548,6 +2591,86 @@ mod tests {
             "only the first copy of the kept note is left out"
         );
         assert_eq!(payloads(&other), [vec![0x90, 60, 100]]);
+    }
+
+    /// A negative latency offset plays a whole note before its onset frame.
+    /// The note stands in for its copy in every later generation, until a
+    /// cut starts the score again.
+    #[test]
+    fn an_early_note_that_has_ended_plays_once_across_takeovers() {
+        use rustel_audio::TakeoverCut;
+        let capture = rustel_midi::CapturePort::new();
+        let mut outputs = open_over("early", &capture);
+        let now = Instant::now();
+        let submit = |outputs: &mut MidiOutputs, generation| {
+            assert!(
+                outputs
+                    .submit_batch_for_generation_at(
+                        generation,
+                        "early",
+                        200,
+                        note_batch(1, 60, now, now),
+                    )
+                    .expect("batch")
+            );
+        };
+        submit(&mut outputs, 1);
+        wait_for_capture(&capture, 2);
+        outputs.take_over_generation_from(1, 2, 100, 100, TakeoverCut::None);
+        submit(&mut outputs, 2);
+        outputs.take_over_generation_from(2, 3, 150, 150, TakeoverCut::None);
+        submit(&mut outputs, 3);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            payloads(&capture),
+            [vec![0x90, 60, 100], vec![0x80, 60, 0]],
+            "the note plays once"
+        );
+
+        outputs.take_over_generation_from(3, 4, 160, 160, TakeoverCut::AtFlip);
+        submit(&mut outputs, 4);
+        wait_for_capture(&capture, 4);
+        outputs.take_over_generation_from(4, 5, 170, 170, TakeoverCut::None);
+        submit(&mut outputs, 5);
+        submit(&mut outputs, 5);
+        wait_for_capture(&capture, 6);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            capture.messages().len(),
+            6,
+            "the cut forgets the first note, so one copy is left out"
+        );
+    }
+
+    /// A takeover keeps the delayed batch of an earlier onset, and its port,
+    /// until the delay has passed. A batch with no delay expires at once.
+    #[test]
+    fn a_delayed_batch_outlives_the_takeover_by_its_delay() {
+        for (delay, clock, sent) in [(0, 100, false), (50, 149, true), (50, 150, false)] {
+            let capture = rustel_midi::CapturePort::new();
+            let mut outputs = open_over("delayed", &capture);
+            let due = Instant::now() + Duration::from_millis(300);
+            assert!(
+                outputs
+                    .submit_delayed_batch_for_generation_at(
+                        1,
+                        "delayed",
+                        99,
+                        delay,
+                        note_batch(1, 60, due, due),
+                    )
+                    .expect("batch")
+            );
+            outputs.take_over_generation_from(1, 2, 100, 100, rustel_audio::TakeoverCut::None);
+            outputs.sync_generations_at(2, 2, clock);
+            assert_eq!(outputs.open.len(), usize::from(sent), "delay {delay}");
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(
+                payloads(&capture).contains(&vec![0x90, 60, 100]),
+                sent,
+                "delay {delay}, clock {clock}"
+            );
+        }
     }
 
     /// A restart is not a copy of the score it cuts, and a flip without a
@@ -2629,6 +2752,7 @@ mod tests {
             generations: std::collections::BTreeSet::from([1]),
             published: true,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -2686,6 +2810,7 @@ mod tests {
             generations: std::collections::BTreeSet::from([7]),
             published: true,
             retain_until_frame: 96_000,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -2696,6 +2821,7 @@ mod tests {
             generations: std::collections::BTreeSet::from([7]),
             published: false,
             retain_until_frame: 96_000,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -2771,6 +2897,7 @@ mod tests {
             generations: std::collections::BTreeSet::from([1]),
             published: false,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -2821,6 +2948,7 @@ mod tests {
             generations: std::collections::BTreeSet::from([1]),
             published: false,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -2846,6 +2974,7 @@ mod tests {
             generations: std::collections::BTreeSet::from([generation]),
             published: false,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -2880,6 +3009,7 @@ mod tests {
                 generations: std::collections::BTreeSet::new(),
                 published: true,
                 retain_until_frame: 0,
+                max_delay_frames: 0,
                 retry_at: Instant::now(),
                 failure_reported: false,
                 attempts: 0,
@@ -2891,6 +3021,7 @@ mod tests {
             generations: std::collections::BTreeSet::from([1]),
             published: false,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now() + MIDI_OUTPUT_RETRY_BACKOFF,
             failure_reported: true,
             attempts: 1,
@@ -3353,6 +3484,7 @@ mod tests {
             generations: [1].into(),
             published: false,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,
@@ -3536,6 +3668,7 @@ mod tests {
             generations: [1].into(),
             published: false,
             retain_until_frame: 0,
+            max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
             attempts: 1,

@@ -73,6 +73,9 @@ pub struct ClockOut {
     next_tick: i64,
     scheduled_until: Instant,
     last_offset_secs: f64,
+    /// When the last Start, Continue or Stop is due. The next one is never
+    /// due before it, so hardware gets them in the order they were made.
+    transport_due: Instant,
 }
 
 impl ClockOut {
@@ -88,6 +91,7 @@ impl ClockOut {
             next_tick: 0,
             scheduled_until: Instant::now(),
             last_offset_secs: 0.0,
+            transport_due: Instant::now(),
         }
     }
 
@@ -104,7 +108,8 @@ impl ClockOut {
     }
 
     /// Like [`Self::advance`], shifted by `offset_secs` (`-` earlier, `+` later).
-    /// Stop always goes out immediately at `now`.
+    /// Stop goes out at `now`, or right after a delayed Start or Continue
+    /// that is still to come.
     pub fn advance_with_offset(
         &mut self,
         playing: bool,
@@ -123,7 +128,9 @@ impl ClockOut {
                 now + Duration::from_secs_f64(offset_secs)
             } else {
                 now
-            };
+            }
+            .max(self.transport_due);
+            self.transport_due = due;
             let _ = self.sender.send_at(due, message);
             if playing {
                 self.next_tick = (cycle_now * TICKS_PER_CYCLE).ceil() as i64;
@@ -857,5 +864,37 @@ mod tests {
         let before = zero.next_tick;
         zero.advance_with_offset(true, -0.05, 0.5, t0, -0.030);
         assert!(zero.next_tick > before);
+
+        // A Stop before a delayed Start is due, then a Start with no delay:
+        // the hardware gets the three in order.
+        let (mut quick, quick_cap) = open("quick");
+        let now = Instant::now();
+        quick.advance_with_offset(true, 0.0, 0.5, now, 0.1);
+        quick.advance_with_offset(false, 0.0, 0.5, now, 0.1);
+        quick.advance_with_offset(true, 0.0, 0.5, now, 0.0);
+        let transport = || {
+            quick_cap
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, bytes)| bytes.clone())
+                .filter(|bytes| bytes != MidiMessage::clock().as_slice())
+                .collect::<Vec<_>>()
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while transport().len() < 3 {
+            assert!(Instant::now() < deadline, "MIDI capture timed out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            transport(),
+            [
+                MidiMessage::start(),
+                MidiMessage::stop(),
+                MidiMessage::start()
+            ]
+            .map(|message| message.as_slice().to_vec())
+        );
     }
 }

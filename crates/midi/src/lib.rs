@@ -28,7 +28,7 @@ later version.
 pub mod input;
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -269,10 +269,6 @@ impl MidiMessage {
         self.bytes[0] & 0xf0 == 0x90 && self.bytes[2] != 0
     }
 
-    fn is_note_off(&self) -> bool {
-        self.bytes[0] & 0xf0 == 0x80
-    }
-
     pub fn clock() -> Self {
         Self::one(0xf8)
     }
@@ -506,14 +502,19 @@ pub struct MidiReport {
     pub errors_dropped: u64,
 }
 
-/// A note that a takeover keeps: the worker has taken its note-on to send,
-/// and its note-off is still queued.
+/// Started notes a sender remembers for a takeover. The oldest goes first.
+const MAX_STARTED_NOTES: usize = 1024;
+
+/// A score note whose note-on the worker has taken to send. The note can
+/// have ended: a negative latency offset can play a whole note before the
+/// audio reaches its onset frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartedNote {
+    pub generation: u64,
     /// The frame of the onset, as its batch was tagged.
     pub onset_frame: u64,
-    /// The queued note-off. It names the channel and the note.
-    pub note_off: MidiMessage,
+    /// The note-on. It names the channel and the note.
+    pub note_on: MidiMessage,
 }
 
 /// Where encoded bytes actually go.
@@ -573,6 +574,8 @@ struct Queue {
     batches: HashMap<u64, Batch>,
     /// Earliest per-batch hard expiry, for an O(1) no-work producer poll.
     next_expiry_frame: Option<u64>,
+    /// The last score notes that started, oldest first.
+    started: VecDeque<StartedNote>,
     stopping: bool,
 }
 
@@ -602,6 +605,14 @@ impl Queue {
         };
         if starts_sound {
             batch.phase = BatchPhase::Started;
+            if self.started.len() == MAX_STARTED_NOTES {
+                self.started.pop_front();
+            }
+            self.started.push_back(StartedNote {
+                generation: batch.generation,
+                onset_frame: batch.onset_frame,
+                note_on: taken.message,
+            });
         }
         batch.remaining = batch.remaining.saturating_sub(1);
         if batch.remaining == 0 {
@@ -619,6 +630,9 @@ impl Queue {
 struct Batch {
     generation: u64,
     onset_frame: u64,
+    /// How far after its onset frame the batch is due, in audio frames. A
+    /// takeover after the onset waits this long before the batch expires.
+    delay_frames: u64,
     /// How many messages of the batch are still in the heap.
     remaining: usize,
     phase: BatchPhase,
@@ -888,6 +902,7 @@ impl MidiSender {
                 heap: BinaryHeap::new(),
                 batches: HashMap::new(),
                 next_expiry_frame: None,
+                started: VecDeque::new(),
                 stopping: false,
             }),
             Condvar::new(),
@@ -1016,6 +1031,7 @@ impl MidiSender {
                     heap: BinaryHeap::new(),
                     batches: HashMap::new(),
                     next_expiry_frame: None,
+                    started: VecDeque::new(),
                     stopping: true,
                 }),
                 Condvar::new(),
@@ -1081,7 +1097,7 @@ impl MidiSender {
         onset_frame: u64,
         messages: &[(Instant, MidiMessage)],
     ) -> bool {
-        self.send_batch_for_generation_with_expiry_at(generation, onset_frame, None, messages)
+        self.send_batch_for_generation_with_expiry_at(generation, onset_frame, 0, None, messages)
     }
 
     /// Queue a score onset that was retained while its port opened.
@@ -1089,16 +1105,22 @@ impl MidiSender {
     /// `expires_at_frame` preserves the original generation takeover boundary
     /// across that asynchronous open; dropping it here would let a delayed
     /// result flush a stale pre-takeover onset.
+    ///
+    /// `delay_frames` is how far after `onset_frame` the batch is due. The
+    /// batch of an onset before a takeover stays queued for that long after
+    /// it, because no later generation plays that onset again.
     pub fn send_batch_for_generation_with_expiry_at(
         &self,
         generation: u64,
         onset_frame: u64,
+        delay_frames: u64,
         expires_at_frame: Option<u64>,
         messages: &[(Instant, MidiMessage)],
     ) -> bool {
         let batch = Batch {
             generation,
             onset_frame,
+            delay_frames,
             remaining: messages.len(),
             phase: BatchPhase::Queued { expires_at_frame },
         };
@@ -1161,15 +1183,15 @@ impl MidiSender {
             .0
     }
 
-    /// [`Self::prune_generation_from`], with the notes it keeps because
-    /// their batch has started: the notes of `generation` from
-    /// `takeover_frame` on whose note-on the worker has taken and whose
-    /// note-off is still queued.
+    /// [`Self::prune_generation_from`], with the notes that have started
+    /// from `takeover_frame` on, of every generation.
     ///
     /// The generation that takes over plays those onsets again. The caller
     /// can leave its copy of each reported note out, so that the note does
-    /// not sound twice. The report and the removal share one lock: the
-    /// worker cannot start a batch between the two.
+    /// not sound twice. A note of an older generation is reported too: the
+    /// generation between the two left its own copy out. The report and the
+    /// removal share one lock: the worker cannot start a batch between the
+    /// two.
     pub fn prune_generation_reporting_started(
         &self,
         generation: u64,
@@ -1181,9 +1203,9 @@ impl MidiSender {
             heap,
             batches,
             next_expiry_frame,
+            started,
             ..
         } = &mut *guard;
-        let mut marked_expiry = false;
         batches.retain(|_, batch| {
             if batch.generation != generation {
                 return true;
@@ -1193,46 +1215,29 @@ impl MidiSender {
                 BatchPhase::Started => true,
                 BatchPhase::Queued { .. } if from_takeover => false,
                 BatchPhase::Queued { expires_at_frame } => {
-                    marked_expiry = true;
-                    *expires_at_frame = Some(
-                        (*expires_at_frame)
-                            .map_or(takeover_frame, |deadline| deadline.min(takeover_frame)),
-                    );
+                    let expiry = takeover_frame.saturating_add(batch.delay_frames);
+                    let expiry = expires_at_frame.map_or(expiry, |known| known.min(expiry));
+                    *expires_at_frame = Some(expiry);
+                    *next_expiry_frame =
+                        Some(next_expiry_frame.map_or(expiry, |known| known.min(expiry)));
                     true
                 }
             }
         });
-        if marked_expiry {
-            *next_expiry_frame = Some(
-                (*next_expiry_frame).map_or(takeover_frame, |known| known.min(takeover_frame)),
-            );
-        }
         let before = heap.len();
-        let mut queued_messages = std::mem::take(heap).into_vec();
-        let mut started_notes = Vec::new();
-        queued_messages.retain(|item| {
-            let queued = &item.0;
-            let Some(batch_id) = queued.batch else {
-                return true;
-            };
-            // The messages of a batch removed above go with it.
-            let Some(batch) = batches.get(&batch_id) else {
-                return false;
-            };
-            if matches!(batch.phase, BatchPhase::Started)
-                && batch.generation == generation
-                && batch.onset_frame >= takeover_frame
-                && queued.message.is_note_off()
-            {
-                started_notes.push(StartedNote {
-                    onset_frame: batch.onset_frame,
-                    note_off: queued.message,
-                });
-            }
-            true
+        // The messages of a batch removed above go with it.
+        heap.retain(|queued| {
+            queued
+                .0
+                .batch
+                .is_none_or(|batch_id| batches.contains_key(&batch_id))
         });
-        *heap = BinaryHeap::from(queued_messages);
         let removed = before - heap.len();
+        let started_notes = started
+            .iter()
+            .filter(|note| note.onset_frame >= takeover_frame)
+            .copied()
+            .collect();
         drop(guard);
         if removed != 0 {
             // The worker may be sleeping on a removed head; make it recompute
@@ -1240,6 +1245,14 @@ impl MidiSender {
             condvar.notify_one();
         }
         (removed, started_notes)
+    }
+
+    /// Forget the started notes of every generation but `generation`, so
+    /// that no later takeover reports them.
+    pub fn forget_started_except(&self, generation: u64) {
+        let (lock, _) = &*self.queue;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.started.retain(|note| note.generation == generation);
     }
 
     /// Discard untouched pre-takeover batches at their exact hard boundary.
@@ -1318,6 +1331,7 @@ impl MidiSender {
         guard.heap.clear();
         guard.batches.clear();
         guard.next_expiry_frame = None;
+        guard.started.clear();
         for channel in 1..=16u8 {
             // CC 123 all-notes-off, then CC 120 all-sound-off for devices that
             // ignore the first.
@@ -1959,9 +1973,9 @@ mod tests {
         }
     }
 
-    /// A cutover reports a note of its generation from the takeover frame on
-    /// whose note-on has gone out. It keeps the note-off of that note, and
-    /// reports no note of an earlier onset or of another generation.
+    /// A cutover reports each note from the takeover frame on whose note-on
+    /// has gone out, also of another generation. It keeps the note-off of
+    /// that note, and reports no note of an earlier onset.
     #[test]
     fn cutover_reports_the_started_notes_it_keeps_from_the_takeover_frame() {
         let capture = CapturePort::new();
@@ -1988,10 +2002,11 @@ mod tests {
         assert_eq!(removed, 2, "the batch that has not started goes whole");
         assert_eq!(
             started,
-            [StartedNote {
+            [(7, 61), (8, 62)].map(|(generation, key)| StartedNote {
+                generation,
                 onset_frame: 100,
-                note_off: MidiMessage::note_off(1, 61),
-            }]
+                note_on: MidiMessage::note_on(1, key, 100),
+            })
         );
         let (lock, _) = &*sender.queue;
         let guard = lock.lock().unwrap_or_else(|error| error.into_inner());
