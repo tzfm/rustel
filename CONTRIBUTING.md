@@ -7,6 +7,55 @@ implementation; both are part of the engine's compatibility contract.
 See [Coding style](CODING_STYLE.md) for guidance on naming, comments, module
 boundaries, tests, documentation, and attribution.
 
+## Pull request descriptions
+
+Keep pull request descriptions short, well-formatted, and easy to scan. Give
+them air: short sentences or a few light bullets with blank lines between
+ideas. Avoid long-form walls of text that overwhelm readers and make them skip
+the description.
+
+Write only what changed and why, in language anyone following Rustel can read,
+not only deep technical reviewers. Leave out routine filler like "Changelog:
+yes" or "ran fmt / clippy / tests". A brief before-and-after number is helpful
+for performance work.
+
+When a PR fixes a bug or follows up on a report that meaningfully helped the
+change, credit the reporter with a `Co-authored-by:` line in the PR description
+as a mark of respect and appreciation.
+
+Use `fix/<topic>` or `feat/<topic>` branch names and short, one-idea commits.
+Only add an `Unreleased` changelog entry for a significant user-visible change,
+and keep that section tight.
+
+## Keeping changes lean
+
+The same restraint applies to code, comments, and tests. Add something only
+when it is genuinely needed.
+
+Fit new work into the existing architecture instead of bolting it on. Give each
+rule one owner, keep dependencies pointing from caller to owner, and bring up a
+refactor before working around the design. Keep the codebase native Rust unless
+performance and context clearly justify another language, and check with a
+maintainer before adding vendored or third-party code.
+
+In Studio, every new feature must work in Vim mode following the existing Vim
+patterns. Reuse and improve existing TUI components rather than adding parallel
+ones.
+
+Write comments only when the code cannot speak for itself, such as units,
+invariants, safety contracts, or a non-obvious decision. Keep them short and
+avoid long test comments.
+
+Write tests only when they guard real, observable behavior or a real
+regression. Reuse existing tests when practical, and do not add tests that
+merely test internal implementation details.
+
+We cannot control what tools contributors use, and we do not care or want to
+know about them. Do not mention bots or automated tooling in PRs, commits, or
+code, and do not submit generated slop or bloatware. Everything here needs to
+stay human, lean, and intentional. Low-effort automated submissions will be
+closed and blocked.
+
 ## Before opening a pull request
 
 Run:
@@ -129,6 +178,10 @@ cargo test -p rustel-studio --lib -- --test-threads=1
 
 ### Tests
 
+Add tests only when they are genuinely necessary to verify observable behavior
+or guard a real regression. Do not add tests that test internal implementation
+details.
+
 Unit tests live at the bottom of the file they test, in a `#[cfg(test)]`
 module - the layout the Rust book teaches:
 
@@ -155,6 +208,9 @@ git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change
 `git blame -C -C` follows a line's history across the move.
 
 ## Comments
+
+Add comments only when genuinely necessary. Do not narrate what the code
+already makes obvious.
 
 A doc comment states the contract in the present tense: what the item
 guarantees and under which conditions, usually in one to three sentences.

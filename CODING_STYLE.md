@@ -255,8 +255,9 @@ Review the final diff carefully, especially for unintended changes to:
 - Feature gates and platform-specific behavior.
 - Test assertions and expected results.
 
-A change should be accompanied by a short explanation of what changed, why it
-was necessary, which checks ran, and any known limitations.
+Keep pull request descriptions short, clear, and easy to scan. See
+[CONTRIBUTING.md](CONTRIBUTING.md#pull-request-descriptions) for formatting,
+co-author credit, and restraint guidelines for comments and tests.
 
 Investigate test failures far enough to distinguish an existing issue from a
 regression. Keep unrelated fixes in separate changes, and report checks that
