@@ -60,7 +60,7 @@ impl App {
         if self.pads.open_count() == 0 {
             self.sync_pad_listeners();
         }
-        if self.pads.open_count() == 0 {
+        if self.pads.open_count() == 0 && !self.pads.is_opening() {
             self.status = "no MIDI input to learn from - plug a controller in".into();
             self.dirty_frame = true;
             return;
@@ -100,7 +100,7 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// Open a listener on every MIDI input the dock knows about.
+    /// Ask for a listener on every MIDI input the dock knows about.
     pub(super) fn sync_pad_listeners(&mut self) {
         let ports = self
             .devices
@@ -109,14 +109,21 @@ impl App {
             .iter()
             .map(|entry| entry.name.clone())
             .collect::<Vec<_>>();
-        let failed = self.pads.sync(&ports);
+        self.pads.sync(&ports);
+    }
+
+    fn finish_pad_sync(&mut self) {
+        let Some(failed) = self.pads.poll_sync() else {
+            return;
+        };
         if !failed.is_empty() {
             self.status = format!("could not listen to {}", failed.join(", "));
-            self.dirty_frame = true;
         }
+        self.dirty_frame = true;
     }
 
     pub(super) fn drain_pads(&mut self) {
+        self.finish_pad_sync();
         self.sync_launch_pads();
         for _ in 0..MAX_EVENTS_PER_TURN {
             let press = match self.pads.try_recv() {

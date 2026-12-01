@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Linux: MIDI input, output and clock work with PipeWire, JACK and Bluetooth MIDI ports. Studio keeps MIDI outputs open between Stop and Play (not on Windows), so patchbay links stay. A device's settings follow it to a new ALSA address.
+- Fixed: a full MIDI port name opens that port, not another port whose name contains it.
+
 ## v0.1.12
 
 - Format scores in Studio, on save and in editors (LSP). The quick action (Ctrl+J) stacks and unstacks lanes.

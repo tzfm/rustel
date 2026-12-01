@@ -70,22 +70,68 @@ impl App {
             return;
         }
         let inventory = self.devices.inventory();
-        if let Some(enabled) = self.midi_enabled.as_mut() {
-            enabled.refresh_present(inventory);
+        let prefs = &self.prefs;
+        let enabled = self.midi_enabled.get_or_insert_with(|| {
+            use super::super::devices::MidiEnablement;
+            let outputs = prefs.midi_out_enabled.as_deref();
+            let inputs = prefs.midi_in_enabled.as_deref();
+            let kept_outputs = outputs.zip(prefs.midi_out_off.as_deref());
+            let kept_inputs = inputs.zip(prefs.midi_in_off.as_deref());
+            match (kept_outputs, kept_inputs) {
+                (Some(outputs), Some(inputs)) => MidiEnablement::restore(outputs, inputs),
+                _ => MidiEnablement::from_prefs(outputs, inputs, inventory),
+            }
+        });
+        let moved = enabled.refresh_present(inventory);
+        self.keep_midi_enablement();
+        self.follow_moved_ports(&moved);
+    }
+
+    /// Write the gate to the preferences when it differs from them.
+    fn keep_midi_enablement(&mut self) {
+        let Some(enabled) = self.midi_enabled.as_ref() else {
             return;
+        };
+        let prefs = &mut self.prefs;
+        let mut changed = false;
+        for (kept, names) in [
+            (
+                &mut prefs.midi_out_enabled,
+                enabled.kept(MidiDirection::Out),
+            ),
+            (&mut prefs.midi_in_enabled, enabled.kept(MidiDirection::In)),
+            (
+                &mut prefs.midi_out_off,
+                enabled.kept_off(MidiDirection::Out),
+            ),
+            (&mut prefs.midi_in_off, enabled.kept_off(MidiDirection::In)),
+        ] {
+            changed |= kept.as_ref() != Some(&names);
+            *kept = Some(names);
         }
-        let enabled = super::super::devices::MidiEnablement::from_prefs(
-            self.prefs.midi_out_enabled.as_deref(),
-            self.prefs.midi_in_enabled.as_deref(),
-            inventory,
-        );
-        if self.prefs.midi_out_enabled.is_none() || self.prefs.midi_in_enabled.is_none() {
-            use super::super::devices::MidiDirection;
-            self.prefs.midi_out_enabled = Some(enabled.kept(MidiDirection::Out));
-            self.prefs.midi_in_enabled = Some(enabled.kept(MidiDirection::In));
+        if changed {
             self.save_prefs_soon();
         }
-        self.midi_enabled = Some(enabled);
+    }
+
+    /// Keep the offsets and the clocks on the ports that moved.
+    fn follow_moved_ports(&mut self, moved: &super::super::devices::MovedPorts) {
+        let settings = &mut self.ui_settings;
+        for (old, new) in &moved.outputs {
+            settings.midi_offsets.rename_port(old, new);
+        }
+        for (clock, moves) in [
+            (&mut settings.clock_out, &moved.outputs),
+            (&mut settings.clock_in, &moved.inputs),
+        ] {
+            if let Some((_, new)) = moves.iter().find(|(old, _)| clock.as_ref() == Some(old)) {
+                *clock = Some(new.clone());
+            }
+        }
+        if !moved.outputs.is_empty() || !moved.inputs.is_empty() {
+            self.prefs.set_ui_settings(&self.ui_settings);
+            self.save_prefs_soon();
+        }
     }
 
     /// Tell the engine, when what it was last told is out of date.
@@ -701,8 +747,7 @@ impl App {
             return;
         };
         let on = enabled.toggle(direction, name);
-        self.prefs.midi_out_enabled = Some(enabled.kept(MidiDirection::Out));
-        self.prefs.midi_in_enabled = Some(enabled.kept(MidiDirection::In));
+        self.keep_midi_enablement();
         let clock = match direction {
             MidiDirection::Out => &mut self.ui_settings.clock_out,
             MidiDirection::In => &mut self.ui_settings.clock_in,
@@ -1230,6 +1275,50 @@ mod tests {
             app.activate_device(DeviceKind::AudioInput, 0, true);
             assert!(!app.input_chosen());
             assert!(app.status.contains("audio in off"), "{}", app.status);
+        }
+
+        #[test]
+        fn a_port_at_a_new_address_keeps_its_tick_clock_and_offset() {
+            use crate::devices::{DeviceEntry, DeviceInventory};
+
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, _scene) = plain_app(directory.path(), "$: s(\"bd\")\n");
+            let (old, new, equal) = ("Synth:M 20:0", "Synth:M 28:0", "Synth:M 24:0");
+            let scan = |app: &mut App, ports: &[&str]| {
+                let port = |name: &&str| DeviceEntry {
+                    name: (*name).to_owned(),
+                    id: String::new(),
+                    detail: String::new(),
+                    is_default: false,
+                };
+                app.devices.install_for_tests(DeviceInventory {
+                    midi_outputs: ports.iter().map(port).collect(),
+                    ..DeviceInventory::default()
+                });
+                app.sync_midi_enablement();
+            };
+            app.prefs.midi_out_enabled = Some(vec![old.to_owned()]);
+            app.prefs.midi_in_enabled = Some(Vec::new());
+            scan(&mut app, &[old, equal]);
+            assert_eq!(app.prefs.midi_out_off, Some(vec![equal.to_owned()]));
+            app.ui_settings.clock_out = Some(old.to_owned());
+            let offsets = &mut app.ui_settings.midi_offsets.per_port_ms;
+            offsets.insert(old.to_owned(), -7);
+
+            // Switching the equal device off leaves this one's clock alone.
+            app.toggle_midi_port(equal, MidiDirection::Out);
+            app.toggle_midi_port(equal, MidiDirection::Out);
+            assert_eq!(app.ui_settings.clock_out.as_deref(), Some(old));
+
+            scan(&mut app, &[equal]);
+            assert_eq!(app.ui_settings.clock_out.as_deref(), Some(old));
+            assert_eq!(app.prefs.midi_out_enabled, Some(vec![old.to_owned()]));
+
+            scan(&mut app, &[equal, new]);
+            assert_eq!(app.prefs.midi_out_enabled, Some(vec![new.to_owned()]));
+            assert_eq!(app.prefs.clock_out.as_deref(), Some(new));
+            assert_eq!(app.ui_settings.midi_offsets.effective_ms(new), -7);
+            assert_eq!(app.ui_settings.midi_offsets.effective_ms(equal), 0);
         }
 
         #[test]

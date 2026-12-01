@@ -2737,9 +2737,9 @@ impl StudioEngine {
         }
         device.set_analysis_enabled(false);
         device.set_visual_analysis_mask(0);
-        // Every note the ports still hold goes off with the audio; the
-        // ports themselves reopen on the next onset that names them.
-        self.external_outputs().forget();
+        // Every note the ports still hold goes off with the audio; allowed
+        // ports stay parked so external PipeWire/ALSA links survive Stop -> Play.
+        self.silence_external_outputs_for_stop();
         let acknowledged = device.stop_and_wait(timeout);
         let report = device.report();
         // A copy of a chain that a closed tab ended goes with its output.

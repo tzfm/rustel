@@ -712,6 +712,16 @@ impl StudioEngine {
             hold: &mut self.shield_hold,
         }
     }
+
+    /// Silence open MIDI outputs on Stop while parking allowed ports so
+    /// external PipeWire, JACK, or ALSA links survive Stop -> Play.
+    pub(super) fn silence_external_outputs_for_stop(&mut self) {
+        let enabled = &self.midi_enabled;
+        self.midi_outputs.silence_for_stop(|selector, port| {
+            enabled.keeps(crate::devices::MidiDirection::Out, selector, port)
+        });
+        self.shield_hold.clear();
+    }
 }
 
 #[cfg(test)]

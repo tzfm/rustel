@@ -117,6 +117,14 @@ pub struct StudioPrefs {
     /// as [`Self::midi_out_enabled`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_in_enabled: Option<Vec<String>>,
+    /// The destinations that are off and equal to an enabled one but for the
+    /// ALSA address, so that the enabled one's tick never moves to them.
+    /// Absent in preferences from before ticks followed an address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_out_off: Option<Vec<String>>,
+    /// The sources, on the same terms as [`Self::midi_out_off`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_in_off: Option<Vec<String>>,
     /// The audio input `s("in")` plays.
     ///
     /// Remembered where the audio OUTPUT deliberately is not: an output falls

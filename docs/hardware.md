@@ -24,8 +24,11 @@ rustel devices
 Inputs and outputs have separate lists. Select a port by index or a distinctive,
 case-insensitive part of its name. Studio detects newly connected ports.
 
-On Linux, MIDI needs access to `/dev/snd/seq`. If access is denied, add your
-user to the `audio` group, then log in again:
+On Linux, Rustel lists the ALSA sequencer's ports. When PipeWire runs, it also
+lists native PipeWire, JACK and Bluetooth MIDI ports. Without access to
+`/dev/snd/seq`, only PipeWire's ports are available, including its copies of
+the ALSA ports. If neither works because access is denied, add your user to the
+`audio` group, then log in again:
 
 ```sh
 sudo usermod -aG audio "$USER"

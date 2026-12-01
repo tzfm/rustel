@@ -58,8 +58,6 @@ rustel-smf = { path = "../smf" }
 rustel-serial = { path = "../serial", optional = true }
 rustel-transpiler = { path = "../transpiler" }
 rustel-voice = { path = "../voice" }
-# Only for `midir::Ignore` on a pad's MIDI input.
-midir = "0.11"
 serde = { version = "1", features = ["derive"] }
 # Written JSON keeps the order its fields are written in.
 serde_json = { version = "1", features = ["preserve_order"] }

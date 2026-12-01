@@ -80,7 +80,7 @@ pub struct ClockOut {
 
 impl ClockOut {
     pub fn open(port: &str) -> Result<Self, String> {
-        Ok(Self::with_sender(MidiSender::open(Some(port))?))
+        Ok(Self::with_sender(MidiSender::open_clock(Some(port))?))
     }
 
     pub fn with_sender(sender: MidiSender) -> Self {
@@ -317,16 +317,15 @@ impl ClockIn {
     pub fn open(port: &str) -> Result<Self, String> {
         let heard = Arc::new(Mutex::new(Heard::default()));
         let sink = Arc::clone(&heard);
-        let listener =
-            MidiListener::open_filtered(Some(port), midir::Ignore::None, move |_, event, _| {
-                if matches!(
-                    event,
-                    MidiEvent::Clock | MidiEvent::Start | MidiEvent::Continue | MidiEvent::Stop
-                ) && let Ok(mut heard) = sink.lock()
-                {
-                    heard.observe(event, Instant::now());
-                }
-            })?;
+        let listener = MidiListener::open_clock(Some(port), move |at, event| {
+            if matches!(
+                event,
+                MidiEvent::Clock | MidiEvent::Start | MidiEvent::Continue | MidiEvent::Stop
+            ) && let Ok(mut heard) = sink.lock()
+            {
+                heard.observe(event, at);
+            }
+        })?;
         Ok(Self {
             port: listener.port_name().to_owned(),
             _listener: listener,

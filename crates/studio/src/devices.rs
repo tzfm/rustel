@@ -155,6 +155,44 @@ struct DirectionGate {
     /// will index into.
     present: Vec<String>,
     enabled: std::collections::BTreeSet<String>,
+    /// The other ports seen so far that have an ALSA address. When an equal
+    /// device goes away, none of these can be that device at a new address.
+    off: std::collections::BTreeSet<String>,
+}
+
+impl DirectionGate {
+    /// Take the host's list, and carry each port that moved over to its new
+    /// name. Returns the moves as `(old, new)` names.
+    fn refresh(&mut self, ports: &[DeviceEntry]) -> Vec<(String, String)> {
+        let present: Vec<String> = ports.iter().map(|port| port.name.clone()).collect();
+        let known = self.enabled.iter().chain(&self.off).map(String::as_str);
+        let moved = rustel_midi::moved_ports(known, &present);
+        for (old, new) in &moved {
+            for names in [&mut self.enabled, &mut self.off] {
+                if names.remove(old) {
+                    names.insert(new.clone());
+                }
+            }
+        }
+        self.see(present);
+        moved
+    }
+
+    fn see(&mut self, present: Vec<String>) {
+        let off = present.iter().filter(|port| {
+            rustel_midi::strip_alsa_addr(port).is_some() && !self.enabled.contains(*port)
+        });
+        self.off.extend(off.cloned());
+        self.present = present;
+    }
+}
+
+/// The ports that a refresh found at a new ALSA address, as `(old, new)`
+/// names.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct MovedPorts {
+    pub outputs: Vec<(String, String)>,
+    pub inputs: Vec<(String, String)>,
 }
 
 impl MidiEnablement {
@@ -171,11 +209,14 @@ impl MidiEnablement {
         inputs: Option<&[String]>,
         present: &DeviceInventory,
     ) -> Self {
-        let resolve = |kept: Option<&[String]>, ports: &[DeviceEntry]| DirectionGate {
-            present: ports.iter().map(|port| port.name.clone()).collect(),
-            enabled: kept
-                .map(|kept| kept.iter().cloned().collect())
-                .unwrap_or_else(|| ports.iter().map(|port| port.name.clone()).collect()),
+        let resolve = |kept: Option<&[String]>, ports: &[DeviceEntry]| {
+            let present: Vec<String> = ports.iter().map(|port| port.name.clone()).collect();
+            let mut gate = DirectionGate {
+                enabled: kept.unwrap_or(&present).iter().cloned().collect(),
+                ..DirectionGate::default()
+            };
+            gate.see(present);
+            gate
         };
         Self {
             outputs: resolve(outputs, &present.midi_outputs),
@@ -183,24 +224,36 @@ impl MidiEnablement {
         }
     }
 
-    /// Take the host's current port lists, keeping every tick.
+    /// What the preferences kept, as `(enabled, off)` names. The first
+    /// refresh then finds the ports that moved since.
+    ///
+    /// Without the kept off names, use [`Self::from_prefs`]. A port that moved
+    /// cannot be told from an equal device that was off.
+    pub fn restore(outputs: (&[String], &[String]), inputs: (&[String], &[String])) -> Self {
+        let gate = |(enabled, off): (&[String], &[String])| DirectionGate {
+            present: Vec::new(),
+            enabled: enabled.iter().cloned().collect(),
+            off: off.iter().cloned().collect(),
+        };
+        Self {
+            outputs: gate(outputs),
+            inputs: gate(inputs),
+        }
+    }
+
+    /// Take the host's current port lists, keeping every tick, and say which
+    /// ports moved to a new ALSA address.
     ///
     /// A device unplugged and plugged back in comes back with its box still
     /// ticked, because the list of what is enabled is kept by name and never
     /// pruned to what happens to be present. Pruning would forget a synth
     /// the moment its cable was pulled, and turn it off for the next time it
     /// was connected.
-    pub fn refresh_present(&mut self, present: &DeviceInventory) {
-        self.outputs.present = present
-            .midi_outputs
-            .iter()
-            .map(|port| port.name.clone())
-            .collect();
-        self.inputs.present = present
-            .midi_inputs
-            .iter()
-            .map(|port| port.name.clone())
-            .collect();
+    pub fn refresh_present(&mut self, present: &DeviceInventory) -> MovedPorts {
+        MovedPorts {
+            outputs: self.outputs.refresh(&present.midi_outputs),
+            inputs: self.inputs.refresh(&present.midi_inputs),
+        }
     }
 
     /// Whether a port is switched on, by its exact name. The panel's rows
@@ -227,6 +280,15 @@ impl MidiEnablement {
         }
     }
 
+    /// Whether `port`, which `selector` opened, may stay open: it is on, and
+    /// the selector still lands on it. With no ports listed there is nothing
+    /// to judge by.
+    pub fn keeps(&self, direction: MidiDirection, selector: &str, port: &str) -> bool {
+        self.set(direction).present.is_empty()
+            || (self.is_enabled(direction, port)
+                && self.port_named(direction, selector) == Some(port))
+    }
+
     /// The port a selector lands on, for saying which one was refused.
     pub fn port_named(&self, direction: MidiDirection, selector: &str) -> Option<&str> {
         let gate = self.set(direction);
@@ -241,11 +303,14 @@ impl MidiEnablement {
             MidiDirection::Out => &mut self.outputs,
             MidiDirection::In => &mut self.inputs,
         };
-        if gate.enabled.remove(port) {
-            return false;
+        let on = !gate.enabled.remove(port);
+        if on {
+            gate.off.remove(port);
+            gate.enabled.insert(port.to_owned());
+        } else if rustel_midi::strip_alsa_addr(port).is_some() {
+            gate.off.insert(port.to_owned());
         }
-        gate.enabled.insert(port.to_owned());
-        true
+        on
     }
 
     fn set(&self, direction: MidiDirection) -> &DirectionGate {
@@ -258,6 +323,18 @@ impl MidiEnablement {
     /// The enabled names, for the preferences to keep verbatim.
     pub fn kept(&self, direction: MidiDirection) -> Vec<String> {
         self.set(direction).enabled.iter().cloned().collect()
+    }
+
+    /// The off names for the preferences to keep: the ones equal to an
+    /// enabled name but for the address. No other name can be mistaken for an
+    /// enabled port that moved.
+    pub fn kept_off(&self, direction: MidiDirection) -> Vec<String> {
+        let gate = self.set(direction);
+        let equal = |off: &&String| {
+            let base = rustel_midi::strip_alsa_addr(off);
+            (gate.enabled.iter()).any(|on| rustel_midi::strip_alsa_addr(on) == base)
+        };
+        gate.off.iter().filter(equal).cloned().collect()
     }
 }
 
@@ -625,27 +702,34 @@ fn audio_entry(device: rustel_audio::AudioDeviceInfo) -> DeviceEntry {
 }
 
 fn probe_midi() -> (Vec<DeviceEntry>, Vec<DeviceEntry>, Option<String>) {
+    // The name is the key that opens the port, so it is not shortened for
+    // display. This is the longest selector that the runtime takes.
+    const MAX_MIDI_NAME_BYTES: usize = 1024;
     let plain = |names: Vec<String>| {
         names
             .into_iter()
             .take(MAX_PORTS)
-            .map(|name| DeviceEntry {
-                name: truncate(&name),
-                id: String::new(),
-                detail: String::new(),
-                is_default: false,
+            .map(|mut name| {
+                name.truncate(name.floor_char_boundary(MAX_MIDI_NAME_BYTES));
+                DeviceEntry {
+                    name,
+                    id: String::new(),
+                    detail: String::new(),
+                    is_default: false,
+                }
             })
             .collect::<Vec<_>>()
     };
     let mut problem = None;
-    let outputs = match rustel_midi::MidiSender::ports() {
+    let (outputs, inputs) = rustel_midi::port_names();
+    let outputs = match outputs {
         Ok(names) => plain(names),
         Err(error) => {
             problem = Some(format!("midi outputs: {error}"));
             Vec::new()
         }
     };
-    let inputs = match rustel_midi::MidiSender::input_ports() {
+    let inputs = match inputs {
         Ok(names) => plain(names),
         Err(error) => {
             problem
@@ -2396,5 +2480,51 @@ mod midi_enablement_tests {
         let keys = &rows[2];
         assert!(keys.has_in && !keys.has_out);
         assert_eq!(keys.box_for(MidiDirection::Out), " - ");
+    }
+
+    #[test]
+    fn a_port_at_a_new_address_keeps_its_tick_and_an_equal_device_never_takes_it() {
+        const OUT: MidiDirection = MidiDirection::Out;
+        let (first, second, third) = (
+            "Synth:MIDI 1 20:0",
+            "Synth:MIDI 1 24:0",
+            "Synth:MIDI 1 28:0",
+        );
+        let both = inventory(&[first, second], &[]);
+        let mut enabled = MidiEnablement::from_prefs(Some(&[first.into()]), Some(&[]), &both);
+
+        // Only the equal device that is off stays connected, now or after a
+        // restart.
+        let kept = (enabled.kept(OUT), enabled.kept_off(OUT));
+        assert_eq!(kept, (vec![first.into()], vec![second.into()]));
+        let mut restored = MidiEnablement::restore((&kept.0, &kept.1), (&[], &[]));
+        for gate in [&mut enabled, &mut restored] {
+            let moved = gate.refresh_present(&inventory(&[second], &[]));
+            assert_eq!(moved, MovedPorts::default());
+            assert!(!gate.is_enabled(OUT, second));
+            assert!(!gate.allows(OUT, "Synth"));
+
+            // The first device returns at a new address.
+            let moved = gate.refresh_present(&inventory(&[second, third], &[]));
+            assert_eq!(moved.outputs, [(first.into(), third.into())]);
+            assert!(gate.is_enabled(OUT, third));
+            assert!(!gate.is_enabled(OUT, second));
+            assert_eq!(gate.kept(OUT), [third]);
+        }
+
+        assert!(!enabled.toggle(OUT, third));
+        assert!(enabled.kept(OUT).is_empty());
+    }
+
+    #[test]
+    fn an_open_port_stays_only_while_it_is_on_and_its_selector_lands_on_it() {
+        const OUT: MidiDirection = MidiDirection::Out;
+        let ports = inventory(&["First", "Second"], &[]);
+        let enabled = MidiEnablement::from_prefs(Some(&["First".into()]), Some(&[]), &ports);
+        assert!(enabled.keeps(OUT, "0", "First"));
+        assert!(!enabled.keeps(OUT, "0", "Second"), "another port now");
+        assert!(!enabled.keeps(OUT, "1", "Second"), "off");
+        assert!(!enabled.keeps(OUT, "Gone", "Gone"));
+        assert!(MidiEnablement::default().keeps(OUT, "0", "First"));
     }
 }

@@ -8,9 +8,9 @@
 //! The mapping lives in the set's project file, so it travels with the
 //! folder and follows a scene through renames.
 
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
-use rustel_midi::input::{MidiEvent, MidiListener};
+use rustel_midi::input::{InputPorts, MidiEvent, MidiListener};
 use serde::{Deserialize, Serialize};
 
 /// One pad: a note on a channel. Stored in the set's project file next to
@@ -105,8 +105,15 @@ fn enqueue<T>(events: &mut std::collections::VecDeque<T>, capacity: usize, value
 /// Every MIDI input on the machine, funnelled into two bounded queues the
 /// draw loop drains. The driver's threads only ever push into them.
 pub struct PadListener {
-    listeners: Vec<MidiListener>,
+    /// Starts with the first list of ports.
+    opener: Option<PadOpener>,
+    /// The ports last asked for.
     ports: Vec<String>,
+    /// The last request made, and the last one the opener finished.
+    requested: u64,
+    finished: u64,
+    /// How many listeners that request left open.
+    listening: usize,
     presses: std::sync::Arc<MidiQueue<PadPress>>,
     /// Controller messages, in order on their own bounded queue.
     turns: std::sync::Arc<MidiQueue<CcTurn>>,
@@ -257,8 +264,11 @@ fn unix_millis() -> u64 {
 impl Default for PadListener {
     fn default() -> Self {
         Self {
-            listeners: Vec::new(),
+            opener: None,
             ports: Vec::new(),
+            requested: 0,
+            finished: 0,
+            listening: 0,
             presses: std::sync::Arc::new(MidiQueue::with_capacity(PRESS_QUEUE)),
             turns: std::sync::Arc::new(MidiQueue::with_capacity(CC_QUEUE)),
             last_message: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -278,6 +288,7 @@ impl Default for PadListener {
 /// What one port's driver callback holds: the channels it pushes into and
 /// the state it stamps. Every port shares the same handles, so the mirror
 /// gate sees presses from all of them.
+#[derive(Clone)]
 struct DriverShared {
     presses: std::sync::Arc<MidiQueue<PadPress>>,
     turns: std::sync::Arc<MidiQueue<CcTurn>>,
@@ -378,6 +389,107 @@ fn on_driver_message(
     }
 }
 
+/// A port by its name, and by its place among the ports of that name.
+type PortKey = (String, usize);
+
+/// The open listeners, and the list of ports they were opened for.
+struct OpenPorts<L> {
+    ports: Vec<String>,
+    open: Vec<(PortKey, L)>,
+}
+
+impl<L> OpenPorts<L> {
+    /// Listen to exactly `ports`, and leave open what already is. Returns the
+    /// ports that `open` could not open.
+    fn sync(
+        &mut self,
+        ports: Vec<String>,
+        open: &mut impl FnMut(&[PortKey]) -> Vec<Option<L>>,
+    ) -> Vec<String> {
+        let count = |ports: &[String], name: &String| ports.iter().filter(|p| *p == name).count();
+        // Nothing tells which of two equal names left or arrived, so a change
+        // in their number opens all of them again.
+        self.open
+            .retain(|((name, _), _)| count(&self.ports, name) == count(&ports, name));
+        let missing: Vec<PortKey> = (ports.iter().enumerate())
+            .map(|(index, name)| (name.clone(), count(&ports[..index], name)))
+            .filter(|key| !self.open.iter().any(|(open, _)| open == key))
+            .collect();
+        self.ports = ports;
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        let opened = open(&missing);
+        let mut failed = Vec::new();
+        for (key, listener) in missing.into_iter().zip(opened) {
+            match listener {
+                Some(listener) => self.open.push((key, listener)),
+                None => failed.push(key.0),
+            }
+        }
+        failed
+    }
+}
+
+/// What the opener did for one request.
+struct PadSync {
+    request: u64,
+    listening: usize,
+    failed: Vec<String>,
+}
+
+/// The thread that opens, owns and closes the listeners. A platform can take
+/// seconds to open a port, and the draw loop must not wait for it. The thread
+/// ends when this drops.
+struct PadOpener {
+    requests: Sender<(u64, Vec<String>)>,
+    results: Receiver<PadSync>,
+}
+
+impl PadOpener {
+    /// Without a thread both channels are closed, which the listener reports
+    /// as a failure of every port.
+    fn spawn<L: 'static>(
+        mut open: impl FnMut(&[PortKey]) -> Vec<Option<L>> + Send + 'static,
+    ) -> Self {
+        let (requests, incoming) = channel::<(u64, Vec<String>)>();
+        let (outgoing, results) = channel();
+        let _ = std::thread::Builder::new()
+            .name("studio-pads".into())
+            .spawn(move || {
+                let mut listeners = OpenPorts {
+                    ports: Vec::new(),
+                    open: Vec::new(),
+                };
+                while let Ok(first) = incoming.recv() {
+                    // Only the newest list still counts.
+                    let (request, ports) = incoming.try_iter().last().unwrap_or(first);
+                    let failed = listeners.sync(ports, &mut open);
+                    let listening = listeners.open.len();
+                    let _ = outgoing.send(PadSync {
+                        request,
+                        listening,
+                        failed,
+                    });
+                }
+            });
+        Self { requests, results }
+    }
+}
+
+/// Open the `missing` ports from one listing.
+fn open_pads(shared: &DriverShared, missing: &[PortKey]) -> Vec<Option<MidiListener>> {
+    let inputs = InputPorts::scan().ok();
+    let open = |(name, nth): &PortKey| {
+        let (shared, port) = (shared.clone(), name.clone());
+        let on_message = move |event| {
+            on_driver_message(&shared, &port, event, gate_millis(), unix_millis());
+        };
+        inputs.as_ref()?.open_pad(name, *nth, on_message).ok()
+    };
+    missing.iter().map(open).collect()
+}
+
 impl PadListener {
     fn driver_shared(&self) -> DriverShared {
         DriverShared {
@@ -397,35 +509,52 @@ impl PadListener {
         on_driver_message(&self.driver_shared(), port, event, gate_now, unix_millis());
     }
 
-    /// Open every input port named in `ports`, replacing what was open if
-    /// the list changed. Returns the ports that could not be opened.
-    pub fn sync(&mut self, ports: &[String]) -> Vec<String> {
+    /// Ask for a listener on every input port in `ports`, without waiting.
+    /// [`Self::poll_sync`] has the result.
+    pub fn sync(&mut self, ports: &[String]) {
         if ports == self.ports.as_slice() {
-            return Vec::new();
+            return;
         }
-        self.listeners.clear();
         self.ports = ports.to_vec();
-        let mut failed = Vec::new();
-        for (index, port) in ports.iter().enumerate() {
-            let shared = self.driver_shared();
-            let port_name = port.clone();
-            let opened = MidiListener::open_filtered(
-                Some(&index.to_string()),
-                midir::Ignore::All,
-                move |_, event, _| {
-                    on_driver_message(&shared, &port_name, event, gate_millis(), unix_millis());
-                },
-            );
-            match opened {
-                Ok(listener) => self.listeners.push(listener),
-                Err(_) => failed.push(port.clone()),
+        self.requested += 1;
+        let shared = self.driver_shared();
+        let opener = self
+            .opener
+            .get_or_insert_with(|| PadOpener::spawn(move |missing| open_pads(&shared, missing)));
+        // A closed channel shows up in `poll_sync`.
+        let _ = opener.requests.send((self.requested, ports.to_vec()));
+    }
+
+    /// Whether the opener still works on the last list.
+    pub fn is_opening(&self) -> bool {
+        self.finished != self.requested
+    }
+
+    /// Take the result of a [`Self::sync`] once there is one: the ports that
+    /// could not be opened.
+    pub fn poll_sync(&mut self) -> Option<Vec<String>> {
+        if !self.is_opening() {
+            return None;
+        }
+        match self.opener.as_ref()?.results.try_recv() {
+            Ok(sync) => {
+                self.finished = sync.request;
+                self.listening = sync.listening;
+                Some(sync.failed)
+            }
+            Err(TryRecvError::Empty) => None,
+            // The thread is gone. The next new list starts another.
+            Err(TryRecvError::Disconnected) => {
+                self.opener = None;
+                self.finished = self.requested;
+                self.listening = 0;
+                Some(self.ports.clone())
             }
         }
-        failed
     }
 
     pub fn open_count(&self) -> usize {
-        self.listeners.len() + self.harness_port_count()
+        self.listening + self.harness_port_count()
     }
 
     /// The e2e harness's virtual controllers - none without the feature,
@@ -546,6 +675,71 @@ mod tests {
         std::iter::from_fn(|| listener.try_recv().ok())
             .map(|press| press.note)
             .collect()
+    }
+
+    #[test]
+    fn each_port_gets_its_own_listener_and_the_others_stay_open() {
+        let mut ports = OpenPorts {
+            ports: Vec::new(),
+            open: Vec::new(),
+        };
+        let mut sync = |names: &[&str]| {
+            let names = names.iter().map(|name| (*name).to_owned()).collect();
+            let mut opened = Vec::new();
+            let failed = ports.sync(names, &mut |missing: &[PortKey]| {
+                opened.extend(missing.iter().map(|(name, nth)| format!("{name} {nth}")));
+                let works = |(name, _): &PortKey| (name != "Broken").then_some(());
+                missing.iter().map(works).collect()
+            });
+            (opened, failed, ports.open.len())
+        };
+        let opened = |names: &[&str], open| {
+            let names: Vec<_> = names.iter().map(|name| (*name).to_owned()).collect();
+            (names, Vec::<String>::new(), open)
+        };
+
+        let first = sync(&["Launchpad Pro", "Launchpad"]);
+        assert_eq!(first, opened(&["Launchpad Pro 0", "Launchpad 0"], 2));
+        // A port listed before the others does not open them again.
+        let hotplug = sync(&["Keys", "Launchpad Pro", "Launchpad"]);
+        assert_eq!(hotplug, opened(&["Keys 0"], 3));
+        // A second port of one name opens both, and so does its removal.
+        let pair = sync(&["Keys", "Keys", "Launchpad"]);
+        assert_eq!(pair, opened(&["Keys 0", "Keys 1"], 3));
+        assert_eq!(sync(&["Keys", "Launchpad"]), opened(&["Keys 0"], 2));
+
+        let (tried, failed, open) = sync(&["Keys", "Broken"]);
+        assert_eq!((tried, open), (vec!["Broken 0".to_owned()], 1));
+        assert_eq!(failed, ["Broken"]);
+    }
+
+    #[test]
+    fn a_slow_port_does_not_hold_up_the_draw_loop() {
+        let (release, released) = channel::<()>();
+        let mut listener = PadListener {
+            opener: Some(PadOpener::spawn(move |missing| {
+                let _ = released.recv();
+                missing.iter().map(|_| Some(())).collect()
+            })),
+            ..PadListener::default()
+        };
+        listener.sync(&["Slow".to_owned()]);
+        assert!(listener.is_opening());
+        assert_eq!(listener.poll_sync(), None);
+        assert_eq!(listener.open_count(), 0);
+
+        release.send(()).expect("the opener waits");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let failed = loop {
+            if let Some(failed) = listener.poll_sync() {
+                break failed;
+            }
+            assert!(std::time::Instant::now() < deadline, "no result");
+            std::thread::yield_now();
+        };
+        assert!(failed.is_empty());
+        assert!(!listener.is_opening());
+        assert_eq!(listener.open_count(), 1);
     }
 
     /// A note's ending - a real note-off, or the zero-velocity note-on many

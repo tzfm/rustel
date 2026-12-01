@@ -183,10 +183,11 @@ impl StudioEngine {
 
     /// Say which ports may be opened from here on.
     ///
-    /// Changing this does not close what is already open: a port that was
+    /// Changing this does not close a port that plays: a port that was
     /// allowed when the set started keeps its sender until the set ends,
     /// because pulling a live output mid-phrase leaves whatever it was
-    /// playing stuck on. It decides what may be opened NEXT, and the
+    /// playing stuck on. A port that a stop parked closes now unless it is
+    /// still allowed. Otherwise this decides what may be opened NEXT, and the
     /// refusals already said are forgotten so a port turned back on can
     /// report its own trouble again.
     pub fn set_midi_enablement(&mut self, enabled: crate::devices::MidiEnablement) {
@@ -194,6 +195,10 @@ impl StudioEngine {
             self.midi_disabled_reported.clear();
         }
         self.midi_enabled = enabled;
+        let enabled = &self.midi_enabled;
+        self.midi_outputs.retain_parked(|selector, port| {
+            enabled.keeps(crate::devices::MidiDirection::Out, selector, port)
+        });
     }
 
     pub fn set_midi_offsets(&mut self, offsets: rustel_runtime::midi_bridge::MidiOffsets) {

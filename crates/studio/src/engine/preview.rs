@@ -417,7 +417,7 @@ impl StudioEngine {
         if let Some(out) = self.clock_out.as_mut() {
             out.advance(false, 0.0, 1.0, Instant::now());
         }
-        self.external_outputs().forget();
+        self.silence_external_outputs_for_stop();
         hush(&live.device);
         self.piano_output = Some(live.device);
         self.piano_has_score_tail = true;

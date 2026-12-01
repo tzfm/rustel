@@ -390,10 +390,7 @@ pub(super) fn run_gamepad_monitor(_duration: Option<f64>) -> Result<(), RuntimeE
 /// List MIDI and audio devices, reporting each section's errors independently.
 pub(super) fn run_devices(json: bool) -> Result<(), RuntimeError> {
     #[cfg(feature = "midi")]
-    let (midi_inputs, midi_outputs) = (
-        rustel_midi::MidiSender::input_ports(),
-        rustel_midi::MidiSender::ports(),
-    );
+    let (midi_outputs, midi_inputs) = rustel_midi::port_names();
     #[cfg(not(feature = "midi"))]
     let (midi_inputs, midi_outputs): (
         Result<Vec<String>, String>,

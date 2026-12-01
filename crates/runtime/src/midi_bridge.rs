@@ -93,6 +93,13 @@ impl MidiOffsets {
         }
     }
 
+    /// Keep the override of a port that ALSA gave a new address.
+    pub fn rename_port(&mut self, old: &str, new: &str) {
+        if let Some(ms) = self.per_port_ms.remove(old) {
+            self.per_port_ms.entry(new.to_owned()).or_insert(ms);
+        }
+    }
+
     pub fn effective_ms(&self, port: &str) -> i32 {
         clamp_midi_offset_ms(
             self.per_port_ms
@@ -675,6 +682,39 @@ struct PendingMidiBatch {
 // takeover uses it in a build without MIDI too.
 pub use crate::render::onset_frame_at;
 
+/// Ownership phase of one [`MidiOutputEntry`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PortLifecycle {
+    /// Host-published virtual port (`--midi-virtual`). Permanent until shutdown.
+    Published,
+    /// Score-owned port. `retain_until_frame` holds an outgoing generation's
+    /// continuity deadline (`0` when no old-generation tail is pending).
+    Score { retain_until_frame: u64 },
+    /// Score-owned port silenced on Studio stop and kept open so external
+    /// PipeWire, JACK, or ALSA routing links survive Stop -> Play.
+    /// `send_errors` is the sender's count from before that silence. A higher
+    /// count later means that the device is gone.
+    Parked { send_errors: u64 },
+}
+
+impl PortLifecycle {
+    const fn is_published(self) -> bool {
+        matches!(self, Self::Published)
+    }
+
+    const fn is_parked(self) -> bool {
+        matches!(self, Self::Parked { .. })
+    }
+
+    #[cfg(test)]
+    const fn retain_until_frame(self) -> u64 {
+        match self {
+            Self::Score { retain_until_frame } => retain_until_frame,
+            Self::Published | Self::Parked { .. } => 0,
+        }
+    }
+}
+
 struct MidiOutputEntry {
     name: String,
     sender: Option<MidiSender>,
@@ -682,11 +722,7 @@ struct MidiOutputEntry {
     /// published virtual port is permanent, but still tracks score membership
     /// so a reload can prune that generation's queued future onsets.
     generations: std::collections::BTreeSet<u64>,
-    published: bool,
-    /// Old-only ports remain alive until the audio consumer crosses the
-    /// continuity takeover. One deadline covers arbitrarily many rapid slider
-    /// generations without retaining an unbounded generation set.
-    retain_until_frame: u64,
+    lifecycle: PortLifecycle,
     /// The longest delay after its onset frame of any batch submitted here.
     /// A port that leaves the score stays open for this long after the
     /// takeover, so that the last delayed notes go out.
@@ -810,6 +846,20 @@ impl MidiOutputs {
                 }
                 self.open[index].generations.insert(generation);
             }
+            let entry = &mut self.open[index];
+            if let PortLifecycle::Parked { send_errors } = entry.lifecycle {
+                entry.lifecycle = PortLifecycle::Score {
+                    retain_until_frame: 0,
+                };
+                let lost = entry.sender.take_if(|sender| {
+                    sender.report().send_errors > send_errors || !sender.is_connected()
+                });
+                // The entry has no sender now, so its next batch opens the
+                // port again.
+                if let Some(sender) = lost {
+                    self.retire_sender(port.to_owned(), sender);
+                }
+            }
             if port == rustel_core::UNREADABLE_MIDI_PORT {
                 if self.open[index].failure_reported {
                     return Ok(None);
@@ -827,16 +877,31 @@ impl MidiOutputs {
                 "a score may name at most {MAX_MIDI_OUTPUT_PORTS} MIDI output ports at once; \"{port}\" was not opened"
             ));
         }
-        if self.open.iter().filter(|entry| !entry.published).count()
+        if self
+            .open
+            .iter()
+            .filter(|entry| !entry.lifecycle.is_published())
+            .count()
             >= MAX_MIDI_OUTPUTS_ACROSS_CUTOVERS
         {
-            if self.retained_limit_reported {
-                return Ok(None);
+            if let Some(parked_index) = self
+                .open
+                .iter()
+                .position(|entry| entry.lifecycle.is_parked())
+            {
+                let mut parked = self.open.remove(parked_index);
+                if let Some(sender) = parked.sender.take() {
+                    self.retire_sender(parked.name, sender);
+                }
+            } else {
+                if self.retained_limit_reported {
+                    return Ok(None);
+                }
+                self.retained_limit_reported = true;
+                return Err(format!(
+                    "at most {MAX_MIDI_OUTPUTS_ACROSS_CUTOVERS} MIDI output ports may be retained across a live cutover; \"{port}\" was not opened"
+                ));
             }
-            self.retained_limit_reported = true;
-            return Err(format!(
-                "at most {MAX_MIDI_OUTPUTS_ACROSS_CUTOVERS} MIDI output ports may be retained across a live cutover; \"{port}\" was not opened"
-            ));
         }
         let now = Instant::now();
         let generations = std::collections::BTreeSet::from([generation]);
@@ -848,8 +913,9 @@ impl MidiOutputs {
                 name: port.to_string(),
                 sender: None,
                 generations,
-                published: false,
-                retain_until_frame: 0,
+                lifecycle: PortLifecycle::Score {
+                    retain_until_frame: 0,
+                },
                 max_delay_frames: 0,
                 retry_at: now + MIDI_OUTPUT_RETRY_BACKOFF,
                 failure_reported: true,
@@ -861,8 +927,9 @@ impl MidiOutputs {
             name: port.to_string(),
             sender: None,
             generations,
-            published: false,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 0,
+            },
             max_delay_frames: 0,
             retry_at: now,
             failure_reported: false,
@@ -873,7 +940,7 @@ impl MidiOutputs {
 
     fn start_open(&mut self, index: usize) -> Result<bool, String> {
         let name = self.open[index].name.clone();
-        if self.open[index].sender.is_some() || self.open[index].published {
+        if self.open[index].sender.is_some() || self.open[index].lifecycle.is_published() {
             return Ok(true);
         }
         if self.opening.contains_key(&name) {
@@ -1071,7 +1138,9 @@ impl MidiOutputs {
             };
             match completed.result {
                 Ok(sender) => {
-                    if self.open[index].published || self.open[index].sender.is_some() {
+                    if self.open[index].lifecycle.is_published()
+                        || self.open[index].sender.is_some()
+                    {
                         self.take_pending(&completed.name);
                         self.retire_sender(completed.name, sender);
                         continue;
@@ -1535,9 +1604,10 @@ impl MidiOutputs {
         }
         for entry in &mut self.open {
             let was_previous = entry.generations.remove(&previous_generation);
-            if was_previous && !entry.published {
-                entry.retain_until_frame = entry
-                    .retain_until_frame
+            if was_previous
+                && let PortLifecycle::Score { retain_until_frame } = &mut entry.lifecycle
+            {
+                *retain_until_frame = (*retain_until_frame)
                     .max(takeover_frame.saturating_add(entry.max_delay_frames));
             }
         }
@@ -1579,13 +1649,19 @@ impl MidiOutputs {
             // atomically discards that stale future work and sends all-notes-
             // off/all-sound-off on every channel, so sounding old-generation
             // notes still end safely.
-            let retirement_pending =
-                entry.retain_until_frame != 0 && entry.retain_until_frame > current_frame;
-            if entry.retain_until_frame != 0 && !retirement_pending {
-                entry.retain_until_frame = 0;
-                expired_memberships.push((entry.name.clone(), entry.generations.clone()));
-            }
-            if entry.published || !entry.generations.is_empty() || retirement_pending {
+            let keep = match &mut entry.lifecycle {
+                PortLifecycle::Published | PortLifecycle::Parked { .. } => true,
+                PortLifecycle::Score { retain_until_frame } => {
+                    let retirement_pending =
+                        *retain_until_frame != 0 && *retain_until_frame > current_frame;
+                    if *retain_until_frame != 0 && !retirement_pending {
+                        *retain_until_frame = 0;
+                        expired_memberships.push((entry.name.clone(), entry.generations.clone()));
+                    }
+                    !entry.generations.is_empty() || retirement_pending
+                }
+            };
+            if keep {
                 retained.push(entry);
             } else {
                 retired_names.push(entry.name.clone());
@@ -1619,10 +1695,48 @@ impl MidiOutputs {
         self.limit_reported.retain(|generation| wants(*generation));
         self.invalid_name_reported
             .retain(|generation| wants(*generation));
-        if self.open.iter().filter(|entry| !entry.published).count()
+        if self
+            .open
+            .iter()
+            .filter(|entry| !entry.lifecycle.is_published())
+            .count()
             < MAX_MIDI_OUTPUTS_ACROSS_CUTOVERS
         {
             self.retained_limit_reported = false;
+        }
+    }
+
+    /// Silence every output for a Studio stop. A connected score port stays
+    /// open, parked, when `keep_port` allows it, so its external PipeWire,
+    /// JACK, or ALSA links survive Stop -> Play. `keep_port` gets the score's
+    /// selector and the name of the port it opened.
+    ///
+    /// Pending opens and queued batches are discarded so no note starts after
+    /// the stop. Windows parks nothing: an open WinMM port can shut out every
+    /// other application.
+    pub fn silence_for_stop(&mut self, mut keep_port: impl FnMut(&str, &str) -> bool) {
+        self.reset_outputs(|entry, sender| {
+            !cfg!(windows) && keep_port(&entry.name, sender.port_name()) && sender.is_connected()
+        });
+    }
+
+    /// Retire the parked ports that `keep_port` refuses. It gets what
+    /// [`Self::silence_for_stop`] passes.
+    pub fn retain_parked(&mut self, mut keep_port: impl FnMut(&str, &str) -> bool) {
+        let (retained, dropped) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition::<Vec<_>, _>(|entry| {
+                !entry.lifecycle.is_parked()
+                    || entry
+                        .sender
+                        .as_ref()
+                        .is_some_and(|sender| keep_port(&entry.name, sender.port_name()))
+            });
+        self.open = retained;
+        for mut entry in dropped {
+            if let Some(sender) = entry.sender.take() {
+                self.retire_sender(entry.name, sender);
+            }
         }
     }
 
@@ -1638,6 +1752,12 @@ impl MidiOutputs {
     /// performs the same hard-silence shutdown before a later generation can
     /// reopen them.
     pub fn reset_after_audio_recycle(&mut self) {
+        self.reset_outputs(|_, _| false);
+    }
+
+    /// Drop all score work and silence every output. Published ports stay,
+    /// and so do the score ports that `park` picks. The rest are retired.
+    fn reset_outputs(&mut self, mut park: impl FnMut(&MidiOutputEntry, &MidiSender) -> bool) {
         // Invalidate in-flight request identities and old-frame pending work
         // before consuming any completion that raced with the recycle.
         for (name, request_id) in self.opening.drain() {
@@ -1652,12 +1772,18 @@ impl MidiOutputs {
         let mut retired_senders = Vec::new();
         for mut entry in std::mem::take(&mut self.open) {
             entry.generations.clear();
-            entry.retain_until_frame = 0;
             entry.max_delay_frames = 0;
-            if entry.published {
+            if entry.lifecycle.is_published() {
                 if let Some(sender) = entry.sender.as_ref() {
                     sender.silence_all();
                 }
+                retained.push(entry);
+            } else if let Some(sender) = entry.sender.as_ref()
+                && park(&entry, sender)
+            {
+                let send_errors = sender.report().send_errors;
+                sender.silence_all();
+                entry.lifecycle = PortLifecycle::Parked { send_errors };
                 retained.push(entry);
             } else if let Some(sender) = entry.sender.take() {
                 retired_senders.push((entry.name.clone(), sender));
@@ -1735,10 +1861,16 @@ impl MidiOutputs {
     /// submission path; retirement of this sender remains nonblocking.
     pub fn publish_at_startup(&mut self, name: &str) -> Result<(), String> {
         if let Some(index) = self.open.iter().position(|entry| entry.name == name) {
-            if self.open[index].published {
+            if self.open[index].lifecycle.is_published() {
                 return Ok(());
             }
-            if self.open.iter().filter(|entry| entry.published).count() >= MAX_MIDI_OUTPUT_PORTS {
+            if self
+                .open
+                .iter()
+                .filter(|entry| entry.lifecycle.is_published())
+                .count()
+                >= MAX_MIDI_OUTPUT_PORTS
+            {
                 return Err(format!(
                     "at most {MAX_MIDI_OUTPUT_PORTS} MIDI output ports may be open or published"
                 ));
@@ -1748,7 +1880,7 @@ impl MidiOutputs {
             if let Some(previous) = self.open[index].sender.replace(sender) {
                 self.retire_sender(name.to_string(), previous);
             }
-            self.open[index].published = true;
+            self.open[index].lifecycle = PortLifecycle::Published;
             return Ok(());
         }
         if name.len() > MAX_MIDI_PORT_NAME_BYTES {
@@ -1756,7 +1888,13 @@ impl MidiOutputs {
                 "a MIDI output name may contain at most {MAX_MIDI_PORT_NAME_BYTES} UTF-8 bytes"
             ));
         }
-        if self.open.iter().filter(|entry| entry.published).count() >= MAX_MIDI_OUTPUT_PORTS {
+        if self
+            .open
+            .iter()
+            .filter(|entry| entry.lifecycle.is_published())
+            .count()
+            >= MAX_MIDI_OUTPUT_PORTS
+        {
             return Err(format!(
                 "at most {MAX_MIDI_OUTPUT_PORTS} MIDI output ports may be open or published"
             ));
@@ -1766,8 +1904,7 @@ impl MidiOutputs {
             name: name.to_string(),
             sender: Some(sender),
             generations: std::collections::BTreeSet::new(),
-            published: true,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Published,
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -2336,8 +2473,9 @@ mod tests {
                         name,
                     )),
                     generations: std::collections::BTreeSet::from([1]),
-                    published: false,
-                    retain_until_frame: 0,
+                    lifecycle: PortLifecycle::Score {
+                        retain_until_frame: 0,
+                    },
                     max_delay_frames: 0,
                     retry_at: Instant::now(),
                     failure_reported: false,
@@ -2384,8 +2522,9 @@ mod tests {
                 name: format!("retained-{index}"),
                 sender: None,
                 generations: std::collections::BTreeSet::from([index as u64 + 10]),
-                published: false,
-                retain_until_frame: 100,
+                lifecycle: PortLifecycle::Score {
+                    retain_until_frame: 100,
+                },
                 max_delay_frames: 0,
                 retry_at: Instant::now(),
                 failure_reported: true,
@@ -2417,8 +2556,9 @@ mod tests {
             name: "reserved-shared".into(),
             sender: Some(sender),
             generations: [1].into(),
-            published: false,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 0,
+            },
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -2468,8 +2608,9 @@ mod tests {
             name: "shared-prune".into(),
             sender: Some(sender),
             generations: std::collections::BTreeSet::from([1]),
-            published: false,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 0,
+            },
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -2513,8 +2654,9 @@ mod tests {
                 name.into(),
             )),
             generations: [1].into(),
-            published: false,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 0,
+            },
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -2750,8 +2892,7 @@ mod tests {
             name: "published-prune".into(),
             sender: Some(sender),
             generations: std::collections::BTreeSet::from([1]),
-            published: true,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Published,
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -2808,8 +2949,7 @@ mod tests {
             name: "published-recycle".into(),
             sender: Some(published),
             generations: std::collections::BTreeSet::from([7]),
-            published: true,
-            retain_until_frame: 96_000,
+            lifecycle: PortLifecycle::Published,
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -2819,8 +2959,9 @@ mod tests {
             name: "score-recycle".into(),
             sender: Some(score),
             generations: std::collections::BTreeSet::from([7]),
-            published: false,
-            retain_until_frame: 96_000,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 96_000,
+            },
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -2833,9 +2974,9 @@ mod tests {
         outputs.reset_after_audio_recycle();
 
         assert_eq!(outputs.open.len(), 1);
-        assert!(outputs.open[0].published);
+        assert!(outputs.open[0].lifecycle.is_published());
         assert!(outputs.open[0].generations.is_empty());
-        assert_eq!(outputs.open[0].retain_until_frame, 0);
+        assert_eq!(outputs.open[0].lifecycle.retain_until_frame(), 0);
         assert!(outputs.limit_reported.is_empty());
         assert!(outputs.invalid_name_reported.is_empty());
         assert!(!outputs.retained_limit_reported);
@@ -2895,8 +3036,9 @@ mod tests {
             name: "old-queued".into(),
             sender: Some(sender),
             generations: std::collections::BTreeSet::from([1]),
-            published: false,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 0,
+            },
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -2946,8 +3088,9 @@ mod tests {
             name: "shared".into(),
             sender: Some(sender),
             generations: std::collections::BTreeSet::from([1]),
-            published: false,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 0,
+            },
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -2960,7 +3103,7 @@ mod tests {
             assert_eq!(outputs.open.len(), 1);
             assert_eq!(outputs.open[0].generations.len(), 1);
         }
-        assert_eq!(outputs.open[0].retain_until_frame, 228);
+        assert_eq!(outputs.open[0].lifecycle.retain_until_frame(), 228);
     }
 
     #[test]
@@ -2972,8 +3115,9 @@ mod tests {
                 name.into(),
             )),
             generations: std::collections::BTreeSet::from([generation]),
-            published: false,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 0,
+            },
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -2986,8 +3130,8 @@ mod tests {
         outputs.begin_generation_transition(2, 3, 200);
         outputs.open.push(entry("c", 3));
 
-        assert_eq!(outputs.open[0].retain_until_frame, 100);
-        assert_eq!(outputs.open[1].retain_until_frame, 200);
+        assert_eq!(outputs.open[0].lifecycle.retain_until_frame(), 100);
+        assert_eq!(outputs.open[1].lifecycle.retain_until_frame(), 200);
         outputs.sync_generations_at(3, 3, 100);
         assert_eq!(
             outputs
@@ -3007,8 +3151,7 @@ mod tests {
                 name: format!("published-{index}"),
                 sender: None,
                 generations: std::collections::BTreeSet::new(),
-                published: true,
-                retain_until_frame: 0,
+                lifecycle: PortLifecycle::Published,
                 max_delay_frames: 0,
                 retry_at: Instant::now(),
                 failure_reported: false,
@@ -3019,8 +3162,9 @@ mod tests {
             name: "score-port".into(),
             sender: None,
             generations: std::collections::BTreeSet::from([1]),
-            published: false,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 0,
+            },
             max_delay_frames: 0,
             retry_at: Instant::now() + MIDI_OUTPUT_RETRY_BACKOFF,
             failure_reported: true,
@@ -3031,9 +3175,13 @@ mod tests {
             panic!("a seventeenth published port was accepted");
         };
         assert!(message.contains("at most"), "{message}");
-        assert!(!outputs.open.last().unwrap().published);
+        assert!(!outputs.open.last().unwrap().lifecycle.is_published());
         assert_eq!(
-            outputs.open.iter().filter(|entry| entry.published).count(),
+            outputs
+                .open
+                .iter()
+                .filter(|entry| entry.lifecycle.is_published())
+                .count(),
             MAX_MIDI_OUTPUT_PORTS
         );
 
@@ -3482,8 +3630,9 @@ mod tests {
             name: "shutdown-blocked".into(),
             sender: Some(sender),
             generations: [1].into(),
-            published: false,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 0,
+            },
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -3666,8 +3815,9 @@ mod tests {
             name: "Wavetable".into(),
             sender: Some(first),
             generations: [1].into(),
-            published: false,
-            retain_until_frame: 0,
+            lifecycle: PortLifecycle::Score {
+                retain_until_frame: 0,
+            },
             max_delay_frames: 0,
             retry_at: Instant::now(),
             failure_reported: false,
@@ -3968,5 +4118,111 @@ mod tests {
         let first = ordering.stamp_batch("Synth", 0.0, shift_instant(anchor, 0.020), &note);
         let second = ordering.stamp_batch("Synth", 0.1, shift_instant(anchor, -0.020), &note);
         assert!(second[0].0 >= first[1].0);
+    }
+
+    #[test]
+    fn an_offset_belongs_to_one_port_until_that_port_is_renamed() {
+        let (first, second) = ("Synth:MIDI 1 20:0", "Synth:MIDI 1 24:0");
+        let mut offsets = MidiOffsets {
+            global_ms: -5,
+            per_port_ms: BTreeMap::from([(first.into(), -20)]),
+        };
+        assert_eq!(offsets.effective_ms(second), -5, "an equal device");
+        offsets.rename_port(first, second);
+        assert_eq!(offsets.effective_ms(second), -20);
+        assert_eq!(offsets.effective_ms(first), -5);
+    }
+
+    /// Windows parks nothing.
+    #[cfg(not(windows))]
+    mod parking {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::*;
+
+        /// An opener over one capture, and how many times it opened a port.
+        fn counting_outputs(
+            capture: &rustel_midi::CapturePort,
+            port_name: &'static str,
+        ) -> (MidiOutputs, Arc<AtomicUsize>) {
+            let opens = Arc::new(AtomicUsize::new(0));
+            let (count, capture) = (Arc::clone(&opens), capture.clone());
+            let outputs = MidiOutputs::with_opener(Arc::new(move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+                Ok(MidiSender::with_port(
+                    Box::new(capture.clone()),
+                    port_name.to_owned(),
+                ))
+            }));
+            (outputs, opens)
+        }
+
+        fn play(outputs: &mut MidiOutputs, generation: u64, port: &str) {
+            let batch = wire_batch(Instant::now(), rustel_midi::MidiMessage::cont());
+            let accepted = outputs.submit_batch_for_generation_at(generation, port, 0, batch);
+            assert!(accepted.expect("batch"));
+            poll_until(outputs, |outputs| {
+                outputs.open.iter().all(|entry| entry.sender.is_some())
+            });
+        }
+
+        #[test]
+        fn a_stopped_port_stays_open_and_plays_again_without_a_reopen() {
+            let capture = rustel_midi::CapturePort::new();
+            let (mut outputs, opens) = counting_outputs(&capture, "Synth");
+            play(&mut outputs, 1, "Synth");
+            wait_for_capture(&capture, 1);
+
+            outputs.silence_for_stop(|_, _| true);
+            wait_for_capture(&capture, 33);
+            assert!(outputs.open[0].lifecycle.is_parked());
+
+            play(&mut outputs, 2, "Synth");
+            wait_for_capture(&capture, 34);
+            assert_eq!(opens.load(Ordering::Relaxed), 1);
+            assert!(!outputs.open[0].lifecycle.is_parked());
+
+            outputs.silence_for_stop(|_, _| false);
+            assert!(outputs.open.is_empty());
+        }
+
+        #[test]
+        fn a_parked_port_is_judged_by_the_port_it_opened() {
+            let capture = rustel_midi::CapturePort::new();
+            let (mut outputs, _) = counting_outputs(&capture, "First");
+            play(&mut outputs, 1, "0");
+            outputs.silence_for_stop(|selector, port| (selector, port) == ("0", "First"));
+            assert_eq!(outputs.open.len(), 1);
+            // Index 0 is another port now, so only the opened name still tells.
+            outputs.retain_parked(|_, port| port == "Second");
+            assert!(outputs.open.is_empty());
+        }
+
+        #[test]
+        fn a_parked_port_that_failed_opens_again_on_the_next_play() {
+            struct Unplugged;
+            impl rustel_midi::MidiPort for Unplugged {
+                fn send(&mut self, _bytes: &[u8]) -> Result<(), String> {
+                    Err("unplugged".into())
+                }
+            }
+            let capture = rustel_midi::CapturePort::new();
+            let (mut outputs, opens) = counting_outputs(&capture, "Synth");
+            open_port(&mut outputs, "Synth", &capture);
+            outputs.open[0].sender =
+                Some(MidiSender::with_port(Box::new(Unplugged), "Synth".into()));
+
+            outputs.silence_for_stop(|_, _| true);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while outputs.report().send_errors < 32 {
+                assert!(Instant::now() < deadline, "the silence was not sent");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(opens.load(Ordering::Relaxed), 0);
+
+            play(&mut outputs, 2, "Synth");
+            wait_for_capture(&capture, 1);
+            assert_eq!(opens.load(Ordering::Relaxed), 1);
+        }
     }
 }
