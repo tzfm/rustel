@@ -528,7 +528,9 @@ pub(super) fn install<'js>(
         let theme_tx = bridge.effect_transaction.clone();
         let theme_global = Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| -> rquickjs::Result<rquickjs::Value<'js>> {
+            move |ctx: Ctx<'js>,
+                  args: Rest<rquickjs::Value<'js>>|
+                  -> rquickjs::Result<rquickjs::Value<'js>> {
                 let value = common::argument(&ctx, &args.0, 0);
                 let pattern = common::argument(&ctx, &args.0, 1);
                 if !pattern.is_null() && !pattern.is_undefined() {

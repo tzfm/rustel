@@ -1392,7 +1392,9 @@ impl Theme {
             "strudeltheme" | "dark" | "night" | "midnight" | "vscodedark" | "githubdark"
             | "atomone" => &["rustel-dark"],
             "light" | "whitescreen" | "whiteandblack" | "vscodelight" | "githublight"
-            | "solarizedlight" | "gruvboxlight" | "paper" => &["rustel-light", "paper", "rustel-dark"],
+            | "solarizedlight" | "gruvboxlight" | "paper" => {
+                &["rustel-light", "paper", "rustel-dark"]
+            }
             "blackscreen" | "blackandwhite" | "redacted" => &["mono", "night", "rustel-dark"],
             "greentext" | "algoboy" | "matrix" | "hacker" => {
                 &["phosphor", "matrix", "terminal", "rustel-dark"]
@@ -2391,7 +2393,12 @@ fn parse_hsl_color(lowered: &str) -> Option<Color> {
         hue_part.parse::<f64>().ok()?
     };
     let parse_percent = |text: &str| -> Option<f64> {
-        let number = text.strip_suffix('%').unwrap_or(text).trim().parse::<f64>().ok()?;
+        let number = text
+            .strip_suffix('%')
+            .unwrap_or(text)
+            .trim()
+            .parse::<f64>()
+            .ok()?;
         let fraction = if text.ends_with('%') {
             number / 100.0
         } else {
@@ -4209,7 +4216,10 @@ mod documented_theme_tests {
         use super::parse_color;
         use ratatui::style::Color;
 
-        assert_eq!(parse_color("hsl(0turn,100%,50%)"), Some(Color::Rgb(255, 0, 0)));
+        assert_eq!(
+            parse_color("hsl(0turn,100%,50%)"),
+            Some(Color::Rgb(255, 0, 0))
+        );
         assert_eq!(
             parse_color("hsl(0.5turn, 100%, 50%)"),
             Some(Color::Rgb(0, 255, 255))
@@ -4226,7 +4236,10 @@ mod documented_theme_tests {
             parse_color("hsl(200grad, 100%, 50%)"),
             Some(Color::Rgb(0, 255, 255))
         );
-        assert_eq!(parse_color("hsl(0, 0%, 100%)"), Some(Color::Rgb(255, 255, 255)));
+        assert_eq!(
+            parse_color("hsl(0, 0%, 100%)"),
+            Some(Color::Rgb(255, 255, 255))
+        );
         assert_eq!(parse_color("hsl(0, 0%, 0%)"), Some(Color::Rgb(0, 0, 0)));
         assert_eq!(parse_color("hsl(notanumber, 50%, 50%)"), None);
     }

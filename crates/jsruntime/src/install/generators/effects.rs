@@ -88,9 +88,7 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
                 description: "optional sample variant index (default 0).",
             },
         ],
-        examples: &[
-            "const dur = await getDuration('bd')\ns(\"bd\").cps(1 / dur)",
-        ],
+        examples: &["const dur = await getDuration('bd')\ns(\"bd\").cps(1 / dur)"],
         tags: &["samples", "rustel"],
         no_autocomplete: false,
         deprecated: false,
@@ -146,11 +144,15 @@ fn string_value<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquickjs::R
         .as_object()
         .and_then(rquickjs::Class::<NativePatternWrapper<'js>>::from_object)
     {
-        let haps = wrapper.borrow().pattern.query_arc(Fraction::ZERO, Fraction::ONE);
-        if let Some(text) = haps
-            .first()
-            .and_then(|hap| rustel_core::materialize_js_value(&hap.value).as_str().map(str::to_owned))
-        {
+        let haps = wrapper
+            .borrow()
+            .pattern
+            .query_arc(Fraction::ZERO, Fraction::ONE);
+        if let Some(text) = haps.first().and_then(|hap| {
+            rustel_core::materialize_js_value(&hap.value)
+                .as_str()
+                .map(str::to_owned)
+        }) {
             return Ok(text);
         }
     }
@@ -174,7 +176,10 @@ fn unwrap_alias_payload<'js>(
         .as_object()
         .and_then(rquickjs::Class::<NativePatternWrapper<'js>>::from_object)
     {
-        let haps = wrapper.borrow().pattern.query_arc(Fraction::ZERO, Fraction::ONE);
+        let haps = wrapper
+            .borrow()
+            .pattern
+            .query_arc(Fraction::ZERO, Fraction::ONE);
         if haps.len() == 1
             && let Some(text) = rustel_core::materialize_js_value(&haps[0].value)
                 .as_str()
@@ -593,7 +598,10 @@ fn call_get_duration<'js>(
         Some(value) if !value.is_null() && !value.is_undefined() => {
             let n = value.as_number().unwrap_or(f64::NAN);
             if !n.is_finite() || n < 0.0 {
-                return rejected_with(ctx, "getDuration() sample index must be a non-negative number");
+                return rejected_with(
+                    ctx,
+                    "getDuration() sample index must be a non-negative number",
+                );
             }
             (raw_sound, n.trunc() as usize)
         }
@@ -613,10 +621,7 @@ fn call_get_duration<'js>(
     };
     let callback = lookup.borrow().clone();
     let Some(callback) = callback else {
-        return rejected_with(
-            ctx,
-            "getDuration() requires a sample library host",
-        );
+        return rejected_with(ctx, "getDuration() requires a sample library host");
     };
     match callback(sound_name, explicit_index, &staged_samples, &staged_aliases) {
         Ok(seconds) => resolved_with(ctx, rquickjs::Value::new_float(ctx.clone(), seconds)),

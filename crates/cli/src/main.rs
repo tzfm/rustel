@@ -3554,16 +3554,22 @@ impl UiLayoutDelivery {
         let layout =
             rustel_runtime::ui_events::visual_layout_with_lanes(source, generation, lanes)?;
         self.source_revision = Some(layout.ui_layout.source_revision.clone());
-        self.audio_requested = layout
-            .ui_layout
-            .visuals
-            .iter()
-            .any(|visual| matches!(visual.kind.as_str(), "scope" | "tscope" | "fscope" | "spectrum"));
+        self.audio_requested = layout.ui_layout.visuals.iter().any(|visual| {
+            matches!(
+                visual.kind.as_str(),
+                "scope" | "tscope" | "fscope" | "spectrum"
+            )
+        });
         self.visual_audio_mask = layout
             .ui_layout
             .visuals
             .iter()
-            .filter(|visual| matches!(visual.kind.as_str(), "scope" | "tscope" | "fscope" | "spectrum"))
+            .filter(|visual| {
+                matches!(
+                    visual.kind.as_str(),
+                    "scope" | "tscope" | "fscope" | "spectrum"
+                )
+            })
             .filter_map(|visual| visual.slot)
             .fold(0, |mask, slot| mask | (1_u64 << slot));
         self.sliders.extend(

@@ -191,7 +191,11 @@ fn speak_language(setting: &Value) -> Option<&'static str> {
         return None;
     }
     let lowered = text.to_ascii_lowercase();
-    if lowered == "spanish" || lowered == "es" || lowered.starts_with("es-") || lowered.starts_with("es_") {
+    if lowered == "spanish"
+        || lowered == "es"
+        || lowered.starts_with("es-")
+        || lowered.starts_with("es_")
+    {
         Some("es")
     } else {
         Some("en")
@@ -350,13 +354,7 @@ pub(super) fn speak_free<'js>(
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     if args.0.len() >= 3 {
         let (receiver, sidecar) = reify_bridged(&ctx, &args.0[2])?;
-        let wrapped = apply_speak(
-            ctx,
-            receiver,
-            vec![sidecar],
-            args.0.first(),
-            args.0.get(1),
-        )?;
+        let wrapped = apply_speak(ctx, receiver, vec![sidecar], args.0.first(), args.0.get(1))?;
         return Ok(wrapped.into_value());
     }
     let lang = args.0.first().cloned();
@@ -370,13 +368,7 @@ pub(super) fn speak_free<'js>(
                 .cloned()
                 .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
             let (receiver, sidecar) = reify_bridged(&ctx, &target)?;
-            apply_speak(
-                ctx,
-                receiver,
-                vec![sidecar],
-                lang.as_ref(),
-                voice.as_ref(),
-            )
+            apply_speak(ctx, receiver, vec![sidecar], lang.as_ref(), voice.as_ref())
         },
     )?;
     Ok(curried.into_value())

@@ -90,12 +90,8 @@ pub type BankAliasEffects = Vec<String>;
 /// `getDur(s, n?)` can resolve a sample's duration in seconds against the
 /// live `SampleLibrary`, including any `samples()` / `aliasBank()` calls staged
 /// earlier in the same evaluation.
-pub type SampleDurationLookup = dyn Fn(
-    &str,
-    usize,
-    &[(String, Option<String>)],
-    &[String],
-) -> Result<f64, String>;
+pub type SampleDurationLookup =
+    dyn Fn(&str, usize, &[(String, Option<String>)], &[String]) -> Result<f64, String>;
 
 /// An orchestra requested during score or setup evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]

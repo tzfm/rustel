@@ -186,16 +186,12 @@ impl App {
         if self.theme_picker.is_some() || self.theme_editor.is_some() {
             return;
         }
-        let requested = self
-            .visual
-            .active_theme()
-            .map(str::to_owned)
-            .or_else(|| {
-                self.snapshot
-                    .as_ref()
-                    .filter(|snapshot| snapshot.playing)
-                    .and_then(|snapshot| snapshot.score_theme.clone())
-            });
+        let requested = self.visual.active_theme().map(str::to_owned).or_else(|| {
+            self.snapshot
+                .as_ref()
+                .filter(|snapshot| snapshot.playing)
+                .and_then(|snapshot| snapshot.score_theme.clone())
+        });
         self.sync_score_theme(requested.as_deref());
     }
 

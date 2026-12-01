@@ -24,7 +24,11 @@ fn score_theme_switches_studio_live_and_restores_on_stop_without_touching_prefs(
         "score theme('paper') applies rustel-light",
         |s| s.studio.theme_name() == "rustel-light",
     );
-    assert!(studio.studio.errors().is_none(), "{:?}", studio.studio.errors());
+    assert!(
+        studio.studio.errors().is_none(),
+        "{:?}",
+        studio.studio.errors()
+    );
 
     // Stopping playback restores the user's original theme.
     studio.chord("ctrl+g");
@@ -204,10 +208,7 @@ $: stack(
     let mut send = |cmd: &str| -> String {
         writeln!(writer, "{cmd}").expect("write cmd");
         writer.flush().expect("flush cmd");
-        lines
-            .next()
-            .expect("tcp reply")
-            .expect("read tcp reply")
+        lines.next().expect("tcp reply").expect("read tcp reply")
     };
 
     assert_eq!(send(&format!("auth {token}")), "ok");

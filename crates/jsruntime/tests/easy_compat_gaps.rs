@@ -100,7 +100,10 @@ fn chunk_back_into_compress_focus_zoom_and_geometry_helpers_match_strudel() {
     // chunkBackInto moves backwards through chunks across cycles (matching
     // Strudel's own unit test vector).
     assert_eq!(
-        eval_show(&runtime, r#"fastcat('a', 'b', 'c').chunkBackInto(3, fast(2)).fast(3)"#),
+        eval_show(
+            &runtime,
+            r#"fastcat('a', 'b', 'c').chunkBackInto(3, fast(2)).fast(3)"#
+        ),
         eval_show(
             &runtime,
             r#"fastcat(fastcat('a', 'b', fastcat('c', 'c')), fastcat('a', fastcat('b', 'b'), 'c'), fastcat(fastcat('a', 'a'), 'b', 'c'))"#
@@ -113,11 +116,17 @@ fn chunk_back_into_compress_focus_zoom_and_geometry_helpers_match_strudel() {
 
     // TimeSpan forms match their numeric equivalents.
     assert_eq!(
-        eval_show(&runtime, r#"s("bd sd").compressSpan(new TimeSpan(0.25, 0.75))"#),
+        eval_show(
+            &runtime,
+            r#"s("bd sd").compressSpan(new TimeSpan(0.25, 0.75))"#
+        ),
         eval_show(&runtime, r#"s("bd sd").compress(0.25, 0.75)"#)
     );
     assert_eq!(
-        eval_show(&runtime, r#"s("bd sd").focusSpan(new TimeSpan(0.25, 0.75))"#),
+        eval_show(
+            &runtime,
+            r#"s("bd sd").focusSpan(new TimeSpan(0.25, 0.75))"#
+        ),
         eval_show(&runtime, r#"s("bd sd").focus(0.25, 0.75)"#)
     );
     assert_eq!(
@@ -141,10 +150,7 @@ fn chunk_back_into_compress_focus_zoom_and_geometry_helpers_match_strudel() {
     assert!((obj.get("x").and_then(Value::as_f64).unwrap() - 0.45).abs() < 1e-9);
     assert!((obj.get("y").and_then(Value::as_f64).unwrap() - 0.4).abs() < 1e-9);
 
-    let zoomed = eval_haps(
-        &runtime,
-        "pure({ x: 0, y: 0, w: 1, h: 1 }).zoomIn(0.5)",
-    );
+    let zoomed = eval_haps(&runtime, "pure({ x: 0, y: 0, w: 1, h: 1 }).zoomIn(0.5)");
     let obj = zoomed[0].value.as_object().expect("zoomed object");
     assert_eq!(obj.get("x"), Some(&Value::F64(0.25)));
     assert_eq!(obj.get("y"), Some(&Value::F64(0.25)));
@@ -178,7 +184,10 @@ fn pure_pattern_inspection_context_and_applicative_helpers_work() {
 
     // stripContext removes source locations, withLoc adds one.
     let located = eval_haps(&runtime, r#"s("bd").stripContext().withLoc(12, 34)"#);
-    assert_eq!(located[0].context.iter().collect::<Vec<_>>(), vec![(12, 34)]);
+    assert_eq!(
+        located[0].context.iter().collect::<Vec<_>>(),
+        vec![(12, 34)]
+    );
     let stripped = eval_haps(&runtime, r#"s("bd").stripContext()"#);
     assert!(stripped[0].context.is_empty());
 
@@ -188,10 +197,7 @@ fn pure_pattern_inspection_context_and_applicative_helpers_work() {
     assert_eq!(nums[1].value, Value::F64(2.5));
 
     // appRight keeps the right pattern's structure/wholes.
-    let app_right = eval_haps(
-        &runtime,
-        "pure(x => x * 10).appRight(seq(1, 2, 3))",
-    );
+    let app_right = eval_haps(&runtime, "pure(x => x * 10).appRight(seq(1, 2, 3))");
     assert_eq!(app_right.len(), 3);
     assert_eq!(app_right[0].value, Value::F64(10.0));
     assert_eq!(app_right[1].value, Value::F64(20.0));
@@ -290,7 +296,8 @@ fn speak_maps_onto_native_talkit_with_language_and_voice_selection() {
     );
     let logs = runtime.take_logs();
     assert!(
-        logs.iter().all(|line| !line.contains("speak is not supported")),
+        logs.iter()
+            .all(|line| !line.contains("speak is not supported")),
         "speak should not emit a stand-in warning: {logs:?}"
     );
 }
@@ -376,11 +383,11 @@ fn theme_stages_top_level_and_attaches_context_without_altering_hap_values() {
     assert_eq!(global_themed[0].value, plain[0].value);
 
     // Rejected score discards staged theme.
-    assert!(
-        eval_with_effects(&runtime, r#"theme("paper"); throw new Error('nope')"#).is_err()
-    );
+    assert!(eval_with_effects(&runtime, r#"theme("paper"); throw new Error('nope')"#).is_err());
     assert_eq!(
-        eval_with_effects(&runtime, r#"s("bd")"#).expect("next").theme,
+        eval_with_effects(&runtime, r#"s("bd")"#)
+            .expect("next")
+            .theme,
         None
     );
 }
@@ -428,9 +435,7 @@ fn get_duration_and_get_dur_bridge_to_host_lookup_with_staged_effects() {
                 Ok(0.375)
             } else if sound == "bd" && index == 2 {
                 Ok(0.625)
-            } else if sound == "custom"
-                && !staged_samples.is_empty()
-                && !staged_aliases.is_empty()
+            } else if sound == "custom" && !staged_samples.is_empty() && !staged_aliases.is_empty()
             {
                 Ok(1.25)
             } else {
@@ -466,7 +471,10 @@ fn get_duration_and_get_dur_bridge_to_host_lookup_with_staged_effects() {
     // Unknown sample rejects the returned promise.
     let err = eval_with_effects(&runtime, "await getDuration('missing'); silence")
         .expect_err("unknown sample should reject");
-    assert!(err.to_string().contains("unknown sample missing:0"), "{err}");
+    assert!(
+        err.to_string().contains("unknown sample missing:0"),
+        "{err}"
+    );
 
     // Query-time getDuration() is refused by host effect policy.
     eval_with_effects(

@@ -1602,8 +1602,8 @@ impl SampleLibrary {
                     );
                     let fetched = match read_source(&source, GITHUB_SAMPLE_MANIFEST) {
                         SampleSource::LocalFolder(rest) => {
-                            let (map, _) = read_score_local_map(rest.trim(), access)?
-                                .ok_or_else(|| {
+                            let (map, _) =
+                                read_score_local_map(rest.trim(), access)?.ok_or_else(|| {
                                     format!("aliasBank() local path {source:?} is not a JSON map")
                                 })?;
                             map
@@ -1630,9 +1630,7 @@ impl SampleLibrary {
                     collect_bank_alias_pairs(&map, &mut pairs);
                 }
                 _ => {
-                    return Err(
-                        "aliasBank() expects a map object or a URL string".to_owned(),
-                    );
+                    return Err("aliasBank() expects a map object or a URL string".to_owned());
                 }
             }
         }
@@ -1685,7 +1683,12 @@ impl SampleLibrary {
                         continue;
                     }
                     if let SampleResolution::Found { duration_secs, .. } =
-                        rustel_voice::SampleLookup::resolve(&rustel_voice::BundledOnly, sound, n, 36.0)
+                        rustel_voice::SampleLookup::resolve(
+                            &rustel_voice::BundledOnly,
+                            sound,
+                            n,
+                            36.0,
+                        )
                     {
                         return Ok(duration_secs);
                     }

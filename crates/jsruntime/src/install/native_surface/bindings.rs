@@ -11,13 +11,7 @@ pub(crate) const BIND_FUNC: &[ReferenceParam] = &[ReferenceParam {
 /// Compatibility methods that leave the pattern unchanged.
 const OUTPUT_PASSTHROUGHS: ReferenceEntry = ReferenceEntry {
     name: "webaudio",
-    synonyms: &[
-        "tone",
-        "webdirt",
-        "wave",
-        "soundfont",
-        "dough",
-    ],
+    synonyms: &["tone", "webdirt", "wave", "soundfont", "dough"],
     summary: "These browser output methods are not supported in Rustel.",
     description: "Each method returns the pattern unchanged. It does not select a browser output or load a custom soundfont.",
     params: &[],

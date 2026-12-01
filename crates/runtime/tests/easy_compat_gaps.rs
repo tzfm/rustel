@@ -43,11 +43,7 @@ fn speak_renders_audible_native_talkit_speech() {
         .evaluate(r#""hello rustel".speak("en", 0)"#)
         .expect("evaluate .speak()");
     let pcm = session.render_pcm(1.5).expect("render speech pcm");
-    let peak = pcm
-        .iter()
-        .copied()
-        .map(f32::abs)
-        .fold(0.0_f32, f32::max);
+    let peak = pcm.iter().copied().map(f32::abs).fold(0.0_f32, f32::max);
     assert!(
         peak > 0.01,
         "expected audible speech audio from .speak(), got peak {peak}"
@@ -73,11 +69,7 @@ fn alias_bank_resolves_custom_bank_names_and_enforces_url_access_policy() {
         .expect("evaluate inline aliasBank");
 
     let pcm = session.render_pcm(1.0).expect("render aliased banks");
-    let peak = pcm
-        .iter()
-        .copied()
-        .map(f32::abs)
-        .fold(0.0_f32, f32::max);
+    let peak = pcm.iter().copied().map(f32::abs).fold(0.0_f32, f32::max);
     assert!(
         peak > 0.01,
         "expected audible audio from aliased banks, got peak {peak}"
@@ -95,7 +87,9 @@ fn alias_bank_resolves_custom_bank_names_and_enforces_url_access_policy() {
         .expect("evaluate score with remote aliasBank");
     let diags = session.take_diagnostics();
     assert!(
-        diags.iter().any(|diag| diag.message.contains("aliasBank") || diag.message.contains("unauthorized.example") || diag.message.contains("host")),
+        diags.iter().any(|diag| diag.message.contains("aliasBank")
+            || diag.message.contains("unauthorized.example")
+            || diag.message.contains("host")),
         "expected access-policy diagnostic for denied remote aliasBank URL: {diags:?}"
     );
 }

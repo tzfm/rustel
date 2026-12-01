@@ -131,7 +131,9 @@ const CHUNK_BACK_INTO: rustel_core::reference::ReferenceEntry =
         summary: "Like `chunkInto`, but moves backwards through the chunks.",
         description: "Like `chunkInto`, but moves backwards through the chunks.",
         params: &[],
-        examples: &["sound(\"bd sd ht lt bd - cp lt\").chunkBackInto(4, hurry(2))\n  .bank(\"tr909\")"],
+        examples: &[
+            "sound(\"bd sd ht lt bd - cp lt\").chunkBackInto(4, hurry(2))\n  .bank(\"tr909\")",
+        ],
         tags: &["temporal"],
         no_autocomplete: false,
         deprecated: false,
@@ -241,44 +243,47 @@ const ZOOM_ARC: rustel_core::reference::ReferenceEntry = rustel_core::reference:
     origin: "rustel",
 };
 
-const RESCALE_REF: rustel_core::reference::ReferenceEntry = rustel_core::reference::ReferenceEntry {
-    name: "rescale",
-    synonyms: &[],
-    summary: "Scales `x`, `y`, `w`, and `h` pattern controls by a factor.",
-    description: "Equivalent to `pat.mul(x(f).w(f).y(f).h(f))`.",
-    params: &[],
-    examples: &[],
-    tags: &["visualization"],
-    no_autocomplete: true,
-    deprecated: false,
-    origin: "rustel",
-};
+const RESCALE_REF: rustel_core::reference::ReferenceEntry =
+    rustel_core::reference::ReferenceEntry {
+        name: "rescale",
+        synonyms: &[],
+        summary: "Scales `x`, `y`, `w`, and `h` pattern controls by a factor.",
+        description: "Equivalent to `pat.mul(x(f).w(f).y(f).h(f))`.",
+        params: &[],
+        examples: &[],
+        tags: &["visualization"],
+        no_autocomplete: true,
+        deprecated: false,
+        origin: "rustel",
+    };
 
-const MOVE_XY_REF: rustel_core::reference::ReferenceEntry = rustel_core::reference::ReferenceEntry {
-    name: "moveXY",
-    synonyms: &[],
-    summary: "Offsets `x` and `y` pattern controls.",
-    description: "Equivalent to `pat.add(x(dx).y(dy))`.",
-    params: &[],
-    examples: &[],
-    tags: &["visualization"],
-    no_autocomplete: true,
-    deprecated: false,
-    origin: "rustel",
-};
+const MOVE_XY_REF: rustel_core::reference::ReferenceEntry =
+    rustel_core::reference::ReferenceEntry {
+        name: "moveXY",
+        synonyms: &[],
+        summary: "Offsets `x` and `y` pattern controls.",
+        description: "Equivalent to `pat.add(x(dx).y(dy))`.",
+        params: &[],
+        examples: &[],
+        tags: &["visualization"],
+        no_autocomplete: true,
+        deprecated: false,
+        origin: "rustel",
+    };
 
-const ZOOM_IN_REF: rustel_core::reference::ReferenceEntry = rustel_core::reference::ReferenceEntry {
-    name: "zoomIn",
-    synonyms: &[],
-    summary: "Scales and recenters `x`, `y`, `w`, and `h` pattern controls.",
-    description: "Rescales by `f` and shifts `x` and `y` by `(1 - f) / 2`.",
-    params: &[],
-    examples: &[],
-    tags: &["visualization"],
-    no_autocomplete: true,
-    deprecated: false,
-    origin: "rustel",
-};
+const ZOOM_IN_REF: rustel_core::reference::ReferenceEntry =
+    rustel_core::reference::ReferenceEntry {
+        name: "zoomIn",
+        synonyms: &[],
+        summary: "Scales and recenters `x`, `y`, `w`, and `h` pattern controls.",
+        description: "Rescales by `f` and shifts `x` and `y` by `(1 - f) / 2`.",
+        params: &[],
+        examples: &[],
+        tags: &["visualization"],
+        no_autocomplete: true,
+        deprecated: false,
+        origin: "rustel",
+    };
 
 const fn pattern_helper_ref(
     name: &'static str,
@@ -1084,10 +1089,7 @@ pub(super) fn install<'js>(
             let dy = number(args, 1);
             let offset_obj = pure_like(
                 &pat,
-                Value::object([
-                    ("x".into(), Value::F64(dx)),
-                    ("y".into(), Value::F64(dy)),
-                ]),
+                Value::object([("x".into(), Value::F64(dx)), ("y".into(), Value::F64(dy))]),
             );
             rustel_core::compose::compose(
                 &pat,
@@ -1123,10 +1125,7 @@ pub(super) fn install<'js>(
             );
             let offset_obj = pure_like(
                 &pat,
-                Value::object([
-                    ("x".into(), Value::F64(d)),
-                    ("y".into(), Value::F64(d)),
-                ]),
+                Value::object([("x".into(), Value::F64(d)), ("y".into(), Value::F64(d))]),
             );
             rustel_core::compose::compose(
                 &scaled,

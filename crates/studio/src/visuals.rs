@@ -2954,7 +2954,9 @@ impl Widget for Fscope<'_, '_> {
         let span = (self.max_db - self.min_db).max(1.0);
         for x in 0..width {
             let start = x * bins.len() / width;
-            let end = ((x + 1) * bins.len() / width).max(start + 1).min(bins.len());
+            let end = ((x + 1) * bins.len() / width)
+                .max(start + 1)
+                .min(bins.len());
             let db = bins[start..end]
                 .iter()
                 .copied()
@@ -3984,9 +3986,7 @@ pub(super) const PAINTER_TERMINAL: &[PainterTerminal] = &[
     PainterTerminal {
         painter: "fscope",
         entry: "Frequency-domain oscilloscope drawn as vertical half-block bars across FFT bins anchored at `pos` with symmetry set by `lean` (`0.5` symmetric, `1` upward, `0` downward). Uses the live analyser spectrum in six rows inline (`_fscope`) or full-pane behind the editor (`fscope`).",
-        options: &[
-            ("color", "the pattern's own color() wins over it"),
-        ],
+        options: &[("color", "the pattern's own color() wins over it")],
         numbers: &[
             number("scale", 1.0, 0.01, 4.0),
             number("pos", 0.5, 0.0, 1.0),
@@ -7278,8 +7278,8 @@ mod tests {
     #[test]
     fn fscope_renders_frequency_bars_and_active_theme_tracks_triggered_events() {
         let mut state = VisualState::default();
-        let layout =
-            rustel_runtime::ui_events::visual_layout(r#"s("sawtooth")._fscope()"#, 1).expect("layout");
+        let layout = rustel_runtime::ui_events::visual_layout(r#"s("sawtooth")._fscope()"#, 1)
+            .expect("layout");
         state.install_layout(layout);
         state.start();
 
