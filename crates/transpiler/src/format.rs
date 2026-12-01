@@ -10,29 +10,36 @@
 //! - All comments (metadata headers, `// mini-off`/`// mini-on`, inline
 //!   notes, and commented-out chain links) are preserved in order.
 //! - Scores with syntax errors are refused without modifying the input.
+//! - The result is compared with the input before it is returned. See
+//!   [`check_meaning`].
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrayExpression, ArrayExpressionElement, ArrayPattern, ArrowFunctionBody,
     ArrowFunctionExpression, AssignmentExpression, AssignmentPattern, AssignmentTarget,
     AssignmentTargetMaybeDefault, AssignmentTargetProperty, AssignmentTargetRest, BinaryExpression,
-    BindingPattern, BindingProperty, BindingRestElement, BlockStatement, BreakStatement,
-    CallExpression, CatchClause, CatchParameter, ChainElement, Comment, ComputedMemberExpression,
-    ConditionalExpression, ContinueStatement, DoWhileStatement, ExportAllDeclaration,
-    ExportDeclaration, ExportDefaultDeclaration, ExportDefaultDeclarationKind,
-    ExportFromDeclaration, ExportNamedDeclaration, Expression, ForInStatement, ForOfStatement,
-    ForStatement, ForStatementInit, ForStatementLeft, FormalParameters, Function, IfStatement,
-    ImportDeclaration, ImportDeclarationSpecifier, LabeledStatement, LogicalExpression,
-    ModuleExportName, NewExpression, ObjectExpression, ObjectPattern, ObjectProperty,
-    ObjectPropertyKind, Program, PropertyKey, PropertyKind, ReturnStatement, SequenceExpression,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, SwitchCase, SwitchStatement,
-    TaggedTemplateExpression, TemplateLiteral, TryStatement, UnaryExpression, UnaryOperator,
-    UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement, YieldExpression,
+    BinaryOperator, BindingPattern, BindingProperty, BindingRestElement, BlockStatement,
+    BreakStatement, CallExpression, CatchClause, CatchParameter, ChainElement, Comment,
+    ComputedMemberExpression, ConditionalExpression, ContinueStatement, Directive,
+    DoWhileStatement, ExportAllDeclaration, ExportDeclaration, ExportDefaultDeclaration,
+    ExportDefaultDeclarationKind, ExportFromDeclaration, ExportNamedDeclaration, Expression,
+    ForInStatement, ForOfStatement, ForStatement, ForStatementInit, ForStatementLeft,
+    FormalParameters, Function, IfStatement, ImportDeclaration, ImportDeclarationSpecifier,
+    LabeledStatement, LogicalExpression, ModuleExportName, NewExpression, ObjectExpression,
+    ObjectPattern, ObjectProperty, ObjectPropertyKind, ParenthesizedExpression, Program,
+    PropertyKey, PropertyKind, ReturnStatement, SequenceExpression, SimpleAssignmentTarget,
+    Statement, StaticMemberExpression, SwitchCase, SwitchStatement, TaggedTemplateExpression,
+    TemplateLiteral, TryStatement, UnaryExpression, UnaryOperator, UpdateExpression,
+    VariableDeclaration, VariableDeclarator, WhileStatement, YieldExpression,
 };
-use oxc_parser::{ParseOptions, Parser};
-use oxc_span::{GetSpan, SourceType, Span};
+use oxc_ast_visit::{VisitMut, walk_mut};
+use oxc_parser::{Kind, ParseOptions, Parser, ParserReturn, Token, config::TokensParserConfig};
+use oxc_span::{ContentEq, GetSpan, SourceType, Span};
 
-use crate::{ParseDiagnostic, RegexLiteralRanges, Scanned, scan_statements, split_trailing_trivia};
+use crate::{
+    ParseDiagnostic, RegexLiteralRanges, comment_end_at, has_code_slash, label_has_code,
+    scan_statements, skip_trivia, split_trailing_trivia,
+};
 
 /// Minimum and maximum clamped indentation width in spaces.
 pub const MIN_INDENT_WIDTH: usize = 1;
@@ -206,9 +213,9 @@ pub struct FormatEdit {
 /// - When `selection` spans the entire non-empty document, formats the whole score.
 /// - Otherwise expands `selection` best-effort to the enclosing top-level
 ///   statement/lane root(s) so untouched lanes elsewhere in the score stay
-///   unchanged (even if another lane elsewhere has a syntax error).
-/// - If the enclosing root itself fails to parse, falls back best-effort to
-///   formatting just the selected line(s) while keeping their base indentation.
+///   unchanged.
+/// - Returns an error when the score has a syntax error anywhere: the edited
+///   score could not be compared with the original.
 /// - Returns `Ok(None)` when the selected line holds no formattable code.
 pub fn format_selection(
     source: &str,
@@ -245,8 +252,8 @@ fn format_selection_here(
     selection: std::ops::Range<usize>,
     options: FormatOptions,
 ) -> Result<Option<FormatEdit>, ParseDiagnostic> {
-    let regexes_are_present = !RegexLiteralRanges::parse(source).0.is_empty();
-    let roots = collect_top_level_roots(source, regexes_are_present);
+    let regexes_are_present = has_code_slash(source);
+    let roots = top_level_roots(source)?;
     let (line_start, line_end) = selected_line_bounds(source, selection.clone());
 
     // Find top-level code statement root(s) overlapped by the selection (or the
@@ -308,93 +315,50 @@ fn format_selection_here(
 
     let root_slice = &source[range_start..range_end];
 
-    match format_score_here(root_slice, options) {
-        Ok(mut formatted) => {
-            // `format_score_here` ends with a trailing `\n`, while `range_end`
-            // sits before the line's existing newline (or at EOF).
-            if formatted.ends_with('\n') && !root_slice.ends_with('\n') {
-                formatted.pop();
-            }
-            Ok(Some(FormatEdit {
-                range: range_start..range_end,
-                replacement: formatted,
-            }))
-        }
-        Err(root_err) => {
-            // Best-effort fallback: if the enclosing root has a syntax error
-            // elsewhere inside it, try formatting just the selected line(s)
-            // while preserving their base indentation.
-            let raw_lines = source[line_start..line_end].trim_end_matches(['\r', '\n']);
-            if !raw_lines.trim().is_empty() {
-                let base_indent_len =
-                    raw_lines.len() - raw_lines.trim_start_matches([' ', '\t']).len();
-                let base_indent = &raw_lines[..base_indent_len];
-                if let Ok(formatted) = format_score_here(raw_lines, options) {
-                    let trimmed = formatted.trim_end_matches('\n');
-                    let reindented = trimmed
-                        .lines()
-                        .map(|line| {
-                            if line.is_empty() {
-                                String::new()
-                            } else {
-                                format!("{base_indent}{line}")
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let replace_end = line_start + raw_lines.len();
-                    return Ok(Some(FormatEdit {
-                        range: line_start..replace_end,
-                        replacement: reindented,
-                    }));
-                }
-            }
-            Err(root_err)
-        }
+    let keep_last_semicolon =
+        source[..last_end].ends_with(';') && needs_semicolon_before_rest(source, last_end);
+    let mut formatted = format_text(root_slice, options, keep_last_semicolon)?;
+    // The formatted text ends with a `\n`, while `range_end` sits before the
+    // line's existing newline (or at EOF).
+    if formatted.ends_with('\n') && !root_slice.ends_with('\n') {
+        formatted.pop();
     }
+    let mut edited = String::with_capacity(source.len() + formatted.len());
+    edited.push_str(&source[..range_start]);
+    edited.push_str(&formatted);
+    edited.push_str(&source[range_end..]);
+    check_meaning(source, &edited)?;
+    Ok(Some(FormatEdit {
+        range: range_start..range_end,
+        replacement: formatted,
+    }))
 }
 
-fn collect_top_level_roots(source: &str, regexes_are_present: bool) -> Vec<(usize, usize)> {
+fn top_level_roots(source: &str) -> Result<Vec<(usize, usize)>, ParseDiagnostic> {
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::mjs())
-        .with_options(ParseOptions {
-            preserve_parens: true,
-            ..ParseOptions::default()
+    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+    refuse_syntax_errors(&parsed)?;
+    Ok(parsed
+        .program
+        .body
+        .iter()
+        .filter(|stmt| !matches!(stmt, Statement::EmptyStatement(_)))
+        .map(|stmt| {
+            let span = stmt.span();
+            (span.start as usize, span.end as usize)
         })
-        .parse();
-    if parsed.diagnostics.is_empty() {
-        return parsed
-            .program
-            .body
-            .iter()
-            .filter(|stmt| !matches!(stmt, Statement::EmptyStatement(_)))
-            .map(|stmt| {
-                let span = stmt.span();
-                (span.start as usize, span.end as usize)
-            })
-            .collect();
-    }
+        .collect())
+}
 
-    // When another part of the score has a syntax error, isolate top-level
-    // statements with the lane scanner so valid roots can still be formatted.
-    let end_with_semi = |stmt: &Scanned| -> usize {
-        if source.as_bytes().get(stmt.end) == Some(&b';') {
-            stmt.end + 1
-        } else {
-            stmt.end
-        }
-    };
-    scan_statements(source, regexes_are_present)
-        .into_iter()
-        .filter(|stmt| {
-            stmt.colon.is_some()
-                || !split_trailing_trivia(&source[stmt.start..stmt.end], regexes_are_present)
-                    .0
-                    .trim()
-                    .is_empty()
-        })
-        .map(|stmt| (stmt.start, end_with_semi(&stmt)))
-        .collect()
+/// Whether the code after `end` would join the statement that ends there if
+/// that statement lost its semicolon.
+pub(crate) fn needs_semicolon_before_rest(source: &str, end: usize) -> bool {
+    let next = skip_trivia(source.as_bytes(), end);
+    match source.as_bytes().get(next) {
+        None => false,
+        Some(b'(' | b'[' | b'`' | b'+' | b'-' | b'/') => true,
+        Some(_) => !source[end..next].contains('\n'),
+    }
 }
 
 fn has_unclosed_block_comment(text: &str) -> bool {
@@ -466,15 +430,25 @@ pub fn format_score(source: &str, options: &FormatOptions) -> Result<String, Par
         return Ok(String::new());
     }
     let options = options.normalized();
-    crate::on_parse_stack(source, move |source| format_score_here(source, options)).ok_or_else(
-        || ParseDiagnostic {
-            message: "the score could not be formatted".to_owned(),
-            offset: None,
-        },
-    )?
+    crate::on_parse_stack(source, move |source| {
+        let formatted = format_text(source, options, false)?;
+        check_meaning(source, &formatted)?;
+        Ok(formatted)
+    })
+    .ok_or_else(|| ParseDiagnostic {
+        message: "the score could not be formatted".to_owned(),
+        offset: None,
+    })?
 }
 
-fn format_score_here(source: &str, options: FormatOptions) -> Result<String, ParseDiagnostic> {
+/// Format `source`, which is a whole score or whole statements of one.
+/// `keep_last_semicolon` is for statements that the rest of the score would
+/// join. The result is not compared with `source`: see [`check_meaning`].
+fn format_text(
+    source: &str,
+    options: FormatOptions,
+    keep_last_semicolon: bool,
+) -> Result<String, ParseDiagnostic> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs())
         .with_options(ParseOptions {
@@ -482,6 +456,22 @@ fn format_score_here(source: &str, options: FormatOptions) -> Result<String, Par
             ..ParseOptions::default()
         })
         .parse();
+    refuse_syntax_errors(&parsed)?;
+
+    let mut formatter = Formatter::new(source, &parsed.program, options);
+    formatter.keep_last_semicolon = keep_last_semicolon;
+    let doc = formatter.format_program(&parsed.program);
+    let mut rendered = render_doc(&doc, options);
+    while rendered.ends_with('\n') {
+        rendered.pop();
+    }
+    if !rendered.is_empty() {
+        rendered.push('\n');
+    }
+    Ok(rendered)
+}
+
+fn refuse_syntax_errors(parsed: &ParserReturn<'_>) -> Result<(), ParseDiagnostic> {
     if let Some(error) = parsed.diagnostics.first() {
         return Err(ParseDiagnostic {
             message: error.message.to_string(),
@@ -499,17 +489,137 @@ fn format_score_here(source: &str, options: FormatOptions) -> Result<String, Par
             offset: None,
         });
     }
+    Ok(())
+}
 
-    let mut formatter = Formatter::new(source, &parsed.program, options);
-    let doc = formatter.format_program(&parsed.program);
-    let mut rendered = render_doc(&doc, options);
-    while rendered.ends_with('\n') {
-        rendered.pop();
+// ---------------------------------------------------------------------------
+// Meaning check
+// ---------------------------------------------------------------------------
+
+/// Refuse a formatted score that does not mean what `source` means.
+///
+/// Equal syntax trees are not enough, because some of the score's meaning is
+/// in its text. These must also be equal:
+/// - the spelling of each literal, where the quote selects mini-notation, and
+///   whether a `mini-off` comment covers it
+/// - the text and the order of the comments
+/// - the code that the lane scan gives each label
+///
+/// The two scores are parsed once each and walked in order, so the cost grows
+/// with the size of the score.
+fn check_meaning(source: &str, formatted: &str) -> Result<(), ParseDiagnostic> {
+    let allocator = Allocator::default();
+    let mut before = parse_for_check(&allocator, source);
+    let mut after = parse_for_check(&allocator, formatted);
+    refuse_syntax_errors(&before)?;
+    let same = refuse_syntax_errors(&after).is_ok()
+        && literals(source, &before) == literals(formatted, &after)
+        && comment_texts(source, &before) == comment_texts(formatted, &after)
+        && lane_token_counts(source, &before.tokens) == lane_token_counts(formatted, &after.tokens)
+        && {
+            DropEmptyStatements.visit_program(&mut before.program);
+            DropEmptyStatements.visit_program(&mut after.program);
+            before.program.content_eq(&after.program)
+        };
+    if same {
+        Ok(())
+    } else {
+        Err(ParseDiagnostic {
+            message: "formatting would change what the score means".to_owned(),
+            offset: None,
+        })
     }
-    if !rendered.is_empty() {
-        rendered.push('\n');
+}
+
+/// Parentheses are left out of the tree. The formatter may drop the ones
+/// around a lone arrow parameter, and the tree holds the meaning of the rest.
+fn parse_for_check<'a>(allocator: &'a Allocator, source: &'a str) -> ParserReturn<'a> {
+    Parser::new(allocator, source, SourceType::mjs())
+        .with_options(ParseOptions {
+            preserve_parens: false,
+            ..ParseOptions::default()
+        })
+        .with_config(TokensParserConfig)
+        .parse()
+}
+
+/// Drops the empty statements of each statement list. One that is the body
+/// of an `if`, a loop or a label stays.
+struct DropEmptyStatements;
+
+impl<'a> VisitMut<'a> for DropEmptyStatements {
+    fn visit_statements(&mut self, statements: &mut oxc_allocator::Vec<'a, Statement<'a>>) {
+        statements.retain(|stmt| !matches!(stmt, Statement::EmptyStatement(_)));
+        walk_mut::walk_statements(self, statements);
     }
-    Ok(rendered)
+}
+
+/// The text of each literal, with whether mini-notation is on there. It is
+/// never on in single quotes.
+fn literals<'a>(source: &'a str, parsed: &ParserReturn<'_>) -> Vec<(&'a str, bool)> {
+    let mut comments = parsed.program.comments.iter().peekable();
+    let mut mini = true;
+    let mut found = Vec::new();
+    for token in &parsed.tokens {
+        while let Some(comment) = comments.next_if(|c| c.span.start < token.start()) {
+            let text = &source[comment.span.start as usize..comment.span.end as usize];
+            let directive = text[2..].trim();
+            if directive.starts_with("mini-off") {
+                mini = false;
+            } else if directive.starts_with("mini-on") {
+                mini = true;
+            }
+        }
+        let is_template = matches!(
+            token.kind(),
+            Kind::NoSubstitutionTemplate
+                | Kind::TemplateHead
+                | Kind::TemplateMiddle
+                | Kind::TemplateTail
+        );
+        if is_template || token.kind().is_literal() {
+            let text = &source[token.start() as usize..token.end() as usize];
+            found.push((text, mini && !text.starts_with('\'')));
+        }
+    }
+    found
+}
+
+fn comment_texts(source: &str, parsed: &ParserReturn<'_>) -> Vec<String> {
+    parsed
+        .program
+        .comments
+        .iter()
+        .map(|comment| {
+            let text = &source[comment.span.start as usize..comment.span.end as usize];
+            text.trim_end().replace("\r\n", "\n")
+        })
+        .collect()
+}
+
+/// The label and the number of tokens of each lane, as the lane scan finds
+/// them. Punctuation that the formatter may add or drop does not count.
+fn lane_token_counts<'a>(source: &'a str, tokens: &[Token]) -> Vec<(&'a str, usize)> {
+    let starts: Vec<usize> = tokens
+        .iter()
+        .filter(|token| {
+            !matches!(
+                token.kind(),
+                Kind::Semicolon | Kind::Comma | Kind::LParen | Kind::RParen | Kind::Eof
+            )
+        })
+        .map(|token| token.start() as usize)
+        .collect();
+    let regexes_are_present = !RegexLiteralRanges::parse(source).0.is_empty();
+    scan_statements(source, regexes_are_present)
+        .iter()
+        .filter(|stmt| stmt.colon.is_some() && label_has_code(source, stmt, regexes_are_present))
+        .map(|stmt| {
+            let first = starts.partition_point(|&start| start < stmt.body_start);
+            let end = starts.partition_point(|&start| start < stmt.end);
+            (&source[stmt.start..stmt.name_end], end - first)
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -523,6 +633,9 @@ enum Doc {
     /// Multi-line verbatim text (template literal or multi-line block comment)
     /// whose interior lines must not be re-indented.
     Raw(String),
+    /// A `//` comment. Nothing can follow it on its line, so it breaks each
+    /// group that has something after it.
+    LineComment(String),
     /// Space when flat, newline + indent when broken.
     Line,
     /// Empty when flat, newline + indent when broken.
@@ -611,6 +724,7 @@ fn render_doc(root: &Doc, options: FormatOptions) -> String {
     let mut out = String::new();
     let mut col: usize = 0;
     let mut pending_indent: usize = 0;
+    let mut after_line_comment = false;
     let mut stack: Vec<(usize, Mode, &Doc)> = vec![(0, Mode::Break, root)];
 
     let flush_indent = |out: &mut String, pending: &mut usize, unit: &str| {
@@ -621,8 +735,28 @@ fn render_doc(root: &Doc, options: FormatOptions) -> String {
     };
 
     while let Some((indent, mode, doc)) = stack.pop() {
+        if after_line_comment {
+            match doc {
+                Doc::Text(_) | Doc::Raw(_) | Doc::LineComment(_) => {
+                    new_line(&mut out, "\n");
+                    pending_indent = indent;
+                    col = indent * indent_cols;
+                    after_line_comment = false;
+                }
+                Doc::Line | Doc::SoftLine if mode == Mode::Flat => continue,
+                Doc::Line | Doc::SoftLine | Doc::HardLine | Doc::BlankLine => {
+                    after_line_comment = false;
+                }
+                _ => {}
+            }
+        }
         match doc {
             Doc::Empty => {}
+            Doc::LineComment(text) => {
+                flush_indent(&mut out, &mut pending_indent, &indent_unit);
+                out.push_str(text);
+                after_line_comment = true;
+            }
             Doc::Text(text) => {
                 if !text.is_empty() {
                     flush_indent(&mut out, &mut pending_indent, &indent_unit);
@@ -650,7 +784,7 @@ fn render_doc(root: &Doc, options: FormatOptions) -> String {
                     col += 1;
                 }
                 Mode::Break => {
-                    out.push('\n');
+                    new_line(&mut out, "\n");
                     pending_indent = indent;
                     col = indent * indent_cols;
                 }
@@ -658,18 +792,18 @@ fn render_doc(root: &Doc, options: FormatOptions) -> String {
             Doc::SoftLine => match mode {
                 Mode::Flat => {}
                 Mode::Break => {
-                    out.push('\n');
+                    new_line(&mut out, "\n");
                     pending_indent = indent;
                     col = indent * indent_cols;
                 }
             },
             Doc::HardLine => {
-                out.push('\n');
+                new_line(&mut out, "\n");
                 pending_indent = indent;
                 col = indent * indent_cols;
             }
             Doc::BlankLine => {
-                out.push_str("\n\n");
+                new_line(&mut out, "\n\n");
                 pending_indent = indent;
                 col = indent * indent_cols;
             }
@@ -700,6 +834,12 @@ fn render_doc(root: &Doc, options: FormatOptions) -> String {
     out
 }
 
+/// Start a new line. A separator such as `= ` can end the line before it.
+fn new_line(out: &mut String, line_break: &str) {
+    out.truncate(out.trim_end_matches(' ').len());
+    out.push_str(line_break);
+}
+
 /// Check whether `inner` followed by the pending flat-mode continuations in
 /// `outer_stack` fits within `remaining` columns without hitting a forced break.
 fn fits(
@@ -711,6 +851,7 @@ fn fits(
     let mut probe: Vec<(usize, Mode, &Doc)> = Vec::with_capacity(16);
     let mut outer_idx = outer_stack.len();
     probe.push((indent, Mode::Flat, inner));
+    let mut after_line_comment = false;
 
     loop {
         if remaining < 0 {
@@ -727,6 +868,13 @@ fn fits(
         let (item_indent, mode, doc) = next;
         match doc {
             Doc::Empty => {}
+            Doc::Text(_) | Doc::Raw(_) | Doc::LineComment(_) if after_line_comment => {
+                return false;
+            }
+            Doc::LineComment(text) => {
+                remaining -= text.chars().count() as isize;
+                after_line_comment = true;
+            }
             Doc::Text(text) => {
                 remaining -= text.chars().count() as isize;
             }
@@ -774,6 +922,12 @@ struct Formatter<'a> {
     comments: &'a [Comment],
     next_comment: usize,
     options: FormatOptions,
+    keep_last_semicolon: bool,
+    /// Whether the code being formatted is in a lane and outside brackets.
+    /// The lane scan ends a lane at a line break there unless the code around
+    /// the break says otherwise. A next line that starts with `?`, `:` or
+    /// `?.`, or a line that ends with a word operator, does not.
+    in_open_lane: bool,
 }
 
 impl<'a> Formatter<'a> {
@@ -783,7 +937,17 @@ impl<'a> Formatter<'a> {
             comments: &program.comments,
             next_comment: 0,
             options,
+            keep_last_semicolon: false,
+            in_open_lane: false,
         }
+    }
+
+    /// Run `format` for code inside brackets.
+    fn in_brackets<T>(&mut self, format: impl FnOnce(&mut Self) -> T) -> T {
+        let open_lane = std::mem::replace(&mut self.in_open_lane, false);
+        let result = format(self);
+        self.in_open_lane = open_lane;
+        result
     }
 
     fn slice(&self, span: Span) -> &'a str {
@@ -793,13 +957,17 @@ impl<'a> Formatter<'a> {
     }
 
     fn raw_slice_doc(&mut self, span: Span) -> Doc {
+        let leading = self.take_comments_before(span.start);
+        let mut parts = Vec::new();
+        self.emit_leading_comments(&leading, span.start, &mut parts);
         self.skip_comments_inside(span.end);
         let text = self.slice(span);
-        if text.contains('\n') {
+        parts.push(if text.contains('\n') {
             Doc::raw(text)
         } else {
             Doc::text(text)
-        }
+        });
+        Doc::concat(parts)
     }
 
     fn skip_comments_inside(&mut self, end: u32) {
@@ -852,7 +1020,7 @@ impl<'a> Formatter<'a> {
     fn format_comment(&self, comment: &Comment) -> Doc {
         let text = self.slice(comment.span);
         if comment.is_line() {
-            Doc::text(text.trim_end_matches([' ', '\t', '\r']))
+            Doc::LineComment(text.trim_end().to_owned())
         } else if text.contains('\n') {
             Doc::raw(text.replace("\r\n", "\n"))
         } else {
@@ -892,18 +1060,33 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// Emit trailing same-line comments. Returns true if a line comment was
-    /// emitted (which requires a HardLine before any subsequent code).
-    fn emit_trailing_comments(&self, comments: &[&Comment], parts: &mut Vec<Doc>) -> bool {
-        let mut saw_line = false;
+    /// Emit the comments after an item that ends at `after`, each on the line
+    /// it had.
+    fn emit_trailing_comments(&self, comments: &[&Comment], after: u32, parts: &mut Vec<Doc>) {
+        let mut prev_end = after;
+        let mut after_line_comment = false;
         for comment in comments {
-            parts.push(Doc::text(" "));
-            parts.push(self.format_comment(comment));
-            if comment.is_line() {
-                saw_line = true;
+            if !after_line_comment && same_line(self.source, prev_end, comment.span.start) {
+                parts.push(Doc::text(" "));
+            } else {
+                parts.push(Doc::HardLine);
             }
+            parts.push(self.format_comment(comment));
+            prev_end = comment.span.end;
+            after_line_comment = comment.is_line();
         }
-        saw_line
+    }
+
+    /// Whether `comment` can share a line with the code at `next`.
+    fn is_inline(&self, comment: &Comment, next: u32) -> bool {
+        !comment.is_line() && same_line(self.source, comment.span.start, next)
+    }
+
+    /// Whether nothing is before `offset` on its line.
+    fn starts_line(&self, offset: u32) -> bool {
+        self.source[..offset as usize]
+            .trim_end_matches([' ', '\t'])
+            .ends_with('\n')
     }
 
     fn trailing_comma_doc(&self) -> Doc {
@@ -921,14 +1104,26 @@ impl<'a> Formatter<'a> {
             .filter(|s| !matches!(s, Statement::EmptyStatement(_)))
             .collect();
 
+        if let Some(hashbang) = &program.hashbang {
+            parts.push(Doc::text(self.slice(hashbang.span).trim_end()));
+            let end = hashbang.span.end;
+            let next = skip_whitespace(self.source, end);
+            if has_blank_line_between(self.source, end, next) {
+                parts.push(Doc::BlankLine);
+            } else {
+                parts.push(Doc::HardLine);
+            }
+        }
+
         // Emit directives (e.g. `"use strict"`) if any.
-        for directive in &program.directives {
+        for (idx, directive) in program.directives.iter().enumerate() {
             let leading = self.take_comments_before(directive.span.start);
             self.emit_leading_comments(&leading, directive.span.start, &mut parts);
-            parts.push(Doc::text(self.slice(directive.span).trim_end_matches(';')));
-            if self.options.semicolons {
-                parts.push(Doc::text(";"));
-            }
+            parts.push(self.format_directive(
+                directive,
+                idx + 1 == program.directives.len(),
+                stmts.first().copied(),
+            ));
             parts.push(Doc::HardLine);
         }
 
@@ -966,13 +1161,14 @@ impl<'a> Formatter<'a> {
                 .get(idx + 1)
                 .map_or(self.source.len() as u32, |s| s.span().start);
             let needs_asi_semi = !self.options.semicolons
-                && stmts
-                    .get(idx + 1)
-                    .is_some_and(|next| needs_asi_semicolon(stmt, next));
+                && stmts.get(idx + 1).map_or(
+                    self.keep_last_semicolon && statement_can_asi_merge(stmt),
+                    |next| needs_asi_semicolon(stmt, next),
+                );
             parts.push(self.format_statement(stmt, true, needs_asi_semi));
 
             let trailing = self.take_trailing_comments(stmt_span.end, next_start);
-            self.emit_trailing_comments(&trailing, &mut parts);
+            self.emit_trailing_comments(&trailing, stmt_span.end, &mut parts);
 
             prev_end = Some(
                 trailing
@@ -1008,6 +1204,17 @@ impl<'a> Formatter<'a> {
         Doc::concat(parts)
     }
 
+    fn format_directive(
+        &self,
+        directive: &Directive<'a>,
+        is_last: bool,
+        next: Option<&Statement<'a>>,
+    ) -> Doc {
+        let text = self.slice(directive.expression.span);
+        let merges = is_last && next.is_some_and(statement_starts_with_asi_hazard);
+        Doc::concat(vec![Doc::text(text), self.semi(merges)])
+    }
+
     fn semi(&self, force_asi: bool) -> Doc {
         if self.options.semicolons || force_asi {
             Doc::text(";")
@@ -1036,11 +1243,11 @@ impl<'a> Formatter<'a> {
             Statement::FunctionDeclaration(func) => self.format_function(func),
             Statement::BlockStatement(block) => self.format_block(block),
             Statement::ReturnStatement(ret) => self.format_return(ret, force_asi),
-            Statement::IfStatement(if_stmt) => self.format_if(if_stmt),
-            Statement::ForStatement(for_stmt) => self.format_for(for_stmt),
-            Statement::ForOfStatement(for_of) => self.format_for_of(for_of),
-            Statement::ForInStatement(for_in) => self.format_for_in(for_in),
-            Statement::WhileStatement(while_stmt) => self.format_while(while_stmt),
+            Statement::IfStatement(if_stmt) => self.format_if(if_stmt, force_asi),
+            Statement::ForStatement(for_stmt) => self.format_for(for_stmt, force_asi),
+            Statement::ForOfStatement(for_of) => self.format_for_of(for_of, force_asi),
+            Statement::ForInStatement(for_in) => self.format_for_in(for_in, force_asi),
+            Statement::WhileStatement(while_stmt) => self.format_while(while_stmt, force_asi),
             Statement::DoWhileStatement(do_while) => self.format_do_while(do_while, force_asi),
             Statement::TryStatement(try_stmt) => self.format_try(try_stmt),
             Statement::SwitchStatement(switch_stmt) => self.format_switch(switch_stmt),
@@ -1054,7 +1261,8 @@ impl<'a> Formatter<'a> {
             Statement::DebuggerStatement(_) => {
                 Doc::concat(vec![Doc::text("debugger"), self.semi(force_asi)])
             }
-            Statement::EmptyStatement(_) => Doc::Empty,
+            // Statement lists leave these out, so this one is a body.
+            Statement::EmptyStatement(_) => Doc::text(";"),
             Statement::ImportDeclaration(import) => self.format_import(import, force_asi),
             Statement::ExportDeclaration(export) => self.format_export_decl(export, force_asi),
             Statement::ExportNamedDeclaration(export) => {
@@ -1078,6 +1286,7 @@ impl<'a> Formatter<'a> {
         let mut parts = vec![Doc::text(format!("{}:", labeled.label.name))];
         let body_span = labeled.body.span();
         let between = self.take_comments_before(body_span.start);
+        self.in_open_lane = top_level;
         if between.is_empty() {
             parts.push(Doc::text(" "));
             parts.push(self.format_statement(&labeled.body, top_level, force_asi));
@@ -1108,6 +1317,7 @@ impl<'a> Formatter<'a> {
                 parts.push(Doc::indent(Doc::concat(inner)));
             }
         }
+        self.in_open_lane = false;
         Doc::concat(parts)
     }
 
@@ -1187,7 +1397,7 @@ impl<'a> Formatter<'a> {
                         .is_some_and(|next| needs_asi_semicolon(stmt, next));
                 inner.push(self.format_statement(stmt, false, force_asi));
                 let trailing = self.take_trailing_comments(span.end, next_start);
-                self.emit_trailing_comments(&trailing, &mut inner);
+                self.emit_trailing_comments(&trailing, span.end, &mut inner);
                 prev_end = Some(trailing.last().map_or(span.end, |c| c.span.end));
             }
             let tail = self.take_comments_before(block.span.end);
@@ -1242,34 +1452,38 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_function_body(&mut self, body: &'a oxc_ast::ast::FunctionBody<'a>) -> Doc {
+        self.in_brackets(|formatter| formatter.format_function_body_inside(body))
+    }
+
+    fn format_function_body_inside(&mut self, body: &'a oxc_ast::ast::FunctionBody<'a>) -> Doc {
         let stmts: Vec<&'a Statement<'a>> = body
             .statements
             .iter()
             .filter(|s| !matches!(s, Statement::EmptyStatement(_)))
             .collect();
-        let empty_comments = if stmts.is_empty() && body.directives.is_empty() {
-            self.take_comments_before(body.span.end)
-        } else {
-            Vec::new()
-        };
-        if stmts.is_empty() && body.directives.is_empty() && empty_comments.is_empty() {
+        if stmts.is_empty()
+            && body.directives.is_empty()
+            && !self.has_comments_between(0, body.span.end)
+        {
             return Doc::text("{}");
         }
         let mut inner = Vec::new();
         let mut prev_end: Option<u32> = None;
 
-        for directive in &body.directives {
+        for (idx, directive) in body.directives.iter().enumerate() {
             let leading = self.take_comments_before(directive.span.start);
             inner.push(Doc::HardLine);
             self.emit_leading_comments(&leading, directive.span.start, &mut inner);
-            inner.push(Doc::text(self.slice(directive.span).trim_end_matches(';')));
-            if self.options.semicolons {
-                inner.push(Doc::text(";"));
-            }
+            inner.push(self.format_directive(
+                directive,
+                idx + 1 == body.directives.len(),
+                stmts.first().copied(),
+            ));
             prev_end = Some(directive.span.end);
         }
 
         if stmts.is_empty() {
+            let empty_comments = self.take_comments_before(body.span.end);
             for (idx, comment) in empty_comments.iter().enumerate() {
                 if idx == 0 && prev_end.is_none() {
                     inner.push(Doc::HardLine);
@@ -1311,7 +1525,7 @@ impl<'a> Formatter<'a> {
                         .is_some_and(|next| needs_asi_semicolon(stmt, next));
                 inner.push(self.format_statement(stmt, false, force_asi));
                 let trailing = self.take_trailing_comments(span.end, next_start);
-                self.emit_trailing_comments(&trailing, &mut inner);
+                self.emit_trailing_comments(&trailing, span.end, &mut inner);
                 prev_end = Some(trailing.last().map_or(span.end, |c| c.span.end));
             }
             let tail = self.take_comments_before(body.span.end);
@@ -1346,6 +1560,10 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_formal_parameters(&mut self, params: &'a FormalParameters<'a>) -> Doc {
+        self.in_brackets(|formatter| formatter.format_formal_parameters_inside(params))
+    }
+
+    fn format_formal_parameters_inside(&mut self, params: &'a FormalParameters<'a>) -> Doc {
         let mut items = Vec::new();
         for param in &params.items {
             let mut pat = self.format_binding_pattern(&param.pattern);
@@ -1384,72 +1602,42 @@ impl<'a> Formatter<'a> {
         let Some(arg) = &ret.argument else {
             return Doc::concat(vec![Doc::text("return"), self.semi(force_asi)]);
         };
-        let mut parts = vec![Doc::text("return ")];
-        // Never emit a line break immediately after `return` without parens,
-        // or JS ASI will return `undefined`.
-        let leading = self.take_comments_before(arg.span().start);
-        if leading.is_empty() {
-            parts.push(self.format_expression(arg, false));
-        } else {
-            let mut inner = vec![Doc::HardLine];
-            self.emit_leading_comments(&leading, arg.span().start, &mut inner);
-            inner.push(self.format_expression(arg, false));
-            parts.push(Doc::text("("));
-            parts.push(Doc::indent(Doc::concat(inner)));
-            parts.push(Doc::HardLine);
-            parts.push(Doc::text(")"));
-        }
-        parts.push(self.semi(force_asi));
-        Doc::concat(parts)
+        // A line break after `return` would end the statement. The comments
+        // before `arg` are on its line, so they add none.
+        Doc::concat(vec![
+            Doc::text("return "),
+            self.format_expression(arg, false),
+            self.semi(force_asi),
+        ])
     }
 
-    fn format_if(&mut self, if_stmt: &'a IfStatement<'a>) -> Doc {
+    fn format_if(&mut self, if_stmt: &'a IfStatement<'a>, force_asi: bool) -> Doc {
         let mut parts = vec![
             Doc::text("if ("),
             self.format_expression(&if_stmt.test, false),
             Doc::text(")"),
         ];
-        match &if_stmt.consequent {
-            Statement::BlockStatement(block) => {
-                parts.push(Doc::text(" "));
-                parts.push(self.format_block(block));
-            }
-            other => {
-                parts.push(Doc::indent(Doc::concat(vec![
-                    Doc::HardLine,
-                    self.format_statement(other, false, false),
-                ])));
-            }
+        let Some(alt) = &if_stmt.alternate else {
+            self.push_body(&if_stmt.consequent, force_asi, &mut parts);
+            return Doc::concat(parts);
+        };
+        self.push_body(&if_stmt.consequent, false, &mut parts);
+        if matches!(if_stmt.consequent, Statement::BlockStatement(_)) {
+            parts.push(Doc::text(" else"));
+        } else {
+            parts.push(Doc::HardLine);
+            parts.push(Doc::text("else"));
         }
-        if let Some(alt) = &if_stmt.alternate {
-            match &if_stmt.consequent {
-                Statement::BlockStatement(_) => parts.push(Doc::text(" else")),
-                _ => {
-                    parts.push(Doc::HardLine);
-                    parts.push(Doc::text("else"));
-                }
-            }
-            match alt {
-                Statement::IfStatement(nested) => {
-                    parts.push(Doc::text(" "));
-                    parts.push(self.format_if(nested));
-                }
-                Statement::BlockStatement(block) => {
-                    parts.push(Doc::text(" "));
-                    parts.push(self.format_block(block));
-                }
-                other => {
-                    parts.push(Doc::indent(Doc::concat(vec![
-                        Doc::HardLine,
-                        self.format_statement(other, false, false),
-                    ])));
-                }
-            }
+        if let Statement::IfStatement(nested) = alt {
+            parts.push(Doc::text(" "));
+            parts.push(self.format_if(nested, force_asi));
+        } else {
+            self.push_body(alt, force_asi, &mut parts);
         }
         Doc::concat(parts)
     }
 
-    fn format_for(&mut self, for_stmt: &'a ForStatement<'a>) -> Doc {
+    fn format_for(&mut self, for_stmt: &'a ForStatement<'a>, force_asi: bool) -> Doc {
         let mut parts = vec![Doc::text("for (")];
         if let Some(init) = &for_stmt.init {
             match init {
@@ -1474,11 +1662,11 @@ impl<'a> Formatter<'a> {
             parts.push(self.format_expression(update, false));
         }
         parts.push(Doc::text(")"));
-        self.push_loop_body(&for_stmt.body, &mut parts);
+        self.push_body(&for_stmt.body, force_asi, &mut parts);
         Doc::concat(parts)
     }
 
-    fn format_for_of(&mut self, for_of: &'a ForOfStatement<'a>) -> Doc {
+    fn format_for_of(&mut self, for_of: &'a ForOfStatement<'a>, force_asi: bool) -> Doc {
         let mut parts = vec![Doc::text(if for_of.r#await {
             "for await ("
         } else {
@@ -1488,11 +1676,11 @@ impl<'a> Formatter<'a> {
         parts.push(Doc::text(" of "));
         parts.push(self.format_expression(&for_of.right, false));
         parts.push(Doc::text(")"));
-        self.push_loop_body(&for_of.body, &mut parts);
+        self.push_body(&for_of.body, force_asi, &mut parts);
         Doc::concat(parts)
     }
 
-    fn format_for_in(&mut self, for_in: &'a ForInStatement<'a>) -> Doc {
+    fn format_for_in(&mut self, for_in: &'a ForInStatement<'a>, force_asi: bool) -> Doc {
         let mut parts = vec![
             Doc::text("for ("),
             self.format_for_left(&for_in.left),
@@ -1500,7 +1688,7 @@ impl<'a> Formatter<'a> {
             self.format_expression(&for_in.right, false),
             Doc::text(")"),
         ];
-        self.push_loop_body(&for_in.body, &mut parts);
+        self.push_body(&for_in.body, force_asi, &mut parts);
         Doc::concat(parts)
     }
 
@@ -1517,27 +1705,33 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    fn format_while(&mut self, while_stmt: &'a WhileStatement<'a>) -> Doc {
+    fn format_while(&mut self, while_stmt: &'a WhileStatement<'a>, force_asi: bool) -> Doc {
         let mut parts = vec![
             Doc::text("while ("),
             self.format_expression(&while_stmt.test, false),
             Doc::text(")"),
         ];
-        self.push_loop_body(&while_stmt.body, &mut parts);
+        self.push_body(&while_stmt.body, force_asi, &mut parts);
         Doc::concat(parts)
     }
 
     fn format_do_while(&mut self, do_while: &'a DoWhileStatement<'a>, force_asi: bool) -> Doc {
         let mut parts = vec![Doc::text("do")];
-        self.push_loop_body(&do_while.body, &mut parts);
-        parts.push(Doc::text(" while ("));
+        self.push_body(&do_while.body, false, &mut parts);
+        if matches!(do_while.body, Statement::BlockStatement(_)) {
+            parts.push(Doc::text(" while ("));
+        } else {
+            parts.push(Doc::HardLine);
+            parts.push(Doc::text("while ("));
+        }
         parts.push(self.format_expression(&do_while.test, false));
         parts.push(Doc::text(")"));
         parts.push(self.semi(force_asi));
         Doc::concat(parts)
     }
 
-    fn push_loop_body(&mut self, body: &'a Statement<'a>, parts: &mut Vec<Doc>) {
+    /// Emit the body of an `if`, an `else` or a loop.
+    fn push_body(&mut self, body: &'a Statement<'a>, force_asi: bool, parts: &mut Vec<Doc>) {
         match body {
             Statement::BlockStatement(block) => {
                 parts.push(Doc::text(" "));
@@ -1547,10 +1741,12 @@ impl<'a> Formatter<'a> {
                 parts.push(Doc::text(";"));
             }
             other => {
-                parts.push(Doc::indent(Doc::concat(vec![
-                    Doc::HardLine,
-                    self.format_statement(other, false, false),
-                ])));
+                let start = other.span().start;
+                let leading = self.take_comments_before(start);
+                let mut inner = vec![Doc::HardLine];
+                self.emit_leading_comments(&leading, start, &mut inner);
+                inner.push(self.format_statement(other, false, force_asi));
+                parts.push(Doc::indent(Doc::concat(inner)));
             }
         }
     }
@@ -1581,13 +1777,25 @@ impl<'a> Formatter<'a> {
 
     fn format_switch(&mut self, switch: &'a SwitchStatement<'a>) -> Doc {
         let mut inner = Vec::new();
-        for case in &switch.cases {
+        // Comments are taken in source order, so this is first.
+        let discriminant = self.format_expression(&switch.discriminant, false);
+        for (idx, case) in switch.cases.iter().enumerate() {
+            let end = switch
+                .cases
+                .get(idx + 1)
+                .map_or(switch.span.end, |next| next.span.start);
+            let leading = self.take_comments_before(case.span.start);
             inner.push(Doc::HardLine);
-            inner.push(self.format_switch_case(case));
+            self.emit_leading_comments(&leading, case.span.start, &mut inner);
+            inner.push(self.format_switch_case(case, end));
+        }
+        for comment in self.take_comments_before(switch.span.end) {
+            inner.push(Doc::HardLine);
+            inner.push(self.format_comment(comment));
         }
         Doc::concat(vec![
             Doc::text("switch ("),
-            self.format_expression(&switch.discriminant, false),
+            discriminant,
             Doc::text(") {"),
             Doc::indent(Doc::concat(inner)),
             Doc::HardLine,
@@ -1595,7 +1803,8 @@ impl<'a> Formatter<'a> {
         ])
     }
 
-    fn format_switch_case(&mut self, case: &'a SwitchCase<'a>) -> Doc {
+    /// `end` is where the next case starts or the `switch` ends.
+    fn format_switch_case(&mut self, case: &'a SwitchCase<'a>, end: u32) -> Doc {
         let mut parts = Vec::new();
         if let Some(test) = &case.test {
             parts.push(Doc::text("case "));
@@ -1604,16 +1813,25 @@ impl<'a> Formatter<'a> {
         } else {
             parts.push(Doc::text("default:"));
         }
-        if !case.consequent.is_empty() {
+        let stmts: Vec<&'a Statement<'a>> = case
+            .consequent
+            .iter()
+            .filter(|s| !matches!(s, Statement::EmptyStatement(_)))
+            .collect();
+        if !stmts.is_empty() {
             let mut body = Vec::new();
-            for (idx, stmt) in case.consequent.iter().enumerate() {
+            for (idx, stmt) in stmts.iter().enumerate() {
+                let next = stmts.get(idx + 1);
                 let force_asi = !self.options.semicolons
-                    && case
-                        .consequent
-                        .get(idx + 1)
-                        .is_some_and(|next| needs_asi_semicolon(stmt, next));
+                    && next.is_some_and(|next| needs_asi_semicolon(stmt, next));
+                let span = stmt.span();
+                let leading = self.take_comments_before(span.start);
                 body.push(Doc::HardLine);
+                self.emit_leading_comments(&leading, span.start, &mut body);
                 body.push(self.format_statement(stmt, false, force_asi));
+                let limit = next.map_or(end, |next| next.span().start);
+                let trailing = self.take_trailing_comments(span.end, limit);
+                self.emit_trailing_comments(&trailing, span.end, &mut body);
             }
             parts.push(Doc::indent(Doc::concat(body)));
         }
@@ -1641,6 +1859,12 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_import(&mut self, import: &'a ImportDeclaration<'a>, force_asi: bool) -> Doc {
+        if import.with_clause.is_some()
+            || import.phase.is_some()
+            || import.specifiers.as_ref().is_some_and(|s| s.is_empty())
+        {
+            return self.raw_slice_doc(import.span);
+        }
         let mut parts = vec![Doc::text("import ")];
         if let Some(specifiers) = &import.specifiers {
             let mut default_spec = None;
@@ -1752,6 +1976,9 @@ impl<'a> Formatter<'a> {
         export: &'a ExportFromDeclaration<'a>,
         force_asi: bool,
     ) -> Doc {
+        if export.with_clause.is_some() {
+            return self.raw_slice_doc(export.span);
+        }
         let mut inner = vec![Doc::Line];
         for (idx, spec) in export.specifiers.iter().enumerate() {
             if idx > 0 {
@@ -1806,6 +2033,9 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_export_all(&mut self, export: &'a ExportAllDeclaration<'a>, force_asi: bool) -> Doc {
+        if export.with_clause.is_some() {
+            return self.raw_slice_doc(export.span);
+        }
         let mut parts = vec![Doc::text("export *")];
         if let Some(exported) = &export.exported {
             parts.push(Doc::text(" as "));
@@ -1830,6 +2060,32 @@ impl<'a> Formatter<'a> {
     // -----------------------------------------------------------------------
 
     fn format_expression(&mut self, expr: &'a Expression<'a>, lane_body: bool) -> Doc {
+        let start = expr.span().start;
+        let leading = self.take_comments_before(start);
+        let Some(first) = leading.first() else {
+            return self.format_expression_code(expr, lane_body);
+        };
+        let mut parts = Vec::new();
+        if self.starts_line(first.span.start) && !self.is_inline(first, start) {
+            parts.push(Doc::HardLine);
+        }
+        self.emit_leading_comments(&leading, start, &mut parts);
+        parts.push(self.format_expression_code(expr, lane_body));
+        Doc::indent(Doc::concat(parts))
+    }
+
+    /// Format an expression that already starts its own line when its group
+    /// breaks, so a comment before it needs no new line.
+    fn format_operand(&mut self, expr: &'a Expression<'a>) -> Doc {
+        let start = expr.span().start;
+        let leading = self.take_comments_before(start);
+        let mut parts = Vec::new();
+        self.emit_leading_comments(&leading, start, &mut parts);
+        parts.push(self.format_expression_code(expr, false));
+        Doc::concat(parts)
+    }
+
+    fn format_expression_code(&mut self, expr: &'a Expression<'a>, lane_body: bool) -> Doc {
         // Handle member / method chains as one unit so `ChainStyle` applies cleanly.
         if is_chain_head(expr) {
             return self.format_chain(expr, lane_body);
@@ -1853,15 +2109,17 @@ impl<'a> Formatter<'a> {
             Expression::TaggedTemplateExpression(tagged) => self.format_tagged_template(tagged),
             Expression::ThisExpression(_) => Doc::text("this"),
             Expression::Super(_) => Doc::text("super"),
-            Expression::ParenthesizedExpression(paren) => Doc::group(Doc::concat(vec![
-                Doc::text("("),
-                self.format_expression(&paren.expression, false),
-                Doc::text(")"),
-            ])),
+            Expression::ParenthesizedExpression(paren) => {
+                self.in_brackets(|formatter| formatter.format_parenthesized(paren))
+            }
             Expression::CallExpression(call) => self.format_call(call),
             Expression::NewExpression(new_expr) => self.format_new(new_expr),
-            Expression::ArrayExpression(arr) => self.format_array(arr),
-            Expression::ObjectExpression(obj) => self.format_object(obj),
+            Expression::ArrayExpression(arr) => {
+                self.in_brackets(|formatter| formatter.format_array(arr))
+            }
+            Expression::ObjectExpression(obj) => {
+                self.in_brackets(|formatter| formatter.format_object(obj))
+            }
             Expression::ArrowFunctionExpression(arrow) => self.format_arrow(arrow),
             Expression::FunctionExpression(func) => self.format_function(func),
             Expression::BinaryExpression(bin) => self.format_binary(bin),
@@ -1885,6 +2143,31 @@ impl<'a> Formatter<'a> {
             Expression::StaticMemberExpression(m) => self.format_static_member_only(m),
             Expression::ComputedMemberExpression(m) => self.format_computed_member_only(m),
             other => self.raw_slice_doc(other.span()),
+        }
+    }
+
+    fn format_parenthesized(&mut self, paren: &'a ParenthesizedExpression<'a>) -> Doc {
+        let span = paren.expression.span();
+        let leading = self.take_comments_before(span.start);
+        let mut inner = Vec::new();
+        self.emit_leading_comments(&leading, span.start, &mut inner);
+        inner.push(self.format_expression(&paren.expression, false));
+        let trailing = self.take_comments_before(paren.span.end);
+        self.emit_trailing_comments(&trailing, span.end, &mut inner);
+        let on_one_line = leading.iter().all(|c| self.is_inline(c, span.start))
+            && trailing
+                .iter()
+                .all(|c| !c.is_line() && same_line(self.source, span.end, c.span.end));
+        let inner = Doc::concat(inner);
+        if on_one_line {
+            Doc::group(Doc::concat(vec![Doc::text("("), inner, Doc::text(")")]))
+        } else {
+            Doc::concat(vec![
+                Doc::text("("),
+                Doc::indent(Doc::concat(vec![Doc::HardLine, inner])),
+                Doc::HardLine,
+                Doc::text(")"),
+            ])
         }
     }
 
@@ -1923,7 +2206,16 @@ impl<'a> Formatter<'a> {
         // and single namespace calls (`Math.max(a, b)`) stay unsplit.
         let is_fluent = call_link_count >= 2 || (root_is_call && call_link_count >= 1);
         let root_end = root.span().end;
-        let root_doc = self.format_non_chain_expression(root);
+        let mut root_doc = self.format_non_chain_expression(root);
+        // `1.fast()` reads the dot as a decimal point.
+        if let Expression::NumericLiteral(number) = root
+            && self
+                .slice(number.span)
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'_')
+        {
+            root_doc = Doc::concat(vec![root_doc, Doc::text(" ")]);
+        }
 
         if !is_fluent {
             let mut parts = vec![root_doc];
@@ -1931,7 +2223,11 @@ impl<'a> Formatter<'a> {
             for link in links {
                 let link_start = link.dot_anchor(prev_end);
                 let comments = self.take_comments_before(link_start);
-                if !comments.is_empty() {
+                if self.must_stay_on_line(link, prev_end) {
+                    self.emit_trailing_comments(&comments, prev_end, &mut parts);
+                } else if !comments.is_empty()
+                    || (self.in_open_lane && link.starts_with_optional_dot())
+                {
                     parts.push(Doc::HardLine);
                     self.emit_leading_comments(&comments, link_start, &mut parts);
                 }
@@ -1965,7 +2261,10 @@ impl<'a> Formatter<'a> {
             let link_doc = self.format_chain_link(*link);
 
             let mut step = Vec::new();
-            if link_has_comments {
+            if self.must_stay_on_line(*link, prev_end) {
+                self.emit_trailing_comments(&comments, prev_end, &mut step);
+                step.push(link_doc);
+            } else if link_has_comments || (self.in_open_lane && link.starts_with_optional_dot()) {
                 // Separate any same-line trailing comment from leading comments on next lines.
                 let mut same_line_tail = Vec::new();
                 let mut leading_next = Vec::new();
@@ -1982,7 +2281,7 @@ impl<'a> Formatter<'a> {
                     }
                 }
                 if !same_line_tail.is_empty() {
-                    self.emit_trailing_comments(&same_line_tail, &mut step);
+                    self.emit_trailing_comments(&same_line_tail, prev_end, &mut step);
                 }
                 step.push(Doc::HardLine);
                 self.emit_leading_comments(&leading_next, link_start, &mut step);
@@ -2020,6 +2319,13 @@ impl<'a> Formatter<'a> {
                 Doc::indent(Doc::concat(tail_parts)),
             ]))
         }
+    }
+
+    /// Whether a line break before this `?.` link would end the lane.
+    fn must_stay_on_line(&self, link: ChainLink<'a>, prev_end: u32) -> bool {
+        self.in_open_lane
+            && link.starts_with_optional_dot()
+            && !self.breaks_before("?.", prev_end, link.dot_anchor(prev_end))
     }
 
     fn format_chain_link(&mut self, link: ChainLink<'a>) -> Doc {
@@ -2113,6 +2419,23 @@ impl<'a> Formatter<'a> {
         arguments: &'a oxc_allocator::Vec<'a, Argument<'a>>,
         callee_name: Option<&str>,
     ) -> Doc {
+        self.in_brackets(|formatter| {
+            formatter.format_call_arguments_inside(
+                open_search_from,
+                call_end,
+                arguments,
+                callee_name,
+            )
+        })
+    }
+
+    fn format_call_arguments_inside(
+        &mut self,
+        open_search_from: u32,
+        call_end: u32,
+        arguments: &'a oxc_allocator::Vec<'a, Argument<'a>>,
+        callee_name: Option<&str>,
+    ) -> Doc {
         if arguments.is_empty() {
             let inside = self.take_comments_before(call_end);
             if inside.is_empty() {
@@ -2162,7 +2485,8 @@ impl<'a> Formatter<'a> {
             }
             let tail = self.take_comments_before(call_end);
             if !tail.is_empty() {
-                self.emit_trailing_comments(&tail, &mut parts);
+                let last_end = arguments.last().map_or(call_end, |arg| arg.span().end);
+                self.emit_trailing_comments(&tail, last_end, &mut parts);
                 parts.push(Doc::HardLine);
             }
             parts.push(Doc::text(")"));
@@ -2208,12 +2532,7 @@ impl<'a> Formatter<'a> {
             }
 
             let trailing = self.take_trailing_comments(arg_span.end, next_limit);
-            if !trailing.is_empty() {
-                let saw_line = self.emit_trailing_comments(&trailing, &mut inner);
-                if saw_line && is_last {
-                    inner.push(Doc::HardLine);
-                }
-            }
+            self.emit_trailing_comments(&trailing, arg_span.end, &mut inner);
         }
 
         let tail = self.take_comments_before(call_end);
@@ -2225,7 +2544,6 @@ impl<'a> Formatter<'a> {
                 }
                 inner.push(self.format_comment(comment));
             }
-            inner.push(Doc::HardLine);
         }
 
         let close_break = if force_multiline {
@@ -2320,12 +2638,7 @@ impl<'a> Formatter<'a> {
                 .get(idx + 1)
                 .map_or(arr.span.end, |next| next.span().start);
             let trailing = self.take_trailing_comments(elem_span.end, next_limit);
-            if !trailing.is_empty() {
-                let saw_line = self.emit_trailing_comments(&trailing, &mut inner);
-                if saw_line && is_last {
-                    inner.push(Doc::HardLine);
-                }
-            }
+            self.emit_trailing_comments(&trailing, elem_span.end, &mut inner);
         }
 
         let tail = self.take_comments_before(arr.span.end);
@@ -2337,7 +2650,6 @@ impl<'a> Formatter<'a> {
                 }
                 inner.push(self.format_comment(comment));
             }
-            inner.push(Doc::HardLine);
         }
 
         Doc::group(Doc::concat(vec![
@@ -2411,12 +2723,7 @@ impl<'a> Formatter<'a> {
                 .get(idx + 1)
                 .map_or(obj.span.end, |next| next.span().start);
             let trailing = self.take_trailing_comments(prop_span.end, next_limit);
-            if !trailing.is_empty() {
-                let saw_line = self.emit_trailing_comments(&trailing, &mut inner);
-                if saw_line && is_last {
-                    inner.push(Doc::HardLine);
-                }
-            }
+            self.emit_trailing_comments(&trailing, prop_span.end, &mut inner);
         }
 
         let tail = self.take_comments_before(obj.span.end);
@@ -2428,7 +2735,6 @@ impl<'a> Formatter<'a> {
                 }
                 inner.push(self.format_comment(comment));
             }
-            inner.push(Doc::HardLine);
         }
 
         Doc::group(Doc::concat(vec![
@@ -2525,17 +2831,8 @@ impl<'a> Formatter<'a> {
         if arrow.r#async {
             parts.push(Doc::text("async "));
         }
-        let single_ident = arrow.params.rest.is_none()
-            && arrow.params.items.len() == 1
-            && arrow.params.items[0].initializer.is_none()
-            && matches!(
-                arrow.params.items[0].pattern,
-                BindingPattern::BindingIdentifier(_)
-            );
-        if single_ident {
-            if let BindingPattern::BindingIdentifier(id) = &arrow.params.items[0].pattern {
-                parts.push(Doc::text(id.name.as_str()));
-            }
+        if let Some(name) = lone_parameter(arrow) {
+            parts.push(Doc::text(name));
         } else {
             parts.push(self.format_formal_parameters(&arrow.params));
         }
@@ -2598,13 +2895,21 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_binary(&mut self, bin: &'a BinaryExpression<'a>) -> Doc {
+        let is_word = matches!(
+            bin.operator,
+            BinaryOperator::In | BinaryOperator::Instanceof
+        );
         Doc::group(Doc::concat(vec![
             self.format_expression(&bin.left, false),
             Doc::text(" "),
             Doc::text(bin.operator.as_str()),
             Doc::indent(Doc::concat(vec![
-                Doc::Line,
-                self.format_expression(&bin.right, false),
+                if is_word && self.in_open_lane {
+                    Doc::text(" ")
+                } else {
+                    Doc::Line
+                },
+                self.format_operand(&bin.right),
             ])),
         ]))
     }
@@ -2616,7 +2921,7 @@ impl<'a> Formatter<'a> {
             Doc::text(log.operator.as_str()),
             Doc::indent(Doc::concat(vec![
                 Doc::Line,
-                self.format_expression(&log.right, false),
+                self.format_operand(&log.right),
             ])),
         ]))
     }
@@ -2665,17 +2970,41 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_conditional(&mut self, cond: &'a ConditionalExpression<'a>) -> Doc {
-        Doc::group(Doc::concat(vec![
-            self.format_expression(&cond.test, false),
-            Doc::indent(Doc::concat(vec![
-                Doc::Line,
-                Doc::text("? "),
-                self.format_expression(&cond.consequent, false),
-                Doc::Line,
-                Doc::text(": "),
-                self.format_expression(&cond.alternate, false),
-            ])),
-        ]))
+        let test = self.format_expression(&cond.test, false);
+        let consequent = self.format_operand(&cond.consequent);
+        let alternate = self.format_operand(&cond.alternate);
+        let (test_end, alternate_start) = (cond.test.span().end, cond.alternate.span().start);
+        let (start, end) = (cond.consequent.span().start, cond.consequent.span().end);
+        let mut branches = self.format_branch("?", test_end, start, consequent);
+        branches.extend(self.format_branch(":", end, alternate_start, alternate));
+        Doc::group(Doc::concat(vec![test, Doc::indent(Doc::concat(branches))]))
+    }
+
+    /// A branch of a conditional, with the `?` or `:` before it. `prev_end`
+    /// and `start` are the ends of the gap that holds `mark`.
+    fn format_branch(&self, mark: &str, prev_end: u32, start: u32, branch: Doc) -> Vec<Doc> {
+        if !self.in_open_lane {
+            vec![Doc::Line, Doc::text(format!("{mark} ")), branch]
+        } else if self.breaks_before(mark, prev_end, start) {
+            vec![Doc::HardLine, Doc::text(format!("{mark} ")), branch]
+        } else {
+            vec![Doc::text(format!(" {mark}")), Doc::Line, branch]
+        }
+    }
+
+    /// Whether the source has a line break between `prev_end` and the `mark`
+    /// before `next`. A lane ends at such a break, so the break stays. It does
+    /// not end at a break inside a comment.
+    fn breaks_before(&self, mark: &str, prev_end: u32, next: u32) -> bool {
+        let gap = self.slice(Span::new(prev_end, next)).as_bytes();
+        let mut index = 0;
+        while index < gap.len() && !gap[index..].starts_with(mark.as_bytes()) {
+            if gap[index] == b'\n' {
+                return true;
+            }
+            index = comment_end_at(gap, index).unwrap_or(index + 1);
+        }
+        false
     }
 
     fn format_assignment(&mut self, assign: &'a AssignmentExpression<'a>) -> Doc {
@@ -2916,6 +3245,13 @@ impl<'a> ChainLink<'a> {
         )
     }
 
+    fn starts_with_optional_dot(self) -> bool {
+        match self {
+            Self::StaticMethod { member, .. } | Self::StaticProp(member) => member.optional,
+            Self::ComputedMethod { member, .. } | Self::ComputedProp(member) => member.optional,
+        }
+    }
+
     fn span(self) -> Span {
         match self {
             Self::StaticMethod { call, .. } | Self::ComputedMethod { call, .. } => call.span,
@@ -3065,6 +3401,26 @@ fn is_short_arg(arg: &Argument<'_>) -> bool {
     )
 }
 
+/// The parameter of an arrow function that needs no parentheses.
+fn lone_parameter<'a>(arrow: &ArrowFunctionExpression<'a>) -> Option<&'a str> {
+    let [param] = arrow.params.items.as_slice() else {
+        return None;
+    };
+    match &param.pattern {
+        BindingPattern::BindingIdentifier(id)
+            if param.initializer.is_none() && arrow.params.rest.is_none() =>
+        {
+            Some(id.name.as_str())
+        }
+        _ => None,
+    }
+}
+
+fn skip_whitespace(source: &str, start: u32) -> u32 {
+    let rest = &source[start as usize..];
+    start + (rest.len() - rest.trim_start().len()) as u32
+}
+
 fn same_line(source: &str, a: u32, b: u32) -> bool {
     let start = (a as usize).min(source.len());
     let end = (b as usize).min(source.len());
@@ -3108,6 +3464,13 @@ fn statement_can_asi_merge(stmt: &Statement<'_>) -> bool {
         | Statement::ImportDeclaration(_)
         | Statement::ExportAllDeclaration(_) => true,
         Statement::LabeledStatement(labeled) => statement_can_asi_merge(&labeled.body),
+        Statement::IfStatement(if_stmt) => {
+            statement_can_asi_merge(if_stmt.alternate.as_ref().unwrap_or(&if_stmt.consequent))
+        }
+        Statement::ForStatement(for_stmt) => statement_can_asi_merge(&for_stmt.body),
+        Statement::ForOfStatement(for_of) => statement_can_asi_merge(&for_of.body),
+        Statement::ForInStatement(for_in) => statement_can_asi_merge(&for_in.body),
+        Statement::WhileStatement(while_stmt) => statement_can_asi_merge(&while_stmt.body),
         Statement::ExportNamedDeclaration(_) | Statement::ExportFromDeclaration(_) => true,
         Statement::ExportDeclaration(export) => matches!(
             export.declaration,
@@ -3141,7 +3504,21 @@ fn expression_starts_with_asi_hazard(expr: &Expression<'_>) -> bool {
                 UnaryOperator::UnaryPlus | UnaryOperator::UnaryNegation
             )
         }
-        Expression::UpdateExpression(u) if u.prefix => true,
+        Expression::UpdateExpression(u) => {
+            u.prefix
+                || match &u.argument {
+                    SimpleAssignmentTarget::StaticMemberExpression(m) => {
+                        expression_starts_with_asi_hazard(&m.object)
+                    }
+                    SimpleAssignmentTarget::ComputedMemberExpression(m) => {
+                        expression_starts_with_asi_hazard(&m.object)
+                    }
+                    _ => false,
+                }
+        }
+        Expression::ArrowFunctionExpression(arrow) => {
+            !arrow.r#async && lone_parameter(arrow).is_none()
+        }
         Expression::CallExpression(c) => expression_starts_with_asi_hazard(&c.callee),
         Expression::StaticMemberExpression(m) => expression_starts_with_asi_hazard(&m.object),
         Expression::ComputedMemberExpression(m) => expression_starts_with_asi_hazard(&m.object),
@@ -3330,27 +3707,299 @@ mod tests {
     }
 
     #[test]
-    fn format_selection_formats_only_enclosing_root_and_ignores_unrelated_syntax_errors() {
-        let source = "$: s(\"bd\").gain(1)\n$: s(\"hh\")\n  .gain(.4).lpf(1200)\n$: s(\"broken\"\n";
-        // Caret on line 3 (`.gain(.4).lpf(1200)`) expands to lane 2 root and formats ONLY lane 2,
-        // even though lane 3 has a syntax error and lane 1 is untouched.
-        let caret = source.find(".lpf").unwrap();
-        let edit = format_selection(
-            source,
-            caret..caret,
-            &FormatOptions {
-                chain_style: ChainStyle::Multiline,
-                ..FormatOptions::default()
-            },
-        )
-        .expect("formats lane 2")
-        .expect("has edit");
-        let mut out = source.to_owned();
-        out.replace_range(edit.range, &edit.replacement);
+    fn format_selection_formats_only_enclosing_root() {
+        let source =
+            "$: s(\"bd\").gain( 1 )\n$: s(\"hh\")\n  .gain(.4).lpf(1200)\n$: s(\"cp\").gain( 1 )\n";
+        let multiline = FormatOptions {
+            chain_style: ChainStyle::Multiline,
+            ..FormatOptions::default()
+        };
         assert_eq!(
-            out,
-            "$: s(\"bd\").gain(1)\n$: s(\"hh\")\n  .gain(.4)\n  .lpf(1200)\n$: s(\"broken\"\n"
+            select(source, ".lpf", &multiline).expect("formats lane 2"),
+            "$: s(\"bd\").gain( 1 )\n$: s(\"hh\")\n  .gain(.4)\n  .lpf(1200)\n$: s(\"cp\").gain( 1 )\n"
         );
+    }
+
+    /// Format with the caret at `needle` and return the edited score.
+    fn select(
+        source: &str,
+        needle: &str,
+        options: &FormatOptions,
+    ) -> Result<String, ParseDiagnostic> {
+        let caret = source.find(needle).expect("needle");
+        let mut out = source.to_owned();
+        if let Some(edit) = format_selection(source, caret..caret, options)? {
+            out.replace_range(edit.range, &edit.replacement);
+        }
+        Ok(out)
+    }
+
+    /// Check each `(source, formatted)` pair, and that formatting again
+    /// changes nothing.
+    fn check_cases(cases: &[(&str, &str)]) {
+        let options = FormatOptions::default();
+        for &(source, expected) in cases {
+            assert_eq!(
+                format_score(source, &options).as_deref(),
+                Ok(expected),
+                "{source:?}"
+            );
+            assert_eq!(
+                format_score(expected, &options).as_deref(),
+                Ok(expected),
+                "{source:?} again"
+            );
+        }
+    }
+
+    #[test]
+    fn line_comments_never_take_the_code_after_them() {
+        check_cases(&[
+            (
+                "const n = [\n  'c3', // root\n  'e3', // third\n  'g3'\n]\n",
+                "const n = [\n  'c3', // root\n  'e3', // third\n  'g3',\n]\n",
+            ),
+            (
+                "$: note(\"c e\", // x\n  1).s(\"saw\")\n",
+                "$: note(\n  \"c e\", // x\n  1,\n)\n  .s(\"saw\")\n",
+            ),
+            ("f(1 // x\n, 2)\n", "f(\n  1, // x\n  2,\n)\n"),
+            ("f(1, 2 // last\n)\n", "f(\n  1,\n  2, // last\n)\n"),
+            (
+                "foo({ a: 1 } // x\n/* y\nz */)\n",
+                "foo({ a: 1 } // x\n/* y\nz */\n)\n",
+            ),
+            (
+                "foo(() => { a() } // x\n// y\n)\n",
+                "foo(() => {\n  a()\n} // x\n// y\n)\n",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn line_breaks_do_not_end_a_lane_early() {
+        check_cases(&[
+            (
+                "const fast = true\n$: fast ? s(\"bd*4, hh*8\").gain(.8).room(.5) : s(\"bd*2, hh*4\").gain(.4).room(.2)\n$: s(\"cp\").lpf( 1 )\n",
+                "const fast = true\n$: fast ? s(\"bd*4, hh*8\").gain(.8).room(.5) : s(\"bd*2, hh*4\").gain(.4).room(.2)\n\n$: s(\"cp\").lpf(1)\n",
+            ),
+            (
+                "$: fastEnough ? s(\"bd*4, hh*8\").gain(.8).room(.5) : s(\"bd*2, hh*4\").gain(.4).room(.2)\n",
+                "$: fastEnough ?\n  s(\"bd*4, hh*8\").gain(.8).room(.5) :\n  s(\"bd*2, hh*4\").gain(.4).room(.2)\n",
+            ),
+            // Inside brackets and outside lanes the operator starts the line.
+            (
+                "const pattern = fastEnough ? s(\"bd*4, hh*8\").gain(.8).room(.5) : s(\"bd*2\").gain(.4)\n",
+                "const pattern = fastEnough\n  ? s(\"bd*4, hh*8\").gain(.8).room(.5)\n  : s(\"bd*2\").gain(.4)\n",
+            ),
+            (
+                "$: s(\"bd, hh, cp, oh, sd, rim, lt, mt\")?.gain(.8)?.room(.5)?.lpf(1200)?.hpf( 200)\n",
+                "$: s(\"bd, hh, cp, oh, sd, rim, lt, mt\")?.gain(.8)?.room(.5)?.lpf(1200)?.hpf(200)\n",
+            ),
+            // A lane does not end at a line break inside a comment.
+            (
+                "$: s(\"a\") /* x\ny */ ?.gain( 1)\n",
+                "$: s(\n  \"a\",\n) /* x\ny */?.gain(1)\n",
+            ),
+            // These lanes already end at the line break.
+            (
+                "$: t\n? s( \"bd\") : s(\"hh\")\n",
+                "$: t\n  ? s(\"bd\") :\n  s(\"hh\")\n",
+            ),
+            (
+                "$: s(\"bd\")\n?.gain( .8 )\n",
+                "$: s(\"bd\")\n  ?.gain(.8)\n",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn semicolons_stay_where_the_next_statement_would_join() {
+        check_cases(&[
+            (
+                "if (x) foo();\n[1,2].forEach(f)\n",
+                "if (x)\n  foo();\n[1, 2].forEach(f)\n",
+            ),
+            (
+                "if (x) { a() } else b();\n(c)\n",
+                "if (x) {\n  a()\n} else\n  b();\n(c)\n",
+            ),
+            (
+                "for (const a of b) g(a);\n(function(){ h() })()\n",
+                "for (const a of b)\n  g(a);\n(function() {\n  h()\n})()\n",
+            ),
+            (
+                "while (a) for (;;) b();\n`c`.d()\n",
+                "while (a)\n  for (;;)\n    b();\n`c`.d()\n",
+            ),
+            (
+                "'use strict';\n[1,2].forEach(f)\n",
+                "'use strict';\n[1, 2].forEach(f)\n",
+            ),
+            (
+                "function f() { 'use strict'; (a)() }\n",
+                "function f() {\n  'use strict';\n  (a)()\n}\n",
+            ),
+            ("foo;\n[a][0]++\n", "foo;\n[a][0]++\n"),
+            ("a;\n(x, y) => x\n", "a;\n(x, y) => x\n"),
+            ("a;\n(x) => x\n", "a\nx => x\n"),
+            ("do x(); while (y)\nz()\n", "do\n  x()\nwhile (y)\nz()\n"),
+        ]);
+    }
+
+    #[test]
+    fn a_formatted_selection_does_not_join_the_code_after_it() {
+        let options = FormatOptions::default();
+        for (source, needle, expected) in [
+            (
+                "const a =  b;\n[1,2].forEach(f)\n",
+                "const",
+                "const a = b;\n[1,2].forEach(f)\n",
+            ),
+            (
+                "setcpm(120 ); // tempo\n\n// next\n(function(){})()\n",
+                "setcpm",
+                "setcpm(120); // tempo\n\n// next\n(function(){})()\n",
+            ),
+            ("const a =  b;\nc()\n", "const", "const a = b\nc()\n"),
+        ] {
+            let edited = select(source, needle, &options).expect("formats");
+            assert_eq!(edited, expected, "{source:?}");
+            assert_eq!(select(&edited, needle, &options), Ok(edited), "{source:?}");
+        }
+
+        let source = "a( ); b()\n";
+        let edit = format_selection(source, 0..3, &options)
+            .expect("formats")
+            .expect("edit");
+        assert_eq!((edit.range, edit.replacement.as_str()), (0..5, "a();"));
+    }
+
+    #[test]
+    fn empty_statement_bodies_stay() {
+        check_cases(&[
+            ("if (a);\nfoo()\n", "if (a);\nfoo()\n"),
+            ("if (a); else b()\n", "if (a);\nelse\n  b()\n"),
+            ("if (a) b(); else;\nc()\n", "if (a)\n  b()\nelse;\nc()\n"),
+            ("drums: ;\n$: s(\"bd\")\n", "drums: ;\n\n$: s(\"bd\")\n"),
+            ("a();;\nb()\n", "a()\nb()\n"),
+        ]);
+    }
+
+    #[test]
+    fn comments_inside_expressions_stay_with_their_operand() {
+        check_cases(&[
+            (
+                "const drums =\n  // `bd hh`\n  `bd sd`\n$: s(drums)\n",
+                "const drums =\n  // `bd hh`\n  `bd sd`\n$: s(drums)\n",
+            ),
+            (
+                "x = cond // qq\n ? `a` : `b`\n",
+                "x = cond\n  ? // qq\n  `a`\n  : `b`\n",
+            ),
+            (
+                "x = { a // qq\n : `q` }\n",
+                "x = {\n  a: // qq\n    `q`,\n}\n",
+            ),
+            ("x = /* c */ class {}\n", "x = /* c */ class {}\n"),
+            (
+                "const x = /* mini-off */ \"a b\" /* mini-on */\n$: s(\"bd\").label(x)\n",
+                "const x = /* mini-off */ \"a b\" /* mini-on */\n$: s(\"bd\").label(x)\n",
+            ),
+            (
+                "const f = () => {\n  return /* c */ x\n}\n",
+                "const f = () => {\n  return /* c */ x\n}\n",
+            ),
+            (
+                "const f = x => (\n  // double\n  x.fast(2) // end\n)\n",
+                "const f = x => (\n  // double\n  x.fast(2) // end\n)\n",
+            ),
+            (
+                "switch (a) { case 1: // one\n b() // two\n }\n",
+                "switch (a) {\n  case 1:\n    // one\n    b() // two\n}\n",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn numbers_imports_and_the_first_line_stay() {
+        check_cases(&[
+            ("1  .fast(2)\n", "1 .fast(2)\n"),
+            ("1..fast( 2)\n", "1..fast(2)\n"),
+            (
+                "import x from 'y' with { type: 'json' }\na( )\n",
+                "import x from 'y' with { type: 'json' }\na()\n",
+            ),
+            (
+                "#!/usr/bin/env rustel\n$: s( \"bd\")\n",
+                "#!/usr/bin/env rustel\n$: s(\"bd\")\n",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_selection_in_a_broken_score_is_left_unchanged() {
+        for (source, needle) in [
+            ("$: note(`\nbd*4\n`).s(\"piano\"\n", "bd*4"),
+            ("$: s(`\nbd(3,8)\n`).gain(1\n", "bd(3"),
+            ("$: s(\"bd\").gain( 1 )\n$: s(\"broken\"\n", "gain"),
+        ] {
+            assert!(
+                select(source, needle, &FormatOptions::default()).is_err(),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_meaning_check_allows_layout_and_refuses_changes() {
+        for (source, same) in [
+            ("a();\n(x) => x;", "a()\nx => x"),
+            ("f(1, 2)", "f(\n  1,\n  2,\n)"),
+            ("new Foo", "new Foo()"),
+            ("f(1) /* a\r\nb */", "f(1)\n/* a\nb */\n"),
+            ("$: s(\"bd\") .gain(1);", "$: s(\"bd\")\n  .gain(1)\n"),
+            (
+                "import /* mini-off */ 'a' // mini-on",
+                "import 'a' /* mini-off */ // mini-on",
+            ),
+            ("x = a / b / /c'/g", "x =\n  a / b / /c'/g"),
+        ] {
+            assert_eq!(
+                check_meaning(source, same),
+                Ok(()),
+                "{source:?} -> {same:?}"
+            );
+        }
+        for (what, source, changed) in [
+            ("syntax error", "f(1, // x\n2)", "f(1, // x 2)"),
+            ("joined statements", "a;\n[b].c()", "a\n[b].c()"),
+            ("lost comment", "// x\na()", "a()"),
+            ("joined comments", "a() // x\n// y", "a() // x // y"),
+            ("comment order", "a() // x\n// y", "a() // y\n// x"),
+            ("quote", "f(\"a b\")", "f('a b')"),
+            ("template text", "f(`a  b`)", "f(`a b`)"),
+            ("number spelling", "f(.5)", "f(0.5)"),
+            (
+                "mini-off scope",
+                "x = /* mini-off */ \"a b\"",
+                "x = \"a b\" /* mini-off */",
+            ),
+            (
+                "lane end at `?.`",
+                "$: s(\"bd\")?.gain(1)",
+                "$: s(\"bd\")\n?.gain(1)",
+            ),
+            (
+                "lane end at `?`",
+                "$: a ? s(\"b\") : c",
+                "$: a\n? s(\"b\")\n: c",
+            ),
+            ("body", "if (a);\nb()", "if (a)\nb()"),
+            ("first line", "#!rustel\na()", "a()"),
+        ] {
+            assert!(check_meaning(source, changed).is_err(), "{what}");
+        }
     }
 
     #[test]
