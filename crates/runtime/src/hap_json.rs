@@ -181,6 +181,10 @@ pub struct OnsetEventJson {
     /// suppress local synth/sample audio for this onset.
     #[serde(skip)]
     pub(crate) suppress_local_audio: bool,
+    /// True for mid-note SuperDirt `.sdbus()` sub-part updates carrying only
+    /// `/c_set` control bus values without starting a new note.
+    #[serde(skip)]
+    pub(crate) is_part_update: bool,
 }
 
 impl OnsetEventJson {
@@ -194,6 +198,15 @@ impl OnsetEventJson {
     /// engine, and it is no note.
     pub fn is_group_update(&self) -> bool {
         self.value.is_group_update()
+    }
+
+    /// Whether this onset was routed through `.superdirt()`.
+    pub fn is_superdirt(&self) -> bool {
+        matches!(
+            &self.value,
+            ValueJson::Raw(serde_json::Value::Object(map))
+                if map.get("superdirt").and_then(serde_json::Value::as_bool) == Some(true)
+        )
     }
 }
 

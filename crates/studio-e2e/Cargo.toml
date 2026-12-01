@@ -54,6 +54,7 @@ rustel-vst3-fixture = { path = "../vst3-fixture" }
 # The set-file flows write a real Standard MIDI File for the import path.
 rustel-smf = { path = "../smf" }
 rustel-mqtt = { path = "../mqtt", features = ["test-support"] }
+rustel-osc = { path = "../osc" }
 
 [features]
 default = []

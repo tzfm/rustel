@@ -89,6 +89,10 @@ pub struct OscOnset {
     pub generation: u64,
     pub host: String,
     pub port: u16,
+    /// OSC address pattern (`/dirt/play` or `/c_set`).
+    pub address: &'static str,
+    /// True for SuperCollider `/c_set` control bus updates.
+    pub is_bus_update: bool,
     /// Filled after [`ScoreOscAccess::approve`]. Send uses this address so
     /// the live loop never calls `getaddrinfo`.
     pub destination: Option<SocketAddr>,
@@ -114,7 +118,7 @@ fn finite_f32(value: f64) -> Option<f32> {
 /// Routing is parsed separately so the Session can approve a destination
 /// before cloning or serializing any score-controlled OSC values.
 pub fn osc_route(onset: &OnsetEventJson) -> Option<(&str, u16)> {
-    if onset.is_group_update() {
+    if onset.is_group_update() || onset.is_part_update {
         return None;
     }
     let map = object(&onset.value)?;
@@ -129,6 +133,106 @@ pub fn osc_route(onset: &OnsetEventJson) -> Option<(&str, u16)> {
         .and_then(serde_json::Value::as_str)
         .unwrap_or(rustel_osc::DEFAULT_OSC_HOST);
     Some((host, port as u16))
+}
+
+/// Control bus destination `(oschost, busport)` for `.superdirt()` events
+/// carrying at least one `^<control>` bus binding from `.sdbus()`.
+pub fn osc_bus_route(onset: &OnsetEventJson) -> Option<(&str, u16)> {
+    if onset.is_group_update() || !onset.is_superdirt() {
+        return None;
+    }
+    let map = object(&onset.value)?;
+    if !map.keys().any(|key| key.starts_with('^')) {
+        return None;
+    }
+    let port = match map.get("busport").and_then(serde_json::Value::as_f64) {
+        Some(port) if port.is_finite() && port.fract() == 0.0 && port > 0.0 && port < 65536.0 => {
+            port as u16
+        }
+        Some(_) => return None,
+        None => rustel_osc::DEFAULT_BUS_PORT,
+    };
+    let host = map
+        .get("oschost")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(rustel_osc::DEFAULT_OSC_HOST);
+    Some((host, port))
+}
+
+fn parse_bus_id(value: &serde_json::Value) -> Option<i32> {
+    let number = match value {
+        serde_json::Value::Number(n) => n.as_f64()?,
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    if !number.is_finite() || number.fract() != 0.0 || number < 0.0 || number > f64::from(i32::MAX)
+    {
+        return None;
+    }
+    Some(number as i32)
+}
+
+fn parse_bus_val(value: &serde_json::Value) -> Option<f32> {
+    match value {
+        serde_json::Value::Number(n) => finite_f32(n.as_f64()?),
+        serde_json::Value::String(s) => finite_f32(s.trim().parse::<f64>().ok()?),
+        serde_json::Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
+        _ => None,
+    }
+}
+
+/// Extract SuperCollider `/c_set` control bus updates from one `.superdirt()` event.
+pub fn osc_bus_updates(onset: &OnsetEventJson) -> Vec<OscOnset> {
+    let Some((host, port)) = osc_bus_route(onset) else {
+        return Vec::new();
+    };
+    if host.len() > rustel_osc::MAX_OSC_HOST_BYTES || !onset.target_time.is_finite() {
+        return Vec::new();
+    }
+    let Some(map) = object(&onset.value) else {
+        return Vec::new();
+    };
+    let mut updates = Vec::new();
+    let mut controls_seen = 0usize;
+    for (key, value) in map {
+        controls_seen = controls_seen.saturating_add(1);
+        if controls_seen > MAX_OSC_ARGUMENTS / 2 {
+            break;
+        }
+        if !key.starts_with('^') {
+            continue;
+        }
+        let Some(pair) = value.as_array() else {
+            continue;
+        };
+        if pair.len() < 2 {
+            continue;
+        }
+        let (Some(bus_id), Some(bus_val)) = (parse_bus_id(&pair[0]), parse_bus_val(&pair[1]))
+        else {
+            continue;
+        };
+        let args = vec![OscValue::Int(bus_id), OscValue::Float(bus_val)];
+        let Some(encoded_bytes) = rustel_osc::bundle_encoded_len(rustel_osc::C_SET, &args) else {
+            continue;
+        };
+        if encoded_bytes > rustel_osc::MAX_DATAGRAM_BYTES {
+            continue;
+        }
+        updates.push(OscOnset {
+            onset_id: onset.onset_id,
+            generation: onset.generation,
+            host: host.to_owned(),
+            port,
+            address: rustel_osc::C_SET,
+            is_bus_update: true,
+            destination: None,
+            args,
+            encoded_bytes,
+            target_time: onset.target_time,
+        });
+    }
+    updates
 }
 
 const MAX_OSC_ARGUMENTS: usize = 512;
@@ -293,8 +397,13 @@ pub fn osc_onset(onset: &OnsetEventJson, cps: f64) -> Option<OscOnset> {
         if controls_seen > MAX_OSC_ARGUMENTS / 2 {
             return None;
         }
-        // Routing, not music: SuperDirt has no use for these.
-        if matches!(key.as_str(), "oscport" | "oschost") {
+        // Routing and SuperDirt bus metadata, not music: SuperDirt does not
+        // expect these in `/dirt/play`.
+        if matches!(
+            key.as_str(),
+            "oscport" | "oschost" | "busport" | "superdirt"
+        ) || key.starts_with('^')
+        {
             continue;
         }
         // `roomsize` is SuperDirt's `size`.
@@ -348,6 +457,8 @@ pub fn osc_onset(onset: &OnsetEventJson, cps: f64) -> Option<OscOnset> {
         generation: onset.generation,
         host,
         port,
+        address: rustel_osc::DIRT_PLAY,
+        is_bus_update: false,
         destination: None,
         args,
         encoded_bytes,
@@ -386,6 +497,7 @@ mod tests {
             non_finite_pitch: None,
             log_line: None,
             suppress_local_audio: false,
+            is_part_update: false,
         }
     }
 

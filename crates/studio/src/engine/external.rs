@@ -54,7 +54,9 @@ impl StudioEngine {
                 continue;
             };
             let when = std::time::SystemTime::now() + output_wait(intent.target_time, device_now);
-            if sender.send_dirt(destination, when, &intent.args) {
+            if sender.send_message(destination, when, intent.address, &intent.args)
+                && !intent.is_bus_update
+            {
                 // The bundle is out: it stands for the copy that a takeover
                 // stages of the same onset.
                 self.session

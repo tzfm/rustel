@@ -805,6 +805,7 @@ mod tests {
                 ui_visuals: 0,
                 log_line: None,
                 suppress_local_audio: false,
+                is_part_update: false,
             }
         }
 

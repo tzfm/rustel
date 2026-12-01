@@ -87,6 +87,61 @@ const OSC: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     origin: "rustel",
 };
 
+const SUPERDIRT: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
+    name: "superdirt",
+    synonyms: &[],
+    summary: "SuperDirt (OSC): send events to SuperDirt with mid-note control bus updates",
+    description: "Routes the pattern directly to SuperDirt over UDP instead of local audio. Note onsets send /dirt/play to oscport (default 57120), while sdbus() controls send /c_set updates to SuperCollider scsynth on port 57110 (or the optional busPort argument) both at note onset and whenever the bus value changes during the note. Requires SuperDirt and scsynth listening on the target host.",
+    params: &[
+        crate::reference::ReferenceParam {
+            name: "port",
+            r#type: "number",
+            description: "SuperDirt UDP port; default 57120",
+        },
+        crate::reference::ReferenceParam {
+            name: "busPort",
+            r#type: "number",
+            description: "scsynth control bus UDP port; default 57110",
+        },
+    ],
+    examples: &["s(\"bd\").slow(2).sdbus(0, \"lpf\", \"200 800 2000 400\").superdirt()"],
+    tags: &["superdirt", "osc"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+};
+
+const SDBUS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
+    name: "sdbus",
+    synonyms: &[],
+    summary: "SuperDirt (OSC): bind an effect control to a SuperCollider control bus",
+    description: "Sets a SuperDirt effect control to a SuperCollider control bus reference (c0, c1, ...) and attaches the bus value pattern so superdirt() sends /c_set updates during sustaining notes. Requires SuperDirt and scsynth listening on the target host.",
+    params: &[
+        crate::reference::ReferenceParam {
+            name: "busid",
+            r#type: "number | Pattern",
+            description: "SuperCollider control bus index (0, 1, ...)",
+        },
+        crate::reference::ReferenceParam {
+            name: "control",
+            r#type: "string | Pattern",
+            description: "SuperDirt control name such as 'lpf', 'room', or 'speed'",
+        },
+        crate::reference::ReferenceParam {
+            name: "value",
+            r#type: "number | Pattern",
+            description: "value pattern or continuous signal sent via /c_set",
+        },
+    ],
+    examples: &[
+        "s(\"sawtooth\").note(\"c2\").slow(2).sdbus(0, \"lpf\", \"300 1200 2400 600\").superdirt()",
+    ],
+    tags: &["superdirt", "osc"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+};
+
 const SYSEX: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "sysex",
     synonyms: &[],
@@ -250,6 +305,47 @@ pub(super) fn register(r: &mut Registry) {
             c::osc(&pat, port)
         }),
     });
+
+    r.register(Registration {
+        names: vec![Arc::from("superdirt")],
+        reference: SUPERDIRT,
+        declared_in: DeclaredIn::PatternModule,
+        function_argument: FunctionArgument::None,
+        arity: 3,
+        patternify: false,
+        preserve_steps: false,
+        join: JoinKind::Inner,
+        func: crate::native_combinator!(|args, pat| {
+            let valid_port = |arg: Option<&Value>| match arg {
+                Some(Value::F64(port))
+                    if port.is_finite()
+                        && port.fract() == 0.0
+                        && *port > 0.0
+                        && *port < 65536.0 =>
+                {
+                    Some(*port)
+                }
+                _ => None,
+            };
+            let port = valid_port(args.first()).unwrap_or(57120.0);
+            let bus_port = valid_port(args.get(1));
+            c::superdirt(&pat, port, bus_port)
+        }),
+    });
+
+    add(
+        r,
+        &["sdbus"],
+        SDBUS,
+        4,
+        false,
+        crate::native_combinator!(|args, pat| c::sdbus(
+            &pat,
+            args.first().unwrap_or(&Value::Undefined),
+            args.get(1).unwrap_or(&Value::Undefined),
+            args.get(2).unwrap_or(&Value::Undefined),
+        )),
+    );
 
     add(
         r,

@@ -346,7 +346,10 @@ pub(crate) fn scalar_events(
 /// `.onSchedule(fn, true)` / `.onTrigger(fn, true)` callback also suppresses
 /// local audio.
 pub(crate) fn plays_locally(onset: &OnsetEventJson) -> bool {
-    !onset.suppress_local_audio && crate::midi_onset::midi_route(onset).is_none()
+    !onset.suppress_local_audio
+        && !onset.is_part_update
+        && !onset.is_superdirt()
+        && crate::midi_onset::midi_route(onset).is_none()
 }
 
 /// Whether an onset falls before the first frame of a render, as the first
@@ -2055,6 +2058,7 @@ mod stretch_chain_tests {
                 non_finite_pitch: None,
                 log_line: None,
                 suppress_local_audio: false,
+                is_part_update: false,
             }];
             let ordered = super::musical_order(&onsets, rate);
             let stop = super::RenderStop::default();
@@ -2561,6 +2565,7 @@ mod tests {
             non_finite_pitch: None,
             log_line: None,
             suppress_local_audio: false,
+            is_part_update: false,
         }
     }
 

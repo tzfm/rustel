@@ -123,7 +123,7 @@ impl Session {
         let mut output_limited = false;
 
         for onset in onsets {
-            if crate::serial_bridge::serial_route(onset).is_none() {
+            if onset.is_part_update || crate::serial_bridge::serial_route(onset).is_none() {
                 continue;
             }
             routed = routed.saturating_add(1);
@@ -206,6 +206,9 @@ impl Session {
         // globals. Keep the entire conversion pass inside that binding.
         self.js.with_runtime_settings(|| {
             for onset in onsets {
+                if onset.is_part_update {
+                    continue;
+                }
                 let Some(port) = crate::midi_bridge::midi_route(onset) else {
                     continue;
                 };
@@ -296,12 +299,72 @@ impl Session {
 
     #[cfg(feature = "osc")]
     pub(super) fn collect_pending_osc(&mut self, onsets: &[OnsetEventJson], now: f64, cps: f64) {
+        const MAX_TRACKED_OSC_BUSES: usize = 256;
         self.pending_osc.clear();
         let mut refused = Vec::new();
         let mut encoded_bytes = 0usize;
         let mut route_attempts = 0usize;
         let mut output_limited = false;
-        for onset in onsets {
+        'onsets: for onset in onsets {
+            // SuperCollider `/c_set` control bus updates go out before `/dirt/play`
+            // so the bus holds its initial value before the synth reads it.
+            if let Some((bus_host, bus_port)) = crate::osc_bridge::osc_bus_route(onset) {
+                route_attempts += 1;
+                if route_attempts > MAX_OSC_ROUTE_ATTEMPTS_PER_PASS {
+                    output_limited = true;
+                    break;
+                }
+                let refusal_key = osc_refusal_key(bus_host, bus_port);
+                if !self.reported_osc_refusals.contains(&refusal_key) {
+                    match self.config.score_osc_access.approve(bus_host, bus_port) {
+                        Ok(destination) => {
+                            for mut intent in crate::osc_bridge::osc_bus_updates(onset) {
+                                if let [
+                                    rustel_osc::OscValue::Int(bus_id),
+                                    rustel_osc::OscValue::Float(bus_val),
+                                ] = intent.args.as_slice()
+                                {
+                                    let key = (destination, *bus_id);
+                                    let bits = bus_val.to_bits();
+                                    if onset.is_part_update
+                                        && self.last_osc_bus_values.get(&key) == Some(&bits)
+                                    {
+                                        continue;
+                                    }
+                                    if self.last_osc_bus_values.len() < MAX_TRACKED_OSC_BUSES
+                                        || self.last_osc_bus_values.contains_key(&key)
+                                    {
+                                        self.last_osc_bus_values.insert(key, bits);
+                                    }
+                                }
+                                if self.pending_osc.len() == MAX_OSC_INTENTS_PER_PASS {
+                                    output_limited = true;
+                                    break 'onsets;
+                                }
+                                let Some(next_bytes) =
+                                    encoded_bytes.checked_add(intent.encoded_bytes)
+                                else {
+                                    output_limited = true;
+                                    break 'onsets;
+                                };
+                                if next_bytes > MAX_OSC_BYTES_PER_PASS {
+                                    output_limited = true;
+                                    break 'onsets;
+                                }
+                                encoded_bytes = next_bytes;
+                                intent.destination = Some(destination);
+                                self.pending_osc.push((intent.target_time - now, intent));
+                            }
+                        }
+                        Err(message) => {
+                            if self.reported_osc_refusals.len() < MAX_PENDING_SESSION_DIAGNOSTICS {
+                                self.reported_osc_refusals.push(refusal_key);
+                                refused.push(message);
+                            }
+                        }
+                    }
+                }
+            }
             let Some((host, port)) = crate::osc_bridge::osc_route(onset) else {
                 continue;
             };
@@ -447,6 +510,12 @@ impl Session {
                     rustel_midi::has_output(&intent.controls)
                         && !rustel_midi::plan(&intent.controls, intent.duration_secs).is_empty()
                 })
+        {
+            return true;
+        }
+        #[cfg(feature = "osc")]
+        if let Some((host, port)) = crate::osc_bridge::osc_bus_route(onset)
+            && self.config.score_osc_access.approve(host, port).is_ok()
         {
             return true;
         }
@@ -627,6 +696,7 @@ mod tests {
             non_finite_pitch: None,
             log_line: None,
             suppress_local_audio: false,
+            is_part_update: false,
         };
 
         session.collect_pending_osc(&[onset.clone(), onset], 0.0, 0.5);
@@ -662,6 +732,7 @@ mod tests {
             non_finite_pitch: None,
             log_line: None,
             suppress_local_audio: false,
+            is_part_update: false,
         };
         let oversized = onset(
             1,
@@ -707,6 +778,7 @@ mod tests {
             non_finite_pitch: None,
             log_line: None,
             suppress_local_audio: false,
+            is_part_update: false,
         };
         let onsets = vec![onset; MAX_OSC_ROUTE_ATTEMPTS_PER_PASS + 1];
         let mut session = Session::new().expect("session");
@@ -740,6 +812,7 @@ mod tests {
             non_finite_pitch: None,
             log_line: None,
             suppress_local_audio: false,
+            is_part_update: false,
         };
         let mut onsets = (0..=MAX_OSC_INTENTS_PER_PASS as u64)
             .map(onset)
@@ -761,6 +834,7 @@ mod tests {
             non_finite_pitch: None,
             log_line: None,
             suppress_local_audio: false,
+            is_part_update: false,
         });
         let mut session = Session::new().expect("session");
         session.set_direct_diagnostic_logging(false);
@@ -803,6 +877,7 @@ mod tests {
                 non_finite_pitch: None,
                 log_line: None,
                 suppress_local_audio: false,
+                is_part_update: false,
             })
             .collect::<Vec<_>>();
         let mut session = Session::new().expect("session");

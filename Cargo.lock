@@ -4690,6 +4690,7 @@ dependencies = [
  "portable-pty",
  "rustel-audio",
  "rustel-mqtt",
+ "rustel-osc",
  "rustel-runtime",
  "rustel-smf",
  "rustel-studio",

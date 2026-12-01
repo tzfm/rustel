@@ -96,6 +96,9 @@ pub struct Event {
     /// session thread can pass a full `Hap` to JS callbacks without carrying
     /// pattern state for ordinary events.
     pub hook_hap: Option<HookHap>,
+    /// True for mid-note SuperDirt `.sdbus()` sub-part updates that carry
+    /// `/c_set` control bus changes without triggering a new note onset.
+    pub is_part_update: bool,
 }
 
 /// One accepted scheduler onset, reduced to the plain data a UI needs.
@@ -2368,37 +2371,47 @@ impl Scheduler {
                 queue_full = true;
                 unprocessed_begin = std::iter::once(&hap)
                     .chain(pending.as_slice())
-                    .filter(|hap| hap.has_onset())
+                    .filter(|hap| hap.has_onset() || has_superdirt_bus_controls(&hap.value))
                     .map(|hap| hap.part().begin)
                     .min();
                 break;
             }
-            if !hap.has_onset() {
+            let is_part_update = !hap.has_onset();
+            if is_part_update && !has_superdirt_bus_controls(&hap.value) {
                 continue;
             }
-            let Some(whole) = hap.whole() else { continue };
-            let target_time = self.tempo.time_at_cycle(whole.begin);
+            let (event_begin, event_end) = if is_part_update {
+                let part = hap.part();
+                (part.begin, part.end)
+            } else {
+                let Some(whole) = hap.whole() else { continue };
+                (whole.begin, whole.end)
+            };
+            let target_time = self.tempo.time_at_cycle(event_begin);
             // After a slower tempo, an onset past the horizon waits for a
             // later fill. The cursor stops at it.
             if tempo_changed && target_time > now + self.horizon {
-                unprocessed_begin = Some(whole.begin);
+                unprocessed_begin = Some(event_begin);
                 break;
             }
-            if has_tempo && let Some(cps) = hap_tempo(&hap.value) {
-                tempo_changed |= self.tempo.change_at(whole.begin, cps);
+            if !is_part_update
+                && has_tempo
+                && let Some(cps) = hap_tempo(&hap.value)
+            {
+                tempo_changed |= self.tempo.change_at(event_begin, cps);
             }
             let value_show = hap.value.show();
             let mut key = EmittedKey {
                 generation,
-                begin: whole.begin,
-                end: whole.end,
+                begin: event_begin,
+                end: event_end,
                 value: Arc::from(value_show.as_str()),
                 occurrence: 0,
             };
             let occurrence = self.pass_ordinals.entry(key.clone()).or_insert(0);
             key.occurrence = *occurrence;
             *occurrence += 1;
-            if let Some((copy_begin, copy)) = stand_ins.remove(&at) {
+            if !is_part_update && let Some((copy_begin, copy)) = stand_ins.remove(&at) {
                 // The device plays an outgoing copy in this hap's place until
                 // the takeover. The copy is spent and the hap counts as
                 // emitted, so a re-query of this begin decides the same
@@ -2422,13 +2435,15 @@ impl Scheduler {
                 std::collections::hash_map::Entry::Occupied(marked) => {
                     // The copy with this key is this hap's. A later pass of
                     // the window must not give it to another hap.
-                    let key = marked.key();
-                    if let Some(window) = &mut self.overlap {
-                        window.spend(key.begin, |held| {
-                            held.end == key.end
-                                && held.occurrence == key.occurrence
-                                && held.value == key.value
-                        });
+                    if !is_part_update {
+                        let key = marked.key();
+                        if let Some(window) = &mut self.overlap {
+                            window.spend(key.begin, |held| {
+                                held.end == key.end
+                                    && held.occurrence == key.occurrence
+                                    && held.value == key.value
+                            });
+                        }
                     }
                     continue;
                 }
@@ -2436,36 +2451,61 @@ impl Scheduler {
                     free.insert(target_time);
                 }
             }
-            let duration = hap.duration();
+            let duration = if is_part_update {
+                event_end.sub(event_begin)
+            } else {
+                hap.duration()
+            };
             let onset_id = self.next_onset_id;
             // Trace reads the complete hap, so capture it before transferring
             // the already-owned value into the scheduler event. A full or
             // disabled trace queue keeps the same short-circuit behavior.
-            let trace = if self.trace_enabled && self.trace_events.len() < MAX_QUEUED_TRACE_EVENTS {
+            let trace = if !is_part_update
+                && self.trace_enabled
+                && self.trace_events.len() < MAX_QUEUED_TRACE_EVENTS
+            {
                 ScheduleTraceEvent::from_hap(&hap, generation, onset_id, target_time)
             } else {
                 None
             };
-            let ui_visuals = hap.ui_visuals_context();
-            let log_line = hap.log_line().map(std::sync::Arc::from);
-            let schedule_hooks = hap.schedule_hooks_arc();
+            let ui_visuals = if is_part_update {
+                0
+            } else {
+                hap.ui_visuals_context()
+            };
+            let log_line = if is_part_update {
+                None
+            } else {
+                hap.log_line().map(std::sync::Arc::from)
+            };
+            let live_controls = if is_part_update {
+                [0; 4]
+            } else {
+                hap.live_controls()
+            };
+            let schedule_hooks = if is_part_update {
+                None
+            } else {
+                hap.schedule_hooks_arc()
+            };
             let hook_hap = schedule_hooks
                 .is_some()
                 .then(|| HookHap(std::sync::Arc::new(hap.clone())));
             self.queue.push(Event {
                 onset_id,
                 generation,
-                whole_begin: whole.begin,
-                whole_end: whole.end,
+                whole_begin: event_begin,
+                whole_end: event_end,
                 duration,
                 target_time,
-                cps: self.tempo.pattern_cps_at(whole.begin),
-                live_controls: hap.live_controls(),
+                cps: self.tempo.pattern_cps_at(event_begin),
+                live_controls,
                 value: hap.value,
                 ui_visuals,
                 log_line,
                 schedule_hooks,
                 hook_hap,
+                is_part_update,
             });
             if let Some(profile) = profile.as_deref_mut() {
                 profile.accepted_events = profile.accepted_events.saturating_add(1);
@@ -2475,7 +2515,7 @@ impl Scheduler {
             // and duplicate onsets never appear here. The live host correlates
             // these IDs with its downstream audio-ring pushes before exposing
             // them as device-submitted UI events.
-            if self.trace_enabled {
+            if !is_part_update && self.trace_enabled {
                 if let Some(trace) = trace {
                     self.trace_events.push(trace);
                 } else {
@@ -2520,7 +2560,17 @@ impl Scheduler {
     fn queue_at_cap(&self) -> bool {
         self.queue.len() >= MAX_QUEUED_EVENTS
     }
+}
 
+fn has_superdirt_bus_controls(value: &Value) -> bool {
+    let Some(map) = value.as_object() else {
+        return false;
+    };
+    matches!(map.get("superdirt"), Some(Value::Bool(true)))
+        && map.iter().any(|(key, _)| key.starts_with('^'))
+}
+
+impl Scheduler {
     fn clear_pass_ordinals(&mut self) {
         self.pass_ordinals.clear();
         if self.pass_ordinals.capacity() > PASS_ORDINAL_RETAIN_LIMIT {

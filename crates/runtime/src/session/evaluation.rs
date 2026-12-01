@@ -2005,6 +2005,7 @@ impl Session {
                     suppress_local_audio: hap
                         .schedule_hooks()
                         .is_some_and(|hooks| hooks.iter().any(|h| h.dominant)),
+                    is_part_update: false,
                 };
                 // A hap sent to MIDI has no native voice to refuse.
                 if !crate::render::plays_locally(&onset) {

@@ -936,6 +936,10 @@ pub struct Session {
     reported_mqtt_refusals: Vec<String>,
     #[cfg(feature = "mqtt")]
     mqtt_output_limit_reported: bool,
+    /// Last mid-note `/c_set` value sent per `(destination, bus_id)` so
+    /// discrete `.sdbus()` steps do not re-send identical values every tick.
+    #[cfg(feature = "osc")]
+    last_osc_bus_values: std::collections::HashMap<(std::net::SocketAddr, i32), u32>,
     transport: Arc<Transport>,
     scheduler: Scheduler,
     config: SessionConfig,
@@ -1353,6 +1357,8 @@ impl Session {
             reported_mqtt_refusals: Vec::new(),
             #[cfg(feature = "mqtt")]
             mqtt_output_limit_reported: false,
+            #[cfg(feature = "osc")]
+            last_osc_bus_values: std::collections::HashMap::new(),
             transport,
             scheduler,
             config,
@@ -2590,6 +2596,7 @@ pub(crate) mod tests {
             non_finite_pitch: None,
             log_line: None,
             suppress_local_audio: false,
+            is_part_update: false,
         }
     }
     /// A bind whose callback builds a nested callback graph on every

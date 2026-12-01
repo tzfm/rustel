@@ -120,7 +120,7 @@ fn object(value: &ValueJson) -> Option<&serde_json::Map<String, serde_json::Valu
 
 /// Routing is checked before cloning or serializing any score-controlled MQTT fields.
 pub fn mqtt_route(onset: &OnsetEventJson) -> Option<&str> {
-    if onset.is_group_update() {
+    if onset.is_part_update || onset.is_group_update() {
         return None;
     }
     let map = object(&onset.value)?;

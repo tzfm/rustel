@@ -124,6 +124,8 @@ impl ShieldHold {
                 generation: 0,
                 host: String::new(),
                 port: 0,
+                address: rustel_osc::DIRT_PLAY,
+                is_bus_update: false,
                 destination: None,
                 args: Vec::new(),
                 encoded_bytes: 0,

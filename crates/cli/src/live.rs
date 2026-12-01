@@ -3192,13 +3192,13 @@ pub(super) fn play_live(
                     };
                     let when = std::time::SystemTime::now()
                         + remaining_output_delay(intent.target_time, device.clock_seconds());
-                    let sent = sender.send_dirt(destination, when, &intent.args);
-                    if sent {
+                    let sent = sender.send_message(destination, when, intent.address, &intent.args);
+                    if sent && !intent.is_bus_update {
                         // The bundle is out: it stands for the copy that a
                         // takeover stages of the same onset.
                         session.note_osc_handed_out(intent.generation, intent.target_time);
                     }
-                    if sent && ui_events_enabled {
+                    if sent && !intent.is_bus_update && ui_events_enabled {
                         accepted_external_ui_ids.push(
                             rustel_runtime::ui_events::UiAcceptedOnset::external(
                                 intent.generation,

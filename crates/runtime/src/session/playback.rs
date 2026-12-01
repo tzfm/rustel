@@ -232,6 +232,7 @@ impl Session {
                         non_finite_pitch: crate::hap_json::non_finite_pitch(&event.value),
                         log_line: event.log_line.as_deref().map(str::to_owned),
                         suppress_local_audio,
+                        is_part_update: event.is_part_update,
                     });
                     // Print logs for accepted onsets so re-querying a span
                     // does not print twice. With direct logging off they are

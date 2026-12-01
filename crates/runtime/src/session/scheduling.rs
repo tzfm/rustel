@@ -214,6 +214,7 @@ impl Session {
                     suppress_local_audio: hap
                         .schedule_hooks()
                         .is_some_and(|hooks| hooks.iter().any(|h| h.dominant)),
+                    is_part_update: false,
                 };
                 // An external route plays without a native voice, as it
                 // does in the first window.
@@ -927,6 +928,7 @@ impl Session {
                     ui_visuals: event.ui_visuals,
                     log_line: event.log_line.as_deref().map(str::to_owned),
                     suppress_local_audio,
+                    is_part_update: event.is_part_update,
                 }
             })
             .collect();

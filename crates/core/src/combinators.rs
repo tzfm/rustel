@@ -2142,6 +2142,61 @@ pub fn osc<P: PatOps>(pat: &P, port: f64) -> P {
     compose(pat, &P::pat_pure(object), ComposeOp::Keep, Alignment::In)
 }
 
+/// `.superdirt()` - send events to SuperDirt with mid-note `/c_set` control bus updates.
+///
+/// Keeps any per-hap `oscport` / `busport`, defaulting to 57120 and 57110, and
+/// marks haps with `superdirt: true` so the scheduler emits mid-note sub-parts
+/// for `sdbus()` controls while triggering `/dirt/play` only on note onsets.
+pub fn superdirt<P: PatOps>(pat: &P, port: f64, bus_port: Option<f64>) -> P {
+    let mut keep_entries = vec![("oscport".to_string(), Value::F64(port))];
+    if let Some(bus_port) = bus_port {
+        keep_entries.push(("busport".to_string(), Value::F64(bus_port)));
+    }
+    let routed = compose(
+        pat,
+        &P::pat_pure(Value::object(keep_entries)),
+        ComposeOp::Keep,
+        Alignment::In,
+    );
+    let marker = Value::object([("superdirt".to_string(), Value::Bool(true))]);
+    compose(&routed, &P::pat_pure(marker), ComposeOp::Set, Alignment::In)
+}
+
+/// `.sdbus(busid, control_name, busval)` - bind a SuperDirt control to a
+/// SuperCollider control bus so it can change while a note is sounding.
+pub fn sdbus<P: PatOps>(pat: &P, bus_id: &Value, control_name: &Value, bus_val: &Value) -> P {
+    let raw_name = match control_name {
+        Value::Str(s) => s.as_ref().trim(),
+        _ => return pat.clone(),
+    };
+    if raw_name.is_empty() {
+        return pat.clone();
+    }
+    let canonical = crate::controls::default_control_registry()
+        .get(raw_name)
+        .and_then(|spec| spec.names.first().map(std::sync::Arc::as_ref))
+        .unwrap_or(raw_name);
+    let bus_suffix = match bus_id {
+        Value::F64(n) if n.is_finite() && n.fract() == 0.0 => format!("{}", *n as i64),
+        Value::F64(n) => format!("{n}"),
+        Value::Str(s) => s.to_string(),
+        other => other.show(),
+    };
+    let bus_ref = Value::Str(format!("c{bus_suffix}").into());
+    let control_key = canonical.to_owned();
+    let bus_key = format!("^{canonical}");
+    let bus_pair = Value::list(vec![bus_id.clone(), bus_val.clone()]);
+    pat.fmap(move |value| {
+        let mut controls = match value {
+            Value::Object(controls) => controls.clone(),
+            other => crate::OrderedMap::from_entries([("value".to_string(), other.clone())]),
+        };
+        controls.insert(control_key.clone(), bus_ref.clone());
+        controls.insert(bus_key.clone(), bus_pair.clone());
+        Value::Object(controls)
+    })
+}
+
 /// Select a Csound instrument with frequency or MIDI pfields.
 pub fn csound<P: PatOps>(pat: &P, instrument: &Value, midi: bool) -> P {
     let instrument = if !midi && !instrument.js_truthy() {

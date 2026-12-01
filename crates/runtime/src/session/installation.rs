@@ -240,7 +240,10 @@ impl Session {
         #[cfg(feature = "midi")]
         self.pending_midi.clear();
         #[cfg(feature = "osc")]
-        self.pending_osc.clear();
+        {
+            self.pending_osc.clear();
+            self.last_osc_bus_values.clear();
+        }
         #[cfg(feature = "mqtt")]
         self.pending_mqtt.clear();
         #[cfg(feature = "serial")]

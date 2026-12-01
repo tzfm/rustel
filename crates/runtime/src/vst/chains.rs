@@ -3366,6 +3366,7 @@ mod tests {
             non_finite_pitch: None,
             log_line: None,
             suppress_local_audio: false,
+            is_part_update: false,
         }
     }
 

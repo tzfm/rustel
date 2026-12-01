@@ -24,10 +24,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// SuperDirt's default listening port.
 pub const DEFAULT_OSC_PORT: u16 = 57120;
+/// SuperCollider scsynth's default UDP port for `/c_set` control bus updates.
+pub const DEFAULT_BUS_PORT: u16 = 57110;
 pub const DEFAULT_OSC_HOST: &str = "127.0.0.1";
 
 /// Where SuperDirt expects playable events.
 pub const DIRT_PLAY: &str = "/dirt/play";
+/// SuperCollider control bus setter address.
+pub const C_SET: &str = "/c_set";
 
 /// Seconds between the NTP epoch (1900-01-01) and the Unix epoch (1970-01-01).
 const NTP_UNIX_OFFSET: u64 = 2_208_988_800;
@@ -167,9 +171,14 @@ fn message_encoded_len(address: &str, args: &[OscValue]) -> Option<usize> {
     Some(len)
 }
 
+/// Exact encoded size of one single-message OSC bundle, without allocating it.
+pub fn bundle_encoded_len(address: &str, args: &[OscValue]) -> Option<usize> {
+    message_encoded_len(address, args)?.checked_add(20)
+}
+
 /// Exact encoded size of one `/dirt/play` bundle, without allocating it.
 pub fn dirt_bundle_encoded_len(args: &[OscValue]) -> Option<usize> {
-    message_encoded_len(DIRT_PLAY, args)?.checked_add(20)
+    bundle_encoded_len(DIRT_PLAY, args)
 }
 
 fn push_message(out: &mut Vec<u8>, address: &str, args: &[OscValue]) {
@@ -389,9 +398,15 @@ impl OscSender {
         }
     }
 
-    /// Encode `args` as a `/dirt/play` message, bundle it for `when`, and send.
-    pub fn send_dirt(&self, destination: SocketAddr, when: SystemTime, args: &[OscValue]) -> bool {
-        let Some(encoded_len) = dirt_bundle_encoded_len(args) else {
+    /// Encode `args` at `address`, bundle it for `when`, and send.
+    pub fn send_message(
+        &self,
+        destination: SocketAddr,
+        when: SystemTime,
+        address: &str,
+        args: &[OscValue],
+    ) -> bool {
+        let Some(encoded_len) = bundle_encoded_len(address, args) else {
             self.dropped_oversize.fetch_add(1, Ordering::Relaxed);
             return false;
         };
@@ -407,9 +422,14 @@ impl OscSender {
         push_padded_str(&mut bundle, "#bundle");
         bundle.extend(ntp_timetag(when).to_be_bytes());
         bundle.extend((message_len as u32).to_be_bytes());
-        push_message(&mut bundle, DIRT_PLAY, args);
+        push_message(&mut bundle, address, args);
         debug_assert_eq!(bundle.len(), encoded_len);
         self.send_raw(destination, &bundle)
+    }
+
+    /// Encode `args` as a `/dirt/play` message, bundle it for `when`, and send.
+    pub fn send_dirt(&self, destination: SocketAddr, when: SystemTime, args: &[OscValue]) -> bool {
+        self.send_message(destination, when, DIRT_PLAY, args)
     }
 
     pub fn report(&self) -> OscReport {

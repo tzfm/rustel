@@ -120,7 +120,16 @@ pub(crate) fn sequence_patterns(mut patterns: Vec<Pattern>) -> Pattern {
 /// and orchestra routes, scale arrays, and indexed transformers. A callback
 /// is never compiled against them.
 pub(crate) const SPECIAL_REGISTERED_METHODS: &[&str] = &[
-    "midi", "serial", "osc", "csound", "xen", "echoWith", "echowith", "stutWith", "stutwith",
+    "midi",
+    "serial",
+    "osc",
+    "superdirt",
+    "csound",
+    "xen",
+    "echoWith",
+    "echowith",
+    "stutWith",
+    "stutwith",
 ];
 
 /// Whether a registered method with `expected` inputs takes its `given`
@@ -589,7 +598,14 @@ pub(super) fn install_combinator<'js>(
             // ("with no argument the port is 57120"): nothing said is an
             // answer here, not a sequence of nothing.
             let bare_osc = method_name.as_ref() == "osc" && args.0.is_empty();
+            let superdirt = method_name.as_ref() == "superdirt";
             let bare_csound = method_name.as_ref() == "csound" && args.0.is_empty();
+            if superdirt && args.0.len() > 2 {
+                return Err(throw_type_error(
+                    &ctx,
+                    ".superdirt() accepts at most oscPort and busPort",
+                ));
+            }
             if midi && args.0.len() > 2 {
                 return Err(throw_type_error(
                     &ctx,
@@ -653,7 +669,8 @@ pub(super) fn install_combinator<'js>(
                 publish_owner_cells(&sidecars)?;
                 return derive_wrapper(ctx, pattern, &sidecars);
             }
-            let (arg_pats, arg_sidecars) = if midi || serial || bare_osc || bare_csound {
+            let (arg_pats, arg_sidecars) = if midi || serial || bare_osc || superdirt || bare_csound
+            {
                 // Bare routes stay argument-free so the native body
                 // selects its default. Sequencing zero arguments creates silence,
                 // then silently filter it out.

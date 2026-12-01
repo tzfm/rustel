@@ -270,6 +270,28 @@ SuperDirt.start;
 Run the OSC score after SuperDirt finishes starting. Do not call
 `SuperDirt.start` inside your own server boot callback: it reboots the server.
 
+### Changing SuperDirt effects during a note
+
+Use `.sdbus(busid, control, value)` with `.superdirt()` to modulate a
+SuperDirt effect while a note is sounding:
+
+```javascript
+$: s("sawtooth")
+  .note("c2")
+  .slow(2)
+  .sdbus(0, "lpf", "300 1200 2400 600")
+  .superdirt()
+```
+
+`.sdbus()` assigns the named control to SuperCollider control bus `c<busid>`
+in `/dirt/play` and attaches the bus value pattern. `.superdirt()` sends
+`/dirt/play` only when a note starts (port 57120 by default) and sends
+`/c_set` updates to scsynth (port 57110 by default, or the optional second
+argument of `.superdirt(port, busPort)`) on note onset and whenever the bus
+value changes during the note. Both ports share the same host policy as
+`.osc()`: loopback is allowed by default and other IP literals require
+`--allow-osc-host`.
+
 ## Serial output
 
 ```javascript

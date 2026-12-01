@@ -1455,6 +1455,7 @@ method scaleTranspose registered scaleTranspose
 method scope visual
 method scram control scram
 method scramble registered scramble
+method sdbus registered sdbus
 method seconds control seconds
 method seed registered seed
 method seg registered segment
