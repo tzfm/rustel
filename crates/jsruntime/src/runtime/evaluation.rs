@@ -712,6 +712,8 @@ impl JsRuntime {
                         .call::<(), ()>(())
                         .map_err(|error| QueryError::Message(describe_js_error(&ctx, error)))?;
                 }
+                // Each score counts its `print()` calls from 1.
+                self.bridge().print_calls.set(0);
                 // Each score starts its timelines again. The score in play
                 // keeps its offsets until this score goes in play: see
                 // `restore_last_good_active`.

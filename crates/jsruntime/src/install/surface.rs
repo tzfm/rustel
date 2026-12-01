@@ -1919,6 +1919,33 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         origin: "rustel",
     },
     ReferenceEntry {
+        name: "print",
+        synonyms: &[],
+        summary: "Pattern method: writes the time and the values of each event, when the event sounds, to the console (the studio's log panel).",
+        description: "`pattern.print()` writes one line for each event when the event sounds. The label gives the position of the call among the `print()` calls of the score:\n\n    [print(line:1)] 0.25    : s:sd\n\nThe time is the begin of the event, in cycles. The options set how the time shows.\n\nThe line shows the event as it is at the `print()` call, so call it last in the chain. Each event keeps one line: a later `print()` or `log()` on the same events replaces it.\n\n`_print()` shows the same times and values in six rows under its own line in the studio, the newest last, and writes nothing to the log. It takes the same options.",
+        params: &[
+            ReferenceParam {
+                name: "round",
+                r#type: "number",
+                description: "decimal digits for the event time. defaults to 4. `0` shows only the cycle",
+            },
+            ReferenceParam {
+                name: "padding",
+                r#type: "number",
+                description: "integer digits reserved for the cycle, so it stays aligned once cycles reach 10 or 100. defaults to 3",
+            },
+        ],
+        examples: &[
+            "s(\"bd sd hh cp\").print()",
+            "s(\"bd sd hh*2 cp\").print({ round: 2 })",
+            "s(\"bd sd hh cp\")._print()",
+        ],
+        tags: &["visualization"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
         name: "pure",
         synonyms: &[],
         summary: "A discrete value that repeats once per cycle.",

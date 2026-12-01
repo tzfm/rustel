@@ -1690,6 +1690,7 @@ pub fn render(request: VisualRequest<'_>, area: Rect, buffer: &mut Buffer) {
         "spectrum" => Spectrum::new(&request).render(area, buffer),
         #[cfg(feature = "video")]
         "video" => Video::new(&request).render(area, buffer),
+        "print" => render_print(&request, area, buffer),
         kind => note(
             &request,
             buffer,
@@ -2517,6 +2518,54 @@ fn render_now_playing(
             "▹ -",
             usize::from(area.width),
             Style::default().fg(theme.muted),
+        );
+    }
+}
+
+/// The events of one pattern as text, as `print()` logs them: each with its
+/// time and values, the newest on the last line. The area sets how many
+/// events show.
+fn render_print(request: &VisualRequest<'_>, area: Rect, buffer: &mut Buffer) {
+    let digits = |name, default| {
+        request
+            .options
+            .number(name)
+            .filter(|digits| digits.is_finite())
+            .map_or(default, |digits| digits as u32)
+    };
+    let format = rustel_core::PrintFormat::new(
+        1,
+        digits("round", rustel_core::PrintFormat::DEFAULT_ROUND),
+        digits("padding", rustel_core::PrintFormat::DEFAULT_PADDING),
+    );
+    let now = request.state.current_clock().map(|(seconds, _, _)| seconds);
+    let mut sounded = request
+        .state
+        .events()
+        .filter(|event| {
+            request
+                .slot
+                .is_none_or(|slot| event.ui_visuals & (1_u64 << slot) != 0)
+        })
+        .filter(|event| !is_preview(event) && now.is_some_and(|now| event.target_time <= now))
+        .filter_map(|event| Some((onset_cycle(event)?, event)))
+        .collect::<Vec<_>>();
+    if sounded.is_empty() {
+        note(request, buffer, area, "waiting for the first event");
+        return;
+    }
+    sounded.sort_by(|(_, a), (_, b)| a.target_time.total_cmp(&b.target_time));
+    let first = sounded.len().saturating_sub(usize::from(area.height));
+    for (y, (begin, event)) in (area.y..).zip(&sounded[first..]) {
+        let color = request
+            .event_color(event)
+            .unwrap_or(request.theme.foreground);
+        buffer.set_stringn(
+            area.x,
+            y,
+            format.entry(*begin, event.value.as_deref().unwrap_or_default()),
+            usize::from(area.width),
+            Style::default().fg(color),
         );
     }
 }
@@ -4706,6 +4755,35 @@ mod tests {
         ));
         assert!(text.contains('!') && text.contains('b'), "{text}");
         assert!(!text.contains('a') && !text.contains('?'), "{text}");
+    }
+
+    /// An event ahead of the clock waits its turn, and the newest event
+    /// that sounded is on the last line.
+    #[test]
+    fn print_lists_the_newest_events_that_have_sounded() {
+        let events = [
+            ("0/1", "1/4"),
+            ("1/4", "1/2"),
+            ("1/2", "3/4"),
+            ("3/4", "1/1"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (begin, end))| {
+            let mut event = event(index as u64 + 1, begin, end, 9.0 + index as f64 * 0.4);
+            event.value = Some(format!("s:hit{index}"));
+            event
+        })
+        .chain([event(9, "2/1", "3/1", 60.0)])
+        .collect();
+        let state = playing("$: s(\"bd\")._print()", events, 1.0);
+        let area = Rect::new(0, 0, 24, 2);
+        let text = |options| rows(&draw("print", options, &state, area));
+        assert_eq!(
+            text("").lines().map(str::trim_end).collect::<Vec<_>>(),
+            ["0.25    : s:hit1", "0.5     : s:hit2"]
+        );
+        assert!(text("{round: 1, padding: 1}").starts_with("0.3: s:hit1"));
     }
 
     /// The tuning `edoScale` wrote on the notes wins over the widget's

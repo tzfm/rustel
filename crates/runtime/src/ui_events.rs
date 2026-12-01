@@ -339,6 +339,7 @@ impl UiVisual {
                     | "pitchwheel"
                     | "spectrum"
                     | "video"
+                    | "print"
                     | "markcss"
             )
         {

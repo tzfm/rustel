@@ -16,7 +16,7 @@ pub(super) fn install<'js>(
     proto: &rquickjs::Object<'js>,
     globals: &rquickjs::Object<'js>,
 ) -> Result<(), String> {
-    patterns::install(ctx, proto, globals)?;
+    patterns::install(runtime, ctx, proto, globals)?;
     script_helpers::install(runtime, ctx, globals)?;
     gamepad::install(runtime, ctx, globals)?;
     midi::install(runtime, ctx, globals)

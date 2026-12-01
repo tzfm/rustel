@@ -85,6 +85,7 @@ impl JsRuntime {
         self.bridge.get_or_init(|| JsBridge {
             cycle_time: Rc::new(Cell::new(self.cycle_time_init.get())),
             cps: Rc::new(Cell::new(self.cps_init.get())),
+            print_calls: Rc::new(Cell::new(0)),
             effect_transaction: Rc::default(),
             effect_policy: Rc::new(Cell::new(self.effect_policy_init.get())),
             heap: Rc::new(alloc::HeapBudget::new(self.heap_limit_init.get())),
@@ -1543,6 +1544,8 @@ impl JsRuntime {
         }
 
         let bridge = self.bridge();
+        // A callback the query calls counts its `print()` calls from 1 too.
+        bridge.print_calls.set(0);
         let previous_depth = self.query_turn_depth.replace(1);
         let previous_millis = self.query_limit_millis.replace(Some(millis));
         let previous_cancel = bridge

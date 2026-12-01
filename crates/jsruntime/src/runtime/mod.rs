@@ -289,6 +289,9 @@ pub(crate) struct JsBridge {
     /// The tempo that `getCps()` returns when the evaluation in progress has
     /// set none. See [`JsRuntime::set_cps`].
     pub(crate) cps: Rc<Cell<f64>>,
+    /// The `print()` calls of the score in evaluation: the N of its
+    /// `print(line:N)` labels. Each score counts from 1.
+    pub(crate) print_calls: Rc<Cell<u32>>,
     pub(super) effect_transaction: Rc<RefCell<EffectTransaction>>,
     /// Which host effects the current operation permits.
     pub(super) effect_policy: Rc<Cell<EffectPolicy>>,

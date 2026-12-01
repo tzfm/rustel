@@ -26,6 +26,7 @@ pub mod fdlibm;
 pub mod host_value;
 pub mod intern;
 pub mod ops;
+mod print;
 pub mod purity;
 pub mod reference;
 pub mod register;
@@ -79,6 +80,7 @@ pub(crate) use query::*;
 
 use context_keys::ContextKeys;
 pub use locations::Locations;
+pub use print::PrintFormat;
 use rustel_fraction::Fraction;
 pub use sequence::{
     GivenLayer, IndexedLayer, SequenceBuilder, SequenceLayer, SequenceStep, SourceStep,

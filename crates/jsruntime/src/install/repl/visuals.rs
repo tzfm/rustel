@@ -227,6 +227,7 @@ pub(super) fn install<'js>(
         "_pitchwheel",
         "_spectrum",
         "_video",
+        "_print",
         "scope",
         "tscope",
         "pianoroll",

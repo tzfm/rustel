@@ -2374,6 +2374,7 @@ mod tests {
             let painters = [
                 "pianoroll",
                 "pitchwheel",
+                "print",
                 "punchcard",
                 "scope",
                 "spectrum",

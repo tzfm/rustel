@@ -701,6 +701,7 @@ method FXrel control FXrelease
 method FXrelease control FXrelease
 method _pianoroll visual
 method _pitchwheel visual
+method _print visual
 method _punchcard visual
 method _scope visual
 method _spectrum visual

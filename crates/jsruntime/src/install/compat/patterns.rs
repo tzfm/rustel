@@ -9,7 +9,7 @@ use rustel_core::{
     register::{CombinatorFn, DeclaredIn, FunctionArgument, JoinKind, Registration},
     value::FunctionRef,
 };
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 fn number(args: &[Value], index: usize) -> f64 {
     args.get(index)
@@ -288,6 +288,49 @@ fn log_pattern<'js>(
     call_method(&ctx, pattern, "withHap", [mapper.into_value()])
 }
 
+/// A whole number of digits from `options[name]`. A missing option or one
+/// that is not a finite number gives `default`; a negative number gives 0.
+fn print_digits<'js>(
+    options: Option<&rquickjs::Object<'js>>,
+    name: &str,
+    default: u32,
+) -> rquickjs::Result<u32> {
+    let Some(options) = options else {
+        return Ok(default);
+    };
+    let value: rquickjs::Value = options.get(name)?;
+    Ok(value
+        .as_number()
+        .filter(|digits| digits.is_finite())
+        // `as` truncates and saturates: -2.5 is 0, 2.5 is 2.
+        .map_or(default, |digits| digits as u32))
+}
+
+/// `pattern.print({ round, padding })`. `calls` is
+/// [`JsBridge::print_calls`], the N of the `print(line:N)` label.
+fn print_pattern<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+    args: rquickjs::function::Rest<rquickjs::Value<'js>>,
+    calls: &Cell<u32>,
+) -> NativeResult<'js> {
+    let options = args.0.first().and_then(rquickjs::Value::as_object);
+    let round = print_digits(options, "round", rustel_core::PrintFormat::DEFAULT_ROUND)?;
+    let padding = print_digits(
+        options,
+        "padding",
+        rustel_core::PrintFormat::DEFAULT_PADDING,
+    )?;
+    let call = calls.get().saturating_add(1);
+    calls.set(call);
+    let format = rustel_core::PrintFormat::new(call, round, padding);
+    let (pattern, sidecar) = {
+        let wrapper = this.0.borrow();
+        (wrapper.pattern.print(format), Sidecar::of(&wrapper))
+    };
+    derive_wrapper(ctx, pattern, &[sidecar])
+}
+
 fn collect<'js>(
     ctx: Ctx<'js>,
     this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
@@ -342,6 +385,7 @@ fn unjoin<'js>(
 }
 
 pub(super) fn install<'js>(
+    runtime: &JsRuntime,
     ctx: &Ctx<'js>,
     proto: &rquickjs::Object<'js>,
     globals: &rquickjs::Object<'js>,
@@ -367,6 +411,17 @@ pub(super) fn install<'js>(
             0,
         )?;
     }
+    let calls = runtime.bridge().print_calls.clone();
+    let print = Function::new(ctx.clone(), move |ctx, this, args| {
+        print_pattern(ctx, this, args, &calls)
+    });
+    define_method(
+        proto,
+        "print",
+        print.map_err(|error| error.to_string())?,
+        "",
+        0,
+    )?;
 
     let ply_with = registration(
         &["plyWith", "plywith"],

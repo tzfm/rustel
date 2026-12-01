@@ -726,5 +726,29 @@ fn vim_paragraph_objects_dot_repeat_and_ctrl_bracket_scene_step() {
     assert_eq!(studio.source(), "// first\n");
 }
 
+/// A `.print()` score updated from Vim Normal mode writes its lines to the
+/// log as its notes sound.
+#[test]
+fn print_lines_reach_the_log_from_vim_mode() {
+    let mut studio = hermetic();
+    enable_vim(&mut studio);
+    studio.set_score("$: note(60).s(\"sine\").print()");
+    studio.chord("ctrl+s");
+    studio.press(KeyCode::F(9), KeyModifiers::NONE);
+    assert_eq!(studio.focus(), Some(PanelKind::Log));
+    studio.pump_until(
+        std::time::Duration::from_secs(10),
+        "a print line in the log",
+        |studio| {
+            studio
+                .rows()
+                .iter()
+                .any(|row| row.contains("[print(line:1)] 0       : note:60 s:sine"))
+        },
+    );
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(studio.rows().iter().any(|row| row.contains("VIM NORMAL")));
+}
+
 mod mappings;
 mod search;

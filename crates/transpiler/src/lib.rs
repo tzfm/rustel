@@ -1322,6 +1322,7 @@ pub const VISUAL_WIDGET_METHODS: &[&str] = &[
     "_spectrum",
     "video",
     "_video",
+    "_print",
     "markcss",
 ];
 

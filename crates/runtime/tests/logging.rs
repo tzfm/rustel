@@ -1,5 +1,5 @@
 /*
-rustel-runtime - log() and logValues()
+rustel-runtime - log(), logValues() and print()
 Copyright (C) 2026 Rustel contributors
 
 This program is free software: you can redistribute it and/or modify it under
@@ -78,15 +78,70 @@ fn a_formatter_of_your_own_is_used() {
 }
 
 #[test]
+fn print_shows_its_label_the_event_time_and_the_values() {
+    let (printed, onsets) = scheduled(r#"$: s("bd sd").print()"#, 1);
+    assert_eq!(printed.len(), onsets, "{printed:?}");
+    assert_eq!(printed[0], "[print(line:1)] 0       : s:bd");
+    assert_eq!(printed[1], "[print(line:1)] 0.5     : s:sd");
+    let late = lines(r#"$: s("bd sd").late(0.25).print()"#, 1);
+    assert_eq!(
+        late[..2],
+        [
+            "[print(line:1)] 0.25    : s:bd",
+            "[print(line:1)] 0.75    : s:sd"
+        ]
+    );
+}
+
+#[test]
+fn print_options_set_the_digits_of_the_time() {
+    let rounded = lines(r#"$: s("bd*3").print({ round: 2, padding: 1 })"#, 1);
+    assert_eq!(
+        rounded[..3],
+        [
+            "[print(line:1)] 0   : s:bd",
+            "[print(line:1)] 0.33: s:bd",
+            "[print(line:1)] 0.67: s:bd",
+        ]
+    );
+    let cycles = lines(r#"$: s("bd sd").slow(2).print({ round: 0 })"#, 2);
+    assert_eq!(
+        cycles[..2],
+        ["[print(line:1)] 0  : s:bd", "[print(line:1)] 1  : s:sd"]
+    );
+}
+
+#[test]
+fn each_print_call_has_its_own_number_and_each_score_counts_from_one() {
+    let source = "$: s(\"bd\").print()\n$: s(\"hh\").print()";
+    let mut session = Session::new().expect("session");
+    for _ in 0..2 {
+        session.evaluate(source).expect("evaluate");
+        let mut printed: Vec<String> = session
+            .query(Fraction::ZERO, Fraction::ONE)
+            .expect("query")
+            .iter()
+            .filter_map(|hap| hap.log_line().map(str::to_owned))
+            .collect();
+        printed.sort();
+        assert_eq!(
+            printed,
+            [
+                "[print(line:1)] 0       : s:bd",
+                "[print(line:2)] 0       : s:hh",
+            ]
+        );
+    }
+}
+
+#[test]
 fn logging_leaves_the_value_exactly_as_it_was() {
     // The reason the text rides the hap's CONTEXT and not its value: a value
     // is what a score means. `"0 1"` carries a bare number, and adding a key
     // to it would make the pattern mean something else.
-    let mut with = Session::new().expect("session");
-    with.evaluate(r#"$: note("0 1".log())"#).expect("evaluate");
-    let mut without = Session::new().expect("session");
-    without.evaluate(r#"$: note("0 1")"#).expect("evaluate");
-    let show = |session: &mut Session| {
+    let show = |source: &str| {
+        let mut session = Session::new().expect("session");
+        session.evaluate(source).expect("evaluate");
         session
             .query(Fraction::ZERO, Fraction::ONE)
             .expect("query")
@@ -94,7 +149,10 @@ fn logging_leaves_the_value_exactly_as_it_was() {
             .map(|hap| hap.value.show())
             .collect::<Vec<_>>()
     };
-    assert_eq!(show(&mut with), show(&mut without));
+    let without = show(r#"$: note("0 1")"#);
+    for logged in [r#"$: note("0 1".log())"#, r#"$: note("0 1".print())"#] {
+        assert_eq!(show(logged), without, "{logged}");
+    }
 }
 
 /// What a score writes with `logger`/`console.log` while it EVALUATES,
