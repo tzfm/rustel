@@ -7651,11 +7651,14 @@ p._scope({ text: "/* not a comment */" });"#;
             "standalone transpiler callers retain module support"
         );
 
-        // A host lists the script URLs of a score, runs them, and names
-        // them. Only those imports pass, and the URL stays a string.
+        // A host lists the script URLs and confined relative imports of a
+        // score, runs them, and names them. Only those imports pass, and the
+        // specifier stays a string.
         let url = "https://glossing.dev/scripts.js";
-        let source = format!("await import(\"{url}\");\nimport(name);\nimport('./local.js');");
-        assert_eq!(script_imports(&source), [url]);
+        let source = format!(
+            "await import(\"{url}\");\nimport(name);\nimport('./local.js');\nimport('../outside.js');\nimport('file:///tmp/nope');"
+        );
+        assert_eq!(script_imports(&source), [url, "./local.js"]);
         let loaded = TranspileOptions {
             loaded_imports: vec![url.to_owned()],
             ..score.clone()
