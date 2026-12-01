@@ -525,14 +525,19 @@ y
         );
         app.focus = Focus::Editor;
 
-        // Mapped `<Action:format>` in Normal formats ONLY the current lane root.
-        typed(&mut app, " f");
+        // Mapped `<Action:format>` from Visual formats ONLY the selected lane root.
+        typed(&mut app, "V f");
         assert_eq!(
             app.editor().source(),
             "$: s(\"bd\").gain(.8)\n$: s(\"hh\").gain( .4 )\n$: s(\"cp\").gain( .2 )\n"
         );
         assert_eq!(app.status, "formatted");
-        assert!(app.editor().vim_is_normal(), "stayed in Normal mode");
+        assert!(app.editor().vim_is_normal(), "returned to Normal mode");
+        assert_eq!(
+            app.editor().primary_selection().head.0,
+            0,
+            "the caret stays on its line, not on the one after the band"
+        );
 
         // Vim linewise Visual over lanes 1 and 2 (`Vj`), then Ctrl+J -> Enter stacks them.
         typed(&mut app, "Vj");
@@ -559,5 +564,28 @@ y
             app.editor().vim_is_normal(),
             "returned to Normal after Visual format"
         );
+
+        // In Normal it formats the whole score, and the caret stays on its code.
+        let moment = app.moment();
+        let end = app.editor().source().len();
+        let untidy = "$: s( \"bd\" )\n$: s( \"hh\" )\n";
+        app.scenes
+            .current_mut()
+            .editor
+            .apply_transaction(
+                Transaction::new(EditOrigin::Programmatic)
+                    .replace(Edit::new(ByteOffset(0)..ByteOffset(end), untidy)),
+                moment,
+            )
+            .expect("untidy score");
+        let caret = untidy.find("hh").unwrap();
+        app.editor_mut()
+            .set_selection(crate::editor::Selection::caret(ByteOffset(caret)))
+            .expect("caret on hh");
+        typed(&mut app, " f");
+        let source = app.editor().source();
+        assert_eq!(source, "$: s(\"bd\")\n\n$: s(\"hh\")\n");
+        assert!(source[app.editor().primary_selection().head.0..].starts_with("hh"));
+        assert!(app.editor().vim_is_normal(), "stayed in Normal mode");
     }
 }

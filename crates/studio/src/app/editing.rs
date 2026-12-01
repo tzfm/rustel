@@ -226,7 +226,17 @@ impl App {
                 {
                     self.generator_preview_pending = false;
                 }
-                let source = Arc::<str>::from(source.to_string());
+                // Update is also the save, so it formats as one. It sends
+                // the formatted text, so the pause owes nothing for it.
+                let update_owed = self.auto_evaluate_due;
+                let (revision, source) = if self.format_current_for_save() {
+                    let editor = self.editor();
+                    (editor.revision(), Arc::<str>::from(editor.source()))
+                } else {
+                    (revision, Arc::<str>::from(source.to_string()))
+                };
+                self.auto_evaluate_due = update_owed;
+                self.formatted = None;
                 // Update on a prebake tab keeps the setup and runs it. It
                 // installs no score, so none of what follows applies.
                 if let Some(scope) = self.current_prebake() {
@@ -370,11 +380,12 @@ impl App {
         self.options.mini && self.scenes.current().is_score()
     }
 
-    /// Format the selected line(s) expanded best-effort to their enclosing
-    /// statement root with the configured formatting rules.
+    /// Format the selected line(s), expanded best-effort to their enclosing
+    /// statement root, or the whole text when nothing is selected.
     ///
-    /// Applies as one undoable edit without evaluating, preserves the caret's
-    /// logical line and column, and refuses syntax errors without changing text.
+    /// Applies as one undoable edit that auto evaluate picks up, keeps the
+    /// caret on its code and the page where it was, and refuses syntax errors
+    /// without changing text.
     pub(super) fn format_current_selection(&mut self) {
         if self.holds_mini_notation() {
             self.status = "cannot format: the score is mini-notation".into();
@@ -383,11 +394,17 @@ impl App {
         }
         let scene_id = self.scenes.current().id;
         let source = self.scenes.current().editor.source();
-        let range = self.scenes.current().editor.primary_selection().ordered();
+        let selection = self.scenes.current().editor.primary_selection();
+        let range = if selection.is_empty() {
+            0..source.len()
+        } else {
+            let range = selection.ordered();
+            range.start.0..range.end.0
+        };
         let options = self.ui_settings.format.options;
-        match rustel_runtime::format_selection(&source, range.start.0..range.end.0, &options) {
+        match rustel_runtime::format_selection(&source, range, &options) {
             Ok(None) => {
-                self.status = "nothing to format on this line".into();
+                self.status = "nothing to format".into();
                 self.dirty_frame = true;
             }
             Ok(Some(edit)) if source.get(edit.range.clone()) == Some(edit.replacement.as_str()) => {
@@ -396,6 +413,7 @@ impl App {
             }
             Ok(Some(edit)) => {
                 if self.apply_format_edit(scene_id, &source, edit) {
+                    self.formatted = Some((scene_id, self.editor().revision()));
                     self.status = "formatted".into();
                 }
                 self.dirty_frame = true;
@@ -447,38 +465,135 @@ impl App {
         let Some(entry) = self.scenes.get_mut(scene_id) else {
             return false;
         };
-        let caret = entry
-            .editor
-            .primary_selection()
-            .head
-            .0
-            .min(previous_source.len());
-        let (line, col) = line_and_column_at(previous_source, caret);
-        let before = entry.editor.revision();
-        let ok = entry
-            .editor
-            .dispatch(
-                Command::ReplaceRange {
-                    from: ByteOffset(edit.range.start),
-                    to: ByteOffset(edit.range.end),
-                    text: edit.replacement,
-                },
-                moment,
-                &mut *self.clipboard,
-            )
-            .is_ok();
-        if !ok {
+        let editor = &mut entry.editor;
+        let caret = editor.visible_caret().0.min(previous_source.len());
+        // The page keeps the caret's row, or its own first line when the
+        // caret is off the page.
+        let page = editor.viewport();
+        let caret_row = editor.screen_row_of_offset(ByteOffset(caret));
+        let caret_visible =
+            (page.top_row..page.top_row.saturating_add(page.page_rows)).contains(&caret_row);
+        let anchor = if caret_visible {
+            caret
+        } else {
+            editor.first_visible_offset().0
+        };
+        let anchor_row = editor.screen_row_of_offset(ByteOffset(anchor));
+
+        let mut updated = previous_source.to_owned();
+        updated.replace_range(edit.range.clone(), &edit.replacement);
+        let aligned = layout_edits(previous_source, &edit);
+        let follow = |offset: usize| match &aligned {
+            Some(edits) => offset_after_format(previous_source, edits, offset),
+            None => {
+                let (line, column) = line_and_column_at(previous_source, offset);
+                offset_for_line_and_column(&updated, line, column)
+            }
+        };
+        let (new_caret, new_anchor) = (follow(caret), follow(anchor));
+        let edits = aligned.unwrap_or_else(|| {
+            vec![Edit {
+                range: ByteOffset(edit.range.start)..ByteOffset(edit.range.end),
+                insert: edit.replacement,
+            }]
+        });
+
+        let before = editor.revision();
+        let mut transaction = Transaction::new(EditOrigin::Programmatic)
+            .with_selection(crate::editor::SelectionSet::single(ByteOffset(new_caret)));
+        transaction.edits = edits;
+        if editor.apply_transaction(transaction, moment).is_err() {
             return false;
         }
-        let updated = entry.editor.source();
-        let restored_offset = offset_for_line_and_column(&updated, line, col);
-        let _ = entry
-            .editor
-            .set_selection(crate::editor::Selection::caret(ByteOffset(restored_offset)));
-        let _ = entry.editor.normalize_after_input();
+        let _ = editor.normalize_after_input();
         self.after_edit(scene_id, before, false);
+
+        // After the edit's bookkeeping, which may have moved inline widgets.
+        if let Some(entry) = self.scenes.get_mut(scene_id) {
+            let editor = &mut entry.editor;
+            let row = editor.screen_row_of_offset(ByteOffset(new_anchor));
+            let mut viewport = editor.viewport();
+            viewport.top_row = (row + page.top_row).saturating_sub(anchor_row);
+            viewport.left_column = page.left_column;
+            editor.set_viewport(viewport);
+            if caret_visible {
+                editor.reveal_selection();
+            }
+        }
         true
     }
+}
+
+/// Whether the formatter may add or remove this character.
+fn is_layout(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, ',' | ';')
+}
+
+/// A format as edits of only the spacing and separators between code, so
+/// everything placed in the text stays on its code. `None` when the format
+/// changed more than that.
+fn layout_edits(source: &str, edit: &rustel_runtime::FormatEdit) -> Option<Vec<Edit>> {
+    let old = source.get(edit.range.clone())?;
+    let new = edit.replacement.as_str();
+    let code = |text: &str| -> Vec<(usize, char)> {
+        text.char_indices()
+            .filter(|(_, ch)| !is_layout(*ch))
+            .collect()
+    };
+    let (old_code, new_code) = (code(old), code(new));
+    if old_code.len() != new_code.len() {
+        return None;
+    }
+    let mut edits = Vec::new();
+    let (mut old_from, mut new_from) = (0, 0);
+    let ends = std::iter::once(((old.len(), None), (new.len(), None)));
+    let pairs = old_code
+        .into_iter()
+        .zip(new_code)
+        .map(|((old_at, a), (new_at, b))| ((old_at, Some(a)), (new_at, Some(b))));
+    for ((old_at, a), (new_at, b)) in pairs.chain(ends) {
+        if a != b {
+            return None;
+        }
+        if old[old_from..old_at] != new[new_from..new_at] {
+            edits.push(Edit {
+                range: ByteOffset(edit.range.start + old_from)
+                    ..ByteOffset(edit.range.start + old_at),
+                insert: new[new_from..new_at].to_owned(),
+            });
+        }
+        let width = a.map_or(0, char::len_utf8);
+        (old_from, new_from) = (old_at + width, new_at + width);
+    }
+    Some(edits)
+}
+
+/// Where `offset` lands after [`layout_edits`]: on the code it was on, or as
+/// far into the new spacing as the old and the new agree.
+fn offset_after_format(source: &str, edits: &[Edit], offset: usize) -> usize {
+    let on_code = source[offset..]
+        .chars()
+        .next()
+        .is_some_and(|ch| !is_layout(ch));
+    let (mut removed, mut added) = (0, 0);
+    for edit in edits {
+        let (start, end) = (edit.range.start.0, edit.range.end.0);
+        if offset < start {
+            break;
+        }
+        if offset < end || (offset == end && !on_code) {
+            let shared: usize = source[start..offset]
+                .chars()
+                .zip(edit.insert.chars())
+                .take_while(|(old, new)| old == new)
+                .map(|(old, _)| old.len_utf8())
+                .sum();
+            return start + shared + added - removed;
+        }
+        removed += end - start;
+        added += edit.insert.len();
+    }
+    offset + added - removed
 }
 
 fn line_and_column_at(text: &str, offset: usize) -> (usize, usize) {
@@ -541,6 +656,7 @@ mod tests {
     mod editing {
         //! Tests for `app/editing.rs`.
 
+        use super::super::{layout_edits, offset_after_format};
         use crate::app::*;
         use crate::editor::MemoryClipboard;
 
@@ -719,10 +835,16 @@ mod tests {
             app.ui_settings.format.options.blank_lines_between_lanes = LaneSpacing::One;
             let installs = app.next_request_id;
 
-            // Bare caret on line 1 formats ONLY lane 1, leaving lane 2 untouched.
-            app.editor_mut()
-                .set_selection(crate::editor::Selection::caret(ByteOffset(0)))
-                .expect("caret on lane 1");
+            // A selection in lane 1 formats ONLY lane 1, leaving lane 2 untouched.
+            let select_first_lane = |app: &mut App| {
+                app.editor_mut()
+                    .set_selection(crate::editor::Selection::range(
+                        ByteOffset(0),
+                        ByteOffset(4),
+                    ))
+                    .expect("select in lane 1");
+            };
+            select_first_lane(&mut app);
             app.dispatch_menu_action(MenuAction::Format)
                 .expect("format via menu");
             assert_eq!(app.status, "formatted");
@@ -736,6 +858,7 @@ mod tests {
             );
 
             // Second press on the same lane is a clean no-op.
+            select_first_lane(&mut app);
             app.dispatch_bind_action(BindAction::Format, false)
                 .expect("format via bind action");
             assert_eq!(app.status, "already formatted");
@@ -744,17 +867,24 @@ mod tests {
             app.dispatch_editor(Command::Undo).expect("undo");
             assert_eq!(app.editor().source(), initial);
 
-            // Select All + Format formats the entire score.
-            app.dispatch_editor(Command::SelectAll).expect("select all");
-            app.dispatch_bind_action(BindAction::Format, false)
-                .expect("format full score");
+            // No selection formats the entire score, and so does Select All.
             let full_formatted =
                 "$: s(\"bd*4\")\n  .gain(.8)\n  .lpf(1200)\n\n$: s(\"hh*8\")\n  .gain(.4)\n";
-            assert_eq!(app.editor().source(), full_formatted);
+            for select_all in [false, true] {
+                app.editor_mut()
+                    .set_selection(crate::editor::Selection::caret(ByteOffset(0)))
+                    .expect("caret on lane 1");
+                if select_all {
+                    app.dispatch_editor(Command::SelectAll).expect("select all");
+                }
+                app.dispatch_bind_action(BindAction::Format, false)
+                    .expect("format full score");
+                assert_eq!(app.editor().source(), full_formatted);
+                app.dispatch_editor(Command::Undo).expect("undo");
+                assert_eq!(app.editor().source(), initial);
+            }
 
-            // Undo back and check format_on_save formats the whole saved score.
-            app.dispatch_editor(Command::Undo).expect("undo");
-            assert_eq!(app.editor().source(), initial);
+            // format_on_save formats the whole saved score.
             app.ui_settings.format.format_on_save = true;
             app.save_scene();
             app.wait_for_saves();
@@ -762,16 +892,19 @@ mod tests {
             let on_disk = std::fs::read_to_string(&app.scenes.current().path).expect("read saved");
             assert_eq!(on_disk, full_formatted);
 
-            // Blank line reports nothing to format without changing text.
+            // A selected blank line reports nothing to format.
             let with_blank = "$: s(\"bd\")\n\n$: s(\"hh\")\n";
             app.scenes.current_mut().editor =
                 crate::editor::Editor::new(with_blank).expect("editor");
             let blank_at = with_blank.find("\n\n").unwrap() + 1;
             app.editor_mut()
-                .set_selection(crate::editor::Selection::caret(ByteOffset(blank_at)))
-                .expect("caret on blank");
+                .set_selection(crate::editor::Selection::range(
+                    ByteOffset(blank_at),
+                    ByteOffset(blank_at + 1),
+                ))
+                .expect("select the blank line");
             app.format_current_selection();
-            assert_eq!(app.status, "nothing to format on this line");
+            assert_eq!(app.status, "nothing to format");
             assert_eq!(app.editor().source(), with_blank);
 
             // Syntax error on the selected root is refused without modifying the buffer.
@@ -780,6 +913,128 @@ mod tests {
             app.format_current_selection();
             assert!(app.status.starts_with("cannot format:"), "{}", app.status);
             assert_eq!(app.editor().source(), broken);
+        }
+
+        /// Many untidy lanes, so a format moves every row after the first.
+        fn long_score() -> String {
+            (0..30)
+                .map(|lane| format!("$: s( \"bd*{lane}\" ).gain( .8 ).lpf( 1200 )\n"))
+                .collect()
+        }
+
+        fn format_app(directory: &std::path::Path, text: &str, wrap: bool) -> App {
+            let (mut app, _scene) = crate::app::tests::support::plain_app(directory, "");
+            app.ui_settings.format.options.chain_style = rustel_runtime::ChainStyle::Multiline;
+            app.ui_settings.format.options.blank_lines_between_lanes =
+                rustel_runtime::LaneSpacing::One;
+            let mut editor = crate::editor::Editor::new(text).expect("editor");
+            editor.set_view_size(if wrap { 24 } else { 80 }, 10);
+            editor.set_wrap(wrap);
+            app.scenes.current_mut().editor = editor;
+            app
+        }
+
+        /// How far down the page the caret is drawn.
+        fn caret_page_row(app: &App) -> usize {
+            let editor = app.editor();
+            editor.screen_row_of_offset(editor.primary_selection().head) - editor.viewport().top_row
+        }
+
+        #[test]
+        fn format_keeps_the_caret_on_its_code_and_its_row() {
+            let source = long_score();
+            let at = source.find("bd*15").expect("lane 15") + "bd".len();
+            for (wrap, selected) in [(false, 0), (false, 8), (true, 0), (true, 8)] {
+                let directory = tempfile::tempdir().expect("temp dir");
+                let mut app = format_app(directory.path(), &source, wrap);
+                app.editor_mut()
+                    .set_selection(crate::editor::Selection::range(
+                        ByteOffset(at - selected),
+                        ByteOffset(at),
+                    ))
+                    .expect("select");
+                let mut viewport = app.editor().viewport();
+                viewport.top_row = app.editor().screen_row_of_offset(ByteOffset(at)) - 4;
+                app.editor_mut().set_viewport(viewport);
+
+                app.format_current_selection();
+                assert_eq!(app.status, "formatted");
+                let caret = app.editor().primary_selection();
+                assert!(caret.is_empty());
+                assert!(
+                    app.editor().source()[caret.head.0..].starts_with("*15"),
+                    "wrap {wrap}, selected {selected}: the caret stays on its code"
+                );
+                assert_eq!(
+                    caret_page_row(&app),
+                    4,
+                    "wrap {wrap}, selected {selected}: the page stays put"
+                );
+            }
+        }
+
+        #[test]
+        fn format_does_not_scroll_to_a_caret_off_the_page() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let source = long_score();
+            let mut app = format_app(directory.path(), &source, false);
+            // Select All leaves its caret at the end, far below the page.
+            app.dispatch_editor(Command::SelectAll).expect("select all");
+            let mut viewport = app.editor().viewport();
+            viewport.top_row = 5;
+            app.editor_mut().set_viewport(viewport);
+
+            app.format_current_selection();
+            assert_eq!(app.status, "formatted");
+            let top = app.editor().first_visible_offset().0;
+            assert!(
+                app.editor().source()[top..].starts_with("$: s(\"bd*5\")"),
+                "the same lane is still first on the page"
+            );
+        }
+
+        #[test]
+        fn layout_edits_leave_code_alone_and_refuse_other_changes() {
+            let edit = |text: &str, replacement: &str| rustel_runtime::FormatEdit {
+                range: 0..text.len(),
+                replacement: replacement.to_owned(),
+            };
+            let source = "f( é,b ).x()";
+            let formatted = "f(\n  é,\n  b,\n)\n  .x()\n";
+            let edits = layout_edits(source, &edit(source, formatted)).expect("aligned");
+            for code in ["f(", "é", "b", ")", ".x"] {
+                assert_eq!(
+                    offset_after_format(source, &edits, source.find(code).unwrap()),
+                    formatted.find(code).unwrap(),
+                    "{code}"
+                );
+            }
+            // The end of the text stays on its line, not on a new last one.
+            assert_eq!(
+                offset_after_format(source, &edits, source.len()),
+                formatted.len() - 1
+            );
+            assert!(layout_edits("a(1)", &edit("a(1)", "a(2)")).is_none());
+        }
+
+        /// Update is the save key, so format on save formats what it sends
+        /// and writes, and not when the setting is off.
+        #[test]
+        fn update_formats_when_format_on_save_is_on() {
+            for on in [false, true] {
+                let directory = tempfile::tempdir().expect("temp dir");
+                let source = "$: s( \"bd\" )\n";
+                let expected = if on { "$: s(\"bd\")\n" } else { source };
+                let mut app = format_app(directory.path(), source, false);
+                app.ui_settings.format.format_on_save = on;
+                app.dispatch_bind_action(BindAction::Evaluate, false)
+                    .expect("update");
+                app.wait_for_saves();
+                assert_eq!(app.editor().source(), expected);
+                let on_disk =
+                    std::fs::read_to_string(&app.scenes.current().path).expect("read saved");
+                assert_eq!(on_disk, expected);
+            }
         }
     }
 }

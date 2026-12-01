@@ -1137,6 +1137,23 @@ impl Editor {
         Ok(true)
     }
 
+    /// The caret as the player sees it. After a chord leaves Visual, the
+    /// band it left can end past the caret, on the next line.
+    pub(crate) fn visible_caret(&self) -> ByteOffset {
+        let selection = self.primary_selection();
+        self.vim
+            .last_visual
+            .as_ref()
+            .filter(|last| last.revision == self.document.revision())
+            .filter(|last| {
+                self.vim_band(last.anchor, last.head, last.linewise)
+                    .is_ok_and(|band| {
+                        (band.anchor, band.head) == (selection.anchor, selection.head)
+                    })
+            })
+            .map_or_else(|| self.vim_head(), |last| last.head)
+    }
+
     /// The selection Visual draws from `anchor` to `head`.
     fn vim_band(
         &self,

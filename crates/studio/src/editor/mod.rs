@@ -1663,6 +1663,29 @@ impl Editor {
         self.global_row_for_line(line)
     }
 
+    /// Screen row of a document offset, wrapped rows and inline widgets
+    /// included.
+    pub(crate) fn screen_row_of_offset(&self, offset: ByteOffset) -> usize {
+        let line = self.document.line_of(offset).unwrap_or(0);
+        let column = display_column_of_offset_cached(
+            &self.document,
+            line,
+            offset,
+            self.viewport.tab_width,
+            &mut self.horizontal_layout.borrow_mut(),
+        );
+        let segment = self
+            .wrap_index()
+            .map_or(0, |wrap| wrap.segment_of(line, column));
+        self.global_row_for_line(line).saturating_add(segment)
+    }
+
+    /// Start of the line the page begins in.
+    pub(crate) fn first_visible_offset(&self) -> ByteOffset {
+        let (line, _) = self.text_position_at_screen_row(self.viewport.top_row, false);
+        self.document.line_start(line)
+    }
+
     fn global_row_for_line(&self, line: usize) -> usize {
         let inserted = self
             .virtual_rows

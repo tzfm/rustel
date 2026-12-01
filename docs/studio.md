@@ -1041,9 +1041,12 @@ session only.
 
 Edit > Format (bindable as `format` in Keybinds or `<Action:format>` in Vim
 mappings, and served over LSP `textDocument/formatting` and
-`textDocument/rangeFormatting`) formats the selected line(s), expanding
-best-effort to the enclosing statement or lane root so untouched lanes stay as
-written (select all to format the whole score). Strudel quote semantics (`"..."`
+`textDocument/rangeFormatting`) formats the whole score. With a selection, it
+formats the selected line(s), expanding best-effort to the enclosing statement
+or lane root so untouched lanes stay as written. The caret stays on its code
+and the page does not scroll. With auto evaluate on, the formatted score is
+applied after the typing pause. Format on save also runs on update (Ctrl+S).
+Strudel quote semantics (`"..."`
 mini-notation, `'...'` literal strings, and template literals) and comments
 stay intact. A score with a syntax error anywhere is left unchanged, and so is
 one whose meaning the result would change.

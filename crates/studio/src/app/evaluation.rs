@@ -394,6 +394,7 @@ impl App {
     /// `external` names the caller that asked: a typed pause waits for the
     /// set to play, a watched file does not.
     fn apply_paused_edit(&mut self, external: bool) {
+        let formatted = self.formatted.take();
         // The snapshot trails a Stop press by up to 100 ms, so the local
         // flag holds the apply until it catches up.
         if (!external && !self.ui_settings.auto_evaluate)
@@ -444,6 +445,11 @@ impl App {
         // an answer for the gesture alone.
         if !prebake_changed && self.install_would_be_redundant(id, &source) {
             self.rebind_unchanged_score(id, revision, Arc::clone(&source));
+            // An undo the skip below wrote can leave the file on other text
+            // than plays. A format back to what plays is still owed its save.
+            if formatted == Some((id, revision)) {
+                self.write_scene(id, source);
+            }
             return;
         }
         // A paused edit that adds no instruction is not an update: the set
@@ -456,8 +462,10 @@ impl App {
         // And while any evaluation of this scene is unsent or unanswered -
         // a launch armed for its line, or an edit the worker holds until
         // its sounds are ready - the skip stands down: that edit is a
-        // decision this one must supersede, not land over.
+        // decision this one must supersede, not land over. A format is asked
+        // for too, and never adds an instruction, so it always applies.
         if !external
+            && formatted != Some((id, revision))
             && !prebake_changed
             && !self.options.mini
             && !self.launch_arming.is_armed()
@@ -2055,6 +2063,61 @@ mod tests {
                 request_id + 1,
                 "a press is owed its update, whatever the text"
             );
+        }
+
+        /// A format adds no instruction either, but it was asked for: the
+        /// pause after it applies the formatted text.
+        #[test]
+        fn a_format_is_applied_after_the_pause() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, scene) = playing_app(directory.path(), true);
+            let source = "$: s( \"bd\" )\n";
+            playing_this(&mut app, scene, source);
+            app.scenes.current_mut().editor = Editor::new(source).expect("editor");
+
+            app.format_current_selection();
+            assert_eq!(app.status, "formatted");
+            assert!(app.auto_evaluate_due, "the format armed the apply");
+            app.auto_evaluate();
+            let queued = queued_by(&app, scene);
+            assert_eq!(queued.len(), 1, "the format is applied");
+            assert_eq!(queued[0].source.as_ref(), "$: s(\"bd\")\n");
+            assert!(app.formatted.is_none(), "and only once");
+        }
+
+        /// Save leaves the sound as it is, so its format is not applied.
+        #[test]
+        fn a_save_that_formats_sends_nothing() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, scene) = playing_app(directory.path(), true);
+            let source = "$: s( \"bd\" )\n";
+            playing_this(&mut app, scene, source);
+            app.scenes.current_mut().editor = Editor::new(source).expect("editor");
+            app.ui_settings.format.format_on_save = true;
+            app.save_scene();
+            assert_eq!(app.editor().source(), "$: s(\"bd\")\n");
+            app.auto_evaluate();
+            assert!(queued_by(&app, scene).is_empty(), "the sound is left alone");
+        }
+
+        /// A format that lands on the text already playing sends nothing,
+        /// but the file still takes it.
+        #[test]
+        fn a_format_back_to_what_plays_is_saved() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, scene) = playing_app(directory.path(), true);
+            playing_this(&mut app, scene, "$: s(\"bd\")\n");
+            let untidy = "$: s( \"bd\" )\n";
+            app.scenes.current_mut().editor = Editor::new(untidy).expect("editor");
+            app.write_scene(scene, std::sync::Arc::from(untidy));
+            app.wait_for_saves();
+
+            app.format_current_selection();
+            app.auto_evaluate();
+            app.wait_for_saves();
+            assert!(queued_by(&app, scene).is_empty(), "it already plays");
+            let file = std::fs::read_to_string(&app.scenes.current().path).expect("file");
+            assert_eq!(file, "$: s(\"bd\")\n");
         }
 
         /// While a launch waits armed for its line, the skip stands down:

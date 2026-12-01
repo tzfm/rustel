@@ -2824,7 +2824,7 @@ impl Row {
                 "auto: wrap long chains · multiline: one per line · compact: pack"
             }
             Self::FormatLaneSpacing => "blank line between lanes · one, none, or keep",
-            Self::FormatOnSave => "format valid scores automatically on Save or :w",
+            Self::FormatOnSave => "format valid scores on update, Save or :w",
             Self::FrequencySliderLog => "low frequencies get more travel on Hz sliders",
             Self::SliderSmoothing => "ramps mouse changes \u{b7} keys stay immediate",
             #[cfg(feature = "hydra")]

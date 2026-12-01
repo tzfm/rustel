@@ -712,7 +712,7 @@ fn shortcut_rows_with_keybinds(
         ),
         HelpRow::new(
             shortcut_or_menu(keybinds, BindAction::Format, "Edit > Format"),
-            "format the current line or selection",
+            "format the score or selection",
         ),
         HelpRow::new("Shift+movement", "extend the text selection"),
         HelpRow::new(

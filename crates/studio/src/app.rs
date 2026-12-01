@@ -926,6 +926,8 @@ struct App {
     /// An edit paused and auto evaluate is owed a look at the text, once
     /// the typing pause elapses.
     auto_evaluate_due: bool,
+    /// The text the Format action left, until auto evaluate or an update takes it.
+    formatted: Option<(SceneId, Revision)>,
     error_jump: Option<(SceneId, Revision)>,
     /// What the checker could judge beyond the text when it was last
     /// looked at; see [`App::lint_knowledge`].
@@ -1773,6 +1775,7 @@ impl App {
             // Check what was opened before anything is typed.
             lint_pending: true,
             auto_evaluate_due: false,
+            formatted: None,
             error_jump: None,
             lint_knowledge: LintKnowledge::default(),
             prefs_pending: false,

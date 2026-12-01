@@ -102,7 +102,7 @@ pub enum BindAction {
     Paste,
     SelectAll,
     ToggleComment,
-    /// Format the current line or selection (matched to its enclosing root).
+    /// Format the score, or the selection (matched to its enclosing root).
     Format,
     /// Find text in the focused score.
     Find,

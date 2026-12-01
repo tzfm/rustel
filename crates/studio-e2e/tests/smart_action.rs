@@ -109,7 +109,8 @@ fn selection_stacks_and_unstacks_lanes_and_edit_menu_formats_selection() {
     );
     studio.set_caret(0);
 
-    // Edit > Format (F1 -> e -> t) on a bare caret formats only the current lane root.
+    // Edit > Format (F1 -> e -> t) on a selection formats only its lane root.
+    studio.press(KeyCode::Right, KeyModifiers::SHIFT);
     studio.press(KeyCode::F(1), KeyModifiers::NONE);
     studio.press(KeyCode::Char('e'), KeyModifiers::NONE);
     studio.press(KeyCode::Char('t'), KeyModifiers::NONE);
@@ -133,8 +134,8 @@ fn selection_stacks_and_unstacks_lanes_and_edit_menu_formats_selection() {
     );
     assert!(!studio.is_evaluating(), "stacking does not evaluate");
 
-    // Select all then Edit > Format formats both roots and spaces the lanes.
-    studio.press(KeyCode::Char('a'), KeyModifiers::CONTROL);
+    // With no selection, Edit > Format formats both roots and spaces the lanes.
+    studio.set_caret(0);
     studio.press(KeyCode::F(1), KeyModifiers::NONE);
     studio.press(KeyCode::Char('e'), KeyModifiers::NONE);
     studio.press(KeyCode::Char('t'), KeyModifiers::NONE);
