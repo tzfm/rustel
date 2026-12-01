@@ -2168,6 +2168,13 @@ pub fn csound<P: PatOps>(pat: &P, instrument: &Value, midi: bool) -> P {
 /// The `[a, b, …]` destructuring these four share: a non-array argument is
 /// wrapped, and missing positions are `undefined`.
 fn slots(value: &Value, n: usize) -> Vec<Value> {
+    let materialized;
+    let value = if matches!(value, Value::JsValue(_)) {
+        materialized = crate::materialize_js_value(value);
+        &materialized
+    } else {
+        value
+    };
     let items: Vec<Value> = match value {
         Value::List(items) => items.to_vec(),
         other => vec![other.clone()],

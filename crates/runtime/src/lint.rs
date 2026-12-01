@@ -220,7 +220,7 @@ fn lint_with_scan(
         source,
         &TranspileOptions {
             add_return: false,
-            registered_languages: vec!["tidal".to_owned()],
+            registered_languages: rustel_transpiler::builtin_languages(),
             ..TranspileOptions::default()
         },
     );
@@ -347,11 +347,20 @@ fn lint_with_scan(
         }
         let quote_pos = literal.content.start.saturating_sub(1);
         if source.as_bytes().get(quote_pos) == Some(&b'`')
-            && template_tag_before(&code, quote_pos) == Some("tidal")
+            && let Some(tag) = template_tag_before(&code, quote_pos)
+            && rustel_transpiler::BUILTIN_LANGUAGES.contains(&tag)
         {
             if !literal.open {
                 let content = &source[literal.content.clone()];
-                if let Err(message) = rustel_transpiler::parse_tidal(content) {
+                let syntax = match tag {
+                    "tidal" => rustel_transpiler::parse_tidal(content).map(|_| ()),
+                    "mondo" | "mondolang" => {
+                        rustel_transpiler::parse_mondo(content, None, false).map(|_| ())
+                    }
+                    "mondi" => rustel_transpiler::parse_mondo(content, None, true).map(|_| ()),
+                    _ => Ok(()),
+                };
+                if let Err(message) = syntax {
                     let from = clamp_boundary(source, literal.content.start);
                     let to = literal.content.end.max(next_boundary(source, from));
                     diagnostics.push(Diagnostic {

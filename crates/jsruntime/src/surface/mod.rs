@@ -18,13 +18,6 @@ where
     f
 }
 
-pub(super) fn hr_value<F>(f: F) -> F
-where
-    F: for<'js> Fn(Ctx<'js>, rquickjs::Value<'js>) -> NativeResult<'js>,
-{
-    f
-}
-
 pub(super) fn hr_this_rest<F>(f: F) -> F
 where
     F: for<'js> Fn(

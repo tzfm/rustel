@@ -653,7 +653,7 @@ pub fn visual_layout_with_live_numbers(
                 .iter()
                 .map(|number| number.literal.clone())
                 .collect(),
-            registered_languages: vec!["tidal".to_owned()],
+            registered_languages: rustel_transpiler::builtin_languages(),
             ..TranspileOptions::default()
         },
     );

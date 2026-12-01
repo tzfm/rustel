@@ -123,6 +123,17 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
 /// rewrote it), so this sees only the single-quoted form the docs use.
 const LITERAL_STRING_CONTROLS: &[&str] = &["byteBeatExpression", "bbexpr", "bb"];
 
+fn hr_value_opt_pat<F>(f: F) -> F
+where
+    F: for<'js> Fn(
+        Ctx<'js>,
+        rquickjs::Value<'js>,
+        rquickjs::function::Opt<rquickjs::Value<'js>>,
+    ) -> NativeResult<'js>,
+{
+    f
+}
+
 pub(super) fn install<'js>(ctx: Ctx<'js>, surface: &SemanticSurface<'js>) -> Result<(), String> {
     let globals = surface.globals.clone();
     let proto = surface.proto.clone();
@@ -278,11 +289,47 @@ pub(super) fn install<'js>(ctx: Ctx<'js>, surface: &SemanticSurface<'js>) -> Res
             .map_err(|error| error.to_string())?;
         }
 
-        // `if (!pat) return reify(value).withValue(withVal);`
+        // Matches Strudel `createParam`: `func(value, pat)` builds a standalone
+        // control pattern when `pat` is falsy, or sets it on `pat` when supplied.
         let free = Function::new(
             ctx.clone(),
-            hr_value(move |ctx, value| {
-                let (value, sidecar) = reify_bridged(&ctx, &value)?;
+            hr_value_opt_pat(move |ctx, value, pat| {
+                let is_truthy_pat = pat.0.as_ref().is_some_and(|p| {
+                    !(p.is_undefined()
+                        || p.is_null()
+                        || p.as_bool() == Some(false)
+                        || p.as_number().is_some_and(|n| n == 0.0 || n.is_nan())
+                        || p.as_string()
+                            .is_some_and(|s| s.to_string().ok().is_some_and(|t| t.is_empty())))
+                });
+                if is_truthy_pat && let Some(pat_arg) = pat.0 {
+                    let (receiver, pat_sidecar) = reify_bridged(&ctx, &pat_arg)?;
+                    let mut sidecars = vec![pat_sidecar];
+                    let val = if value.is_undefined() {
+                        None
+                    } else {
+                        match value.as_string().filter(|_| literal) {
+                            Some(text) => Some(rustel_core::pure(rustel_core::Value::Str(
+                                text.to_string()?.into(),
+                            ))),
+                            None => {
+                                let (pattern, sidecar) = reify_bridged(&ctx, &value)?;
+                                sidecars.push(sidecar);
+                                Some(pattern)
+                            }
+                        }
+                    };
+                    let pattern =
+                        apply_control_method(spec, receiver, ControlArguments::Single(val));
+                    return derive_wrapper(ctx, pattern, &sidecars);
+                }
+                let (value, sidecar) = match value.as_string().filter(|_| literal) {
+                    Some(text) => (
+                        rustel_core::pure(rustel_core::Value::Str(text.to_string()?.into())),
+                        Sidecar::default(),
+                    ),
+                    None => reify_bridged(&ctx, &value)?,
+                };
                 let pattern = spec.standalone(&value);
                 derive_wrapper(ctx, pattern, &[sidecar])
             }),

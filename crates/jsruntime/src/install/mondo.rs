@@ -1,0 +1,690 @@
+/*
+mondo.rs - Native Mondo notation frontend (`mondo`, `mondolang`, and `mondi`)
+Evaluator semantics follow Strudel packages/mondough/mondough.mjs.
+Copyright (C) 2022 Strudel contributors
+
+Rust implementation and additions:
+Copyright (C) 2026 Rustel contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+*/
+
+use std::sync::Arc;
+
+use rquickjs::{
+    class::{JsCell, JsClass, Readable},
+    function::{Args, Params, Rest, This},
+};
+use rustel_core::{Pattern, Value};
+use rustel_transpiler::{MAX_MONDO_SOURCE_BYTES, MondoExpr, parse_mondo};
+
+use super::*;
+
+const MAX_MONDO_EVAL_DEPTH: usize = 128;
+const MAX_MONDO_RANGE_ITEMS: usize = 1024;
+
+const UNREIFIED: &[&str] = &[
+    "!", "extend", "@", "expand", "square", "angle", "all", "setcpm", "setcps",
+];
+
+pub(super) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = &[
+    rustel_core::reference::ReferenceEntry {
+        name: "mondo",
+        synonyms: &[],
+        summary: "Evaluates a Mondo Lisp/mini-hybrid pattern expression.",
+        description: "Parses and evaluates Mondo notation with `[]` (`square`), `<>` (`angle`), `{}` (`curly`), `,`/`$` (`stack`), `|` (`or`), infix operators (`*`, `/`, `:`, `!`, `@`, `%`, `?`, `+`, `-`, `..`, `&`), `#` pipes, leading `#` lambdas, and Lisp forms (`fn`, `let`, `def`, `match`, `if`). Use as a tagged template ``mondo`...` `` or function call `mondo('...')`.",
+        params: &[
+            rustel_core::reference::ReferenceParam {
+                name: "code",
+                r#type: "string",
+                description: "Mondo notation expression",
+            },
+            rustel_core::reference::ReferenceParam {
+                name: "offset",
+                r#type: "number",
+                description: "optional source offset for editor highlighting",
+            },
+        ],
+        examples: &[
+            "mondo`s [bd sd] # fast 2`",
+            "mondo`note [c3 e3 g3] # s sawtooth # gain 0.3`",
+        ],
+        tags: &["notation", "core"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    rustel_core::reference::ReferenceEntry {
+        name: "mondolang",
+        synonyms: &[],
+        summary: "Evaluates a Mondo notation expression.",
+        description: "Alias for `mondo` matching Strudel's `mondolang` export.",
+        params: &[
+            rustel_core::reference::ReferenceParam {
+                name: "code",
+                r#type: "string",
+                description: "Mondo notation expression",
+            },
+            rustel_core::reference::ReferenceParam {
+                name: "offset",
+                r#type: "number",
+                description: "optional source offset for editor highlighting",
+            },
+        ],
+        examples: &["mondolang`s [bd hh*2]`"],
+        tags: &["notation", "core"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    rustel_core::reference::ReferenceEntry {
+        name: "mondi",
+        synonyms: &[],
+        summary: "Evaluates a Mondo sequence wrapped in implicit square brackets.",
+        description: "Shorthand for ``mondo`[...]` `` that treats its input as a `square` sequence, matching Strudel's `mondi` export.",
+        params: &[
+            rustel_core::reference::ReferenceParam {
+                name: "code",
+                r#type: "string",
+                description: "Mondo sequence body without outer brackets",
+            },
+            rustel_core::reference::ReferenceParam {
+                name: "offset",
+                r#type: "number",
+                description: "optional source offset for editor highlighting",
+            },
+        ],
+        examples: &["s(mondi`bd sd hh*2`)"],
+        tags: &["notation", "core"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+];
+
+/// Native Mondo closure (`fn` / leading `#` lambda) with QuickJS-traced scope.
+#[derive(Trace, JsLifetime)]
+struct MondoClosure<'js> {
+    #[qjs(skip_trace)]
+    params: Arc<[String]>,
+    #[qjs(skip_trace)]
+    body: Arc<[MondoExpr]>,
+    env: rquickjs::Object<'js>,
+}
+
+impl<'js> JsClass<'js> for MondoClosure<'js> {
+    const NAME: &'static str = "MondoClosure";
+    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
+    type Mutable = Readable;
+
+    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
+        Ok(Some(Function::prototype(ctx.clone())))
+    }
+
+    fn constructor(
+        _ctx: &Ctx<'js>,
+    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
+        Ok(None)
+    }
+
+    fn call<'a>(
+        this: &JsCell<'js, Self>,
+        params: Params<'a, 'js>,
+    ) -> rquickjs::Result<rquickjs::Value<'js>> {
+        let ctx = params.ctx();
+        let (param_names, body, env) = {
+            let current = this.borrow();
+            (
+                Arc::clone(&current.params),
+                Arc::clone(&current.body),
+                current.env.clone(),
+            )
+        };
+        let child_env = clone_scope(ctx, &env)?;
+        for (idx, name) in param_names.iter().enumerate() {
+            let value = params
+                .arg(idx)
+                .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+            child_env.set(name.as_str(), value)?;
+        }
+        eval_body(ctx, &body, &child_env, 0)
+    }
+}
+
+/// Applies captured arguments to each function yielded by a pattern of functions.
+#[derive(Trace, JsLifetime)]
+struct MondoCallMapper<'js> {
+    args: Vec<rquickjs::Value<'js>>,
+}
+
+impl<'js> JsClass<'js> for MondoCallMapper<'js> {
+    const NAME: &'static str = "MondoCallMapper";
+    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
+    type Mutable = Readable;
+
+    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
+        Ok(Some(Function::prototype(ctx.clone())))
+    }
+
+    fn constructor(
+        _ctx: &Ctx<'js>,
+    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
+        Ok(None)
+    }
+
+    fn call<'a>(
+        this: &JsCell<'js, Self>,
+        params: Params<'a, 'js>,
+    ) -> rquickjs::Result<rquickjs::Value<'js>> {
+        let ctx = params.ctx();
+        let fn_val = params
+            .arg(0)
+            .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+        let Some(func) = fn_val.as_function().cloned() else {
+            let text = rquickjs::Coerced::<String>::from_js(ctx, fn_val)
+                .map(|c| c.0)
+                .unwrap_or_default();
+            return Err(throw_type_error(
+                ctx,
+                &format!("mondo: expected function, got {text}"),
+            ));
+        };
+        let captured = this.borrow().args.clone();
+        let mut call_args = Args::new(ctx.clone(), captured.len());
+        call_args.push_args(captured)?;
+        call_args.apply(&func)
+    }
+}
+
+fn new_scope<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {
+    let scope = rquickjs::Object::new(ctx.clone())?;
+    scope.set_prototype(None)?;
+    Ok(scope)
+}
+
+fn clone_scope<'js>(
+    ctx: &Ctx<'js>,
+    parent: &rquickjs::Object<'js>,
+) -> rquickjs::Result<rquickjs::Object<'js>> {
+    let child = new_scope(ctx)?;
+    for entry in parent.props::<String, rquickjs::Value>() {
+        let (key, value) = entry?;
+        child.set(key.as_str(), value)?;
+    }
+    Ok(child)
+}
+
+fn reify_js<'js>(
+    ctx: &Ctx<'js>,
+    value: rquickjs::Value<'js>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let reify: Function = ctx.globals().get("reify")?;
+    reify.call((value,))
+}
+
+fn reify_native<'js>(
+    ctx: &Ctx<'js>,
+    value: rquickjs::Value<'js>,
+) -> rquickjs::Result<(Pattern, Sidecar<'js>)> {
+    let wrapped = reify_js(ctx, value)?;
+    unwrap_pattern(&wrapped)
+        .ok_or_else(|| throw_type_error(ctx, "mondo: reify() did not return a pattern"))
+}
+
+fn with_span<'js>(
+    ctx: &Ctx<'js>,
+    value: rquickjs::Value<'js>,
+    loc: Option<(usize, usize)>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let Some((start, end)) = loc else {
+        return Ok(value);
+    };
+    if let Some((pattern, sidecar)) = unwrap_pattern(&value) {
+        let located = pattern.with_added_context(vec![(start, end)]);
+        return Ok(derive_wrapper(ctx.clone(), located, &[sidecar])?.into_value());
+    }
+    Ok(value)
+}
+
+fn mondo_tail<'js>(
+    ctx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let friend = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let pat = args
+        .0
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let (friend_pat, friend_sidecar) = reify_native(&ctx, friend)?;
+    let (pat_pat, pat_sidecar) = reify_native(&ctx, pat)?;
+    let combined = pat_pat.app_left_collect(friend_pat);
+    Ok(derive_wrapper(ctx, combined, &[pat_sidecar, friend_sidecar])?.into_value())
+}
+
+fn pattern_value(pattern: Pattern) -> Value {
+    Value::Pattern(Box::new(rustel_core::value::PatternValue::new(0, pattern)))
+}
+
+fn mondo_range<'js>(
+    ctx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let max_val = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let min_val = args
+        .0
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let (max_pat, max_sidecar) = reify_native(&ctx, max_val)?;
+    let (min_pat, min_sidecar) = reify_native(&ctx, min_val)?;
+
+    let min_first = min_pat.query_arc(Fraction::ZERO, Fraction::ONE);
+    let max_first = max_pat.query_arc(Fraction::ZERO, Fraction::ONE);
+    for (haps, label) in [(&min_first, "start"), (&max_first, "stop")] {
+        for hap in haps {
+            if !hap.value.as_f64().is_some_and(f64::is_finite) {
+                return Err(throw_type_error(
+                    &ctx,
+                    &format!("mondo: range {label} must be a finite number"),
+                ));
+            }
+        }
+    }
+    if let (Some(a), Some(b)) = (
+        min_first.first().and_then(|h| h.value.as_f64()),
+        max_first.first().and_then(|h| h.value.as_f64()),
+    ) {
+        let len = ((b - a).abs().floor() as usize).saturating_add(1);
+        if len > MAX_MONDO_RANGE_ITEMS {
+            return Err(rquickjs::Exception::throw_range(
+                &ctx,
+                "mondo: range exceeds 1024 items",
+            ));
+        }
+    }
+
+    let pattern = min_pat
+        .fmap(move |a| {
+            let a_num = a.as_f64();
+            let inner = max_pat
+                .fmap(move |b| {
+                    let (Some(start), Some(stop)) = (a_num, b.as_f64()) else {
+                        return pattern_value(rustel_core::silence());
+                    };
+                    if !start.is_finite() || !stop.is_finite() {
+                        return pattern_value(rustel_core::silence());
+                    }
+                    let len = ((stop - start).abs().floor() as usize).saturating_add(1);
+                    if len > MAX_MONDO_RANGE_ITEMS {
+                        return pattern_value(rustel_core::silence());
+                    }
+                    let dir = if start <= stop { 1.0 } else { -1.0 };
+                    let items = (0..len)
+                        .map(|i| rustel_core::pure(Value::F64(start + (i as f64) * dir)))
+                        .collect();
+                    pattern_value(rustel_core::fastcat(items))
+                })
+                .mix_join();
+            pattern_value(inner)
+        })
+        .squeeze_join();
+    Ok(derive_wrapper(ctx, pattern, &[min_sidecar, max_sidecar])?.into_value())
+}
+
+fn call_global_variadic<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    items: Vec<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let func: Function = ctx.globals().get(name)?;
+    let mut args = Args::new(ctx.clone(), items.len());
+    args.push_args(items)?;
+    args.apply(&func)
+}
+
+fn mondo_lib_lookup<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
+    let globals = ctx.globals();
+    let value: rquickjs::Value = match name {
+        "nope" => Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
+                Ok::<_, rquickjs::Error>(
+                    args.0
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx)),
+                )
+            },
+        )?
+        .into_value(),
+        "-" => Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, a: rquickjs::Value<'js>, b: rquickjs::Value<'js>| {
+                let pat = reify_js(&ctx, b)?
+                    .into_object()
+                    .ok_or_else(|| throw_type_error(&ctx, "mondo: '-' expects a pattern"))?;
+                let early: Function = pat.get("early")?;
+                early.call::<_, rquickjs::Value>((This(pat), a))
+            },
+        )?
+        .into_value(),
+        "+" => Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, a: rquickjs::Value<'js>, b: rquickjs::Value<'js>| {
+                let pat = reify_js(&ctx, b)?
+                    .into_object()
+                    .ok_or_else(|| throw_type_error(&ctx, "mondo: '+' expects a pattern"))?;
+                let late: Function = pat.get("late")?;
+                late.call::<_, rquickjs::Value>((This(pat), a))
+            },
+        )?
+        .into_value(),
+        "_" | "~" => globals.get("silence")?,
+        "curly" => globals.get("stepcat")?,
+        "square" => Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
+                let cat = call_global_variadic(&ctx, "stepcat", args.0)?
+                    .into_object()
+                    .ok_or_else(|| {
+                        throw_type_error(&ctx, "mondo: stepcat did not return a pattern")
+                    })?;
+                let set_steps: Function = cat.get("setSteps")?;
+                set_steps.call::<_, rquickjs::Value>((This(cat), 1))
+            },
+        )?
+        .into_value(),
+        "angle" => Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
+                let cat = call_global_variadic(&ctx, "stepcat", args.0)?
+                    .into_object()
+                    .ok_or_else(|| {
+                        throw_type_error(&ctx, "mondo: stepcat did not return a pattern")
+                    })?;
+                let pace: Function = cat.get("pace")?;
+                pace.call::<_, rquickjs::Value>((This(cat), 1))
+            },
+        )?
+        .into_value(),
+        "*" => globals.get("fast")?,
+        "/" => globals.get("slow")?,
+        "!" => globals.get("replicate")?,
+        "@" => globals.get("expand")?,
+        "%" => globals.get("pace")?,
+        "?" => globals.get("degradeBy")?,
+        "&" => globals.get("bjork")?,
+        ":" => Function::new(ctx.clone(), mondo_tail)?.into_value(),
+        ".." => Function::new(ctx.clone(), mondo_range)?.into_value(),
+        "def" => Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+            ctx.globals().get::<_, rquickjs::Value>("silence")
+        })?
+        .into_value(),
+        "or" => Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
+                call_global_variadic(&ctx, "chooseIn", args.0)
+            },
+        )?
+        .into_value(),
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+fn eval_symbol<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    loc: Option<(usize, usize)>,
+    scope: &rquickjs::Object<'js>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if scope.contains_key(name)? {
+        let local: rquickjs::Value = scope.get(name)?;
+        if !local.is_undefined() {
+            return reify_js(ctx, local);
+        }
+    }
+    let variable = match mondo_lib_lookup(ctx, name)? {
+        Some(found) => found,
+        None => ctx.globals().get(name)?,
+    };
+    let pat = if !variable.is_undefined() {
+        if UNREIFIED.contains(&name) {
+            return Ok(variable);
+        }
+        reify_js(ctx, variable)?
+    } else {
+        reify_js(
+            ctx,
+            rquickjs::String::from_str(ctx.clone(), name)?.into_value(),
+        )?
+    };
+    with_span(ctx, pat, loc)
+}
+
+fn eval_call<'js>(
+    ctx: &Ctx<'js>,
+    callee: rquickjs::Value<'js>,
+    args: Vec<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if let Some(func) = callee.as_function().cloned() {
+        let mut call_args = Args::new(ctx.clone(), args.len());
+        call_args.push_args(args)?;
+        return call_args.apply(&func);
+    }
+    let Some(obj) = callee.as_object().cloned() else {
+        return Err(throw_type_error(
+            ctx,
+            "mondo: expected function or pattern of functions",
+        ));
+    };
+    let first_cycle_val: rquickjs::Value = obj.get("firstCycle")?;
+    let Some(first_cycle_fn) = first_cycle_val.into_function() else {
+        return Err(throw_type_error(
+            ctx,
+            "mondo: expected function or pattern of functions",
+        ));
+    };
+    let first_list: rquickjs::Array = first_cycle_fn.call((This(obj.clone()), true))?;
+    let first_hap: rquickjs::Value = first_list.get(0)?;
+    let first_val: rquickjs::Value = first_hap
+        .as_object()
+        .map(|h| h.get("value"))
+        .transpose()?
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    if !first_val.is_function() {
+        let text = rquickjs::Coerced::<String>::from_js(ctx, first_val)
+            .map(|c| c.0)
+            .unwrap_or_default();
+        return Err(throw_type_error(
+            ctx,
+            &format!("mondo: expected function, got {text}"),
+        ));
+    }
+    let mapper = rquickjs::Class::instance(ctx.clone(), MondoCallMapper { args })?.into_value();
+    let fmap: Function = obj.get("fmap")?;
+    let mapped: rquickjs::Object = fmap.call((This(obj), mapper))?;
+    let inner_join: Function = mapped.get("innerJoin")?;
+    inner_join.call((This(mapped),))
+}
+
+fn eval_body<'js>(
+    ctx: &Ctx<'js>,
+    body: &[MondoExpr],
+    scope: &rquickjs::Object<'js>,
+    depth: usize,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let mut last = rquickjs::Value::new_undefined(ctx.clone());
+    for expr in body {
+        last = eval_expr(ctx, expr, scope, depth)?;
+    }
+    Ok(last)
+}
+
+fn is_truthy<'js>(ctx: &Ctx<'js>, value: &rquickjs::Value<'js>) -> rquickjs::Result<bool> {
+    Ok(rquickjs::Coerced::<bool>::from_js(ctx, value.clone())?.0)
+}
+
+fn eval_expr<'js>(
+    ctx: &Ctx<'js>,
+    expr: &MondoExpr,
+    scope: &rquickjs::Object<'js>,
+    depth: usize,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if depth >= MAX_MONDO_EVAL_DEPTH {
+        return Err(rquickjs::Exception::throw_range(
+            ctx,
+            "mondo: evaluation depth exceeded",
+        ));
+    }
+    let next = depth + 1;
+    match expr {
+        MondoExpr::Silence => ctx.globals().get("silence"),
+        MondoExpr::Number { value, loc } => {
+            let pat = reify_js(ctx, rquickjs::Value::new_float(ctx.clone(), *value))?;
+            with_span(ctx, pat, *loc)
+        }
+        MondoExpr::String { value, loc } => {
+            let js_str = rquickjs::String::from_str(ctx.clone(), value)?.into_value();
+            let pat = reify_js(ctx, js_str)?;
+            with_span(ctx, pat, *loc)
+        }
+        MondoExpr::Symbol { name, loc } => eval_symbol(ctx, name, *loc, scope),
+        MondoExpr::Call { callee, args } => {
+            let func = eval_expr(ctx, callee, scope, next)?;
+            let mut eval_args = Vec::with_capacity(args.len());
+            for arg in args {
+                eval_args.push(eval_expr(ctx, arg, scope, next)?);
+            }
+            eval_call(ctx, func, eval_args)
+        }
+        MondoExpr::Fn { params, body } => Ok(rquickjs::Class::instance(
+            ctx.clone(),
+            MondoClosure {
+                params: Arc::from(params.as_slice()),
+                body: Arc::from(body.as_slice()),
+                env: scope.clone(),
+            },
+        )?
+        .into_value()),
+        MondoExpr::Let { bindings, body } => {
+            let child_scope = clone_scope(ctx, scope)?;
+            for (name, value_expr) in bindings {
+                let value = eval_expr(ctx, value_expr, scope, next)?;
+                child_scope.set(name.as_str(), value)?;
+            }
+            eval_body(ctx, body, &child_scope, next)
+        }
+        MondoExpr::Def { name, value } => {
+            let bound = eval_expr(ctx, value, scope, next)?;
+            scope.set(name.as_str(), bound)?;
+            ctx.globals().get("silence")
+        }
+        MondoExpr::Match { clauses } => {
+            for (pred, branch) in clauses {
+                match pred {
+                    None => return eval_expr(ctx, branch, scope, next),
+                    Some(cond) => {
+                        let tested = eval_expr(ctx, cond, scope, next)?;
+                        if is_truthy(ctx, &tested)? {
+                            return eval_expr(ctx, branch, scope, next);
+                        }
+                    }
+                }
+            }
+            Ok(rquickjs::Value::new_undefined(ctx.clone()))
+        }
+        MondoExpr::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            let tested = eval_expr(ctx, cond, scope, next)?;
+            if is_truthy(ctx, &tested)? {
+                eval_expr(ctx, then_branch, scope, next)
+            } else {
+                eval_expr(ctx, else_branch, scope, next)
+            }
+        }
+    }
+}
+
+fn extract_source_and_offset<'js>(
+    ctx: &Ctx<'js>,
+    args: &[rquickjs::Value<'js>],
+) -> rquickjs::Result<(String, Option<usize>)> {
+    let Some(first) = args.first() else {
+        return Ok((String::new(), None));
+    };
+    if let Some(array) = first.as_array()
+        && array.as_object().contains_key("raw")?
+    {
+        let mut source = String::new();
+        for idx in 0..array.len() {
+            let part: rquickjs::Value = array.get(idx)?;
+            if !part.is_null() && !part.is_undefined() {
+                source.push_str(&rquickjs::Coerced::<String>::from_js(ctx, part)?.0);
+            }
+            if let Some(expr) = args.get(idx + 1) {
+                source.push_str(&rquickjs::Coerced::<String>::from_js(ctx, expr.clone())?.0);
+            }
+            if source.len() > MAX_MONDO_SOURCE_BYTES {
+                return Err(rquickjs::Exception::throw_range(
+                    ctx,
+                    &format!("mondo: source exceeds {MAX_MONDO_SOURCE_BYTES} bytes"),
+                ));
+            }
+        }
+        return Ok((source, None));
+    }
+
+    let source = rquickjs::Coerced::<String>::from_js(ctx, first.clone())?.0;
+    let offset = args
+        .get(1)
+        .and_then(rquickjs::Value::as_number)
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| n.floor() as usize);
+    Ok((source, offset))
+}
+
+fn run_mondo<'js>(
+    ctx: &Ctx<'js>,
+    args: &[rquickjs::Value<'js>],
+    wrap_square: bool,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let (source, offset) = extract_source_and_offset(ctx, args)?;
+    let root = parse_mondo(&source, offset, wrap_square)
+        .map_err(|msg| rquickjs::Exception::throw_syntax(ctx, &msg))?;
+    let scope = new_scope(ctx)?;
+    eval_expr(ctx, &root, &scope, 0)
+}
+
+pub(super) fn install<'js>(ctx: &Ctx<'js>, globals: &rquickjs::Object<'js>) -> Result<(), String> {
+    for (name, wrap_square) in [("mondo", false), ("mondolang", false), ("mondi", true)] {
+        let func = Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
+                run_mondo(&ctx, &args.0, wrap_square)
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        configure_function(&func, name, 1, false).map_err(|error| error.to_string())?;
+        globals.set(name, func).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}

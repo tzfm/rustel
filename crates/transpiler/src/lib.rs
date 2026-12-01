@@ -39,6 +39,7 @@ mod format;
 mod frequency_sliders;
 mod lane_stack;
 mod live_numbers;
+mod mondo;
 mod outline;
 mod prebake_bundle;
 mod score_program;
@@ -57,6 +58,7 @@ pub use format::{
 pub use frequency_sliders::is_frequency_control;
 pub use lane_stack::{LaneStackAction, LaneStackKind, has_lane_stack_action, lane_stack_actions};
 pub use live_numbers::{LIVE_NUMBER_WIDGET, live_number_id, live_number_range};
+pub use mondo::{MAX_MONDO_SOURCE_BYTES, MondoExpr, mondo_locations, parse_mondo};
 pub use outline::{OutlineForm, OutlineNode, outline};
 pub use prebake_bundle::{PrebakeBundle, bundle_score_with_prebakes};
 pub use rustel_score::{
@@ -65,6 +67,17 @@ pub use rustel_score::{
 };
 pub use surface_writes::{SurfaceWrites, surface_writes};
 pub use tidal::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
+
+/// Built-in tagged-template notation languages handled natively by Rustel.
+pub const BUILTIN_LANGUAGES: &[&str] = &["tidal", "mondo", "mondolang", "mondi"];
+
+/// Owned list of [`BUILTIN_LANGUAGES`] for [`TranspileOptions::registered_languages`].
+pub fn builtin_languages() -> Vec<String> {
+    BUILTIN_LANGUAGES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseDiagnostic {
@@ -411,7 +424,7 @@ impl OrdinaryStringLiteralRanges {
 /// `.midi("Pilote IAC Bus 1")` reaches the call as four words: `Pilote`,
 /// `IAC`, `Bus`, `1`. The transpiler leaves the string unchanged, so a
 /// name means the same in single and double quotes.
-const PORT_NAMED_CALLS: [(&str, usize); 22] = [
+const PORT_NAMED_CALLS: [(&str, usize); 25] = [
     ("midi", 0),
     ("midin", 0),
     ("midikeys", 0),
@@ -427,8 +440,11 @@ const PORT_NAMED_CALLS: [(&str, usize); 22] = [
     // robot_id, address.
     ("robot", 0),
     ("robot", 1),
-    // Tidal notation string argument is parsed by tidal(), not mini-notation.
+    // Notation frontends parse their string arguments directly.
     ("tidal", 0),
+    ("mondo", 0),
+    ("mondolang", 0),
+    ("mondi", 0),
     // A bank to fetch and the base it hangs off: a URL and a path, both
     // of which mini-notation would cut into words at every space.
     ("samples", 0),
@@ -3545,11 +3561,19 @@ fn rewrite_mini_literals(
             });
             if language && !interpolated {
                 let inner_offset = index + 1 + options.block_offset;
-                if options.emit_mini_locations
-                    && options.list_mini_leaves
-                    && tag.as_deref() == Some("tidal")
-                {
-                    locations.extend(tidal::tidal_mini_locations(raw, inner_offset));
+                if options.emit_mini_locations && options.list_mini_leaves {
+                    match tag.as_deref() {
+                        Some("tidal") => {
+                            locations.extend(tidal::tidal_mini_locations(raw, inner_offset));
+                        }
+                        Some("mondo" | "mondolang") => {
+                            locations.extend(mondo::mondo_locations(raw, inner_offset, false));
+                        }
+                        Some("mondi") => {
+                            locations.extend(mondo::mondo_locations(raw, inner_offset, true));
+                        }
+                        _ => {}
+                    }
                 }
                 // The tag and any whitespace before the template are
                 // already copied; the template becomes the argument list.
