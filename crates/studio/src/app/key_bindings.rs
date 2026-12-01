@@ -275,8 +275,8 @@ impl App {
                 self.dispatch_editor(Command::ToggleComment)?;
                 Ok(true)
             }
-            Do::FormatScore => {
-                self.format_current_score();
+            Do::Format => {
+                self.format_current_selection();
                 Ok(true)
             }
             Do::Find => {

@@ -49,9 +49,9 @@ pub use callback_ir::{
     lower_pattern_transform_callback,
 };
 pub use format::{
-    ChainStyle, DEFAULT_INDENT_WIDTH, DEFAULT_LINE_WIDTH, FormatOptions, LaneSpacing,
+    ChainStyle, DEFAULT_INDENT_WIDTH, DEFAULT_LINE_WIDTH, FormatEdit, FormatOptions, LaneSpacing,
     MAX_INDENT_WIDTH, MAX_LINE_WIDTH, MIN_INDENT_WIDTH, MIN_LINE_WIDTH, TrailingCommas,
-    format_score,
+    format_score, format_selection,
 };
 pub use frequency_sliders::is_frequency_control;
 pub use lane_stack::{LaneStackAction, LaneStackKind, has_lane_stack_action, lane_stack_actions};

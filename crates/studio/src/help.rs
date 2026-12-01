@@ -711,8 +711,8 @@ fn shortcut_rows_with_keybinds(
             "copy the score with its used prebakes",
         ),
         HelpRow::new(
-            shortcut_or_menu(keybinds, BindAction::FormatScore, "Edit > Format score"),
-            "format the active score or prebake",
+            shortcut_or_menu(keybinds, BindAction::Format, "Edit > Format"),
+            "format the current line or selection",
         ),
         HelpRow::new("Shift+movement", "extend the text selection"),
         HelpRow::new(

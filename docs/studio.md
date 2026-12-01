@@ -1029,11 +1029,13 @@ session only.
 
 ### Score formatting
 
-Edit > Format score (bindable as `format-score` in Keybinds or
-`<Action:format-score>` in Vim mappings, and served over LSP
-`textDocument/formatting`) formats the active score or prebake without changing
-Strudel quote semantics (`"..."` mini-notation, `'...'` plain strings, and
-template literals stay intact) and refuses scores with syntax errors.
+Edit > Format (bindable as `format` in Keybinds or `<Action:format>` in Vim
+mappings, and served over LSP `textDocument/formatting` and
+`textDocument/rangeFormatting`) formats the selected line(s), expanding
+best-effort to the enclosing statement or lane root so untouched lanes stay as
+written (select all to format the whole score). Strudel quote semantics (`"..."`
+mini-notation, `'...'` literal strings, and template literals) stay intact, and
+unparseable selections are left unchanged.
 
 Settings > General > Formatting controls the everyday options (indent, line
 width, method chain wrapping, blank lines between lanes, and format on save).
@@ -1216,7 +1218,7 @@ The stable names for `<Action:...>` are:
   `visuals-two`, `visualizers`, `log`, `log-sticky`, `focus-panels`, `jobs`,
   `memory`, `export`, `smart-action`, `split`, `hop-pane`
 - Editor: `undo`, `redo`, `copy`, `copy-with-prebakes`, `cut`, `paste`,
-  `select-all`, `comment`, `format-score`, `find`, `first-error`
+  `select-all`, `comment`, `format`, `find`, `first-error`
 - Scenes: `new-scene`, `duplicate-scene`, `save-scene`, `record-take`, `record-sample`,
   `rename-scene`, `close-scene`, `learn-pad`, `forget-pad`, `scene-rewind`,
   `previous-scene`, `next-scene`

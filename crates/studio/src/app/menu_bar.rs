@@ -518,7 +518,7 @@ impl App {
                 self.dispatch_bind_action(BindAction::SelectAll, false)?;
             }
             Do::ToggleComment => self.dispatch_editor(Command::ToggleComment)?,
-            Do::FormatScore => self.format_current_score(),
+            Do::Format => self.format_current_selection(),
             Do::Find => {
                 self.dispatch_bind_action(BindAction::Find, false)?;
             }

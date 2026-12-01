@@ -248,6 +248,12 @@ impl LspServer {
                     write_result(writer, id, result)?;
                 }
             }
+            "textDocument/rangeFormatting" => {
+                if let Some(id) = id {
+                    let result = self.handle_range_formatting(params);
+                    write_result(writer, id, result)?;
+                }
+            }
             _ => {
                 if let Some(id) = id {
                     write_error(
@@ -299,17 +305,7 @@ impl LspServer {
         format_signature_help(&entry, active_param)
     }
 
-    fn handle_formatting(&self, params: &Value) -> Value {
-        let Some(uri) = params
-            .get("textDocument")
-            .and_then(|doc| doc.get("uri"))
-            .and_then(Value::as_str)
-        else {
-            return json!([]);
-        };
-        let Some(doc) = self.documents.get(uri) else {
-            return json!([]);
-        };
+    fn format_options_for(params: &Value) -> rustel_runtime::FormatOptions {
         let prefs = rustel_studio::prefs::StudioPrefs::load().format;
         let mut options = prefs
             .as_ref()
@@ -329,6 +325,21 @@ impl LspServer {
                 options.use_tabs = !insert_spaces;
             }
         }
+        options
+    }
+
+    fn handle_formatting(&self, params: &Value) -> Value {
+        let Some(uri) = params
+            .get("textDocument")
+            .and_then(|doc| doc.get("uri"))
+            .and_then(Value::as_str)
+        else {
+            return json!([]);
+        };
+        let Some(doc) = self.documents.get(uri) else {
+            return json!([]);
+        };
+        let options = Self::format_options_for(params);
         let Ok(formatted) = rustel_runtime::format_score(doc, &options) else {
             return json!([]);
         };
@@ -342,6 +353,60 @@ impl LspServer {
                 "end": { "line": end_line, "character": end_char },
             },
             "newText": formatted,
+        }])
+    }
+
+    fn handle_range_formatting(&self, params: &Value) -> Value {
+        let Some(uri) = params
+            .get("textDocument")
+            .and_then(|doc| doc.get("uri"))
+            .and_then(Value::as_str)
+        else {
+            return json!([]);
+        };
+        let Some(doc) = self.documents.get(uri) else {
+            return json!([]);
+        };
+        let Some(range) = params.get("range") else {
+            return json!([]);
+        };
+        let (Some(start_line), Some(start_char), Some(end_line), Some(end_char)) = (
+            range
+                .get("start")
+                .and_then(|pos| pos.get("line"))
+                .and_then(Value::as_u64),
+            range
+                .get("start")
+                .and_then(|pos| pos.get("character"))
+                .and_then(Value::as_u64),
+            range
+                .get("end")
+                .and_then(|pos| pos.get("line"))
+                .and_then(Value::as_u64),
+            range
+                .get("end")
+                .and_then(|pos| pos.get("character"))
+                .and_then(Value::as_u64),
+        ) else {
+            return json!([]);
+        };
+        let start = utf16_position_to_offset(doc, start_line as u32, start_char as u32);
+        let end = utf16_position_to_offset(doc, end_line as u32, end_char as u32);
+        let options = Self::format_options_for(params);
+        let Ok(Some(edit)) = rustel_runtime::format_selection(doc, start..end, &options) else {
+            return json!([]);
+        };
+        if doc.get(edit.range.clone()) == Some(edit.replacement.as_str()) {
+            return json!([]);
+        }
+        let (edit_start_line, edit_start_char) = offset_to_utf16_position(doc, edit.range.start);
+        let (edit_end_line, edit_end_char) = offset_to_utf16_position(doc, edit.range.end);
+        json!([{
+            "range": {
+                "start": { "line": edit_start_line, "character": edit_start_char },
+                "end": { "line": edit_end_line, "character": edit_end_char },
+            },
+            "newText": edit.replacement,
         }])
     }
 
@@ -755,6 +820,7 @@ fn initialize_result() -> Value {
             },
             "hoverProvider": true,
             "documentFormattingProvider": true,
+            "documentRangeFormattingProvider": true,
             "signatureHelpProvider": {
                 "triggerCharacters": ["(", ","]
             }
@@ -1793,7 +1859,7 @@ mod tests {
                     "uri": uri,
                     "languageId": "strudel",
                     "version": 1,
-                    "text": "$: s(\"bd\")\n$: s(\"hh\")"
+                    "text": "$: s(\"bd\").gain( 1 )\n$: s(\"hh\").gain( .4 )"
                 }
             }
         })));
@@ -1830,6 +1896,19 @@ mod tests {
         input.extend(frame(&json!({
             "jsonrpc": "2.0",
             "id": 4,
+            "method": "textDocument/rangeFormatting",
+            "params": {
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": { "line": 0, "character": 12 }
+                },
+                "options": { "tabSize": 2, "insertSpaces": true }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
             "method": "shutdown"
         })));
         input.extend(frame(&json!({
@@ -1847,6 +1926,10 @@ mod tests {
             .expect("init response");
         assert_eq!(
             init["result"]["capabilities"]["documentFormattingProvider"],
+            true
+        );
+        assert_eq!(
+            init["result"]["capabilities"]["documentRangeFormattingProvider"],
             true
         );
 
@@ -1868,5 +1951,16 @@ mod tests {
             .as_array()
             .expect("edits");
         assert!(broken_edits.is_empty());
+
+        let range_edits = messages
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(4)))
+            .expect("range format response")["result"]
+            .as_array()
+            .expect("range edits");
+        assert_eq!(range_edits.len(), 1);
+        assert_eq!(range_edits[0]["range"]["start"]["line"], 0);
+        assert_eq!(range_edits[0]["range"]["end"]["line"], 0);
+        assert_eq!(range_edits[0]["newText"], "$: s(\"bd\").gain(1)");
     }
 }

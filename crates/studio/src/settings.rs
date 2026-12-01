@@ -2815,7 +2815,7 @@ impl Row {
             Self::Brackets => "the bracket under the caret and its partner",
             Self::CaretShape => "bar, block or underline · steady or blinking",
             Self::SyntaxCheck => "full: as you type · on update: only when refused",
-            Self::FormatIndent => "indentation for Edit > Format score · more rules in studio.json",
+            Self::FormatIndent => "indentation for Edit > Format · more rules in studio.json",
             Self::FormatLineWidth => "column width before chains and calls wrap",
             Self::FormatChainStyle => {
                 "auto: wrap long chains · multiline: one per line · compact: pack"

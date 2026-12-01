@@ -32,7 +32,7 @@ use oxc_ast::ast::{
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType, Span};
 
-use crate::ParseDiagnostic;
+use crate::{ParseDiagnostic, RegexLiteralRanges, Scanned, scan_statements, split_trailing_trivia};
 
 /// Minimum and maximum clamped indentation width in spaces.
 pub const MIN_INDENT_WIDTH: usize = 1;
@@ -189,6 +189,270 @@ impl FormatOptions {
             " ".repeat(opts.indent_width)
         }
     }
+}
+
+/// A ready-to-apply source edit produced by [`format_selection`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatEdit {
+    /// Exact UTF-8 byte range in the input source to replace.
+    pub range: std::ops::Range<usize>,
+    /// Formatted replacement text for `range`.
+    pub replacement: String,
+}
+
+/// Format the score statement root(s) covering `selection` (or the caret's line
+/// when `selection` is empty).
+///
+/// - When `selection` spans the entire non-empty document, formats the whole score.
+/// - Otherwise expands `selection` best-effort to the enclosing top-level
+///   statement/lane root(s) so untouched lanes elsewhere in the score stay
+///   unchanged (even if another lane elsewhere has a syntax error).
+/// - If the enclosing root itself fails to parse, falls back best-effort to
+///   formatting just the selected line(s) while keeping their base indentation.
+/// - Returns `Ok(None)` when the selected line holds no formattable code.
+pub fn format_selection(
+    source: &str,
+    selection: std::ops::Range<usize>,
+    options: &FormatOptions,
+) -> Result<Option<FormatEdit>, ParseDiagnostic> {
+    crate::check_nesting(source)?;
+    if source.trim().is_empty() {
+        return Ok(None);
+    }
+    let options = options.normalized();
+    let (sel_start, sel_end) = clamp_range(source, selection);
+
+    // Selecting the entire document (e.g. Select All) formats the whole file.
+    if sel_start == 0 && sel_end == source.len() {
+        let formatted = format_score(source, &options)?;
+        return Ok(Some(FormatEdit {
+            range: 0..source.len(),
+            replacement: formatted,
+        }));
+    }
+
+    crate::on_parse_stack(source, move |source| {
+        format_selection_here(source, sel_start..sel_end, options)
+    })
+    .ok_or_else(|| ParseDiagnostic {
+        message: "the score could not be formatted".to_owned(),
+        offset: None,
+    })?
+}
+
+fn format_selection_here(
+    source: &str,
+    selection: std::ops::Range<usize>,
+    options: FormatOptions,
+) -> Result<Option<FormatEdit>, ParseDiagnostic> {
+    let regexes_are_present = !RegexLiteralRanges::parse(source).0.is_empty();
+    let roots = collect_top_level_roots(source, regexes_are_present);
+    let (line_start, line_end) = selected_line_bounds(source, selection.clone());
+
+    // Find top-level code statement root(s) overlapped by the selection (or the
+    // caret's line when there is no selection).
+    let touched: Vec<(usize, usize)> = if selection.start < selection.end {
+        roots
+            .into_iter()
+            .filter(|&(start, end)| selection.start < end && start < selection.end)
+            .collect()
+    } else {
+        let caret = selection.start;
+        roots
+            .into_iter()
+            .filter(|&(start, end)| {
+                (start <= caret && caret <= end) || (line_start < end && start < line_end)
+            })
+            .collect()
+    };
+
+    if touched.is_empty() {
+        return Ok(None);
+    }
+
+    let first_start = touched[0].0;
+    let last_end = touched[touched.len() - 1].1;
+    // Include leading horizontal whitespace on the root's starting line so
+    // stray indentation before a top-level statement is cleaned up too.
+    let root_line_start = source[..first_start].rfind('\n').map_or(0, |at| at + 1);
+    let range_start = if source[root_line_start..first_start]
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t')
+    {
+        root_line_start
+    } else {
+        first_start
+    };
+    // Extend across trailing horizontal whitespace and same-line comments on
+    // the last root's line when no other code follows on that line.
+    let mut range_end = last_end;
+    let tail_line_end = source[last_end..]
+        .find('\n')
+        .map_or(source.len(), |at| last_end + at);
+    let tail_line_end = if tail_line_end > last_end && source.as_bytes()[tail_line_end - 1] == b'\r'
+    {
+        tail_line_end - 1
+    } else {
+        tail_line_end
+    };
+    let tail = &source[last_end..tail_line_end];
+    if !tail.is_empty()
+        && !has_unclosed_block_comment(tail)
+        && split_trailing_trivia(tail, regexes_are_present)
+            .0
+            .trim()
+            .is_empty()
+    {
+        range_end = tail_line_end;
+    }
+
+    let root_slice = &source[range_start..range_end];
+
+    match format_score_here(root_slice, options) {
+        Ok(mut formatted) => {
+            // `format_score_here` ends with a trailing `\n`, while `range_end`
+            // sits before the line's existing newline (or at EOF).
+            if formatted.ends_with('\n') && !root_slice.ends_with('\n') {
+                formatted.pop();
+            }
+            Ok(Some(FormatEdit {
+                range: range_start..range_end,
+                replacement: formatted,
+            }))
+        }
+        Err(root_err) => {
+            // Best-effort fallback: if the enclosing root has a syntax error
+            // elsewhere inside it, try formatting just the selected line(s)
+            // while preserving their base indentation.
+            let raw_lines = source[line_start..line_end].trim_end_matches(['\r', '\n']);
+            if !raw_lines.trim().is_empty() {
+                let base_indent_len =
+                    raw_lines.len() - raw_lines.trim_start_matches([' ', '\t']).len();
+                let base_indent = &raw_lines[..base_indent_len];
+                if let Ok(formatted) = format_score_here(raw_lines, options) {
+                    let trimmed = formatted.trim_end_matches('\n');
+                    let reindented = trimmed
+                        .lines()
+                        .map(|line| {
+                            if line.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{base_indent}{line}")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let replace_end = line_start + raw_lines.len();
+                    return Ok(Some(FormatEdit {
+                        range: line_start..replace_end,
+                        replacement: reindented,
+                    }));
+                }
+            }
+            Err(root_err)
+        }
+    }
+}
+
+fn collect_top_level_roots(source: &str, regexes_are_present: bool) -> Vec<(usize, usize)> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, SourceType::mjs())
+        .with_options(ParseOptions {
+            preserve_parens: true,
+            ..ParseOptions::default()
+        })
+        .parse();
+    if parsed.diagnostics.is_empty() {
+        return parsed
+            .program
+            .body
+            .iter()
+            .filter(|stmt| !matches!(stmt, Statement::EmptyStatement(_)))
+            .map(|stmt| {
+                let span = stmt.span();
+                (span.start as usize, span.end as usize)
+            })
+            .collect();
+    }
+
+    // When another part of the score has a syntax error, isolate top-level
+    // statements with the lane scanner so valid roots can still be formatted.
+    let end_with_semi = |stmt: &Scanned| -> usize {
+        if source.as_bytes().get(stmt.end) == Some(&b';') {
+            stmt.end + 1
+        } else {
+            stmt.end
+        }
+    };
+    scan_statements(source, regexes_are_present)
+        .into_iter()
+        .filter(|stmt| {
+            stmt.colon.is_some()
+                || !split_trailing_trivia(&source[stmt.start..stmt.end], regexes_are_present)
+                    .0
+                    .trim()
+                    .is_empty()
+        })
+        .map(|stmt| (stmt.start, end_with_semi(&stmt)))
+        .collect()
+}
+
+fn has_unclosed_block_comment(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        if bytes[index] == b'/' && bytes[index + 1] == b'/' {
+            return false;
+        }
+        if bytes[index] == b'/' && bytes[index + 1] == b'*' {
+            index += 2;
+            let mut closed = false;
+            while index + 1 < bytes.len() {
+                if bytes[index] == b'*' && bytes[index + 1] == b'/' {
+                    index += 2;
+                    closed = true;
+                    break;
+                }
+                index += 1;
+            }
+            if !closed {
+                return true;
+            }
+            continue;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn clamp_range(source: &str, range: std::ops::Range<usize>) -> (usize, usize) {
+    let mut start = range.start.min(source.len());
+    let mut end = range.end.min(source.len());
+    if start > end {
+        std::mem::swap(&mut start, &mut end);
+    }
+    while start > 0 && !source.is_char_boundary(start) {
+        start -= 1;
+    }
+    while end < source.len() && !source.is_char_boundary(end) {
+        end += 1;
+    }
+    (start, end)
+}
+
+fn selected_line_bounds(source: &str, selection: std::ops::Range<usize>) -> (usize, usize) {
+    let start = source[..selection.start].rfind('\n').map_or(0, |at| at + 1);
+    let end_anchor = if selection.end > selection.start
+        && source.as_bytes().get(selection.end - 1) == Some(&b'\n')
+    {
+        selection.end - 1
+    } else {
+        selection.end
+    };
+    let end = source[end_anchor..]
+        .find('\n')
+        .map_or(source.len(), |at| end_anchor + at);
+    (start, end)
 }
 
 /// Format a Rustel/Strudel score according to `options`.
@@ -3063,5 +3327,76 @@ mod tests {
             format_score(&formatted, &FormatOptions::default()).expect("idempotent"),
             formatted
         );
+    }
+
+    #[test]
+    fn format_selection_formats_only_enclosing_root_and_ignores_unrelated_syntax_errors() {
+        let source = "$: s(\"bd\").gain(1)\n$: s(\"hh\")\n  .gain(.4).lpf(1200)\n$: s(\"broken\"\n";
+        // Caret on line 3 (`.gain(.4).lpf(1200)`) expands to lane 2 root and formats ONLY lane 2,
+        // even though lane 3 has a syntax error and lane 1 is untouched.
+        let caret = source.find(".lpf").unwrap();
+        let edit = format_selection(
+            source,
+            caret..caret,
+            &FormatOptions {
+                chain_style: ChainStyle::Multiline,
+                ..FormatOptions::default()
+            },
+        )
+        .expect("formats lane 2")
+        .expect("has edit");
+        let mut out = source.to_owned();
+        out.replace_range(edit.range, &edit.replacement);
+        assert_eq!(
+            out,
+            "$: s(\"bd\").gain(1)\n$: s(\"hh\")\n  .gain(.4)\n  .lpf(1200)\n$: s(\"broken\"\n"
+        );
+    }
+
+    #[test]
+    fn format_selection_handles_multi_lane_selection_blank_line_and_select_all() {
+        let source = "$: s(\"a\")\n$: s(\"b\").gain(1)\n$: s(\"c\").gain(2)\n$: s(\"d\")\n";
+        let start = source.find("$: s(\"b\")").unwrap();
+        let end = source.find("$: s(\"d\")").unwrap();
+        let edit = format_selection(source, start..end, &FormatOptions::default())
+            .expect("multi-lane")
+            .expect("edit");
+        let mut out = source.to_owned();
+        out.replace_range(edit.range, &edit.replacement);
+        assert_eq!(
+            out,
+            "$: s(\"a\")\n$: s(\"b\").gain(1)\n\n$: s(\"c\").gain(2)\n$: s(\"d\")\n"
+        );
+
+        // Blank line returns None.
+        let with_blank = "$: s(\"a\")\n\n$: s(\"b\")\n";
+        let blank_at = with_blank.find("\n\n").unwrap() + 1;
+        assert_eq!(
+            format_selection(with_blank, blank_at..blank_at, &FormatOptions::default())
+                .expect("blank"),
+            None
+        );
+
+        // Full selection formats whole file.
+        let full = format_selection(source, 0..source.len(), &FormatOptions::default())
+            .expect("full")
+            .expect("edit");
+        assert_eq!(full.range, 0..source.len());
+        assert_eq!(
+            full.replacement,
+            "$: s(\"a\")\n\n$: s(\"b\").gain(1)\n\n$: s(\"c\").gain(2)\n\n$: s(\"d\")\n"
+        );
+    }
+
+    #[test]
+    fn format_selection_handles_multiline_js_root_and_inline_comment() {
+        let source = "const a = 1\n  +   2 // sum\n$: s(\"bd\").gain( .8 )\n";
+        let caret = source.find("+   2").unwrap();
+        let edit = format_selection(source, caret..caret, &FormatOptions::default())
+            .expect("formats const root")
+            .expect("edit");
+        let mut out = source.to_owned();
+        out.replace_range(edit.range, &edit.replacement);
+        assert_eq!(out, "const a = 1 + 2 // sum\n$: s(\"bd\").gain( .8 )\n");
     }
 }

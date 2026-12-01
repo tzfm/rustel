@@ -484,14 +484,23 @@ y
     }
 
     #[test]
-    fn format_score_and_visual_stack_lanes_work_in_vim_mode() {
+    fn format_and_visual_stack_lanes_work_in_vim_mode() {
         let directory = tempfile::tempdir().expect("temp dir");
         let mut app = vim_app(
             directory.path(),
-            "$: s(\"bd\")\n$: s(\"hh\")\n$: s(\"cp\")\n",
-            "nnoremap <Space>f <Action:format-score>\n",
+            "$: s(\"bd\").gain( .8 )\n$: s(\"hh\").gain( .4 )\n$: s(\"cp\").gain( .2 )\n",
+            "nnoremap <Space>f <Action:format>\nvnoremap <Space>f <Action:format>\n",
         );
         app.focus = Focus::Editor;
+
+        // Mapped `<Action:format>` in Normal formats ONLY the current lane root.
+        typed(&mut app, " f");
+        assert_eq!(
+            app.editor().source(),
+            "$: s(\"bd\").gain(.8)\n$: s(\"hh\").gain( .4 )\n$: s(\"cp\").gain( .2 )\n"
+        );
+        assert_eq!(app.status, "formatted");
+        assert!(app.editor().vim_is_normal(), "stayed in Normal mode");
 
         // Vim linewise Visual over lanes 1 and 2 (`Vj`), then Ctrl+J -> Enter stacks them.
         typed(&mut app, "Vj");
@@ -503,16 +512,20 @@ y
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(
             app.editor().source(),
-            "$: stack(\n  s(\"bd\"),\n  s(\"hh\"),\n)\n$: s(\"cp\")\n"
+            "$: stack(\n  s(\"bd\").gain(.8),\n  s(\"hh\").gain( .4 ),\n)\n$: s(\"cp\").gain( .2 )\n"
         );
         assert!(app.editor().vim_is_normal(), "returned to Normal mode");
 
-        // Mapped `<Action:format-score>` formats the score without leaving Normal.
-        typed(&mut app, " f");
+        // Visual selection across the stack and lane 3 (`VG`) formats both roots.
+        typed(&mut app, "VG f");
         assert_eq!(
             app.editor().source(),
-            "$: stack(\n  s(\"bd\"),\n  s(\"hh\"),\n)\n\n$: s(\"cp\")\n"
+            "$: stack(\n  s(\"bd\").gain(.8),\n  s(\"hh\").gain(.4),\n)\n\n$: s(\"cp\").gain(.2)\n"
         );
         assert_eq!(app.status, "formatted");
+        assert!(
+            app.editor().vim_is_normal(),
+            "returned to Normal after Visual format"
+        );
     }
 }

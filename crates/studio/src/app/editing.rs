@@ -365,21 +365,27 @@ impl App {
         HistoryMoment(self.started.elapsed().as_millis() as u64)
     }
 
-    /// Format the focused score or prebake with the configured formatting rules.
+    /// Format the selected line(s) expanded best-effort to their enclosing
+    /// statement root with the configured formatting rules.
     ///
     /// Applies as one undoable edit without evaluating, preserves the caret's
     /// logical line and column, and refuses syntax errors without changing text.
-    pub(super) fn format_current_score(&mut self) {
+    pub(super) fn format_current_selection(&mut self) {
         let scene_id = self.scenes.current().id;
         let source = self.scenes.current().editor.source();
+        let range = self.scenes.current().editor.primary_selection().ordered();
         let options = self.ui_settings.format.options;
-        match rustel_runtime::format_score(&source, &options) {
-            Ok(formatted) if formatted == source => {
+        match rustel_runtime::format_selection(&source, range.start.0..range.end.0, &options) {
+            Ok(None) => {
+                self.status = "nothing to format on this line".into();
+                self.dirty_frame = true;
+            }
+            Ok(Some(edit)) if source.get(edit.range.clone()) == Some(edit.replacement.as_str()) => {
                 self.status = "already formatted".into();
                 self.dirty_frame = true;
             }
-            Ok(formatted) => {
-                if self.apply_formatted_source(scene_id, &source, formatted) {
+            Ok(Some(edit)) => {
+                if self.apply_format_edit(scene_id, &source, edit) {
                     self.status = "formatted".into();
                 }
                 self.dirty_frame = true;
@@ -411,14 +417,21 @@ impl App {
         if formatted == source {
             return false;
         }
-        self.apply_formatted_source(scene_id, &source, formatted)
+        self.apply_format_edit(
+            scene_id,
+            &source,
+            rustel_runtime::FormatEdit {
+                range: 0..source.len(),
+                replacement: formatted,
+            },
+        )
     }
 
-    fn apply_formatted_source(
+    fn apply_format_edit(
         &mut self,
         scene_id: SceneId,
         previous_source: &str,
-        formatted: String,
+        edit: rustel_runtime::FormatEdit,
     ) -> bool {
         let moment = self.moment();
         let Some(entry) = self.scenes.get_mut(scene_id) else {
@@ -431,15 +444,14 @@ impl App {
             .0
             .min(previous_source.len());
         let (line, col) = line_and_column_at(previous_source, caret);
-        let restored_offset = offset_for_line_and_column(&formatted, line, col);
         let before = entry.editor.revision();
         let ok = entry
             .editor
             .dispatch(
                 Command::ReplaceRange {
-                    from: ByteOffset(0),
-                    to: ByteOffset(previous_source.len()),
-                    text: formatted,
+                    from: ByteOffset(edit.range.start),
+                    to: ByteOffset(edit.range.end),
+                    text: edit.replacement,
                 },
                 moment,
                 &mut *self.clipboard,
@@ -448,6 +460,8 @@ impl App {
         if !ok {
             return false;
         }
+        let updated = entry.editor.source();
+        let restored_offset = offset_for_line_and_column(&updated, line, col);
         let _ = entry
             .editor
             .set_selection(crate::editor::Selection::caret(ByteOffset(restored_offset)));
@@ -662,7 +676,7 @@ mod tests {
         }
 
         #[test]
-        fn format_score_respects_rules_is_undoable_and_supports_format_on_save() {
+        fn format_targets_selected_root_is_undoable_and_supports_format_on_save() {
             use crate::app::tests::support::plain_app;
             use crate::menu::MenuAction;
             use rustel_runtime::{ChainStyle, LaneSpacing};
@@ -675,21 +689,24 @@ mod tests {
             app.ui_settings.format.options.blank_lines_between_lanes = LaneSpacing::One;
             let installs = app.next_request_id;
 
-            app.dispatch_menu_action(MenuAction::FormatScore)
+            // Bare caret on line 1 formats ONLY lane 1, leaving lane 2 untouched.
+            app.editor_mut()
+                .set_selection(crate::editor::Selection::caret(ByteOffset(0)))
+                .expect("caret on lane 1");
+            app.dispatch_menu_action(MenuAction::Format)
                 .expect("format via menu");
             assert_eq!(app.status, "formatted");
             assert_eq!(
                 app.next_request_id, installs,
                 "formatting does not evaluate"
             );
-            let formatted = app.editor().source();
             assert_eq!(
-                formatted,
-                "$: s(\"bd*4\")\n  .gain(.8)\n  .lpf(1200)\n\n$: s(\"hh*8\")\n  .gain(.4)\n"
+                app.editor().source(),
+                "$: s(\"bd*4\")\n  .gain(.8)\n  .lpf(1200)\n$: s(\"hh*8\").gain(.4)"
             );
 
-            // Second press is a clean no-op.
-            app.dispatch_bind_action(BindAction::FormatScore, false)
+            // Second press on the same lane is a clean no-op.
+            app.dispatch_bind_action(BindAction::Format, false)
                 .expect("format via bind action");
             assert_eq!(app.status, "already formatted");
 
@@ -697,18 +714,40 @@ mod tests {
             app.dispatch_editor(Command::Undo).expect("undo");
             assert_eq!(app.editor().source(), initial);
 
-            // Format on save formats valid scores before writing to disk.
+            // Select All + Format formats the entire score.
+            app.dispatch_editor(Command::SelectAll).expect("select all");
+            app.dispatch_bind_action(BindAction::Format, false)
+                .expect("format full score");
+            let full_formatted =
+                "$: s(\"bd*4\")\n  .gain(.8)\n  .lpf(1200)\n\n$: s(\"hh*8\")\n  .gain(.4)\n";
+            assert_eq!(app.editor().source(), full_formatted);
+
+            // Undo back and check format_on_save formats the whole saved score.
+            app.dispatch_editor(Command::Undo).expect("undo");
+            assert_eq!(app.editor().source(), initial);
             app.ui_settings.format.format_on_save = true;
             app.save_scene();
             app.wait_for_saves();
-            assert_eq!(app.editor().source(), formatted);
+            assert_eq!(app.editor().source(), full_formatted);
             let on_disk = std::fs::read_to_string(&app.scenes.current().path).expect("read saved");
-            assert_eq!(on_disk, formatted);
+            assert_eq!(on_disk, full_formatted);
 
-            // Syntax errors are refused without modifying the buffer.
+            // Blank line reports nothing to format without changing text.
+            let with_blank = "$: s(\"bd\")\n\n$: s(\"hh\")\n";
+            app.scenes.current_mut().editor =
+                crate::editor::Editor::new(with_blank).expect("editor");
+            let blank_at = with_blank.find("\n\n").unwrap() + 1;
+            app.editor_mut()
+                .set_selection(crate::editor::Selection::caret(ByteOffset(blank_at)))
+                .expect("caret on blank");
+            app.format_current_selection();
+            assert_eq!(app.status, "nothing to format on this line");
+            assert_eq!(app.editor().source(), with_blank);
+
+            // Syntax error on the selected root is refused without modifying the buffer.
             let broken = "$: s(\"bd\"";
             app.scenes.current_mut().editor = crate::editor::Editor::new(broken).expect("editor");
-            app.format_current_score();
+            app.format_current_selection();
             assert!(app.status.starts_with("cannot format:"), "{}", app.status);
             assert_eq!(app.editor().source(), broken);
         }
