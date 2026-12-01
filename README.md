@@ -14,7 +14,7 @@ One small binary. No browser. No server.
 [![Platforms: Linux, macOS, Windows](https://img.shields.io/badge/platforms-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-6eb8c2)](rustelup/README.md)
 [![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-d8dde6)](docs/building.md)
 [![Discord](https://img.shields.io/badge/discord-TZFM-5865F2?logo=discord&logoColor=white)](https://discord.gg/C8kAUU48gR)
-[![Donate: Ethereum](https://img.shields.io/badge/donate-Ethereum-8a92b2?logo=ethereum&logoColor=white)](#support-rustel)
+[![Donate](https://img.shields.io/badge/donate-ETH%20%C2%B7%20SOL%20%C2%B7%20BTC-8a92b2)](#support-rustel)
 
 [Website](https://rustel.cc) ·
 [Discord](https://discord.gg/C8kAUU48gR) ·
@@ -217,6 +217,22 @@ development. Any amount is appreciated.
 ```
 
 [View on Etherscan](https://etherscan.io/address/0x6900e16f4322130c54Ced2D80c12D396aA6d190f)
+
+**Solana**
+
+```text
+G4CDtCk27aR1inbFreVKX6JGiAd1sS2RJG4fAatyWyva
+```
+
+[View on Solscan](https://solscan.io/account/G4CDtCk27aR1inbFreVKX6JGiAd1sS2RJG4fAatyWyva)
+
+**Bitcoin**
+
+```text
+bc1q37fzxnvrf9s9vlynq9hfmk5tn48qurhs8k78ws
+```
+
+[View on mempool.space](https://mempool.space/address/bc1q37fzxnvrf9s9vlynq9hfmk5tn48qurhs8k78ws)
 
 ## License and credit
 
