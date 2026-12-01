@@ -336,6 +336,7 @@ impl UiVisual {
                     | "spiral"
                     | "scope"
                     | "tscope"
+                    | "fscope"
                     | "pitchwheel"
                     | "spectrum"
                     | "video"
@@ -1168,6 +1169,9 @@ pub struct UiScheduledEvent {
     /// event sounds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_label: Option<String>,
+    /// Studio theme name requested by `.theme(...)` on this event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
     /// A `groupmod` update, which marks its source and is no note to draw.
     #[serde(skip)]
     pub group_update: bool,
@@ -1221,6 +1225,7 @@ impl UiScheduledEvent {
             color: trace.color.clone(),
             label: trace.label.clone(),
             active_label: trace.active_label.clone(),
+            theme: trace.theme.clone(),
             group_update: trace.group_update,
             scale: trace.scale.as_ref().map(UiEdoScale::from),
             frequency_hz: trace.frequency_hz,
@@ -1267,6 +1272,7 @@ impl UiScheduledEvent {
             color: trace.color,
             label: trace.label,
             active_label: trace.active_label,
+            theme: trace.theme,
             group_update: trace.group_update,
             scale: trace.scale.as_ref().map(UiEdoScale::from),
             frequency_hz: trace.frequency_hz,
@@ -1307,6 +1313,7 @@ impl UiScheduledEvent {
             ("color", &self.color),
             ("label", &self.label),
             ("active_label", &self.active_label),
+            ("theme", &self.theme),
             ("sound", &self.sound),
         ] {
             if let Some(text) = text
@@ -2508,6 +2515,7 @@ mod tests {
             color: Some("cyan".to_owned()),
             label: Some("kick".to_owned()),
             active_label: None,
+            theme: None,
             group_update: false,
             scale: None,
             frequency_hz: None,

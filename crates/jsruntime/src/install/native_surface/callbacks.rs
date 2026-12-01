@@ -28,15 +28,6 @@ pub(super) fn console_call<'js>(
     }
 }
 
-pub(super) fn resolved_undefined<'js>(
-    ctx: Ctx<'js>,
-    _args: rquickjs::function::Rest<rquickjs::Value<'js>>,
-) -> rquickjs::Result<rquickjs::Promise<'js>> {
-    let (promise, resolve, _) = rquickjs::Promise::new(&ctx)?;
-    resolve.call::<_, ()>((rquickjs::Value::new_undefined(ctx),))?;
-    Ok(promise)
-}
-
 pub(super) fn empty_object<'js>(
     ctx: Ctx<'js>,
     _args: rquickjs::function::Rest<rquickjs::Value<'js>>,

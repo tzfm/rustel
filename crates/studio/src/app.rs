@@ -844,6 +844,10 @@ struct App {
     /// Configured kernel choices while no audio device is open.
     registry: rustel_runtime::CapabilityRegistry,
     theme: Theme,
+    /// User's theme stashed while a score's `theme(...)` temporarily overrides it.
+    user_theme_before_score: Option<Theme>,
+    /// Last theme selector applied by the active score, to avoid redundant reloads.
+    applied_score_theme: Option<String>,
     theme_visual: ThemeVisualEngine,
     scenes: SceneSet,
     /// `Box<dyn Clipboard>` so a harness can keep copies in memory; the
@@ -1724,6 +1728,8 @@ impl App {
             #[cfg(feature = "remote-control")]
             remote_edit: None,
             theme,
+            user_theme_before_score: None,
+            applied_score_theme: None,
             theme_visual: ThemeVisualEngine::default(),
             scenes,
             clipboard,

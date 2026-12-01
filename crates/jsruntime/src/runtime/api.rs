@@ -63,6 +63,15 @@ impl JsRuntime {
             pointer,
             script_may_have_run: Cell::new(true),
             lane_tagging: Cell::new(false),
+            sample_duration_lookup_init: RefCell::new(None),
+        }
+    }
+
+    /// Install or clear the host callback backing `getDuration(s, n?)` / `getDur(s, n?)`.
+    pub fn set_sample_duration_lookup(&self, lookup: Option<Rc<SampleDurationLookup>>) {
+        *self.sample_duration_lookup_init.borrow_mut() = lookup.clone();
+        if let Some(bridge) = self.bridge.get() {
+            *bridge.sample_duration_lookup.borrow_mut() = lookup;
         }
     }
 
@@ -95,6 +104,9 @@ impl JsRuntime {
             cancelled: Rc::new(Cell::new(false)),
             effect_policy_refusal: Rc::new(RefCell::new(None)),
             effect_policy_owner_depth: Rc::new(Cell::new(0)),
+            sample_duration_lookup: Rc::new(RefCell::new(
+                self.sample_duration_lookup_init.borrow().clone(),
+            )),
         })
     }
 

@@ -1375,6 +1375,28 @@ pub(super) fn parse_bank(entry: &serde_json::Value, base: &str) -> Option<Bank> 
     }
 }
 
+/// Extract `(canonical_bank, alias)` pairs from a JSON object whose values are
+/// either a single alias string or an array of alias strings.
+pub(super) fn collect_bank_alias_pairs(
+    object: &serde_json::Map<String, serde_json::Value>,
+    out: &mut Vec<(String, String)>,
+) {
+    for (canonical, value) in object {
+        match value {
+            serde_json::Value::String(alias) => out.push((canonical.clone(), alias.clone())),
+            serde_json::Value::Array(list) => {
+                for alias in list
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                {
+                    out.push((canonical.clone(), alias));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// For every registered `Bank_suffix` sound whose bank part has an alias,
 /// register the lowercased `alias_suffix` for the same bank. Alias
 /// canonicals match case-insensitively; existing keys are never overwritten.
@@ -1543,6 +1565,137 @@ impl SampleLibrary {
             preload_names,
             ManifestAccess::Score(access.clone()),
         )
+    }
+
+    /// Apply one or more `aliasBank(...)` JSON payloads (either inline JSON
+    /// objects `{ canonical: alias | [alias, ...] }` or JSON strings naming a
+    /// remote/local alias map URL). Inline objects require no file/network
+    /// grant; URL/local sources follow the exact same `ScoreSampleAccess`
+    /// policy as `samples(...)`.
+    pub(crate) fn register_score_bank_aliases(
+        &self,
+        aliases_json: &[String],
+        access: &ScoreSampleAccess,
+    ) -> Result<(), String> {
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for raw in aliases_json {
+            if raw.len() > MAX_SCORE_SAMPLE_MAP_BYTES {
+                return Err(format!(
+                    "aliasBank() payload exceeds the {MAX_SCORE_SAMPLE_MAP_BYTES} byte limit"
+                ));
+            }
+            let value: serde_json::Value = serde_json::from_str(raw)
+                .map_err(|error| format!("aliasBank() payload does not parse: {error}"))?;
+            match value {
+                serde_json::Value::Object(map) => {
+                    collect_bank_alias_pairs(&map, &mut pairs);
+                }
+                serde_json::Value::String(source) => {
+                    if access.is_denied() {
+                        return Err(
+                            "score-level aliasBank() URL cannot access files or the network without a host grant"
+                                .to_owned(),
+                        );
+                    }
+                    let budget = sample_fetch::FetchBudget::for_one_fetch_with_cancellation(
+                        self.shared.publication.cancellation(),
+                    );
+                    let fetched = match read_source(&source, GITHUB_SAMPLE_MANIFEST) {
+                        SampleSource::LocalFolder(rest) => {
+                            let (map, _) = read_score_local_map(rest.trim(), access)?
+                                .ok_or_else(|| {
+                                    format!("aliasBank() local path {source:?} is not a JSON map")
+                                })?;
+                            map
+                        }
+                        SampleSource::Url(url) => {
+                            let (url, fetch_access) = access.approve_remote(&url)?;
+                            fetch_score_source_cached_with_budget(
+                                &self.shared.score_cache,
+                                &url,
+                                &fetch_access,
+                                ScoreCacheKind::Manifest,
+                                MAX_SCORE_SAMPLE_MAP_BYTES,
+                                CacheFetchScope {
+                                    budget: &budget,
+                                    publication: &self.shared.publication,
+                                },
+                                |bytes| parse_sample_map(&url, bytes),
+                            )?
+                        }
+                    };
+                    let serde_json::Value::Object(map) = fetched else {
+                        return Err("aliasBank() map must be a JSON object".to_owned());
+                    };
+                    collect_bank_alias_pairs(&map, &mut pairs);
+                }
+                _ => {
+                    return Err(
+                        "aliasBank() expects a map object or a URL string".to_owned(),
+                    );
+                }
+            }
+        }
+        if !pairs.is_empty() {
+            let mut table = self
+                .shared
+                .score_bank_aliases
+                .write()
+                .expect("score bank aliases");
+            for (canonical, alias) in pairs {
+                let canonical = canonical.trim().to_lowercase();
+                let alias = alias.trim().to_lowercase();
+                if canonical.is_empty() || alias.is_empty() || canonical == alias {
+                    continue;
+                }
+                let entry = table.entry(alias).or_default();
+                if !entry.iter().any(|existing| existing == &canonical) {
+                    entry.push(canonical);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve a sample (and optional variant index) to its decoded duration in
+    /// seconds, waiting up to `deadline` for pending manifest or audio decode
+    /// work to finish.
+    pub(crate) fn sample_duration_blocking(
+        &self,
+        sound: &str,
+        index: usize,
+        deadline: std::time::Duration,
+    ) -> Result<f64, String> {
+        let started = std::time::Instant::now();
+        let n = index as f64;
+        loop {
+            match rustel_voice::SampleLookup::resolve(self, sound, n, 36.0) {
+                SampleResolution::Found { duration_secs, .. } => return Ok(duration_secs),
+                SampleResolution::Loading => {
+                    let Some(remaining) = deadline.checked_sub(started.elapsed()) else {
+                        return Err(format!("getDuration({sound:?}) timed out while loading"));
+                    };
+                    self.wait_until_idle(remaining.min(std::time::Duration::from_millis(50)));
+                }
+                SampleResolution::Unknown => {
+                    if self.shared.manifest_pending.load(Ordering::Acquire) > 0
+                        && let Some(remaining) = deadline.checked_sub(started.elapsed())
+                    {
+                        self.wait_until_idle(remaining.min(std::time::Duration::from_millis(50)));
+                        continue;
+                    }
+                    if let SampleResolution::Found { duration_secs, .. } =
+                        rustel_voice::SampleLookup::resolve(&rustel_voice::BundledOnly, sound, n, 36.0)
+                    {
+                        return Ok(duration_secs);
+                    }
+                    return Err(format!("getDuration(): unknown sample {sound:?}"));
+                }
+                SampleResolution::Failed => {
+                    return Err(format!("getDuration(): failed to load sample {sound:?}"));
+                }
+            }
+        }
     }
 
     /// Speculate about sounds named by a live score without downloading every

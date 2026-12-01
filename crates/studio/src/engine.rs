@@ -673,6 +673,8 @@ pub struct StudioSnapshot {
     pub script_heap_bytes: usize,
     /// What evaluated the last score, or `None` before the first one.
     pub score_engine: Option<rustel_runtime::ScoreEngine>,
+    /// Static Studio theme name requested by the active score (`theme("...")`).
+    pub score_theme: Option<String>,
     /// What the audio side holds, or `None` with no stream open.
     pub audio_memory: Option<AudioMemory>,
 }
@@ -2181,6 +2183,7 @@ impl StudioEngine {
             sample_memory: self.sample_memory(),
             script_heap_bytes: self.session.js_heap_live(),
             score_engine: self.session.score_engine(),
+            score_theme: self.session.score_theme().map(str::to_owned),
             audio_memory: self.audio_memory(),
         }
     }

@@ -82,6 +82,21 @@ pub(super) static DEFAULT_QUERY_CANCELLATION: std::sync::atomic::AtomicBool =
 /// URL when the source gave one.
 pub type SamplesEffects = Vec<(String, Option<String>)>;
 
+/// One score/setup `aliasBank(...)` call: a JSON string (URL/source) or a JSON
+/// object mapping canonical bank names to one alias or an array of aliases.
+pub type BankAliasEffects = Vec<String>;
+
+/// Host callback installed by `rustel-runtime` so `getDuration(s, n?)` and
+/// `getDur(s, n?)` can resolve a sample's duration in seconds against the
+/// live `SampleLibrary`, including any `samples()` / `aliasBank()` calls staged
+/// earlier in the same evaluation.
+pub type SampleDurationLookup = dyn Fn(
+    &str,
+    usize,
+    &[(String, Option<String>)],
+    &[String],
+) -> Result<f64, String>;
+
 /// An orchestra requested during score or setup evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CsoundSource {
@@ -105,6 +120,7 @@ impl EffectPolicy {
     pub(super) const HYDRA: u8 = 1 << 4;
     pub(super) const GAMEPAD: u8 = 1 << 5;
     pub(super) const CSOUND: u8 = 1 << 6;
+    pub(super) const THEME: u8 = 1 << 7;
     pub(super) const SETUP: Self = Self(Self::SAMPLES | Self::PRELOAD | Self::CSOUND);
     #[cfg(not(feature = "hydra"))]
     pub(super) const SCORE: Self = Self(
@@ -113,7 +129,8 @@ impl EffectPolicy {
             | Self::TEMPO
             | Self::MIDI_INPUT
             | Self::GAMEPAD
-            | Self::CSOUND,
+            | Self::CSOUND
+            | Self::THEME,
     );
     #[cfg(feature = "hydra")]
     pub(super) const SCORE: Self = Self(
@@ -123,7 +140,8 @@ impl EffectPolicy {
             | Self::MIDI_INPUT
             | Self::HYDRA
             | Self::GAMEPAD
-            | Self::CSOUND,
+            | Self::CSOUND
+            | Self::THEME,
     );
 
     pub(super) fn allows(self, effect: u8) -> bool {
@@ -313,6 +331,8 @@ pub(crate) struct JsBridge {
     pub(super) effect_policy_refusal: Rc<RefCell<Option<String>>>,
     /// Nesting depth of the outer operation that owns `effect_policy_refusal`.
     pub(super) effect_policy_owner_depth: Rc<Cell<usize>>,
+    /// Optional host callback for `getDuration(s, n?)` / `getDur(s, n?)`.
+    pub(super) sample_duration_lookup: Rc<RefCell<Option<Rc<SampleDurationLookup>>>>,
 }
 
 pub struct JsRuntime {
@@ -425,6 +445,8 @@ pub struct JsRuntime {
     /// Whether score evaluations tag each lane's haps with its lane id.
     /// Off by default so ordinary playback and exports pay zero overhead.
     pub(super) lane_tagging: Cell<bool>,
+    /// Seed for [`JsBridge::sample_duration_lookup`] installed before QuickJS starts.
+    pub(super) sample_duration_lookup_init: RefCell<Option<Rc<SampleDurationLookup>>>,
 }
 
 /// Effects staged by a successful Session-owned JavaScript score or setup.
@@ -437,7 +459,10 @@ pub struct JsRuntime {
 pub struct ScoreEffects {
     pub cps: Option<f64>,
     pub samples: SamplesEffects,
+    pub bank_aliases: BankAliasEffects,
     pub preload: Vec<String>,
+    /// Static theme name requested by top-level `theme("...")` or `.theme("...")`.
+    pub theme: Option<String>,
     /// Orchestra requests in score order, applied before Csound events play.
     pub csound: Vec<CsoundSource>,
     /// The plugin name of each plugin call the score ran, one time each, in
@@ -469,7 +494,9 @@ impl ScoreEffects {
         }
         self.cps.is_none()
             && self.samples.is_empty()
+            && self.bank_aliases.is_empty()
             && self.preload.is_empty()
+            && self.theme.is_none()
             && self.csound.is_empty()
             && !self.gamepad
             && self.midi_inputs.bindings.is_empty()

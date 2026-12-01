@@ -48,6 +48,7 @@ fn a_complete_frame_draws_every_surface_in_solid_blocks() {
             color: None,
             label: Some(if step % 2 == 0 { "bd" } else { "hh" }.into()),
             active_label: None,
+            theme: None,
             group_update: false,
             scale: None,
             frequency_hz: if step % 3 == 0 {

@@ -28,6 +28,7 @@ fn every_canvas_painter_paints_the_stage() {
         "spiral",
         "pitchwheel",
         "scope",
+        "fscope",
         "spectrum",
         "print",
     ] {

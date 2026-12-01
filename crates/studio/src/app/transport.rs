@@ -336,6 +336,7 @@ impl App {
         self.power_advisory.reset();
         self.worker.discard_visual_updates();
         self.visual.stop();
+        self.sync_score_theme(None);
         self.pending_sliders.clear();
         self.moved_slider_values.clear();
         // No layout is owed by a set that stopped.

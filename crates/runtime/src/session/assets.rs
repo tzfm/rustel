@@ -15,6 +15,7 @@ impl Session {
             library.set_direct_diagnostic_logging(self.direct_diagnostic_logging);
             library.set_render_rate(self.config.sample_rate);
             self.samples = Some(std::sync::Arc::new(library));
+            self.sync_sample_duration_lookup();
         }
         Ok(())
     }
@@ -248,7 +249,7 @@ impl Session {
         (requested, started.elapsed() >= deadline)
     }
 
-    /// Apply one accepted evaluation's `samples(...)` registrations and
+    /// Apply one accepted evaluation's `samples(...)`, `aliasBank(...)`, and
     /// `preload(...)` requests as one ordered loader transaction.
     ///
     /// Registration failures are loud per-call logs, never evaluation
@@ -257,9 +258,10 @@ impl Session {
     pub(super) fn apply_sample_effects(
         &mut self,
         mut effects: rustel_jsruntime::SamplesEffects,
+        bank_aliases: rustel_jsruntime::BankAliasEffects,
         names: Vec<String>,
     ) {
-        if effects.is_empty() && names.is_empty() {
+        if effects.is_empty() && bank_aliases.is_empty() && names.is_empty() {
             return;
         }
         if !effects.is_empty() && self.config.score_sample_access.is_denied() {
@@ -275,7 +277,7 @@ impl Session {
                 }),
             );
             effects.clear();
-            if names.is_empty() {
+            if bank_aliases.is_empty() && names.is_empty() {
                 return;
             }
         }
@@ -292,6 +294,19 @@ impl Session {
         let Some(library) = self.samples.clone() else {
             return;
         };
+        if !bank_aliases.is_empty()
+            && let Err(error) =
+                library.register_score_bank_aliases(&bank_aliases, &self.config.score_sample_access)
+        {
+            self.report_diagnostic(
+                "samples-failed",
+                error.clone(),
+                serde_json::json!({ "samples_failed": { "message": &error } }),
+            );
+        }
+        if effects.is_empty() && names.is_empty() {
+            return;
+        }
         let requested = match library.register_score_batch_async_for_session(
             effects,
             &names,
@@ -310,6 +325,60 @@ impl Session {
             }
         };
         self.preload_requested = self.preload_requested.saturating_add(requested);
+    }
+
+    /// Connect `JsRuntime`'s `getDuration(s, n?)` / `getDur(s, n?)` host lookup
+    /// to this Session's sample library and score access policy.
+    pub(super) fn sync_sample_duration_lookup(&self) {
+        let library = self.samples.clone();
+        let access = self.config.score_sample_access.clone();
+        self.js.set_sample_duration_lookup(Some(std::rc::Rc::new(
+            move |sound, index, staged_samples, staged_aliases| {
+                // Enforce host policy before touching any staged sources.
+                if !staged_samples.is_empty() && access.is_denied() {
+                    return Err(
+                        "setup/score samples() cannot access files or the network without a host grant"
+                            .to_owned(),
+                    );
+                }
+                let deadline = std::time::Duration::from_secs(5);
+                if let Some(lib) = library.as_ref() {
+                    for (map_json, base) in staged_samples {
+                        lib.register_score_custom(map_json, base.as_deref(), &access)?;
+                    }
+                    if !staged_aliases.is_empty() {
+                        lib.register_score_bank_aliases(staged_aliases, &access)?;
+                    }
+                    return lib.sample_duration_blocking(sound, index, deadline);
+                }
+                // Even without a full SampleLibrary (e.g. offline default session),
+                // bundled samples (`bd`, `sd`, `hh`, etc.) still resolve immediately.
+                if let rustel_voice::SampleResolution::Found { duration_secs, .. } =
+                    rustel_voice::SampleLookup::resolve(
+                        &rustel_voice::BundledOnly,
+                        sound,
+                        index as f64,
+                        36.0,
+                    )
+                {
+                    return Ok(duration_secs);
+                }
+                // If staged samples exist on a Session whose library hasn't started
+                // yet, spin up an isolated library respecting `access` so
+                // `samples('local:'); await getDuration('clip')` works on first run.
+                if !staged_samples.is_empty() || !staged_aliases.is_empty() {
+                    let temp = crate::samples::SampleLibrary::load_default_sources_async(Some(&[]))?;
+                    for (map_json, base) in staged_samples {
+                        temp.register_score_custom(map_json, base.as_deref(), &access)?;
+                    }
+                    if !staged_aliases.is_empty() {
+                        temp.register_score_bank_aliases(staged_aliases, &access)?;
+                    }
+                    return temp.sample_duration_blocking(sound, index, deadline);
+                }
+                Err(format!("getDuration(): unknown sample {sound:?}"))
+            },
+        )));
     }
 
     // Only the device-audio play path consults this today; keep it compiling

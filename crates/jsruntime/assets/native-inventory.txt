@@ -700,6 +700,7 @@ global zzfx control
 method FXr control FXrelease
 method FXrel control FXrelease
 method FXrelease control FXrelease
+method _fscope visual
 method _pianoroll visual
 method _pitchwheel visual
 method _print visual
@@ -1186,6 +1187,7 @@ method frames control frames
 method freeze control freeze
 method freq control freq
 method fromBipolar registered fromBipolar
+method fscope visual
 method fshift control fshift
 method fshiftnote control fshiftnote
 method fshiftphase control fshiftphase

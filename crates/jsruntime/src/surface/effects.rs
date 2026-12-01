@@ -24,6 +24,8 @@ pub(crate) fn refuse_empty_call(ctx: &Ctx<'_>, call: &str, inputs: usize) -> rqu
 pub const TEMPO_SCOPE_POLICY: &str = "setCps/setcps and setCpm/setcpm can change tempo only during a Session-owned score evaluation; use --cps on commands that provide it in raw, prebake, or query-time callback contexts";
 pub(crate) const TEMPO_VALUE_POLICY: &str = "native setCps/setcps and setCpm/setcpm require a finite tempo greater than zero; pass a valid value or use --cps on commands that provide it";
 pub(crate) const SAMPLES_SCOPE_POLICY: &str = "samples(...) can register sample sources only during a Session-owned score or setup evaluation, not from raw code or query-time callbacks";
+pub(crate) const ALIAS_BANK_SCOPE_POLICY: &str = "aliasBank(...) can register bank aliases only during a Session-owned score or setup evaluation, not from raw code or query-time callbacks";
+pub(crate) const GET_DURATION_SCOPE_POLICY: &str = "getDuration()/getDur() can look up sample durations only during a Session-owned score or setup evaluation, not from raw code or query-time callbacks";
 pub(crate) const PRELOAD_SCOPE_POLICY: &str = "preload(...) can request samples only during a Session-owned score or setup evaluation, not from raw code or query-time callbacks";
 pub const MIDI_INPUT_SCOPE_POLICY: &str = "midin()/midikeys() can name an input only during a Session-owned score evaluation; create the input outside pattern callbacks";
 

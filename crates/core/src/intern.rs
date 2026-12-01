@@ -3450,6 +3450,7 @@ fn hash_keys(k: &Keys) -> u64 {
         k.live_controls.hash(state);
         k.slider_binding.hash(state);
         k.ui_visuals.hash(state);
+        k.ui_theme.as_deref().hash(state);
     })
 }
 
@@ -3461,6 +3462,7 @@ fn same_keys(a: &Keys, b: &Keys) -> bool {
         && a.live_controls == b.live_controls
         && a.slider_binding == b.slider_binding
         && a.ui_visuals == b.ui_visuals
+        && a.ui_theme.as_deref() == b.ui_theme.as_deref()
 }
 
 // --- CompactGrid ---

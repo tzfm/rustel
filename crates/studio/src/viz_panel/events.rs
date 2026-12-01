@@ -218,6 +218,7 @@ mod tests {
             color: None,
             label: None,
             active_label: None,
+            theme: None,
             group_update: false,
             scale: None,
             frequency_hz: None,

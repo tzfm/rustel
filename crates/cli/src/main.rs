@@ -3558,12 +3558,12 @@ impl UiLayoutDelivery {
             .ui_layout
             .visuals
             .iter()
-            .any(|visual| matches!(visual.kind.as_str(), "scope" | "tscope" | "spectrum"));
+            .any(|visual| matches!(visual.kind.as_str(), "scope" | "tscope" | "fscope" | "spectrum"));
         self.visual_audio_mask = layout
             .ui_layout
             .visuals
             .iter()
-            .filter(|visual| matches!(visual.kind.as_str(), "scope" | "tscope" | "spectrum"))
+            .filter(|visual| matches!(visual.kind.as_str(), "scope" | "tscope" | "fscope" | "spectrum"))
             .filter_map(|visual| visual.slot)
             .fold(0, |mask, slot| mask | (1_u64 << slot));
         self.sliders.extend(

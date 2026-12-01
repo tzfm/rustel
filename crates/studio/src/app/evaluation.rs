@@ -1281,6 +1281,7 @@ impl App {
                         snapshot.audition_loading.as_deref(),
                     );
                     self.snapshot = Some(*snapshot);
+                    self.poll_score_theme();
                     self.dirty_frame = true;
                 }
             }
@@ -1693,7 +1694,7 @@ pub(super) fn virtual_rows_for(
                 "pianoroll" | "punchcard" => 8,
                 // On its side the roll needs the height it gave to time.
                 "wordfall" => 12,
-                "scope" | "tscope" | "spectrum" | "print" => 6,
+                "scope" | "tscope" | "fscope" | "spectrum" | "print" => 6,
                 "spiral" => 12,
                 "pitchwheel" => 10,
                 // A small window on the clip: enough rows for its shape,

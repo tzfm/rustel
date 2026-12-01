@@ -96,7 +96,15 @@ pub(super) fn app_left<'js>(
     this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,
 ) -> NativeResult<'js> {
-    app(ctx, this, args, false)
+    app(ctx, this, args, AppKind::Left)
+}
+
+pub(super) fn app_right<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+    args: rquickjs::function::Rest<rquickjs::Value<'js>>,
+) -> NativeResult<'js> {
+    app(ctx, this, args, AppKind::Right)
 }
 
 pub(super) fn app_both<'js>(
@@ -104,17 +112,28 @@ pub(super) fn app_both<'js>(
     this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,
 ) -> NativeResult<'js> {
-    app(ctx, this, args, true)
+    app(ctx, this, args, AppKind::Both)
+}
+
+#[derive(Clone, Copy)]
+enum AppKind {
+    Left,
+    Right,
+    Both,
 }
 
 fn app<'js>(
     ctx: Ctx<'js>,
     this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,
-    both: bool,
+    kind: AppKind,
 ) -> NativeResult<'js> {
     if args.0.is_empty() {
-        let name = if both { ".appBoth" } else { ".appLeft" };
+        let name = match kind {
+            AppKind::Left => ".appLeft",
+            AppKind::Right => ".appRight",
+            AppKind::Both => ".appBoth",
+        };
         return Err(refuse_empty_call(&ctx, name, 1));
     }
     let (left, mut sidecars) = {
@@ -128,12 +147,95 @@ fn app<'js>(
         .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
     let (right, sidecar) = reify_bridged(&ctx, &right)?;
     sidecars.push(sidecar);
-    let pattern = if both {
-        rustel_core::app_both_call(&left, &right)
-    } else {
-        rustel_core::app_left_call(&left, &right)
+    let pattern = match kind {
+        AppKind::Left => rustel_core::app_left_call(&left, &right),
+        AppKind::Right => rustel_core::app_right_call(&left, &right),
+        AppKind::Both => rustel_core::app_both_call(&left, &right),
     };
     derive_wrapper(ctx, pattern, &sidecars)
+}
+
+pub(super) fn discrete_only<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+) -> NativeResult<'js> {
+    let (pattern, sidecar) = {
+        let wrapper = this.0.borrow();
+        (wrapper.pattern.discrete_only(), Sidecar::of(&wrapper))
+    };
+    derive_wrapper(ctx, pattern, &[sidecar])
+}
+
+pub(super) fn onsets_only<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+) -> NativeResult<'js> {
+    let (pattern, sidecar) = {
+        let wrapper = this.0.borrow();
+        (wrapper.pattern.onsets_only(), Sidecar::of(&wrapper))
+    };
+    derive_wrapper(ctx, pattern, &[sidecar])
+}
+
+pub(super) fn strip_context<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+) -> NativeResult<'js> {
+    let (pattern, sidecar) = {
+        let wrapper = this.0.borrow();
+        (wrapper.pattern.strip_context(), Sidecar::of(&wrapper))
+    };
+    derive_wrapper(ctx, pattern, &[sidecar])
+}
+
+pub(super) fn as_number<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+) -> NativeResult<'js> {
+    let (pattern, sidecar) = {
+        let wrapper = this.0.borrow();
+        (
+            wrapper.pattern.fmap(|value| {
+                let value = rustel_core::materialize_js_value(value);
+                Value::F64(rustel_core::util::parse_numeral(&value).unwrap_or(f64::NAN))
+            }),
+            Sidecar::of(&wrapper),
+        )
+    };
+    derive_wrapper(ctx, pattern, &[sidecar])
+}
+
+pub(super) fn with_loc<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+    args: rquickjs::function::Rest<rquickjs::Value<'js>>,
+) -> NativeResult<'js> {
+    let start = coerced_number(
+        &ctx,
+        args.0
+            .first()
+            .cloned()
+            .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone())),
+    )?;
+    let end = coerced_number(
+        &ctx,
+        args.0
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone())),
+    )?;
+    let (pattern, sidecar) = {
+        let wrapper = this.0.borrow();
+        let next = if start.is_finite() && end.is_finite() && start >= 0.0 && end >= 0.0 {
+            wrapper
+                .pattern
+                .with_added_context(vec![(start as usize, end as usize)])
+        } else {
+            wrapper.pattern.clone()
+        };
+        (next, Sidecar::of(&wrapper))
+    };
+    derive_wrapper(ctx, pattern, &[sidecar])
 }
 
 pub(super) fn piano<'js>(

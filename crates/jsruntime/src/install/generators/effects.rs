@@ -45,6 +45,57 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         deprecated: false,
         origin: "rustel",
     },
+    ReferenceEntry {
+        name: "aliasBank",
+        synonyms: &[],
+        summary: "register custom bank aliases for sample lookups",
+        description: "Maps one or more drum-machine or sample bank names to shorter aliases. Pass `(bank, alias)`, an object `{ bank: alias }` (with a string or array of alias strings), or a URL/source string pointing to a JSON alias map. URL sources follow the same host access grants as `samples()`. The built-in drum machine aliases remain active alongside custom aliases.",
+        params: &[
+            ReferenceParam {
+                name: "bankOrMap",
+                r#type: "string | Object",
+                description: "canonical bank name, alias map object, or URL to a JSON alias map.",
+            },
+            ReferenceParam {
+                name: "alias",
+                r#type: "string | string[]",
+                description: "alias name(s) when passing two arguments.",
+            },
+        ],
+        examples: &[
+            "aliasBank('RolandTR909', 'my909')\ns(\"bd sd\").bank(\"my909\")",
+            "aliasBank({ RolandTR808: ['808', 'tr8'] })\ns(\"bd hh\").bank(\"tr8\")",
+        ],
+        tags: &["samples", "rustel"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
+        name: "getDuration",
+        synonyms: &["getDur"],
+        summary: "look up a sample's duration in seconds",
+        description: "Returns a Promise resolving to the duration in seconds of the named sample (and optional variant index `n`, defaulting to `0`, or colon syntax such as `'bd:2'`). Use with `await` inside score or setup code. Any `samples()` or `aliasBank()` calls earlier in the same evaluation are visible to the lookup.",
+        params: &[
+            ReferenceParam {
+                name: "sound",
+                r#type: "string",
+                description: "sample name, optionally with `:n` variant suffix.",
+            },
+            ReferenceParam {
+                name: "n",
+                r#type: "number",
+                description: "optional sample variant index (default 0).",
+            },
+        ],
+        examples: &[
+            "const dur = await getDuration('bd')\ns(\"bd\").cps(1 / dur)",
+        ],
+        tags: &["samples", "rustel"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
 ];
 
 const MAX_PRELOAD_VALUES: usize = MAX_PRELOAD_EFFECT_BYTES;
@@ -73,10 +124,98 @@ fn resolved<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
     resolve.call((This(promise),))
 }
 
+fn resolved_with<'js>(
+    ctx: &Ctx<'js>,
+    value: rquickjs::Value<'js>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let promise: rquickjs::Object = ctx.globals().get("Promise")?;
+    let resolve: Function = promise.get("resolve")?;
+    resolve.call((This(promise), value))
+}
+
+fn rejected_with<'js>(ctx: &Ctx<'js>, message: &str) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let error_ctor: rquickjs::function::Constructor = ctx.globals().get("Error")?;
+    let error: rquickjs::Value = error_ctor.construct((message,))?;
+    let promise: rquickjs::Object = ctx.globals().get("Promise")?;
+    let reject: Function = promise.get("reject")?;
+    reject.call((This(promise), error))
+}
+
 fn string_value<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquickjs::Result<String> {
+    if let Some(wrapper) = value
+        .as_object()
+        .and_then(rquickjs::Class::<NativePatternWrapper<'js>>::from_object)
+    {
+        let haps = wrapper.borrow().pattern.query_arc(Fraction::ZERO, Fraction::ONE);
+        if let Some(text) = haps
+            .first()
+            .and_then(|hap| rustel_core::materialize_js_value(&hap.value).as_str().map(str::to_owned))
+        {
+            return Ok(text);
+        }
+    }
     let string: Function = ctx.globals().get("String")?;
     let value: rquickjs::String = string.call((value,))?;
     value.to_string()
+}
+
+/// Convert a JS value that may contain double-quoted mini-notation patterns
+/// (e.g. `aliasBank("RolandTR909", "my909")` or `aliasBank({ RolandTR909: "my909" })`)
+/// into plain strings / arrays / objects before JSON serialization.
+fn unwrap_alias_payload<'js>(
+    ctx: &Ctx<'js>,
+    value: rquickjs::Value<'js>,
+    depth: usize,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if depth > 8 || value.is_null() || value.is_undefined() || value.is_string() {
+        return Ok(value);
+    }
+    if let Some(wrapper) = value
+        .as_object()
+        .and_then(rquickjs::Class::<NativePatternWrapper<'js>>::from_object)
+    {
+        let haps = wrapper.borrow().pattern.query_arc(Fraction::ZERO, Fraction::ONE);
+        if haps.len() == 1
+            && let Some(text) = rustel_core::materialize_js_value(&haps[0].value)
+                .as_str()
+                .map(str::to_owned)
+        {
+            return Ok(rquickjs::String::from_str(ctx.clone(), &text)?.into_value());
+        }
+        let parts: Vec<String> = haps
+            .iter()
+            .filter_map(|hap| {
+                rustel_core::materialize_js_value(&hap.value)
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .collect();
+        if !parts.is_empty() {
+            let array = rquickjs::Array::new(ctx.clone())?;
+            for (idx, item) in parts.into_iter().enumerate() {
+                array.set(idx, item)?;
+            }
+            return Ok(array.into_value());
+        }
+        return Ok(value);
+    }
+    if is_array(ctx, &value)? {
+        let src = value.as_array().expect("checked array");
+        let out = rquickjs::Array::new(ctx.clone())?;
+        for (idx, item) in src.iter::<rquickjs::Value>().enumerate() {
+            out.set(idx, unwrap_alias_payload(ctx, item?, depth + 1)?)?;
+        }
+        return Ok(out.into_value());
+    }
+    if let Some(obj) = value.as_object() {
+        let out = rquickjs::Object::new(ctx.clone())?;
+        for entry in obj.props::<String, rquickjs::Value>() {
+            let (k, v) = entry?;
+            out.set(k.as_str(), unwrap_alias_payload(ctx, v, depth + 1)?)?;
+        }
+        return Ok(out.into_value());
+    }
+    Ok(value)
 }
 
 fn stage_samples<'js>(
@@ -358,6 +497,133 @@ fn stage_preload<'js>(
     )
 }
 
+fn stage_alias_bank<'js>(
+    ctx: &Ctx<'js>,
+    args: &[rquickjs::Value<'js>],
+    policy: &Cell<EffectPolicy>,
+    transaction: &RefCell<EffectTransaction>,
+    refusal: &RefCell<Option<String>>,
+) -> rquickjs::Result<()> {
+    let payload: rquickjs::Value = match args.len() {
+        1 => {
+            let first = &args[0];
+            if first.is_null() || first.is_undefined() {
+                return Err(rquickjs::Exception::throw_type(
+                    ctx,
+                    "aliasBank expects a bank map, URL string, or (bank, alias) pair",
+                ));
+            }
+            unwrap_alias_payload(ctx, first.clone(), 0)?
+        }
+        2 => {
+            let bank = string_value(ctx, args[0].clone())?;
+            let alias = unwrap_alias_payload(ctx, args[1].clone(), 0)?;
+            let map = rquickjs::Object::new(ctx.clone())?;
+            map.set(bank.as_str(), alias)?;
+            map.into_value()
+        }
+        count => {
+            return Err(rquickjs::Exception::throw_type(
+                ctx,
+                &format!("aliasBank expects 1 or 2 arguments, received {count}"),
+            ));
+        }
+    };
+    let json: rquickjs::Object = ctx.globals().get("JSON")?;
+    let stringify: Function = json.get("stringify")?;
+    let encoded: rquickjs::Value = stringify.call((This(json), payload))?;
+    let Some(encoded) = encoded.as_string() else {
+        return Err(rquickjs::Exception::throw_type(
+            ctx,
+            "aliasBank argument cannot be serialized to JSON",
+        ));
+    };
+    let encoded = encoded.clone().to_cstring()?;
+
+    stage_effect(
+        ctx,
+        policy,
+        EffectPolicy::SAMPLES,
+        transaction,
+        refusal,
+        ALIAS_BANK_SCOPE_POLICY,
+        move |ctx, effects| {
+            let used = effects
+                .bank_aliases
+                .iter()
+                .fold(0usize, |used, item| used.saturating_add(item.len()));
+            if effects.bank_aliases.len() >= MAX_SCORE_SAMPLE_EFFECTS
+                || used.saturating_add(encoded.len()) > MAX_SCORE_SAMPLE_EFFECT_BYTES
+            {
+                return Err(rquickjs::Exception::throw_range(
+                    ctx,
+                    "setup/score aliasBank() registrations exceed the host effect limit",
+                ));
+            }
+            effects
+                .bank_aliases
+                .try_reserve(1)
+                .map_err(|_| rquickjs::Error::Allocation)?;
+            effects.bank_aliases.push(encoded.as_str().to_owned());
+            Ok(())
+        },
+    )
+}
+
+fn call_get_duration<'js>(
+    ctx: &Ctx<'js>,
+    args: &[rquickjs::Value<'js>],
+    policy: &Cell<EffectPolicy>,
+    transaction: &RefCell<EffectTransaction>,
+    refusal: &RefCell<Option<String>>,
+    lookup: &RefCell<Option<Rc<SampleDurationLookup>>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if !policy.get().allows(EffectPolicy::SAMPLES) {
+        return Err(throw_effect_policy(ctx, refusal, GET_DURATION_SCOPE_POLICY));
+    }
+    let Some(first) = args.first().filter(|v| !v.is_null() && !v.is_undefined()) else {
+        return rejected_with(ctx, "getDuration() requires a sample name");
+    };
+    let raw_sound = string_value(ctx, first.clone())?;
+    let raw_sound = raw_sound.trim();
+    if raw_sound.is_empty() {
+        return rejected_with(ctx, "getDuration() requires a non-empty sample name");
+    }
+    let (sound_name, explicit_index) = match args.get(1) {
+        Some(value) if !value.is_null() && !value.is_undefined() => {
+            let n = value.as_number().unwrap_or(f64::NAN);
+            if !n.is_finite() || n < 0.0 {
+                return rejected_with(ctx, "getDuration() sample index must be a non-negative number");
+            }
+            (raw_sound, n.trunc() as usize)
+        }
+        _ => match raw_sound.rsplit_once(':') {
+            Some((name, idx)) if !name.is_empty() && idx.parse::<usize>().is_ok() => {
+                (name, idx.parse::<usize>().unwrap_or(0))
+            }
+            _ => (raw_sound, 0),
+        },
+    };
+    let (staged_samples, staged_aliases) = {
+        let tx = transaction.borrow();
+        match tx.written() {
+            Some(effects) => (effects.samples.clone(), effects.bank_aliases.clone()),
+            None => (Vec::new(), Vec::new()),
+        }
+    };
+    let callback = lookup.borrow().clone();
+    let Some(callback) = callback else {
+        return rejected_with(
+            ctx,
+            "getDuration() requires a sample library host",
+        );
+    };
+    match callback(sound_name, explicit_index, &staged_samples, &staged_aliases) {
+        Ok(seconds) => resolved_with(ctx, rquickjs::Value::new_float(ctx.clone(), seconds)),
+        Err(message) => rejected_with(ctx, &message),
+    }
+}
+
 pub(super) fn install<'js>(runtime: &JsRuntime, ctx: &Ctx<'js>) -> Result<(), String> {
     let globals = ctx.globals();
     let bridge = runtime.bridge();
@@ -381,6 +647,55 @@ pub(super) fn install<'js>(runtime: &JsRuntime, ctx: &Ctx<'js>) -> Result<(), St
     configure_function(&samples, "", 2, false).map_err(|error| error.to_string())?;
     globals
         .set("samples", samples)
+        .map_err(|error| error.to_string())?;
+
+    let alias_transaction = bridge.effect_transaction.clone();
+    let alias_policy = bridge.effect_policy.clone();
+    let alias_refusal = bridge.effect_policy_refusal.clone();
+    let alias_bank = Function::new(
+        ctx.clone(),
+        hr_effect(move |ctx, args| {
+            stage_alias_bank(
+                &ctx,
+                &args.0,
+                &alias_policy,
+                &alias_transaction,
+                &alias_refusal,
+            )?;
+            resolved(&ctx)
+        }),
+    )
+    .map_err(|error| error.to_string())?;
+    configure_function(&alias_bank, "", 2, false).map_err(|error| error.to_string())?;
+    globals
+        .set("aliasBank", alias_bank)
+        .map_err(|error| error.to_string())?;
+
+    let dur_transaction = bridge.effect_transaction.clone();
+    let dur_policy = bridge.effect_policy.clone();
+    let dur_refusal = bridge.effect_policy_refusal.clone();
+    let dur_lookup = bridge.sample_duration_lookup.clone();
+    let get_duration = Function::new(
+        ctx.clone(),
+        hr_effect(move |ctx, args| {
+            call_get_duration(
+                &ctx,
+                &args.0,
+                &dur_policy,
+                &dur_transaction,
+                &dur_refusal,
+                &dur_lookup,
+            )
+        }),
+    )
+    .map_err(|error| error.to_string())?;
+    configure_function(&get_duration, "getDuration", 2, false)
+        .map_err(|error| error.to_string())?;
+    globals
+        .set("getDuration", get_duration.clone())
+        .map_err(|error| error.to_string())?;
+    globals
+        .set("getDur", get_duration)
         .map_err(|error| error.to_string())?;
 
     let preload_transaction = bridge.effect_transaction.clone();

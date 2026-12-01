@@ -1116,6 +1116,27 @@ impl VisualState {
         self.fading_marks(fallback, 0.0)
     }
 
+    /// The theme name of the most recently triggered event with a
+    /// `.theme(...)` annotation, held across rests while playback is running
+    /// so patterned themes do not flicker back between notes.
+    pub fn active_theme(&self) -> Option<&str> {
+        if !self.running {
+            return None;
+        }
+        let (now, _, _) = self.current_clock()?;
+        let layout = self.layout.as_ref()?;
+        self.events
+            .iter()
+            .filter_map(|entry| {
+                let event = &entry.event;
+                let theme = event.theme.as_deref()?;
+                (event.generation == layout.generation && event.target_time <= now)
+                    .then_some((event.target_time, theme))
+            })
+            .max_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, theme)| theme)
+    }
+
     /// The sounding events' ranges, and for `fade` seconds after each
     /// event ends its range still, at a strength easing from one to
     /// nothing: a mark that lets go rather than blinks off.
@@ -1691,6 +1712,7 @@ pub fn render(request: VisualRequest<'_>, area: Rect, buffer: &mut Buffer) {
         "spiral" => Spiral::new(&request).render(area, buffer),
         "pitchwheel" => PitchWheel::new(&request).render(area, buffer),
         "scope" | "tscope" => Scope::new(&request).render(area, buffer),
+        "fscope" => Fscope::new(&request).render(area, buffer),
         "spectrum" => Spectrum::new(&request).render(area, buffer),
         #[cfg(feature = "video")]
         "video" => Video::new(&request).render(area, buffer),
@@ -2876,6 +2898,85 @@ impl Widget for Scope<'_, '_> {
     }
 }
 
+/// Frequency-domain oscilloscope (`fscope` / `_fscope`), matching strudel.cc's
+/// `drawFrequencyScope`: vertical magnitude bars across frequency bins anchored
+/// at `pos` with symmetry controlled by `lean` (`0.5` symmetric, `1` upward,
+/// `0` downward).
+struct Fscope<'a, 'b> {
+    request: &'a VisualRequest<'b>,
+    scale: f32,
+    pos: f32,
+    lean: f32,
+    min_db: f32,
+    max_db: f32,
+    color: Option<Color>,
+}
+
+impl<'a, 'b> Fscope<'a, 'b> {
+    fn new(request: &'a VisualRequest<'b>) -> Self {
+        let options = request.options;
+        let min_db = options.number("min").unwrap_or(-100.0).clamp(-180.0, -1.0) as f32;
+        let max_db = options
+            .number("max")
+            .unwrap_or(0.0)
+            .clamp(f64::from(min_db) + 1.0, 24.0) as f32;
+        Self {
+            request,
+            // Default to filling inline rows cleanly, while honoring explicit `scale`.
+            scale: options.number("scale").unwrap_or(1.0).clamp(0.01, 4.0) as f32,
+            pos: options.number("pos").unwrap_or(0.5).clamp(0.0, 1.0) as f32,
+            lean: options.number("lean").unwrap_or(0.5).clamp(0.0, 1.0) as f32,
+            min_db,
+            max_db,
+            color: options.color("color"),
+        }
+    }
+}
+
+impl Widget for Fscope<'_, '_> {
+    fn render(self, area: Rect, buffer: &mut Buffer) {
+        let theme = self.request.theme;
+        let Some(audio) = self.request.state.audio_for(self.request.slot) else {
+            note(self.request, buffer, area, "waiting for audio");
+            return;
+        };
+        let bins = &audio.spectrum;
+        let mut grid = Canvas::bars(area);
+        let (width, height) = (grid.width(), grid.height());
+        if width == 0 || height == 0 || bins.is_empty() {
+            return;
+        }
+        let color = widget_color(self.request, self.color);
+        let baseline = ((self.pos * (height - 1) as f32).round() as usize).min(height - 1);
+        for x in (0..width).step_by(3) {
+            grid.set(x, baseline, theme.rule);
+        }
+        let span = (self.max_db - self.min_db).max(1.0);
+        for x in 0..width {
+            let start = x * bins.len() / width;
+            let end = ((x + 1) * bins.len() / width).max(start + 1).min(bins.len());
+            let db = bins[start..end]
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
+            let normalized = ((db - self.min_db) / span).clamp(0.0, 1.0);
+            let v = (normalized * self.scale).clamp(0.0, 1.0);
+            if v <= 0.004 {
+                continue;
+            }
+            let bar_h = v * (height - 1) as f32;
+            let top = ((self.pos - v * self.lean) * (height - 1) as f32)
+                .round()
+                .clamp(0.0, (height - 1) as f32) as usize;
+            let bottom = ((top as f32 + bar_h).round() as usize).min(height - 1);
+            for y in top..=bottom {
+                grid.set(x, y, color);
+            }
+        }
+        grid.paint(buffer, theme.background);
+    }
+}
+
 /// The most a fitted trace is brought up by: past this a room's hiss
 /// fills the pane and reads as music.
 const FIT_MOST: f32 = 12.0;
@@ -3881,6 +3982,20 @@ pub(super) const PAINTER_TERMINAL: &[PainterTerminal] = &[
         ],
     },
     PainterTerminal {
+        painter: "fscope",
+        entry: "Frequency-domain oscilloscope drawn as vertical half-block bars across FFT bins anchored at `pos` with symmetry set by `lean` (`0.5` symmetric, `1` upward, `0` downward). Uses the live analyser spectrum in six rows inline (`_fscope`) or full-pane behind the editor (`fscope`).",
+        options: &[
+            ("color", "the pattern's own color() wins over it"),
+        ],
+        numbers: &[
+            number("scale", 1.0, 0.01, 4.0),
+            number("pos", 0.5, 0.0, 1.0),
+            number("lean", 0.5, 0.0, 1.0),
+            number("min", -100.0, -180.0, -1.0),
+            number("max", 0.0, -99.0, 24.0),
+        ],
+    },
+    PainterTerminal {
         painter: "spectrum",
         entry: "In the terminal this is an analyser by default, not a scrolling spectrogram: log-spaced bars across the width of the pane, low frequencies at the left, each bar the loudest band in its slice, rising at once and falling smoothly, with a peak mark that holds a moment and 100/1k/10k marks underneath when the pane is five rows or taller. scroll: 1 draws the spectrogram instead - time across with the newest frame at the right edge, frequency up the rows, level as colour over the ground - on half blocks on either glyph tier, and on real pixels where the terminal has them.",
         options: &[
@@ -4352,6 +4467,54 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         origin: "rustel",
     },
     ReferenceEntry {
+        name: "fscope",
+        synonyms: &[],
+        summary: "Renders a frequency-domain oscilloscope for the audio signal.",
+        description: "Renders a frequency-domain oscilloscope across FFT bins. `pos` places the baseline, `lean` shifts bars above or below the baseline (0.5 centered, 1 upward, 0 downward), `scale` scales bar height, and `min`/`max` set the decibel range.",
+        params: &[
+            ReferenceParam {
+                name: "config",
+                r#type: "object",
+                description: "optional config with color, scale, pos, lean, min, max",
+            },
+            ReferenceParam {
+                name: "color",
+                r#type: "string",
+                description: "bar color as hex, hsl(), or color name.",
+            },
+            ReferenceParam {
+                name: "scale",
+                r#type: "number",
+                description: "scales bar height (default 1 in terminal panes).",
+            },
+            ReferenceParam {
+                name: "pos",
+                r#type: "number",
+                description: "baseline y-position from 0 (top) to 1 (bottom).",
+            },
+            ReferenceParam {
+                name: "lean",
+                r#type: "number",
+                description: "vertical alignment around pos (0.5 symmetric, 1 up, 0 down).",
+            },
+            ReferenceParam {
+                name: "min",
+                r#type: "number",
+                description: "minimum dB floor (default -100).",
+            },
+            ReferenceParam {
+                name: "max",
+                r#type: "number",
+                description: "maximum dB ceiling (default 0).",
+            },
+        ],
+        examples: &["s(\"sawtooth\")._fscope()", "s(\"sawtooth\").fscope()"],
+        tags: &["visualization"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
         name: "spectrum",
         synonyms: &[],
         summary: "Renders a spectrum analyzer for the incoming audio signal.",
@@ -4549,6 +4712,7 @@ mod tests {
             color: None,
             label: Some("bd".to_owned()),
             active_label: None,
+            theme: None,
             group_update: false,
             scale: None,
             frequency_hz: None,
@@ -6535,6 +6699,7 @@ mod tests {
             sample_memory: Default::default(),
             script_heap_bytes: 0,
             score_engine: None,
+            score_theme: None,
             audio_memory: None,
         };
         let first_wall = Instant::now();
@@ -6586,6 +6751,7 @@ mod tests {
             sample_memory: Default::default(),
             script_heap_bytes: 0,
             score_engine: None,
+            score_theme: None,
             audio_memory: None,
         };
         let cutover_wall = first_wall + std::time::Duration::from_secs(10);
@@ -7107,5 +7273,65 @@ mod tests {
                 .collect();
             assert_eq!(names, [(Some(0), "b.webm")]);
         }
+    }
+
+    #[test]
+    fn fscope_renders_frequency_bars_and_active_theme_tracks_triggered_events() {
+        let mut state = VisualState::default();
+        let layout =
+            rustel_runtime::ui_events::visual_layout(r#"s("sawtooth")._fscope()"#, 1).expect("layout");
+        state.install_layout(layout);
+        state.start();
+
+        let mut spectrum = [-100.0_f32; UI_SPECTRUM_BINS];
+        for bin in &mut spectrum[UI_SPECTRUM_BINS / 4..UI_SPECTRUM_BINS / 2] {
+            *bin = -6.0;
+        }
+        let frame = UiAudioAnalysisFrame {
+            scope: [0.0; UI_SCOPE_SAMPLES],
+            spectrum,
+        };
+        assert!(state.install_audio(
+            UiAudioMetadata {
+                sequence: 1,
+                generation: 1,
+                device_time: 1.0,
+                stream_id: 1,
+                epoch: 1,
+                end_frame: 24_000,
+                sample_rate: 48_000,
+            },
+            UiAudioAnalysisSet {
+                master: frame.clone(),
+                visuals: vec![(0, frame)],
+                sides: Vec::new(),
+            },
+        ));
+
+        let theme = Theme::built_in_default();
+        let buffer = draw(
+            "fscope",
+            "{ scale: 0.9, pos: 0.5, lean: 0.5 }",
+            &state,
+            Rect::new(0, 0, 40, 6),
+        );
+        let drawn_cells = buffer
+            .content
+            .iter()
+            .filter(|cell| cell.fg == theme.accent || cell.bg == theme.accent)
+            .count();
+        assert!(
+            drawn_cells > 20,
+            "expected fscope to draw spectrum bars, drew {drawn_cells} accent cells"
+        );
+
+        let mut e0 = event(1, "0/1", "1/2", 10.0);
+        e0.theme = Some("night".to_owned());
+        let mut e1 = event(2, "1/1", "3/2", 11.0);
+        e1.theme = Some("paper".to_owned());
+        let mut themed = playing(r#"s("bd sd").theme("<night paper>")"#, vec![e0, e1], 0.0);
+        assert_eq!(themed.active_theme(), Some("night"));
+        themed.stop();
+        assert_eq!(themed.active_theme(), None);
     }
 }

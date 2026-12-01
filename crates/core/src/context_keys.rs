@@ -129,6 +129,8 @@ pub(crate) struct Keys {
     /// it would make the pattern mean something else. The formatter runs
     /// when the hap is made. Only the printing waits for the onset.
     pub(crate) log_line: Option<Arc<str>>,
+    /// Studio theme name requested by `.theme(...)` for this hap.
+    pub(crate) ui_theme: Option<Arc<str>>,
     /// Direct live slider bindings: gain, low-pass cutoff, low-pass
     /// resonance, then the direct FM route's index. Zero is unbound.
     /// These are host tokens, never score values or source-location guesses.
@@ -151,6 +153,7 @@ impl fmt::Debug for Keys {
             .field("scale_definition", &self.scale_definition)
             .field("tags", &self.tags)
             .field("log_line", &self.log_line)
+            .field("ui_theme", &self.ui_theme)
             .field("live_controls", &self.live_controls)
             .field("slider_binding", &self.slider_binding)
             .field("ui_visuals", &self.ui_visuals)
@@ -166,6 +169,7 @@ static NO_KEYS: Keys = Keys {
     scale_definition: None,
     tags: None,
     log_line: None,
+    ui_theme: None,
     live_controls: [0; 4],
     slider_binding: 0,
     ui_visuals: 0,
@@ -455,6 +459,7 @@ impl ContextKeys {
                     live_controls: [0; 4],
                     slider_binding: 0,
                     ui_visuals: b.ui_visuals,
+                    ui_theme: b.ui_theme.clone(),
                     lane: b.lane,
                     pick_lookup: None,
                 })
@@ -501,6 +506,7 @@ impl ContextKeys {
                         .or_else(|| b.scale_definition.clone()),
                     tags: a.tags.clone().or_else(|| b.tags.clone()),
                     log_line: a.log_line.clone().or_else(|| b.log_line.clone()),
+                    ui_theme: a.ui_theme.clone().or_else(|| b.ui_theme.clone()),
                     live_controls: a.live_controls,
                     slider_binding: a.slider_binding,
                     ui_visuals: a.ui_visuals | b.ui_visuals,
@@ -564,6 +570,7 @@ impl ContextKeys {
                 .or_else(|| b.scale_definition.clone()),
             tags: a.tags.clone().or_else(|| b.tags.clone()),
             log_line: a.log_line.clone().or_else(|| b.log_line.clone()),
+            ui_theme: a.ui_theme.clone().or_else(|| b.ui_theme.clone()),
             live_controls,
             slider_binding,
             ui_visuals: a.ui_visuals | b.ui_visuals,
@@ -589,6 +596,7 @@ impl Keys {
             && same_definition(&a.scale_definition, &b.scale_definition)
             && a.tags == b.tags
             && a.log_line == b.log_line
+            && a.ui_theme == b.ui_theme
             && same_pick_lookup(&a.pick_lookup, &b.pick_lookup)
     }
 
@@ -598,6 +606,7 @@ impl Keys {
             && self.scale_definition.is_none()
             && self.tags.is_none()
             && self.log_line.is_none()
+            && self.ui_theme.is_none()
             && self.live_controls == [0; 4]
             && self.slider_binding == 0
             && self.ui_visuals == 0
@@ -610,6 +619,7 @@ impl Keys {
             && self.slider_binding == 0
             && self.ui_visuals == 0
             && self.lane.is_none()
+            && self.ui_theme.is_none()
             && self.pick_lookup.is_none()
     }
 
@@ -620,6 +630,7 @@ impl Keys {
             && self.scale_definition.is_none()
             && self.tags.is_none()
             && self.log_line.is_none()
+            && self.ui_theme.is_none()
             && self.live_controls == [0; 4]
             && self.slider_binding == 0
             && self.lane.is_none()
@@ -633,6 +644,7 @@ impl Keys {
             && (self.scale_definition.is_some() || other.scale_definition.is_none())
             && (self.tags.is_some() || other.tags.is_none())
             && (self.log_line.is_some() || other.log_line.is_none())
+            && (self.ui_theme.is_some() || other.ui_theme.is_none())
             && (self.lane.is_some() || other.lane.is_none())
             && (self.ui_visuals & other.ui_visuals == other.ui_visuals)
     }

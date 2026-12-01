@@ -1278,6 +1278,9 @@ struct Shared {
     source_renames: RwLock<HashMap<(String, String), String>>,
     /// Stable collision aliases keyed by source and original bank name.
     auto_aliases: RwLock<HashMap<(String, String), String>>,
+    /// Custom bank aliases registered by `aliasBank(...)` in scores/setup:
+    /// maps lowercased alias -> ordered list of lowercased canonical bank names.
+    score_bank_aliases: RwLock<HashMap<String, Vec<String>>>,
     /// Settings ▸ Samples, row by row, as the library holds them: what each
     /// row was, what it brought, and how it stands. The flat `global` map is
     /// rebuilt from these in row order whenever one of them changes, which
@@ -1644,6 +1647,77 @@ fn copy_preload_specs(names: &[String]) -> Result<Vec<String>, String> {
 /// and the manifest worker both resolve names through this function, so a
 /// warm and a play cannot resolve one name to different banks. To add a
 /// layer, add a step here.
+fn look_up_named_direct<T>(
+    custom: &RwLock<HashMap<String, Bank>>,
+    global: &RwLock<HashMap<String, Bank>>,
+    gm: &HashMap<String, Vec<Arc<str>>>,
+    banks: &RwLock<HashMap<String, Bank>>,
+    name: &str,
+    take: &mut Option<impl FnOnce(Named<'_>) -> T>,
+) -> Option<T> {
+    {
+        let custom = custom.read().expect("custom banks");
+        if let Some(bank) = custom.get(name) {
+            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+        }
+    }
+    {
+        let global = global.read().expect("global banks");
+        if let Some(bank) = global.get(name) {
+            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+        }
+    }
+    if let Some(fonts) = gm.get(name) {
+        return Some((take.take().expect("take once"))(Named::Font(fonts)));
+    }
+    {
+        let banks = banks.read().expect("default banks");
+        if let Some(bank) = banks.get(name) {
+            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+        }
+    }
+
+    let folded = name.to_lowercase();
+    let folded_entry = |candidate: &str| candidate.to_lowercase() == folded;
+    {
+        let custom = custom.read().expect("custom banks");
+        if let Some(bank) = custom.get(&folded).or_else(|| {
+            custom
+                .iter()
+                .find_map(|(name, bank)| folded_entry(name).then_some(bank))
+        }) {
+            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+        }
+    }
+    {
+        let global = global.read().expect("global banks");
+        if let Some(bank) = global.get(&folded).or_else(|| {
+            global
+                .iter()
+                .find_map(|(name, bank)| folded_entry(name).then_some(bank))
+        }) {
+            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+        }
+    }
+    if let Some(fonts) = gm.get(&folded).or_else(|| {
+        gm.iter()
+            .find_map(|(name, fonts)| folded_entry(name).then_some(fonts))
+    }) {
+        return Some((take.take().expect("take once"))(Named::Font(fonts)));
+    }
+    {
+        let banks = banks.read().expect("default banks");
+        if let Some(bank) = banks.get(&folded).or_else(|| {
+            banks
+                .iter()
+                .find_map(|(name, bank)| folded_entry(name).then_some(bank))
+        }) {
+            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+        }
+    }
+    None
+}
+
 fn look_up_named<T>(
     custom: &RwLock<HashMap<String, Bank>>,
     global: &RwLock<HashMap<String, Bank>>,
@@ -1657,67 +1731,31 @@ fn look_up_named<T>(
     // same layer order case-insensitively. Imported and score banks are
     // published under their catalogue spelling only, whereas pinned maps
     // also keep lowercase aliases for their historical fast path.
-    {
-        let custom = custom.read().expect("custom banks");
-        if let Some(bank) = custom.get(name) {
-            return Some(take(Named::Bank(bank)));
-        }
+    let mut take = Some(take);
+    if let Some(found) = look_up_named_direct(custom, global, gm, banks, name, &mut take) {
+        return Some(found);
     }
-    {
-        let global = global.read().expect("global banks");
-        if let Some(bank) = global.get(name) {
-            return Some(take(Named::Bank(bank)));
-        }
-    }
-    if let Some(fonts) = gm.get(name) {
-        return Some(take(Named::Font(fonts)));
-    }
-    {
-        let banks = banks.read().expect("default banks");
-        if let Some(bank) = banks.get(name) {
-            return Some(take(Named::Bank(bank)));
-        }
-    }
-
     let folded = name.to_lowercase();
-    let folded_entry = |candidate: &str| candidate.to_lowercase() == folded;
-    {
-        let custom = custom.read().expect("custom banks");
-        if let Some(bank) = custom.get(&folded).or_else(|| {
-            custom
-                .iter()
-                .find_map(|(name, bank)| folded_entry(name).then_some(bank))
-        }) {
-            return Some(take(Named::Bank(bank)));
+    if let Some((prefix, suffix)) = folded.split_once('_') {
+        let targets = {
+            let aliases = shared
+                .score_bank_aliases
+                .read()
+                .expect("score bank aliases");
+            aliases.get(prefix).cloned()
+        };
+        if let Some(targets) = targets {
+            for canonical in targets {
+                let candidate = format!("{canonical}_{suffix}");
+                if let Some(found) =
+                    look_up_named_direct(custom, global, gm, banks, &candidate, &mut take)
+                {
+                    return Some(found);
+                }
+            }
         }
     }
-    {
-        let global = global.read().expect("global banks");
-        if let Some(bank) = global.get(&folded).or_else(|| {
-            global
-                .iter()
-                .find_map(|(name, bank)| folded_entry(name).then_some(bank))
-        }) {
-            return Some(take(Named::Bank(bank)));
-        }
-    }
-    if let Some(fonts) = gm.get(&folded).or_else(|| {
-        gm.iter()
-            .find_map(|(name, fonts)| folded_entry(name).then_some(fonts))
-    }) {
-        return Some(take(Named::Font(fonts)));
-    }
-    {
-        let banks = banks.read().expect("default banks");
-        if let Some(bank) = banks.get(&folded).or_else(|| {
-            banks
-                .iter()
-                .find_map(|(name, bank)| folded_entry(name).then_some(bank))
-        }) {
-            return Some(take(Named::Bank(bank)));
-        }
-    }
-    local_names::lookup(shared, name, take)
+    local_names::lookup(shared, name, take.expect("take unused"))
 }
 
 /// What warming a name turned out to mean: files to fetch, or font files

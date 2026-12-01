@@ -3506,6 +3506,7 @@ mod tests {
                 color: None,
                 label: Some("hh".into()),
                 active_label: None,
+                theme: None,
                 group_update: false,
                 scale: None,
                 frequency_hz: None,

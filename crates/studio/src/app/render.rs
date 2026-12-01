@@ -2377,6 +2377,7 @@ mod tests {
                 "print",
                 "punchcard",
                 "scope",
+                "fscope",
                 "spectrum",
                 "spiral",
                 "tscope",

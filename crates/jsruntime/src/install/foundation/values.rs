@@ -75,6 +75,7 @@ enum HapMethod {
     ShowWhole,
     CombineContext,
     SetContext,
+    WithContext,
     EnsureObjectValue,
 }
 
@@ -965,6 +966,20 @@ fn hap_method<'js>(
             argument(&ctx, &args.0, 0),
             rquickjs::Value::new_bool(ctx.clone(), false),
         ),
+        HapMethod::WithContext => {
+            let callback = argument(&ctx, &args.0, 0)
+                .into_function()
+                .ok_or_else(|| throw_type_error(&ctx, "f is not a function"))?;
+            let next: rquickjs::Value = callback.call((context,))?;
+            construct_hap(
+                &ctx,
+                whole,
+                part,
+                value,
+                next,
+                rquickjs::Value::new_bool(ctx.clone(), false),
+            )
+        }
         HapMethod::EnsureObjectValue => {
             if value.is_null() || (value.is_object() && !value.is_function()) {
                 return Ok(rquickjs::Value::new_undefined(ctx));
@@ -1165,6 +1180,7 @@ fn install_classes<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
         ("showWhole", 0, HapMethod::ShowWhole),
         ("combineContext", 1, HapMethod::CombineContext),
         ("setContext", 1, HapMethod::SetContext),
+        ("withContext", 1, HapMethod::WithContext),
         ("ensureObjectValue", 0, HapMethod::EnsureObjectValue),
     ] {
         let function = Function::new(ctx.clone(), move |ctx, this, args| {

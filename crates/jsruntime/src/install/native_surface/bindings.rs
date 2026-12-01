@@ -14,14 +14,12 @@ const OUTPUT_PASSTHROUGHS: ReferenceEntry = ReferenceEntry {
     synonyms: &[
         "tone",
         "webdirt",
-        "speak",
         "wave",
         "soundfont",
         "dough",
-        "fscope",
     ],
-    summary: "These browser output and scope methods are not supported in Rustel.",
-    description: "Each method returns the pattern unchanged. It does not select an output, enable speech, load a soundfont, or open a frequency scope.",
+    summary: "These browser output methods are not supported in Rustel.",
+    description: "Each method returns the pattern unchanged. It does not select a browser output or load a custom soundfont.",
     params: &[],
     examples: &[],
     tags: &["rustel", "external_io"],
@@ -153,6 +151,32 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         origin: "rustel",
     },
     ReferenceEntry {
+        name: "speak",
+        synonyms: &[],
+        summary: "Speak each text event in the pattern through the built-in speech synthesizer.",
+        description: "Speaks each event's text natively through `talkit`. `lang` picks English (`en`) or Spanish (`es`), falling back to English for other codes. `voice` picks a `talkit` personality by index or name. Audio controls such as `room`, `delay`, `lpf`, and `gain` apply to the spoken output.",
+        params: &[
+            ReferenceParam {
+                name: "lang",
+                r#type: "string | Pattern",
+                description: "language code, such as 'en' or 'es'",
+            },
+            ReferenceParam {
+                name: "voice",
+                r#type: "number | string | Pattern",
+                description: "voice index (rotates through built-in talkit personalities) or personality name",
+            },
+        ],
+        examples: &[
+            "$: \"hello world from rustel\".slow(2).speak(\"en\", 0)",
+            "$: cat(\"one\", \"two\", \"three\", \"four\").speak(\"en\", \"<0 1 2 3>\")",
+        ],
+        tags: &["audio", "samples"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
         name: "loadSoundfont",
         synonyms: &[],
         summary: "Loading soundfonts through this call is not supported in Rustel.",
@@ -174,8 +198,12 @@ fn define_method<'js>(
     let (function_name, length) = match name {
         "hush" => ("", 0),
         "splitQueries" => ("value", 0),
-        "bind" | "outerBind" | "innerBind" | "squeezeBind" | "appLeft" | "appBoth" => ("", 1),
-        "piano" | "choose" | "choose2" | "sortHapsByPart" => ("value", 0),
+        "bind" | "outerBind" | "innerBind" | "squeezeBind" | "appLeft" | "appRight" | "appBoth" => {
+            ("", 1)
+        }
+        "piano" | "choose" | "choose2" | "sortHapsByPart" | "discreteOnly" | "onsetsOnly"
+        | "stripContext" | "asNumber" => ("value", 0),
+        "withLoc" => ("value", 2),
         "soft" | "hard" | "cubic" | "diode" | "asym" | "fold" | "sinefold" | "chebyshev" => {
             ("value", 1)
         }
@@ -186,7 +214,7 @@ fn define_method<'js>(
         "filterHaps" => ("", 1),
         "filterValues" | "withQuerySpan" => ("value", 1),
         "modulate" => ("value", 3),
-        "lfo" | "env" | "bmod" | "vst" | "vsti" | "talkit" => ("value", 2),
+        "lfo" | "env" | "bmod" | "vst" | "vsti" | "talkit" | "speak" => ("value", 2),
         _ => ("value", 0),
     };
     function
@@ -362,13 +390,10 @@ pub(super) fn install<'js>(
             .map_err(|error| error.to_string())?;
     }
 
-    let alias_bank: rquickjs::Value = globals
-        .get("aliasBank")
+    let load_soundfont: rquickjs::Value = globals
+        .get("loadSoundfont")
         .map_err(|error| error.to_string())?;
-    if alias_bank.is_undefined() {
-        globals
-            .set("aliasBank", Function::new(ctx.clone(), resolved_undefined))
-            .map_err(|error| error.to_string())?;
+    if load_soundfont.is_undefined() {
         globals
             .set("loadSoundfont", Function::new(ctx.clone(), empty_object))
             .map_err(|error| error.to_string())?;
@@ -469,8 +494,38 @@ pub(super) fn install<'js>(
     )?;
     define_method(
         proto,
+        "appRight",
+        Function::new(ctx.clone(), app_right).map_err(|error| error.to_string())?,
+    )?;
+    define_method(
+        proto,
         "appBoth",
         Function::new(ctx.clone(), app_both).map_err(|error| error.to_string())?,
+    )?;
+    define_method(
+        proto,
+        "discreteOnly",
+        Function::new(ctx.clone(), discrete_only).map_err(|error| error.to_string())?,
+    )?;
+    define_method(
+        proto,
+        "onsetsOnly",
+        Function::new(ctx.clone(), onsets_only).map_err(|error| error.to_string())?,
+    )?;
+    define_method(
+        proto,
+        "stripContext",
+        Function::new(ctx.clone(), strip_context).map_err(|error| error.to_string())?,
+    )?;
+    define_method(
+        proto,
+        "asNumber",
+        Function::new(ctx.clone(), as_number).map_err(|error| error.to_string())?,
+    )?;
+    define_method(
+        proto,
+        "withLoc",
+        Function::new(ctx.clone(), with_loc).map_err(|error| error.to_string())?,
     )?;
     define_method(
         proto,
@@ -519,6 +574,17 @@ pub(super) fn install<'js>(
     set_function_length(&talkit, 2)?;
     globals
         .set("talkit", talkit)
+        .map_err(|error| error.to_string())?;
+    define_method(
+        proto,
+        "speak",
+        Function::new(ctx.clone(), speech::speak_method).map_err(|error| error.to_string())?,
+    )?;
+    let speak =
+        Function::new(ctx.clone(), speech::speak_free).map_err(|error| error.to_string())?;
+    set_function_length(&speak, 3)?;
+    globals
+        .set("speak", speak)
         .map_err(|error| error.to_string())?;
     define_method(
         proto,

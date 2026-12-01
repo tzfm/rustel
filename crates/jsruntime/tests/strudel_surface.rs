@@ -112,12 +112,11 @@ fn every_listed_strudel_global_and_method_is_installed() {
     }
     script.push_str("globalThis.__missingMethods = [];\n");
     for name in &methods {
-        script.push_str(&format!(
-            "if (!Object.hasOwn(Pattern.prototype, '{name}')) globalThis.__missingMethods.push('{name}');\n"
-        ));
         let raw = format!("_{name}");
         script.push_str(&format!(
-            "if (!Object.hasOwn(Pattern.prototype, '{raw}')) globalThis.__missingMethods.push('{raw}');\n"
+            "const __desc_{name} = Object.getOwnPropertyDescriptor(Pattern.prototype, '{name}');\n\
+             if (!__desc_{name}) globalThis.__missingMethods.push('{name}');\n\
+             else if (typeof __desc_{name}.value === 'function' && !Object.hasOwn(Pattern.prototype, '{raw}')) globalThis.__missingMethods.push('{raw}');\n"
         ));
     }
     script.push_str(

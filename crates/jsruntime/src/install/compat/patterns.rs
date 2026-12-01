@@ -124,6 +124,401 @@ const CHUNK_INTO: rustel_core::reference::ReferenceEntry = rustel_core::referenc
     origin: "rustel",
 };
 
+const CHUNK_BACK_INTO: rustel_core::reference::ReferenceEntry =
+    rustel_core::reference::ReferenceEntry {
+        name: "chunkBackInto",
+        synonyms: &["chunkbackinto"],
+        summary: "Like `chunkInto`, but moves backwards through the chunks.",
+        description: "Like `chunkInto`, but moves backwards through the chunks.",
+        params: &[],
+        examples: &["sound(\"bd sd ht lt bd - cp lt\").chunkBackInto(4, hurry(2))\n  .bank(\"tr909\")"],
+        tags: &["temporal"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    };
+
+const HSL_REF: rustel_core::reference::ReferenceEntry = rustel_core::reference::ReferenceEntry {
+    name: "hsl",
+    synonyms: &[],
+    summary: "Sets the pattern's color from hue, saturation, and lightness (0 to 1).",
+    description: "Sets the pattern's color to `hsl(<h>turn,<s*100>%,<l*100>%)`.",
+    params: &[
+        rustel_core::reference::ReferenceParam {
+            name: "h",
+            r#type: "number | Pattern",
+            description: "hue in turns (0 to 1)",
+        },
+        rustel_core::reference::ReferenceParam {
+            name: "s",
+            r#type: "number | Pattern",
+            description: "saturation (0 to 1)",
+        },
+        rustel_core::reference::ReferenceParam {
+            name: "l",
+            r#type: "number | Pattern",
+            description: "lightness (0 to 1)",
+        },
+    ],
+    examples: &["note(\"c3 e3 g3 b3\").hsl(\"0 0.25 0.5 0.75\", 0.9, 0.6)._pianoroll()"],
+    tags: &["visualization"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+};
+
+const HSLA_REF: rustel_core::reference::ReferenceEntry = rustel_core::reference::ReferenceEntry {
+    name: "hsla",
+    synonyms: &[],
+    summary: "Sets the pattern's color from hue, saturation, lightness, and alpha (0 to 1).",
+    description: "Sets the pattern's color to `hsla(<h>turn,<s*100>%,<l*100>%,<a>)`.",
+    params: &[
+        rustel_core::reference::ReferenceParam {
+            name: "h",
+            r#type: "number | Pattern",
+            description: "hue in turns (0 to 1)",
+        },
+        rustel_core::reference::ReferenceParam {
+            name: "s",
+            r#type: "number | Pattern",
+            description: "saturation (0 to 1)",
+        },
+        rustel_core::reference::ReferenceParam {
+            name: "l",
+            r#type: "number | Pattern",
+            description: "lightness (0 to 1)",
+        },
+        rustel_core::reference::ReferenceParam {
+            name: "a",
+            r#type: "number | Pattern",
+            description: "alpha (0 to 1)",
+        },
+    ],
+    examples: &["note(\"c3 e3 g3 b3\").hsla(\"0 0.25 0.5 0.75\", 0.9, 0.6, 0.8)._pianoroll()"],
+    tags: &["visualization"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+};
+
+const COMPRESS_SPAN: rustel_core::reference::ReferenceEntry =
+    rustel_core::reference::ReferenceEntry {
+        name: "compressSpan",
+        synonyms: &["compressspan"],
+        summary: "Compresses each cycle into the given TimeSpan.",
+        description: "Equivalent to `compress(span.begin, span.end)`.",
+        params: &[],
+        examples: &[],
+        tags: &["temporal"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    };
+
+const FOCUS_SPAN: rustel_core::reference::ReferenceEntry = rustel_core::reference::ReferenceEntry {
+    name: "focusSpan",
+    synonyms: &["focusspan"],
+    summary: "Focuses each cycle into the given TimeSpan.",
+    description: "Equivalent to `focus(span.begin, span.end)`.",
+    params: &[],
+    examples: &[],
+    tags: &["temporal"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+};
+
+const ZOOM_ARC: rustel_core::reference::ReferenceEntry = rustel_core::reference::ReferenceEntry {
+    name: "zoomArc",
+    synonyms: &["zoomarc"],
+    summary: "Zooms into the given TimeSpan of each cycle.",
+    description: "Equivalent to `zoom(span.begin, span.end)`.",
+    params: &[],
+    examples: &[],
+    tags: &["temporal"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+};
+
+const RESCALE_REF: rustel_core::reference::ReferenceEntry = rustel_core::reference::ReferenceEntry {
+    name: "rescale",
+    synonyms: &[],
+    summary: "Scales `x`, `y`, `w`, and `h` pattern controls by a factor.",
+    description: "Equivalent to `pat.mul(x(f).w(f).y(f).h(f))`.",
+    params: &[],
+    examples: &[],
+    tags: &["visualization"],
+    no_autocomplete: true,
+    deprecated: false,
+    origin: "rustel",
+};
+
+const MOVE_XY_REF: rustel_core::reference::ReferenceEntry = rustel_core::reference::ReferenceEntry {
+    name: "moveXY",
+    synonyms: &[],
+    summary: "Offsets `x` and `y` pattern controls.",
+    description: "Equivalent to `pat.add(x(dx).y(dy))`.",
+    params: &[],
+    examples: &[],
+    tags: &["visualization"],
+    no_autocomplete: true,
+    deprecated: false,
+    origin: "rustel",
+};
+
+const ZOOM_IN_REF: rustel_core::reference::ReferenceEntry = rustel_core::reference::ReferenceEntry {
+    name: "zoomIn",
+    synonyms: &[],
+    summary: "Scales and recenters `x`, `y`, `w`, and `h` pattern controls.",
+    description: "Rescales by `f` and shifts `x` and `y` by `(1 - f) / 2`.",
+    params: &[],
+    examples: &[],
+    tags: &["visualization"],
+    no_autocomplete: true,
+    deprecated: false,
+    origin: "rustel",
+};
+
+const fn pattern_helper_ref(
+    name: &'static str,
+    summary: &'static str,
+    description: &'static str,
+    tags: &'static [&'static str],
+    no_autocomplete: bool,
+) -> rustel_core::reference::ReferenceEntry {
+    rustel_core::reference::ReferenceEntry {
+        name,
+        synonyms: &[],
+        summary,
+        description,
+        params: &[],
+        examples: &[],
+        tags,
+        no_autocomplete,
+        deprecated: false,
+        origin: "rustel",
+    }
+}
+
+pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = &[
+    CHUNK_BACK_INTO,
+    HSL_REF,
+    HSLA_REF,
+    COMPRESS_SPAN,
+    FOCUS_SPAN,
+    ZOOM_ARC,
+    RESCALE_REF,
+    MOVE_XY_REF,
+    ZOOM_IN_REF,
+    pattern_helper_ref(
+        "appRight",
+        "Applies a pattern of functions to a pattern of values, keeping the right structure.",
+        "Applies each function hap from the left pattern to intersecting value haps on the right, preserving the right pattern's whole spans.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "appWhole",
+        "Applies a pattern of functions to a pattern of values with a custom whole-combining function.",
+        "Combines intersecting function and value haps using `wholeFunc(wholeA, wholeB)` to build each output hap's whole span.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "asNumber",
+        "Converts each event value to a JavaScript number.",
+        "Maps each hap value through `Number(value)`.",
+        &["values"],
+        false,
+    ),
+    pattern_helper_ref(
+        "bindWhole",
+        "Monadic bind with a custom whole-combining function.",
+        "Maps each event value to a pattern and joins the inner haps using `wholeFunc(outerWhole, innerWhole)`.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "defragmentHaps",
+        "Merges adjacent hap fragments that share the same whole span and value.",
+        "Combines split parts of identical discrete haps back into single contiguous haps.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "discreteOnly",
+        "Removes continuous (whole-less) haps from a pattern.",
+        "Filters a pattern to keep only discrete events that carry a `whole` timespan.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "firstCycle",
+        "Queries the pattern over its first cycle (0 to 1).",
+        "Returns the array of haps in cycle `[0, 1)`. Pass `true` to keep source context metadata.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "firstCycleValues",
+        "Array of event values in the pattern's first cycle.",
+        "Getter returning `this.firstCycle().map((hap) => hap.value)`.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "onsetsOnly",
+        "Keeps only haps that contain their onset.",
+        "Filters a pattern to keep only haps where `hap.hasOnset()` is true (`whole.begin == part.begin`).",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "showFirstCycle",
+        "Human-readable summary lines for the pattern's first cycle.",
+        "Getter returning formatted `value: begin - end` strings for each hap in cycle `[0, 1)`.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "stripContext",
+        "Clears context metadata from every hap in the pattern.",
+        "Removes source locations and other context fields from each event.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "withContext",
+        "Transforms each hap's context object with a function.",
+        "Applies `func(context)` to every hap produced by the pattern.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "withHapSpan",
+        "Transforms every hap's `whole` and `part` timespans with a function.",
+        "Maps each event's timespans via `hap.withSpan(func)`.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "withHapTime",
+        "Transforms every hap's timespan endpoints with a time function.",
+        "Applies `func` to the `begin` and `end` of each event's `whole` and `part` spans.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "withLoc",
+        "Attaches a source span `[start, end]` to every hap's context.",
+        "Adds `{ start, end }` to each event's `context.locations` for editor highlighting.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "withQuerySpanMaybe",
+        "Transforms each incoming query timespan, returning no events if the callback returns nullish.",
+        "Replaces the query span with `func(span)` before querying, or yields an empty result when `func` returns null/undefined.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "withQueryTime",
+        "Transforms each incoming query timespan's endpoints with a time function.",
+        "Maps the query span's `begin` and `end` through `func` before querying.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "withState",
+        "Transforms the query `State` object before querying the pattern.",
+        "Queries the underlying pattern with `func(state)`.",
+        &["internals"],
+        true,
+    ),
+];
+
+fn format_css_number(value: f64) -> String {
+    if value.is_nan() {
+        "NaN".to_owned()
+    } else if value.is_infinite() {
+        if value.is_sign_positive() {
+            "Infinity".to_owned()
+        } else {
+            "-Infinity".to_owned()
+        }
+    } else {
+        // `+ 0.0` normalizes `-0` to `0`, matching JavaScript template strings.
+        format!("{}", value + 0.0)
+    }
+}
+
+fn fraction_field(value: &Value) -> Option<Fraction> {
+    let materialized = rustel_core::materialize_js_value(value);
+    if let Some(frac) = rustel_core::register::value_to_fraction(&materialized) {
+        return Some(frac);
+    }
+    let object = materialized.as_object()?;
+    let n = object.get("n")?.as_f64()?;
+    let d = object.get("d")?.as_f64()?;
+    let s = object.get("s")?.as_f64()?;
+    if !n.is_finite() || !d.is_finite() || !s.is_finite() || d == 0.0 {
+        return None;
+    }
+    if n.fract() != 0.0 || d.fract() != 0.0 || s.fract() != 0.0 {
+        return None;
+    }
+    let num = (s as i128).checked_mul(n as i128)?;
+    Fraction::checked_new(num, d as i128)
+}
+
+fn span_arg(args: &[Value], index: usize) -> Option<rustel_core::TimeSpan> {
+    let value = args.get(index)?;
+    let materialized = rustel_core::materialize_js_value(value);
+    let object = materialized.as_object()?;
+    let begin = fraction_field(object.get("begin")?)?;
+    let end = fraction_field(object.get("end")?)?;
+    Some(rustel_core::TimeSpan::new(begin, end))
+}
+
+fn apply_color_css<P: PatOps>(pat: P, css: String) -> P {
+    let color = rustel_core::controls::default_control_registry()
+        .get("color")
+        .expect("color control");
+    let value = P::pat_pure(Value::Str(css.into()));
+    let alignment = rustel_core::compose::default_alignment();
+    if alignment == rustel_core::compose::Alignment::In {
+        match pat.set_constant_control(color, &value) {
+            Ok(set) => return set,
+            Err(back) => {
+                let named = value.map_control(color, false);
+                return rustel_core::compose::compose(
+                    &back,
+                    &named,
+                    rustel_core::compose::ComposeOp::Set,
+                    alignment,
+                );
+            }
+        }
+    }
+    let named = value.map_control(color, false);
+    rustel_core::compose::compose(
+        &pat,
+        &named,
+        rustel_core::compose::ComposeOp::Set,
+        alignment,
+    )
+}
+
+fn pure_like<P: PatOps>(_sample: &P, value: Value) -> P {
+    P::pat_pure(value)
+}
+
+fn query_error_like<P: PatOps>(_sample: &P, message: &str) -> P {
+    P::pat_query_error(message.into())
+}
+
 fn registration(
     names: &[&str],
     reference: rustel_core::reference::ReferenceEntry,
@@ -567,6 +962,183 @@ pub(super) fn install<'js>(
     for name in ["chunkInto", "chunkinto"] {
         install_registration(ctx, proto, globals, name, chunk_into.clone(), false)?;
     }
+    let chunk_back_into = registration(
+        &["chunkBackInto", "chunkbackinto"],
+        CHUNK_BACK_INTO,
+        3,
+        FunctionArgument::Transformer,
+        CombinatorFn::Dynamic(Arc::new(|args, pat| {
+            rustel_core::chunk_back_into(pat, number(args, 0), function(args, 1))
+        })),
+    );
+    for name in ["chunkBackInto", "chunkbackinto"] {
+        install_registration(ctx, proto, globals, name, chunk_back_into.clone(), false)?;
+    }
+
+    let hsl = registration(
+        &["hsl"],
+        HSL_REF,
+        4,
+        FunctionArgument::None,
+        rustel_core::native_combinator!(|args, pat| {
+            let h = format_css_number(number(args, 0));
+            let s = format_css_number(number(args, 1) * 100.0);
+            let l = format_css_number(number(args, 2) * 100.0);
+            apply_color_css(pat, format!("hsl({h}turn,{s}%,{l}%)"))
+        }),
+    );
+    install_registration(ctx, proto, globals, "hsl", hsl, false)?;
+    let hsla = registration(
+        &["hsla"],
+        HSLA_REF,
+        5,
+        FunctionArgument::None,
+        rustel_core::native_combinator!(|args, pat| {
+            let h = format_css_number(number(args, 0));
+            let s = format_css_number(number(args, 1) * 100.0);
+            let l = format_css_number(number(args, 2) * 100.0);
+            let a = format_css_number(number(args, 3));
+            apply_color_css(pat, format!("hsla({h}turn,{s}%,{l}%,{a})"))
+        }),
+    );
+    install_registration(ctx, proto, globals, "hsla", hsla, false)?;
+
+    let compress_span = registration(
+        &["compressSpan", "compressspan"],
+        COMPRESS_SPAN,
+        2,
+        FunctionArgument::None,
+        rustel_core::native_combinator!(|args, pat| {
+            match span_arg(args, 0) {
+                Some(span) => pat.compress(span.begin, span.end),
+                None => query_error_like(&pat, "compressSpan expects a TimeSpan"),
+            }
+        }),
+    );
+    for name in ["compressSpan", "compressspan"] {
+        install_registration(ctx, proto, globals, name, compress_span.clone(), false)?;
+    }
+    let focus_span = registration(
+        &["focusSpan", "focusspan"],
+        FOCUS_SPAN,
+        2,
+        FunctionArgument::None,
+        rustel_core::native_combinator!(|args, pat| {
+            match span_arg(args, 0) {
+                Some(span) => pat.focus(span.begin, span.end),
+                None => query_error_like(&pat, "focusSpan expects a TimeSpan"),
+            }
+        }),
+    );
+    for name in ["focusSpan", "focusspan"] {
+        install_registration(ctx, proto, globals, name, focus_span.clone(), false)?;
+    }
+    let zoom_arc = registration(
+        &["zoomArc", "zoomarc"],
+        ZOOM_ARC,
+        2,
+        FunctionArgument::None,
+        rustel_core::native_combinator!(|args, pat| {
+            match span_arg(args, 0) {
+                Some(span) => pat.zoom(span.begin, span.end),
+                None => query_error_like(&pat, "zoomArc expects a TimeSpan"),
+            }
+        }),
+    );
+    for name in ["zoomArc", "zoomarc"] {
+        install_registration(ctx, proto, globals, name, zoom_arc.clone(), false)?;
+    }
+
+    let rescale = registration(
+        &["rescale"],
+        RESCALE_REF,
+        2,
+        FunctionArgument::None,
+        rustel_core::native_combinator!(|args, pat| {
+            let factor = number(args, 0);
+            let scale_obj = pure_like(
+                &pat,
+                Value::object([
+                    ("x".into(), Value::F64(factor)),
+                    ("y".into(), Value::F64(factor)),
+                    ("w".into(), Value::F64(factor)),
+                    ("h".into(), Value::F64(factor)),
+                ]),
+            );
+            rustel_core::compose::compose(
+                &pat,
+                &scale_obj,
+                rustel_core::compose::ComposeOp::Mul,
+                rustel_core::compose::Alignment::In,
+            )
+        }),
+    );
+    install_registration(ctx, proto, globals, "rescale", rescale, false)?;
+    let move_xy = registration(
+        &["moveXY"],
+        MOVE_XY_REF,
+        3,
+        FunctionArgument::None,
+        rustel_core::native_combinator!(|args, pat| {
+            let dx = number(args, 0);
+            let dy = number(args, 1);
+            let offset_obj = pure_like(
+                &pat,
+                Value::object([
+                    ("x".into(), Value::F64(dx)),
+                    ("y".into(), Value::F64(dy)),
+                ]),
+            );
+            rustel_core::compose::compose(
+                &pat,
+                &offset_obj,
+                rustel_core::compose::ComposeOp::Add,
+                rustel_core::compose::Alignment::In,
+            )
+        }),
+    );
+    install_registration(ctx, proto, globals, "moveXY", move_xy, false)?;
+    let zoom_in = registration(
+        &["zoomIn"],
+        ZOOM_IN_REF,
+        2,
+        FunctionArgument::None,
+        rustel_core::native_combinator!(|args, pat| {
+            let factor = number(args, 0);
+            let d = (1.0 - factor) / 2.0;
+            let scale_obj = pure_like(
+                &pat,
+                Value::object([
+                    ("x".into(), Value::F64(factor)),
+                    ("y".into(), Value::F64(factor)),
+                    ("w".into(), Value::F64(factor)),
+                    ("h".into(), Value::F64(factor)),
+                ]),
+            );
+            let scaled = rustel_core::compose::compose(
+                &pat,
+                &scale_obj,
+                rustel_core::compose::ComposeOp::Mul,
+                rustel_core::compose::Alignment::In,
+            );
+            let offset_obj = pure_like(
+                &pat,
+                Value::object([
+                    ("x".into(), Value::F64(d)),
+                    ("y".into(), Value::F64(d)),
+                ]),
+            );
+            rustel_core::compose::compose(
+                &scaled,
+                &offset_obj,
+                rustel_core::compose::ComposeOp::Add,
+                rustel_core::compose::Alignment::In,
+            )
+        }),
+    );
+    install_registration(ctx, proto, globals, "zoomIn", zoom_in, false)?;
+
+    install_js_pattern_helpers(ctx, proto)?;
 
     define_method(
         proto,
@@ -602,9 +1174,168 @@ pub(super) fn install<'js>(
         "plyforeach",
         "chunkInto",
         "chunkinto",
+        "chunkBackInto",
+        "chunkbackinto",
+        "hsl",
+        "hsla",
+        "compressSpan",
+        "compressspan",
+        "focusSpan",
+        "focusspan",
+        "zoomArc",
+        "zoomarc",
+        "rescale",
+        "moveXY",
+        "zoomIn",
         "timeline",
     ] {
         scope.remove(name).map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// Install the pure JS-bridged Pattern prototype helpers that match strudel.cc's
+/// `Pattern` class (`firstCycle`, `firstCycleValues`, `showFirstCycle`,
+/// `defragmentHaps`, `withQueryTime`, `withQuerySpanMaybe`, `withHapSpan`,
+/// `withHapTime`, `withContext`, `withState`, `appWhole`, `bindWhole`).
+fn install_js_pattern_helpers<'js>(
+    ctx: &Ctx<'js>,
+    proto: &rquickjs::Object<'js>,
+) -> Result<(), String> {
+    let installer: Function = ctx
+        .eval(
+            r#"(function (proto) {
+                function def(name, fn) {
+                    Object.defineProperty(proto, name, {
+                        value: fn,
+                        writable: true,
+                        configurable: true,
+                    });
+                }
+                def("firstCycle", function firstCycle(withContext = false) {
+                    const self = withContext ? this : this.stripContext();
+                    return self.query(new State(new TimeSpan(Fraction(0), Fraction(1))));
+                });
+                Object.defineProperty(proto, "firstCycleValues", {
+                    get() {
+                        return this.firstCycle().map((hap) => hap.value);
+                    },
+                    configurable: true,
+                });
+                Object.defineProperty(proto, "showFirstCycle", {
+                    get() {
+                        return this.firstCycle().map((hap) => {
+                            const span = hap.whole || hap.part;
+                            return `${hap.value}: ${span.begin.toFraction()} - ${span.end.toFraction()}`;
+                        });
+                    },
+                    configurable: true,
+                });
+                def("defragmentHaps", function defragmentHaps() {
+                    const pat = this.discreteOnly();
+                    return pat.withHaps((haps) => {
+                        const list = haps.slice();
+                        const result = [];
+                        for (let i = 0; i < list.length; ++i) {
+                            let searching = true;
+                            let a = list[i];
+                            while (searching) {
+                                const aVal = JSON.stringify(a.value);
+                                let found = false;
+                                for (let j = i + 1; j < list.length; ++j) {
+                                    const b = list[j];
+                                    if (a.whole && b.whole && a.whole.equals(b.whole)) {
+                                        if (a.part.begin.equals(b.part.end) && aVal === JSON.stringify(b.value)) {
+                                            a = new Hap(a.whole, new TimeSpan(b.part.begin, a.part.end), a.value, a.combineContext(b));
+                                            list.splice(j, 1);
+                                            found = true;
+                                            break;
+                                        } else if (b.part.begin.equals(a.part.end) && aVal === JSON.stringify(b.value)) {
+                                            a = new Hap(a.whole, new TimeSpan(a.part.begin, b.part.end), a.value, a.combineContext(b));
+                                            list.splice(j, 1);
+                                            found = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!found) {
+                                    searching = false;
+                                }
+                            }
+                            result.push(a);
+                        }
+                        return result;
+                    });
+                });
+                def("withQueryTime", function withQueryTime(func) {
+                    return this.withQuerySpan((span) => span.withTime(func));
+                });
+                def("withQuerySpanMaybe", function withQuerySpanMaybe(func) {
+                    const pat = this;
+                    return new Pattern((state) => {
+                        const nextSpan = func(state.span);
+                        if (!nextSpan) return [];
+                        return pat.query(state.setSpan(nextSpan));
+                    });
+                });
+                def("withHapSpan", function withHapSpan(func) {
+                    return this.withHap((hap) => hap.withSpan(func));
+                });
+                def("withHapTime", function withHapTime(func) {
+                    return this.withHap((hap) => hap.withSpan((span) => span.withTime(func)));
+                });
+                def("withContext", function withContext(func) {
+                    return this.withHap((hap) => hap.withContext(func));
+                });
+                def("withState", function withState(func) {
+                    const pat = this;
+                    return new Pattern((state) => pat.query(func(state)));
+                });
+                def("appWhole", function appWhole(wholeFunc, patVal) {
+                    const patFunc = this;
+                    const values = reify(patVal);
+                    return new Pattern((state) => {
+                        const hapFuncs = patFunc.query(state);
+                        const hapVals = values.query(state);
+                        const out = [];
+                        for (const hf of hapFuncs) {
+                            for (const hv of hapVals) {
+                                const part = hf.part.intersection(hv.part);
+                                if (part === undefined) continue;
+                                out.push(new Hap(
+                                    wholeFunc(hf.whole, hv.whole),
+                                    part,
+                                    hf.value(hv.value),
+                                    hv.combineContext(hf),
+                                ));
+                            }
+                        }
+                        return out;
+                    });
+                });
+                def("bindWhole", function bindWhole(chooseWhole, func) {
+                    const patVal = this;
+                    return new Pattern((state) => {
+                        const out = [];
+                        for (const a of patVal.query(state)) {
+                            const inner = reify(func(a.value));
+                            for (const b of inner.query(state.setSpan(a.part))) {
+                                const locations = (a.context?.locations || []).concat(b.context?.locations || []);
+                                out.push(new Hap(
+                                    chooseWhole(a.whole, b.whole),
+                                    b.part,
+                                    b.value,
+                                    Object.assign({}, a.context, b.context, { locations }),
+                                ));
+                            }
+                        }
+                        return out;
+                    });
+                });
+            })"#,
+        )
+        .map_err(|error| error.to_string())?;
+    installer
+        .call::<_, ()>((proto.clone(),))
+        .map_err(|error| error.to_string())
 }

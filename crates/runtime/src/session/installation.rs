@@ -250,6 +250,7 @@ impl Session {
     /// needs none, so score evaluation installs it only when JavaScript
     /// runs. See `JsRuntime::ensure_surface`.
     pub(super) fn ensure_bindings(&mut self) -> Result<(), RuntimeError> {
+        self.sync_sample_duration_lookup();
         self.js.ensure_surface().map_err(RuntimeError::Js)
     }
 

@@ -7092,6 +7092,94 @@ impl Pattern {
     pub fn focus_span(&self, span: TimeSpan) -> Self {
         self.focus(span.begin, span.end)
     }
+
+    /// `_compressSpan(span)` - `compress` over a `TimeSpan`.
+    pub fn compress_span(&self, span: TimeSpan) -> Self {
+        self.compress(span.begin, span.end)
+    }
+
+    /// `zoomArc(span)` - `zoom` over a `TimeSpan`.
+    pub fn zoom_arc(&self, span: TimeSpan) -> Self {
+        self.zoom(span.begin, span.end)
+    }
+
+    /// Clear context metadata (`locations`, tags, etc.) on every hap.
+    pub fn strip_context(&self) -> Self {
+        self.map_haps_preserving_live(
+            |hap| Some(Hap::new(hap.whole(), hap.part(), hap.value.clone())),
+            SpanUse::Reads,
+        )
+    }
+
+    /// Attach a Studio theme name from `themes` onto each hap's context without
+    /// altering `hap.value`, audio controls, or rest structure.
+    pub fn with_ui_theme(&self, themes: &Pattern) -> Self {
+        struct UiThemeNode {
+            children: Vec<Pattern>,
+        }
+
+        fn theme_name_of(value: &Value) -> Option<Arc<str>> {
+            match materialize_js_value(value) {
+                Value::Str(text) => {
+                    let trimmed = text.as_str().trim();
+                    (!trimmed.is_empty()).then(|| Arc::<str>::from(trimmed))
+                }
+                Value::List(items) => {
+                    let parts: Vec<&str> = items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::trim))
+                        .filter(|part| !part.is_empty())
+                        .collect();
+                    (!parts.is_empty()).then(|| Arc::<str>::from(parts.join(" ")))
+                }
+                _ => None,
+            }
+        }
+
+        impl extension_node::ExtensionPatternNode for UiThemeNode {
+            fn kind(&self) -> &'static str {
+                "core:ui_theme"
+            }
+
+            fn children(&self) -> &[Pattern] {
+                &self.children
+            }
+
+            fn volatile(&self) -> bool {
+                false
+            }
+
+            fn query(&self, state: &State) -> Vec<Hap> {
+                let Some(source) = self.children.first() else {
+                    return Vec::new();
+                };
+                let Some(themes) = self.children.get(1) else {
+                    return Vec::new();
+                };
+                let mut haps = source.query(state);
+                for hap in &mut haps {
+                    let theme_haps = themes.query(&state.set_span(hap.part()));
+                    if let Some(theme) = theme_haps
+                        .into_iter()
+                        .find_map(|th| theme_name_of(&th.value))
+                    {
+                        hap.keys.edit().ui_theme = Some(theme);
+                    }
+                }
+                haps
+            }
+
+            fn drain_children(&mut self, out: &mut Vec<Pattern>) {
+                out.append(&mut self.children);
+            }
+        }
+
+        let steps = self.steps();
+        Pattern::extension_node(UiThemeNode {
+            children: vec![self.clone(), themes.clone()],
+        })
+        .with_steps(steps)
+    }
 }
 
 /// Carry a focus-window overflow to the next query, or mark the active query
@@ -8168,6 +8256,32 @@ pub fn chunk_into(pattern: Pattern, count: f64, function: Option<&value::Functio
     unjoin(pattern, pieces, function).inner_join()
 }
 
+pub fn chunk_back_into(
+    pattern: Pattern,
+    count: f64,
+    function: Option<&value::FunctionRef>,
+) -> Pattern {
+    if !count.is_finite() || count.fract() != 0.0 || count < 1.0 {
+        return query_error_pattern("Invalid array length");
+    }
+    let parts = count.min(u64::MAX as f64) as u64;
+    if parts > combinators::MAX_ITER_PARTS {
+        return query_limit_pattern(QueryLimit::IterParts {
+            operation: "chunkBackInto",
+            parts,
+            limit: combinators::MAX_ITER_PARTS,
+        });
+    }
+    let selector = fastcat(
+        std::iter::once(pure(Value::Bool(true)))
+            .chain((1..parts).map(|_| pure(Value::Bool(false))))
+            .collect(),
+    );
+    let pieces =
+        combinators::iter(&selector, Fraction::from(i128::from(parts)), false).early(Fraction::ONE);
+    unjoin(pattern, pieces, function).inner_join()
+}
+
 pub fn steady(value: Value) -> Pattern {
     signal(move |_, _| value.clone())
 }
@@ -8369,6 +8483,11 @@ fn call_function_value(f: &Value, x: &Value) -> Value {
 /// `left.appLeft(right)` with function-valued left haps.
 pub fn app_left_call(left: &Pattern, right: &Pattern) -> Pattern {
     left.app_left_with(right.clone(), call_function_value)
+}
+
+/// `left.appRight(right)` with function-valued left haps.
+pub fn app_right_call(left: &Pattern, right: &Pattern) -> Pattern {
+    left.app_right_with(right.clone(), call_function_value)
 }
 
 /// `left.appBoth(right)` with function-valued left haps.

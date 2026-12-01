@@ -179,6 +179,62 @@ impl App {
         self.dirty_frame = true;
     }
 
+    /// Follow a score's `theme(...)` request (live event `.theme(...)` or
+    /// top-level `theme("...")`) without overwriting the user's saved theme
+    /// or opacity preferences.
+    pub(super) fn poll_score_theme(&mut self) {
+        if self.theme_picker.is_some() || self.theme_editor.is_some() {
+            return;
+        }
+        let requested = self
+            .visual
+            .active_theme()
+            .map(str::to_owned)
+            .or_else(|| {
+                self.snapshot
+                    .as_ref()
+                    .filter(|snapshot| snapshot.playing)
+                    .and_then(|snapshot| snapshot.score_theme.clone())
+            });
+        self.sync_score_theme(requested.as_deref());
+    }
+
+    pub(super) fn sync_score_theme(&mut self, requested: Option<&str>) {
+        if requested == self.applied_score_theme.as_deref() {
+            return;
+        }
+        match requested {
+            Some(name) => {
+                self.applied_score_theme = Some(name.to_owned());
+                match Theme::resolve_score(name) {
+                    Ok(theme) => {
+                        if self.user_theme_before_score.is_none() {
+                            self.user_theme_before_score = Some(self.theme.clone());
+                        }
+                        self.theme = theme;
+                        #[cfg(feature = "hydra")]
+                        self.sync_theme_sketch();
+                        self.invalidate_maps();
+                        self.dirty_frame = true;
+                    }
+                    Err(error) => {
+                        self.set_notice(format!("score theme {name}: {error}"));
+                    }
+                }
+            }
+            None => {
+                self.applied_score_theme = None;
+                if let Some(saved) = self.user_theme_before_score.take() {
+                    self.theme = saved;
+                    #[cfg(feature = "hydra")]
+                    self.sync_theme_sketch();
+                    self.invalidate_maps();
+                    self.dirty_frame = true;
+                }
+            }
+        }
+    }
+
     /// Open the theme editor on a starting point, replacing the picker.
     pub(super) fn open_theme_editor(&mut self, base: &Theme, name: String, from_built_in: bool) {
         // The editor's Esc lands on the theme that is applied right now.
@@ -1060,6 +1116,7 @@ impl App {
         if self.theme_apply_due.take().is_some() {
             self.preview_theme();
         }
+        self.user_theme_before_score = None;
         self.theme_picker = None;
         // The keys go back to the score: the picker is gone.
         self.settle_focus();
@@ -2388,6 +2445,30 @@ mod tests {
                 app.ui_settings.backdrop_opacity, before_opacity,
                 "Esc puts the opacity back with the theme"
             );
+        }
+
+        #[test]
+        fn score_theme_switches_live_without_mutating_prefs_and_restores_on_stop() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            let initial_theme_name = app.theme.name.clone();
+            let initial_prefs_theme = app.prefs.theme.clone();
+            let initial_prefs_backdrop = app.prefs.backdrop_opacity;
+
+            app.sync_score_theme(Some("paper"));
+            assert_eq!(app.theme.name, "rustel-light");
+            assert_eq!(app.prefs.theme, initial_prefs_theme);
+            assert_eq!(app.prefs.backdrop_opacity, initial_prefs_backdrop);
+
+            // Unsafe path selector leaves the active theme alone and never touches prefs.
+            app.sync_score_theme(Some("../outside.json"));
+            assert_eq!(app.theme.name, "rustel-light");
+            assert_eq!(app.prefs.theme, initial_prefs_theme);
+
+            // Clearing score theme (e.g. on playback stop) restores the user's theme.
+            app.sync_score_theme(None);
+            assert_eq!(app.theme.name, initial_theme_name);
+            assert_eq!(app.prefs.theme, initial_prefs_theme);
         }
     }
 }

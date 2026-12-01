@@ -1363,6 +1363,60 @@ impl Theme {
         Self::resolve_from(Some(selector), Provenance::Remembered)
     }
 
+    /// Resolve a theme name requested by score code (`theme("...")`).
+    /// Strictly confined: matches built-in themes (case-insensitively), maps
+    /// common strudel.cc theme names onto built-in themes, and otherwise
+    /// falls back to the confined user theme directory. Arbitrary filesystem
+    /// paths are refused.
+    pub fn resolve_score(selector: &str) -> Result<Self, ThemeError> {
+        let trimmed = selector.trim();
+        if trimmed.is_empty() {
+            return Err(ThemeError::EmptySelector);
+        }
+        if let Some(theme) = Self::built_in(trimmed) {
+            return Ok(theme);
+        }
+        let normalize = |text: &str| -> String {
+            text.chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .collect()
+        };
+        let norm = normalize(trimmed);
+        if let Some(matched) = Self::built_in_names().find(|name| normalize(name) == norm)
+            && let Some(theme) = Self::built_in(matched)
+        {
+            return Ok(theme);
+        }
+        let candidates: &[&str] = match norm.as_str() {
+            "strudeltheme" | "dark" | "night" | "midnight" | "vscodedark" | "githubdark"
+            | "atomone" => &["rustel-dark"],
+            "light" | "whitescreen" | "whiteandblack" | "vscodelight" | "githublight"
+            | "solarizedlight" | "gruvboxlight" | "paper" => &["rustel-light", "paper", "rustel-dark"],
+            "blackscreen" | "blackandwhite" | "redacted" => &["mono", "night", "rustel-dark"],
+            "greentext" | "algoboy" | "matrix" | "hacker" => {
+                &["phosphor", "matrix", "terminal", "rustel-dark"]
+            }
+            "dracula" | "synthwave" | "cutiepro" | "sonicpi" => {
+                &["dracula", "synthwave", "rustel-dark"]
+            }
+            "monokai" | "gruvboxdark" => &["gruvbox", "monokai", "rustel-dark"],
+            "nord" | "tokyonight" | "bluescreen" | "archbtw" => {
+                &["nord", "tokyo-night", "night", "rustel-dark"]
+            }
+            "solarizeddark" | "catppuccin" | "teletext" => {
+                &["catppuccin", "solarized", "night", "rustel-dark"]
+            }
+            _ => &[],
+        };
+        for candidate in candidates {
+            if let Some(theme) = Self::built_in(candidate) {
+                return Ok(theme);
+            }
+        }
+        Self::resolve_remembered(trimmed)
+    }
+
     fn resolve_from(selector: Option<&str>, provenance: Provenance) -> Result<Self, ThemeError> {
         let environment = selector
             .is_none()
@@ -2300,7 +2354,63 @@ pub fn parse_color(value: &str) -> Option<Color> {
     if let Some(index) = lowered.strip_prefix("ansi") {
         return index.trim().parse::<u8>().ok().map(Color::Indexed);
     }
+    if let Some(color) = parse_hsl_color(&lowered) {
+        return Some(color);
+    }
     named_color(&lowered)
+}
+
+/// Parse CSS `hsl(...)` and `hsla(...)` colours (including `turn`, `deg`,
+/// `rad`, `grad`, or bare degree angles, as produced by `.hsl()` / `.hsla()`).
+fn parse_hsl_color(lowered: &str) -> Option<Color> {
+    let body = lowered
+        .strip_prefix("hsla(")
+        .or_else(|| lowered.strip_prefix("hsl("))?
+        .strip_suffix(')')?
+        .trim();
+    let parts: Vec<&str> = if body.contains(',') {
+        body.split(',').map(str::trim).collect()
+    } else {
+        body.split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .filter(|part| !part.is_empty())
+            .collect()
+    };
+    if parts.len() != 3 && parts.len() != 4 {
+        return None;
+    }
+    let hue_part = parts[0];
+    let hue_deg = if let Some(turns) = hue_part.strip_suffix("turn") {
+        turns.trim().parse::<f64>().ok()? * 360.0
+    } else if let Some(deg) = hue_part.strip_suffix("deg") {
+        deg.trim().parse::<f64>().ok()?
+    } else if let Some(grad) = hue_part.strip_suffix("grad") {
+        grad.trim().parse::<f64>().ok()? * 0.9
+    } else if let Some(rad) = hue_part.strip_suffix("rad") {
+        rad.trim().parse::<f64>().ok()? * (180.0 / std::f64::consts::PI)
+    } else {
+        hue_part.parse::<f64>().ok()?
+    };
+    let parse_percent = |text: &str| -> Option<f64> {
+        let number = text.strip_suffix('%').unwrap_or(text).trim().parse::<f64>().ok()?;
+        let fraction = if text.ends_with('%') {
+            number / 100.0
+        } else {
+            number
+        };
+        fraction.is_finite().then_some(fraction.clamp(0.0, 1.0))
+    };
+    let saturation = parse_percent(parts[1])?;
+    let lightness = parse_percent(parts[2])?;
+    if !hue_deg.is_finite() {
+        return None;
+    }
+    if let Some(alpha_text) = parts.get(3) {
+        let alpha = parse_percent(alpha_text)?;
+        if !alpha.is_finite() {
+            return None;
+        }
+    }
+    Some(hsl(hue_deg.rem_euclid(360.0), saturation, lightness))
 }
 
 /// CSS-ish colour names, sharing one table with the event colours that scores
@@ -4092,5 +4202,56 @@ mod documented_theme_tests {
             .next()
             .expect("theme JSON contents");
         Theme::from_json(example).expect("the documented theme has every required field");
+    }
+
+    #[test]
+    fn parse_color_supports_css_hsl_and_hsla_angles_and_units() {
+        use super::parse_color;
+        use ratatui::style::Color;
+
+        assert_eq!(parse_color("hsl(0turn,100%,50%)"), Some(Color::Rgb(255, 0, 0)));
+        assert_eq!(
+            parse_color("hsl(0.5turn, 100%, 50%)"),
+            Some(Color::Rgb(0, 255, 255))
+        );
+        assert_eq!(
+            parse_color("hsl(120deg, 100%, 50%)"),
+            Some(Color::Rgb(0, 255, 0))
+        );
+        assert_eq!(
+            parse_color("hsla(240, 100%, 50%, 0.5)"),
+            Some(Color::Rgb(0, 0, 255))
+        );
+        assert_eq!(
+            parse_color("hsl(200grad, 100%, 50%)"),
+            Some(Color::Rgb(0, 255, 255))
+        );
+        assert_eq!(parse_color("hsl(0, 0%, 100%)"), Some(Color::Rgb(255, 255, 255)));
+        assert_eq!(parse_color("hsl(0, 0%, 0%)"), Some(Color::Rgb(0, 0, 0)));
+        assert_eq!(parse_color("hsl(notanumber, 50%, 50%)"), None);
+    }
+
+    #[test]
+    fn resolve_score_supports_builtins_and_strudel_aliases_and_refuses_paths() {
+        assert!(Theme::resolve_score("paper").is_ok());
+        assert!(Theme::resolve_score("NIGHT").is_ok());
+        assert!(Theme::resolve_score("greenText").is_ok());
+        assert!(Theme::resolve_score("whitescreen").is_ok());
+        assert!(Theme::resolve_score("blackscreen").is_ok());
+        assert!(Theme::resolve_score("strudelTheme").is_ok());
+
+        for unsafe_selector in [
+            "../theme.json",
+            "/etc/passwd",
+            "C:\\Windows\\win.ini",
+            "nested/theme",
+            "",
+            "   ",
+        ] {
+            assert!(
+                Theme::resolve_score(unsafe_selector).is_err(),
+                "score theme selector {unsafe_selector:?} must be refused"
+            );
+        }
     }
 }

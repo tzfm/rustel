@@ -94,18 +94,6 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         deprecated: false,
         origin: "rustel",
     },
-    ReferenceEntry {
-        name: "getDuration",
-        synonyms: &["getDur"],
-        summary: "sample duration lookup is not supported",
-        description: "Rustel does not provide this sample-duration lookup. Calling getDuration() or getDur() causes a score evaluation error.",
-        params: &[],
-        examples: &[],
-        tags: &["rustel", "audio"],
-        no_autocomplete: true,
-        deprecated: false,
-        origin: "rustel",
-    },
 ];
 
 fn refuse<'js>(
@@ -113,12 +101,6 @@ fn refuse<'js>(
     _args: Rest<rquickjs::Value<'js>>,
     name: &'static str,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    if matches!(name, "getDuration" | "getDur") {
-        return Err(rquickjs::Exception::throw_message(
-            &ctx,
-            &format!("{name}() is not supported."),
-        ));
-    }
     let message = if name == "K" {
         "K() expects graph code, for example K(sine(220).out())".to_string()
     } else {
@@ -198,7 +180,7 @@ pub(super) fn install<'js>(
     #[cfg(feature = "hydra")]
     let _ = runtime;
 
-    for name in ["K", "audioin", "S", "getDuration", "getDur"] {
+    for name in ["K", "audioin", "S"] {
         let current: rquickjs::Value = globals.get(name).map_err(|error| error.to_string())?;
         if !current.is_undefined() {
             continue;
@@ -218,20 +200,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unsupported_native_calls_are_refused_instead_of_silently_accepted() {
+    fn kabelsalat_helpers_refuse_calls_outside_k_graph() {
         let runtime = JsRuntime::new().expect("runtime");
         runtime.install_semantic_bindings().expect("bindings");
-        for name in ["getDuration", "getDur"] {
+        for name in ["K", "audioin", "S"] {
             let error = runtime.realm().ctx.with(|ctx| {
-                let function: Function = ctx.globals().get(name).expect("unsupported binding");
+                let function: Function = ctx.globals().get(name).expect("binding");
                 let result: rquickjs::Result<rquickjs::Value> = function.call(("value",));
                 crate::surface::effects::describe_js_error(
                     &ctx,
-                    result.expect_err("call must be unsupported"),
+                    result.expect_err("call must be refused outside K()"),
                 )
             });
             assert!(error.contains(&format!("{name}()")), "{error}");
-            assert!(error.contains("not supported"), "{error}");
         }
     }
 }

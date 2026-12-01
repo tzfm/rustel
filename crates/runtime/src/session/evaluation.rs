@@ -159,7 +159,7 @@ impl Session {
         // so an override is visible before its preload resolves.
         let csound = self.csound_stage(&effects.csound)?;
         self.csound_commit(csound);
-        self.apply_sample_effects(effects.samples, effects.preload);
+        self.apply_sample_effects(effects.samples, effects.bank_aliases, effects.preload);
         self.retain_recovery_prebake(source, None);
         Ok(())
     }
@@ -271,7 +271,7 @@ impl Session {
                     }
                 };
                 self.csound_commit(csound);
-                self.apply_sample_effects(effects.samples, effects.preload);
+                self.apply_sample_effects(effects.samples, effects.bank_aliases, effects.preload);
             }
         }
         self.js.show_imports(&named);
@@ -1413,7 +1413,9 @@ impl Session {
                 let ScoreEffects {
                     cps,
                     samples,
+                    bank_aliases,
                     preload,
+                    theme,
                     plugins: _kept_at_the_evaluation,
                     gamepad,
                     hydra: _taken_before_the_no_pattern_arms,
@@ -1423,7 +1425,9 @@ impl Session {
                 let ScoreEffects {
                     cps,
                     samples,
+                    bank_aliases,
                     preload,
+                    theme,
                     plugins: _kept_at_the_evaluation,
                     gamepad,
                     ..
@@ -1471,14 +1475,16 @@ impl Session {
                     self.js.retire_midi_key_backlog(key_takeover_cycle);
                 }
                 self.last_path = EvaluateSource::JavaScript;
+                self.score_theme = theme;
                 #[cfg(feature = "hydra")]
                 self.promote_staged_hydra();
                 if gamepad {
                     rustel_core::gamepad::request();
                 }
-                Some((samples, preload))
+                Some((samples, bank_aliases, preload))
             }
             EvaluatedScore::MiniFallback(pattern) => {
+                self.score_theme = None;
                 self.install_pattern_at(
                     pattern,
                     now,
@@ -1565,8 +1571,8 @@ impl Session {
             // `(now, cycle_now)` inside the install; re-anchoring again would
             // be a no-op at best and a second phase move at worst.
         }
-        if let Some((samples, preload)) = accepted_sample_effects {
-            self.apply_sample_effects(samples, preload);
+        if let Some((samples, bank_aliases, preload)) = accepted_sample_effects {
+            self.apply_sample_effects(samples, bank_aliases, preload);
         }
         if self.last_source.as_deref() != Some(source) {
             #[cfg(feature = "midi")]
@@ -4346,6 +4352,7 @@ endin`";
         for method in [
             "_scope",
             "_tscope",
+            "_fscope",
             "_pianoroll",
             "_punchcard",
             "_spiral",
@@ -4354,6 +4361,7 @@ endin`";
             "_video",
             "scope",
             "tscope",
+            "fscope",
             "pianoroll",
             "punchcard",
             "spiral",

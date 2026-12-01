@@ -328,6 +328,7 @@ fn lint_with_scan(
     #[cfg(feature = "vst")]
     plugin_preset_problems(source, &mut diagnostics);
     let registers_voicings = source.contains("addVoicings(");
+    let registers_bank_aliases = source.contains("aliasBank(");
     let picks_dictionary = source.contains(".dict(") || source.contains("setDefaultVoicings(");
     // Sound names are judged only by a library that has its banks; an empty
     // one, or one still fetching manifests, knows too little to say no.
@@ -537,7 +538,7 @@ fn lint_with_scan(
                         plays_instead(word, n, &counted).map(|message| (Level::Note, message))
                     });
                 }
-                "bank" if registers_samples => None,
+                "bank" if registers_samples || registers_bank_aliases => None,
                 "bank" => sounds
                     .filter(|library| !library.knows_bank(head))
                     .map(|library| unknown_bank_message(head, library)),

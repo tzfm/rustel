@@ -1129,6 +1129,7 @@ mod tests {
                 color: None,
                 label: Some("sine".into()),
                 active_label: None,
+                theme: None,
                 group_update: false,
                 scale: None,
                 frequency_hz: None,

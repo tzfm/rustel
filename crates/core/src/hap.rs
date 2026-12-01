@@ -1822,6 +1822,15 @@ impl Hap {
         self
     }
 
+    pub fn ui_theme(&self) -> Option<&str> {
+        self.keys.get().ui_theme.as_deref()
+    }
+
+    pub fn with_ui_theme(mut self, theme: Arc<str>) -> Self {
+        self.keys.edit().ui_theme = Some(theme);
+        self
+    }
+
     pub(crate) fn with_ui_visuals_context(mut self, visuals: u64) -> Self {
         if visuals != 0 || !self.keys.is_empty() {
             self.keys.edit().ui_visuals = visuals;

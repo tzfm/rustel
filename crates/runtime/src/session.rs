@@ -923,6 +923,8 @@ pub struct Session {
     lanes: crate::vst::LaneTable,
     /// What evaluated the last score. See [`Self::score_engine`].
     score_engine: Option<ScoreEngine>,
+    /// Static Studio theme name requested by the committed score (`theme("...")`).
+    score_theme: Option<String>,
     /// The last look of [`Self::plugins_pending`]: its time, the generation
     /// of the score, and the count.
     #[cfg(feature = "vst")]
@@ -1256,7 +1258,7 @@ impl Session {
         let score_cps = config.cps;
         let transport = Arc::new(Transport::default());
         let scheduler = Scheduler::new(transport.clone(), config.cps, config.horizon);
-        Ok(Self {
+        let session = Self {
             js,
             panic_guard_active: false,
             panic_poisoned: false,
@@ -1303,6 +1305,7 @@ impl Session {
             #[cfg(feature = "vst")]
             lanes: crate::vst::LaneTable::default(),
             score_engine: None,
+            score_theme: None,
             #[cfg(feature = "vst")]
             plugin_look: None,
             #[cfg(all(feature = "vst", feature = "device-audio"))]
@@ -1380,7 +1383,9 @@ impl Session {
             reported_callback_failure: None,
             #[cfg(any(feature = "device-audio", test))]
             pending_producer_turn: ProducerTurnRecord::default(),
-        })
+        };
+        session.sync_sample_duration_lookup();
+        Ok(session)
     }
 
     /// What the score that just evaluated asked a visuals window to draw,
@@ -1418,6 +1423,11 @@ impl Session {
 
     pub fn config(&self) -> &SessionConfig {
         &self.config
+    }
+
+    /// Static Studio theme requested by the active score (`theme("...")`), if any.
+    pub fn score_theme(&self) -> Option<&str> {
+        self.score_theme.as_deref()
     }
 
     /// The plugin chains of this session, made at the first use.
@@ -1569,6 +1579,7 @@ impl Session {
             library.withdraw_sources(&access);
         }
         self.config.score_sample_access = access;
+        self.sync_sample_duration_lookup();
     }
 
     pub fn csound_snapshot(&self) -> crate::CsoundSnapshot {

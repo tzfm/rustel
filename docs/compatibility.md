@@ -16,7 +16,6 @@ Studio's reference describes each call and its limits.
 
 | Feature | Limit |
 | --- | --- |
-| `getDuration`, `getDur` | Sample-duration lookup is not implemented. These calls report an error. |
 | Browser DOM | There is no `document`. Raw DOM calls fail. `slider()` and `sliderWithID()` work natively in Studio without a browser DOM. |
 | Dynamic `import()` | `await import('https://...')` runs a script from a trusted origin as setup code and gives an empty module instead of ES module exports. Relative `import()` is refused. See [Script imports](studio.md#script-imports). |
 
@@ -26,12 +25,11 @@ These names remain available, but the named feature is inactive.
 
 | Names | Native behavior |
 | --- | --- |
-| `aliasBank` | Does not register bank aliases of your own. The default aliases are applied anyway. |
 | `loadSoundfont` | Returns an empty object without loading a custom `.sf2` file. Built-in `gm_*` soundfonts work natively. |
-| `.speak()`, `.soundfont()`, `.dough()`, `.fscope()` | Return the pattern unchanged. They do not produce speech, play a custom soundfont, switch to the dough synth engine, or open a frequency scope. Use `talkit()` for native speech synthesis. |
+| `.soundfont()`, `.dough()` | Return the pattern unchanged. They do not play a custom soundfont or switch to the dough synth engine. |
 | `.onSchedule()`, `.onTrigger()`, `.onTriggerTime()` | Return the pattern without calling the callback. |
 | `addEventListener`, `removeEventListener` | Accept the call. Rustel has no browser events, and the listener is never called. |
-| `theme`, `fontFamily`, `fontSize` | Do not change Studio's appearance. |
+| `fontFamily`, `fontSize` | Do not change Studio's appearance. |
 | Hydra browser features | Screen, stream and canvas sources, custom GLSL functions, `setResolution()` and render-loop hooks do nothing. Shared sketches that use them still run. See [Visuals](hydra.md#what-a-score-cannot-do-here). |
 | `keyDown`, `whenKey` | Do not read keyboard input. `keyDown` replaces each value with `false`. `whenKey` returns the pattern unchanged. |
 | `mondo`, `tidal`, `.mqtt()`, phone motion and orientation sensors, and other strudel.cc stand-ins | Accepted so shared scores still run, with a one-time `[warn] <name> is not supported in rustel` log. Stand-in globals and motion signals (`accX`, `oriA`, `gravX`, `rotX` and similar) return `silence`. Stand-in methods such as `.mqtt()` return the pattern unchanged. |

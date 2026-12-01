@@ -1316,6 +1316,8 @@ pub const VISUAL_WIDGET_METHODS: &[&str] = &[
     "_scope",
     "tscope",
     "_tscope",
+    "fscope",
+    "_fscope",
     "pitchwheel",
     "_pitchwheel",
     "spectrum",

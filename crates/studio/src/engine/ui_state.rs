@@ -86,7 +86,7 @@ impl LayoutDelivery {
             .ui_layout
             .visuals
             .iter()
-            .filter(|visual| matches!(visual.kind.as_str(), "scope" | "tscope" | "spectrum"))
+            .filter(|visual| matches!(visual.kind.as_str(), "scope" | "tscope" | "fscope" | "spectrum"))
             .filter_map(|visual| visual.slot)
             .fold(0_u64, |mask, slot| mask | (1_u64 << slot));
         self.sliders.extend(

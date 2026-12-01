@@ -213,6 +213,7 @@ impl App {
             self.theme_apply_due = None;
             self.preview_theme();
         }
+        self.poll_score_theme();
         if self.limiter_mode_due.is_some_and(|(_, due)| now >= due) {
             self.settle_limiter_mode();
         }
