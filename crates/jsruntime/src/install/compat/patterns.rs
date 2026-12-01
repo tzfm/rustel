@@ -224,6 +224,14 @@ impl<'js> JsClass<'js> for NativeLogMapper<'js> {
             .as_object()
             .ok_or_else(|| rquickjs::Exception::throw_type(params.ctx(), "hap is not an object"))?;
         let value: rquickjs::Value = hap_object.get("value")?;
+        // An update of `groupmod` is no note, as for `print()`.
+        if let Some(controls) = value.as_object()
+            && controls
+                .get::<_, Option<rquickjs::Coerced<String>>>("dough")?
+                .is_some_and(|kind| kind.0 == "update_group")
+        {
+            return Ok(hap);
+        }
         let line = match formatter {
             Some(formatter) => {
                 let formatter = formatter.into_function().ok_or_else(|| {

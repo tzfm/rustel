@@ -49,7 +49,7 @@ pub struct LaneStackAction {
 /// yes where [`lane_stack_actions`] then has none.
 pub fn has_lane_stack_action(source: &str, selection: Range<usize>) -> bool {
     let (start, end) = clamp_selection(source, selection);
-    if (start == end && !source.contains("stack(")) || crate::check_nesting(source).is_err() {
+    if (start == end && !source.contains("stack")) || crate::check_nesting(source).is_err() {
         return false;
     }
     let options = FormatOptions::default().normalized();
@@ -764,7 +764,10 @@ fn decompose_stack_body(body_code: &str, options: FormatOptions) -> Option<Stack
 fn classify_stack_call<'a>(call: &'a CallExpression<'a>) -> Option<(&'a CallExpression<'a>, bool)> {
     match &call.callee {
         Expression::Identifier(id) if id.name == "stack" => Some((call, false)),
-        Expression::StaticMemberExpression(member) if member.property.name == "stack" => {
+        // A voice of `a?.stack(b)` plays only when there is an `a`.
+        Expression::StaticMemberExpression(member)
+            if member.property.name == "stack" && !member.optional && !call.optional =>
+        {
             Some((call, true))
         }
         _ => None,
@@ -1391,6 +1394,12 @@ mod tests {
             (
                 "an array voice",
                 "$: stack([\"bd\", \"hh\"], \"cp\").s()\n",
+                "stack",
+                None,
+            ),
+            (
+                "an optional stack",
+                "$: a?.stack(s(\"hh\"))\n",
                 "stack",
                 None,
             ),

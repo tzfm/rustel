@@ -127,7 +127,10 @@ impl StudioEngine {
         let runway = self.master.limiter_latency_frames(sample_rate);
         let base = self.midi_clock.instant_for(device_now, target_time)
             + Duration::from_secs_f64(runway as f64 / f64::from(sample_rate));
-        rustel_runtime::midi_bridge::shift_instant(base, self.midi_offset_secs(port))
+        let due = rustel_runtime::midi_bridge::shift_instant(base, self.midi_offset_secs(port));
+        // An onset too close for its earlier offset goes out at once. With a
+        // past time, the sender can drop it as late.
+        due.max(base.min(Instant::now()))
     }
 
     /// How far [`Self::midi_instant_for`] places an onset after its frame:

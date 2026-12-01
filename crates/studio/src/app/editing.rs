@@ -365,12 +365,22 @@ impl App {
         HistoryMoment(self.started.elapsed().as_millis() as u64)
     }
 
+    /// Whether the focused text is mini-notation (`--mini`) and no JavaScript.
+    pub(super) fn holds_mini_notation(&self) -> bool {
+        self.options.mini && self.scenes.current().is_score()
+    }
+
     /// Format the selected line(s) expanded best-effort to their enclosing
     /// statement root with the configured formatting rules.
     ///
     /// Applies as one undoable edit without evaluating, preserves the caret's
     /// logical line and column, and refuses syntax errors without changing text.
     pub(super) fn format_current_selection(&mut self) {
+        if self.holds_mini_notation() {
+            self.status = "cannot format: the score is mini-notation".into();
+            self.dirty_frame = true;
+            return;
+        }
         let scene_id = self.scenes.current().id;
         let source = self.scenes.current().editor.source();
         let range = self.scenes.current().editor.primary_selection().ordered();
@@ -405,7 +415,7 @@ impl App {
             return false;
         }
         let scene = self.scenes.current();
-        if scene.is_replay() {
+        if scene.is_replay() || self.holds_mini_notation() {
             return false;
         }
         let scene_id = scene.id;
@@ -673,6 +683,26 @@ mod tests {
                 .set_selection(crate::editor::Selection::caret(ByteOffset(end)))
                 .expect("place caret");
             assert!(app.nudge_slider_at_caret(-1.0), "nudge from the far edge");
+        }
+
+        /// `bd*hh` is also JavaScript, and `bd:sd` reads as a lane.
+        #[test]
+        fn mini_notation_is_not_formatted_or_stacked() {
+            use crate::app::tests::support::plain_app;
+
+            let directory = tempfile::tempdir().expect("temp dir");
+            let initial = "bd:sd*hh\nhh:cp";
+            let (mut app, _scene) = plain_app(directory.path(), "");
+            app.options.mini = true;
+            app.scenes.current_mut().editor = crate::editor::Editor::new(initial).expect("editor");
+            app.ui_settings.format.format_on_save = true;
+            app.dispatch_editor(Command::SelectAll).expect("select all");
+            assert!(!app.smart_action_offers());
+            app.dispatch_bind_action(BindAction::Format, false)
+                .expect("format");
+            assert_eq!(app.status, "cannot format: the score is mini-notation");
+            assert!(!app.format_current_for_save());
+            assert_eq!(app.editor().source(), initial);
         }
 
         #[test]

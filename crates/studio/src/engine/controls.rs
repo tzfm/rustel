@@ -701,6 +701,14 @@ mod tests {
         let zero = engine.midi_instant_for("ZeroPort", 0.0, 0.5, 48_000);
         assert!(zero.max(anchor).duration_since(zero.min(anchor)) < Duration::from_millis(1));
 
+        // An onset due now cannot go out earlier, and its time is not past.
+        engine.set_midi_offsets(MidiOffsets {
+            global_ms: -500,
+            per_port_ms: BTreeMap::from([("Maschine MK3".into(), 8)]),
+        });
+        let before = Instant::now();
+        assert!(engine.midi_instant_for("Other", 0.0, 0.1, 48_000) >= before);
+
         let cap = ScheduledPort::default();
         let sender =
             rustel_midi::MidiSender::with_port(Box::new(cap.clone()), "Maschine MK3".into());

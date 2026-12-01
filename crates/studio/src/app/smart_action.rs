@@ -744,7 +744,8 @@ impl App {
             return true;
         }
         in_slider_call(&code, caret)
-            || rustel_runtime::has_lane_stack_action(&source, from..to)
+            || (!self.holds_mini_notation()
+                && rustel_runtime::has_lane_stack_action(&source, from..to))
             || self
                 .last_recorded_sample
                 .as_deref()
@@ -766,7 +767,11 @@ impl App {
             selection.anchor.0.max(selection.head.0),
         );
         let format_options = self.ui_settings.format.options;
-        let lane_actions = rustel_runtime::lane_stack_actions(&source, from..to, &format_options);
+        let lane_actions = if self.holds_mini_notation() {
+            Vec::new()
+        } else {
+            rustel_runtime::lane_stack_actions(&source, from..to, &format_options)
+        };
         let selected_number = from < to && selected_is_number(&source, from, to);
         let lane_actions_first = from < to && !selected_number && !lane_actions.is_empty();
         let stacking_selection = lane_actions.iter().any(|action| {

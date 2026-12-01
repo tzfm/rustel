@@ -97,6 +97,7 @@ impl App {
                 Do::Reference
                     | Do::Docs
                     | Do::Find
+                    | Do::Format
                     | Do::SetPanel
                     | Do::Mixer
                     | Do::VisualsOne

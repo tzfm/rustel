@@ -94,16 +94,24 @@ fn an_update_repeats_no_log_line_of_its_note() {
 }
 
 #[test]
-fn print_after_groupmod_leaves_the_updates_out() {
+fn a_log_after_groupmod_leaves_the_updates_out() {
     on_score_thread(|| {
-        let haps = session("$: note(60).group(1).groupmod(gain(\".2 .4 .6\")).print()")
-            .query(Fraction::ZERO, Fraction::ONE)
-            .expect("query");
-        let lines = haps
-            .iter()
-            .filter(|hap| hap.has_onset() && hap.log_line().is_some())
-            .count();
-        assert_eq!(lines, 1);
+        for log in [
+            "print()",
+            "log()",
+            "logValues()",
+            "log(hap => hap.value.note + 1)",
+        ] {
+            let source = format!("$: note(60).group(1).groupmod(gain(\".2 .4 .6\")).{log}");
+            let haps = session(&source)
+                .query(Fraction::ZERO, Fraction::ONE)
+                .expect("query");
+            let lines = haps
+                .iter()
+                .filter(|hap| hap.has_onset() && hap.log_line().is_some())
+                .count();
+            assert_eq!(lines, 1, "{log}");
+        }
     });
 }
 
