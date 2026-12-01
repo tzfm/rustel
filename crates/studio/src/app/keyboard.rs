@@ -591,6 +591,7 @@ impl App {
         }
         self.note_pointer_shape_event(&terminal_event);
         self.follow_score_pointer(&terminal_event);
+        self.follow_score_keys(&terminal_event);
         // A find prompt owns the keys before Vim mappings and every editor
         // command: a typed pattern is never a motion or an edit.
         if allow_modal_keys && self.route_find_event(&terminal_event)? {
@@ -779,6 +780,96 @@ impl App {
 
     /// What the keys that actually arrive prove about this terminal,
     /// latched for the surfaces that advertise chords.
+    /// Mirror terminal keyboard events into `score_held_keys` so `keyDown`,
+    /// `_keyDown`, and `whenKey` reflect held keys live.
+    pub(super) fn follow_score_keys(&mut self, event: &Event) {
+        use crossterm::event::ModifierKeyCode;
+        use rustel_core::host_value::LEGACY_KEY_HOLD_WINDOW;
+
+        if matches!(event, Event::FocusLost) {
+            self.score_held_keys.clear();
+            return;
+        }
+        let Event::Key(key) = event else {
+            return;
+        };
+        if key.kind == KeyEventKind::Release {
+            self.score_keys_exact_release = true;
+        }
+        let exact_release = self.score_keys_exact_release || self.features.keyboard;
+        let now = Instant::now();
+        let modifier_key = match key.code {
+            KeyCode::Modifier(ModifierKeyCode::LeftControl | ModifierKeyCode::RightControl) => {
+                Some("Control")
+            }
+            KeyCode::Modifier(ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift) => {
+                Some("Shift")
+            }
+            KeyCode::Modifier(ModifierKeyCode::LeftAlt | ModifierKeyCode::RightAlt) => Some("Alt"),
+            KeyCode::Modifier(
+                ModifierKeyCode::LeftSuper
+                | ModifierKeyCode::RightSuper
+                | ModifierKeyCode::LeftMeta
+                | ModifierKeyCode::RightMeta,
+            ) => Some("Meta"),
+            _ => None,
+        };
+        if let Some(mod_name) = modifier_key {
+            if key.kind == KeyEventKind::Release {
+                self.score_held_keys.release(mod_name);
+            } else if exact_release {
+                self.score_held_keys.press(mod_name);
+            } else {
+                self.score_held_keys
+                    .pulse(mod_name, now, LEGACY_KEY_HOLD_WINDOW);
+            }
+            return;
+        }
+
+        let key_name: Option<String> = match key.code {
+            KeyCode::Char(c) => Some(c.to_string()),
+            KeyCode::Enter => Some("Enter".to_string()),
+            KeyCode::Tab | KeyCode::BackTab => Some("Tab".to_string()),
+            KeyCode::Backspace => Some("Backspace".to_string()),
+            KeyCode::Esc => Some("Escape".to_string()),
+            KeyCode::Delete => Some("Delete".to_string()),
+            KeyCode::Insert => Some("Insert".to_string()),
+            KeyCode::Up => Some("ArrowUp".to_string()),
+            KeyCode::Down => Some("ArrowDown".to_string()),
+            KeyCode::Left => Some("ArrowLeft".to_string()),
+            KeyCode::Right => Some("ArrowRight".to_string()),
+            KeyCode::Home => Some("Home".to_string()),
+            KeyCode::End => Some("End".to_string()),
+            KeyCode::PageUp => Some("PageUp".to_string()),
+            KeyCode::PageDown => Some("PageDown".to_string()),
+            KeyCode::F(n) => Some(format!("F{n}")),
+            _ => None,
+        };
+        if let Some(name) = key_name {
+            if key.kind == KeyEventKind::Release {
+                self.score_held_keys.release(&name);
+            } else {
+                if exact_release {
+                    self.score_held_keys.press(&name);
+                } else {
+                    self.score_held_keys
+                        .pulse(&name, now, LEGACY_KEY_HOLD_WINDOW);
+                }
+                for (flag, mod_name) in [
+                    (KeyModifiers::CONTROL, "Control"),
+                    (KeyModifiers::SHIFT, "Shift"),
+                    (KeyModifiers::ALT, "Alt"),
+                    (KeyModifiers::SUPER, "Meta"),
+                ] {
+                    if key.modifiers.contains(flag) {
+                        self.score_held_keys
+                            .pulse(mod_name, now, LEGACY_KEY_HOLD_WINDOW);
+                    }
+                }
+            }
+        }
+    }
+
     fn latch_keyboard_capabilities(&mut self, terminal_event: &Event) {
         // A Command chord that actually arrived is the only proof that this
         // terminal delivers ⌘ at all. The protocol handshake says the terminal

@@ -250,7 +250,14 @@ impl SampleLibrary {
     }
 
     fn names_exactly(&self, name: &str) -> bool {
-        self.custom.read().expect("custom banks").contains_key(name)
+        (name.starts_with("__sf2:")
+            && self
+                .shared
+                .custom_soundfonts
+                .read()
+                .expect("custom soundfonts")
+                .contains_key(name))
+            || self.custom.read().expect("custom banks").contains_key(name)
             || self.global.read().expect("global banks").contains_key(name)
             || self.gm.contains_key(name)
             || self.banks.read().expect("default banks").contains_key(name)

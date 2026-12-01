@@ -544,18 +544,6 @@ fn registration(
     }
 }
 
-fn passthrough<'js>(
-    ctx: Ctx<'js>,
-    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
-    _args: rquickjs::function::Rest<rquickjs::Value<'js>>,
-) -> NativeResult<'js> {
-    let (pattern, sidecar) = {
-        let wrapper = this.0.borrow();
-        (wrapper.pattern.clone(), Sidecar::of(&wrapper))
-    };
-    derive_wrapper(ctx, pattern, &[sidecar])
-}
-
 #[derive(Trace, JsLifetime)]
 struct NativeLogMapper<'js> {
     formatter: Option<rquickjs::Value<'js>>,
@@ -792,21 +780,214 @@ fn unjoin<'js>(
     )
 }
 
+fn schedule_hook_method<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+    args: rquickjs::function::Rest<rquickjs::Value<'js>>,
+    kind: rustel_core::ScheduleHookKind,
+) -> NativeResult<'js> {
+    let (receiver, mut sidecars) = {
+        let wrapper = this.0.borrow();
+        (wrapper.pattern.clone(), vec![Sidecar::of(&wrapper)])
+    };
+    let Some(function) = args.0.first().and_then(rquickjs::Value::as_function) else {
+        return derive_wrapper(ctx, receiver, &sidecars);
+    };
+    let dominant = match kind {
+        rustel_core::ScheduleHookKind::TriggerTime => false,
+        rustel_core::ScheduleHookKind::Schedule | rustel_core::ScheduleHookKind::Trigger => args
+            .0
+            .get(1)
+            .and_then(rquickjs::Value::as_bool)
+            .unwrap_or(false),
+    };
+    let (id, sidecar) = bridge_callable(&ctx, function.clone())?;
+    sidecars.push(sidecar);
+    let hook = rustel_core::ScheduleHook {
+        callback: id,
+        kind,
+        dominant,
+    };
+    derive_wrapper(ctx, receiver.with_schedule_hook(hook), &sidecars)
+}
+
+fn key_down_now<'js>(
+    ctx: Ctx<'js>,
+    args: rquickjs::function::Rest<rquickjs::Value<'js>>,
+    settings: &rustel_core::settings::RuntimeSettings,
+) -> rquickjs::Result<bool> {
+    let Some(first) = args.0.first() else {
+        return Ok(false);
+    };
+    let (value, _) = materialize_js_value(&ctx, first)?;
+    Ok(settings.with(|| rustel_core::settings::is_key_chord_down(&value)))
+}
+
+const DEFAULT_MQTT_HOST: &str = "mqtt://127.0.0.1:1883";
+const DEFAULT_ROBOT_ADDRESS: &str = "ws://192.168.8.248:9001/mqtt";
+
+fn optional_mqtt_string<'js>(
+    ctx: &Ctx<'js>,
+    value: Option<&rquickjs::Value<'js>>,
+) -> rquickjs::Result<Option<String>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(
+        rquickjs::Coerced::<String>::from_js(ctx, value.clone())?.0,
+    ))
+}
+
+#[derive(Clone)]
+struct MqttConfig {
+    host: String,
+    topic: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+    client: Option<String>,
+    latency: f64,
+    add_meta: bool,
+}
+
+fn attach_mqtt_route(receiver: rustel_core::Pattern, config: MqttConfig) -> rustel_core::Pattern {
+    receiver.fmap(move |value: &Value| {
+        let mut entries: Vec<(String, Value)> = match value.as_object() {
+            Some(map) => map.iter().map(|(k, v)| (k.to_owned(), v.clone())).collect(),
+            None => vec![("__mqttRaw".to_owned(), value.clone())],
+        };
+        let mut set_field = |key: &str, val: Value| {
+            if let Some(existing) = entries.iter_mut().find(|(k, _)| k == key) {
+                existing.1 = val;
+            } else {
+                entries.push((key.to_owned(), val));
+            }
+        };
+        set_field("__mqttHost", Value::Str(config.host.clone().into()));
+        if let Some(topic) = &config.topic {
+            set_field("__mqttTopic", Value::Str(topic.clone().into()));
+        }
+        if let Some(username) = &config.username {
+            set_field("__mqttUser", Value::Str(username.clone().into()));
+        }
+        if let Some(password) = &config.password {
+            set_field("__mqttPass", Value::Str(password.clone().into()));
+        }
+        if let Some(client) = &config.client {
+            set_field("__mqttClient", Value::Str(client.clone().into()));
+        }
+        if config.latency != 0.0 {
+            set_field("__mqttLatency", Value::F64(config.latency));
+        }
+        set_field("__mqttAddMeta", Value::Bool(config.add_meta));
+        Value::object(entries)
+    })
+}
+
+fn mqtt_method<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+    args: rquickjs::function::Rest<rquickjs::Value<'js>>,
+) -> NativeResult<'js> {
+    let (receiver, sidecar) = {
+        let wrapper = this.0.borrow();
+        (wrapper.pattern.clone(), Sidecar::of(&wrapper))
+    };
+    let username = optional_mqtt_string(&ctx, args.0.first())?.filter(|s| !s.is_empty());
+    let password = optional_mqtt_string(&ctx, args.0.get(1))?;
+    let topic = optional_mqtt_string(&ctx, args.0.get(2))?.filter(|s| !s.is_empty());
+    let host = optional_mqtt_string(&ctx, args.0.get(3))?
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_MQTT_HOST.to_owned());
+    let client = optional_mqtt_string(&ctx, args.0.get(4))?.filter(|s| !s.is_empty());
+    let latency = args
+        .0
+        .get(5)
+        .and_then(rquickjs::Value::as_number)
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.0);
+    let add_meta = args
+        .0
+        .get(6)
+        .and_then(rquickjs::Value::as_bool)
+        .unwrap_or(true);
+    let pattern = attach_mqtt_route(
+        receiver,
+        MqttConfig {
+            host,
+            topic,
+            username,
+            password,
+            client,
+            latency,
+            add_meta,
+        },
+    );
+    derive_wrapper(ctx, pattern, &[sidecar])
+}
+
+fn robot_method<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+    args: rquickjs::function::Rest<rquickjs::Value<'js>>,
+) -> NativeResult<'js> {
+    let (receiver, sidecar) = {
+        let wrapper = this.0.borrow();
+        (wrapper.pattern.clone(), Sidecar::of(&wrapper))
+    };
+    let robot_id =
+        optional_mqtt_string(&ctx, args.0.first())?.unwrap_or_else(|| "undefined".to_owned());
+    let host = optional_mqtt_string(&ctx, args.0.get(1))?
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_ROBOT_ADDRESS.to_owned());
+    let pattern = attach_mqtt_route(
+        receiver,
+        MqttConfig {
+            host,
+            topic: Some(format!("/move/{robot_id}")),
+            username: None,
+            password: None,
+            client: None,
+            latency: 0.0,
+            add_meta: true,
+        },
+    );
+    derive_wrapper(ctx, pattern, &[sidecar])
+}
+
 pub(super) fn install<'js>(
     runtime: &JsRuntime,
     ctx: &Ctx<'js>,
     proto: &rquickjs::Object<'js>,
     globals: &rquickjs::Object<'js>,
 ) -> Result<(), String> {
-    for name in ["onSchedule", "onTrigger"] {
+    for (name, kind) in [
+        ("onSchedule", rustel_core::ScheduleHookKind::Schedule),
+        ("onTrigger", rustel_core::ScheduleHookKind::Trigger),
+    ] {
+        let function = Function::new(ctx.clone(), move |ctx, this, args| {
+            schedule_hook_method(ctx, this, args, kind)
+        });
         define_method(
             proto,
             name,
-            Function::new(ctx.clone(), passthrough).map_err(|error| error.to_string())?,
+            function.map_err(|error| error.to_string())?,
             "",
             1,
         )?;
     }
+    let key_settings = runtime.core_settings.clone();
+    let key_down_global = Function::new(ctx.clone(), move |ctx, args| {
+        key_down_now(ctx, args, &key_settings)
+    })
+    .map_err(|error| error.to_string())?;
+    configure_function(&key_down_global, "_keyDown", 1, false)
+        .map_err(|error| error.to_string())?;
+    globals
+        .set("_keyDown", key_down_global)
+        .map_err(|error| error.to_string())?;
     for (name, values_only) in [("log", false), ("logValues", true)] {
         let function = Function::new(ctx.clone(), move |ctx, this, args| {
             log_pattern(ctx, this, args, values_only)
@@ -932,7 +1113,24 @@ pub(super) fn install<'js>(
     define_method(
         proto,
         "onTriggerTime",
-        Function::new(ctx.clone(), passthrough).map_err(|error| error.to_string())?,
+        Function::new(ctx.clone(), |ctx, this, args| {
+            schedule_hook_method(ctx, this, args, rustel_core::ScheduleHookKind::TriggerTime)
+        })
+        .map_err(|error| error.to_string())?,
+        "",
+        1,
+    )?;
+    define_method(
+        proto,
+        "mqtt",
+        Function::new(ctx.clone(), mqtt_method).map_err(|error| error.to_string())?,
+        "",
+        0,
+    )?;
+    define_method(
+        proto,
+        "robot",
+        Function::new(ctx.clone(), robot_method).map_err(|error| error.to_string())?,
         "",
         1,
     )?;

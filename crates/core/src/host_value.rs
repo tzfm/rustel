@@ -15,9 +15,11 @@ later version.
 //! the thread that plays, so the number is an atomic: a write never blocks a
 //! query, a query never blocks a write, and neither allocates.
 
+use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use crate::{Pattern, Value};
 
@@ -79,6 +81,267 @@ impl fmt::Debug for HostValue {
 pub struct Pointer {
     pub x: HostValue,
     pub y: HostValue,
+}
+
+/// Default hold duration for terminals that report key presses without
+/// distinct key-release events.
+pub const LEGACY_KEY_HOLD_WINDOW: Duration = Duration::from_millis(350);
+
+/// Live keyboard keys held in the host, read by `keyDown` and `whenKey` at
+/// query time.
+///
+/// Clones share the same table. On hosts that report key-release events
+/// (Windows console, Kitty keyboard protocol, or tests), keys stay held until
+/// released. On legacy terminals without release events, [`Self::pulse`] holds
+/// a key briefly and refreshes it on auto-repeat until [`Self::expire`] clears
+/// it.
+#[derive(Clone, Default)]
+pub struct HeldKeys(Arc<HeldKeysInner>);
+
+#[derive(Default)]
+struct HeldKeysInner {
+    /// Canonical lowercase key name -> `None` while explicitly held, or
+    /// `Some(deadline)` for a legacy terminal pulse that auto-expires.
+    keys: RwLock<BTreeMap<String, Option<Instant>>>,
+    /// Monotonic counter incremented whenever the held key set changes.
+    changes: AtomicU64,
+}
+
+/// Normalize a Strudel / MDN `KeyboardEvent.key` name into a canonical
+/// lowercase lookup key.
+pub fn normalize_key_name(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    if raw == " " {
+        return Some(" ".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(" ".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "ctrl" | "control" => "control",
+        "alt" | "option" => "alt",
+        "shift" => "shift",
+        "meta" | "cmd" | "command" | "super" | "win" => "meta",
+        "space" | "spacebar" => " ",
+        "esc" | "escape" => "escape",
+        "enter" | "return" => "enter",
+        "tab" => "tab",
+        "backspace" | "bs" => "backspace",
+        "del" | "delete" => "delete",
+        "up" | "arrowup" => "arrowup",
+        "down" | "arrowdown" => "arrowdown",
+        "left" | "arrowleft" => "arrowleft",
+        "right" | "arrowright" => "arrowright",
+        "home" => "home",
+        "end" => "end",
+        "pageup" => "pageup",
+        "pagedown" => "pagedown",
+        "insert" | "ins" => "insert",
+        other => other,
+    };
+    Some(canonical.to_string())
+}
+
+/// Extract canonical key names from a `keyDown` / `whenKey` chord value.
+///
+/// Accepts a single key string (`"a"`, `"Control"`), colon-joined chord
+/// strings (`"Control:j"`), arrays (`["Control", "j"]`, including what
+/// mini-notation produces for `"Control:j"`), or numbers (`1` -> `"1"`).
+pub fn parse_key_chord(value: &Value) -> Vec<String> {
+    fn push_str(raw: &str, out: &mut Vec<String>) {
+        if raw == ":" {
+            out.push(":".to_string());
+            return;
+        }
+        if raw.contains(':') {
+            for part in raw.split(':') {
+                if let Some(key) = normalize_key_name(part) {
+                    out.push(key);
+                }
+            }
+        } else if let Some(key) = normalize_key_name(raw) {
+            out.push(key);
+        }
+    }
+
+    fn collect(value: &Value, out: &mut Vec<String>, depth: u8) {
+        if depth > 4 || out.len() >= 16 {
+            return;
+        }
+        match value {
+            Value::Str(text) => push_str(text, out),
+            Value::List(items) => {
+                for item in items.iter() {
+                    collect(item, out, depth + 1);
+                }
+            }
+            Value::F64(n) if n.is_finite() => {
+                if n.fract() == 0.0 && n.abs() < 1e15 {
+                    out.push(format!("{}", *n as i64));
+                } else {
+                    out.push(n.to_string());
+                }
+            }
+            Value::Null | Value::Undefined | Value::Bool(_) => {}
+            other => push_str(&other.show(), out),
+        }
+    }
+
+    let mut out = Vec::new();
+    collect(value, &mut out, 0);
+    out
+}
+
+impl HeldKeys {
+    /// Mark `key` as held until explicitly released.
+    pub fn press(&self, key: &str) {
+        let Some(name) = normalize_key_name(key) else {
+            return;
+        };
+        let mut keys = self
+            .0
+            .keys
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = match keys.get_mut(&name) {
+            Some(slot) => {
+                if slot.is_some() {
+                    *slot = None;
+                }
+                false
+            }
+            None => {
+                keys.insert(name, None);
+                true
+            }
+        };
+        if changed {
+            self.0.changes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Mark `key` as held temporarily until `now + duration` (used when the
+    /// host terminal does not deliver key-release events).
+    pub fn pulse(&self, key: &str, now: Instant, duration: Duration) {
+        let Some(name) = normalize_key_name(key) else {
+            return;
+        };
+        let deadline = now + duration;
+        let mut keys = self
+            .0
+            .keys
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = match keys.get_mut(&name) {
+            Some(slot) => {
+                if slot.is_some() {
+                    *slot = Some(deadline);
+                }
+                false
+            }
+            None => {
+                keys.insert(name, Some(deadline));
+                true
+            }
+        };
+        if changed {
+            self.0.changes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Release `key`.
+    pub fn release(&self, key: &str) {
+        let Some(name) = normalize_key_name(key) else {
+            return;
+        };
+        let mut keys = self
+            .0
+            .keys
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if keys.remove(&name).is_some() {
+            self.0.changes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Release every currently held key (for example on window focus loss).
+    pub fn clear(&self) {
+        let mut keys = self
+            .0
+            .keys
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !keys.is_empty() {
+            keys.clear();
+            self.0.changes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Drop any legacy pulsed keys whose hold deadline has passed at `now`.
+    pub fn expire(&self, now: Instant) -> bool {
+        let mut keys = self
+            .0
+            .keys
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = keys.len();
+        keys.retain(|_, deadline| deadline.is_none_or(|until| now < until));
+        let changed = keys.len() != before;
+        if changed {
+            self.0.changes.fetch_add(1, Ordering::Relaxed);
+        }
+        changed
+    }
+
+    /// How many updates changed the held key set.
+    pub fn changes(&self) -> u64 {
+        self.0.changes.load(Ordering::Relaxed)
+    }
+
+    /// Whether every canonical key in `chord` is currently held.
+    pub fn is_chord_down(&self, chord: &[String]) -> bool {
+        if chord.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        let keys = self
+            .0
+            .keys
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if keys.is_empty() {
+            return false;
+        }
+        chord.iter().all(|name| {
+            keys.get(name)
+                .is_some_and(|deadline| deadline.is_none_or(|until| now < until))
+        })
+    }
+
+    /// Whether every key named by `value` is currently held.
+    pub fn is_value_down(&self, value: &Value) -> bool {
+        let chord = parse_key_chord(value);
+        self.is_chord_down(&chord)
+    }
+}
+
+impl fmt::Debug for HeldKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self
+            .0
+            .keys
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        f.debug_struct("HeldKeys")
+            .field("count", &count)
+            .field("changes", &self.changes())
+            .finish()
+    }
 }
 
 #[cfg(test)]

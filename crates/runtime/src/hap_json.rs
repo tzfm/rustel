@@ -177,6 +177,10 @@ pub struct OnsetEventJson {
     /// them, so it stays out of the serialised form when empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_line: Option<String>,
+    /// True when `.onSchedule(fn, true)` or `.onTrigger(fn, true)` asked to
+    /// suppress local synth/sample audio for this onset.
+    #[serde(skip)]
+    pub(crate) suppress_local_audio: bool,
 }
 
 impl OnsetEventJson {

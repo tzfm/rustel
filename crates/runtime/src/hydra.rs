@@ -51,6 +51,7 @@ const _: () = assert!(rustel_hydra::glsl::compiles_exactly_these_easings(
 pub struct HydraUpdate {
     pub program: HydraProgram,
     pub signals: Vec<PurePattern>,
+    pub explicit_resolution: Option<(u16, u16)>,
 }
 
 impl HydraUpdate {
@@ -65,6 +66,7 @@ impl HydraUpdate {
             return Ok(Self {
                 program: HydraProgram::default(),
                 signals: Vec::new(),
+                explicit_resolution: None,
             });
         }
         let program: HydraProgram = serde_json::from_value(candidate.program())
@@ -73,6 +75,7 @@ impl HydraUpdate {
         Ok(Self {
             program,
             signals: candidate.signals().to_vec(),
+            explicit_resolution: candidate.explicit_resolution(),
         })
     }
 }
@@ -121,6 +124,7 @@ pub struct HydraBridge {
     /// uniform slots, but hydra-synth divides the spectrum by this count.
     audio_bins: usize,
     signals: Vec<PurePattern>,
+    explicit_resolution: Option<(u16, u16)>,
     next_signal: Option<Instant>,
     next_tui: Option<Instant>,
 }
@@ -145,9 +149,16 @@ impl HydraBridge {
             pending_theme_camera: None,
             audio_bins: HYDRA_DEFAULT_AUDIO_BINS,
             signals: Vec::new(),
+            explicit_resolution: None,
             next_signal: None,
             next_tui: None,
         }
+    }
+
+    /// Explicit canvas resolution set by the active score's `setResolution()`,
+    /// if any.
+    pub fn explicit_resolution(&self) -> Option<(u16, u16)> {
+        self.explicit_resolution
     }
 
     pub fn is_open(&self) -> bool {
@@ -242,6 +253,7 @@ impl HydraBridge {
         let sources = source_plan(&update.program);
         let audio_bins = configured_audio_bins(&update.program);
         self.signals = update.signals;
+        self.explicit_resolution = update.explicit_resolution;
         self.next_signal = None;
         self.host
             .apply(update.program)
@@ -652,6 +664,7 @@ mod tests {
             .apply(HydraUpdate {
                 program: camera,
                 signals: Vec::new(),
+                explicit_resolution: None,
             })
             .expect("camera program");
         assert_eq!(
@@ -667,6 +680,7 @@ mod tests {
             .apply(HydraUpdate {
                 program: HydraProgram::default(),
                 signals: Vec::new(),
+                explicit_resolution: None,
             })
             .expect("music-only program");
         assert_eq!(

@@ -14,10 +14,33 @@ later version.
 //! Most haps carry none of them, so the keys sit behind one shared pointer
 //! that a clone copies. A change copies them first.
 
-use crate::{PickLookup, Value};
+use crate::{CallbackId, PickLookup, Value};
 use std::cell::RefCell;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
+
+/// When a pattern's JavaScript schedule callback runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScheduleHookKind {
+    /// `.onSchedule(fn, dominant?)`: called when an onset is scheduled with
+    /// `(hap, time, cps)`.
+    Schedule,
+    /// `.onTrigger(fn, dominant?)`: legacy alias calling
+    /// `(hap, currentTime, cps, targetTime)`.
+    Trigger,
+    /// `.onTriggerTime(fn)`: called when playback reaches the onset's trigger
+    /// time with `(hap)`.
+    TriggerTime,
+}
+
+/// A JavaScript callback attached to a hap by `.onSchedule()`, `.onTrigger()`,
+/// or `.onTriggerTime()`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScheduleHook {
+    pub callback: CallbackId,
+    pub kind: ScheduleHookKind,
+    pub dominant: bool,
+}
 
 type MergeSlot = (Arc<Keys>, Arc<Keys>, Arc<Keys>);
 
@@ -131,6 +154,9 @@ pub(crate) struct Keys {
     pub(crate) log_line: Option<Arc<str>>,
     /// Studio theme name requested by `.theme(...)` for this hap.
     pub(crate) ui_theme: Option<Arc<str>>,
+    /// JavaScript callbacks attached by `.onSchedule()`, `.onTrigger()`, or
+    /// `.onTriggerTime()`. Stored in context so `hap.value` is never altered.
+    pub(crate) schedule_hooks: Option<Arc<[ScheduleHook]>>,
     /// Direct live slider bindings: gain, low-pass cutoff, low-pass
     /// resonance, then the direct FM route's index. Zero is unbound.
     /// These are host tokens, never score values or source-location guesses.
@@ -154,6 +180,7 @@ impl fmt::Debug for Keys {
             .field("tags", &self.tags)
             .field("log_line", &self.log_line)
             .field("ui_theme", &self.ui_theme)
+            .field("schedule_hooks", &self.schedule_hooks)
             .field("live_controls", &self.live_controls)
             .field("slider_binding", &self.slider_binding)
             .field("ui_visuals", &self.ui_visuals)
@@ -170,12 +197,40 @@ static NO_KEYS: Keys = Keys {
     tags: None,
     log_line: None,
     ui_theme: None,
+    schedule_hooks: None,
     live_controls: [0; 4],
     slider_binding: 0,
     ui_visuals: 0,
     lane: None,
     pick_lookup: None,
 };
+
+fn merge_schedule_hooks(
+    first: &Option<Arc<[ScheduleHook]>>,
+    second: &Option<Arc<[ScheduleHook]>>,
+) -> Option<Arc<[ScheduleHook]>> {
+    match (first, second) {
+        (None, None) => None,
+        (Some(a), None) => Some(Arc::clone(a)),
+        (None, Some(b)) => Some(Arc::clone(b)),
+        (Some(a), Some(b)) => {
+            if Arc::ptr_eq(a, b) || a.as_ref() == b.as_ref() {
+                return Some(Arc::clone(a));
+            }
+            const MAX_SCHEDULE_HOOKS_PER_HAP: usize = 32;
+            let mut merged =
+                Vec::with_capacity((a.len() + b.len()).min(MAX_SCHEDULE_HOOKS_PER_HAP));
+            merged.extend_from_slice(a);
+            for &hook in b.iter() {
+                if merged.len() >= MAX_SCHEDULE_HOOKS_PER_HAP {
+                    break;
+                }
+                merged.push(hook);
+            }
+            Some(Arc::from(merged))
+        }
+    }
+}
 
 fn same_pick_lookup(a: &Option<Arc<PickLookup>>, b: &Option<Arc<PickLookup>>) -> bool {
     match (a, b) {
@@ -211,9 +266,9 @@ impl ContextKeys {
 
     #[inline]
     pub(crate) fn can_intern(&self) -> bool {
-        self.0
-            .as_deref()
-            .is_none_or(|k| k.scale_definition.is_none() && k.pick_lookup.is_none())
+        self.0.as_deref().is_none_or(|k| {
+            k.scale_definition.is_none() && k.pick_lookup.is_none() && k.schedule_hooks.is_none()
+        })
     }
 
     /// Whether no key is set, so these share and own nothing.
@@ -460,6 +515,7 @@ impl ContextKeys {
                     slider_binding: 0,
                     ui_visuals: b.ui_visuals,
                     ui_theme: b.ui_theme.clone(),
+                    schedule_hooks: b.schedule_hooks.clone(),
                     lane: b.lane,
                     pick_lookup: None,
                 })
@@ -507,6 +563,7 @@ impl ContextKeys {
                     tags: a.tags.clone().or_else(|| b.tags.clone()),
                     log_line: a.log_line.clone().or_else(|| b.log_line.clone()),
                     ui_theme: a.ui_theme.clone().or_else(|| b.ui_theme.clone()),
+                    schedule_hooks: merge_schedule_hooks(&a.schedule_hooks, &b.schedule_hooks),
                     live_controls: a.live_controls,
                     slider_binding: a.slider_binding,
                     ui_visuals: a.ui_visuals | b.ui_visuals,
@@ -571,12 +628,32 @@ impl ContextKeys {
             tags: a.tags.clone().or_else(|| b.tags.clone()),
             log_line: a.log_line.clone().or_else(|| b.log_line.clone()),
             ui_theme: a.ui_theme.clone().or_else(|| b.ui_theme.clone()),
+            schedule_hooks: merge_schedule_hooks(&a.schedule_hooks, &b.schedule_hooks),
             live_controls,
             slider_binding,
             ui_visuals: a.ui_visuals | b.ui_visuals,
             lane: a.lane.or(b.lane),
             pick_lookup,
         })
+    }
+
+    pub(crate) fn append_schedule_hook(&mut self, hook: ScheduleHook) {
+        const MAX_SCHEDULE_HOOKS_PER_HAP: usize = 32;
+        let keys = self.edit();
+        match &keys.schedule_hooks {
+            None => {
+                keys.schedule_hooks = Some(Arc::from([hook]));
+            }
+            Some(existing) => {
+                if existing.len() >= MAX_SCHEDULE_HOOKS_PER_HAP {
+                    return;
+                }
+                let mut next = Vec::with_capacity(existing.len() + 1);
+                next.extend_from_slice(existing);
+                next.push(hook);
+                keys.schedule_hooks = Some(Arc::from(next));
+            }
+        }
     }
 }
 
@@ -597,6 +674,7 @@ impl Keys {
             && a.tags == b.tags
             && a.log_line == b.log_line
             && a.ui_theme == b.ui_theme
+            && a.schedule_hooks.as_deref() == b.schedule_hooks.as_deref()
             && same_pick_lookup(&a.pick_lookup, &b.pick_lookup)
     }
 
@@ -607,6 +685,7 @@ impl Keys {
             && self.tags.is_none()
             && self.log_line.is_none()
             && self.ui_theme.is_none()
+            && self.schedule_hooks.is_none()
             && self.live_controls == [0; 4]
             && self.slider_binding == 0
             && self.ui_visuals == 0
@@ -620,6 +699,7 @@ impl Keys {
             && self.ui_visuals == 0
             && self.lane.is_none()
             && self.ui_theme.is_none()
+            && self.schedule_hooks.is_none()
             && self.pick_lookup.is_none()
     }
 
@@ -631,6 +711,7 @@ impl Keys {
             && self.tags.is_none()
             && self.log_line.is_none()
             && self.ui_theme.is_none()
+            && self.schedule_hooks.is_none()
             && self.live_controls == [0; 4]
             && self.slider_binding == 0
             && self.lane.is_none()
@@ -645,6 +726,7 @@ impl Keys {
             && (self.tags.is_some() || other.tags.is_none())
             && (self.log_line.is_some() || other.log_line.is_none())
             && (self.ui_theme.is_some() || other.ui_theme.is_none())
+            && other.schedule_hooks.is_none()
             && (self.lane.is_some() || other.lane.is_none())
             && (self.ui_visuals & other.ui_visuals == other.ui_visuals)
     }

@@ -54,6 +54,8 @@ mod midi_export;
 #[cfg(feature = "midi")]
 pub mod midi_input;
 mod midi_onset;
+#[cfg(feature = "mqtt")]
+pub mod mqtt_bridge;
 #[cfg(feature = "osc")]
 pub mod osc_bridge;
 mod process_stats;
@@ -151,6 +153,8 @@ pub(crate) const MAX_PENDING_OPEN_WRITES_PER_PORT: usize = 1024;
 pub use hydra::{HydraBridge, HydraUpdate, audio_frame as hydra_audio_frame};
 #[cfg(feature = "device-audio")]
 pub use live::{LiveFileProducer, LiveProducerStep};
+#[cfg(feature = "mqtt")]
+pub use mqtt_bridge::ScoreMqttAccess;
 #[cfg(feature = "osc")]
 pub use osc_bridge::ScoreOscAccess;
 pub use process_stats::{ProcessMonitor, ProcessStats};

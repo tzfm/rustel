@@ -79,6 +79,7 @@ pub use host::{
 pub(crate) use query::*;
 
 use context_keys::ContextKeys;
+pub use context_keys::{ScheduleHook, ScheduleHookKind};
 pub use locations::Locations;
 pub use print::PrintFormat;
 use rustel_fraction::Fraction;
@@ -2641,6 +2642,7 @@ pub(crate) enum Node {
     FilterHaps(Box<(Pattern, HapPredicate)>),
     FilterHapsJs(Box<(Pattern, CallbackId)>),
     FilterWhenJs(Box<(Pattern, CallbackId)>),
+    ScheduleHookJs(Box<(Pattern, ScheduleHook)>),
     SortHapsByPart(Box<Pattern>),
     /// Built-in control naming map by 1-based registry id over a plain handle,
     /// avoiding closure boxing and pool locks on non-sequence patterns such as
@@ -3218,6 +3220,7 @@ fn inherited_runtime_settings_source(node: &Node) -> Option<&Pattern> {
         | Node::FilterHapsJs(boxed)
         | Node::FilterWhenJs(boxed)
         | Node::FmapJs(boxed) => boxed.0.has_runtime_settings().then_some(&boxed.0),
+        Node::ScheduleHookJs(boxed) => boxed.0.has_runtime_settings().then_some(&boxed.0),
         Node::FmapNative(boxed) => boxed.0.has_runtime_settings().then_some(&boxed.0),
         Node::FilterValues(boxed) => boxed.0.has_runtime_settings().then_some(&boxed.0),
         Node::FilterHaps(boxed) => boxed.0.has_runtime_settings().then_some(&boxed.0),
@@ -6055,6 +6058,13 @@ impl Pattern {
         Pattern::of(Node::FilterWhenJs(Box::new((self.clone(), id))))
     }
 
+    /// Attach a schedule callback hook (`onSchedule`, `onTrigger`, or
+    /// `onTriggerTime`) to every hap produced by this pattern without changing
+    /// `hap.value`.
+    pub fn with_schedule_hook(&self, hook: ScheduleHook) -> Self {
+        Pattern::of(Node::ScheduleHookJs(Box::new((self.clone(), hook)))).with_steps_of(self)
+    }
+
     pub fn sort_haps_by_part_pattern(&self) -> Self {
         Pattern::of(Node::SortHapsByPart(Box::new(self.clone())))
     }
@@ -7180,6 +7190,47 @@ impl Pattern {
         })
         .with_steps(steps)
     }
+
+    /// Select between `self` and `transformed` at query time based on whether
+    /// every canonical key in `chord` is currently held in the active runtime.
+    pub fn when_key_chord(&self, chord: Vec<String>, transformed: Pattern) -> Self {
+        struct WhenKeyNode {
+            chord: Vec<String>,
+            children: Vec<Pattern>,
+        }
+
+        impl extension_node::ExtensionPatternNode for WhenKeyNode {
+            fn kind(&self) -> &'static str {
+                "core:when_key"
+            }
+
+            fn children(&self) -> &[Pattern] {
+                &self.children
+            }
+
+            fn volatile(&self) -> bool {
+                true
+            }
+
+            fn query(&self, state: &State) -> Vec<Hap> {
+                let idx = usize::from(crate::settings::is_canonical_chord_down(&self.chord));
+                self.children
+                    .get(idx)
+                    .map_or_else(Vec::new, |child| child.query(state))
+            }
+
+            fn drain_children(&mut self, out: &mut Vec<Pattern>) {
+                out.append(&mut self.children);
+            }
+        }
+
+        let steps = self.steps();
+        Pattern::extension_node(WhenKeyNode {
+            chord,
+            children: vec![self.clone(), transformed],
+        })
+        .with_steps(steps)
+    }
 }
 
 /// Carry a focus-window overflow to the next query, or mark the active query
@@ -7292,6 +7343,7 @@ fn drain_pattern_children(node: &mut Node, out: &mut Vec<Pattern>) {
         | Node::FilterHapsJs(boxed)
         | Node::FilterWhenJs(boxed)
         | Node::FmapJs(boxed) => take_child(&mut boxed.0, out),
+        Node::ScheduleHookJs(boxed) => take_child(&mut boxed.0, out),
         Node::FmapNative(boxed) => take_child(&mut boxed.0, out),
         Node::FilterValues(boxed) => take_child(&mut boxed.0, out),
         Node::FilterHaps(boxed) => take_child(&mut boxed.0, out),
@@ -7662,6 +7714,9 @@ fn compute_purity(node: &Node) -> purity::Purity {
         | Node::FilterHapsJs(boxed)
         | Node::FilterWhenJs(boxed) => {
             Purity::merge([boxed.0.purity(), Purity::with_callback(boxed.1)])
+        }
+        Node::ScheduleHookJs(boxed) => {
+            Purity::merge([boxed.0.purity(), Purity::with_callback(boxed.1.callback)])
         }
         Node::FmapJsPreservingControls(boxed) => {
             Purity::merge([boxed.0.purity(), Purity::with_callback(boxed.1)])

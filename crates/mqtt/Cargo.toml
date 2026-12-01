@@ -1,0 +1,19 @@
+[package]
+name = "rustel-mqtt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Non-blocking MQTT 3.1.1 client over TCP and WebSocket for .mqtt() and .robot()"
+
+[features]
+# Expose the in-process local MQTT 3.1.1 + WebSocket test broker to integration tests.
+test-support = []
+
+# Zero external dependencies: MQTT 3.1.1 QoS 0 framing and RFC 6455 WebSocket
+# framing live directly over std::net::TcpStream.
+[dependencies]
+
+[lints]
+workspace = true

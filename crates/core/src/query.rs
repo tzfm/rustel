@@ -7319,6 +7319,15 @@ impl Pattern {
                 output
             }
 
+            Node::ScheduleHookJs(boxed) => {
+                let (pat, hook) = (&boxed.0, boxed.1);
+                let mut output = pat.query(state);
+                for hap in &mut output {
+                    hap.append_schedule_hook(hook);
+                }
+                output
+            }
+
             Node::FilterHapsJs(boxed) => {
                 let (pat, id) = (&boxed.0, boxed.1);
                 let mut output = Vec::new();

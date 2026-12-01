@@ -148,6 +148,13 @@ impl StudioEngine {
             hydra.set_pointer(pointer.x.get(), pointer.y.get());
         }
         let now = Instant::now();
+        if self.is_playing()
+            && hydra.is_open()
+            && self.hydra_hooks_next.is_none_or(|next| now >= next)
+        {
+            self.hydra_hooks_next = Some(now + Duration::from_millis(33));
+            self.session.tick_hydra_hooks();
+        }
         if let Err(message) = hydra.tick(
             now,
             self.session.cycle_at_time(self.device_time()),

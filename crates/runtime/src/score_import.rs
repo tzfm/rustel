@@ -41,6 +41,14 @@ pub(crate) enum ImportRefusal {
     Invalid(String),
 }
 
+/// An approved script import source: either a remote URL on a trusted origin
+/// or a confined relative path (`./...`) inside `ScoreImportAccess::local_root`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ApprovedImport {
+    Remote(Url),
+    Local(String),
+}
+
 impl ScoreImportAccess {
     pub fn denied() -> Self {
         Self::default()
@@ -133,6 +141,60 @@ impl ScoreImportAccess {
             return Err("local orchestra is larger than 1024 KiB".into());
         }
         String::from_utf8(bytes).map_err(|_| "local orchestra is not UTF-8 text".into())
+    }
+
+    pub(crate) fn approve_import(&self, specifier: &str) -> Result<ApprovedImport, ImportRefusal> {
+        if specifier.starts_with("./") {
+            if self.local_root.is_none() {
+                return Err(ImportRefusal::Invalid(
+                    "relative script import is disabled without a trusted local directory"
+                        .to_owned(),
+                ));
+            }
+            let rel = std::path::Path::new(specifier);
+            if rel.is_absolute()
+                || rel
+                    .components()
+                    .any(|component| matches!(component, std::path::Component::ParentDir))
+            {
+                return Err(ImportRefusal::Invalid(
+                    "relative script import must stay inside the trusted directory".to_owned(),
+                ));
+            }
+            return Ok(ApprovedImport::Local(specifier.to_owned()));
+        }
+        self.approve(specifier).map(ApprovedImport::Remote)
+    }
+
+    pub(crate) fn read_local_script(&self, specifier: &str) -> Result<String, String> {
+        use std::io::Read;
+
+        let root = self
+            .local_root
+            .as_ref()
+            .ok_or("local script import access is not enabled")?;
+        let rel = specifier
+            .strip_prefix("./")
+            .ok_or("relative script import must begin with './'")?;
+        let path = std::path::Path::new(rel);
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err("local script is outside the trusted directory or cannot be read".into());
+        }
+        let (file, _) = root
+            .open_score_file(&root.path().join(path))
+            .map_err(|_| "local script is outside the trusted directory or cannot be read")?;
+        let mut bytes = Vec::new();
+        file.take(MAX_IMPORT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "cannot read local script")?;
+        if bytes.len() > MAX_IMPORT_BYTES {
+            return Err("local script is larger than 1024 KiB".into());
+        }
+        String::from_utf8(bytes).map_err(|_| "local script is not UTF-8 text".into())
     }
 
     pub(crate) fn approve(&self, specifier: &str) -> Result<Url, ImportRefusal> {

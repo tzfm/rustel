@@ -342,9 +342,11 @@ pub(crate) fn scalar_events(
 
 /// Whether an onset plays on local audio. `.midi()` sends a hap to MIDI in
 /// place of local audio, as on strudel.cc: a hap with a `midiport` makes no
-/// sound here, also when it has no MIDI message to send.
+/// sound here, also when it has no MIDI message to send. A dominant
+/// `.onSchedule(fn, true)` / `.onTrigger(fn, true)` callback also suppresses
+/// local audio.
 pub(crate) fn plays_locally(onset: &OnsetEventJson) -> bool {
-    crate::midi_onset::midi_route(onset).is_none()
+    !onset.suppress_local_audio && crate::midi_onset::midi_route(onset).is_none()
 }
 
 /// Whether an onset falls before the first frame of a render, as the first
@@ -2052,6 +2054,7 @@ mod stretch_chain_tests {
                 value_show: String::new(),
                 non_finite_pitch: None,
                 log_line: None,
+                suppress_local_audio: false,
             }];
             let ordered = super::musical_order(&onsets, rate);
             let stop = super::RenderStop::default();
@@ -2557,6 +2560,7 @@ mod tests {
             value_show: String::new(),
             non_finite_pitch: None,
             log_line: None,
+            suppress_local_audio: false,
         }
     }
 

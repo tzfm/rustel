@@ -19,6 +19,11 @@ impl Session {
         self.osc_handed_out.note(generation, target_time);
     }
 
+    #[cfg(all(feature = "device-audio", feature = "mqtt"))]
+    pub fn note_mqtt_handed_out(&mut self, generation: u64, target_time: f64) {
+        self.mqtt_handed_out.note(generation, target_time);
+    }
+
     /// Tell the session that the host handed a `.serial()` write to its
     /// sender: a write of `generation` for the onset at `target_time`, in
     /// seconds on the session clock. A write in the sender cannot be
@@ -38,7 +43,10 @@ impl Session {
     ///
     /// The intents of a key press that this window is the first to place
     /// stay too: no message is out for that press.
-    #[cfg(all(feature = "device-audio", any(feature = "osc", feature = "serial")))]
+    #[cfg(all(
+        feature = "device-audio",
+        any(feature = "osc", feature = "mqtt", feature = "serial")
+    ))]
     pub(super) fn leave_out_handed_out_intents(
         &mut self,
         sample_rate: u32,
@@ -48,6 +56,10 @@ impl Session {
         #[cfg(feature = "osc")]
         {
             staged |= !self.pending_osc.is_empty();
+        }
+        #[cfg(feature = "mqtt")]
+        {
+            staged |= !self.pending_mqtt.is_empty();
         }
         #[cfg(feature = "serial")]
         {
@@ -68,6 +80,14 @@ impl Session {
         {
             let handed_out = &self.osc_handed_out;
             self.pending_osc.retain(|(_, intent)| {
+                new_presses.contains(&intent.onset_id)
+                    || !handed_out.stands_for(intent.generation, intent.target_time, sample_rate)
+            });
+        }
+        #[cfg(feature = "mqtt")]
+        {
+            let handed_out = &self.mqtt_handed_out;
+            self.pending_mqtt.retain(|(_, intent)| {
                 new_presses.contains(&intent.onset_id)
                     || !handed_out.stands_for(intent.generation, intent.target_time, sample_rate)
             });
@@ -345,9 +365,75 @@ impl Session {
         }
     }
 
-    /// Whether an onset goes out on a MIDI, OSC or serial route the way
-    /// [`Self::has_pending_external_output`] counts it: a MIDI intent with a
-    /// planned message, an approved OSC destination, or a serial write.
+    #[cfg(feature = "mqtt")]
+    pub fn take_pending_mqtt(&mut self) -> Vec<(f64, crate::mqtt_bridge::MqttOnset)> {
+        std::mem::take(&mut self.pending_mqtt)
+    }
+
+    #[cfg(feature = "mqtt")]
+    pub(super) fn collect_pending_mqtt(&mut self, onsets: &[OnsetEventJson], now: f64, cps: f64) {
+        self.pending_mqtt.clear();
+        let mut refused = Vec::new();
+        let mut retained_bytes = 0usize;
+        let mut route_attempts = 0usize;
+        let mut output_limited = false;
+        for onset in onsets {
+            let Some(host_url) = crate::mqtt_bridge::mqtt_route(onset) else {
+                continue;
+            };
+            route_attempts += 1;
+            if route_attempts > MAX_MQTT_ROUTE_ATTEMPTS_PER_PASS {
+                output_limited = true;
+                break;
+            }
+            if self.reported_mqtt_refusals.iter().any(|k| k == host_url) {
+                continue;
+            }
+            match self.config.score_mqtt_access.approve(host_url) {
+                Ok(endpoint) => {
+                    let Some(intent) = crate::mqtt_bridge::mqtt_onset(onset, endpoint, cps) else {
+                        continue;
+                    };
+                    if self.pending_mqtt.len() == MAX_MQTT_INTENTS_PER_PASS {
+                        output_limited = true;
+                        break;
+                    }
+                    let Some(next_bytes) = retained_bytes.checked_add(intent.owned_bytes()) else {
+                        output_limited = true;
+                        break;
+                    };
+                    if next_bytes > MAX_MQTT_BYTES_PER_PASS {
+                        output_limited = true;
+                        break;
+                    }
+                    retained_bytes = next_bytes;
+                    self.pending_mqtt.push((intent.target_time - now, intent));
+                }
+                Err(message) => {
+                    if self.reported_mqtt_refusals.len() < MAX_PENDING_SESSION_DIAGNOSTICS {
+                        self.reported_mqtt_refusals.push(host_url.to_owned());
+                        refused.push(message);
+                    }
+                }
+            }
+        }
+        if output_limited && !self.mqtt_output_limit_reported {
+            self.mqtt_output_limit_reported = true;
+            refused.push(format!(
+                "MQTT output exceeded the per-pass limit of {MAX_MQTT_ROUTE_ATTEMPTS_PER_PASS} routed onsets, {MAX_MQTT_INTENTS_PER_PASS} messages, or {MAX_MQTT_BYTES_PER_PASS} bytes"
+            ));
+        }
+        for message in refused {
+            self.report_diagnostic(
+                "mqtt-refused",
+                message.clone(),
+                serde_json::json!({ "mqtt_refused": { "message": message } }),
+            );
+        }
+    }
+
+    /// Whether an onset goes out on a MIDI, OSC, MQTT or serial route the way
+    /// [`Self::has_pending_external_output`] counts it.
     #[cfg(feature = "device-audio")]
     pub(super) fn sends_externally(&self, onset: &OnsetEventJson) -> bool {
         #[cfg(feature = "midi")]
@@ -370,13 +456,22 @@ impl Session {
         {
             return true;
         }
+        #[cfg(feature = "mqtt")]
+        if let Some(host_url) = crate::mqtt_bridge::mqtt_route(onset)
+            && let Ok(endpoint) = self.config.score_mqtt_access.approve(host_url)
+            && crate::mqtt_bridge::mqtt_onset(onset, endpoint, self.config.cps).is_some()
+        {
+            return true;
+        }
         #[cfg(feature = "serial")]
         if crate::serial_bridge::serial_route(onset).is_some()
             && crate::serial_bridge::serial_onset(onset).is_some()
         {
             return true;
         }
-        let _ = onset;
+        if onset.suppress_local_audio {
+            return true;
+        }
         false
     }
 
@@ -398,11 +493,15 @@ impl Session {
         if !self.pending_osc.is_empty() {
             return true;
         }
+        #[cfg(feature = "mqtt")]
+        if !self.pending_mqtt.is_empty() {
+            return true;
+        }
         false
     }
 
     /// Accepted intents from this pass, not route names or stale queue totals.
-    /// The underlying MIDI/OSC/serial collectors already bound these vectors.
+    /// The underlying MIDI/OSC/MQTT/serial collectors already bound these vectors.
     /// Sorting once keeps prefill accounting linearithmic even for dense mixed
     /// audio/external windows; steady conversion does not build this index.
     #[cfg(feature = "device-audio")]
@@ -419,6 +518,12 @@ impl Session {
         #[cfg(feature = "osc")]
         keys.extend(
             self.pending_osc
+                .iter()
+                .map(|(_, intent)| (intent.generation, intent.onset_id)),
+        );
+        #[cfg(feature = "mqtt")]
+        keys.extend(
+            self.pending_mqtt
                 .iter()
                 .map(|(_, intent)| (intent.generation, intent.onset_id)),
         );
@@ -521,6 +626,7 @@ mod tests {
             value_show: String::new(),
             non_finite_pitch: None,
             log_line: None,
+            suppress_local_audio: false,
         };
 
         session.collect_pending_osc(&[onset.clone(), onset], 0.0, 0.5);
@@ -555,6 +661,7 @@ mod tests {
             value_show: String::new(),
             non_finite_pitch: None,
             log_line: None,
+            suppress_local_audio: false,
         };
         let oversized = onset(
             1,
@@ -599,6 +706,7 @@ mod tests {
             value_show: String::new(),
             non_finite_pitch: None,
             log_line: None,
+            suppress_local_audio: false,
         };
         let onsets = vec![onset; MAX_OSC_ROUTE_ATTEMPTS_PER_PASS + 1];
         let mut session = Session::new().expect("session");
@@ -631,6 +739,7 @@ mod tests {
             value_show: String::new(),
             non_finite_pitch: None,
             log_line: None,
+            suppress_local_audio: false,
         };
         let mut onsets = (0..=MAX_OSC_INTENTS_PER_PASS as u64)
             .map(onset)
@@ -651,6 +760,7 @@ mod tests {
             value_show: String::new(),
             non_finite_pitch: None,
             log_line: None,
+            suppress_local_audio: false,
         });
         let mut session = Session::new().expect("session");
         session.set_direct_diagnostic_logging(false);
@@ -692,6 +802,7 @@ mod tests {
                 value_show: String::new(),
                 non_finite_pitch: None,
                 log_line: None,
+                suppress_local_audio: false,
             })
             .collect::<Vec<_>>();
         let mut session = Session::new().expect("session");

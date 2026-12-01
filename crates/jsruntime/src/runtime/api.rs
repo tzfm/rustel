@@ -64,6 +64,7 @@ impl JsRuntime {
             script_may_have_run: Cell::new(true),
             lane_tagging: Cell::new(false),
             sample_duration_lookup_init: RefCell::new(None),
+            soundfont_loader_init: RefCell::new(None),
         }
     }
 
@@ -73,6 +74,104 @@ impl JsRuntime {
         if let Some(bridge) = self.bridge.get() {
             *bridge.sample_duration_lookup.borrow_mut() = lookup;
         }
+    }
+
+    /// Install or clear the host callback backing `loadSoundfont(url)`.
+    pub fn set_soundfont_loader(&self, loader: Option<Rc<SoundfontLoader>>) {
+        *self.soundfont_loader_init.borrow_mut() = loader.clone();
+        if let Some(bridge) = self.bridge.get() {
+            *bridge.soundfont_loader.borrow_mut() = loader;
+        }
+    }
+
+    /// Bind or clear the host's live held-key table backing `keyDown`,
+    /// `_keyDown`, and `whenKey`.
+    pub fn set_held_keys(&self, keys: Option<rustel_core::host_value::HeldKeys>) {
+        self.core_settings.with(|| {
+            rustel_core::settings::set_held_keys(keys);
+        });
+    }
+
+    /// Invoke any user-assigned Hydra `update` / `afterUpdate` render-loop
+    /// hooks under `EffectPolicy::NONE` and `budget`.
+    #[cfg(feature = "hydra")]
+    pub fn run_hydra_hooks(&self, budget: std::time::Duration) -> Vec<String> {
+        crate::install::run_hydra_hooks(self, budget)
+    }
+
+    /// Invoke `.onSchedule()`, `.onTrigger()`, or `.onTriggerTime()` callbacks
+    /// for one accepted onset under `EffectPolicy::NONE` and a strict per-hook
+    /// wall-clock deadline.
+    ///
+    /// Exceptions and budget overruns are returned as diagnostic messages
+    /// rather than failing playback. Any `console.log()` / `logger()` lines
+    /// emitted by callbacks remain in the runtime's log buffer for the caller
+    /// to drain.
+    pub fn invoke_schedule_hooks(
+        &self,
+        hooks: &[rustel_core::ScheduleHook],
+        hap: &Hap,
+        target_time: f64,
+        current_time: f64,
+        cps: f64,
+        per_hook_budget: std::time::Duration,
+    ) -> Vec<String> {
+        if hooks.is_empty() || self.realm.get().is_none() {
+            return Vec::new();
+        }
+        let _settings = self.core_settings.bind();
+        let previous_policy = self.replace_effect_policy(EffectPolicy::NONE);
+        let scope = match QueryScope::push_active_native(self) {
+            Ok(scope) => scope,
+            Err(_) => {
+                self.replace_effect_policy(previous_policy);
+                return Vec::new();
+            }
+        };
+        let errors = with_ctx(self, |ctx| {
+            let frame = BridgeFrame::new(Rc::clone(self.callback_ids()));
+            let _bridge = BridgeScope::push(&frame);
+            let mut errors = Vec::new();
+            let js_hap = match callback_hap(&ctx, hap) {
+                Ok(value) => value,
+                Err(error) => {
+                    errors.push(format!("schedule hook hap conversion failed: {error}"));
+                    return errors;
+                }
+            };
+            let bridge = self.bridge();
+            let prev_deadline = bridge.deadline.get();
+            let prev_interrupted = bridge.interrupted.get();
+            for &hook in hooks {
+                bridge
+                    .deadline
+                    .set(Some(std::time::Instant::now() + per_hook_budget));
+                bridge.interrupted.set(false);
+                let result = Self::with_callback(&ctx, hook.callback, |function| {
+                    let call_result: rquickjs::Result<()> = match hook.kind {
+                        rustel_core::ScheduleHookKind::Schedule => {
+                            function.call((js_hap.clone(), target_time, cps))
+                        }
+                        rustel_core::ScheduleHookKind::Trigger => {
+                            function.call((js_hap.clone(), current_time, cps, target_time))
+                        }
+                        rustel_core::ScheduleHookKind::TriggerTime => {
+                            function.call((js_hap.clone(),))
+                        }
+                    };
+                    call_result.map_err(|error| describe_js_error(&ctx, error))
+                });
+                bridge.deadline.set(prev_deadline);
+                bridge.interrupted.set(prev_interrupted);
+                if let Err(message) = result {
+                    errors.push(message);
+                }
+            }
+            errors
+        });
+        drop(scope);
+        self.replace_effect_policy(previous_policy);
+        errors
     }
 
     /// Enable or disable attaching lane ids to haps produced by subsequent
@@ -107,6 +206,7 @@ impl JsRuntime {
             sample_duration_lookup: Rc::new(RefCell::new(
                 self.sample_duration_lookup_init.borrow().clone(),
             )),
+            soundfont_loader: Rc::new(RefCell::new(self.soundfont_loader_init.borrow().clone())),
         })
     }
 
@@ -119,7 +219,7 @@ impl JsRuntime {
     }
 
     /// Replace the effect policy without initializing the QuickJS bridge.
-    pub(super) fn replace_effect_policy(&self, policy: EffectPolicy) -> EffectPolicy {
+    pub(crate) fn replace_effect_policy(&self, policy: EffectPolicy) -> EffectPolicy {
         let previous = self.effect_policy_init.replace(policy);
         match self.bridge.get() {
             Some(bridge) => bridge.effect_policy.replace(policy),

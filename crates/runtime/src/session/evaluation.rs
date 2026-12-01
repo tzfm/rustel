@@ -86,6 +86,9 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::Evaluation);
         self.claim_core_settings();
+        if source.contains("loadSoundfont") {
+            self.ensure_sample_library_for_soundfont();
+        }
         self.ensure_bindings()?;
         // Before it runs: what a setup defines before a later throw stays
         // defined, helpers that set `n` included.
@@ -180,7 +183,7 @@ impl Session {
         cancellation: Option<&AtomicBool>,
         scope: ImportScope,
     ) -> Result<(), RuntimeError> {
-        use crate::score_import::ImportRefusal;
+        use crate::score_import::{ApprovedImport, ImportRefusal};
 
         if !source.contains("import") {
             if self.js.has_loaded_imports() {
@@ -193,17 +196,17 @@ impl Session {
         let imports = rustel_transpiler::script_imports(source)
             .into_iter()
             .map(|specifier| {
-                let url = self
+                let target = self
                     .config
                     .score_import_access
-                    .approve(&specifier)
+                    .approve_import(&specifier)
                     .map_err(|refusal| match refusal {
                         ImportRefusal::Untrusted { origin } => {
                             RuntimeError::UntrustedImport { origin }
                         }
                         ImportRefusal::Invalid(message) => RuntimeError::Message(message),
                     })?;
-                Ok((specifier, url))
+                Ok((specifier, target))
             })
             .collect::<Result<Vec<_>, RuntimeError>>()?;
         let named: Vec<String> = match scope {
@@ -211,7 +214,7 @@ impl Session {
             // Setup code defines names for every score.
             ImportScope::Shared => Vec::new(),
         };
-        for (position, (specifier, url)) in imports.into_iter().enumerate() {
+        for (position, (specifier, target)) in imports.into_iter().enumerate() {
             if self.js.import_loaded(&specifier) {
                 if scope == ImportScope::Shared {
                     self.js.share_import(&specifier);
@@ -224,11 +227,25 @@ impl Session {
             if let Some(error) = self.import_errors.get(&specifier) {
                 return Err(RuntimeError::Js(error.to_string()));
             }
-            let failed = |error: String| RuntimeError::Message(format!("import {url}: {error}"));
+            let label = match &target {
+                ApprovedImport::Remote(url) => url.to_string(),
+                ApprovedImport::Local(path) => path.clone(),
+            };
+            let failed = |error: String| RuntimeError::Message(format!("import {label}: {error}"));
             let text = match self.import_sources.get(&specifier) {
                 Some(text) => text.clone(),
                 None => {
-                    let text: Arc<str> = crate::score_import::fetch(&url).map_err(failed)?.into();
+                    let text: Arc<str> = match &target {
+                        ApprovedImport::Remote(url) => {
+                            crate::score_import::fetch(url).map_err(failed)?.into()
+                        }
+                        ApprovedImport::Local(path) => self
+                            .config
+                            .score_import_access
+                            .read_local_script(path)
+                            .map_err(failed)?
+                            .into(),
+                    };
                     self.import_sources.insert(specifier.clone(), text.clone());
                     text
                 }
@@ -254,7 +271,7 @@ impl Session {
                     // A script can record its own first run. A second run
                     // would then skip the part that failed and report
                     // nothing, so this realm keeps the failure.
-                    let message = format!("import {url}: {message}");
+                    let message = format!("import {label}: {message}");
                     self.import_errors
                         .insert(specifier, Arc::from(message.as_str()));
                     return Err(RuntimeError::Js(message));
@@ -679,6 +696,9 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::Evaluation);
         self.claim_core_settings();
+        if source.contains("loadSoundfont") {
+            self.ensure_sample_library_for_soundfont();
+        }
         // The score surface installs when JavaScript first runs: a score the
         // native tier evaluates needs none.
         self.js.set_cps(self.scheduler.cps());
@@ -1585,6 +1605,11 @@ impl Session {
                 self.reported_osc_refusals.clear();
                 self.osc_output_limit_reported = false;
             }
+            #[cfg(feature = "mqtt")]
+            {
+                self.reported_mqtt_refusals.clear();
+                self.mqtt_output_limit_reported = false;
+            }
         }
         // One handle of the text serves the replay of this session and the
         // memo of the next native build of it.
@@ -1975,6 +2000,9 @@ impl Session {
                     non_finite_pitch: None,
                     ui_visuals: hap.ui_visuals_context(),
                     log_line: None,
+                    suppress_local_audio: hap
+                        .schedule_hooks()
+                        .is_some_and(|hooks| hooks.iter().any(|h| h.dominant)),
                 };
                 // A hap sent to MIDI has no native voice to refuse.
                 if !crate::render::plays_locally(&onset) {

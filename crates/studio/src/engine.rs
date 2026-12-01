@@ -1295,6 +1295,10 @@ pub struct StudioEngine {
     osc_sender: Option<rustel_osc::OscSender>,
     #[cfg(feature = "osc")]
     osc_open_failed: bool,
+    #[cfg(feature = "mqtt")]
+    mqtt_output: Option<rustel_mqtt::MqttOutput>,
+    #[cfg(feature = "mqtt")]
+    mqtt_open_failed: bool,
     /// The ports `.midi()` writes to, opened on the first onset that names
     /// one, and the clock that maps device seconds to the wall for them.
     midi_outputs: rustel_runtime::midi_bridge::MidiOutputs,
@@ -1311,6 +1315,8 @@ pub struct StudioEngine {
     /// Presses taken by every score-opened keyboard, last time the
     /// producer looked. Watched for a change: see `hear_midi_keys_now`.
     midi_keys_seen: u64,
+    /// Host keyboard held-key change counter last seen by `hear_held_keys_now`.
+    held_keys_seen: u64,
     midi_clock: rustel_runtime::midi_bridge::MidiClock,
     /// Where each key's queued note-offs were stamped: drift the clock slew
     /// absorbs over a whole note would otherwise sort the next note-on before
@@ -1489,6 +1495,9 @@ pub struct StudioEngine {
     /// How large a frame the terminal will read, waiting for the next turn.
     #[cfg(feature = "hydra")]
     hydra_frame_size: Option<rustel_runtime::hydra::HydraFrameRequest>,
+    /// Earliest instant at which Hydra `update` / `afterUpdate` JS hooks may run next.
+    #[cfg(feature = "hydra")]
+    hydra_hooks_next: Option<Instant>,
     /// A launch waiting for its cycle line, and what came of the last one.
     pending_launch: Option<PendingLaunch>,
     /// Sounds followed while they load: see [`LoadState`].
@@ -1870,12 +1879,17 @@ impl StudioEngine {
             osc_sender: None,
             #[cfg(feature = "osc")]
             osc_open_failed: false,
+            #[cfg(feature = "mqtt")]
+            mqtt_output: None,
+            #[cfg(feature = "mqtt")]
+            mqtt_open_failed: false,
             midi_outputs: rustel_runtime::midi_bridge::MidiOutputs::new(),
             midi_inputs: None,
             midi_enabled: super::devices::MidiEnablement::default(),
             midi_offsets: rustel_runtime::midi_bridge::MidiOffsets::default(),
             midi_disabled_reported: std::collections::BTreeSet::new(),
             midi_keys_seen: 0,
+            held_keys_seen: 0,
             midi_clock: rustel_runtime::midi_bridge::MidiClock::new(),
             midi_note_order: rustel_runtime::midi_bridge::NoteOrdering::new(),
             midi_report: rustel_midi::MidiReport::default(),
@@ -1939,6 +1953,8 @@ impl StudioEngine {
             hydra_theme: None,
             #[cfg(feature = "hydra")]
             hydra_frame_size: None,
+            #[cfg(feature = "hydra")]
+            hydra_hooks_next: None,
             pending_launch: None,
             load: LoadState::default(),
             launch_outcome: None,
@@ -2255,6 +2271,11 @@ impl StudioEngine {
         // has one owner.
         self.open_score_midi_inputs();
         self.hear_midi_keys_now();
+        self.hear_held_keys_now();
+        if let Some(live) = self.live.as_ref() {
+            self.session
+                .flush_due_trigger_hooks(live.device.clock_seconds());
+        }
         emit_pending_diagnostics(&mut self.pending_diagnostics, &mut emit);
 
         if self.live.is_none() {
@@ -2492,6 +2513,7 @@ impl StudioEngine {
 
         let step_failed = step_result.is_err();
         self.send_pending_osc(device_now, step_failed);
+        self.send_pending_mqtt(device_now, step_failed);
         self.send_pending_midi(device_now, step_failed);
         self.send_pending_serial(device_now, step_failed);
         self.release_shield_hold(device_now);

@@ -977,20 +977,39 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         "method",
         "init() reads a browser element, which Rustel does not have. The input stays empty."
     ),
-    ignored!(
+    entry!(
         "setResolution",
-        "global",
-        "Studio sets the render size from the backdrop. A headless host can use initHydra({ width, height })."
+        [],
+        ["output"],
+        "Set the Hydra canvas resolution in pixels.",
+        "Sets the render width and height (clamped to 64..4096 pixels per edge and 4M total pixels) for the active Hydra sketch.",
+        [
+            param!("width", "number", "Render width in pixels."),
+            param!("height", "number", "Render height in pixels."),
+        ],
+        "setResolution(640, 360)\nosc(10).out()"
     ),
-    ignored!(
+    entry!(
         "update",
-        "global",
-        "The browser runs this function on every frame. Rustel runs no JavaScript while it draws, so the function never runs."
+        [],
+        ["clock"],
+        "Run a bounded JavaScript hook on each Hydra render tick.",
+        "Assign a function (`update = () => { ... }`) or pass one (`update(() => { ... })`) to run before each Hydra frame tick on the host thread under a strict CPU budget.",
+        [param!(
+            "func",
+            "function",
+            "Callback invoked on each Hydra tick."
+        )],
+        "let frame = 0\nupdate = () => { frame += 1 }\nosc(10).out()"
     ),
-    ignored!(
+    entry!(
         "afterUpdate",
-        "global",
-        "The browser runs this function after every frame. Rustel runs no JavaScript while it draws, so the function never runs."
+        [],
+        ["clock"],
+        "Run a bounded JavaScript hook after each Hydra render tick.",
+        "Assign a function (`afterUpdate = () => { ... }`) to run after `update` on each Hydra frame tick on the host thread under a strict CPU budget.",
+        [],
+        "let done = 0\nafterUpdate = () => { done += 1 }\nosc(10).out()"
     ),
     ignored!(
         "setFunction",

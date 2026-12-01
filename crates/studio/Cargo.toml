@@ -11,7 +11,7 @@ description = "The terminal studio behind `rustel studio`: editor, visuals, mixe
 # The complete studio. `--no-default-features` keeps the editor and live
 # playback; each feature below adds one capability back and turns on the
 # runtime feature of the same name when the runtime has one.
-default = ["extensions", "gamepad", "hydra", "video", "osc", "serial", "remote-control", "vst", "themes"]
+default = ["extensions", "gamepad", "hydra", "video", "osc", "mqtt", "serial", "remote-control", "vst", "themes"]
 extensions = ["dep:rustel-ext", "rustel-runtime/extensions"]
 gamepad = ["rustel-runtime/gamepad"]
 hydra = ["dep:rustel-hydra", "rustel-runtime/hydra", "rustel-studio-themes/hydra"]
@@ -23,6 +23,7 @@ themes = ["rustel-studio-themes/pack"]
 # `softbuffer` are the window itself, pure Rust, no GPU stack.
 video = ["rustel-runtime/video", "dep:winit", "dep:softbuffer"]
 osc = ["dep:rustel-osc", "rustel-runtime/osc"]
+mqtt = ["dep:rustel-mqtt", "rustel-runtime/mqtt"]
 serial = ["dep:rustel-serial", "rustel-runtime/serial"]
 vst = ["rustel-runtime/vst"]
 # Included in ordinary builds; enable the listener with the flag or Studio menu.
@@ -51,6 +52,7 @@ rustel-studio-themes = { git = "https://github.com/tzfm/rustel-studio-themes.git
 rustel-jsruntime = { path = "../jsruntime", default-features = false }
 rustel-midi = { path = "../midi" }
 rustel-osc = { path = "../osc", optional = true }
+rustel-mqtt = { path = "../mqtt", optional = true }
 rustel-scheduler = { path = "../scheduler" }
 rustel-smf = { path = "../smf" }
 rustel-serial = { path = "../serial", optional = true }

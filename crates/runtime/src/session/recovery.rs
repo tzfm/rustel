@@ -351,12 +351,16 @@ impl Session {
             {
                 fresh.osc_handed_out = std::mem::take(&mut self.osc_handed_out);
             }
+            #[cfg(feature = "mqtt")]
+            {
+                fresh.mqtt_handed_out = std::mem::take(&mut self.mqtt_handed_out);
+            }
             #[cfg(feature = "serial")]
             {
                 fresh.serial_handed_out = std::mem::take(&mut self.serial_handed_out);
             }
             // The keyboards stay with the bus, and their presses stay placed.
-            #[cfg(any(feature = "osc", feature = "serial"))]
+            #[cfg(any(feature = "osc", feature = "mqtt", feature = "serial"))]
             {
                 fresh.placed_presses = std::mem::take(&mut self.placed_presses);
             }

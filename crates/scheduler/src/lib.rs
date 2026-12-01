@@ -32,6 +32,29 @@ use tempo::TempoMap;
 /// evaluation; events from older generations are never delivered.
 pub type Generation = u64;
 
+/// Original `Hap` attached to a scheduler [`Event`] only when schedule hooks
+/// (`.onSchedule()`, `.onTrigger()`, `.onTriggerTime()`) are present. Never
+/// crosses onto the audio thread.
+#[derive(Clone, Debug)]
+pub struct HookHap(pub std::sync::Arc<rustel_core::Hap>);
+
+impl std::ops::Deref for HookHap {
+    type Target = rustel_core::Hap;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl PartialEq for HookHap {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+            || (self.0.whole() == other.0.whole()
+                && self.0.part() == other.0.part()
+                && self.0.value == other.0.value)
+    }
+}
+
 /// A scheduled event. Plain data - no closures, no JS handles, nothing that
 /// could pull the audio thread into a heap it must not touch.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +89,13 @@ pub struct Event {
     /// Carrying formatted text rather than the hap keeps pattern state out
     /// of the queue while letting the consumer log accepted onsets.
     pub log_line: Option<std::sync::Arc<str>>,
+    /// JavaScript callbacks attached by `.onSchedule()`, `.onTrigger()`, or
+    /// `.onTriggerTime()`. `None` for the common case of scores without hooks.
+    pub schedule_hooks: Option<std::sync::Arc<[rustel_core::ScheduleHook]>>,
+    /// Original hap cloned only when `schedule_hooks` is `Some`, so the
+    /// session thread can pass a full `Hap` to JS callbacks without carrying
+    /// pattern state for ordinary events.
+    pub hook_hap: Option<HookHap>,
 }
 
 /// One accepted scheduler onset, reduced to the plain data a UI needs.
@@ -2418,6 +2448,10 @@ impl Scheduler {
             };
             let ui_visuals = hap.ui_visuals_context();
             let log_line = hap.log_line().map(std::sync::Arc::from);
+            let schedule_hooks = hap.schedule_hooks_arc();
+            let hook_hap = schedule_hooks
+                .is_some()
+                .then(|| HookHap(std::sync::Arc::new(hap.clone())));
             self.queue.push(Event {
                 onset_id,
                 generation,
@@ -2430,6 +2464,8 @@ impl Scheduler {
                 value: hap.value,
                 ui_visuals,
                 log_line,
+                schedule_hooks,
+                hook_hap,
             });
             if let Some(profile) = profile.as_deref_mut() {
                 profile.accepted_events = profile.accepted_events.saturating_add(1);

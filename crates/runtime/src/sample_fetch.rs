@@ -838,6 +838,76 @@ pub(crate) fn fetch_manifest_with_budget(
     fetch_following_redirects(url, budget, MAX_REMOTE_MANIFEST_BYTES, "sample manifest")
 }
 
+/// Fetch one custom SoundFont 2 (`.sf2`) file under `sources` and `budget`.
+/// Every redirect stays inside `sources` and respects the same SSRF/loopback
+/// guard as sample fetches.
+pub(crate) fn fetch_soundfont_with_budget(
+    url: &str,
+    budget: &FetchBudget,
+    sources: &[crate::samples::SourceRule],
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let mut current = web_address(url)?;
+    if !sources.iter().any(|rule| rule.allows(&current)) {
+        return Err("soundfont URL is not in an allowed sample source".to_owned());
+    }
+    for redirects in 0..=5 {
+        budget.check()?;
+        let response = guarded_single_hop_get(&current, budget)?;
+        let status = response.status();
+        if (300..400).contains(&status) {
+            if redirects == 5 {
+                return Err("soundfont request followed too many redirects".to_owned());
+            }
+            let location = response
+                .header("Location")
+                .ok_or_else(|| "soundfont redirect has no Location header".to_owned())?;
+            let next = current
+                .join(location)
+                .map_err(|_| "soundfont redirect Location is invalid".to_owned())?;
+            if !matches!(next.scheme(), "http" | "https")
+                || !next.username().is_empty()
+                || next.password().is_some()
+                || !sources.iter().any(|rule| rule.allows(&next))
+            {
+                return Err("soundfont redirect leaves its allowed sources".to_owned());
+            }
+            current = next;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("soundfont server answered HTTP {status}"));
+        }
+        if response
+            .header("Content-Length")
+            .and_then(|len| len.parse::<u64>().ok())
+            .is_some_and(|len| len > max_bytes as u64)
+        {
+            return Err(format!(
+                "soundfont exceeds the {} MiB limit",
+                max_bytes >> 20
+            ));
+        }
+        let mut bytes = Vec::new();
+        budget
+            .body(response)
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("reading soundfont response: {error}"))?;
+        budget.check()?;
+        if bytes.len() > max_bytes {
+            return Err(format!(
+                "soundfont exceeds the {} MiB limit",
+                max_bytes >> 20
+            ));
+        }
+        return Ok(bytes);
+    }
+    unreachable!("soundfont redirect loop returns at its fixed bound")
+}
+
 /// Fetch one Hydra image or video through the same per-hop DNS/redirect
 /// boundary as samples. A media URL is score text too: it must not gain a
 /// second, weaker network path merely because its bytes are destined for the

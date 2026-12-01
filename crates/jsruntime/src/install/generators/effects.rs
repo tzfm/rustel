@@ -629,6 +629,66 @@ fn call_get_duration<'js>(
     }
 }
 
+fn call_load_soundfont<'js>(
+    ctx: &Ctx<'js>,
+    args: &[rquickjs::Value<'js>],
+    policy: &Cell<EffectPolicy>,
+    refusal: &RefCell<Option<String>>,
+    loader: &RefCell<Option<Rc<SoundfontLoader>>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if !policy.get().allows(EffectPolicy::SAMPLES) {
+        return Err(throw_effect_policy(
+            ctx,
+            refusal,
+            "loadSoundfont() is not allowed outside score or setup evaluation",
+        ));
+    }
+    let Some(raw) = args.first() else {
+        return rejected_with(ctx, "loadSoundfont() expects a soundfont URL or local path");
+    };
+    let url = if let Some(s) = raw.as_string() {
+        s.to_string()?
+    } else if let Some((pat, _)) = unwrap_pattern(raw) {
+        match pat.as_pure() {
+            Some(Value::Str(s)) => s.to_string(),
+            _ => {
+                return rejected_with(ctx, "loadSoundfont() expects a soundfont URL or local path");
+            }
+        }
+    } else {
+        return rejected_with(ctx, "loadSoundfont() expects a soundfont URL or local path");
+    };
+    let url = url.trim();
+    if url.is_empty() {
+        return rejected_with(
+            ctx,
+            "loadSoundfont() expects a non-empty soundfont URL or local path",
+        );
+    }
+    let callback = loader.borrow().clone();
+    let Some(callback) = callback else {
+        return rejected_with(ctx, "loadSoundfont() requires a sample library host");
+    };
+    let loaded = match callback(url) {
+        Ok(loaded) => loaded,
+        Err(message) => return rejected_with(ctx, &message),
+    };
+    let sf = rquickjs::Object::new(ctx.clone())?;
+    sf.set("__rustelSoundfontId", loaded.id)?;
+    let presets = rquickjs::Array::new(ctx.clone())?;
+    for (idx, preset) in loaded.presets.into_iter().enumerate() {
+        let header = rquickjs::Object::new(ctx.clone())?;
+        header.set("name", preset.name)?;
+        header.set("preset", preset.preset)?;
+        header.set("bank", preset.bank)?;
+        let entry = rquickjs::Object::new(ctx.clone())?;
+        entry.set("header", header)?;
+        presets.set(idx, entry)?;
+    }
+    sf.set("presets", presets)?;
+    resolved_with(ctx, sf.into_value())
+}
+
 pub(super) fn install<'js>(runtime: &JsRuntime, ctx: &Ctx<'js>) -> Result<(), String> {
     let globals = ctx.globals();
     let bridge = runtime.bridge();
@@ -701,6 +761,21 @@ pub(super) fn install<'js>(runtime: &JsRuntime, ctx: &Ctx<'js>) -> Result<(), St
         .map_err(|error| error.to_string())?;
     globals
         .set("getDur", get_duration)
+        .map_err(|error| error.to_string())?;
+
+    let sf_policy = bridge.effect_policy.clone();
+    let sf_refusal = bridge.effect_policy_refusal.clone();
+    let sf_loader = bridge.soundfont_loader.clone();
+    let load_sf = Function::new(
+        ctx.clone(),
+        hr_effect(move |ctx, args| {
+            call_load_soundfont(&ctx, &args.0, &sf_policy, &sf_refusal, &sf_loader)
+        }),
+    )
+    .map_err(|error| error.to_string())?;
+    configure_function(&load_sf, "loadSoundfont", 1, false).map_err(|error| error.to_string())?;
+    globals
+        .set("loadSoundfont", load_sf)
         .map_err(|error| error.to_string())?;
 
     let preload_transaction = bridge.effect_transaction.clone();

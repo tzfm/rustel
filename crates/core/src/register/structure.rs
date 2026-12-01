@@ -271,13 +271,13 @@ const AS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
 const WHEN_KEY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "whenKey",
     synonyms: &[],
-    summary: "Keyboard-triggered changes are unsupported in Rustel.",
-    description: "Rustel does not expose keyboard state to scores. whenKey returns the pattern unchanged without calling the supplied function.",
+    summary: "Applies a transformation while a key or key chord is held.",
+    description: "Applies `func` to the pattern while the named key or key chord is held in the host (such as Studio). Accepts single key names (\"j\", \"Space\", \"ArrowUp\"), colon chords (\"Control:j\"), or arrays ([\"Control\", \"j\"]).",
     params: &[
         crate::reference::ReferenceParam {
             name: "key",
             r#type: "string | Array",
-            description: "key or keys to listen for",
+            description: "key or chord to listen for",
         },
         crate::reference::ReferenceParam {
             name: "func",
@@ -285,7 +285,7 @@ const WHEN_KEY: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
             description: "transformation function",
         },
     ],
-    examples: &[],
+    examples: &["s(\"bd(5,8)\").whenKey(\"Control:j\", x => x.fast(2))"],
     tags: &["external_io"],
     no_autocomplete: false,
     deprecated: false,
@@ -312,14 +312,10 @@ const FILTER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
 const KEY_DOWN: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "keyDown",
     synonyms: &[],
-    summary: "Keyboard-state queries are unsupported in Rustel.",
-    description: "Rustel does not expose keyboard state to scores. Applied to a pattern, keyDown replaces each event value with false regardless of which keys are pressed.",
-    params: &[crate::reference::ReferenceParam {
-        name: "key",
-        r#type: "string | Array",
-        description: "key or keys to test",
-    }],
-    examples: &[],
+    summary: "Returns true while the named key or key chord is held.",
+    description: "Maps each key name or key chord in the pattern to true while held in the host (such as Studio) and false otherwise. Accepts single keys (\"j\", \"Space\", \"ArrowUp\"), colon chords (\"Control:j\"), or arrays ([\"Control\", \"j\"]).",
+    params: &[],
+    examples: &["keyDown(\"Control:j\").pick([s(\"bd(5,8)\"), s(\"cp(3,8)\")])"],
     tags: &["external_io"],
     no_autocomplete: false,
     deprecated: false,
@@ -504,7 +500,11 @@ pub(super) fn register(r: &mut Registry) {
         WHEN_KEY,
         3,
         false,
-        crate::native_combinator!(|_args, pat| c::when_key(&pat)),
+        super::native_transformer!(1, |args, func, pat| c::when_key(
+            &pat,
+            args.first().unwrap_or(&Value::Undefined),
+            func
+        )),
     );
 
     add_predicate_fn(
@@ -520,7 +520,7 @@ pub(super) fn register(r: &mut Registry) {
         r,
         &["keyDown"],
         KEY_DOWN,
-        2,
+        1,
         false,
         crate::native_combinator!(|_args, pat| c::key_down(&pat)),
     );

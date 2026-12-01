@@ -1514,3 +1514,78 @@ pub(super) const OSCPORT: ControlRow = ControlRow {
         origin: "rustel",
     },
 };
+
+pub(super) const MOTOR: ControlRow = ControlRow {
+    names: &["motor"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "motor",
+        synonyms: &[],
+        summary: "Selects a motor channel for MQTT robot output.",
+        description: "Sets the `motor` control field sent in `.mqtt()` or `.robot()` JSON payloads.",
+        params: &[
+            ReferenceParam {
+                name: "motor",
+                r#type: "number | string | Pattern",
+                description: "motor index or name",
+            },
+        ],
+        examples: &[
+            "motor(\"0 1\").move(\"forward\").robot('bot1', 'ws://127.0.0.1:9001/mqtt')",
+        ],
+        tags: &["external_io", "mqtt"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+};
+
+pub(super) const MOVE: ControlRow = ControlRow {
+    names: &["move"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "move",
+        synonyms: &[],
+        summary: "Sets a movement command for MQTT robot output.",
+        description: "Sets the `move` control field sent in `.mqtt()` or `.robot()` JSON payloads.",
+        params: &[
+            ReferenceParam {
+                name: "move",
+                r#type: "string | number | Pattern",
+                description: "movement command or value",
+            },
+        ],
+        examples: &[
+            "motor(1).move(\"forward stop\").robot('bot1', 'ws://127.0.0.1:9001/mqtt')",
+        ],
+        tags: &["external_io", "mqtt"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+};
+
+pub(super) const TOPIC: ControlRow = ControlRow {
+    names: &["topic"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "topic",
+        synonyms: &[],
+        summary: "Sets the per-event MQTT publish topic.",
+        description: "Used by `.mqtt()` when no explicit topic argument is supplied. Leading `/` is added automatically when absent.",
+        params: &[
+            ReferenceParam {
+                name: "topic",
+                r#type: "string | Pattern",
+                description: "MQTT topic name or path segments",
+            },
+        ],
+        examples: &[
+            "note(\"c3 e3\").topic('synth/lead').mqtt(undefined, undefined, undefined, 'mqtt://127.0.0.1:1883')",
+        ],
+        tags: &["external_io", "mqtt"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+};

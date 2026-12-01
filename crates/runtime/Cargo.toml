@@ -14,7 +14,7 @@ description = "Native host library behind the rustel command and studio: Session
 # explicitly with `--no-default-features` and adds back only the capabilities
 # it needs. Internal benchmark instrumentation remains opt-in even for the
 # complete product.
-default = ["mp3-export", "extensions", "opus", "osc", "serial", "hydra", "video", "gamepad", "vst"]
+default = ["mp3-export", "extensions", "opus", "osc", "mqtt", "serial", "hydra", "video", "gamepad", "vst"]
 # Recording and replaying a live-coding set (`session_log`). The rustel
 # command and the studio record; a host that records nothing leaves it out.
 session-log = []
@@ -30,7 +30,7 @@ device-audio = ["rustel-audio/device-audio"]
 callback-census = ["rustel-core/callback-census", "rustel-scheduler/callback-census"]
 # Test hooks and fixtures for integration tests in other crates: inert
 # unless a test installs them. Never part of a product build.
-test-support = []
+test-support = ["rustel-mqtt?/test-support"]
 # Serial output. A minimal/headless build may omit its platform stack.
 serial = ["dep:rustel-serial"]
 # MIDI output. A minimal/headless build may omit its platform MIDI stack.
@@ -40,6 +40,8 @@ midi = ["rustel-midi/device", "dep:midir", "dep:coremidi", "dep:objc2-core-found
 gamepad = ["dep:gilrs", "dep:log", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-game-controller"]
 # OSC output. Pure UDP with no dependencies of its own.
 osc = ["dep:rustel-osc"]
+# MQTT 3.1.1 output over TCP and WebSocket with no dependencies of its own.
+mqtt = ["dep:rustel-mqtt"]
 # VST3 plugins for `.vst()`. The host loads native plugin code from the VST3
 # folders, so a host that must not do this leaves the feature out.
 vst = ["dep:rustel-vst3"]
@@ -150,6 +152,7 @@ gilrs = { version = "0.11", optional = true, default-features = false, features 
 log = { version = "0.4", optional = true }
 
 rustel-osc = { path = "../osc", optional = true }
+rustel-mqtt = { path = "../mqtt", optional = true }
 rustel-vst3 = { path = "../vst3", optional = true }
 rustel-hydra = { git = "https://github.com/tzfm/rustel-hydra.git", tag = "v0.2.3", optional = true }
 # Native Hydra sources. OxiMedia is one pure-Rust capture surface across

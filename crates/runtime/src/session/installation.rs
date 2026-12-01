@@ -241,6 +241,8 @@ impl Session {
         self.pending_midi.clear();
         #[cfg(feature = "osc")]
         self.pending_osc.clear();
+        #[cfg(feature = "mqtt")]
+        self.pending_mqtt.clear();
         #[cfg(feature = "serial")]
         self.pending_serial.clear();
         Ok(Some((generation_before, generation_after)))
@@ -251,6 +253,7 @@ impl Session {
     /// runs. See `JsRuntime::ensure_surface`.
     pub(super) fn ensure_bindings(&mut self) -> Result<(), RuntimeError> {
         self.sync_sample_duration_lookup();
+        self.sync_soundfont_loader();
         self.js.ensure_surface().map_err(RuntimeError::Js)
     }
 

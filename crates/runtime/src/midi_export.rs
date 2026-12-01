@@ -445,6 +445,7 @@ mod tests {
             non_finite_pitch: None,
             ui_visuals: 0,
             log_line: None,
+            suppress_local_audio: false,
         }
     }
 

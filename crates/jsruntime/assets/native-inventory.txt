@@ -504,6 +504,8 @@ global midiport control
 global miditouch control
 global minutes control
 global mode control
+global motor control
+global move control
 global mtranspose control
 global n control
 global noise control
@@ -621,6 +623,7 @@ global sysexdata control
 global sysexid control
 global sz control
 global time signal
+global topic control
 global transient control
 global trem control
 global tremdepth control
@@ -1316,6 +1319,8 @@ method minutes control minutes
 method mix shortcut set mix
 method mod composer mod
 method mode control mode
+method motor control motor
+method move control move
 method mpan registered mpan
 method mtranspose control mtranspose
 method mul composer mul
@@ -1508,6 +1513,7 @@ method sz control roomsize
 method tag registered tag
 method take registered take
 method toBipolar registered toBipolar
+method topic control topic
 method trans registered transpose
 method transient control transient
 method transpose registered transpose

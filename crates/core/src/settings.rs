@@ -65,6 +65,8 @@ struct SettingsRare {
     /// alone. Entries are `Arc` so a query can hold one without cloning the
     /// whole table.
     user_voicing_dicts: HashMap<String, Arc<UserVoicingDictionaries>>,
+    /// Live held keys owned by the host for `keyDown` and `whenKey`.
+    held_keys: Option<crate::host_value::HeldKeys>,
 }
 
 #[derive(Debug, Default)]
@@ -289,6 +291,7 @@ impl RuntimeSettingsSnapshot {
                 default_voicings: r.default_voicings.as_ref().map(VoicingDefault::recovered),
                 midi_maps: r.midi_maps.clone(),
                 user_voicing_dicts: r.user_voicing_dicts.clone(),
+                held_keys: r.held_keys.clone(),
             })
         });
         let top_note = *source
@@ -598,6 +601,7 @@ impl RuntimeSettings {
                 default_voicings: r.default_voicings.as_ref().map(VoicingDefault::recovered),
                 midi_maps: r.midi_maps.clone(),
                 user_voicing_dicts: r.user_voicing_dicts.clone(),
+                held_keys: r.held_keys.clone(),
             })
         });
         let top_note = *source
@@ -685,18 +689,41 @@ impl RuntimeSettings {
         if Arc::ptr_eq(&self.inner, &source.inner) {
             return;
         }
-        let selected = source
+        let mut selected = source
             .inner
             .state
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let has_host_voicings = state_has_host_voicings(&selected);
-        *self
+        let mut target = self
             .inner
             .state
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = selected;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Host-attached live keyboard state survives ambient/candidate adopts.
+        if selected
+            .rare
+            .as_deref()
+            .and_then(|r| r.held_keys.as_ref())
+            .is_none()
+            && let Some(keys) = target
+                .rare
+                .as_deref()
+                .and_then(|r| r.held_keys.as_ref())
+                .cloned()
+        {
+            let mut updated = SettingsState {
+                max_polyphony: selected.max_polyphony,
+                rng_mode: selected.rng_mode,
+                default_join: selected.default_join,
+                rare: selected.rare.clone(),
+                legacy_voicing_top_note: Arc::clone(&selected.legacy_voicing_top_note),
+            };
+            updated.rare_mut().held_keys = Some(keys);
+            selected = Arc::new(updated);
+        }
+        *target = selected;
         self.inner
             .has_host_voicings
             .store(has_host_voicings, Ordering::Relaxed);
@@ -976,6 +1003,47 @@ fn update_current<R>(f: impl FnOnce(&mut SettingsState) -> R) -> R {
 /// Maximum score-selected polyphony supported by the native host.
 /// Kept independent of the audio crate so the JavaScript evaluator stays portable.
 pub const MAX_CONFIGURABLE_POLYPHONY: usize = 256;
+
+/// Attach the host's live held-key table to this runtime's settings.
+///
+/// The table is shared across detached snapshots and recovery copies for this
+/// runtime so `keyDown` and `whenKey` keep reading live keyboard input.
+pub fn set_held_keys(keys: Option<crate::host_value::HeldKeys>) {
+    update_current(|settings| {
+        if let Some(keys) = keys {
+            settings.rare_mut().held_keys = Some(keys);
+        } else if let Some(rare) = settings.rare.as_deref_mut() {
+            rare.held_keys = None;
+        }
+    });
+}
+
+/// The live held-key table bound to the current runtime, if any.
+pub fn held_keys() -> Option<crate::host_value::HeldKeys> {
+    with_current(|settings| settings.rare.as_deref().and_then(|r| r.held_keys.clone()))
+}
+
+/// Whether every key named by `value` is held in the current runtime.
+pub fn is_key_chord_down(value: &crate::Value) -> bool {
+    with_current(|settings| {
+        settings
+            .rare
+            .as_deref()
+            .and_then(|r| r.held_keys.as_ref())
+            .is_some_and(|keys| keys.is_value_down(value))
+    })
+}
+
+/// Whether every canonical key name in `chord` is held in the current runtime.
+pub fn is_canonical_chord_down(chord: &[String]) -> bool {
+    with_current(|settings| {
+        settings
+            .rare
+            .as_deref()
+            .and_then(|r| r.held_keys.as_ref())
+            .is_some_and(|keys| keys.is_chord_down(chord))
+    })
+}
 
 /// The current runtime's explicit score override, if any.
 pub fn max_polyphony() -> Option<usize> {

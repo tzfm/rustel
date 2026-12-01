@@ -1205,6 +1205,46 @@ fn query_refuses_an_osc_host_grant_that_is_not_an_ip() {
 }
 
 #[test]
+#[cfg(feature = "mqtt")]
+fn query_refuses_an_mqtt_host_grant_that_is_not_a_unicast_ip() {
+    assert_reported_failure(
+        &[
+            "query",
+            "--json",
+            "-e",
+            "s('bd')",
+            "--allow-mqtt-host",
+            "evil.example",
+        ],
+        "must be an IP address",
+    );
+    assert_reported_failure(
+        &[
+            "query",
+            "--json",
+            "-e",
+            "s('bd')",
+            "--allow-mqtt-host",
+            "0.0.0.0",
+        ],
+        "not a unicast destination",
+    );
+    let allowed = run(&[
+        "query",
+        "--json",
+        "-e",
+        "s('bd')",
+        "--allow-mqtt-host",
+        "192.168.8.248",
+    ]);
+    assert!(
+        allowed.status.success(),
+        "a unicast MQTT grant was refused: {}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+}
+
+#[test]
 fn query_honours_the_requested_span() {
     let out = ok_stdout(&[
         "query",

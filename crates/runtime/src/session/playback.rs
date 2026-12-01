@@ -167,10 +167,16 @@ impl Session {
 
         let mut onsets = Vec::new();
         let mut overflowed = false;
+        let mut offline_hooks_invoked = 0usize;
+        let mut hook_logs: Vec<String> = Vec::new();
+        let mut hook_errors: Vec<String> = Vec::new();
         // Captured before the closure borrows the session's parts.
         let direct_diagnostic_logging = self.direct_diagnostic_logging;
         let collect = |onsets: &mut Vec<OnsetEventJson>,
                        overflowed: &mut bool,
+                       offline_hooks_invoked: &mut usize,
+                       hook_logs: &mut Vec<String>,
+                       hook_errors: &mut Vec<String>,
                        duration_secs: f64,
                        events: Vec<rustel_scheduler::Event>| {
             for event in events {
@@ -182,12 +188,41 @@ impl Session {
                     return;
                 }
                 if event.target_time <= start_secs + duration_secs + f64::EPSILON {
+                    let event_cps = event.cps.unwrap_or(self.config.cps);
+                    let suppress_local_audio = event
+                        .schedule_hooks
+                        .as_deref()
+                        .is_some_and(|hooks| hooks.iter().any(|h| h.dominant));
+                    if let (Some(hooks), Some(hap)) =
+                        (event.schedule_hooks.as_deref(), event.hook_hap.as_deref())
+                        && *offline_hooks_invoked < MAX_OFFLINE_SCHEDULE_HOOKS_PER_PLAY
+                    {
+                        let budget_left =
+                            MAX_OFFLINE_SCHEDULE_HOOKS_PER_PLAY - *offline_hooks_invoked;
+                        let slice = &hooks[..hooks.len().min(budget_left)];
+                        *offline_hooks_invoked += slice.len();
+                        let errors = js.invoke_schedule_hooks(
+                            slice,
+                            hap,
+                            event.target_time,
+                            event.target_time,
+                            event_cps,
+                            SCHEDULE_HOOK_BUDGET,
+                        );
+                        hook_errors.extend(errors);
+                        for line in js.take_logs() {
+                            if direct_diagnostic_logging {
+                                eprintln!("{}", serde_json::json!({ "log": { "message": line } }));
+                            } else {
+                                hook_logs.push(line);
+                            }
+                        }
+                    }
                     onsets.push(OnsetEventJson {
                         onset_id: event.onset_id,
                         generation: event.generation,
                         whole_begin: event.whole_begin.show(),
-                        duration_secs: event.duration.to_f64()
-                            / event.cps.unwrap_or(self.config.cps),
+                        duration_secs: event.duration.to_f64() / event_cps,
                         target_time: event.target_time,
                         live_controls: event.live_controls,
                         ui_visuals: event.ui_visuals,
@@ -196,6 +231,7 @@ impl Session {
                         value_show: event.value.show(),
                         non_finite_pitch: crate::hap_json::non_finite_pitch(&event.value),
                         log_line: event.log_line.as_deref().map(str::to_owned),
+                        suppress_local_audio,
                     });
                     // Print logs for accepted onsets so re-querying a span
                     // does not print twice. With direct logging off they are
@@ -275,6 +311,9 @@ impl Session {
             collect(
                 &mut onsets,
                 &mut overflowed,
+                &mut offline_hooks_invoked,
+                &mut hook_logs,
+                &mut hook_errors,
                 duration_secs,
                 scheduler.drain_due(&clock),
             );
@@ -301,6 +340,9 @@ impl Session {
                     _ => collect(
                         &mut onsets,
                         &mut overflowed,
+                        &mut offline_hooks_invoked,
+                        &mut hook_logs,
+                        &mut hook_errors,
                         duration_secs,
                         scheduler.drain_due(&clock),
                     ),
@@ -329,6 +371,13 @@ impl Session {
             contained_throw.get_or_insert(message);
         }
         if !direct_diagnostic_logging {
+            for line in hook_logs {
+                self.report_diagnostic(
+                    "log",
+                    line.clone(),
+                    serde_json::json!({ "log": { "message": line } }),
+                );
+            }
             for line in onsets.iter().filter_map(|onset| onset.log_line.as_deref()) {
                 self.report_diagnostic(
                     "log",
@@ -336,6 +385,13 @@ impl Session {
                     serde_json::json!({ "log": { "message": line } }),
                 );
             }
+        }
+        for message in hook_errors {
+            self.report_diagnostic(
+                "schedule-hook",
+                message.clone(),
+                serde_json::json!({ "schedule_hook": { "message": message } }),
+            );
         }
 
         self.last_play_iterations = iterations;
@@ -1364,6 +1420,8 @@ impl Session {
         }
         #[cfg(feature = "osc")]
         self.collect_pending_osc(&onsets, now, cps);
+        #[cfg(feature = "mqtt")]
+        self.collect_pending_mqtt(&onsets, now, cps);
 
         let mut input_warnings: Vec<String> = Vec::new();
         // The onset of each event, for its plugin chain and its lead.

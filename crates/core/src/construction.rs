@@ -401,6 +401,10 @@ fn same_node<'g>(
             Node::FilterWhenJs(b) if a.1 == b.1 => child!(&a.0, &b.0),
             _ => false,
         },
+        Node::ScheduleHookJs(a) => match right {
+            Node::ScheduleHookJs(b) if a.1 == b.1 => child!(&a.0, &b.0),
+            _ => false,
+        },
         Node::SortHapsByPart(a) => match right {
             Node::SortHapsByPart(b) => child!(a, b),
             _ => false,

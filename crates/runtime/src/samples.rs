@@ -74,6 +74,7 @@ mod folders;
 mod font_queue;
 mod local_names;
 mod manifest_queue;
+mod sf2;
 mod soundfonts;
 mod speech;
 use codecs::codec_for;
@@ -90,6 +91,8 @@ pub use folders::{is_sample_audio, scan_sample_folder};
 pub(crate) use folders::{sample_audio_kind, scan_sample_folder_with_limits};
 use font_queue::FontQueue;
 use manifest_queue::{ManifestJobs, ManifestQueue};
+#[cfg(any(test, feature = "test-support"))]
+pub use sf2::build_test_sf2;
 use soundfonts::load_font;
 #[cfg(test)]
 use soundfonts::{decode_font, fold_number_arithmetic};
@@ -1269,6 +1272,12 @@ struct Shared {
     font_base: String,
     /// gm soundfont FILES (webaudiofontdata), keyed by font file name.
     fonts: RwLock<HashMap<Arc<str>, FontState>>,
+    /// Custom SoundFont 2 (`.sf2`) banks loaded via `loadSoundfont(url)`:
+    /// maps `"__sf2:{id}"` to the ordered list of preset font keys in `fonts`.
+    custom_soundfonts: RwLock<HashMap<String, Vec<Arc<str>>>>,
+    /// Cache of decoded custom SoundFont 2 descriptors by canonical source key.
+    custom_soundfont_cache: Mutex<HashMap<String, rustel_jsruntime::LoadedSoundfont>>,
+    next_custom_sf2_id: AtomicU64,
     /// What the player renamed an imported bank to, by the name the scan
     /// or the pack gave it. An overlay rather than a rewrite: the files are
     /// untouched and the old name is what comes back if the rename is
@@ -1732,6 +1741,12 @@ fn look_up_named<T>(
     // published under their catalogue spelling only, whereas pinned maps
     // also keep lowercase aliases for their historical fast path.
     let mut take = Some(take);
+    if name.starts_with("__sf2:") {
+        let custom_sf2 = shared.custom_soundfonts.read().expect("custom soundfonts");
+        if let Some(fonts) = custom_sf2.get(name) {
+            return Some((take.take().expect("take once"))(Named::Font(fonts)));
+        }
+    }
     if let Some(found) = look_up_named_direct(custom, global, gm, banks, name, &mut take) {
         return Some(found);
     }

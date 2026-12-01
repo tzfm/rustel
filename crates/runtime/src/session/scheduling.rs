@@ -211,6 +211,9 @@ impl Session {
                     non_finite_pitch: None,
                     ui_visuals: hap.ui_visuals_context(),
                     log_line: None,
+                    suppress_local_audio: hap
+                        .schedule_hooks()
+                        .is_some_and(|hooks| hooks.iter().any(|h| h.dominant)),
                 };
                 // An external route plays without a native voice, as it
                 // does in the first window.
@@ -525,6 +528,8 @@ impl Session {
     pub(super) fn forget_handed_out(&mut self) {
         #[cfg(feature = "osc")]
         self.osc_handed_out.clear();
+        #[cfg(feature = "mqtt")]
+        self.mqtt_handed_out.clear();
         #[cfg(feature = "serial")]
         self.serial_handed_out.clear();
     }
@@ -900,21 +905,29 @@ impl Session {
         let tail_started = Instant::now();
         let cps = self.config.cps;
         let drained = self.scheduler.drain_through(&clock, through);
+        self.dispatch_live_schedule_hooks(&drained, now, cps);
         let events = drained
             .into_iter()
-            .map(|event| OnsetEventJson {
-                onset_id: event.onset_id,
-                generation: event.generation,
-                whole_begin: event.whole_begin.show(),
-                duration_secs: event.duration.to_f64() / event.cps.unwrap_or(cps),
-                target_time: event.target_time,
-                cps: event.cps,
-                value: ValueJson::from_value(&event.value),
-                value_show: event.value.show(),
-                non_finite_pitch: None,
-                live_controls: event.live_controls,
-                ui_visuals: event.ui_visuals,
-                log_line: event.log_line.as_deref().map(str::to_owned),
+            .map(|event| {
+                let suppress_local_audio = event
+                    .schedule_hooks
+                    .as_deref()
+                    .is_some_and(|hooks| hooks.iter().any(|h| h.dominant));
+                OnsetEventJson {
+                    onset_id: event.onset_id,
+                    generation: event.generation,
+                    whole_begin: event.whole_begin.show(),
+                    duration_secs: event.duration.to_f64() / event.cps.unwrap_or(cps),
+                    target_time: event.target_time,
+                    cps: event.cps,
+                    value: ValueJson::from_value(&event.value),
+                    value_show: event.value.show(),
+                    non_finite_pitch: None,
+                    live_controls: event.live_controls,
+                    ui_visuals: event.ui_visuals,
+                    log_line: event.log_line.as_deref().map(str::to_owned),
+                    suppress_local_audio,
+                }
             })
             .collect();
         Ok(ScheduledWindow {
@@ -1303,6 +1316,8 @@ impl Session {
         // only there meant a live set sent no OSC at all.
         #[cfg(feature = "osc")]
         self.collect_pending_osc(&onsets, now, cps);
+        #[cfg(feature = "mqtt")]
+        self.collect_pending_mqtt(&onsets, now, cps);
 
         let external_keys = if matches!(mode, LiveQueryBudgetMode::Steady) {
             Vec::new()
@@ -1634,6 +1649,8 @@ impl Session {
             self.pending_midi.clear();
             #[cfg(feature = "osc")]
             self.pending_osc.clear();
+            #[cfg(feature = "mqtt")]
+            self.pending_mqtt.clear();
             #[cfg(feature = "serial")]
             self.pending_serial.clear();
             return Err(LiveAudioScheduleError::CandidateRefusedScore(
@@ -1780,7 +1797,7 @@ impl Session {
         };
         // Last, so the window is judged with every intent it staged: an
         // onset whose message is already out is still an external onset.
-        #[cfg(any(feature = "osc", feature = "serial"))]
+        #[cfg(any(feature = "osc", feature = "mqtt", feature = "serial"))]
         self.leave_out_handed_out_intents(sample_rate, &onsets);
         Ok(batch)
     }

@@ -139,9 +139,10 @@ impl Studio {
         let studio_options = StudioOptions {
             path: Some(directory.clone()),
             mini: false,
-            // As `run_once` does: the session reads the terminal pointer.
+            // As `run_once` does: the session reads the terminal pointer and held keys.
             session: rustel_runtime::SessionConfig::default()
-                .with_pointer(rustel_core::host_value::Pointer::default()),
+                .with_pointer(rustel_core::host_value::Pointer::default())
+                .with_held_keys(rustel_core::host_value::HeldKeys::default()),
             theme: options.theme,
             output: Some("silent".to_owned()),
             output_buffer_frames: None,
@@ -525,6 +526,11 @@ impl Studio {
     pub fn score_pointer(&self) -> Option<(f64, f64)> {
         let pointer = self.app.options.session.pointer.as_ref()?;
         Some((pointer.x.get(), pointer.y.get()))
+    }
+
+    /// Live held-key handle shared with the session for `keyDown` / `whenKey`.
+    pub fn score_held_keys(&self) -> Option<rustel_core::host_value::HeldKeys> {
+        self.app.options.session.held_keys.clone()
     }
 
     /// Clear the status bar so a test can wait for the next notice.

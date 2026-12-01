@@ -35,6 +35,8 @@ use foundation::SemanticSurface;
 #[cfg(feature = "hydra")]
 pub use hydra::HydraCandidate;
 #[cfg(feature = "hydra")]
+pub(crate) use hydra::run_hooks as run_hydra_hooks;
+#[cfg(feature = "hydra")]
 pub(crate) use hydra::{HydraChains, restore_surface as restore_hydra_surface};
 
 pub(crate) use repl::visual_slot;

@@ -4393,6 +4393,7 @@ dependencies = [
  "rustel-hydra",
  "rustel-jsruntime",
  "rustel-midi",
+ "rustel-mqtt",
  "rustel-osc",
  "rustel-runtime",
  "rustel-scheduler",
@@ -4542,6 +4543,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustel-mqtt"
+version = "0.1.12"
+
+[[package]]
 name = "rustel-osc"
 version = "0.1.12"
 
@@ -4580,6 +4585,7 @@ dependencies = [
  "rustel-jsruntime",
  "rustel-midi",
  "rustel-mini",
+ "rustel-mqtt",
  "rustel-osc",
  "rustel-scheduler",
  "rustel-score",
@@ -4652,6 +4658,7 @@ dependencies = [
  "rustel-jsruntime",
  "rustel-midi",
  "rustel-mini",
+ "rustel-mqtt",
  "rustel-osc",
  "rustel-runtime",
  "rustel-scheduler",
@@ -4682,6 +4689,7 @@ dependencies = [
  "image",
  "portable-pty",
  "rustel-audio",
+ "rustel-mqtt",
  "rustel-runtime",
  "rustel-smf",
  "rustel-studio",

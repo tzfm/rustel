@@ -260,8 +260,6 @@ shared sketch that uses them still runs:
 | Call | Here |
 | --- | --- |
 | `s0.initScreen()`, `initStream()`, `initCanvas()`, `init()` | The source stays empty. |
-| `setResolution()` | Nothing. Studio sets the size from the backdrop. |
-| `update = …`, `afterUpdate = …` | The function never runs. |
 | `setFunction({ … })` | The GLSL is not compiled. A call to a new transform leaves the chain as it is, and a new source draws nothing. A name that Hydra already has keeps its own function. |
 | `sum()` | The chain stays as it is. Its upstream shader does not compile. |
 | `a.setMax()` | Nothing. hydra-synth no longer uses it either. |

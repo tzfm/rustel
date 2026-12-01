@@ -93,20 +93,20 @@ pub(super) fn fold_number_arithmetic(json: &str) -> String {
     out
 }
 
-struct DecodedFontZone {
-    key_lo: f64,
-    key_hi: f64,
-    base_detune: f64,
-    decoded: DecodedSample,
-    duration_secs: f64,
-    loop_secs: Option<(f64, f64)>,
+pub(super) struct DecodedFontZone {
+    pub(super) key_lo: f64,
+    pub(super) key_hi: f64,
+    pub(super) base_detune: f64,
+    pub(super) decoded: DecodedSample,
+    pub(super) duration_secs: f64,
+    pub(super) loop_secs: Option<(f64, f64)>,
 }
 
 /// A font's zones decoded into private staging, before any holds a bank id.
-struct DecodedFont {
-    zones: Vec<DecodedFontZone>,
+pub(super) struct DecodedFont {
+    pub(super) zones: Vec<DecodedFontZone>,
     /// Why each zone missing from `zones` did not decode.
-    skipped: Vec<String>,
+    pub(super) skipped: Vec<String>,
 }
 
 /// Fetch one soundfont `.js` through the host cache and install its zones.
@@ -306,7 +306,7 @@ fn decode_font_zones(bytes: &[u8], context_rate: u32) -> Result<DecodedFont, Str
 
 /// Give every zone of `font` a bank id and queue its PCM. Nothing is
 /// published when the bank cannot seat the whole font.
-fn install_font(font: DecodedFont, shared: &Shared) -> Result<Vec<FontZone>, String> {
+pub(super) fn install_font(font: DecodedFont, shared: &Shared) -> Result<Vec<FontZone>, String> {
     let DecodedFont {
         zones: decoded_zones,
         skipped,
@@ -333,6 +333,194 @@ fn install_font(font: DecodedFont, shared: &Shared) -> Result<Vec<FontZone>, Str
         });
     }
     Ok(out)
+}
+
+impl super::SampleLibrary {
+    /// Fetch or read a custom SoundFont 2 (`.sf2`) file gated by `access`,
+    /// decode its presets, and install them in this library's font table.
+    pub fn load_custom_soundfont(
+        &self,
+        specifier: &str,
+        access: &super::ScoreSampleAccess,
+    ) -> Result<rustel_jsruntime::LoadedSoundfont, String> {
+        use std::io::Read;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+
+        enum Sf2Source {
+            Remote {
+                url: String,
+                sources: Arc<[super::SourceRule]>,
+            },
+            Local {
+                cache_key: String,
+                path: std::path::PathBuf,
+                root: Arc<crate::sample_server::ServedRoot>,
+            },
+        }
+
+        let trimmed = specifier.trim();
+        let source = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+            match access.approve_remote(trimmed)? {
+                (url, super::ScoreFetchAccess::Remote { sources }) => Sf2Source::Remote {
+                    url: url.to_string(),
+                    sources,
+                },
+                _ => return Err("soundfont URL is not an allowed remote source".to_owned()),
+            }
+        } else {
+            let root = access.local_root_arc().ok_or_else(|| {
+                access.note_local_refused();
+                "loadSoundfont() local files require a host-selected local sample root (--allow-local-samples, or the Studio Permissions page)".to_owned()
+            })?;
+            let stripped = trimmed.strip_prefix("local:").unwrap_or(trimmed);
+            let rel_path = if stripped.starts_with("file://") {
+                url::Url::parse(stripped)
+                    .ok()
+                    .and_then(|u| u.to_file_path().ok())
+                    .ok_or_else(|| format!("soundfont URL {trimmed:?} is not a valid file path"))?
+            } else {
+                let rel = std::path::Path::new(stripped);
+                let rel = rel.strip_prefix(".").unwrap_or(rel);
+                if !crate::sample_server::relative_sample_path_allowed(rel) {
+                    return Err(format!(
+                        "soundfont path {trimmed:?} must be a relative path inside the permitted folder, without `..`"
+                    ));
+                }
+                root.path().join(rel)
+            };
+            Sf2Source::Local {
+                cache_key: format!("local:{}", rel_path.display()),
+                path: rel_path,
+                root,
+            }
+        };
+
+        let cache_key = match &source {
+            Sf2Source::Remote { url, .. } => url.clone(),
+            Sf2Source::Local { cache_key, .. } => cache_key.clone(),
+        };
+
+        // Return the cached soundfont only if every installed preset font is
+        // still Ready in the font table.
+        if let Some(cached) = self
+            .shared
+            .custom_soundfont_cache
+            .lock()
+            .expect("custom soundfont cache")
+            .get(&cache_key)
+            .cloned()
+        {
+            let still_ready = {
+                let custom = self
+                    .shared
+                    .custom_soundfonts
+                    .read()
+                    .expect("custom soundfonts");
+                let fonts = self.shared.fonts.read().expect("font table");
+                custom.get(&cached.id).is_some_and(|keys| {
+                    !keys.is_empty()
+                        && keys
+                            .iter()
+                            .all(|key| matches!(fonts.get(key), Some(super::FontState::Ready(_))))
+                })
+            };
+            if still_ready {
+                return Ok(cached);
+            }
+        }
+
+        let bytes = match source {
+            Sf2Source::Remote { url, sources } => {
+                let budget = sample_fetch::FetchBudget::until(
+                    Instant::now() + Duration::from_secs(15),
+                    Arc::new(AtomicBool::new(false)),
+                );
+                sample_fetch::fetch_soundfont_with_budget(
+                    &url,
+                    &budget,
+                    &sources,
+                    super::sf2::MAX_SF2_FILE_BYTES,
+                )?
+            }
+            Sf2Source::Local { path, root, .. } => {
+                let (file, length) = root.open_score_file(&path).map_err(|_| {
+                    format!("soundfont {trimmed:?} is not a file in the permitted folder")
+                })?;
+                if length > super::sf2::MAX_SF2_FILE_BYTES as u64 {
+                    return Err(format!(
+                        "soundfont exceeds the {} MiB limit",
+                        super::sf2::MAX_SF2_FILE_BYTES >> 20
+                    ));
+                }
+                let mut buf = Vec::new();
+                file.take(super::sf2::MAX_SF2_FILE_BYTES as u64 + 1)
+                    .read_to_end(&mut buf)
+                    .map_err(|error| format!("reading soundfont {trimmed:?}: {error}"))?;
+                if buf.len() > super::sf2::MAX_SF2_FILE_BYTES {
+                    return Err(format!(
+                        "soundfont exceeds the {} MiB limit",
+                        super::sf2::MAX_SF2_FILE_BYTES >> 20
+                    ));
+                }
+                buf
+            }
+        };
+
+        let decoded_presets = super::sf2::parse_sf2(&bytes)?;
+        let font_num = self
+            .shared
+            .next_custom_sf2_id
+            .fetch_add(1, Ordering::Relaxed);
+        let sf_id = format!("__sf2:{font_num}");
+
+        let mut preset_keys: Vec<Arc<str>> = Vec::with_capacity(decoded_presets.len());
+        let mut preset_infos = Vec::with_capacity(decoded_presets.len());
+        let mut installed_entries: Vec<(Arc<str>, Arc<Vec<FontZone>>)> =
+            Vec::with_capacity(decoded_presets.len());
+
+        for (idx, preset) in decoded_presets.into_iter().enumerate() {
+            let zones = install_font(
+                DecodedFont {
+                    zones: preset.zones,
+                    skipped: Vec::new(),
+                },
+                &self.shared,
+            )?;
+            let key: Arc<str> = Arc::from(format!("{sf_id}:{idx}"));
+            preset_keys.push(Arc::clone(&key));
+            installed_entries.push((key, Arc::new(zones)));
+            preset_infos.push(rustel_jsruntime::SoundfontPresetInfo {
+                name: preset.name,
+                preset: preset.preset,
+                bank: preset.bank,
+            });
+        }
+
+        {
+            let mut fonts = self.shared.fonts.write().expect("font table");
+            for (key, zones) in installed_entries {
+                fonts.insert(key, super::FontState::Ready(zones));
+            }
+        }
+        self.shared
+            .custom_soundfonts
+            .write()
+            .expect("custom soundfonts")
+            .insert(sf_id.clone(), preset_keys);
+
+        let loaded = rustel_jsruntime::LoadedSoundfont {
+            id: sf_id,
+            presets: preset_infos,
+        };
+        self.shared
+            .custom_soundfont_cache
+            .lock()
+            .expect("custom soundfont cache")
+            .insert(cache_key, loaded.clone());
+        Ok(loaded)
+    }
 }
 
 fn raw_pcm_frame_count(raw_bytes: usize, pcm_ceiling: usize) -> Result<usize, String> {

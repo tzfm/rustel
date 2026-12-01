@@ -212,6 +212,8 @@ pub trait PatOps: Clone + Sized + Send + Sync + 'static {
     /// queries - see [`crate::purity::Purity::volatile`]. What a body that
     /// reads mutable host state at query time calls on its result.
     fn mark_volatile(&self) -> Self;
+    /// Select between `self` and `transformed` at query time based on held keys.
+    fn pat_when_key(&self, chord: Vec<String>, transformed: Self) -> Self;
     /// Declare that this pattern reads the default voicing dictionary - see
     /// [`crate::purity::Purity::host_voicings`].
     fn mark_host_voicings(&self) -> Self;
@@ -609,6 +611,9 @@ impl PatOps for Pattern {
     }
     fn mark_volatile(&self) -> Self {
         Pattern::mark_volatile(self)
+    }
+    fn pat_when_key(&self, chord: Vec<String>, transformed: Self) -> Self {
+        Pattern::when_key_chord(self, chord, transformed)
     }
     fn mark_host_voicings(&self) -> Self {
         Pattern::mark_host_voicings(self)
@@ -1033,6 +1038,12 @@ impl PatOps for PurePattern {
     }
     fn mark_volatile(&self) -> Self {
         PurePattern::assert_pure(self.pattern().mark_volatile())
+    }
+    fn pat_when_key(&self, chord: Vec<String>, transformed: Self) -> Self {
+        PurePattern::assert_pure(
+            self.pattern()
+                .when_key_chord(chord, transformed.pattern().clone()),
+        )
     }
     fn mark_host_voicings(&self) -> Self {
         PurePattern::assert_pure(self.pattern().mark_host_voicings())

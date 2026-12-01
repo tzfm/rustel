@@ -1831,6 +1831,18 @@ impl Hap {
         self
     }
 
+    pub fn schedule_hooks(&self) -> Option<&[ScheduleHook]> {
+        self.keys.get().schedule_hooks.as_deref()
+    }
+
+    pub fn schedule_hooks_arc(&self) -> Option<Arc<[ScheduleHook]>> {
+        self.keys.get().schedule_hooks.clone()
+    }
+
+    pub fn append_schedule_hook(&mut self, hook: ScheduleHook) {
+        self.keys.append_schedule_hook(hook);
+    }
+
     pub(crate) fn with_ui_visuals_context(mut self, visuals: u64) -> Self {
         if visuals != 0 || !self.keys.is_empty() {
             self.keys.edit().ui_visuals = visuals;

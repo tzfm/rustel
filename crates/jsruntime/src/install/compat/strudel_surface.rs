@@ -61,6 +61,10 @@ const EXTRA_RAW_METHODS: &[&str] = &[
     "stackLeft",
     "stackRepeat",
     "stackRight",
+    "motor",
+    "move",
+    "mqtt",
+    "robot",
 ];
 
 /// Existing Pattern methods whose curried global form is also exposed on

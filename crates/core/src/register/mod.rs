@@ -1646,7 +1646,7 @@ mod reference_honesty_tests {
     }
 
     #[test]
-    fn unsupported_keyboard_calls_remain_documented() {
+    fn keyboard_calls_are_documented() {
         let registry = default_registry();
         for name in ["whenKey", "keyDown"] {
             let entry = registry
@@ -1654,8 +1654,8 @@ mod reference_honesty_tests {
                 .find(|entry| entry.name == name)
                 .unwrap_or_else(|| panic!("`{name}` needs a reference entry"));
             assert!(
-                entry.summary.contains("unsupported in Rustel"),
-                "`{name}` must explain that keyboard input is unsupported"
+                !entry.examples.is_empty(),
+                "`{name}` must document at least one example"
             );
         }
     }

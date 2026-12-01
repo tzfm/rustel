@@ -50,7 +50,14 @@ const VALUES: &[&str] = &[
 ];
 
 /// Hydra globals that are plain calls with no chain.
-const ACTIONS: &[&str] = &["render", "hush", "setResolution", "update", "setFunction"];
+const ACTIONS: &[&str] = &[
+    "render",
+    "hush",
+    "setResolution",
+    "update",
+    "afterUpdate",
+    "setFunction",
+];
 
 /// Hydra globals a sketch may assign. The clock settings are recorded for the
 /// renderer, and the render-loop hooks are kept and never run. The getter
@@ -104,6 +111,8 @@ pub struct HydraCandidate {
     /// The patterns behind `H(...)`, in slot order. Pure by construction: the
     /// values are sampled after evaluation, on a thread with no JavaScript.
     signals: Vec<rustel_core::purity::PurePattern>,
+    /// Explicit render resolution requested by `setResolution(width, height)`.
+    explicit_resolution: Option<(u16, u16)>,
 }
 
 /// A `Pattern` is neither `Debug` nor `PartialEq` - it is a graph, not a
@@ -167,6 +176,11 @@ impl HydraCandidate {
     /// The patterns behind `H(...)`, in slot order.
     pub fn signals(&self) -> &[rustel_core::purity::PurePattern] {
         &self.signals
+    }
+
+    /// Explicit canvas dimensions requested via `setResolution(width, height)`.
+    pub fn explicit_resolution(&self) -> Option<(u16, u16)> {
+        self.explicit_resolution
     }
 
     /// The recording, in the shape `rustel-hydra` deserializes.
@@ -1128,10 +1142,61 @@ fn action_function<'js>(
         ctx.clone(),
         move |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
             match name {
-                // Accepted and ignored, so a shared sketch runs as written.
-                // Studio chooses the render size, and nothing runs a
-                // render-loop hook.
-                "setResolution" | "update" => {
+                "setResolution" => {
+                    let Some(raw_w) = args
+                        .0
+                        .first()
+                        .and_then(rquickjs::Value::as_number)
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                    else {
+                        return Err(throw_type_error(
+                            &ctx,
+                            "setResolution(width, height) requires finite positive dimensions",
+                        ));
+                    };
+                    let Some(raw_h) = args
+                        .0
+                        .get(1)
+                        .and_then(rquickjs::Value::as_number)
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                    else {
+                        return Err(throw_type_error(
+                            &ctx,
+                            "setResolution(width, height) requires finite positive dimensions",
+                        ));
+                    };
+                    let mut w = raw_w.round().clamp(64.0, 4096.0) as u32;
+                    let mut h = raw_h.round().clamp(64.0, 4096.0) as u32;
+                    const MAX_PIXELS: u64 = 4_194_304;
+                    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+                        let scale = (MAX_PIXELS as f64 / (f64::from(w) * f64::from(h))).sqrt();
+                        w = ((f64::from(w) * scale).floor() as u32).clamp(64, 4096);
+                        h = ((f64::from(h) * scale).floor() as u32).clamp(64, 4096);
+                    }
+                    let defaults_map = parse_options(&ctx, None)?;
+                    stage_effect(
+                        &ctx,
+                        &policy,
+                        EffectPolicy::HYDRA,
+                        &transaction,
+                        &refusal,
+                        HYDRA_SCOPE_POLICY,
+                        move |_, effects| {
+                            let hydra = candidate(effects);
+                            let options = hydra.options.get_or_insert_with(|| defaults_map.clone());
+                            options.insert("width".into(), serde_json::json!(w));
+                            options.insert("height".into(), serde_json::json!(h));
+                            hydra.explicit_resolution = Some((w as u16, h as u16));
+                            Ok(())
+                        },
+                    )?;
+                    return ctx.globals().get::<_, rquickjs::Value>("silence");
+                }
+                "update" | "afterUpdate" => {
+                    if let Some(callback) = args.0.first().filter(|v| v.is_function()).cloned() {
+                        let assigned: rquickjs::Object = state(&ctx)?.get(ASSIGNED)?;
+                        assigned.set(name, callback)?;
+                    }
                     return ctx.globals().get::<_, rquickjs::Value>("silence");
                 }
                 "setFunction" => {
@@ -1442,6 +1507,74 @@ fn parse_options<'js>(
     Ok(map)
 }
 
+fn reset_hooks<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
+    let hydra_state = state(ctx)?;
+    let assigned: rquickjs::Object = hydra_state.get(ASSIGNED)?;
+    let defaults: rquickjs::Object = hydra_state.get(DEFAULTS)?;
+    for name in ["update", "afterUpdate"] {
+        let default_val: rquickjs::Value = defaults.get(name)?;
+        assigned.set(name, default_val)?;
+    }
+    Ok(())
+}
+
+/// Invoke any user-assigned Hydra `update` and `afterUpdate` render-loop hooks
+/// under `EffectPolicy::NONE` and a strict per-hook wall-clock `budget`.
+///
+/// Exceptions and budget overruns are returned as diagnostic strings rather
+/// than failing playback. Any `console.log()` / `logger()` lines emitted land
+/// in the runtime's log buffer for the caller to drain.
+pub(crate) fn run_hooks(runtime: &JsRuntime, budget: std::time::Duration) -> Vec<String> {
+    if runtime.realm.get().is_none() {
+        return Vec::new();
+    }
+    let _settings = runtime.core_settings.bind();
+    let previous_policy = runtime.replace_effect_policy(EffectPolicy::NONE);
+    let errors = with_ctx(runtime, |ctx| {
+        let mut errors = Vec::new();
+        let Ok(hydra_state) = state(&ctx) else {
+            return errors;
+        };
+        let Ok(assigned) = hydra_state.get::<rquickjs::Object>(ASSIGNED) else {
+            return errors;
+        };
+        let Ok(defaults) = hydra_state.get::<rquickjs::Object>(DEFAULTS) else {
+            return errors;
+        };
+        let bridge = runtime.bridge();
+        let prev_deadline = bridge.deadline.get();
+        let prev_interrupted = bridge.interrupted.get();
+        for name in ["update", "afterUpdate"] {
+            let Ok(value) = assigned.get::<_, rquickjs::Value>(name) else {
+                continue;
+            };
+            let Some(function) = value.as_function() else {
+                continue;
+            };
+            if let Ok(default_val) = defaults.get::<_, rquickjs::Value>(name)
+                && value == default_val
+            {
+                continue;
+            }
+            bridge
+                .deadline
+                .set(Some(std::time::Instant::now() + budget));
+            bridge.interrupted.set(false);
+            if let Err(error) = function.call::<_, ()>(()) {
+                errors.push(format!(
+                    "Hydra {name}(): {}",
+                    describe_js_error(&ctx, error)
+                ));
+            }
+            bridge.deadline.set(prev_deadline);
+            bridge.interrupted.set(prev_interrupted);
+        }
+        errors
+    });
+    runtime.replace_effect_policy(previous_policy);
+    errors
+}
+
 pub(super) fn install<'js>(
     runtime: &JsRuntime,
     ctx: &Ctx<'js>,
@@ -1507,6 +1640,7 @@ pub(super) fn install<'js>(
                 },
             )?;
             install_surface(&ctx, &chains, &transaction, &policy, &refusal)?;
+            reset_hooks(&ctx)?;
             resolved(&ctx)
         }
     })
@@ -1538,6 +1672,7 @@ pub(super) fn install<'js>(
                     Ok(())
                 },
             )?;
+            reset_hooks(&ctx)?;
             restore_surface(&ctx, &chains)
         }
     })

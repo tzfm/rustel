@@ -3365,6 +3365,7 @@ mod tests {
             value_show: String::new(),
             non_finite_pitch: None,
             log_line: None,
+            suppress_local_audio: false,
         }
     }
 

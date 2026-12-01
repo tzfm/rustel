@@ -432,7 +432,7 @@ impl StudioEngine {
         // The replacement's collect would replace what the shield's pass
         // staged before the tick drains: the [`ShieldHold`] takes what must
         // wait, and MIDI short of an armed line goes to the bridge now.
-        #[cfg(any(feature = "osc", feature = "serial"))]
+        #[cfg(any(feature = "osc", feature = "mqtt", feature = "serial"))]
         self.shield_hold.take_staged(&mut self.session);
         {
             let (device_now, armed_line, sample_rate) = {

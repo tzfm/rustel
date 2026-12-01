@@ -155,6 +155,10 @@ impl ScoreSampleAccess {
         }
     }
 
+    pub(super) fn local_root_arc(&self) -> Option<Arc<crate::sample_server::ServedRoot>> {
+        self.local_root.clone()
+    }
+
     /// Apply the same sources to a score's Hydra image or video, and give
     /// them back. One of them must also allow every redirect.
     #[cfg(feature = "hydra")]

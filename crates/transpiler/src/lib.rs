@@ -409,13 +409,22 @@ impl OrdinaryStringLiteralRanges {
 /// `.midi("Pilote IAC Bus 1")` reaches the call as four words: `Pilote`,
 /// `IAC`, `Bus`, `1`. The transpiler leaves the string unchanged, so a
 /// name means the same in single and double quotes.
-const PORT_NAMED_CALLS: [(&str, usize); 14] = [
+const PORT_NAMED_CALLS: [(&str, usize); 21] = [
     ("midi", 0),
     ("midin", 0),
     ("midikeys", 0),
     ("midimap", 0),
     // baud, sendcrc, singlecharids, THEN the port.
     ("serial", 3),
+    // username, password, topic, host, client.
+    ("mqtt", 0),
+    ("mqtt", 1),
+    ("mqtt", 2),
+    ("mqtt", 3),
+    ("mqtt", 4),
+    // robot_id, address.
+    ("robot", 0),
+    ("robot", 1),
     // A bank to fetch and the base it hangs off: a URL and a path, both
     // of which mini-notation would cut into words at every space.
     ("samples", 0),
@@ -1227,10 +1236,11 @@ fn import_specifier<'a>(expression: &ImportExpression<'a>) -> Option<&'a str> {
     }
 }
 
-/// The script URLs a score imports with `import('http...')`, in source
-/// order. A host fetches and runs each one before the score, then names it in
-/// [`TranspileOptions::loaded_imports`]. A specifier that the score builds at
-/// run time is not listed, and the score realm refuses it.
+/// The script specifiers a score imports with `import('https://...')`,
+/// `import('http://...')`, or a confined relative `import('./...')`, in source
+/// order. A host approves, fetches, and runs each one before the score, then
+/// names it in [`TranspileOptions::loaded_imports`]. A specifier that the
+/// score builds at run time is not listed, and the score realm refuses it.
 pub fn script_imports(source: &str) -> Vec<String> {
     #[derive(Default)]
     struct Imports(Vec<String>);
@@ -1238,7 +1248,9 @@ pub fn script_imports(source: &str) -> Vec<String> {
     impl<'a> Visit<'a> for Imports {
         fn visit_import_expression(&mut self, expression: &ImportExpression<'a>) {
             if let Some(specifier) = import_specifier(expression)
-                && (specifier.starts_with("https://") || specifier.starts_with("http://"))
+                && (specifier.starts_with("https://")
+                    || specifier.starts_with("http://")
+                    || specifier.starts_with("./"))
                 && !self.0.iter().any(|seen| seen == specifier)
             {
                 self.0.push(specifier.to_owned());
@@ -1259,6 +1271,29 @@ pub fn script_imports(source: &str) -> Vec<String> {
         imports.0
     })
     .unwrap_or_default()
+}
+
+/// Whether `source` contains top-level ES module syntax (`export` or static
+/// `import` declarations) and should therefore be loaded as an ES module
+/// rather than executed as a classic setup script.
+pub fn is_es_module(source: &str) -> bool {
+    if !(source.contains("export") || source.contains("import")) || check_nesting(source).is_err() {
+        return false;
+    }
+    on_parse_stack(source, move |source| {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+        parsed.program.body.iter().any(|stmt| {
+            matches!(
+                stmt,
+                Statement::ExportNamedDeclaration(_)
+                    | Statement::ExportDefaultDeclaration(_)
+                    | Statement::ExportAllDeclaration(_)
+                    | Statement::ImportDeclaration(_)
+            )
+        })
+    })
+    .unwrap_or(false)
 }
 
 #[derive(Clone, Debug, PartialEq)]

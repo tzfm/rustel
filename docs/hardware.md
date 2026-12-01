@@ -417,6 +417,6 @@ The default build and the release binaries include the `midi` and `serial`
 features. With these features, live scores can access the MIDI and serial
 ports visible to the user without a separate grant. Play only scores that you
 trust with those devices, or use a build without these features. Non-loopback
-OSC always needs `--allow-osc-host`.
+OSC and MQTT destinations always need `--allow-osc-host` or `--allow-mqtt-host`.
 These routes do not provide general JavaScript device, socket, or filesystem
 access. See [SECURITY.md](../SECURITY.md).

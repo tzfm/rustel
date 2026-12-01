@@ -1648,6 +1648,8 @@ impl LiveFileProducer {
                 drop(session.take_pending_midi());
                 #[cfg(feature = "osc")]
                 drop(session.take_pending_osc());
+                #[cfg(feature = "mqtt")]
+                drop(session.take_pending_mqtt());
                 #[cfg(feature = "serial")]
                 drop(session.take_pending_serial());
                 return Err(error);
@@ -1658,6 +1660,8 @@ impl LiveFileProducer {
             drop(session.take_pending_midi());
             #[cfg(feature = "osc")]
             drop(session.take_pending_osc());
+            #[cfg(feature = "mqtt")]
+            drop(session.take_pending_mqtt());
             #[cfg(feature = "serial")]
             drop(session.take_pending_serial());
             return Err(RuntimeError::Cancelled);
@@ -2436,6 +2440,8 @@ impl LiveFileProducer {
                 drop(session.take_pending_midi());
                 #[cfg(feature = "osc")]
                 drop(session.take_pending_osc());
+                #[cfg(feature = "mqtt")]
+                drop(session.take_pending_mqtt());
                 #[cfg(feature = "serial")]
                 drop(session.take_pending_serial());
                 // The flip waits for loading: the engine must withdraw the
@@ -2475,6 +2481,8 @@ impl LiveFileProducer {
                     drop(session.take_pending_midi());
                     #[cfg(feature = "osc")]
                     drop(session.take_pending_osc());
+                    #[cfg(feature = "mqtt")]
+                    drop(session.take_pending_mqtt());
                     #[cfg(feature = "serial")]
                     drop(session.take_pending_serial());
                     drop(batch);
@@ -2502,6 +2510,8 @@ impl LiveFileProducer {
                 drop(session.take_pending_midi());
                 #[cfg(feature = "osc")]
                 drop(session.take_pending_osc());
+                #[cfg(feature = "mqtt")]
+                drop(session.take_pending_mqtt());
                 #[cfg(feature = "serial")]
                 drop(session.take_pending_serial());
                 if self.generation_needs_prefill {
@@ -2544,6 +2554,8 @@ impl LiveFileProducer {
                     drop(session.take_pending_midi());
                     #[cfg(feature = "osc")]
                     drop(session.take_pending_osc());
+                    #[cfg(feature = "mqtt")]
+                    drop(session.take_pending_mqtt());
                     #[cfg(feature = "serial")]
                     drop(session.take_pending_serial());
                     drop(batch);

@@ -16,6 +16,7 @@ impl Session {
             library.set_render_rate(self.config.sample_rate);
             self.samples = Some(std::sync::Arc::new(library));
             self.sync_sample_duration_lookup();
+            self.sync_soundfont_loader();
         }
         Ok(())
     }
@@ -379,6 +380,38 @@ impl Session {
                 Err(format!("getDuration(): unknown sample {sound:?}"))
             },
         )));
+    }
+
+    /// Connect `JsRuntime`'s `loadSoundfont(url)` host callback to this
+    /// Session's sample library and `ScoreSampleAccess` policy.
+    pub(super) fn sync_soundfont_loader(&self) {
+        let library = self.samples.clone();
+        let access = self.config.score_sample_access.clone();
+        self.js
+            .set_soundfont_loader(Some(std::rc::Rc::new(move |url| {
+                let Some(lib) = library.as_ref() else {
+                    return Err(
+                        "loadSoundfont() requires a sample library (enable samples first)"
+                            .to_owned(),
+                    );
+                };
+                lib.load_custom_soundfont(url, &access)
+            })));
+    }
+
+    /// Lazily attach an empty sample library when a score calls
+    /// `loadSoundfont(...)` on a session that has not enabled default samples.
+    pub(super) fn ensure_sample_library_for_soundfont(&mut self) {
+        if self.samples.is_none()
+            && let Ok(library) =
+                crate::samples::SampleLibrary::load_default_sources_async(Some(&[]))
+        {
+            library.set_direct_diagnostic_logging(self.direct_diagnostic_logging);
+            library.set_render_rate(self.config.sample_rate);
+            self.samples = Some(std::sync::Arc::new(library));
+            self.sync_sample_duration_lookup();
+            self.sync_soundfont_loader();
+        }
     }
 
     // Only the device-audio play path consults this today; keep it compiling

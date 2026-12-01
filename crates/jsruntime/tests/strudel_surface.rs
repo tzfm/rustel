@@ -218,12 +218,12 @@ fn standin_globals_signals_and_methods_log_once_and_keep_scores_running() {
 
     // Stand-in methods return `this` unchanged and share one-time logging with `_name`.
     let base = eval_and_show(&runtime, "s('bd sd')");
-    let chained = eval_and_show(&runtime, "s('bd sd').mqtt()._mqtt().mqtt()");
+    let chained = eval_and_show(&runtime, "s('bd sd').rawdsp()._rawdsp().rawdsp()");
     assert_eq!(chained, base);
     let logs = runtime.take_logs();
     assert_eq!(
         logs.iter()
-            .filter(|line| line.contains("mqtt is not supported"))
+            .filter(|line| line.contains("rawdsp is not supported"))
             .count(),
         1,
         "{logs:?}"

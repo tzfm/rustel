@@ -1494,7 +1494,12 @@ fn report_midi_clock_failure(
 /// so none of that work can escape on a later successful tick.
 #[cfg(all(
     feature = "device-audio",
-    any(feature = "midi", feature = "osc", feature = "serial")
+    any(
+        feature = "midi",
+        feature = "osc",
+        feature = "mqtt",
+        feature = "serial"
+    )
 ))]
 pub(super) fn take_tick_intents(session: &mut Session, step_failed: bool) -> TickIntents {
     let mut intents = TickIntents {
@@ -1502,6 +1507,8 @@ pub(super) fn take_tick_intents(session: &mut Session, step_failed: bool) -> Tic
         midi: session.take_pending_midi(),
         #[cfg(feature = "osc")]
         osc: session.take_pending_osc(),
+        #[cfg(feature = "mqtt")]
+        mqtt: session.take_pending_mqtt(),
         #[cfg(feature = "serial")]
         serial: session.take_pending_serial(),
     };
@@ -1510,6 +1517,8 @@ pub(super) fn take_tick_intents(session: &mut Session, step_failed: bool) -> Tic
         intents.midi.clear();
         #[cfg(feature = "osc")]
         intents.osc.clear();
+        #[cfg(feature = "mqtt")]
+        intents.mqtt.clear();
         #[cfg(feature = "serial")]
         intents.serial.clear();
     }
@@ -2085,6 +2094,10 @@ pub(super) fn play_live(
     let mut osc_sender: Option<rustel_osc::OscSender> = None;
     #[cfg(feature = "osc")]
     let mut osc_open_failed = false;
+    #[cfg(feature = "mqtt")]
+    let mut mqtt_output: Option<rustel_mqtt::MqttOutput> = None;
+    #[cfg(feature = "mqtt")]
+    let mut mqtt_open_failed = false;
     let mut last_recycle = Instant::now() - Duration::from_secs(30);
     const RECYCLE_COOLDOWN: Duration = Duration::from_secs(8);
     let live_source_revision = ui_generation_sources
@@ -2741,12 +2754,19 @@ pub(super) fn play_live(
                 session.transport().stop();
             }
         }
-        #[cfg(any(feature = "midi", feature = "osc", feature = "serial"))]
+        #[cfg(any(
+            feature = "midi",
+            feature = "osc",
+            feature = "mqtt",
+            feature = "serial"
+        ))]
         let intents = take_tick_intents(session, step_result.is_err());
         #[cfg(feature = "midi")]
         let pending_midi = intents.midi;
         #[cfg(feature = "osc")]
         let pending_osc = intents.osc;
+        #[cfg(feature = "mqtt")]
+        let pending_mqtt = intents.mqtt;
         #[cfg(feature = "serial")]
         let pending_serial = intents.serial;
         // Reserve every route the successful step can actually emit before
@@ -3189,6 +3209,64 @@ pub(super) fn play_live(
                 }
             }
         }
+
+        #[cfg(feature = "mqtt")]
+        {
+            let pending = pending_mqtt;
+            if !pending.is_empty() && mqtt_output.is_none() && !mqtt_open_failed {
+                match rustel_mqtt::MqttOutput::spawn() {
+                    Ok(sender) => mqtt_output = Some(sender),
+                    Err(error) => {
+                        mqtt_open_failed = true;
+                        output.event(
+                            LiveDetail::Essential,
+                            serde_json::json!({
+                                "live_error": {
+                                    "kind": "mqtt",
+                                    "message": error.to_string(),
+                                    "recoverable": true,
+                                    "stream_id": device.stream_id(),
+                                }
+                            }),
+                        );
+                    }
+                }
+            }
+            if let Some(sender) = mqtt_output.as_ref() {
+                let now = Instant::now();
+                let clock = device.clock_seconds();
+                for (_lead_secs, intent) in pending {
+                    let wait_secs = (intent.target_time - clock + intent.latency_secs).max(0.0);
+                    let due = if wait_secs > 0.0 && wait_secs.is_finite() {
+                        Some(now + Duration::from_secs_f64(wait_secs.min(2.0)))
+                    } else {
+                        None
+                    };
+                    let sent = sender.try_send(rustel_mqtt::MqttOutbound {
+                        endpoint: intent.endpoint,
+                        client_id: intent.client_id,
+                        username: intent.username,
+                        password: intent.password,
+                        topic: intent.topic,
+                        payload: intent.payload,
+                        due,
+                    });
+                    if sent {
+                        session.note_mqtt_handed_out(intent.generation, intent.target_time);
+                    }
+                    if sent && ui_events_enabled {
+                        accepted_external_ui_ids.push(
+                            rustel_runtime::ui_events::UiAcceptedOnset::external(
+                                intent.generation,
+                                intent.onset_id,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
+        session.flush_due_trigger_hooks(device.clock_seconds());
 
         // Visuals are drawn behind the code, and this command has no code on
         // screen to draw behind. Say so once and carry on playing; `rustel

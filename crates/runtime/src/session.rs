@@ -43,9 +43,9 @@ use std::time::Duration;
 use std::time::Instant;
 
 use rustel_audio::TakeoverCut;
-use rustel_core::host_value::Pointer;
+use rustel_core::host_value::{HeldKeys, Pointer};
 use rustel_core::settings::RuntimeSettings;
-use rustel_core::{Hap, Pattern, QueryArcOutcome, State, TimeSpan};
+use rustel_core::{Hap, Pattern, QueryArcOutcome, ScheduleHook, ScheduleHookKind, State, TimeSpan};
 use rustel_fraction::Fraction;
 use rustel_jsruntime::{JsRuntime, ScoreEffects, Slot};
 use rustel_scheduler::{Clock, Scheduler, Transport, VirtualClock};
@@ -55,6 +55,8 @@ use crate::hap_json::{
     BenchMetrics, OnsetEventJson, PlayReport, QueryReport, RenderReport, ValueJson, fraction_label,
     haps_to_json,
 };
+#[cfg(feature = "mqtt")]
+use crate::mqtt_bridge::ScoreMqttAccess;
 #[cfg(feature = "osc")]
 use crate::osc_bridge::ScoreOscAccess;
 #[cfg(any(feature = "device-audio", test))]
@@ -184,6 +186,12 @@ const MAX_OSC_INTENTS_PER_PASS: usize = 256;
 const MAX_OSC_BYTES_PER_PASS: usize = 256 * 1024;
 #[cfg(feature = "osc")]
 const MAX_OSC_ROUTE_ATTEMPTS_PER_PASS: usize = 1_024;
+#[cfg(feature = "mqtt")]
+const MAX_MQTT_INTENTS_PER_PASS: usize = 256;
+#[cfg(feature = "mqtt")]
+const MAX_MQTT_BYTES_PER_PASS: usize = 256 * 1024;
+#[cfg(feature = "mqtt")]
+const MAX_MQTT_ROUTE_ATTEMPTS_PER_PASS: usize = 1_024;
 #[cfg(feature = "serial")]
 const MAX_SERIAL_INTENTS_PER_PASS: usize = 256;
 #[cfg(feature = "serial")]
@@ -510,6 +518,19 @@ struct AudibleSource {
     document: u64,
 }
 
+const SCHEDULE_HOOK_BUDGET: Duration = Duration::from_millis(5);
+const MAX_PENDING_TRIGGER_HOOKS: usize = 256;
+const MAX_LIVE_SCHEDULE_HOOKS_PER_TURN: usize = 64;
+const MAX_OFFLINE_SCHEDULE_HOOKS_PER_PLAY: usize = 1024;
+
+struct PendingTriggerHook {
+    generation: u64,
+    target_time: f64,
+    cps: f64,
+    hap: Arc<Hap>,
+    hooks: Vec<ScheduleHook>,
+}
+
 /// Settings a Session is built with; [`Session::with_config`] validates them.
 ///
 /// Start from [`SessionConfig::default`] and change fields directly or with
@@ -537,9 +558,14 @@ pub struct SessionConfig {
     /// until the host grants additional IPs.
     #[cfg(feature = "osc")]
     pub score_osc_access: ScoreOscAccess,
+    #[cfg(feature = "mqtt")]
+    pub score_mqtt_access: ScoreMqttAccess,
     /// The host's pointer, which the score's `mousex` and `mousey` read.
     /// Without one they read 0.
     pub pointer: Option<Pointer>,
+    /// The host's live held keys, which `keyDown`, `_keyDown`, and `whenKey`
+    /// read at query time. Without one every key reads as not held.
+    pub held_keys: Option<HeldKeys>,
 }
 
 impl Default for SessionConfig {
@@ -555,7 +581,10 @@ impl Default for SessionConfig {
             score_import_access: ScoreImportAccess::denied(),
             #[cfg(feature = "osc")]
             score_osc_access: ScoreOscAccess::loopback_only(),
+            #[cfg(feature = "mqtt")]
+            score_mqtt_access: ScoreMqttAccess::loopback_only(),
             pointer: None,
+            held_keys: None,
         }
     }
 }
@@ -616,9 +645,22 @@ impl SessionConfig {
         self
     }
 
+    /// Grant score-chosen MQTT broker destinations.
+    #[cfg(feature = "mqtt")]
+    pub fn with_score_mqtt_access(mut self, access: ScoreMqttAccess) -> Self {
+        self.score_mqtt_access = access;
+        self
+    }
+
     /// Give the score a pointer the host writes.
     pub fn with_pointer(mut self, pointer: Pointer) -> Self {
         self.pointer = Some(pointer);
+        self
+    }
+
+    /// Give the score live held keyboard keys the host writes.
+    pub fn with_held_keys(mut self, held_keys: HeldKeys) -> Self {
+        self.held_keys = Some(held_keys);
         self
     }
 }
@@ -888,6 +930,12 @@ pub struct Session {
     reported_osc_refusals: Vec<ReportedOscRefusal>,
     #[cfg(feature = "osc")]
     osc_output_limit_reported: bool,
+    #[cfg(feature = "mqtt")]
+    pending_mqtt: Vec<(f64, crate::mqtt_bridge::MqttOnset)>,
+    #[cfg(feature = "mqtt")]
+    reported_mqtt_refusals: Vec<String>,
+    #[cfg(feature = "mqtt")]
+    mqtt_output_limit_reported: bool,
     transport: Arc<Transport>,
     scheduler: Scheduler,
     config: SessionConfig,
@@ -1030,12 +1078,17 @@ pub struct Session {
     /// does not send an onset that is out again.
     #[cfg(all(feature = "device-audio", feature = "osc"))]
     osc_handed_out: handover::HandedOut,
+    #[cfg(all(feature = "device-audio", feature = "mqtt"))]
+    mqtt_handed_out: handover::HandedOut,
     /// The same for the serial writes.
     #[cfg(all(feature = "device-audio", feature = "serial"))]
     serial_handed_out: handover::HandedOut,
     /// The key presses that the live windows have placed, so the OSC and
     /// serial messages of a new press go out before the frontier too.
-    #[cfg(all(feature = "device-audio", any(feature = "osc", feature = "serial")))]
+    #[cfg(all(
+        feature = "device-audio",
+        any(feature = "osc", feature = "mqtt", feature = "serial")
+    ))]
     placed_presses: handover::PlacedPresses,
     /// Positive channel count from the host's currently open audio input.
     /// Unknown or disconnected inputs retain their documented silent behavior.
@@ -1124,6 +1177,10 @@ pub struct Session {
     /// Full-screen owners drain this instead of allowing writes behind their
     /// alternate screen. It is bounded independently of score complexity.
     pending_diagnostics: VecDeque<SessionDiagnostic>,
+    /// Queued `.onTriggerTime()` callbacks waiting for playback to reach their
+    /// `target_time` on the host/producer thread. Bounded to prevent unbounded
+    /// memory growth when a dense score runs faster than callbacks drain.
+    pending_trigger_hooks: VecDeque<PendingTriggerHook>,
     /// Whether this Session has claimed its native module settings instead of
     /// continuing to inherit the ambient Rust compatibility state.
     core_settings_owned: bool,
@@ -1255,6 +1312,7 @@ impl Session {
         // The script engine starts at the first score, prelude or import
         // that needs it.
         let js = JsRuntime::deferred(config.pointer.clone());
+        js.set_held_keys(config.held_keys.clone());
         let score_cps = config.cps;
         let transport = Arc::new(Transport::default());
         let scheduler = Scheduler::new(transport.clone(), config.cps, config.horizon);
@@ -1287,6 +1345,12 @@ impl Session {
             reported_osc_refusals: Vec::new(),
             #[cfg(feature = "osc")]
             osc_output_limit_reported: false,
+            #[cfg(feature = "mqtt")]
+            pending_mqtt: Vec::new(),
+            #[cfg(feature = "mqtt")]
+            reported_mqtt_refusals: Vec::new(),
+            #[cfg(feature = "mqtt")]
+            mqtt_output_limit_reported: false,
             transport,
             scheduler,
             config,
@@ -1347,9 +1411,14 @@ impl Session {
             restart_lead: Arc::default(),
             #[cfg(all(feature = "device-audio", feature = "osc"))]
             osc_handed_out: handover::HandedOut::default(),
+            #[cfg(all(feature = "device-audio", feature = "mqtt"))]
+            mqtt_handed_out: handover::HandedOut::default(),
             #[cfg(all(feature = "device-audio", feature = "serial"))]
             serial_handed_out: handover::HandedOut::default(),
-            #[cfg(all(feature = "device-audio", any(feature = "osc", feature = "serial")))]
+            #[cfg(all(
+                feature = "device-audio",
+                any(feature = "osc", feature = "mqtt", feature = "serial")
+            ))]
             placed_presses: handover::PlacedPresses::default(),
             audio_input_channels: None,
             schedule_lead: 0.0,
@@ -1377,6 +1446,7 @@ impl Session {
             import_errors: std::collections::BTreeMap::new(),
             direct_diagnostic_logging: rustel_voice::default_direct_diagnostic_logging(),
             pending_diagnostics: VecDeque::new(),
+            pending_trigger_hooks: VecDeque::new(),
             core_settings_owned: false,
             core_settings_initialized: false,
             reported_query_throw: None,
@@ -1385,6 +1455,7 @@ impl Session {
             pending_producer_turn: ProducerTurnRecord::default(),
         };
         session.sync_sample_duration_lookup();
+        session.sync_soundfont_loader();
         Ok(session)
     }
 
@@ -1421,6 +1492,28 @@ impl Session {
         }
     }
 
+    /// Invoke any user-assigned Hydra `update` / `afterUpdate` hooks on the
+    /// session thread under a 2 ms budget, routing any console logs or hook
+    /// errors into the session diagnostics channel.
+    #[cfg(feature = "hydra")]
+    pub fn tick_hydra_hooks(&mut self) {
+        let errors = self.js.run_hydra_hooks(Duration::from_millis(2));
+        for line in self.js.take_logs() {
+            self.report_diagnostic(
+                "log",
+                line.clone(),
+                serde_json::json!({ "log": { "message": line } }),
+            );
+        }
+        for message in errors {
+            self.report_diagnostic(
+                "hydra-hook",
+                message.clone(),
+                serde_json::json!({ "hydra_hook": { "message": message } }),
+            );
+        }
+    }
+
     pub fn config(&self) -> &SessionConfig {
         &self.config
     }
@@ -1428,6 +1521,129 @@ impl Session {
     /// Static Studio theme requested by the active score (`theme("...")`), if any.
     pub fn score_theme(&self) -> Option<&str> {
         self.score_theme.as_deref()
+    }
+
+    /// The host's live held-key table, if configured on this session.
+    pub fn held_keys(&self) -> Option<&HeldKeys> {
+        self.config.held_keys.as_ref()
+    }
+
+    /// Clear any queued `.onTriggerTime()` callbacks (for example on stop or
+    /// generation replacement).
+    pub fn clear_pending_trigger_hooks(&mut self) {
+        self.pending_trigger_hooks.clear();
+    }
+
+    /// Invoke due `.onTriggerTime()` callbacks whose scheduled trigger time has
+    /// arrived at `now`.
+    pub fn flush_due_trigger_hooks(&mut self, now: f64) {
+        if self.pending_trigger_hooks.is_empty() {
+            return;
+        }
+        let active_generation = self.generation();
+        let mut remaining = VecDeque::new();
+        let mut fired = 0usize;
+        let mut hook_errors = Vec::new();
+        while let Some(entry) = self.pending_trigger_hooks.pop_front() {
+            if entry.generation != active_generation {
+                continue;
+            }
+            if entry.target_time <= now + 1e-6 && fired < MAX_LIVE_SCHEDULE_HOOKS_PER_TURN {
+                let budget_left = MAX_LIVE_SCHEDULE_HOOKS_PER_TURN - fired;
+                let slice = &entry.hooks[..entry.hooks.len().min(budget_left)];
+                fired += slice.len();
+                hook_errors.extend(self.js.invoke_schedule_hooks(
+                    slice,
+                    &entry.hap,
+                    entry.target_time,
+                    now,
+                    entry.cps,
+                    SCHEDULE_HOOK_BUDGET,
+                ));
+            } else {
+                remaining.push_back(entry);
+            }
+        }
+        self.pending_trigger_hooks = remaining;
+        self.drain_schedule_hook_output(hook_errors);
+    }
+
+    pub(super) fn dispatch_live_schedule_hooks(
+        &mut self,
+        events: &[rustel_scheduler::Event],
+        now: f64,
+        cps: f64,
+    ) {
+        let mut fired = 0usize;
+        let mut hook_errors = Vec::new();
+        for event in events {
+            let (Some(hooks), Some(hap)) =
+                (event.schedule_hooks.as_deref(), event.hook_hap.as_ref())
+            else {
+                continue;
+            };
+            let event_cps = event.cps.unwrap_or(cps);
+            let mut immediate = Vec::new();
+            let mut deferred = Vec::new();
+            for &hook in hooks {
+                match hook.kind {
+                    ScheduleHookKind::Schedule | ScheduleHookKind::Trigger => {
+                        immediate.push(hook);
+                    }
+                    ScheduleHookKind::TriggerTime => {
+                        if event.target_time <= now + 1e-6 {
+                            immediate.push(hook);
+                        } else {
+                            deferred.push(hook);
+                        }
+                    }
+                }
+            }
+            if !immediate.is_empty() && fired < MAX_LIVE_SCHEDULE_HOOKS_PER_TURN {
+                let budget_left = MAX_LIVE_SCHEDULE_HOOKS_PER_TURN - fired;
+                let slice = &immediate[..immediate.len().min(budget_left)];
+                fired += slice.len();
+                hook_errors.extend(self.js.invoke_schedule_hooks(
+                    slice,
+                    hap,
+                    event.target_time,
+                    now,
+                    event_cps,
+                    SCHEDULE_HOOK_BUDGET,
+                ));
+            }
+            if !deferred.is_empty() {
+                while self.pending_trigger_hooks.len() >= MAX_PENDING_TRIGGER_HOOKS {
+                    self.pending_trigger_hooks.pop_front();
+                }
+                self.pending_trigger_hooks.push_back(PendingTriggerHook {
+                    generation: event.generation,
+                    target_time: event.target_time,
+                    cps: event_cps,
+                    hap: Arc::clone(&hap.0),
+                    hooks: deferred,
+                });
+            }
+        }
+        self.drain_schedule_hook_output(hook_errors);
+        self.flush_due_trigger_hooks(now);
+    }
+
+    fn drain_schedule_hook_output(&mut self, hook_errors: Vec<String>) {
+        for line in self.js.take_logs() {
+            self.report_diagnostic(
+                "log",
+                line.clone(),
+                serde_json::json!({ "log": { "message": line } }),
+            );
+        }
+        for message in hook_errors {
+            self.report_diagnostic(
+                "schedule-hook",
+                message.clone(),
+                serde_json::json!({ "schedule_hook": { "message": message } }),
+            );
+        }
     }
 
     /// The plugin chains of this session, made at the first use.
@@ -1580,6 +1796,7 @@ impl Session {
         }
         self.config.score_sample_access = access;
         self.sync_sample_duration_lookup();
+        self.sync_soundfont_loader();
     }
 
     pub fn csound_snapshot(&self) -> crate::CsoundSnapshot {
@@ -2370,6 +2587,7 @@ pub(crate) mod tests {
             value_show: String::new(),
             non_finite_pitch: None,
             log_line: None,
+            suppress_local_audio: false,
         }
     }
     /// A bind whose callback builds a nested callback graph on every

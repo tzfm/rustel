@@ -11,9 +11,9 @@ pub(crate) const BIND_FUNC: &[ReferenceParam] = &[ReferenceParam {
 /// Compatibility methods that leave the pattern unchanged.
 const OUTPUT_PASSTHROUGHS: ReferenceEntry = ReferenceEntry {
     name: "webaudio",
-    synonyms: &["tone", "webdirt", "wave", "soundfont", "dough"],
+    synonyms: &["tone", "webdirt", "wave", "dough"],
     summary: "These browser output methods are not supported in Rustel.",
-    description: "Each method returns the pattern unchanged. It does not select a browser output or load a custom soundfont.",
+    description: "Each method returns the pattern unchanged. It does not select a browser output.",
     params: &[],
     examples: &[],
     tags: &["rustel", "external_io"],
@@ -173,12 +173,39 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     ReferenceEntry {
         name: "loadSoundfont",
         synonyms: &[],
-        summary: "Loading soundfonts through this call is not supported in Rustel.",
-        description: "Returns an empty object without loading a soundfont.",
-        params: &[],
+        summary: "Loads a custom SoundFont 2 (.sf2) file for playback with `.soundfont()`.",
+        description: "Fetches or reads a SoundFont 2 (`.sf2`) file from a host-permitted sample source (`ScoreSampleAccess`), decodes its presets and zones, and resolves to `{ presets: [{ header: { name, preset, bank } }, ...] }`.",
+        params: &[ReferenceParam {
+            name: "url",
+            r#type: "string",
+            description: "URL or local path (`local:...`) of the `.sf2` soundfont file",
+        }],
         examples: &[],
-        tags: &["rustel", "samples"],
-        no_autocomplete: true,
+        tags: &["samples", "audio"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
+        name: "soundfont",
+        synonyms: &[],
+        summary: "Plays notes using a custom SoundFont 2 (.sf2) loaded with `loadSoundfont()`.",
+        description: "Selects a preset (default `0`, wrapping modulo `sf.presets.length`) from a soundfont object returned by `await loadSoundfont(url)`. Supports patterned preset indices such as `.soundfont(sf, \"<0 1>\")`.",
+        params: &[
+            ReferenceParam {
+                name: "sf",
+                r#type: "Object",
+                description: "soundfont object returned by `await loadSoundfont(url)`",
+            },
+            ReferenceParam {
+                name: "n",
+                r#type: "number | Pattern",
+                description: "preset index within `sf.presets` (defaults to 0)",
+            },
+        ],
+        examples: &[],
+        tags: &["samples", "audio"],
+        no_autocomplete: false,
         deprecated: false,
         origin: "rustel",
     },
@@ -205,7 +232,7 @@ fn define_method<'js>(
         "FX" => ("", 0),
         "worklet" => ("", 1),
         "xfade" => ("", 2),
-        "filterHaps" => ("", 1),
+        "filterHaps" | "soundfont" => ("", 1),
         "filterValues" | "withQuerySpan" => ("value", 1),
         "modulate" => ("value", 3),
         "lfo" | "env" | "bmod" | "vst" | "vsti" | "talkit" | "speak" => ("value", 2),
@@ -384,13 +411,10 @@ pub(super) fn install<'js>(
             .map_err(|error| error.to_string())?;
     }
 
-    let load_soundfont: rquickjs::Value = globals
-        .get("loadSoundfont")
+    let register_synth: rquickjs::Value = globals
+        .get("registerSynthSounds")
         .map_err(|error| error.to_string())?;
-    if load_soundfont.is_undefined() {
-        globals
-            .set("loadSoundfont", Function::new(ctx.clone(), empty_object))
-            .map_err(|error| error.to_string())?;
+    if register_synth.is_undefined() {
         globals
             .set(
                 "registerSynthSounds",
@@ -688,6 +712,11 @@ pub(super) fn install<'js>(
         "sortHapsByPart",
         Function::new(ctx.clone(), sort_haps_by_part).map_err(|error| error.to_string())?,
     )?;
+    define_method(
+        proto,
+        "soundfont",
+        Function::new(ctx.clone(), soundfont_method).map_err(|error| error.to_string())?,
+    )?;
 
     // Preserve existing functions, including the `osc`, `tune` and `midi`
     // registry combinators.
@@ -706,6 +735,59 @@ pub(super) fn install<'js>(
     }
 
     Ok(())
+}
+
+/// `.soundfont(sf, n = 0)`: selects a custom `.sf2` preset returned by
+/// `await loadSoundfont(url)` by setting `s` to the installed soundfont id and
+/// `n` to the preset index (which may be a pattern).
+fn soundfont_method<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+    args: rquickjs::function::Rest<rquickjs::Value<'js>>,
+) -> NativeResult<'js> {
+    let (receiver, mut sidecars) = {
+        let wrapper = this.0.borrow();
+        (wrapper.pattern.clone(), vec![Sidecar::of(&wrapper)])
+    };
+    let Some(sf) = args.0.first().and_then(rquickjs::Value::as_object) else {
+        return derive_wrapper(ctx, receiver, &sidecars);
+    };
+    let sf_id = sf
+        .get::<_, rquickjs::Value>("__rustelSoundfontId")
+        .ok()
+        .and_then(|v| v.as_string().and_then(|s| s.to_string().ok()))
+        .unwrap_or_default();
+    if sf_id.is_empty() {
+        return derive_wrapper(ctx, receiver, &sidecars);
+    }
+    use rustel_core::ops::PatOps as _;
+    let controls = rustel_core::controls::default_control_registry();
+    let s_ctrl = controls.get("s").expect("built-in s control");
+    let n_ctrl = controls.get("n").expect("built-in n control");
+    let alignment = rustel_core::compose::default_alignment();
+    let s_pat = rustel_core::pure(Value::Str(sf_id.into())).map_control(s_ctrl, false);
+    let with_s = rustel_core::compose::compose(
+        &receiver,
+        &s_pat,
+        rustel_core::compose::ComposeOp::Set,
+        alignment,
+    );
+    let n_pat = match args.0.get(1) {
+        Some(value) if !value.is_undefined() && !value.is_null() => {
+            let (pat, sidecar) = reify_bridged(&ctx, value)?;
+            sidecars.push(sidecar);
+            pat
+        }
+        _ => rustel_core::pure(Value::F64(0.0)),
+    }
+    .map_control(n_ctrl, false);
+    let with_n = rustel_core::compose::compose(
+        &with_s,
+        &n_pat,
+        rustel_core::compose::ComposeOp::Set,
+        alignment,
+    );
+    derive_wrapper(ctx, with_n, &sidecars)
 }
 
 /// Global slot for `setGainCurve(fn)`, retained across score evaluations until

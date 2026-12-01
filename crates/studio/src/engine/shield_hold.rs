@@ -16,6 +16,8 @@ pub(super) struct ShieldHold {
     midi: HeldIntents<MidiOnset>,
     #[cfg(feature = "osc")]
     osc: HeldIntents<(f64, rustel_runtime::osc_bridge::OscOnset)>,
+    #[cfg(feature = "mqtt")]
+    mqtt: HeldIntents<(f64, rustel_runtime::mqtt_bridge::MqttOnset)>,
     #[cfg(feature = "serial")]
     serial: HeldIntents<(f64, rustel_runtime::serial_bridge::SerialOnset)>,
 }
@@ -25,16 +27,20 @@ pub(super) struct Released {
     pub(super) midi: Vec<MidiOnset>,
     #[cfg(feature = "osc")]
     pub(super) osc: Vec<(f64, rustel_runtime::osc_bridge::OscOnset)>,
+    #[cfg(feature = "mqtt")]
+    pub(super) mqtt: Vec<(f64, rustel_runtime::mqtt_bridge::MqttOnset)>,
     #[cfg(feature = "serial")]
     pub(super) serial: Vec<(f64, rustel_runtime::serial_bridge::SerialOnset)>,
 }
 
 impl ShieldHold {
-    /// Hold the OSC and serial a shield's pass staged in the session.
-    #[cfg(any(feature = "osc", feature = "serial"))]
+    /// Hold the OSC, MQTT, and serial intents a shield's pass staged in the session.
+    #[cfg(any(feature = "osc", feature = "mqtt", feature = "serial"))]
     pub(super) fn take_staged(&mut self, session: &mut rustel_runtime::Session) {
         #[cfg(feature = "osc")]
         self.osc.0.extend(session.take_pending_osc());
+        #[cfg(feature = "mqtt")]
+        self.mqtt.0.extend(session.take_pending_mqtt());
         #[cfg(feature = "serial")]
         self.serial.0.extend(session.take_pending_serial());
     }
@@ -75,6 +81,8 @@ impl ShieldHold {
             midi: self.midi.release(&drain),
             #[cfg(feature = "osc")]
             osc: self.osc.release(&drain),
+            #[cfg(feature = "mqtt")]
+            mqtt: self.mqtt.release(&drain),
             #[cfg(feature = "serial")]
             serial: self.serial.release(&drain),
         }
@@ -87,6 +95,8 @@ impl ShieldHold {
         self.midi.cut_from(frame, sample_rate);
         #[cfg(feature = "osc")]
         self.osc.cut_from(frame, sample_rate);
+        #[cfg(feature = "mqtt")]
+        self.mqtt.cut_from(frame, sample_rate);
         #[cfg(feature = "serial")]
         self.serial.cut_from(frame, sample_rate);
     }
@@ -180,6 +190,13 @@ impl ExternalIntent for MidiOnset {
 
 #[cfg(feature = "osc")]
 impl ExternalIntent for rustel_runtime::osc_bridge::OscOnset {
+    fn target_time(&self) -> f64 {
+        self.target_time
+    }
+}
+
+#[cfg(feature = "mqtt")]
+impl ExternalIntent for rustel_runtime::mqtt_bridge::MqttOnset {
     fn target_time(&self) -> f64 {
         self.target_time
     }

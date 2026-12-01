@@ -199,6 +199,14 @@ Applications embedding `Session` use `SessionConfig::score_osc_access`.
 Unspecified, multicast, and broadcast addresses are refused even when named.
 A hap aimed at an ungranted host is dropped. It does not end the set.
 
+## MQTT output
+
+`.mqtt()` and `.robot()` publish MQTT 3.1.1 QoS 0 messages through a bounded
+background worker over `mqtt://`, `tcp://`, and `ws://`. Loopback brokers are
+permitted by default. Any other IP literal requires `--allow-mqtt-host <IP>`
+(or `SessionConfig::score_mqtt_access`). Hostnames other than `localhost`,
+non-unicast addresses, embedded URL credentials, and TLS schemes are refused.
+
 ## MIDI and serial devices
 
 The `midi` and `serial` Cargo features are host-level capabilities. The

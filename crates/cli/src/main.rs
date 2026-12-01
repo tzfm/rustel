@@ -21,6 +21,8 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use rustel_fraction::Fraction;
 #[cfg(feature = "device-audio")]
 use rustel_runtime::CapabilitySafetyFacts;
+#[cfg(feature = "mqtt")]
+use rustel_runtime::ScoreMqttAccess;
 #[cfg(feature = "osc")]
 use rustel_runtime::ScoreOscAccess;
 use rustel_runtime::{
@@ -1573,6 +1575,10 @@ struct SampleAccessArgs {
     #[cfg(feature = "osc")]
     #[arg(long = "allow-osc-host", value_name = "IP")]
     osc_hosts: Vec<String>,
+    /// Permit score-chosen MQTT brokers other than loopback. Repeatable IP literal.
+    #[cfg(feature = "mqtt")]
+    #[arg(long = "allow-mqtt-host", value_name = "IP")]
+    mqtt_hosts: Vec<String>,
 }
 
 fn with_sample_access(
@@ -1618,6 +1624,16 @@ fn with_sample_access(
                 .map_err(RuntimeError::Message)?;
         }
         config.score_osc_access = osc_access;
+    }
+    #[cfg(feature = "mqtt")]
+    {
+        let mut mqtt_access = ScoreMqttAccess::loopback_only();
+        for host in &args.mqtt_hosts {
+            mqtt_access
+                .permit_host(host)
+                .map_err(RuntimeError::Message)?;
+        }
+        config.score_mqtt_access = mqtt_access;
     }
     Ok(config)
 }
@@ -4113,13 +4129,20 @@ impl PendingUiControlCutover {
 /// The external intents one live tick dispatches.
 #[cfg(all(
     feature = "device-audio",
-    any(feature = "midi", feature = "osc", feature = "serial")
+    any(
+        feature = "midi",
+        feature = "osc",
+        feature = "mqtt",
+        feature = "serial"
+    )
 ))]
 struct TickIntents {
     #[cfg(feature = "midi")]
     midi: Vec<rustel_runtime::midi_bridge::MidiOnset>,
     #[cfg(feature = "osc")]
     osc: Vec<(f64, rustel_runtime::osc_bridge::OscOnset)>,
+    #[cfg(feature = "mqtt")]
+    mqtt: Vec<(f64, rustel_runtime::mqtt_bridge::MqttOnset)>,
     #[cfg(feature = "serial")]
     serial: Vec<(f64, rustel_runtime::serial_bridge::SerialOnset)>,
 }
@@ -5136,6 +5159,7 @@ mod dsp_selection_tests {
     feature = "device-audio",
     feature = "midi",
     feature = "osc",
+    feature = "mqtt",
     feature = "serial"
 ))]
 mod tick_intent_tests {
@@ -5143,13 +5167,15 @@ mod tick_intent_tests {
     use std::cell::Cell;
     use std::time::Duration;
 
-    /// A successful tick forwards MIDI, OSC and serial intents together.
-    /// A failed tick clears all three so no stale intent reaches the next tick.
+    /// A successful tick forwards MIDI, OSC, MQTT and serial intents together.
+    /// A failed tick clears all four so no stale intent reaches the next tick.
     #[test]
     fn a_failed_tick_takes_and_drops_every_external_family() {
         let mut session = Session::new().expect("session");
         session
-            .evaluate(r#"note("c*4").serial(9600).osc(57121).midi("test-port")"#)
+            .evaluate(
+                r#"note("c*4").serial(9600).osc(57121).mqtt(undefined, undefined, '/t').midi("test-port")"#,
+            )
             .expect("the score evaluates");
         let mut producer = rustel_runtime::LiveFileProducer::unwatched(Duration::from_millis(2))
             .expect("producer");
@@ -5161,10 +5187,12 @@ mod tick_intent_tests {
         let failed = take_tick_intents(&mut session, true);
         assert!(failed.midi.is_empty(), "a failed tick sent MIDI");
         assert!(failed.osc.is_empty(), "a failed tick sent OSC");
+        assert!(failed.mqtt.is_empty(), "a failed tick sent MQTT");
         assert!(failed.serial.is_empty(), "a failed tick sent serial");
         assert!(
             session.take_pending_midi().is_empty()
                 && session.take_pending_osc().is_empty()
+                && session.take_pending_mqtt().is_empty()
                 && session.take_pending_serial().is_empty(),
             "a failed tick left intents staged for the next tick"
         );
@@ -5176,6 +5204,7 @@ mod tick_intent_tests {
         let passed = take_tick_intents(&mut session, false);
         assert!(!passed.midi.is_empty(), "a successful tick dropped MIDI");
         assert!(!passed.osc.is_empty(), "a successful tick dropped OSC");
+        assert!(!passed.mqtt.is_empty(), "a successful tick dropped MQTT");
         assert!(
             !passed.serial.is_empty(),
             "a successful tick dropped serial"

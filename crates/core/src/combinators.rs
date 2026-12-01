@@ -1199,11 +1199,17 @@ pub fn as_controls<P: PatOps>(pat: &P, mapping: &Value) -> P {
 }
 
 pub fn key_down<P: PatOps>(pat: &P) -> P {
-    pat.fmap(|_| Value::Bool(false))
+    pat.fmap(|value| Value::Bool(crate::settings::is_key_chord_down(value)))
+        .mark_volatile()
 }
 
-pub fn when_key<P: PatOps>(pat: &P) -> P {
-    pat.clone()
+pub fn when_key<P: PatOps>(pat: &P, key: &Value, func: Option<&FunctionRef>) -> P {
+    let chord = crate::host_value::parse_key_chord(key);
+    if chord.is_empty() {
+        return pat.clone();
+    }
+    let transformed = call_owned(pat.clone(), func);
+    pat.pat_when_key(chord, transformed)
 }
 
 pub fn filter_callback<P: PatOps>(pat: &P, function: Option<&FunctionRef>) -> P {

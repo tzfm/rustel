@@ -93,6 +93,26 @@ pub type BankAliasEffects = Vec<String>;
 pub type SampleDurationLookup =
     dyn Fn(&str, usize, &[(String, Option<String>)], &[String]) -> Result<f64, String>;
 
+/// Preset header metadata returned to JavaScript by `loadSoundfont(url)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoundfontPresetInfo {
+    pub name: String,
+    pub preset: u16,
+    pub bank: u16,
+}
+
+/// Decoded custom SoundFont 2 (`.sf2`) descriptor returned by `loadSoundfont(url)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedSoundfont {
+    pub id: String,
+    pub presets: Vec<SoundfontPresetInfo>,
+}
+
+/// Host callback installed by `rustel-runtime` so `loadSoundfont(url)` can
+/// fetch, validate against `ScoreSampleAccess`, decode `.sf2` bytes, and
+/// install playable preset zones into the live `SampleLibrary`.
+pub type SoundfontLoader = dyn Fn(&str) -> Result<LoadedSoundfont, String>;
+
 /// An orchestra requested during score or setup evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CsoundSource {
@@ -329,6 +349,8 @@ pub(crate) struct JsBridge {
     pub(super) effect_policy_owner_depth: Rc<Cell<usize>>,
     /// Optional host callback for `getDuration(s, n?)` / `getDur(s, n?)`.
     pub(super) sample_duration_lookup: Rc<RefCell<Option<Rc<SampleDurationLookup>>>>,
+    /// Optional host callback for `loadSoundfont(url)`.
+    pub(super) soundfont_loader: Rc<RefCell<Option<Rc<SoundfontLoader>>>>,
 }
 
 pub struct JsRuntime {
@@ -443,6 +465,8 @@ pub struct JsRuntime {
     pub(super) lane_tagging: Cell<bool>,
     /// Seed for [`JsBridge::sample_duration_lookup`] installed before QuickJS starts.
     pub(super) sample_duration_lookup_init: RefCell<Option<Rc<SampleDurationLookup>>>,
+    /// Seed for [`JsBridge::soundfont_loader`] installed before QuickJS starts.
+    pub(super) soundfont_loader_init: RefCell<Option<Rc<SoundfontLoader>>>,
 }
 
 /// Effects staged by a successful Session-owned JavaScript score or setup.

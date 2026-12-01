@@ -70,6 +70,73 @@ impl StudioEngine {
     #[cfg(not(feature = "osc"))]
     pub(super) fn send_pending_osc(&mut self, _device_now: f64, _step_failed: bool) {}
 
+    #[cfg(feature = "mqtt")]
+    pub(super) fn send_pending_mqtt(&mut self, device_now: f64, step_failed: bool) {
+        let pending = self.session.take_pending_mqtt();
+        if step_failed {
+            return;
+        }
+        self.dispatch_mqtt(pending, device_now);
+    }
+
+    #[cfg(feature = "mqtt")]
+    fn dispatch_mqtt(
+        &mut self,
+        pending: Vec<(f64, rustel_runtime::mqtt_bridge::MqttOnset)>,
+        device_now: f64,
+    ) {
+        if pending.is_empty() {
+            return;
+        }
+        if self.mqtt_output.is_none() && !self.mqtt_open_failed {
+            match rustel_mqtt::MqttOutput::spawn() {
+                Ok(output) => self.mqtt_output = Some(output),
+                Err(error) => {
+                    self.mqtt_open_failed = true;
+                    queue_diagnostic(
+                        &mut self.pending_diagnostics,
+                        StudioDiagnostic::message(
+                            "mqtt",
+                            format!("cannot start MQTT output worker: {error}"),
+                        ),
+                    );
+                }
+            }
+        }
+        let Some(output) = self.mqtt_output.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        for (_lead_secs, intent) in pending {
+            let wait_secs = (intent.target_time - device_now + intent.latency_secs).max(0.0);
+            let due = if wait_secs > 0.0 && wait_secs.is_finite() {
+                Some(now + Duration::from_secs_f64(wait_secs.min(2.0)))
+            } else {
+                None
+            };
+            let accepted = output.try_send(rustel_mqtt::MqttOutbound {
+                endpoint: intent.endpoint,
+                client_id: intent.client_id,
+                username: intent.username,
+                password: intent.password,
+                topic: intent.topic,
+                payload: intent.payload,
+                due,
+            });
+            if accepted {
+                self.session
+                    .note_mqtt_handed_out(intent.generation, intent.target_time);
+                self.pending_accepted_audio.push(UiAcceptedOnset::external(
+                    intent.generation,
+                    intent.onset_id,
+                ));
+            }
+        }
+    }
+
+    #[cfg(not(feature = "mqtt"))]
+    pub(super) fn send_pending_mqtt(&mut self, _device_now: f64, _step_failed: bool) {}
+
     /// How `.midi()` ports are opened. The default opens the platform's;
     /// a test hands in one that captures what is written.
     pub fn set_midi_port_opener(
@@ -285,6 +352,30 @@ impl StudioEngine {
             return;
         };
         // A start's first query reads the keys as they stand.
+        if live.initial_start_generation.is_some() {
+            return;
+        }
+        let now = live.device.clock_seconds();
+        if let Ok(Some((before, after))) = self.session.requery_active_at(now) {
+            let live = self.live.as_mut().expect("checked");
+            live.producer.arm_control_requery(before, after);
+        }
+    }
+
+    /// Re-query the playing score as soon as a host keyboard key changes so
+    /// `keyDown` and `whenKey` react immediately instead of waiting for the
+    /// scheduler lookahead frontier.
+    pub(super) fn hear_held_keys_now(&mut self) {
+        let Some(changes) = self.session.held_keys().map(|keys| keys.changes()) else {
+            return;
+        };
+        if changes == self.held_keys_seen {
+            return;
+        }
+        self.held_keys_seen = changes;
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
         if live.initial_start_generation.is_some() {
             return;
         }
@@ -558,6 +649,8 @@ impl StudioEngine {
         }
         #[cfg(feature = "osc")]
         self.dispatch_osc(released.osc, device_now);
+        #[cfg(feature = "mqtt")]
+        self.dispatch_mqtt(released.mqtt, device_now);
         #[cfg(feature = "serial")]
         self.dispatch_serial(released.serial, device_now);
     }

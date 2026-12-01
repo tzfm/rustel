@@ -173,7 +173,7 @@ impl JsRuntime {
         options.loaded_imports = self
             .loaded_imports
             .get()
-            .map(|loaded| loaded.borrow().iter().cloned().collect())
+            .map(|loaded| loaded.borrow().keys().cloned().collect())
             .unwrap_or_default();
         let output = rustel_transpiler::transpile(source, &options);
         if !output.diagnostics.is_empty() {
@@ -568,7 +568,7 @@ impl JsRuntime {
         options.loaded_imports = self
             .loaded_imports
             .get()
-            .map(|loaded| loaded.borrow().iter().cloned().collect())
+            .map(|loaded| loaded.borrow().keys().cloned().collect())
             .unwrap_or_default();
         let output = rustel_transpiler::transpile(source, &options);
         if !output.diagnostics.is_empty() {

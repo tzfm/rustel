@@ -28,13 +28,6 @@ pub(super) fn console_call<'js>(
     }
 }
 
-pub(super) fn empty_object<'js>(
-    ctx: Ctx<'js>,
-    _args: rquickjs::function::Rest<rquickjs::Value<'js>>,
-) -> rquickjs::Result<rquickjs::Object<'js>> {
-    rquickjs::Object::new(ctx)
-}
-
 pub(super) fn filter_callback<'js>(
     ctx: Ctx<'js>,
     this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
