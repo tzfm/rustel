@@ -280,6 +280,7 @@ enum EngineCommand {
     Link(bool),
     /// Which MIDI ports this machine may open, either way.
     MidiEnablement(super::devices::MidiEnablement),
+    MidiOffsets(rustel_runtime::midi_bridge::MidiOffsets),
     /// A new try of each plugin copy of the score in play that did not
     /// start or that faulted, with no evaluation.
     #[cfg(feature = "vst")]
@@ -1046,6 +1047,14 @@ impl StudioWorker {
             && self
                 .commands
                 .try_send(EngineCommand::MidiEnablement(enabled))
+                .is_ok()
+    }
+
+    pub fn try_midi_offsets(&self, offsets: rustel_runtime::midi_bridge::MidiOffsets) -> bool {
+        !self.shutdown_requested.load(Ordering::Acquire)
+            && self
+                .commands
+                .try_send(EngineCommand::MidiOffsets(offsets))
                 .is_ok()
     }
 
@@ -1995,6 +2004,10 @@ fn process_command(
         }
         EngineCommand::MidiEnablement(enabled) => {
             engine.set_midi_enablement(enabled);
+            false
+        }
+        EngineCommand::MidiOffsets(offsets) => {
+            engine.set_midi_offsets(offsets);
             false
         }
         EngineCommand::ClockOut(port) => {

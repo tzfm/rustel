@@ -19,6 +19,7 @@ pub(super) const WASM_SIMD128: StaticSupersawKernel = StaticSupersawKernel {
     render: wasm_simd128_render_static_lanes,
     render_block: wasm_simd128_render_static_block,
     minimum_lanes: LANES_PER_VECTOR,
+    minimum_block_lanes: LANES_PER_VECTOR,
 };
 
 /// Block-rate static supersaw renderer: hoists `dt`, `blep_dt`, `inverse`, and

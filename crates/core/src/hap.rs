@@ -306,15 +306,15 @@ fn cmp_small_span_key(a: &SmallSpanKey, b: &SmallSpanKey) -> std::cmp::Ordering 
 
 #[inline(always)]
 fn extract_small_span_key(hap: &Hap) -> Option<SmallSpanKey> {
-    match &hap.spans {
-        HapSpans::Whole {
+    match hap.spans.view() {
+        SpansView::Whole {
             begin_n,
             end_n,
             begin_d,
             end_d,
         } => {
-            let bn = i32::try_from(*begin_n).ok()?;
-            let en = i32::try_from(*end_n).ok()?;
+            let bn = i32::try_from(begin_n).ok()?;
+            let en = i32::try_from(end_n).ok()?;
             let bd = u16::try_from(begin_d.get()).ok()?;
             let ed = u16::try_from(end_d.get()).ok()?;
             let pb = pack_i32_u16(bn, bd);
@@ -326,7 +326,7 @@ fn extract_small_span_key(hap: &Hap) -> Option<SmallSpanKey> {
                 we: pe,
             })
         }
-        HapSpans::CutSmall {
+        SpansView::CutSmall {
             part_begin_n,
             part_end_n,
             whole_begin_n,
@@ -336,12 +336,12 @@ fn extract_small_span_key(hap: &Hap) -> Option<SmallSpanKey> {
             whole_begin_d,
             whole_end_d,
         } => Some(SmallSpanKey {
-            pb: pack_i32_u16(*part_begin_n, part_begin_d.get()),
-            pe: pack_i32_u16(*part_end_n, part_end_d.get()),
-            wb: pack_i32_u16(*whole_begin_n, whole_begin_d.get()),
-            we: pack_i32_u16(*whole_end_n, whole_end_d.get()),
+            pb: pack_i32_u16(part_begin_n, part_begin_d.get()),
+            pe: pack_i32_u16(part_end_n, part_end_d.get()),
+            wb: pack_i32_u16(whole_begin_n, whole_begin_d.get()),
+            we: pack_i32_u16(whole_end_n, whole_end_d.get()),
         }),
-        HapSpans::Analog { .. } | HapSpans::Wide(_) => None,
+        SpansView::Analog { .. } | SpansView::Wide(_) => None,
     }
 }
 
@@ -475,7 +475,7 @@ fn cmp_i32_u16(
 #[inline(always)]
 pub(crate) fn query_order(a: &Hap, b: &Hap) -> std::cmp::Ordering {
     if let (
-        HapSpans::CutSmall {
+        SpansView::CutSmall {
             part_begin_n: apbn,
             part_end_n: apen,
             whole_begin_n: awbn,
@@ -485,7 +485,7 @@ pub(crate) fn query_order(a: &Hap, b: &Hap) -> std::cmp::Ordering {
             whole_begin_d: awbd,
             whole_end_d: awed,
         },
-        HapSpans::CutSmall {
+        SpansView::CutSmall {
             part_begin_n: bpbn,
             part_end_n: bpen,
             whole_begin_n: bwbn,
@@ -495,18 +495,18 @@ pub(crate) fn query_order(a: &Hap, b: &Hap) -> std::cmp::Ordering {
             whole_begin_d: bwbd,
             whole_end_d: bwed,
         },
-    ) = (&a.spans, &b.spans)
+    ) = (a.spans.view(), b.spans.view())
     {
-        match cmp_i32_u16(*apbn, *apbd, *bpbn, *bpbd) {
+        match cmp_i32_u16(apbn, apbd, bpbn, bpbd) {
             std::cmp::Ordering::Equal => {}
             ord => return ord,
         }
-        match cmp_i32_u16(*apen, *aped, *bpen, *bped) {
+        match cmp_i32_u16(apen, aped, bpen, bped) {
             std::cmp::Ordering::Equal => {}
             ord => return ord,
         }
-        match cmp_i32_u16(*awbn, *awbd, *bwbn, *bwbd) {
-            std::cmp::Ordering::Equal => return cmp_i32_u16(*awen, *awed, *bwen, *bwed),
+        match cmp_i32_u16(awbn, awbd, bwbn, bwbd) {
+            std::cmp::Ordering::Equal => return cmp_i32_u16(awen, awed, bwen, bwed),
             ord => return ord,
         }
     }
@@ -522,23 +522,23 @@ pub(crate) fn query_order(a: &Hap, b: &Hap) -> std::cmp::Ordering {
     }
     #[inline(always)]
     fn fast_discrete(spans: &HapSpans) -> Option<DiscreteSpanParts> {
-        match spans {
-            HapSpans::Whole {
+        match spans.view() {
+            SpansView::Whole {
                 begin_n,
                 end_n,
                 begin_d,
                 end_d,
             } => Some(DiscreteSpanParts {
-                pb_n: *begin_n,
-                pb_d: *begin_d,
-                pe_n: *end_n,
-                pe_d: *end_d,
-                wb_n: *begin_n,
-                wb_d: *begin_d,
-                we_n: *end_n,
-                we_d: *end_d,
+                pb_n: begin_n,
+                pb_d: begin_d,
+                pe_n: end_n,
+                pe_d: end_d,
+                wb_n: begin_n,
+                wb_d: begin_d,
+                we_n: end_n,
+                we_d: end_d,
             }),
-            HapSpans::CutSmall {
+            SpansView::CutSmall {
                 part_begin_n,
                 part_end_n,
                 whole_begin_n,
@@ -548,16 +548,16 @@ pub(crate) fn query_order(a: &Hap, b: &Hap) -> std::cmp::Ordering {
                 whole_begin_d,
                 whole_end_d,
             } => Some(DiscreteSpanParts {
-                pb_n: i64::from(*part_begin_n),
-                pb_d: std::num::NonZeroU32::from(*part_begin_d),
-                pe_n: i64::from(*part_end_n),
-                pe_d: std::num::NonZeroU32::from(*part_end_d),
-                wb_n: i64::from(*whole_begin_n),
-                wb_d: std::num::NonZeroU32::from(*whole_begin_d),
-                we_n: i64::from(*whole_end_n),
-                we_d: std::num::NonZeroU32::from(*whole_end_d),
+                pb_n: i64::from(part_begin_n),
+                pb_d: std::num::NonZeroU32::from(part_begin_d),
+                pe_n: i64::from(part_end_n),
+                pe_d: std::num::NonZeroU32::from(part_end_d),
+                wb_n: i64::from(whole_begin_n),
+                wb_d: std::num::NonZeroU32::from(whole_begin_d),
+                we_n: i64::from(whole_end_n),
+                we_d: std::num::NonZeroU32::from(whole_end_d),
             }),
-            HapSpans::Analog { .. } | HapSpans::Wide(_) => None,
+            SpansView::Analog { .. } | SpansView::Wide(_) => None,
         }
     }
     if let (Some(fa), Some(fb)) = (fast_discrete(&a.spans), fast_discrete(&b.spans)) {
@@ -639,39 +639,39 @@ impl OrderKey {
 
     #[inline(always)]
     pub(crate) fn of(hap: &Hap, prev: Option<(&Hap, Self)>) -> Self {
-        match &hap.spans {
-            HapSpans::Whole {
+        match hap.spans.view() {
+            SpansView::Whole {
                 begin_n,
                 end_n,
                 begin_d,
                 end_d,
             }
-            | HapSpans::Analog {
+            | SpansView::Analog {
                 begin_n,
                 end_n,
                 begin_d,
                 end_d,
             } => {
-                let pb = order_key_i64_u32(*begin_n, *begin_d);
+                let pb = order_key_i64_u32(begin_n, begin_d);
                 let pe = if begin_n == end_n && begin_d == end_d {
                     pb
                 } else {
-                    order_key_i64_u32(*end_n, *end_d)
+                    order_key_i64_u32(end_n, end_d)
                 };
                 return Self { pb, pe };
             }
-            HapSpans::CutSmall {
+            SpansView::CutSmall {
                 part_begin_n,
                 part_end_n,
                 part_begin_d,
                 part_end_d,
                 ..
             } => {
-                let pb = f64::from(*part_begin_n) / f64::from(part_begin_d.get());
-                let pe = f64::from(*part_end_n) / f64::from(part_end_d.get());
+                let pb = f64::from(part_begin_n) / f64::from(part_begin_d.get());
+                let pe = f64::from(part_end_n) / f64::from(part_end_d.get());
                 return Self { pb, pe };
             }
-            HapSpans::Wide(_) => {}
+            SpansView::Wide(_) => {}
         }
         let hp = hap.part();
         let pb = match prev {
@@ -1043,26 +1043,169 @@ impl TimeSpan {
 // Hap
 // ---------------------------------------------------------------------------
 
-/// Compact 32-byte representation of `(whole: Option<TimeSpan>, part: TimeSpan)`
-/// in 100% safe Rust. Common spans stay inline without heap allocation while
-/// full `i128` rationals spill into `Wide`.
-#[derive(Clone)]
-pub(crate) enum HapSpans {
-    /// `whole == Some(part)`, both in `i64 / NonZeroU32`.
+const SPAN_TAG_SHIFT: u32 = 61;
+const SPAN_TAG_MASK: u64 = 0b11u64 << SPAN_TAG_SHIFT;
+const SPAN_TAG_WHOLE: u64 = 0u64 << SPAN_TAG_SHIFT;
+const SPAN_TAG_ANALOG: u64 = 1u64 << SPAN_TAG_SHIFT;
+const SPAN_TAG_CUT_SMALL: u64 = 2u64 << SPAN_TAG_SHIFT;
+const WHOLE_BD_LIMIT: u32 = 1 << 31;
+const WHOLE_ED_LIMIT: u32 = 1 << 30;
+const CUT_D_LIMIT: u16 = 1 << 15;
+
+macro_rules! define_hi7 {
+    ($($name:ident = $val:literal),* $(,)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        #[repr(u8)]
+        enum Hi7 {
+            $($name = $val,)*
+        }
+
+        impl Hi7 {
+            #[inline(always)]
+            const fn from_u8(b: u8) -> Self {
+                match b {
+                    $($val => Self::$name,)*
+                    _ => unreachable!(),
+                }
+            }
+
+            #[inline(always)]
+            const fn as_u8(self) -> u8 {
+                self as u8
+            }
+        }
+    };
+}
+
+#[rustfmt::skip]
+define_hi7!(
+    V0 = 0, V1 = 1, V2 = 2, V3 = 3, V4 = 4, V5 = 5, V6 = 6, V7 = 7,
+    V8 = 8, V9 = 9, V10 = 10, V11 = 11, V12 = 12, V13 = 13, V14 = 14, V15 = 15,
+    V16 = 16, V17 = 17, V18 = 18, V19 = 19, V20 = 20, V21 = 21, V22 = 22, V23 = 23,
+    V24 = 24, V25 = 25, V26 = 26, V27 = 27, V28 = 28, V29 = 29, V30 = 30, V31 = 31,
+    V32 = 32, V33 = 33, V34 = 34, V35 = 35, V36 = 36, V37 = 37, V38 = 38, V39 = 39,
+    V40 = 40, V41 = 41, V42 = 42, V43 = 43, V44 = 44, V45 = 45, V46 = 46, V47 = 47,
+    V48 = 48, V49 = 49, V50 = 50, V51 = 51, V52 = 52, V53 = 53, V54 = 54, V55 = 55,
+    V56 = 56, V57 = 57, V58 = 58, V59 = 59, V60 = 60, V61 = 61, V62 = 62, V63 = 63,
+    V64 = 64, V65 = 65, V66 = 66, V67 = 67, V68 = 68, V69 = 69, V70 = 70, V71 = 71,
+    V72 = 72, V73 = 73, V74 = 74, V75 = 75, V76 = 76, V77 = 77, V78 = 78, V79 = 79,
+    V80 = 80, V81 = 81, V82 = 82, V83 = 83, V84 = 84, V85 = 85, V86 = 86, V87 = 87,
+    V88 = 88, V89 = 89, V90 = 90, V91 = 91, V92 = 92, V93 = 93, V94 = 94, V95 = 95,
+    V96 = 96, V97 = 97, V98 = 98, V99 = 99, V100 = 100, V101 = 101, V102 = 102, V103 = 103,
+    V104 = 104, V105 = 105, V106 = 106, V107 = 107, V108 = 108, V109 = 109, V110 = 110, V111 = 111,
+    V112 = 112, V113 = 113, V114 = 114, V115 = 115, V116 = 116, V117 = 117, V118 = 118, V119 = 119,
+    V120 = 120, V121 = 121, V122 = 122, V123 = 123, V124 = 124, V125 = 125, V126 = 126, V127 = 127,
+);
+
+/// 24-byte inline payload of [`HapSpans`] with bit 63 of `w2` always zero
+/// (`Hi7`), supplying a niche so `HapSpans::Wide(Box<...>)` fits in 24 bytes
+/// in 100% safe Rust.
+#[derive(Clone, Copy)]
+#[repr(C, align(8))]
+pub(crate) struct InlineSpans {
+    w0: u64,
+    w1: u64,
+    w2_lo: [u8; 7],
+    w2_hi: Hi7,
+}
+
+impl InlineSpans {
+    #[inline(always)]
+    const fn from_words(w0: u64, w1: u64, w2: u64) -> Self {
+        let b = w2.to_le_bytes();
+        debug_assert!(b[7] < 128);
+        Self {
+            w0,
+            w1,
+            w2_lo: [b[0], b[1], b[2], b[3], b[4], b[5], b[6]],
+            w2_hi: Hi7::from_u8(b[7] & 0x7f),
+        }
+    }
+
+    #[inline(always)]
+    const fn w2(self) -> u64 {
+        u64::from_le_bytes([
+            self.w2_lo[0],
+            self.w2_lo[1],
+            self.w2_lo[2],
+            self.w2_lo[3],
+            self.w2_lo[4],
+            self.w2_lo[5],
+            self.w2_lo[6],
+            self.w2_hi.as_u8(),
+        ])
+    }
+
+    #[inline(always)]
+    const fn whole(
+        begin_n: i64,
+        end_n: i64,
+        begin_d: std::num::NonZeroU32,
+        end_d: std::num::NonZeroU32,
+    ) -> Self {
+        debug_assert!(begin_d.get() < WHOLE_BD_LIMIT && end_d.get() < WHOLE_ED_LIMIT);
+        let w2 = SPAN_TAG_WHOLE | (begin_d.get() as u64) | ((end_d.get() as u64) << 31);
+        Self::from_words(begin_n as u64, end_n as u64, w2)
+    }
+
+    #[inline(always)]
+    const fn analog(
+        begin_n: i64,
+        end_n: i64,
+        begin_d: std::num::NonZeroU32,
+        end_d: std::num::NonZeroU32,
+    ) -> Self {
+        debug_assert!(begin_d.get() < WHOLE_BD_LIMIT && end_d.get() < WHOLE_ED_LIMIT);
+        let w2 = SPAN_TAG_ANALOG | (begin_d.get() as u64) | ((end_d.get() as u64) << 31);
+        Self::from_words(begin_n as u64, end_n as u64, w2)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    const fn cut_small(
+        part_begin_n: i32,
+        part_end_n: i32,
+        whole_begin_n: i32,
+        whole_end_n: i32,
+        part_begin_d: std::num::NonZeroU16,
+        part_end_d: std::num::NonZeroU16,
+        whole_begin_d: std::num::NonZeroU16,
+        whole_end_d: std::num::NonZeroU16,
+    ) -> Self {
+        debug_assert!(
+            part_begin_d.get() < CUT_D_LIMIT
+                && part_end_d.get() < CUT_D_LIMIT
+                && whole_begin_d.get() < CUT_D_LIMIT
+                && whole_end_d.get() < CUT_D_LIMIT
+        );
+        let w0 = (part_begin_n as u32 as u64) | ((part_end_n as u32 as u64) << 32);
+        let w1 = (whole_begin_n as u32 as u64) | ((whole_end_n as u32 as u64) << 32);
+        let w2 = SPAN_TAG_CUT_SMALL
+            | (part_begin_d.get() as u64)
+            | ((part_end_d.get() as u64) << 15)
+            | ((whole_begin_d.get() as u64) << 30)
+            | ((whole_end_d.get() as u64) << 45);
+        Self::from_words(w0, w1, w2)
+    }
+}
+
+/// Decoded stack view of [`HapSpans`] for pattern matching.
+pub(crate) enum SpansView<'a> {
+    /// Discrete event with `whole == Some(part)` (`begin_d < 2^31`, `end_d < 2^30`).
     Whole {
         begin_n: i64,
         end_n: i64,
         begin_d: std::num::NonZeroU32,
         end_d: std::num::NonZeroU32,
     },
-    /// `whole == None`, `part` in `i64 / NonZeroU32`.
+    /// Continuous / analog hap with `whole == None` (`begin_d < 2^31`, `end_d < 2^30`).
     Analog {
         begin_n: i64,
         end_n: i64,
         begin_d: std::num::NonZeroU32,
         end_d: std::num::NonZeroU32,
     },
-    /// `whole != part`, both in `i32 / NonZeroU16`.
+    /// Cut event (`whole != Some(part)`) with `i32` numerators and `< 2^15` denominators.
     CutSmall {
         part_begin_n: i32,
         part_end_n: i32,
@@ -1073,22 +1216,79 @@ pub(crate) enum HapSpans {
         whole_begin_d: std::num::NonZeroU16,
         whole_end_d: std::num::NonZeroU16,
     },
+    /// Heap-boxed fallback for wide `i128` rationals or denominators past inline limits.
+    Wide(&'a (Option<TimeSpan>, TimeSpan)),
+}
+
+/// Compact 24-byte representation of `(whole: Option<TimeSpan>, part: TimeSpan)`
+/// in 100% safe Rust. Common spans stay inline without heap allocation while
+/// full `i128` rationals spill into `Wide`.
+#[derive(Clone)]
+pub(crate) enum HapSpans {
+    Inline(InlineSpans),
     /// Full `i128` spillover for wide rationals.
     Wide(Box<(Option<TimeSpan>, TimeSpan)>),
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<HapSpans>() == 32);
+const _: () = assert!(std::mem::size_of::<HapSpans>() == 24);
 
 impl HapSpans {
+    #[inline(always)]
+    fn view(&self) -> SpansView<'_> {
+        match self {
+            Self::Wide(boxed) => SpansView::Wide(boxed),
+            Self::Inline(inline) => {
+                let w2 = inline.w2();
+                match w2 & SPAN_TAG_MASK {
+                    SPAN_TAG_WHOLE => SpansView::Whole {
+                        begin_n: inline.w0 as i64,
+                        end_n: inline.w1 as i64,
+                        begin_d: std::num::NonZeroU32::new((w2 & 0x7fff_ffff) as u32)
+                            .unwrap_or(std::num::NonZeroU32::MIN),
+                        end_d: std::num::NonZeroU32::new(((w2 >> 31) & 0x3fff_ffff) as u32)
+                            .unwrap_or(std::num::NonZeroU32::MIN),
+                    },
+                    SPAN_TAG_ANALOG => SpansView::Analog {
+                        begin_n: inline.w0 as i64,
+                        end_n: inline.w1 as i64,
+                        begin_d: std::num::NonZeroU32::new((w2 & 0x7fff_ffff) as u32)
+                            .unwrap_or(std::num::NonZeroU32::MIN),
+                        end_d: std::num::NonZeroU32::new(((w2 >> 31) & 0x3fff_ffff) as u32)
+                            .unwrap_or(std::num::NonZeroU32::MIN),
+                    },
+                    _ => SpansView::CutSmall {
+                        part_begin_n: inline.w0 as u32 as i32,
+                        part_end_n: (inline.w0 >> 32) as u32 as i32,
+                        whole_begin_n: inline.w1 as u32 as i32,
+                        whole_end_n: (inline.w1 >> 32) as u32 as i32,
+                        part_begin_d: std::num::NonZeroU16::new((w2 & 0x7fff) as u16)
+                            .unwrap_or(std::num::NonZeroU16::MIN),
+                        part_end_d: std::num::NonZeroU16::new(((w2 >> 15) & 0x7fff) as u16)
+                            .unwrap_or(std::num::NonZeroU16::MIN),
+                        whole_begin_d: std::num::NonZeroU16::new(((w2 >> 30) & 0x7fff) as u16)
+                            .unwrap_or(std::num::NonZeroU16::MIN),
+                        whole_end_d: std::num::NonZeroU16::new(((w2 >> 45) & 0x7fff) as u16)
+                            .unwrap_or(std::num::NonZeroU16::MIN),
+                    },
+                }
+            }
+        }
+    }
+
     #[inline(always)]
     fn try_i64_u32(
         span: TimeSpan,
     ) -> Option<(i64, std::num::NonZeroU32, i64, std::num::NonZeroU32)> {
         let bn = i64::try_from(span.begin.numer()).ok()?;
-        let bd = std::num::NonZeroU32::new(u32::try_from(span.begin.denom()).ok()?)?;
+        let bd_raw = u32::try_from(span.begin.denom()).ok()?;
         let en = i64::try_from(span.end.numer()).ok()?;
-        let ed = std::num::NonZeroU32::new(u32::try_from(span.end.denom()).ok()?)?;
+        let ed_raw = u32::try_from(span.end.denom()).ok()?;
+        if bd_raw >= WHOLE_BD_LIMIT || ed_raw >= WHOLE_ED_LIMIT {
+            return None;
+        }
+        let bd = std::num::NonZeroU32::new(bd_raw)?;
+        let ed = std::num::NonZeroU32::new(ed_raw)?;
         Some((bn, bd, en, ed))
     }
 
@@ -1097,9 +1297,14 @@ impl HapSpans {
         span: TimeSpan,
     ) -> Option<(i32, std::num::NonZeroU16, i32, std::num::NonZeroU16)> {
         let bn = i32::try_from(span.begin.numer()).ok()?;
-        let bd = std::num::NonZeroU16::new(u16::try_from(span.begin.denom()).ok()?)?;
+        let bd_raw = u16::try_from(span.begin.denom()).ok()?;
         let en = i32::try_from(span.end.numer()).ok()?;
-        let ed = std::num::NonZeroU16::new(u16::try_from(span.end.denom()).ok()?)?;
+        let ed_raw = u16::try_from(span.end.denom()).ok()?;
+        if bd_raw >= CUT_D_LIMIT || ed_raw >= CUT_D_LIMIT {
+            return None;
+        }
+        let bd = std::num::NonZeroU16::new(bd_raw)?;
+        let ed = std::num::NonZeroU16::new(ed_raw)?;
         Some((bn, bd, en, ed))
     }
 
@@ -1108,24 +1313,14 @@ impl HapSpans {
         match whole {
             Some(w) if w == part => {
                 if let Some((begin_n, begin_d, end_n, end_d)) = Self::try_i64_u32(part) {
-                    Self::Whole {
-                        begin_n,
-                        end_n,
-                        begin_d,
-                        end_d,
-                    }
+                    Self::Inline(InlineSpans::whole(begin_n, end_n, begin_d, end_d))
                 } else {
                     Self::Wide(Box::new((Some(w), part)))
                 }
             }
             None => {
                 if let Some((begin_n, begin_d, end_n, end_d)) = Self::try_i64_u32(part) {
-                    Self::Analog {
-                        begin_n,
-                        end_n,
-                        begin_d,
-                        end_d,
-                    }
+                    Self::Inline(InlineSpans::analog(begin_n, end_n, begin_d, end_d))
                 } else {
                     Self::Wide(Box::new((None, part)))
                 }
@@ -1136,7 +1331,7 @@ impl HapSpans {
                     Some((whole_begin_n, whole_begin_d, whole_end_n, whole_end_d)),
                 ) = (Self::try_i32_u16(part), Self::try_i32_u16(w))
                 {
-                    Self::CutSmall {
+                    Self::Inline(InlineSpans::cut_small(
                         part_begin_n,
                         part_end_n,
                         whole_begin_n,
@@ -1145,7 +1340,7 @@ impl HapSpans {
                         part_end_d,
                         whole_begin_d,
                         whole_end_d,
-                    }
+                    ))
                 } else {
                     Self::Wide(Box::new((Some(w), part)))
                 }
@@ -1181,100 +1376,99 @@ impl HapSpans {
 
     #[inline(always)]
     fn part(&self) -> TimeSpan {
-        match self {
-            Self::Whole {
+        match self.view() {
+            SpansView::Whole {
                 begin_n,
                 end_n,
                 begin_d,
                 end_d,
             }
-            | Self::Analog {
+            | SpansView::Analog {
                 begin_n,
                 end_n,
                 begin_d,
                 end_d,
-            } => Self::span_i64_u32(*begin_n, *begin_d, *end_n, *end_d),
-            Self::CutSmall {
+            } => Self::span_i64_u32(begin_n, begin_d, end_n, end_d),
+            SpansView::CutSmall {
                 part_begin_n,
                 part_end_n,
                 part_begin_d,
                 part_end_d,
                 ..
-            } => Self::span_i32_u16(*part_begin_n, *part_begin_d, *part_end_n, *part_end_d),
-            Self::Wide(boxed) => boxed.1,
+            } => Self::span_i32_u16(part_begin_n, part_begin_d, part_end_n, part_end_d),
+            SpansView::Wide(boxed) => boxed.1,
         }
     }
 
     #[inline(always)]
     fn part_begin(&self) -> Fraction {
-        match self {
-            Self::Whole {
+        match self.view() {
+            SpansView::Whole {
                 begin_n, begin_d, ..
             }
-            | Self::Analog {
+            | SpansView::Analog {
                 begin_n, begin_d, ..
-            } => Fraction::from_reduced_parts_i64(*begin_n, *begin_d),
-            Self::CutSmall {
+            } => Fraction::from_reduced_parts_i64(begin_n, begin_d),
+            SpansView::CutSmall {
                 part_begin_n,
                 part_begin_d,
                 ..
             } => Fraction::from_reduced_parts_i64(
-                i64::from(*part_begin_n),
-                std::num::NonZeroU32::from(*part_begin_d),
+                i64::from(part_begin_n),
+                std::num::NonZeroU32::from(part_begin_d),
             ),
-            Self::Wide(boxed) => boxed.1.begin,
+            SpansView::Wide(boxed) => boxed.1.begin,
         }
     }
 
     #[inline(always)]
     fn part_end(&self) -> Fraction {
-        match self {
-            Self::Whole { end_n, end_d, .. } | Self::Analog { end_n, end_d, .. } => {
-                Fraction::from_reduced_parts_i64(*end_n, *end_d)
+        match self.view() {
+            SpansView::Whole { end_n, end_d, .. } | SpansView::Analog { end_n, end_d, .. } => {
+                Fraction::from_reduced_parts_i64(end_n, end_d)
             }
-            Self::CutSmall {
+            SpansView::CutSmall {
                 part_end_n,
                 part_end_d,
                 ..
             } => Fraction::from_reduced_parts_i64(
-                i64::from(*part_end_n),
-                std::num::NonZeroU32::from(*part_end_d),
+                i64::from(part_end_n),
+                std::num::NonZeroU32::from(part_end_d),
             ),
-            Self::Wide(boxed) => boxed.1.end,
+            SpansView::Wide(boxed) => boxed.1.end,
         }
     }
 
     #[inline(always)]
     fn whole(&self) -> Option<TimeSpan> {
-        match self {
-            Self::Whole {
+        match self.view() {
+            SpansView::Whole {
                 begin_n,
                 end_n,
                 begin_d,
                 end_d,
-            } => Some(Self::span_i64_u32(*begin_n, *begin_d, *end_n, *end_d)),
-            Self::Analog { .. } => None,
-            Self::CutSmall {
+            } => Some(Self::span_i64_u32(begin_n, begin_d, end_n, end_d)),
+            SpansView::Analog { .. } => None,
+            SpansView::CutSmall {
                 whole_begin_n,
                 whole_end_n,
                 whole_begin_d,
                 whole_end_d,
                 ..
             } => Some(Self::span_i32_u16(
-                *whole_begin_n,
-                *whole_begin_d,
-                *whole_end_n,
-                *whole_end_d,
+                whole_begin_n,
+                whole_begin_d,
+                whole_end_n,
+                whole_end_d,
             )),
-            Self::Wide(boxed) => boxed.0,
+            SpansView::Wide(boxed) => boxed.0,
         }
     }
 
     #[inline(always)]
     fn has_whole(&self) -> bool {
         match self {
-            Self::Whole { .. } | Self::CutSmall { .. } => true,
-            Self::Analog { .. } => false,
+            Self::Inline(inline) => (inline.w2() & SPAN_TAG_MASK) != SPAN_TAG_ANALOG,
             Self::Wide(boxed) => boxed.0.is_some(),
         }
     }
@@ -1295,7 +1489,7 @@ pub struct Hap {
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<Hap>() == 80);
+const _: () = assert!(std::mem::size_of::<Hap>() == 64);
 
 /// Read a `tags` key off a JS context object: an array of strings, anything
 /// else ignored. A score that somehow writes a non-array there loses the tag,
@@ -1370,13 +1564,14 @@ impl Hap {
         context: Locations,
         keys: ContextKeys,
     ) -> Self {
+        let spans = if begin_d.get() < WHOLE_BD_LIMIT && end_d.get() < WHOLE_ED_LIMIT {
+            HapSpans::Inline(InlineSpans::whole(begin_n, end_n, begin_d, end_d))
+        } else {
+            let span = HapSpans::span_i64_u32(begin_n, begin_d, end_n, end_d);
+            HapSpans::Wide(Box::new((Some(span), span)))
+        };
         Self {
-            spans: HapSpans::Whole {
-                begin_n,
-                end_n,
-                begin_d,
-                end_d,
-            },
+            spans,
             value,
             context,
             keys,
@@ -1398,17 +1593,30 @@ impl Hap {
         context: Locations,
         keys: ContextKeys,
     ) -> Self {
+        let spans =
+            if ((part_begin_d.get() | part_end_d.get() | whole_begin_d.get() | whole_end_d.get())
+                & CUT_D_LIMIT)
+                == 0
+            {
+                HapSpans::Inline(InlineSpans::cut_small(
+                    part_begin_n,
+                    part_end_n,
+                    whole_begin_n,
+                    whole_end_n,
+                    part_begin_d,
+                    part_end_d,
+                    whole_begin_d,
+                    whole_end_d,
+                ))
+            } else {
+                let part =
+                    HapSpans::span_i32_u16(part_begin_n, part_begin_d, part_end_n, part_end_d);
+                let whole =
+                    HapSpans::span_i32_u16(whole_begin_n, whole_begin_d, whole_end_n, whole_end_d);
+                HapSpans::Wide(Box::new((Some(whole), part)))
+            };
         Self {
-            spans: HapSpans::CutSmall {
-                part_begin_n,
-                part_end_n,
-                whole_begin_n,
-                whole_end_n,
-                part_begin_d,
-                part_end_d,
-                whole_begin_d,
-                whole_end_d,
-            },
+            spans,
             value,
             context,
             keys,
@@ -1679,17 +1887,17 @@ impl Hap {
     /// Whether the whole begins exactly where the part does.
     #[inline(always)]
     pub fn has_onset(&self) -> bool {
-        match &self.spans {
-            HapSpans::Whole { .. } => true,
-            HapSpans::Analog { .. } => false,
-            HapSpans::CutSmall {
+        match self.spans.view() {
+            SpansView::Whole { .. } => true,
+            SpansView::Analog { .. } => false,
+            SpansView::CutSmall {
                 part_begin_n,
                 whole_begin_n,
                 part_begin_d,
                 whole_begin_d,
                 ..
             } => part_begin_n == whole_begin_n && part_begin_d == whole_begin_d,
-            HapSpans::Wide(boxed) => boxed.0.is_some_and(|w| w.begin == boxed.1.begin),
+            SpansView::Wide(boxed) => boxed.0.is_some_and(|w| w.begin == boxed.1.begin),
         }
     }
 
@@ -2105,6 +2313,64 @@ impl State {
         Self {
             span: self.span,
             controls: merged,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_spans_boundary_round_trips() {
+        // Whole and Analog boundaries: begin_d 2^31-1 vs 2^31, end_d 2^30-1 vs 2^30, i64::MIN.
+        let bd_max = Fraction::new(1, i128::from((1u32 << 31) - 1));
+        let bd_over = Fraction::new(1, i128::from(1u32 << 31));
+        let ed_max = Fraction::new(1, i128::from((1u32 << 30) - 1));
+        let ed_over = Fraction::new(1, i128::from(1u32 << 30));
+        let min_i64 = Fraction::from(i64::MIN);
+        for (whole, part, expect_inline) in [
+            (
+                Some(TimeSpan::new(bd_max, ed_max)),
+                TimeSpan::new(bd_max, ed_max),
+                true,
+            ),
+            (
+                Some(TimeSpan::new(bd_over, ed_max)),
+                TimeSpan::new(bd_over, ed_max),
+                false,
+            ),
+            (
+                Some(TimeSpan::new(bd_max, ed_over)),
+                TimeSpan::new(bd_max, ed_over),
+                false,
+            ),
+            (None, TimeSpan::new(min_i64, ed_max), true),
+            (None, TimeSpan::new(bd_max, ed_over), false),
+            // CutSmall boundaries: 32767 vs 32768 and i32::MIN.
+            (
+                Some(TimeSpan::new(
+                    Fraction::new(i128::from(i32::MIN), 32767),
+                    Fraction::new(1, 32767),
+                )),
+                TimeSpan::new(Fraction::new(-1, 32767), Fraction::new(1, 32767)),
+                true,
+            ),
+            (
+                Some(TimeSpan::new(Fraction::new(0, 1), Fraction::new(1, 32768))),
+                TimeSpan::new(Fraction::new(0, 1), Fraction::new(1, 2)),
+                false,
+            ),
+        ] {
+            let hap = Hap::new(whole, part, Value::F64(1.0));
+            assert_eq!(matches!(hap.spans, HapSpans::Inline(_)), expect_inline);
+            assert_eq!(hap.whole(), whole);
+            assert_eq!(hap.part(), part);
+            assert_eq!(hap.has_whole(), whole.is_some());
+            assert_eq!(
+                hap.has_onset(),
+                whole.is_some_and(|w| w.begin == part.begin)
+            );
         }
     }
 }

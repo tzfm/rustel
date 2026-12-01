@@ -871,6 +871,7 @@ impl ScalarBackend {
     /// copy is a refusal, and a chain the host names waits for the bus of a
     /// chain it does not name: see [`Self::reclaim_insert_chains`].
     fn claim_bus(&mut self, slot: crate::insert::InsertSlot) -> Option<usize> {
+        self.has_any_inserts = true;
         let bus = slot
             .is_valid()
             .then(|| claim_insert_bus(&mut self.insert_chains, slot.chain))

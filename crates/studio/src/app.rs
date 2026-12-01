@@ -1228,6 +1228,7 @@ struct App {
     midi_enabled: Option<super::devices::MidiEnablement>,
     /// What the engine was last told, so it is told again only on a change.
     applied_midi_enabled: Option<super::devices::MidiEnablement>,
+    applied_midi_offsets: rustel_runtime::midi_bridge::MidiOffsets,
     /// The launch options of the next queued evaluation: a pad's cycle
     /// line, or the rewind of ^⇧S. They last for the gesture that set them.
     next_evaluation: LaunchRequest,
@@ -1890,6 +1891,7 @@ impl App {
             sample_memory_owed: None,
             midi_enabled: None,
             applied_midi_enabled: None,
+            applied_midi_offsets: rustel_runtime::midi_bridge::MidiOffsets::default(),
             settings_sheet: None,
             settings_navigation: SettingsNavigation::default(),
             quiet_settled_source: None,

@@ -13,6 +13,10 @@ mod wasm;
 mod x86;
 
 type MultiplyAccumulate = unsafe fn(&mut [Complex<f32>], &[Complex<f32>], &[Complex<f32>]);
+type MultiplyAccumulate4 =
+    unsafe fn(&mut [Complex<f32>], [&[Complex<f32>]; 4], [&[Complex<f32>]; 4]);
+type UnpackStereo = unsafe fn(&[Complex<f32>], &mut [Complex<f32>], &mut [Complex<f32>]);
+type PackStereo = unsafe fn(&[Complex<f32>], &[Complex<f32>], &mut [Complex<f32>]);
 
 /// Frequency-domain convolution implementation available to this binary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,12 +50,18 @@ pub fn selected_convolution_kernel_kind() -> ConvolutionKernelKind {
 #[derive(Clone, Copy)]
 pub(crate) struct ConvolutionKernel {
     multiply_accumulate: MultiplyAccumulate,
+    multiply_accumulate_4: MultiplyAccumulate4,
+    unpack_stereo: UnpackStereo,
+    pack_stereo: PackStereo,
 }
 
 impl ConvolutionKernel {
     /// Portable reference implementation available on every target.
     pub(crate) const PORTABLE: Self = Self {
         multiply_accumulate: portable_multiply_accumulate,
+        multiply_accumulate_4: portable_multiply_accumulate_4,
+        unpack_stereo: portable_unpack_stereo,
+        pack_stereo: portable_pack_stereo,
     };
 
     /// Best implementation supported by this binary and running CPU.
@@ -93,6 +103,75 @@ impl ConvolutionKernel {
         // retain the portable zip semantics for unequal slices.
         unsafe { (self.multiply_accumulate)(accumulator, spectrum, partition) };
     }
+
+    /// Accumulate four `(spectrum, partition)` pairs into `accumulator` in exact
+    /// pair order `0, 1, 2, 3`, keeping accumulator bins in registers across all
+    /// four products.
+    #[inline]
+    pub(crate) fn multiply_accumulate_4(
+        self,
+        accumulator: &mut [Complex<f32>],
+        spectra: [&[Complex<f32>]; 4],
+        partitions: [&[Complex<f32>]; 4],
+    ) {
+        debug_assert!(spectra.iter().all(|s| s.len() == accumulator.len()));
+        debug_assert!(partitions.iter().all(|p| p.len() == accumulator.len()));
+        // SAFETY: kernels stored in this type are either portable or selected
+        // only after their target features have been detected.
+        unsafe { (self.multiply_accumulate_4)(accumulator, spectra, partitions) };
+    }
+
+    /// Separate `FFT(x_L + i * x_R)` into the lower Hermitian half-spectra
+    /// (`N / 2 + 1` bins) of two real signals `x_L` and `x_R`.
+    #[inline]
+    pub(crate) fn unpack_stereo(
+        self,
+        packed: &[Complex<f32>],
+        left_out: &mut [Complex<f32>],
+        right_out: &mut [Complex<f32>],
+    ) {
+        let half = packed.len() / 2;
+        assert!(
+            packed.len() >= 2 && packed.len().is_multiple_of(2),
+            "packed spectrum length must be even and >= 2, got {}",
+            packed.len()
+        );
+        assert!(
+            left_out.len() > half && right_out.len() > half,
+            "output half-spectra need at least {} bins",
+            half + 1
+        );
+        // SAFETY: kernels stored in this type are either portable or selected
+        // only after their target features have been detected; slice lengths
+        // are asserted above.
+        unsafe { (self.unpack_stereo)(packed, left_out, right_out) };
+    }
+
+    /// Pack two Hermitian half-spectra `Y_L` and `Y_R` (`N / 2 + 1` bins each)
+    /// into one full `N`-bin spectrum `Y_L + i * Y_R`.
+    #[inline]
+    pub(crate) fn pack_stereo(
+        self,
+        left_in: &[Complex<f32>],
+        right_in: &[Complex<f32>],
+        packed: &mut [Complex<f32>],
+    ) {
+        let half = packed.len() / 2;
+        assert!(
+            packed.len() >= 2 && packed.len().is_multiple_of(2),
+            "packed spectrum length must be even and >= 2, got {}",
+            packed.len()
+        );
+        assert!(
+            left_in.len() > half && right_in.len() > half,
+            "input half-spectra need at least {} bins",
+            half + 1
+        );
+        // SAFETY: kernels stored in this type are either portable or selected
+        // only after their target features have been detected; slice lengths
+        // are asserted above.
+        unsafe { (self.pack_stereo)(left_in, right_in, packed) };
+    }
 }
 
 fn automatic_kind() -> &'static ConvolutionKernelKind {
@@ -124,6 +203,67 @@ unsafe fn portable_multiply_accumulate(
     for ((accumulator, spectrum), partition) in accumulator.iter_mut().zip(spectrum).zip(partition)
     {
         *accumulator += spectrum * partition;
+    }
+}
+
+/// Scalar fidelity oracle for four-partition register-blocked accumulation.
+unsafe fn portable_multiply_accumulate_4(
+    accumulator: &mut [Complex<f32>],
+    spectra: [&[Complex<f32>]; 4],
+    partitions: [&[Complex<f32>]; 4],
+) {
+    let mut len = accumulator.len();
+    for s in spectra {
+        len = len.min(s.len());
+    }
+    for p in partitions {
+        len = len.min(p.len());
+    }
+    for i in 0..len {
+        let mut acc = accumulator[i];
+        acc += spectra[0][i] * partitions[0][i];
+        acc += spectra[1][i] * partitions[1][i];
+        acc += spectra[2][i] * partitions[2][i];
+        acc += spectra[3][i] * partitions[3][i];
+        accumulator[i] = acc;
+    }
+}
+
+/// Scalar fidelity oracle for stereo-packed spectrum unpacking.
+pub(super) unsafe fn portable_unpack_stereo(
+    packed: &[Complex<f32>],
+    left_out: &mut [Complex<f32>],
+    right_out: &mut [Complex<f32>],
+) {
+    let n = packed.len();
+    let half = n / 2;
+    left_out[0] = Complex::new(packed[0].re, 0.0);
+    right_out[0] = Complex::new(packed[0].im, 0.0);
+    left_out[half] = Complex::new(packed[half].re, 0.0);
+    right_out[half] = Complex::new(packed[half].im, 0.0);
+    for k in 1..half {
+        let a = packed[k];
+        let b = packed[n - k];
+        left_out[k] = Complex::new(0.5 * (a.re + b.re), 0.5 * (a.im - b.im));
+        right_out[k] = Complex::new(0.5 * (a.im + b.im), 0.5 * (b.re - a.re));
+    }
+}
+
+/// Scalar fidelity oracle for stereo-packed spectrum packing.
+pub(super) unsafe fn portable_pack_stereo(
+    left_in: &[Complex<f32>],
+    right_in: &[Complex<f32>],
+    packed: &mut [Complex<f32>],
+) {
+    let n = packed.len();
+    let half = n / 2;
+    packed[0] = Complex::new(left_in[0].re, right_in[0].re);
+    packed[half] = Complex::new(left_in[half].re, right_in[half].re);
+    for k in 1..half {
+        let l = left_in[k];
+        let r = right_in[k];
+        packed[k] = Complex::new(l.re - r.im, l.im + r.re);
+        packed[n - k] = Complex::new(l.re + r.im, r.re - l.im);
     }
 }
 
@@ -200,6 +340,40 @@ mod tests {
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[test]
+    fn avx2_kernel_4_matches_four_scalar_accumulations_bit_for_bit() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let lengths: &[usize] = if cfg!(miri) {
+            &[0, 1, 3, 4, 7, 8, 13]
+        } else {
+            &[0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 129, 2049]
+        };
+        for &len in lengths {
+            let acc_init: Vec<Complex<f32>> = (0..len).map(|i| value(i, 1)).collect();
+            let s: [Vec<Complex<f32>>; 4] =
+                std::array::from_fn(|k| (0..len).map(|i| value(i, 2 + k)).collect());
+            let p: [Vec<Complex<f32>>; 4] =
+                std::array::from_fn(|k| (0..len).map(|i| value(i, 10 + k)).collect());
+            let mut expected = acc_init.clone();
+            for k in 0..4 {
+                ConvolutionKernel::PORTABLE.multiply_accumulate(&mut expected, &s[k], &p[k]);
+            }
+            let mut actual = acc_init;
+            x86::AVX2.multiply_accumulate_4(
+                &mut actual,
+                [&s[0], &s[1], &s[2], &s[3]],
+                [&p[0], &p[1], &p[2], &p[3]],
+            );
+            for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(a.re.to_bits(), e.re.to_bits(), "re {len}:{i}");
+                assert_eq!(a.im.to_bits(), e.im.to_bits(), "im {len}:{i}");
+            }
+        }
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
     fn avx2_kernel_matches_scalar_special_float_behavior() {
         if !std::arch::is_x86_feature_detected!("avx2") {
             return;
@@ -256,6 +430,72 @@ mod tests {
                         "{part} component {index}"
                     );
                 }
+            }
+        }
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn avx2_stereo_pack_unpack_matches_portable_bit_for_bit() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let sizes: &[usize] = if cfg!(miri) {
+            &[2, 4, 6, 8, 10, 12, 16]
+        } else {
+            &[2, 4, 6, 8, 10, 12, 14, 16, 32, 256]
+        };
+        for &n in sizes {
+            let bins = n / 2 + 1;
+            let mut packed: Vec<Complex<f32>> = (0..n).map(|i| value(i, 11)).collect();
+            if n >= 6 {
+                packed[0] = Complex::new(-0.0, 0.0);
+                packed[1] = Complex::new(f32::INFINITY, f32::NEG_INFINITY);
+                packed[n - 1] = Complex::new(-0.0, 1.5);
+            }
+            let mut l_e = vec![Complex::default(); bins];
+            let mut r_e = vec![Complex::default(); bins];
+            let mut l_a = vec![Complex::default(); bins];
+            let mut r_a = vec![Complex::default(); bins];
+            ConvolutionKernel::PORTABLE.unpack_stereo(&packed, &mut l_e, &mut r_e);
+            x86::AVX2.unpack_stereo(&packed, &mut l_a, &mut r_a);
+            for i in 0..bins {
+                assert_eq!(
+                    l_a[i].re.to_bits(),
+                    l_e[i].re.to_bits(),
+                    "unpack lr {n}:{i}"
+                );
+                assert_eq!(
+                    l_a[i].im.to_bits(),
+                    l_e[i].im.to_bits(),
+                    "unpack li {n}:{i}"
+                );
+                assert_eq!(
+                    r_a[i].re.to_bits(),
+                    r_e[i].re.to_bits(),
+                    "unpack rr {n}:{i}"
+                );
+                assert_eq!(
+                    r_a[i].im.to_bits(),
+                    r_e[i].im.to_bits(),
+                    "unpack ri {n}:{i}"
+                );
+            }
+            let mut out_e = vec![Complex::default(); n];
+            let mut out_a = vec![Complex::default(); n];
+            ConvolutionKernel::PORTABLE.pack_stereo(&l_e, &r_e, &mut out_e);
+            x86::AVX2.pack_stereo(&l_a, &r_a, &mut out_a);
+            for i in 0..n {
+                assert_eq!(
+                    out_a[i].re.to_bits(),
+                    out_e[i].re.to_bits(),
+                    "pack re {n}:{i}"
+                );
+                assert_eq!(
+                    out_a[i].im.to_bits(),
+                    out_e[i].im.to_bits(),
+                    "pack im {n}:{i}"
+                );
             }
         }
     }

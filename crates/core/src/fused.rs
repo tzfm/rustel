@@ -203,6 +203,49 @@ impl StepGrid {
     }
 }
 
+/// Populate `out` with unclipped dyadic `rand.segment(2^shift)` haps directly
+/// into `out`'s spare capacity. Kept out of line so LTO inlining into
+/// `query_inner` does not degrade the tight loop.
+#[inline(never)]
+fn fill_dyadic_rand<F: Fn(i64) -> f64>(
+    out: &mut Vec<Hap>,
+    start_k: i64,
+    end_k: i64,
+    shift: u32,
+    cur_bn: &mut i64,
+    cur_bd: &mut std::num::NonZeroU32,
+    sample: F,
+) {
+    let count = (end_k - start_k) as usize;
+    out.reserve(count);
+    let mut bn = *cur_bn;
+    let mut bd = *cur_bd;
+    let spare = &mut out.spare_capacity_mut()[..count];
+    for (i, slot) in spare.iter_mut().enumerate() {
+        let step = start_k + i as i64;
+        let (en, ed) = Fraction::dyadic_i64_parts(step + 1, shift);
+        let val = sample(step);
+        slot.write(Hap::of_whole_parts(
+            bn,
+            bd,
+            en,
+            ed,
+            Value::F64(val),
+            crate::Locations::new(),
+            crate::ContextKeys::default(),
+        ));
+        bn = en;
+        bd = ed;
+    }
+    // SAFETY: `spare` had length `count` and every element `0..count` was
+    // initialized by `slot.write` above.
+    unsafe {
+        out.set_len(out.len() + count);
+    }
+    *cur_bn = bn;
+    *cur_bd = bd;
+}
+
 /// Direct scalar wave path for `FilterValues(remove_undefineds, AppRight)`
 /// (i.e. `wave.segment(n)`): returns `true` only when every emitted hap is a
 /// `Value::F64` (never `Undefined`/`Null`), so the enclosing filter pass can be
@@ -364,30 +407,74 @@ impl Segment {
             // Interior unclipped steps: `part == whole`, no cut branches.
             let mut k = first_i64 + 1;
             let mut idx = 1usize;
-            while k < last_i64 {
-                if (idx & 63) == 0 && thread.stop_requested() {
-                    out.truncate(from);
-                    return Some(());
+            if matches!(wave.math, WaveMath::None)
+                && matches!(mode, crate::rng::RngMode::Legacy)
+                && shift < 24
+                && ((first_i64 as f64) * inv_count + seed).abs() < 300.0
+                && ((last_i64 as f64) * inv_count + seed).abs() < 300.0
+                && k < last_i64
+            {
+                let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(k, shift);
+                while k < last_i64 {
+                    if k != first_i64 + 1 && thread.stop_requested() {
+                        out.truncate(from);
+                        return Some(());
+                    }
+                    let chunk_end = (k + 256).min(last_i64);
+                    let chunk_len = (chunk_end - k) as usize;
+                    if seed == 0.0 {
+                        fill_dyadic_rand(
+                            out,
+                            k,
+                            chunk_end,
+                            shift,
+                            &mut cur_bn,
+                            &mut cur_bd,
+                            |step| crate::rng::legacy_rand_dyadic_unit(step, shift),
+                        );
+                    } else {
+                        fill_dyadic_rand(
+                            out,
+                            k,
+                            chunk_end,
+                            shift,
+                            &mut cur_bn,
+                            &mut cur_bd,
+                            |step| {
+                                crate::rng::legacy_rand_unit_range((step as f64) * inv_count + seed)
+                            },
+                        );
+                    }
+                    k = chunk_end;
+                    idx += chunk_len;
                 }
-                let Some(stop) = Fraction::dyadic_i64(k + 1, shift) else {
-                    out.truncate(from);
-                    return None;
-                };
-                let whole = TimeSpan::new(start, stop);
-                start = stop;
-                let raw = crate::rng::rand_at_time_with_mode(
-                    mode,
-                    (k as f64) * inv_count,
-                    seed,
-                    seed_i32,
-                );
-                let Some(val) = wave.math.apply(raw) else {
-                    out.truncate(from);
-                    return None;
-                };
-                out.push(Hap::new(Some(whole), whole, Value::F64(val)));
-                k += 1;
-                idx += 1;
+                start = Fraction::from_reduced_parts_i64(cur_bn, cur_bd);
+            } else {
+                while k < last_i64 {
+                    if (idx & 63) == 0 && thread.stop_requested() {
+                        out.truncate(from);
+                        return Some(());
+                    }
+                    let Some(stop) = Fraction::dyadic_i64(k + 1, shift) else {
+                        out.truncate(from);
+                        return None;
+                    };
+                    let whole = TimeSpan::new(start, stop);
+                    start = stop;
+                    let raw = crate::rng::rand_at_time_with_mode(
+                        mode,
+                        (k as f64) * inv_count,
+                        seed,
+                        seed_i32,
+                    );
+                    let Some(val) = wave.math.apply(raw) else {
+                        out.truncate(from);
+                        return None;
+                    };
+                    out.push(Hap::new(Some(whole), whole, Value::F64(val)));
+                    k += 1;
+                    idx += 1;
+                }
             }
             // Last step if distinct from first (may be cut by span.end).
             if last_i64 > first_i64 {
@@ -1376,4 +1463,42 @@ impl Wave {
 pub(crate) fn wave_name(values: &Pattern) -> Option<crate::Key> {
     let (inner, key) = ValueSignal::named_key(values)?;
     Wave::read(inner, false, &mut |_| (), &mut |_, _, _, _| (), None).map(|_| key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{combinators, signal, with_cancellation};
+
+    #[test]
+    fn dyadic_rand_segment_matches_unfused_and_honors_stop() {
+        let count = if cfg!(miri) { 16i64 } else { 128i64 };
+        for (seed, begin, end) in [(0.0_f64, 0i64, 2i64), (1.25_f64, -2, 1), (-0.0_f64, 0, 1)] {
+            let base = if seed == 0.0 && !seed.is_sign_negative() {
+                signal::rand()
+            } else {
+                signal::rand().with_rand_seed(seed)
+            };
+            let pat = combinators::segment(&base, Fraction::from(count));
+            let span = TimeSpan::new(Fraction::from(begin), Fraction::from(end));
+            let fast = pat.query_arc(span.begin, span.end);
+            let slow = unfused(|| pat.query_arc(span.begin, span.end));
+            assert_eq!(fast.len(), slow.len());
+            for (a, b) in fast.iter().zip(&slow) {
+                assert_eq!(a.whole(), b.whole());
+                assert_eq!(a.part(), b.part());
+                match (&a.value, &b.value) {
+                    (Value::F64(x), Value::F64(y)) => assert_eq!(x.to_bits(), y.to_bits()),
+                    _ => panic!("expected f64 rand value"),
+                }
+            }
+        }
+        // Stop requests must cancel mid-chunk on the dyadic fast path.
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let pat = combinators::segment(&signal::rand(), Fraction::from(64));
+        let cancelled = with_cancellation(&stop, || {
+            pat.try_query_arc_sorted(Fraction::from(0), Fraction::from(16))
+        });
+        assert!(cancelled.is_err());
+    }
 }

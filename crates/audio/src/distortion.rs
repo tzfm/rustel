@@ -196,6 +196,212 @@ impl DistortCurve {
     }
 }
 
+/// Proof token witnessing AVX2 support for block distortion kernels,
+/// prepared once outside the audio callback via [`crate::DspDispatch`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DistortionSimd(());
+
+impl DistortionSimd {
+    pub(crate) fn automatic() -> Option<Self> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            static HAS_AVX2: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            (*HAS_AVX2.get_or_init(|| std::arch::is_x86_feature_detected!("avx2")))
+                .then_some(Self(()))
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            None
+        }
+    }
+}
+
+impl DistortCurve {
+    /// Block-rate distortion hoisting algorithm dispatch out of the sample loop
+    /// while remaining bit-identical to [`Self::apply`].
+    #[inline]
+    pub(crate) fn process_block(&self, samples: &mut [f32], simd: Option<DistortionSimd>) {
+        let k = self.shape;
+        let postgain = self.postgain;
+        match self.terms {
+            CurveTerms::Scurve => {
+                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                if simd.is_some() {
+                    // SAFETY: `DistortionSimd` is only constructed after AVX2 detection.
+                    unsafe {
+                        avx2_scurve_block(samples, k, postgain);
+                    }
+                    return;
+                }
+                #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+                let _ = simd;
+                let one_plus_k = 1.0 + k;
+                for slot in samples.iter_mut() {
+                    let x = *slot;
+                    let y = postgain * ((one_plus_k * x) / (1.0 + k * x.abs()));
+                    *slot = if y.is_finite() { y } else { 0.0 };
+                }
+            }
+            CurveTerms::Soft => {
+                let one_plus_k = 1.0 + k;
+                for slot in samples.iter_mut() {
+                    let y = postgain * tanh(*slot * one_plus_k);
+                    *slot = if y.is_finite() { y } else { 0.0 };
+                }
+            }
+            CurveTerms::Hard => {
+                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                if simd.is_some() {
+                    // SAFETY: `DistortionSimd` is only constructed after AVX2 detection.
+                    unsafe {
+                        avx2_hard_block(samples, k, postgain);
+                    }
+                    return;
+                }
+                let one_plus_k = 1.0 + k;
+                for slot in samples.iter_mut() {
+                    let y = postgain * clamp(one_plus_k * *slot, -1.0, 1.0);
+                    *slot = if y.is_finite() { y } else { 0.0 };
+                }
+            }
+            CurveTerms::Cubic { t3, scale } => {
+                for slot in samples.iter_mut() {
+                    let x = *slot;
+                    let y = postgain * soft((x - t3 * x * x * x) / scale, k);
+                    *slot = if y.is_finite() { y } else { 0.0 };
+                }
+            }
+            CurveTerms::Diode { bias, denom } => {
+                let two_k = 2.0 * k;
+                for slot in samples.iter_mut() {
+                    let x = *slot;
+                    let inner = soft(x + bias, two_k) - soft(-x + bias, two_k);
+                    let y = postgain * soft(inner / denom, k);
+                    *slot = if y.is_finite() { y } else { 0.0 };
+                }
+            }
+            CurveTerms::Asym { bias, neg, denom } => {
+                let two_k = 2.0 * k;
+                for slot in samples.iter_mut() {
+                    let y = postgain * soft((soft(*slot + bias, two_k) - neg) / denom, k);
+                    *slot = if y.is_finite() { y } else { 0.0 };
+                }
+            }
+            CurveTerms::Fold => {
+                for slot in samples.iter_mut() {
+                    let y = postgain * fold(*slot, k);
+                    *slot = if y.is_finite() { y } else { 0.0 };
+                }
+            }
+            CurveTerms::Sinefold => {
+                for slot in samples.iter_mut() {
+                    let y = postgain * sinefold(*slot, k);
+                    *slot = if y.is_finite() { y } else { 0.0 };
+                }
+            }
+            CurveTerms::Chebyshev { kl } => {
+                for slot in samples.iter_mut() {
+                    let y = postgain * chebyshev(*slot, kl);
+                    *slot = if y.is_finite() { y } else { 0.0 };
+                }
+            }
+        }
+    }
+}
+
+/// # Safety
+///
+/// Caller must establish AVX2 support.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_scurve_block(samples: &mut [f32], k: f32, postgain: f32) {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::{
+        _CMP_LT_OQ, _mm256_add_ps, _mm256_and_ps, _mm256_andnot_ps, _mm256_cmp_ps, _mm256_div_ps,
+        _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_storeu_ps,
+    };
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::{
+        _CMP_LT_OQ, _mm256_add_ps, _mm256_and_ps, _mm256_andnot_ps, _mm256_cmp_ps, _mm256_div_ps,
+        _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_storeu_ps,
+    };
+    let len = samples.len();
+    let ptr = samples.as_mut_ptr();
+    let mut i = 0usize;
+    let one_plus_k_s = 1.0 + k;
+    // SAFETY: AVX2 enabled by target_feature and `i + 8 <= len` bounds every load/store.
+    unsafe {
+        let one = _mm256_set1_ps(1.0);
+        let k_v = _mm256_set1_ps(k);
+        let one_plus_k = _mm256_set1_ps(one_plus_k_s);
+        let pg = _mm256_set1_ps(postgain);
+        let sign_mask = _mm256_set1_ps(-0.0);
+        let inf = _mm256_set1_ps(f32::INFINITY);
+        while i + 8 <= len {
+            let x = _mm256_loadu_ps(ptr.add(i));
+            let abs_x = _mm256_andnot_ps(sign_mask, x);
+            let num = _mm256_mul_ps(one_plus_k, x);
+            let den = _mm256_add_ps(one, _mm256_mul_ps(k_v, abs_x));
+            let y = _mm256_mul_ps(pg, _mm256_div_ps(num, den));
+            let finite = _mm256_cmp_ps::<_CMP_LT_OQ>(_mm256_andnot_ps(sign_mask, y), inf);
+            _mm256_storeu_ps(ptr.add(i), _mm256_and_ps(y, finite));
+            i += 8;
+        }
+    }
+    for slot in &mut samples[i..] {
+        let x = *slot;
+        let y = postgain * ((one_plus_k_s * x) / (1.0 + k * x.abs()));
+        *slot = if y.is_finite() { y } else { 0.0 };
+    }
+}
+
+/// # Safety
+///
+/// Caller must establish AVX2 support.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_hard_block(samples: &mut [f32], k: f32, postgain: f32) {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::{
+        _CMP_LT_OQ, _mm256_and_ps, _mm256_andnot_ps, _mm256_cmp_ps, _mm256_loadu_ps, _mm256_max_ps,
+        _mm256_min_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_storeu_ps,
+    };
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::{
+        _CMP_LT_OQ, _mm256_and_ps, _mm256_andnot_ps, _mm256_cmp_ps, _mm256_loadu_ps, _mm256_max_ps,
+        _mm256_min_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_storeu_ps,
+    };
+    let len = samples.len();
+    let ptr = samples.as_mut_ptr();
+    let mut i = 0usize;
+    let one_plus_k_s = 1.0 + k;
+    // SAFETY: AVX2 enabled by target_feature and `i + 8 <= len` bounds every load/store.
+    unsafe {
+        let neg_one = _mm256_set1_ps(-1.0);
+        let one = _mm256_set1_ps(1.0);
+        let one_plus_k = _mm256_set1_ps(one_plus_k_s);
+        let pg = _mm256_set1_ps(postgain);
+        let sign_mask = _mm256_set1_ps(-0.0);
+        let inf = _mm256_set1_ps(f32::INFINITY);
+        while i + 8 <= len {
+            let x = _mm256_loadu_ps(ptr.add(i));
+            let scaled = _mm256_mul_ps(one_plus_k, x);
+            // Operand order `(scaled, neg_one)` then `(.., one)` is required so
+            // x86 `vmaxps`/`vminps` returns the second operand on NaN, matching
+            // scalar `f32::max`/`f32::min`.
+            let clamped = _mm256_min_ps(_mm256_max_ps(scaled, neg_one), one);
+            let y = _mm256_mul_ps(pg, clamped);
+            let finite = _mm256_cmp_ps::<_CMP_LT_OQ>(_mm256_andnot_ps(sign_mask, y), inf);
+            _mm256_storeu_ps(ptr.add(i), _mm256_and_ps(y, finite));
+            i += 8;
+        }
+    }
+    for slot in &mut samples[i..] {
+        let y = postgain * clamp(one_plus_k_s * *slot, -1.0, 1.0);
+        *slot = if y.is_finite() { y } else { 0.0 };
+    }
+}
+
 #[inline]
 fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
     x.max(lo).min(hi)
@@ -366,5 +572,65 @@ mod tests {
             ..controls
         };
         assert!((gentle.shape() - 2.0f32.exp_m1()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn block_distortion_matches_per_sample_apply_bit_for_bit() {
+        let inputs = [
+            -2.5f32,
+            -1.0,
+            -0.37,
+            -0.0,
+            0.0,
+            0.125,
+            0.99,
+            3.25,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            -1e-20,
+            1e20,
+            -0.75,
+            0.5,
+            -0.1,
+            0.8,
+        ];
+        let algs: &[u8] = if cfg!(miri) {
+            &[0, 2]
+        } else {
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8]
+        };
+        let amounts: &[f32] = if cfg!(miri) {
+            &[0.0, 4.0]
+        } else {
+            &[-0.5, 0.0, 0.3, 4.0, 99.0]
+        };
+        let simd = DistortionSimd::automatic();
+        for &algorithm in algs {
+            for &amount in amounts {
+                let controls = DistortControls {
+                    amount,
+                    postgain: 0.85,
+                    algorithm,
+                };
+                let curve = controls.curve(controls.shape());
+                for &len in &[0usize, 1, 7, 8, 9, inputs.len()] {
+                    let expected: Vec<f32> =
+                        inputs[..len].iter().map(|&x| curve.apply(x)).collect();
+                    for mode in [simd, None] {
+                        let mut actual = inputs[..len].to_vec();
+                        curve.process_block(&mut actual, mode);
+                        for (i, (&e, &a)) in expected.iter().zip(&actual).enumerate() {
+                            assert_eq!(
+                                a.to_bits(),
+                                e.to_bits(),
+                                "alg={algorithm} amount={amount} len={len} idx={i} x={}",
+                                inputs[i]
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

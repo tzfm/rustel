@@ -1925,7 +1925,7 @@ mod tests {
         let mut device = LiveScalarDevice::start_silent(192_000, 7).expect("silent output");
         device.silent_handle_mut().expect("silent callback").stop();
         let oversized = crate::reverb::ReverbParams {
-            size_secs: 6.0,
+            size_secs: 10.0,
             fade_secs: 0.0,
             lp_start_hz: 15_000.0,
             lp_end_hz: 1_000.0,
@@ -1983,7 +1983,7 @@ mod tests {
     fn a_stage_reverb_replaces_an_idle_room_at_the_byte_budget() {
         let device = LiveScalarDevice::start_silent(48_000, 7).expect("silent output");
         let room = |lp_end_hz| crate::reverb::ReverbParams {
-            size_secs: 6.0,
+            size_secs: 10.0,
             fade_secs: 0.1,
             lp_start_hz: 15_000.0,
             lp_end_hz,

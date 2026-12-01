@@ -100,6 +100,63 @@ impl OrbitDelay {
     /// frame of its block, and stores the sends of the block with the
     /// feedback.
     pub(super) fn run_block(&mut self, left: &mut [f32], right: &mut [f32], sample_rate: u32) {
+        const FEEDBACK_QUANTUM: usize = 128;
+        let frames = left.len().min(right.len());
+        let len = self.left.len();
+        if frames == 0 || len == 0 {
+            return;
+        }
+        let unmodulated = self.block.time_mod[..frames].iter().all(|&m| m == 0.0)
+            && self.block.feedback_mod[..frames].iter().all(|&m| m == 0.0);
+        if unmodulated {
+            let ceiling = (len - 1) as f32;
+            let floor = 128.0_f32.min(ceiling);
+            let d_out = (self.time_frames as f32).clamp(floor, ceiling);
+            let d_fb = (self.time_frames as f32 + FEEDBACK_QUANTUM as f32).clamp(floor, ceiling);
+            if d_out.fract() == 0.0 && d_fb.fract() == 0.0 {
+                let out_whole = d_out as usize;
+                let fb_whole = d_fb as usize;
+                let feedback = self.feedback.clamp(-1.0, 1.0);
+                let mut write = self.write;
+                let mut out_idx = (write + len - out_whole) % len;
+                let mut fb_idx = (write + len - fb_whole) % len;
+                let mut energized = self.energized;
+                let line_l = &mut self.left;
+                let line_r = &mut self.right;
+                let in_l = &self.block.input[0];
+                let in_r = &self.block.input[1];
+                for i in 0..frames {
+                    left[i] += line_l[out_idx];
+                    right[i] += line_r[out_idx];
+                    let new_l = storable(in_l[i] + feedback * line_l[fb_idx]);
+                    let new_r = storable(in_r[i] + feedback * line_r[fb_idx]);
+                    let old_l = line_l[write];
+                    let old_r = line_r[write];
+                    energized = energized
+                        .saturating_sub(usize::from(old_l.abs() > Self::SILENCE_FLOOR))
+                        .saturating_add(usize::from(new_l.abs() > Self::SILENCE_FLOOR))
+                        .saturating_sub(usize::from(old_r.abs() > Self::SILENCE_FLOOR))
+                        .saturating_add(usize::from(new_r.abs() > Self::SILENCE_FLOOR));
+                    line_l[write] = new_l;
+                    line_r[write] = new_r;
+                    write += 1;
+                    if write == len {
+                        write = 0;
+                    }
+                    out_idx += 1;
+                    if out_idx == len {
+                        out_idx = 0;
+                    }
+                    fb_idx += 1;
+                    if fb_idx == len {
+                        fb_idx = 0;
+                    }
+                }
+                self.write = write;
+                self.energized = energized;
+                return;
+            }
+        }
         for (i, (left, right)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             // WebAudio cycles carry an implicit render-quantum (128
             // frames) of extra latency on the FEEDBACK edge, so the n-th
@@ -107,7 +164,6 @@ impl OrbitDelay {
             // the delay INPUT stream: out(t) = in(t−D), and the feedback
             // term re-injects out delayed by one quantum
             // (in(t−D−128)·feedback).
-            const FEEDBACK_QUANTUM: usize = 128;
             let delay_frames =
                 self.time_frames as f32 + self.block.time_mod[i] * sample_rate as f32;
             let out_left = Self::read(&self.left, self.write, delay_frames);

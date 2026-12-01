@@ -55,6 +55,7 @@ pub(crate) struct StaticSupersawKernel {
     render: RenderStaticLanes,
     render_block: RenderStaticBlock,
     minimum_lanes: usize,
+    minimum_block_lanes: usize,
 }
 
 impl StaticSupersawKernel {
@@ -80,10 +81,16 @@ impl StaticSupersawKernel {
         }
     }
 
-    /// The current kernels become worthwhile at one full vector. Smaller
+    /// The single-frame kernels become worthwhile at one full vector. Smaller
     /// stacks keep the original scalar source loop.
     pub(crate) const fn supports(self, lanes: usize) -> bool {
         lanes >= self.minimum_lanes
+    }
+
+    /// Block-rate kernels hoist per-lane step and BLEP constants across the
+    /// block, making them worthwhile at smaller stacks too.
+    pub(crate) const fn supports_block(self, lanes: usize) -> bool {
+        lanes >= self.minimum_block_lanes
     }
 
     /// # Safety
@@ -135,7 +142,10 @@ impl StaticSupersawKernel {
         out_r: &mut [f32],
     ) {
         debug_assert!(
-            count >= self.minimum_lanes && count <= phases.len() && count <= detune_ratios.len()
+            count >= self.minimum_block_lanes
+                && count <= phases.len()
+                && count <= detune_ratios.len()
+                && out_l.len() == out_r.len()
         );
         // SAFETY: construction established the target feature and bounds.
         unsafe {

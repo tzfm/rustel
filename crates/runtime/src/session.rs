@@ -1103,6 +1103,9 @@ pub struct Session {
     /// The default sample banks. `None` until enabled;
     /// resolution then falls back to the bundled `bd` alone.
     samples: Option<std::sync::Arc<crate::samples::SampleLibrary>>,
+    /// When set, offline renders start the default sample library lazily on the
+    /// first score whose onsets actually reference a sample, soundfont, or IR.
+    default_samples_on_demand: bool,
     /// The orchestra store of this session, made at the first use: a score
     /// with no orchestra pays for none.
     csound: OnceCell<crate::csound::State>,
@@ -1365,6 +1368,7 @@ impl Session {
             last_path: EvaluateSource::Pattern,
             last_play_iterations: 0,
             samples: None,
+            default_samples_on_demand: false,
             csound: OnceCell::new(),
             import_sources: std::collections::BTreeMap::new(),
             import_errors: std::collections::BTreeMap::new(),

@@ -119,13 +119,15 @@ impl StudioEngine {
     /// consumes no pending MIDI, and runs the limiter only when asked.
     pub(super) fn midi_instant_for(
         &mut self,
+        port: &str,
         device_now: f64,
         target_time: f64,
         sample_rate: u32,
     ) -> Instant {
         let runway = self.master.limiter_latency_frames(sample_rate);
-        self.midi_clock.instant_for(device_now, target_time)
-            + Duration::from_secs_f64(runway as f64 / f64::from(sample_rate))
+        let base = self.midi_clock.instant_for(device_now, target_time)
+            + Duration::from_secs_f64(runway as f64 / f64::from(sample_rate));
+        rustel_runtime::midi_bridge::shift_instant(base, self.midi_offset_secs(port))
     }
 
     /// Hand this turn's `.midi()` onsets to their ports through
@@ -208,7 +210,8 @@ impl StudioEngine {
             if planned.is_empty() {
                 continue;
             }
-            let base = self.midi_instant_for(device_now, intent.target_time, sample_rate);
+            let base =
+                self.midi_instant_for(&intent.port, device_now, intent.target_time, sample_rate);
             let batch =
                 self.midi_note_order
                     .stamp_batch(&intent.port, intent.target_time, base, &planned);

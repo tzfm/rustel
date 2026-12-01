@@ -119,10 +119,13 @@ An incoming Start does not start playback. A clock without a Start message
 sets tempo without setting song position. A clock silent for half a second
 is dropped.
 
-In Studio, press Ctrl+P and use Tab to select the `midi` tab. The `clock in`
-and `clock out` rows are below the port list. Left and Right step a clock row
-through `none` and the ports ticked for that direction. On a port row, Left
-and Right select the `in` or `out` box and Space ticks it.
+In Studio, press Ctrl+P and use Tab to select the `midi` tab. The `clock in`,
+`clock out`, and `offset` rows are below the port list. Left and Right step a
+clock row through `none` and the ports ticked for that direction. On a port
+row, Left and Right select the `in` or `out` box and Space ticks it. The
+`offset` row and per-port `offset` column adjust MIDI output latency in
+milliseconds (`-` sends earlier, `+` delays) for both `.midi()` onsets and MIDI
+Clock Out.
 
 Use `midi-monitor PORT --timing`
 to inspect traffic. To send transport messages from the score instead:

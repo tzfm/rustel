@@ -19,6 +19,7 @@ pub(super) const NEON: StaticSupersawKernel = StaticSupersawKernel {
     render: neon_render_static_lanes,
     render_block: neon_render_static_block,
     minimum_lanes: LANES_PER_VECTOR,
+    minimum_block_lanes: LANES_PER_VECTOR,
 };
 
 /// Block-rate static supersaw renderer for aarch64 NEON: hoists per-lane

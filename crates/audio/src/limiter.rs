@@ -268,6 +268,11 @@ pub struct Brickwall<const RING: usize> {
     /// The most gain reduction applied since it was last taken, as a linear
     /// factor in `(0, 1]`. 1 means the limiter did nothing.
     reduction: f32,
+    /// Consecutive post-runway frames at exact unity gain (`required == 1`,
+    /// `released == 1`, `released_sum == lookahead`). Once this exceeds
+    /// `lookahead`, every sample in the delay ring is also within the ceiling
+    /// and a quiet block can copy through the ring directly.
+    unity_frames: usize,
 }
 
 /// The limiter on a whole bus: milliseconds of lookahead, and the ring to
@@ -331,6 +336,7 @@ impl<const RING: usize> Brickwall<RING> {
             character,
             sample_rate: sample_rate.max(1),
             reduction: 1.0,
+            unity_frames: 0,
         };
         limiter.set_threshold_db(threshold_db);
         limiter.configure(character);
@@ -363,6 +369,7 @@ impl<const RING: usize> Brickwall<RING> {
         };
         self.threshold_db = threshold_db;
         self.threshold = db_to_linear(threshold_db).clamp(f32::MIN_POSITIVE, 1.0);
+        self.unity_frames = 0;
     }
 
     pub fn threshold_db(&self) -> f32 {
@@ -432,6 +439,7 @@ impl<const RING: usize> Brickwall<RING> {
         self.write = 0;
         self.filled = 0;
         self.reduction = 1.0;
+        self.unity_frames = 0;
     }
 
     /// How many frames the signal is held back. A caller that has to keep two
@@ -457,6 +465,39 @@ impl<const RING: usize> Brickwall<RING> {
     /// path in step has to account for it.
     pub fn process_stereo(&mut self, block: &mut [f32]) {
         let frames = block.len() / CHANNELS;
+        if frames == 0 {
+            return;
+        }
+        let threshold = self.threshold;
+        if self.unity_frames > self.lookahead
+            && block[..frames * CHANNELS]
+                .iter()
+                .all(|&sample| sample.abs() <= threshold)
+        {
+            let mut write = self.write;
+            let lookahead = self.lookahead;
+            let fill_unity = self.unity_frames < RING;
+            for frame in 0..frames {
+                let read = (write + RING - lookahead) & Self::MASK;
+                let delayed = self.delay[read];
+                let base = frame * CHANNELS;
+                self.delay[write] = [block[base], block[base + 1]];
+                if fill_unity {
+                    self.required[write] = 1.0;
+                    self.released[write] = 1.0;
+                }
+                block[base] = delayed[0];
+                block[base + 1] = delayed[1];
+                write = (write + 1) & Self::MASK;
+            }
+            self.write = write;
+            self.filled = self.filled.saturating_add(frames);
+            self.unity_frames = self.unity_frames.saturating_add(frames);
+            self.monotonic[0] = (write + Self::MASK) & Self::MASK;
+            self.front = 0;
+            self.back = 1;
+            return;
+        }
         for frame in 0..frames {
             let (left, right) =
                 self.process_frame(block[frame * CHANNELS], block[frame * CHANNELS + 1]);
@@ -575,6 +616,16 @@ impl<const RING: usize> Brickwall<RING> {
             // Still filling the runway: nothing has come far enough to leave.
             (0.0, 0.0)
         };
+
+        if self.filled >= self.lookahead
+            && required == 1.0
+            && released == 1.0
+            && self.released_sum == self.lookahead as f64
+        {
+            self.unity_frames = self.unity_frames.saturating_add(1);
+        } else {
+            self.unity_frames = 0;
+        }
 
         self.write = (write + 1) & Self::MASK;
         self.filled = self.filled.saturating_add(1);
@@ -1027,6 +1078,54 @@ mod in_line_mechanism_tests {
                 reduction < 0.99,
                 "{character:?}: the clamp did the work, not the limiter ({reduction})"
             );
+        }
+    }
+
+    #[test]
+    fn unity_fast_path_matches_frame_by_frame_through_spike_nan_and_threshold_drop() {
+        // Exercises `unity_frames > lookahead` and `unity_frames >= RING_FRAMES`
+        // (`fill_unity` true -> false), followed by an immediate spike, a NaN
+        // frame, quiet recovery, and a threshold drop.
+        let mut block = Limiter::new(48_000, -1.0, Character::Transparent);
+        let mut frame = Limiter::new(48_000, -1.0, Character::Transparent);
+        let total = RING_FRAMES + 512;
+        let mut signal = vec![0.0f32; total * 2];
+        for i in 0..total {
+            let v = (i as f32 * 0.03).sin() * 0.25;
+            signal[i * 2] = v;
+            signal[i * 2 + 1] = -v;
+        }
+        // Spike right after `unity_frames >= RING_FRAMES`, then a NaN, then another spike.
+        signal[(RING_FRAMES + 32) * 2] = 2.0;
+        signal[(RING_FRAMES + 48) * 2 + 1] = f32::NAN;
+        signal[(RING_FRAMES + 200) * 2] = -1.5;
+
+        let mut actual = signal.clone();
+        let mut expected = signal;
+        for chunk in actual.chunks_mut(256) {
+            block.process_stereo(chunk);
+        }
+        for pair in expected.as_chunks_mut::<2>().0 {
+            let (l, r) = frame.process_frame(pair[0], pair[1]);
+            pair[0] = l;
+            pair[1] = r;
+        }
+        for (idx, (&a, &e)) in actual.iter().zip(&expected).enumerate() {
+            assert_eq!(a.to_bits(), e.to_bits(), "phase1 sample {idx}");
+        }
+        // Drop threshold after long unity run and verify parity.
+        let mut tail = vec![0.4f32; 512];
+        let mut tail_exp = tail.clone();
+        block.set_threshold_db(-12.0);
+        frame.set_threshold_db(-12.0);
+        block.process_stereo(&mut tail);
+        for pair in tail_exp.as_chunks_mut::<2>().0 {
+            let (l, r) = frame.process_frame(pair[0], pair[1]);
+            pair[0] = l;
+            pair[1] = r;
+        }
+        for (idx, (&a, &e)) in tail.iter().zip(&tail_exp).enumerate() {
+            assert_eq!(a.to_bits(), e.to_bits(), "phase2 sample {idx}");
         }
     }
 }

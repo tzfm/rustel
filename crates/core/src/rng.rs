@@ -13,6 +13,7 @@ later version.
 */
 
 const SCALE: f64 = 536_870_912.0; // 2^29
+const INV_SCALE: f64 = 1.0 / SCALE; // exact 2^-29
 const U32_SCALE: f64 = 4_294_967_296.0; // 2^32
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,26 +70,61 @@ pub fn precise_rands_at_time(time: f64, count: usize, seed: i32) -> Vec<f64> {
         .collect()
 }
 
+#[inline(always)]
 fn xorwise(value: i32) -> i32 {
     let a = value.wrapping_shl(13) ^ value;
     let b = (a >> 17) ^ a;
     b.wrapping_shl(5) ^ b
 }
 
+#[inline(always)]
 fn legacy_time_seed(time: f64) -> i32 {
     let divided = time / 300.0;
-    let fraction = divided - divided.trunc();
-    xorwise((fraction * SCALE).trunc() as i32)
+    let fraction = if divided.abs() < 1.0 {
+        divided
+    } else {
+        divided - divided.trunc()
+    };
+    xorwise((fraction * SCALE) as i32)
 }
 
+#[inline(always)]
 fn legacy_seed_rand(seed: i32) -> f64 {
-    f64::from(seed % 536_870_912) / SCALE
+    f64::from(seed % 536_870_912) * INV_SCALE
+}
+
+#[inline(always)]
+fn legacy_seed_rand_abs(seed: i32) -> f64 {
+    f64::from(seed.unsigned_abs() & 0x1FFF_FFFF) * INV_SCALE
+}
+
+/// Legacy single-sample RNG when `|time| < 300.0` (caller already folded any
+/// seed into `time`), skipping the redundant truncation of `divided` in `(-1, 1)`.
+#[inline(always)]
+pub(crate) fn legacy_rand_unit_range(time: f64) -> f64 {
+    let divided = time / 300.0;
+    legacy_seed_rand_abs(xorwise((divided * SCALE) as i32))
+}
+
+/// Exact legacy RNG for dyadic time `k * 2^-shift` with `seed == 0.0`,
+/// `shift < 24`, and `|k * 2^-shift| < 300`.
+///
+/// Since `SCALE == 2^29`, `((k * 2^-shift) / 300.0) * 2^29` equals
+/// `(k * 2^(29 - shift)) / 300.0`, whose exact fractional part has denominator
+/// dividing 75; `f64` rounding cannot cross an integer boundary, so integer
+/// division by constant `300` matches `((t / 300.0) * SCALE) as i32`
+/// bit-for-bit without floating-point division.
+#[inline(always)]
+pub(crate) fn legacy_rand_dyadic_unit(k: i64, shift: u32) -> f64 {
+    debug_assert!(shift < 24 && k.unsigned_abs() < (300u64 << shift));
+    let scaled = (k << (29 - shift)) / 300;
+    legacy_seed_rand_abs(xorwise(scaled as i32))
 }
 
 pub fn legacy_rands_at_time(time: f64, count: usize) -> Vec<f64> {
     let mut seed = legacy_time_seed(time);
     if count == 1 {
-        return vec![legacy_seed_rand(seed).abs()];
+        return vec![legacy_seed_rand_abs(seed)];
     }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
@@ -127,7 +163,7 @@ pub fn rand_at_time(time: f64, seed: f64) -> f64 {
 #[inline(always)]
 pub(crate) fn rand_at_time_with_mode(mode: RngMode, time: f64, seed: f64, seed_i32: i32) -> f64 {
     match mode {
-        RngMode::Legacy => legacy_seed_rand(legacy_time_seed(time + seed)).abs(),
+        RngMode::Legacy => legacy_seed_rand_abs(legacy_time_seed(time + seed)),
         RngMode::Precise => precise_at(time_key(time), 0, seed_i32),
     }
 }
@@ -194,5 +230,37 @@ mod tests {
                 0.2793034662026912,
             ]
         );
+    }
+
+    #[test]
+    fn dyadic_unit_fast_path_matches_legacy_bit_for_bit() {
+        for shift in [0u32, 3, 7, 12, 23] {
+            let step = 1.0 / f64::from(1u32 << shift);
+            let near_limit = (299i64 << shift) + (1i64 << shift) - 1;
+            let ks = (-16i64..=16)
+                .chain(near_limit - 8..=near_limit)
+                .chain(-near_limit..=-near_limit + 8);
+            for k in ks {
+                let t = (k as f64) * step;
+                if t.abs() < 300.0 {
+                    assert_eq!(
+                        legacy_rand_dyadic_unit(k, shift).to_bits(),
+                        rand_at_time_with_mode(RngMode::Legacy, t, 0.0, 0).to_bits(),
+                        "shift={shift} k={k}"
+                    );
+                }
+            }
+        }
+        for seed in [-0.0_f64, -2.75, 0.125, 149.5] {
+            for t in [-140.25_f64, -0.0, 0.0, 0.375, 149.75] {
+                if (t + seed).abs() < 300.0 {
+                    assert_eq!(
+                        legacy_rand_unit_range(t + seed).to_bits(),
+                        rand_at_time_with_mode(RngMode::Legacy, t, seed, 0).to_bits(),
+                        "t={t} seed={seed}"
+                    );
+                }
+            }
+        }
     }
 }

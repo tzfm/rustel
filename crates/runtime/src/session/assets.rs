@@ -8,6 +8,7 @@ impl Session {
     /// loud-once sample failure channel; this only returns an error when the
     /// compiled manifest metadata or loader construction itself is invalid.
     pub fn enable_default_samples(&mut self) -> Result<(), RuntimeError> {
+        self.default_samples_on_demand = false;
         if self.samples.is_none() {
             let library = crate::samples::SampleLibrary::load_default_async_for_session()
                 .map_err(RuntimeError::Message)?;
@@ -16,6 +17,14 @@ impl Session {
             self.samples = Some(std::sync::Arc::new(library));
         }
         Ok(())
+    }
+
+    /// Arm the default sample library for offline renders without starting its
+    /// manifest loader unless the rendered onsets actually request a sample.
+    pub fn enable_default_samples_on_demand(&mut self) {
+        if self.samples.is_none() {
+            self.default_samples_on_demand = true;
+        }
     }
 
     pub fn sample_library(&self) -> Option<&std::sync::Arc<crate::samples::SampleLibrary>> {

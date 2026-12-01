@@ -1186,6 +1186,7 @@ impl App {
             },
             clock_in: self.ui_settings.clock_in.as_deref(),
             clock_out: self.ui_settings.clock_out.as_deref(),
+            midi_offset_ms: self.ui_settings.midi_offsets.global_ms,
             link_enabled: self.link.is_joined(),
             link: self
                 .snapshot

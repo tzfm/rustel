@@ -345,6 +345,7 @@ impl App {
             }
         }
         self.push_midi_enablement();
+        self.push_midi_offsets();
         self.push_clock_ports();
         let flashing = self.advance_evaluation_flash(now);
         // The rotation's own accent decays the same way: still lit keeps

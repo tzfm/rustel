@@ -3,6 +3,7 @@
 //! Biquad coefficients and double-precision state updates preserve the
 //! Web Audio response, including its cutoff and resonance boundary cases.
 
+use crate::biquad_kernel::{BiquadKernel, BiquadLane};
 use crate::{FilterControls, FilterEnvelope, FilterStages, StaticBiquad};
 
 #[derive(Clone, Copy, Debug)]
@@ -213,9 +214,8 @@ impl Biquad {
     #[inline(always)]
     fn process(&mut self, input: f32) -> f32 {
         let input = f64::from(input);
-        let output = self.b0 * input + self.b1 * self.x1 + self.b2 * self.x2
-            - self.a1 * self.y1
-            - self.a2 * self.y2;
+        let fir = (self.b0 * input + self.b1 * self.x1) + self.b2 * self.x2;
+        let output = (fir - self.a2 * self.y2) - self.a1 * self.y1;
         self.x2 = self.x1;
         self.x1 = input;
         self.y2 = self.y1;
@@ -237,7 +237,8 @@ impl Biquad {
         let (mut x1, mut x2, mut y1, mut y2) = (self.x1, self.x2, self.y1, self.y2);
         for slot in samples.iter_mut() {
             let input = f64::from(*slot);
-            let output = b0 * input + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            let fir = (b0 * input + b1 * x1) + b2 * x2;
+            let output = (fir - a2 * y2) - a1 * y1;
             x2 = x1;
             x1 = input;
             y2 = y1;
@@ -247,6 +248,72 @@ impl Biquad {
                 output
             };
             *slot = y1 as f32;
+        }
+        self.x1 = x1;
+        self.x2 = x2;
+        self.y1 = y1;
+        self.y2 = y2;
+    }
+
+    #[inline]
+    fn to_lane(self) -> BiquadLane {
+        BiquadLane {
+            b0: self.b0,
+            b1: self.b1,
+            b2: self.b2,
+            a1: self.a1,
+            a2: self.a2,
+            x1: self.x1,
+            x2: self.x2,
+            y1: self.y1,
+            y2: self.y2,
+        }
+    }
+
+    #[inline]
+    fn writeback_lane(&mut self, lane: BiquadLane) {
+        self.x1 = lane.x1;
+        self.x2 = lane.x2;
+        self.y1 = lane.y1;
+        self.y2 = lane.y2;
+    }
+
+    /// Static biquad block loop when hardware FTZ+DAZ is active on x86_64
+    /// (set by `ScalarBackend::process_block`). Splits FIR and `a2*y2` off the
+    /// `y1` feedback chain and avoids per-sample GPR subnormal bit-masking.
+    #[inline]
+    fn process_block_static_ftz(&mut self, samples: &mut [f32]) {
+        let (b0, b1, b2, a1, a2) = (self.b0, self.b1, self.b2, self.a1, self.a2);
+        let (mut x1, mut x2, mut y1, mut y2) = (self.x1, self.x2, self.y1, self.y2);
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            for slot in samples.iter_mut() {
+                let input = f64::from(*slot);
+                let fir = (b0 * input + b1 * x1) + b2 * x2;
+                let output = (fir - a2 * y2) - a1 * y1;
+                x2 = x1;
+                x1 = input;
+                y2 = y1;
+                y1 = output;
+                *slot = output as f32;
+            }
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            for slot in samples.iter_mut() {
+                let input = f64::from(*slot);
+                let fir = (b0 * input + b1 * x1) + b2 * x2;
+                let output = (fir - a2 * y2) - a1 * y1;
+                x2 = x1;
+                x1 = input;
+                y2 = y1;
+                y1 = if (output.to_bits() & 0x7ff0_0000_0000_0000) == 0 {
+                    0.0
+                } else {
+                    output
+                };
+                *slot = y1 as f32;
+            }
         }
         self.x1 = x1;
         self.x2 = x2;
@@ -471,6 +538,110 @@ impl FilterStage {
             sample = second.process(sample);
         }
         sample
+    }
+
+    #[inline]
+    fn ensure_static_coefficients(&mut self) {
+        if self.controls.frequency_hz != self.base_hz || self.controls.q != self.base_q {
+            self.controls.frequency_hz = self.base_hz;
+            self.controls.q = self.base_q;
+            self.first
+                .configure(self.kind, self.controls, self.sample_rate);
+            if let Some(second) = &mut self.second {
+                second.copy_coefficients_from(&self.first);
+            }
+        }
+    }
+
+    #[inline]
+    fn process_unmodulated_block_ftz(
+        &mut self,
+        samples: &mut [f32],
+        frame_offset_start: u64,
+        onset_lead: f32,
+        gate_secs: f32,
+    ) {
+        if samples.is_empty() {
+            return;
+        }
+        if self.ladder.is_none() && self.envelope.is_none() {
+            self.ensure_static_coefficients();
+            self.first.process_block_static_ftz(samples);
+            if let Some(second) = &mut self.second {
+                second.process_block_static_ftz(samples);
+            }
+            return;
+        }
+        self.process_unmodulated_block(samples, frame_offset_start, onset_lead, gate_secs);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn process_unmodulated_block_stereo_ftz(
+        &mut self,
+        right: &mut Self,
+        left_samples: &mut [f32],
+        right_samples: &mut [f32],
+        frame_offset_start: u64,
+        onset_lead: f32,
+        gate_secs: f32,
+        biquad_kernel: Option<BiquadKernel>,
+    ) {
+        let frames = left_samples.len().min(right_samples.len());
+        if frames == 0 {
+            return;
+        }
+        if self.ladder.is_none()
+            && self.envelope.is_none()
+            && right.ladder.is_none()
+            && right.envelope.is_none()
+            && let Some(kernel) = biquad_kernel
+        {
+            self.ensure_static_coefficients();
+            right.ensure_static_coefficients();
+            let mut lanes = [self.first.to_lane(), right.first.to_lane()];
+            // SAFETY: both slices have length `>= frames` and caller enabled FTZ.
+            unsafe {
+                kernel.process_static_x2(&mut lanes, [left_samples, right_samples], frames);
+            }
+            self.first.writeback_lane(lanes[0]);
+            right.first.writeback_lane(lanes[1]);
+            match (&mut self.second, &mut right.second) {
+                (Some(second_l), Some(second_r)) => {
+                    let mut lanes2 = [second_l.to_lane(), second_r.to_lane()];
+                    // SAFETY: both slices have length `>= frames`.
+                    unsafe {
+                        kernel.process_static_x2(
+                            &mut lanes2,
+                            [left_samples, right_samples],
+                            frames,
+                        );
+                    }
+                    second_l.writeback_lane(lanes2[0]);
+                    second_r.writeback_lane(lanes2[1]);
+                }
+                (Some(second_l), None) => {
+                    second_l.process_block_static_ftz(&mut left_samples[..frames])
+                }
+                (None, Some(second_r)) => {
+                    second_r.process_block_static_ftz(&mut right_samples[..frames])
+                }
+                (None, None) => {}
+            }
+            return;
+        }
+        self.process_unmodulated_block_ftz(
+            &mut left_samples[..frames],
+            frame_offset_start,
+            onset_lead,
+            gate_secs,
+        );
+        right.process_unmodulated_block_ftz(
+            &mut right_samples[..frames],
+            frame_offset_start,
+            onset_lead,
+            gate_secs,
+        );
     }
 
     /// Process a contiguous block of unmodulated samples (`add_hz == 0`,
@@ -800,9 +971,9 @@ impl FilterChain {
     }
 
     /// Apply low-pass, high-pass and band-pass stages in order for an
-    /// unmodulated block.
+    /// unmodulated block under hardware FTZ+DAZ.
     #[inline]
-    pub(crate) fn process_unmodulated_block(
+    pub(crate) fn process_unmodulated_block_ftz(
         &mut self,
         samples: &mut [f32],
         frame_offset_start: u64,
@@ -810,13 +981,118 @@ impl FilterChain {
         gate_secs: f32,
     ) {
         if let Some(filter) = self.lowpass.as_mut() {
-            filter.process_unmodulated_block(samples, frame_offset_start, onset_lead, gate_secs);
+            filter.process_unmodulated_block_ftz(
+                samples,
+                frame_offset_start,
+                onset_lead,
+                gate_secs,
+            );
         }
         if let Some(filter) = self.highpass.as_mut() {
-            filter.process_unmodulated_block(samples, frame_offset_start, onset_lead, gate_secs);
+            filter.process_unmodulated_block_ftz(
+                samples,
+                frame_offset_start,
+                onset_lead,
+                gate_secs,
+            );
         }
         if let Some(filter) = self.bandpass.as_mut() {
-            filter.process_unmodulated_block(samples, frame_offset_start, onset_lead, gate_secs);
+            filter.process_unmodulated_block_ftz(
+                samples,
+                frame_offset_start,
+                onset_lead,
+                gate_secs,
+            );
+        }
+    }
+
+    /// Apply paired left/right unmodulated filter chains under hardware FTZ+DAZ,
+    /// using the two-lane SIMD kernel for static biquad stages.
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub(crate) fn process_unmodulated_block_stereo_ftz(
+        &mut self,
+        right: &mut Self,
+        left_samples: &mut [f32],
+        right_samples: &mut [f32],
+        frame_offset_start: u64,
+        onset_lead: f32,
+        gate_secs: f32,
+        biquad_kernel: Option<BiquadKernel>,
+    ) {
+        let frames = left_samples.len().min(right_samples.len());
+        let left = &mut left_samples[..frames];
+        let right_buf = &mut right_samples[..frames];
+        for (stage_l, stage_r) in [
+            (self.lowpass.as_mut(), right.lowpass.as_mut()),
+            (self.highpass.as_mut(), right.highpass.as_mut()),
+            (self.bandpass.as_mut(), right.bandpass.as_mut()),
+        ] {
+            match (stage_l, stage_r) {
+                (Some(l), Some(r)) => l.process_unmodulated_block_stereo_ftz(
+                    r,
+                    left,
+                    right_buf,
+                    frame_offset_start,
+                    onset_lead,
+                    gate_secs,
+                    biquad_kernel,
+                ),
+                (Some(l), None) => {
+                    l.process_unmodulated_block_ftz(left, frame_offset_start, onset_lead, gate_secs)
+                }
+                (None, Some(r)) => r.process_unmodulated_block_ftz(
+                    right_buf,
+                    frame_offset_start,
+                    onset_lead,
+                    gate_secs,
+                ),
+                (None, None) => {}
+            }
+        }
+    }
+
+    /// True when this chain has exactly one active single-stage unmodulated
+    /// biquad filter (no envelope, no ladder, no second stage).
+    #[inline]
+    pub(crate) fn is_single_static_biquad(&self) -> bool {
+        let stage = match (&self.lowpass, &self.highpass, &self.bandpass) {
+            (Some(s), None, None) | (None, Some(s), None) | (None, None, Some(s)) => s,
+            _ => return false,
+        };
+        stage.ladder.is_none() && stage.envelope.is_none() && stage.second.is_none()
+    }
+
+    /// Extract the single static biquad lane when this chain has exactly one
+    /// active single-stage unmodulated biquad filter (no envelope, no ladder,
+    /// no second stage).
+    #[inline]
+    pub(crate) fn single_static_biquad_lane(&mut self) -> Option<BiquadLane> {
+        let stage = match (
+            self.lowpass.as_mut(),
+            self.highpass.as_mut(),
+            self.bandpass.as_mut(),
+        ) {
+            (Some(s), None, None) | (None, Some(s), None) | (None, None, Some(s)) => s,
+            _ => return None,
+        };
+        if stage.ladder.is_some() || stage.envelope.is_some() || stage.second.is_some() {
+            return None;
+        }
+        stage.ensure_static_coefficients();
+        Some(stage.first.to_lane())
+    }
+
+    /// Write back updated delay state into the single static biquad stage
+    /// previously returned by [`Self::single_static_biquad_lane`].
+    #[inline]
+    pub(crate) fn writeback_single_static_biquad(&mut self, lane: BiquadLane) {
+        if let Some(stage) = self.lowpass.as_mut() {
+            stage.first.writeback_lane(lane);
+        } else if let Some(stage) = self.highpass.as_mut() {
+            stage.first.writeback_lane(lane);
+        } else if let Some(stage) = self.bandpass.as_mut() {
+            stage.first.writeback_lane(lane);
         }
     }
 
