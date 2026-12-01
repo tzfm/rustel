@@ -1312,7 +1312,9 @@ impl Session {
         // The script engine starts at the first score, prelude or import
         // that needs it.
         let js = JsRuntime::deferred(config.pointer.clone());
-        js.set_held_keys(config.held_keys.clone());
+        if config.held_keys.is_some() {
+            js.set_held_keys(config.held_keys.clone());
+        }
         let score_cps = config.cps;
         let transport = Arc::new(Transport::default());
         let scheduler = Scheduler::new(transport.clone(), config.cps, config.horizon);
