@@ -220,6 +220,7 @@ fn lint_with_scan(
         source,
         &TranspileOptions {
             add_return: false,
+            registered_languages: vec!["tidal".to_owned()],
             ..TranspileOptions::default()
         },
     );
@@ -343,6 +344,25 @@ fn lint_with_scan(
     for literal in string_literals(source) {
         if diagnostics.len() >= MAX_DIAGNOSTICS {
             break;
+        }
+        let quote_pos = literal.content.start.saturating_sub(1);
+        if source.as_bytes().get(quote_pos) == Some(&b'`')
+            && template_tag_before(&code, quote_pos) == Some("tidal")
+        {
+            if !literal.open {
+                let content = &source[literal.content.clone()];
+                if let Err(message) = rustel_transpiler::compile_tidal(content, None) {
+                    let from = clamp_boundary(source, literal.content.start);
+                    let to = literal.content.end.max(next_boundary(source, from));
+                    diagnostics.push(Diagnostic {
+                        level: Level::Syntax,
+                        message,
+                        from,
+                        to,
+                    });
+                }
+            }
+            continue;
         }
         let is_pattern = mini_quotes
             .iter()
@@ -2916,6 +2936,20 @@ fn is_plain_atom(word: &str) -> bool {
         && word
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, ':' | '#' | '_' | '-' | '.' | '^' | '+'))
+}
+
+/// Identifier directly tagging a template literal at `backtick` in `code`.
+fn template_tag_before(code: &str, backtick: usize) -> Option<&str> {
+    let bytes = code.as_bytes();
+    let mut end = backtick.min(bytes.len());
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    (start < end).then(|| &code[start..end])
 }
 
 /// The source offsets of every `m('…', offset)` call in transpiled output:

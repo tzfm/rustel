@@ -152,7 +152,7 @@ fn standin_globals_signals_and_methods_log_once_and_keep_scores_running() {
         r#"
           const a = getPerformanceTimeSeconds();
           const b = getPerformanceTimeSeconds();
-          const c = tidal`bd sd`;
+          const c = mondo`bd sd`;
           const d = new Cyclist();
           globalThis.__allPatterns = Number(
             a instanceof Pattern && b instanceof Pattern && c instanceof Pattern && d instanceof Pattern
@@ -172,7 +172,7 @@ fn standin_globals_signals_and_methods_log_once_and_keep_scores_running() {
     );
     assert_eq!(
         logs.iter()
-            .filter(|line| line.contains("tidal is not supported"))
+            .filter(|line| line.contains("mondo is not supported"))
             .count(),
         1,
         "{logs:?}"

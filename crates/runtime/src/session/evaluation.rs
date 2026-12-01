@@ -824,6 +824,7 @@ impl Session {
             std::sync::LazyLock::new(|| TranspileOptions {
                 list_mini_leaves: false,
                 default_widget_methods: true,
+                registered_languages: vec!["tidal".to_owned()],
                 ..TranspileOptions::default()
             });
         #[cfg(feature = "vst")]
@@ -834,6 +835,7 @@ impl Session {
             // The editor lists the leaves with its own layout pass.
             list_mini_leaves: false,
             default_widget_methods: true,
+            registered_languages: vec!["tidal".to_owned()],
             #[cfg(feature = "vst")]
             lane_numbers,
             live_numbers: live_numbers_slice

@@ -43,6 +43,7 @@ mod outline;
 mod prebake_bundle;
 mod score_program;
 mod surface_writes;
+mod tidal;
 pub use callback_ir::{
     CallbackArgument, CallbackMethodCall, MAX_CALLBACK_IR_SOURCE_BYTES,
     MAX_CALLBACK_TRANSFORM_DEPTH, PatternTransformCandidate, PatternTransformFallbackReason,
@@ -63,6 +64,7 @@ pub use rustel_score::{
     ScoreStatement, Written,
 };
 pub use surface_writes::{SurfaceWrites, surface_writes};
+pub use tidal::{MAX_TIDAL_SOURCE_BYTES, compile_tidal};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseDiagnostic {
@@ -409,7 +411,7 @@ impl OrdinaryStringLiteralRanges {
 /// `.midi("Pilote IAC Bus 1")` reaches the call as four words: `Pilote`,
 /// `IAC`, `Bus`, `1`. The transpiler leaves the string unchanged, so a
 /// name means the same in single and double quotes.
-const PORT_NAMED_CALLS: [(&str, usize); 21] = [
+const PORT_NAMED_CALLS: [(&str, usize); 22] = [
     ("midi", 0),
     ("midin", 0),
     ("midikeys", 0),
@@ -425,6 +427,8 @@ const PORT_NAMED_CALLS: [(&str, usize); 21] = [
     // robot_id, address.
     ("robot", 0),
     ("robot", 1),
+    // Tidal notation string argument is parsed by tidal(), not mini-notation.
+    ("tidal", 0),
     // A bank to fetch and the base it hangs off: a URL and a path, both
     // of which mini-notation would cut into words at every space.
     ("samples", 0),
@@ -3540,13 +3544,20 @@ fn rewrite_mini_literals(
                     .any(|registered| registered == name)
             });
             if language && !interpolated {
+                let inner_offset = index + 1 + options.block_offset;
+                if options.emit_mini_locations
+                    && options.list_mini_leaves
+                    && tag.as_deref() == Some("tidal")
+                {
+                    locations.extend(tidal::tidal_mini_locations(raw, inner_offset));
+                }
                 // The tag and any whitespace before the template are
                 // already copied; the template becomes the argument list.
                 output.push('(');
                 output.push_str(&quote_single(raw));
                 output.push_str(", ");
                 if options.emit_mini_locations {
-                    output.push_str(&(index + 1 + options.block_offset).to_string());
+                    output.push_str(&inner_offset.to_string());
                 } else {
                     // Tagged-language handlers share the host's -1
                     // no-location contract with ordinary mini notation.

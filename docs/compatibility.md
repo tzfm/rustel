@@ -16,6 +16,7 @@ Studio's reference describes each call and its limits.
 | `loadSoundfont`, `.soundfont()` | Parse and play custom SoundFont 2 (`.sf2`) files natively using the same source access policy as `samples()`, in addition to built-in `gm_*` banks. |
 | `.onSchedule()`, `.onTrigger()`, `.onTriggerTime()` | Run JavaScript callbacks on the host thread under a strict per-hook time budget with side effects disabled. Pass `true` as the second argument to `.onSchedule()` / `.onTrigger()` to suppress local audio. |
 | `.mqtt()`, `.robot()`, `motor`, `move`, `topic` | Publish MQTT 3.1.1 QoS 0 messages over `mqtt://`, `tcp://`, and `ws://`. Loopback brokers are permitted by default; other IP literals require `--allow-mqtt-host <IP>`. Hostnames other than `localhost` and TLS schemes are refused. |
+| `tidal`, `initTidal` | Native bounded Haskell/Tidal frontend supporting `d1`..`d9`, curried application, lambdas, local `let` and top-level bindings, operator sections, lists, mini-notation source offsets, and Tidal combination operators (`$`, `&`, `.`, `#`, `>`, `+`, `-`, `*`, `/`, `|+`, `+|`, `|+|`, `~>`, `<~`, `<$>`). General Haskell features such as type classes, pattern matching, and `do` notation are not supported. |
 
 ## Unsupported features
 
@@ -33,4 +34,4 @@ These names remain available, but the named feature is inactive.
 | `addEventListener`, `removeEventListener` | Accept the call. Rustel has no browser events, and the listener is never called. |
 | `fontFamily`, `fontSize` | Do not change Studio's appearance. |
 | Hydra browser features | Screen, stream and canvas sources and custom GLSL functions do nothing. `setResolution()` and `update` / `afterUpdate` render-loop hooks run natively. See [Visuals](hydra.md#what-a-score-cannot-do-here). |
-| `mondo`, `tidal`, phone motion and orientation sensors, and other strudel.cc stand-ins | Accepted so shared scores still run, with a one-time `[warn] <name> is not supported in rustel` log. Stand-in globals and motion signals (`accX`, `oriA`, `gravX`, `rotX` and similar) return `silence`. |
+| `mondo`, phone motion and orientation sensors, and other strudel.cc stand-ins | Accepted so shared scores still run, with a one-time `[warn] <name> is not supported in rustel` log. Stand-in globals and motion signals (`accX`, `oriA`, `gravX`, `rotX` and similar) return `silence`. |

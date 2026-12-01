@@ -24,6 +24,7 @@ pub(crate) mod native_surface;
 mod repl;
 mod slider;
 mod surface;
+mod tidal;
 mod unsupported;
 
 mod foundation;
@@ -52,6 +53,7 @@ pub fn reference_entries() -> impl Iterator<Item = &'static rustel_core::referen
         .chain(native_surface::bindings::REFERENCE_ENTRIES.iter())
         .chain(pattern_bindings::REFERENCE_ENTRIES.iter())
         .chain(surface::REFERENCE_ENTRIES.iter())
+        .chain(tidal::REFERENCE_ENTRIES.iter())
         .chain(compat::REFERENCE_ENTRIES.iter())
         .chain(compat::PATTERN_REFERENCE_ENTRIES.iter())
         .chain(crate::surface::JOIN_REFERENCE_ENTRIES.iter())
@@ -137,6 +139,7 @@ impl JsRuntime {
             )?;
             native_surface::install(&ctx, &surface.proto, &surface.globals)?;
             csound::install(self, &ctx, &surface.globals)?;
+            tidal::install(&ctx, &surface.globals)?;
             core_utils::install(&ctx, &surface.globals)?;
             unsupported::install(self, &ctx, &surface.globals)?;
             compat::install(self, &ctx, &surface.proto, &surface.globals)?;
