@@ -95,6 +95,8 @@ pub struct ScheduleTraceEvent {
     pub label: Option<String>,
     /// The score's `activeLabel`, shown while the event sounds.
     pub active_label: Option<String>,
+    /// A `groupmod` update, which is no note to draw.
+    pub group_update: bool,
     /// What `edoScale` wrote on the value: the tuning a pitch wheel draws
     /// the event against.
     pub scale: Option<TraceEdoScale>,
@@ -254,6 +256,7 @@ impl ScheduleTraceEvent {
             color: trace_visual_text(&hap.value, "color"),
             label: trace_visual_text(&hap.value, "label"),
             active_label: trace_visual_text(&hap.value, "activeLabel"),
+            group_update: rustel_core::combinators::is_group_update(&hap.value),
             scale: trace_edo_scale(&hap.value),
             frequency_hz: trace_pitch_hz(&hap.value),
             gain: None,
@@ -2830,6 +2833,7 @@ mod tests {
                 color: None,
                 label: None,
                 active_label: None,
+                group_update: false,
                 scale: None,
                 frequency_hz: None,
                 gain: None,

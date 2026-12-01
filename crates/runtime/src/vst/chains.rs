@@ -1815,6 +1815,10 @@ impl Batch {
         };
         let mut places: HashMap<ChainOwner, usize> = HashMap::new();
         for (value, sounds) in notes {
+            if value.is_group_update() {
+                batch.notes.push(None);
+                continue;
+            }
             let crate::ValueJson::Raw(value) = value else {
                 batch.notes.push(None);
                 continue;

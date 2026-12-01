@@ -1530,6 +1530,7 @@ impl JsRuntime {
             previous_depth: usize,
             previous_millis: Option<u64>,
             previous_cancel: Option<*const std::sync::atomic::AtomicBool>,
+            print_calls: u32,
             _cancellation: &'flag std::sync::atomic::AtomicBool,
         }
         impl Drop for QueryTurnGuard<'_, '_> {
@@ -1540,12 +1541,13 @@ impl JsRuntime {
                 self.rt.bridge().cancel_flag.set(self.previous_cancel);
                 self.rt.query_limit_millis.set(self.previous_millis);
                 self.rt.query_turn_depth.set(self.previous_depth);
+                // A callback numbers its `print()` calls after those of the
+                // score, and each query numbers them the same.
+                self.rt.bridge().print_calls.set(self.print_calls);
             }
         }
 
         let bridge = self.bridge();
-        // A callback the query calls counts its `print()` calls from 1 too.
-        bridge.print_calls.set(0);
         let previous_depth = self.query_turn_depth.replace(1);
         let previous_millis = self.query_limit_millis.replace(Some(millis));
         let previous_cancel = bridge
@@ -1557,6 +1559,7 @@ impl JsRuntime {
             previous_depth,
             previous_millis,
             previous_cancel,
+            print_calls: bridge.print_calls.get(),
             _cancellation: cancellation,
         };
 

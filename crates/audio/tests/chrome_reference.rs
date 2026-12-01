@@ -219,6 +219,8 @@ fn native_event(event: &FixtureEvent, sample_rate: u32) -> OnsetEvent {
         kabel: None,
         limit: None,
         live_controls: [0; 4],
+        group: None,
+        group_update: None,
         preview_epoch: 0,
         choke_only: false,
         piano: false,

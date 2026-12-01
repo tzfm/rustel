@@ -951,6 +951,7 @@ fn tui_visual_timeline_stays_bounded() {
                 color: None,
                 label: Some("bd".into()),
                 active_label: None,
+                group_update: false,
                 scale: None,
                 frequency_hz: None,
                 gain: Some(1.0),

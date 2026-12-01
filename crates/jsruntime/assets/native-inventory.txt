@@ -419,6 +419,7 @@ global fxr control
 global gain control
 global gat control
 global gate control
+global group control
 global harmonic control
 global hbrick control
 global hcutoff control
@@ -1196,6 +1197,7 @@ method gain control gain
 method gat control gate
 method gate control gate
 method grab registered grab
+method group control group
 method gt composer gt
 method gte composer gte
 method hard distort hard

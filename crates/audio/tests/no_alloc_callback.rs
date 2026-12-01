@@ -1410,6 +1410,8 @@ fn live_ring_preserves_the_complete_oscillator_control_bundle() {
         kabel: None,
         limit: None,
         live_controls: [0; 4],
+        group: None,
+        group_update: None,
         preview_epoch: 7,
         choke_only: false,
         piano: true,

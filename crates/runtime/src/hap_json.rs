@@ -185,6 +185,20 @@ impl OnsetEventJson {
     pub fn cps_or(&self, session_cps: f64) -> f64 {
         self.cps.unwrap_or(session_cps)
     }
+
+    /// Whether this is a `groupmod` update. It goes only to the native
+    /// engine, and it is no note.
+    pub fn is_group_update(&self) -> bool {
+        self.value.is_group_update()
+    }
+}
+
+impl ValueJson {
+    /// See [`OnsetEventJson::is_group_update`].
+    pub(crate) fn is_group_update(&self) -> bool {
+        matches!(self, Self::Raw(value)
+            if value.get("dough").and_then(serde_json::Value::as_str) == Some("update_group"))
+    }
 }
 
 fn is_zero(value: &u64) -> bool {

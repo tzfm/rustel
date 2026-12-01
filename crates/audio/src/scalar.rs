@@ -329,6 +329,8 @@ struct Voice {
     /// The direct FM route's index; see [`VoiceSource`] for the routes it
     /// rides. Inert while the voice carries no such route.
     live_fm_index: crate::live_control::Ramp,
+    /// The group whose updates move the ramps above.
+    group: Option<f32>,
     /// Frame at which the connected graph begins producing output. This is
     /// normally the source onset. SBD is the exception: its graph begins one
     /// scheduler lead earlier because its asymmetric WaveShaper curve produces
@@ -1308,6 +1310,8 @@ struct PendingEvents {
     min_onset: Option<u64>,
     /// True while any queued event is an `Sbd` voice (which activates early).
     has_sbd: bool,
+    /// The queued group updates, which take no voice.
+    updates: usize,
 }
 
 struct PendingEventSlot {
@@ -1671,6 +1675,22 @@ struct InstrumentGainChange {
     value: InstrumentGain,
 }
 
+/// A group update and the frame it applies on.
+#[derive(Clone, Copy, PartialEq)]
+struct GroupChange {
+    frame: u64,
+    /// The frame the score asks for, which a late update is past. A note
+    /// that starts after it keeps its own values.
+    musical: u64,
+    group: f32,
+    /// A preview and the score never change each other.
+    preview_epoch: u64,
+    update: crate::backend::GroupUpdate,
+}
+
+/// Group updates that one render holds without an allocation.
+const MAX_GROUP_CHANGES: usize = 256;
+
 /// The level a note with an output lead gives its chain on the frame of its
 /// output. A voice shorter than its lead ends before its output, so the
 /// voice does not set the level itself.
@@ -1903,6 +1923,8 @@ pub struct ScalarBackend {
     /// instrument, in the order of bus and frame. A change leaves the list
     /// when it applies. Reserved before rendering.
     instrument_gain_changes: Vec<InstrumentGainChange>,
+    /// The group updates of the render in progress.
+    group_changes: Vec<GroupChange>,
     /// Offline only: builds a missing insert at activation, as the inline
     /// reverb does.
     insert_provider: Option<Arc<crate::insert::InsertProvider>>,
@@ -2125,7 +2147,9 @@ impl ScalarBackend {
 
     /// Change a proven continuous binding without retriggering any voice.
     pub fn set_live_control(&mut self, update: crate::live_control::LiveControlUpdate) {
-        if update.binding == 0 || !update.value.is_finite() {
+        if matches!(update.binding, 0 | crate::live_control::GROUP_BINDING)
+            || !update.value.is_finite()
+        {
             return;
         }
         for voice in &mut self.voices {

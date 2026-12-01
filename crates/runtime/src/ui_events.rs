@@ -1168,6 +1168,9 @@ pub struct UiScheduledEvent {
     /// event sounds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_label: Option<String>,
+    /// A `groupmod` update, which marks its source and is no note to draw.
+    #[serde(skip)]
+    pub group_update: bool,
     /// The tuning `edoScale` gave the event, for a pitch wheel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<UiEdoScale>,
@@ -1218,6 +1221,7 @@ impl UiScheduledEvent {
             color: trace.color.clone(),
             label: trace.label.clone(),
             active_label: trace.active_label.clone(),
+            group_update: trace.group_update,
             scale: trace.scale.as_ref().map(UiEdoScale::from),
             frequency_hz: trace.frequency_hz,
             gain: trace.gain,
@@ -1263,6 +1267,7 @@ impl UiScheduledEvent {
             color: trace.color,
             label: trace.label,
             active_label: trace.active_label,
+            group_update: trace.group_update,
             scale: trace.scale.as_ref().map(UiEdoScale::from),
             frequency_hz: trace.frequency_hz,
             gain: trace.gain,
@@ -2503,6 +2508,7 @@ mod tests {
             color: Some("cyan".to_owned()),
             label: Some("kick".to_owned()),
             active_label: None,
+            group_update: false,
             scale: None,
             frequency_hz: None,
             gain: None,

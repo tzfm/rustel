@@ -341,6 +341,8 @@ struct Ladder {
     /// once per block. Until the first boundary, `None` selects static values.
     latch: Option<(f32, f32)>,
     until_block: u8,
+    /// Latch on this frame too. A glide held for a block is a row of steps.
+    relatch: bool,
 }
 
 impl Ladder {
@@ -488,7 +490,8 @@ impl FilterStage {
     fn process(&mut self, mut sample: f32, t: f32, gate_secs: f32, add_hz: f32, add_q: f32) -> f32 {
         let modulated = self.envelope.is_some() || add_hz != 0.0 || add_q != 0.0;
         if let Some(ladder) = &mut self.ladder {
-            if ladder.until_block == 0 {
+            let relatch = std::mem::take(&mut ladder.relatch);
+            if ladder.until_block == 0 || relatch {
                 let frequency = if modulated {
                     let base = match self.envelope {
                         Some(envelope) => Self::frequency_at(envelope, t, gate_secs),
@@ -501,7 +504,9 @@ impl FilterStage {
                     self.base_hz
                 };
                 ladder.latch = Some((frequency, self.base_q + add_q));
-                ladder.until_block = 128;
+                if ladder.until_block == 0 {
+                    ladder.until_block = 128;
+                }
             }
             ladder.until_block -= 1;
             let (frequency, q) = ladder.latch.unwrap_or((self.base_hz, self.base_q));
@@ -954,6 +959,24 @@ impl FilterChain {
     pub(crate) fn set_lowpass_q(&mut self, q: f32) {
         if let Some(filter) = &mut self.lowpass {
             filter.base_q = q;
+        }
+    }
+
+    pub(crate) fn lowpass_has_envelope(&self) -> bool {
+        self.lowpass
+            .as_ref()
+            .is_some_and(|filter| filter.envelope.is_some())
+    }
+
+    /// Makes a low-pass ladder take its cutoff and resonance on the next
+    /// frame, and not at the next block.
+    pub(crate) fn relatch_lowpass(&mut self) {
+        if let Some(ladder) = self
+            .lowpass
+            .as_mut()
+            .and_then(|filter| filter.ladder.as_mut())
+        {
+            ladder.relatch = true;
         }
     }
 

@@ -201,6 +201,9 @@ pub(crate) fn timeline(
 }
 
 fn intent(onset: &OnsetEventJson) -> Option<Intent> {
+    if onset.is_group_update() {
+        return None;
+    }
     match &onset.value {
         ValueJson::Number(note) => {
             let notes: Vec<u8> = note_byte(*note).into_iter().collect();

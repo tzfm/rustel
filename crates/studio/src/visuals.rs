@@ -1171,8 +1171,12 @@ impl VisualState {
         self.timeline_events().map(|entry| &entry.event)
     }
 
+    /// The notes. A `groupmod` update only marks its source.
     fn timeline_events(&self) -> impl Iterator<Item = &TimelineEvent> {
-        self.events.iter().chain(self.previews.iter())
+        self.events
+            .iter()
+            .chain(self.previews.iter())
+            .filter(|entry| !entry.event.group_update)
     }
 
     fn prune(&mut self) {
@@ -3897,6 +3901,12 @@ pub(super) const PAINTER_TERMINAL: &[PainterTerminal] = &[
         numbers: &[],
     },
     PainterTerminal {
+        painter: "print",
+        entry: "print() writes to the log. _print() shows the events in six rows under its own line, the newest last, and writes nothing to the log.",
+        options: &[],
+        numbers: &[],
+    },
+    PainterTerminal {
         painter: "markcss",
         entry: "Accepted and never drawn: the studio highlights sounding events in its own theme's colours, which a CSS rule cannot describe.",
         options: &[],
@@ -3949,6 +3959,29 @@ pub(super) fn painter_terminal_number(
 
 /// The painters' entries, in the order the renderer dispatches them.
 pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
+    ReferenceEntry {
+        name: "_print",
+        synonyms: &[],
+        summary: "Shows the time and the values of each event under the call.",
+        description: "Shows each event that has sounded, with its time in cycles and its values. `print` writes the same text to the log.",
+        params: &[
+            ReferenceParam {
+                name: "round",
+                r#type: "number",
+                description: "decimal digits for the event time. defaults to 4. `0` shows only the cycle",
+            },
+            ReferenceParam {
+                name: "padding",
+                r#type: "number",
+                description: "integer digits reserved for the cycle. defaults to 3",
+            },
+        ],
+        examples: &["s(\"bd sd hh cp\")._print()"],
+        tags: &["visualization"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
     ReferenceEntry {
         name: "pianoroll",
         synonyms: &[],
@@ -4516,6 +4549,7 @@ mod tests {
             color: None,
             label: Some("bd".to_owned()),
             active_label: None,
+            group_update: false,
             scale: None,
             frequency_hz: None,
             gain: Some(1.0),

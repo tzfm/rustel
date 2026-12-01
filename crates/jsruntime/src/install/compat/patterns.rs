@@ -500,6 +500,16 @@ pub(super) fn install<'js>(
         2,
         Arc::new(|patterns| rustel_core::combinators::scrub(&patterns[1], &patterns[0])),
     )?;
+    for name in ["groupmod", "gmod"] {
+        install_pattern_arguments(
+            ctx,
+            proto,
+            globals,
+            name,
+            2,
+            Arc::new(|patterns| rustel_core::combinators::group_mod(&patterns[1], &patterns[0])),
+        )?;
+    }
     for name in ["isobite", "cyclestruct", "cycleStruct"] {
         install_pattern_arguments(
             ctx,

@@ -226,6 +226,31 @@ pub(super) const CUT: ControlRow = ControlRow {
     },
 };
 
+pub(super) const GROUP: ControlRow = ControlRow {
+    names: &["group"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "group",
+        synonyms: &[],
+        summary: "Put notes in a numbered group for groupmod.",
+        description: "There is no group by default, and the number alone changes no sound. groupmod changes the notes of a group while they play. Applies to native sounds. A note played by a plugin ignores this control.",
+        params: &[
+            ReferenceParam {
+                name: "group",
+                r#type: "number | Pattern",
+                description: "group number",
+            },
+        ],
+        examples: &[
+            "note(\"<[c3,eb3,g3]>\").s(\"sawtooth\").group(1)\n.groupmod(lpf(\"400 800 1600 3200\"))",
+        ],
+        tags: &["audio"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+};
+
 pub(super) const NUDGE: ControlRow = ControlRow {
     names: &["nudge"],
     aliases: &[],

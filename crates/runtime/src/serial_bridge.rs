@@ -71,6 +71,9 @@ fn stringify(value: &serde_json::Value) -> Option<String> {
 
 /// Whether this onset names a serial port, before any score-sized cloning.
 pub fn serial_route(onset: &OnsetEventJson) -> Option<String> {
+    if onset.is_group_update() {
+        return None;
+    }
     let map = object(&onset.value)?;
     match map.get("serialport")? {
         serde_json::Value::String(text) if text.len() <= MAX_SERIAL_PORT_NAME_BYTES => {
@@ -87,6 +90,9 @@ pub fn serial_route(onset: &OnsetEventJson) -> Option<String> {
 /// Extract the serial intent of one onset, or `None` if it names no port or
 /// exceeds the size budgets.
 pub fn serial_onset(onset: &OnsetEventJson) -> Option<SerialOnset> {
+    if onset.is_group_update() {
+        return None;
+    }
     let map = object(&onset.value)?;
     let port = match map.get("serialport")? {
         serde_json::Value::String(text) if text.len() <= MAX_SERIAL_PORT_NAME_BYTES => text.clone(),

@@ -114,6 +114,9 @@ fn finite_f32(value: f64) -> Option<f32> {
 /// Routing is parsed separately so the Session can approve a destination
 /// before cloning or serializing any score-controlled OSC values.
 pub fn osc_route(onset: &OnsetEventJson) -> Option<(&str, u16)> {
+    if onset.is_group_update() {
+        return None;
+    }
     let map = object(&onset.value)?;
     let port = map.get("oscport")?.as_f64()?;
     // Reject fractional ports before the cast can truncate them to a different
@@ -397,6 +400,9 @@ mod tests {
     #[test]
     fn a_hap_without_a_port_is_not_an_osc_hap() {
         assert!(osc_onset(&onset(serde_json::json!({ "s": "bd" })), 0.5).is_none());
+        let update = serde_json::json!({ "oscport": 57120, "dough": "update_group" });
+        let update = onset(update);
+        assert!(osc_route(&update).is_none() && osc_onset(&update, 0.5).is_none());
     }
 
     #[test]

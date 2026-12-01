@@ -82,7 +82,14 @@ impl Pattern {
     pub fn print(&self, format: PrintFormat) -> Self {
         let mut pattern = self
             .map_haps_preserving_live(
-                move |hap| Some(hap.clone().with_log_line_context(format.line(hap))),
+                move |hap| {
+                    let hap = hap.clone();
+                    if crate::combinators::is_group_update(&hap.value) {
+                        return Some(hap);
+                    }
+                    let line = format.line(&hap);
+                    Some(hap.with_log_line_context(line))
+                },
                 SpanUse::Reads,
             )
             .with_steps_of(self);

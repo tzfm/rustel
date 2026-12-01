@@ -241,6 +241,7 @@ const ROWS: &[ControlRow] = &[
     effects::PHASERDEPTH,
     osc::CHANNEL,
     samples::CUT,
+    samples::GROUP,
     filter::CUTOFF,
     filter::LPENV,
     filter::HPENV,

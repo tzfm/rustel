@@ -227,7 +227,8 @@ impl Session {
                 match self.live_audio_event(&onset, sample_rate, cps, lookup) {
                     Ok(event) => {
                         self.csound_discard(&event.controls);
-                        rendered = true;
+                        // An update makes no sound of its own.
+                        rendered |= event.controls.group_update.is_none();
                     }
                     Err(error @ rustel_voice::VoiceError::SampleLoading(_)) => {
                         loading = Some(error.to_string());
@@ -1565,11 +1566,14 @@ impl Session {
         // A rewind whose whole first window waits for its samples is
         // reopened and heard whole once they are in, so its loading
         // refusals are notes awaited, not skipped.
+        let no_note = events
+            .iter()
+            .all(|event| event.controls.group_update.is_some());
         let held_replacement = matches!(mode, LiveQueryBudgetMode::ReplacementPrefill);
         let window_awaited = held_replacement
             && self.requery_takeover_cut != TakeoverCut::None
             && !onsets.is_empty()
-            && events.is_empty()
+            && no_note
             && !self.has_pending_external_output()
             && last_refusal_loading;
         for (loading, message) in refusals {
@@ -1666,7 +1670,7 @@ impl Session {
         //     Refused                         -> CandidateRefusedScore
         //     anything else                   -> Ok: publish as before
         if !onsets.is_empty()
-            && events.is_empty()
+            && no_note
             && !self.has_pending_external_output()
             && let Some(message) = &refused
         {
@@ -2430,13 +2434,15 @@ mod tests {
         /// last audible score keeps playing.
         #[test]
         fn a_replacement_that_plays_nothing_ahead_is_still_refused() {
-            let (mut session, mut producer, output) = confirmed_score();
-            assert_refused_candidate(
-                &mut session,
-                &mut producer,
-                &output,
-                voice("unknown-test-sample", 1.0),
-            );
+            let unknown = voice("unknown-test-sample", 1.0);
+            // The updates of `groupmod` resolve, but they make no sound.
+            let gain = rustel_core::pure(Value::object([("gain".into(), Value::F64(0.5))]));
+            let updated =
+                rustel_core::combinators::group_mod(&unknown, &gain.fast(Fraction::int(4)));
+            for candidate in [unknown, updated] {
+                let (mut session, mut producer, output) = confirmed_score();
+                assert_refused_candidate(&mut session, &mut producer, &output, candidate);
+            }
         }
 
         /// A replacement with no onset in its first window and only refused

@@ -268,6 +268,38 @@ pub fn slice<P: PatOps>(pattern: &P, slices: &P, indices: &P) -> P {
         .set_steps(steps)
 }
 
+/// Whether `value` is an update event of [`group_mod`], which is no note.
+pub fn is_group_update(value: &Value) -> bool {
+    matches!(value, Value::Object(controls)
+        if matches!(controls.get("dough"), Some(Value::Str(kind)) if &**kind == "update_group"))
+}
+
+/// `groupmod(modulator)` - the notes of `pat` take the controls of
+/// `modulator`. Each event of `modulator` also makes an update event, which
+/// changes the notes of the same `group` that are already playing.
+pub fn group_mod<P: PatOps>(pat: &P, modulator: &P) -> P {
+    let notes = compose(pat, modulator, ComposeOp::Set, Alignment::In);
+    // A log line or a visual before `groupmod` is for the notes only.
+    let voices = pat.map_haps_native_static(|hap| Some(hap.clone().without_outputs()));
+    let updates = modulator.outer_bind(move |controls| {
+        let mut update = match controls {
+            Value::Object(controls) => controls.clone(),
+            _ => Default::default(),
+        };
+        update.insert("dough".into(), Value::Str("update_group".into()));
+        voices.fmap(move |note| {
+            let mut update = update.clone();
+            if let Value::Object(note) = note
+                && let Some(group) = note.get("group")
+            {
+                update.insert("group".into(), group.clone());
+            }
+            Value::Object(update)
+        })
+    });
+    P::pat_stack(vec![notes, updates])
+}
+
 pub fn scrub<P: PatOps>(pattern: &P, begins: &P) -> P {
     let pattern = pattern.clone();
     begins.outer_bind(move |value| {

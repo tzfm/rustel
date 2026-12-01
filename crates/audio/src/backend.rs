@@ -111,6 +111,20 @@ impl Default for FilterControls {
     }
 }
 
+/// New values for the voices of a group that sound on the onset frame. A
+/// control that is `None` stays as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GroupUpdate {
+    pub gain: Option<f32>,
+    /// Low-pass cutoff, in Hz. A voice without a low-pass ignores it, and
+    /// so does one whose envelope moves the cutoff.
+    pub cutoff_hz: Option<f32>,
+    /// Low-pass resonance.
+    pub resonance: Option<f32>,
+    /// Index of the direct FM route. A voice without the route ignores it.
+    pub fm_index: Option<f32>,
+}
+
 /// Plain oscillator/control data shared by offline and live scalar rendering.
 /// `pan: None` preserves the distinction between a mono source
 /// upmix and an explicitly inserted centered stereo panner.
@@ -122,6 +136,10 @@ pub struct OscillatorControls<K = KabelControls> {
     /// resonance, then the direct FM route's index. Zero is unbound. Tokens
     /// never cross score evaluations or arbitrary value maps.
     pub live_controls: [u64; 4],
+    /// The group whose [`GroupUpdate`]s change this voice.
+    pub group: Option<f32>,
+    /// The onset is no note: it changes the sounding voices of `group`.
+    pub group_update: Option<GroupUpdate>,
     /// Host preview identity. Zero belongs to the score; a newer nonzero
     /// identity replaces older preview voices without touching score voices.
     pub preview_epoch: u64,
@@ -1082,6 +1100,8 @@ impl<K> Default for OscillatorControls<K> {
         Self {
             kabel: None,
             live_controls: [0; 4],
+            group: None,
+            group_update: None,
             preview_epoch: 0,
             choke_only: false,
             piano: false,
@@ -1395,6 +1415,8 @@ impl<K> OscillatorControls<K> {
         OscillatorControls {
             kabel: self.kabel.map(&mut map),
             live_controls: self.live_controls,
+            group: self.group,
+            group_update: self.group_update,
             preview_epoch: self.preview_epoch,
             choke_only: self.choke_only,
             piano: self.piano,

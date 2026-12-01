@@ -1060,7 +1060,7 @@ pub(crate) fn render_scalar_pcm_with_refusals(
 
 /// True when a note of `onsets` plays a Csound score event.
 fn has_csound<'a>(onsets: impl IntoIterator<Item = &'a OnsetEventJson>) -> bool {
-    onsets.into_iter().any(|onset| matches!(&onset.value,
+    onsets.into_iter().filter(|onset| !onset.is_group_update()).any(|onset| matches!(&onset.value,
         crate::ValueJson::Raw(value) if value.get("csound").is_some() || value.get("csoundm").is_some()))
 }
 

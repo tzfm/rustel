@@ -2464,6 +2464,7 @@ impl AudioBackend for ScalarBackend {
             vec![[FilterChain::default(); 2]; crate::insert::MAX_INSERT_BUSES];
         self.instrument_gain_changes =
             Vec::with_capacity(if offline { 0 } else { MAX_ACTIVE_VOICES });
+        self.group_changes = Vec::with_capacity(if offline { 0 } else { MAX_GROUP_CHANGES });
         self.level_changes = Vec::with_capacity(if offline { 0 } else { MAX_ACTIVE_VOICES });
         self.reverb_sends = vec![[[0.0; crate::reverb::REVERB_BLOCK]; 2]; MAX_ORBITS];
         self.orbit_mix = if offline && !self.routing_active() {
@@ -2837,6 +2838,8 @@ impl ScalarBackend {
         let instrument_to_effect = &mut self.instrument_to_effect;
         let instrument_gains = &mut self.instrument_gains;
         let instrument_filters = &mut self.instrument_filters;
+        let group_changes = &mut self.group_changes;
+        group_changes.clear();
         let instrument_gain_changes = &mut self.instrument_gain_changes;
         // A change of a bus with no instrument now never applies.
         instrument_gain_changes.retain(|change| change.frame >= start);
@@ -2894,6 +2897,46 @@ impl ScalarBackend {
                     e.onset_frame
                 };
             if graph_start_frame < end {
+                if let Some(update) = e.controls.group_update {
+                    let mut accepted = true;
+                    if let Some(group) = e.controls.group {
+                        let change = GroupChange {
+                            frame: e.onset_frame.max(start),
+                            musical: e.controls.musical(e.onset_frame),
+                            group,
+                            preview_epoch: e.controls.preview_epoch,
+                            update,
+                        };
+                        // Each note of a chord makes the same update.
+                        let first = group_changes.partition_point(|held| held.frame < change.frame);
+                        let last = group_changes.partition_point(|held| held.frame <= change.frame);
+                        let newest = group_changes[first..last].iter().rev().find(|held| {
+                            held.group == group && held.preview_epoch == change.preview_epoch
+                        });
+                        if newest != Some(&change) {
+                            accepted = offline || group_changes.len() < group_changes.capacity();
+                            if accepted {
+                                group_changes.insert(last, change);
+                            }
+                        }
+                    }
+                    if !accepted {
+                        pressure.pending_ceiling_drops =
+                            pressure.pending_ceiling_drops.saturating_add(1);
+                    }
+                    #[cfg(feature = "device-audio")]
+                    if let (Some(consumer), Some(tag)) = (&mut *confirmations, confirmation) {
+                        consumer.activation(
+                            tag,
+                            if accepted {
+                                crate::confirmation::ActivationOutcome::Muted
+                            } else {
+                                crate::confirmation::ActivationOutcome::VoiceRefused
+                            },
+                        );
+                    }
+                    return false;
+                }
                 #[cfg(feature = "device-audio")]
                 let missing_reverbs_before = *missing_reverb_events;
                 if voice_count + activated >= MAX_ACTIVE_VOICES {
@@ -2936,6 +2979,10 @@ impl ScalarBackend {
                     return false;
                 }
                 let mut event = *e;
+                let group = event
+                    .controls
+                    .group
+                    .filter(|_| event.controls.instrument.is_none());
                 if event.controls.live_controls != [0; 4] {
                     for target in live_control_targets {
                         if event.controls.live_controls[0] == target.binding {
@@ -2960,21 +3007,29 @@ impl ScalarBackend {
                         }
                     }
                 }
-                let mut live_gain = crate::live_control::Ramp::new(event.controls.live_controls[0], event.gain);
+                // A ramp with no slider still needs a binding to run.
+                let bindings = event.controls.live_controls.map(|binding| {
+                    if binding == 0 && group.is_some() {
+                        crate::live_control::GROUP_BINDING
+                    } else {
+                        binding
+                    }
+                });
+                let mut live_gain = crate::live_control::Ramp::new(bindings[0], event.gain);
                 let instrument_gain = live_gain;
                 let live_cutoff = crate::live_control::Ramp::new(
-                    event.controls.live_controls[1],
+                    bindings[1],
                     event.controls.filters.lowpass.map_or(0.0, |filter| filter.frequency_hz),
                 );
                 let live_resonance = crate::live_control::Ramp::new(
-                    event.controls.live_controls[2],
+                    bindings[2],
                     event.controls.filters.lowpass.map_or(0.0, |filter| filter.q),
                 );
                 // The binding rides the direct route (`fm`, `fmi`): operator 1
                 // into the carrier. A value of zero carries no route, and the
                 // ramp stays inert until a retrigger brings one.
                 let live_fm_index = crate::live_control::Ramp::new(
-                    event.controls.live_controls[3],
+                    bindings[3],
                     event
                         .controls
                         .fm
@@ -3997,6 +4052,7 @@ impl ScalarBackend {
                     live_cutoff,
                     live_resonance,
                     live_fm_index,
+                    group,
                     graph_start_frame: graph_start_frame.saturating_add(u64::from(delay)),
                     start_frame,
                     musical,
@@ -5045,7 +5101,28 @@ impl ScalarBackend {
                             if full_pass && any_param_modulators && abs & 127 == 0 {
                                 djf_mods = [0.0; MAX_ORBITS];
                             }
+                            let updates = if group_changes.is_empty() {
+                                &[][..]
+                            } else {
+                                let first =
+                                    group_changes.partition_point(|change| change.frame < abs);
+                                let last =
+                                    group_changes.partition_point(|change| change.frame <= abs);
+                                &group_changes[first..last]
+                            };
                             for v in &mut self.voices[run_start..run_end] {
+                                // A note that waits for its chain takes the
+                                // change too, before its first frame.
+                                if let Some(group) = v.group {
+                                    for change in updates {
+                                        if change.group == group
+                                            && change.preview_epoch == v.preview_epoch
+                                            && change.musical >= v.musical
+                                        {
+                                            v.update_group(change.update, sample_rate);
+                                        }
+                                    }
+                                }
                                 if abs < v.graph_start_frame {
                                     continue;
                                 }
@@ -5435,6 +5512,12 @@ impl ScalarBackend {
                                     }
                                 };
                                 let fm_offset_hz = fm_matrix_hz + mod_adds.frequency_hz;
+                                if v.live_cutoff.is_gliding() || v.live_resonance.is_gliding() {
+                                    v.filters.relatch_lowpass();
+                                    if let Some(right) = &mut v.filters_right {
+                                        right.relatch_lowpass();
+                                    }
+                                }
                                 if v.live_cutoff.binding != 0 {
                                     let cutoff = v.live_cutoff.next();
                                     v.filters.set_lowpass_frequency(cutoff);

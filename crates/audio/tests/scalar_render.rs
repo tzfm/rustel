@@ -35,6 +35,8 @@ fn controls(waveform: Waveform, pan: Option<f32>) -> OscillatorControls {
         kabel: None,
         limit: None,
         live_controls: [0; 4],
+        group: None,
+        group_update: None,
         preview_epoch: 0,
         choke_only: false,
         piano: false,

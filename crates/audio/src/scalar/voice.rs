@@ -5,6 +5,8 @@ impl<K> From<OscillatorControls<K>> for VoiceRenderControls {
         let OscillatorControls {
             kabel: _,
             live_controls: _,
+            group: _,
+            group_update: _,
             preview_epoch: _,
             choke_only: _,
             piano: _,
@@ -84,6 +86,27 @@ impl<K> From<OscillatorControls<K>> for VoiceRenderControls {
 }
 
 impl Voice {
+    /// Glides each control `update` names to its new value, so a sounding
+    /// voice never steps.
+    pub(super) fn update_group(&mut self, update: crate::backend::GroupUpdate, sample_rate: u32) {
+        for (ramp, value, octaves) in [
+            (&mut self.live_gain, update.gain, false),
+            (
+                &mut self.live_cutoff,
+                update
+                    .cutoff_hz
+                    .filter(|_| !self.filters.lowpass_has_envelope()),
+                true,
+            ),
+            (&mut self.live_resonance, update.resonance, false),
+            (&mut self.live_fm_index, update.fm_index, false),
+        ] {
+            if let Some(value) = value {
+                ramp.glide_to(value, octaves, sample_rate);
+            }
+        }
+    }
+
     /// Whether this voice TAKES from a bus, either as its source or as a
     /// modulation input. Used only to order receivers after senders.
     #[inline]
@@ -816,6 +839,7 @@ impl PendingEvents {
         let onset = event.onset_frame;
         self.min_onset = Some(self.min_onset.map_or(onset, |min| min.min(onset)));
         self.has_sbd |= matches!(event.synth, Some(crate::backend::SynthSource::Sbd { .. }));
+        self.updates += usize::from(event.controls.group_update.is_some());
         let index = match self.free {
             Some(index) => {
                 self.free = self.slots[index].next_free;
@@ -860,6 +884,7 @@ impl PendingEvents {
         let mut write = 0;
         let mut min_onset: Option<u64> = None;
         let mut has_sbd = false;
+        let mut updates = 0;
         for read in 0..self.order.len() {
             let index = self.order[read];
             let event = self.slots[index]
@@ -875,6 +900,7 @@ impl PendingEvents {
                 let onset = event.onset_frame;
                 min_onset = Some(min_onset.map_or(onset, |min| min.min(onset)));
                 has_sbd |= matches!(event.synth, Some(crate::backend::SynthSource::Sbd { .. }));
+                updates += usize::from(event.controls.group_update.is_some());
                 self.order[write] = index;
                 write += 1;
             } else {
@@ -888,6 +914,7 @@ impl PendingEvents {
         self.order.truncate(write);
         self.min_onset = min_onset;
         self.has_sbd = has_sbd;
+        self.updates = updates;
     }
 
     pub(super) fn clear(&mut self) {
@@ -896,6 +923,7 @@ impl PendingEvents {
         self.free = None;
         self.min_onset = None;
         self.has_sbd = false;
+        self.updates = 0;
     }
 }
 
@@ -1273,7 +1301,10 @@ impl ScalarBackend {
             }
             return false;
         }
-        if required > self.voices.capacity() {
+        // An update takes no voice, now or while it waits.
+        let full = event.controls.group_update.is_none()
+            && required.saturating_sub(self.pending.updates) > self.voices.capacity();
+        if full {
             self.pressure.voice_ceiling_drops = self.pressure.voice_ceiling_drops.saturating_add(1);
             #[cfg(feature = "device-audio")]
             if let (Some(consumer), Some(tag)) = (&mut self.confirmations, confirmation) {
@@ -1647,6 +1678,10 @@ impl ScalarBackend {
         let Some((incoming, landed_at, last_frame)) = self.kept_onsets else {
             return false;
         };
+        // An update is no copy of a note.
+        if event.controls.group_update.is_some() {
+            return false;
+        }
         let musical = event.controls.musical(event.target_frame);
         if event.generation != incoming || musical > last_frame {
             return false;

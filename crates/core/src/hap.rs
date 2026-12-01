@@ -1774,6 +1774,14 @@ impl Hap {
         self
     }
 
+    /// This hap with no log line and no visual of its own.
+    pub(crate) fn without_outputs(mut self) -> Self {
+        if self.keys.get().log_line.is_some() {
+            self.keys.edit().log_line = None;
+        }
+        self.with_ui_visuals_context(0)
+    }
+
     pub fn with_edo_size_context(mut self, edo_size: f64) -> Self {
         self.keys.edit().edo_size = Some(edo_size);
         self
