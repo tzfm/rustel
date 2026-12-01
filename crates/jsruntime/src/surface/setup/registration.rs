@@ -133,6 +133,30 @@ fn displaced_state<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Arr
     Ok(state.into_array())
 }
 
+/// Record whatever `name` meant on `Pattern.prototype` and `scope` before a
+/// score's `createParam(name)` writes over it, so [`restore_surface`] restores
+/// displaced built-ins on the next score evaluation.
+pub(crate) fn remember_surface_name(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<()> {
+    let Some(state) = displaced_state(ctx)? else {
+        return Ok(());
+    };
+    let proto: rquickjs::Object = state.get(DISPLACED_PROTO)?;
+    let scope: rquickjs::Object = state.get(DISPLACED_SCOPE)?;
+    let record: rquickjs::Object = state.get(DISPLACED_RECORD)?;
+    if record.contains_key(name)? {
+        return Ok(());
+    }
+    let before = rquickjs::Array::new(ctx.clone())?;
+    before.set(DISPLACED_METHOD, proto.get::<_, rquickjs::Value>(name)?)?;
+    before.set(
+        DISPLACED_RAW,
+        proto.get::<_, rquickjs::Value>(format!("_{name}"))?,
+    )?;
+    before.set(DISPLACED_SCOPED, scope.get::<_, rquickjs::Value>(name)?)?;
+    record.set(name, before)?;
+    Ok(())
+}
+
 /// The Pattern prototype and the score scope.
 pub(super) fn surface_objects<'js>(
     ctx: &Ctx<'js>,

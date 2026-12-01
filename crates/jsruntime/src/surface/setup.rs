@@ -23,6 +23,13 @@ pub(crate) fn keep_registration_surface(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     registration::forget_surface(ctx)
 }
 
+/// Record whatever `name` meant before a score's `createParam(name)` writes to
+/// `Pattern.prototype`, so [`restore_registration_surface`] puts displaced
+/// built-ins back on the next evaluation.
+pub(crate) fn remember_surface_name(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<()> {
+    registration::remember_surface_name(ctx, name)
+}
+
 /// The objects where setup code defines names for scores: the globals, then
 /// the Pattern prototype and the score scope of an installed surface.
 pub(crate) fn score_surface_objects<'js>(

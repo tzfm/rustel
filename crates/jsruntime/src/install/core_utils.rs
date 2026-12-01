@@ -996,6 +996,47 @@ fn get_playable_note_value<'js>(
     ))
 }
 
+fn bjorklund<'js>(
+    ctx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Array<'js>> {
+    let pulses_val = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let steps_val = args
+        .0
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let pulses_f = number(&ctx, pulses_val)?;
+    let steps_f = number(&ctx, steps_val)?;
+    if !pulses_f.is_finite()
+        || !steps_f.is_finite()
+        || steps_f < 0.0
+        || steps_f > rustel_core::euclid::MAX_EUCLID_STEPS as f64
+        || pulses_f.abs() > rustel_core::euclid::MAX_EUCLID_STEPS as f64
+    {
+        return Err(rquickjs::Exception::throw_range(
+            &ctx,
+            "bjorklund expects finite pulses and steps within bounds",
+        ));
+    }
+    let pulses = pulses_f.trunc() as i32;
+    let steps = steps_f.trunc() as usize;
+    let bits = rustel_core::euclid::bjorklund(pulses, steps)
+        .map_err(|message| rquickjs::Exception::throw_range(&ctx, &message))?;
+    let values = bits
+        .into_iter()
+        .map(|bit| rquickjs::Value::new_int(ctx.clone(), i32::from(bit)));
+    array(&ctx, values)
+}
+
+fn is_pattern<'js>(_ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>) -> rquickjs::Result<bool> {
+    Ok(args.0.first().and_then(unwrap_pattern).is_some())
+}
+
 fn install_key_alias<'js>(ctx: &Ctx<'js>, globals: &rquickjs::Object<'js>) -> rquickjs::Result<()> {
     let current: rquickjs::Value = globals.get("keyAlias")?;
     if !current.is_undefined() {
@@ -1077,5 +1118,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, globals: &rquickjs::Object<'js>) -> R
     install!("getEventOffsetMs", 2, get_event_offset_ms);
     install!("getFrequency", 1, get_frequency);
     install!("getPlayableNoteValue", 1, get_playable_note_value);
+    install!("bjorklund", 2, bjorklund);
+    install!("isPattern", 1, is_pattern);
     install_key_alias(ctx, globals).map_err(|error| error.to_string())
 }

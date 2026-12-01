@@ -43,6 +43,8 @@ const EXTRA_RAW_METHODS: &[&str] = &[
     "discreteOnly",
     "firstCycle",
     "onsetsOnly",
+    "removeUndefineds",
+    "setContext",
     "stripContext",
     "withContext",
     "withHapSpan",

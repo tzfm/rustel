@@ -56,6 +56,7 @@ global clip control
 global close signal
 global coarse control
 global color control
+global colour control
 global comb control
 global compressor control
 global compressorAttack control
@@ -793,6 +794,7 @@ method clip control clip
 method coarse control coarse
 method color control color
 method colorparty registered colorparty
+method colour control color
 method comb control comb
 method compress registered compress
 method compressor control compressor
@@ -894,6 +896,9 @@ method filterWhen registered filterWhen
 method filtval registered filtval
 method firstOf registered firstOf
 method floor registered floor
+method flux registered juxFlip
+method fluxBy registered juxFlipBy
+method fluxby registered juxFlipBy
 method fm control fmi
 method fm00 control fmi00
 method fm01 control fmi01

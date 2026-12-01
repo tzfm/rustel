@@ -450,7 +450,7 @@ pub(super) fn register(r: &mut Registry) {
 
     add_fn(
         r,
-        &["juxFlipBy", "juxflipby"],
+        &["juxFlipBy", "juxflipby", "fluxBy", "fluxby"],
         JUX_FLIP_BY,
         3,
         false,
@@ -463,7 +463,7 @@ pub(super) fn register(r: &mut Registry) {
 
     add_fn(
         r,
-        &["juxFlip", "juxflip"],
+        &["juxFlip", "juxflip", "flux"],
         JUX_FLIP,
         2,
         false,

@@ -49,8 +49,8 @@ pub(super) const LABEL: ControlRow = ControlRow {
 };
 
 pub(super) const COLOR: ControlRow = ControlRow {
-    names: &["color", "colour"],
-    aliases: &[],
+    names: &["color"],
+    aliases: &["colour"],
     reference: ReferenceEntry {
         name: "color",
         synonyms: &["colour"],

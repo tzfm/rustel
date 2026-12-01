@@ -490,3 +490,120 @@ fn get_duration_and_get_dur_bridge_to_host_lookup_with_staged_effects() {
         "expected policy error, got {query_err:?}"
     );
 }
+
+#[test]
+fn remaining_core_aliases_helpers_and_custom_params_work_natively() {
+    let runtime = runtime();
+    let _ = runtime.take_logs();
+
+    // flux / fluxBy / fluxby match juxFlip / juxFlipBy.
+    assert_eq!(
+        eval_show(&runtime, r#"s("bd sd").flux(rev)"#),
+        eval_show(&runtime, r#"s("bd sd").juxFlip(rev)"#)
+    );
+    assert_eq!(
+        eval_show(&runtime, r#"s("bd sd").fluxBy(0.5, rev)"#),
+        eval_show(&runtime, r#"s("bd sd").juxFlipBy(0.5, rev)"#)
+    );
+    assert_eq!(
+        eval_show(&runtime, r#"s("bd sd").fluxby(0.5, rev)"#),
+        eval_show(&runtime, r#"s("bd sd").juxFlipBy(0.5, rev)"#)
+    );
+
+    // colour is a true alias of color (both global and method, without splitting `color("a:b")`).
+    assert_eq!(
+        eval_show(&runtime, r#"s("bd").colour("red")"#),
+        eval_show(&runtime, r#"s("bd").color("red")"#)
+    );
+    assert_eq!(
+        eval_show(&runtime, r#"colour("red")"#),
+        eval_show(&runtime, r#"color("red")"#)
+    );
+    let col = eval_haps(&runtime, r#"color("rgb:1")"#);
+    let obj = col[0].value.as_object().expect("color object");
+    assert!(obj.get("color").is_some());
+    assert!(obj.get("colour").is_none());
+
+    // Pattern.prototype.removeUndefineds drops undefined haps while keeping global array helper.
+    let kept = eval_haps(
+        &runtime,
+        r#"seq(1, 2, 3).fmap((x) => (x === 2 ? undefined : x)).removeUndefineds()"#,
+    );
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].value, Value::F64(1.0));
+    assert_eq!(kept[1].value, Value::F64(3.0));
+
+    // setContext, isPattern, bjorklund, slowcatPrime, and createParam / createParams.
+    eval_with_effects(
+        &runtime,
+        r#"
+          const arrClean = removeUndefineds([1, undefined, 2]);
+          const sc = pure('a').setContext({ tag: 'ok' }).firstCycle(true);
+          const isP1 = isPattern(s('bd'));
+          const isP2 = isPattern('bd');
+          const b1 = bjorklund(3, 8);
+          const b2 = bjorklund(-3, 8);
+          let bRangeErr = false;
+          try { bjorklund(9, 8); } catch (e) { bRangeErr = e instanceof RangeError; }
+
+          // slowcatPrime advances each pattern's own cycle clock:
+          // on cycle 1, `cat('a', 'b')` is on its cycle 1 ('b'), whereas slowcat would still be at 'a'.
+          const spC1 = slowcatPrime(cat('x0', 'x1'), cat('a', 'b'))
+            .queryArc(1, 2)
+            .map((h) => h.value);
+
+          const knob = createParam("myKnob");
+          const pStandalone = knob(0.25).firstCycleValues;
+          const pChained = s("bd").myKnob(0.75).firstCycleValues;
+          const pRaw = s("bd")._myKnob(0.5).firstCycleValues;
+          const pTwoArg = knob(0.9, s("sd")).firstCycleValues;
+          const { px, py } = createParams("px", "py");
+          const pMulti = px(1).py(2).firstCycleValues;
+          let protoBlocked = false;
+          try { createParam("__proto__"); } catch (e) { protoBlocked = e instanceof TypeError; }
+
+          const checks = {
+            arrClean: JSON.stringify(arrClean) === '[1,2]',
+            sc: sc.length === 1 && sc[0].context.tag === 'ok',
+            isP1: isP1 === true,
+            isP2: isP2 === false,
+            b1: JSON.stringify(b1) === '[1,0,0,1,0,0,1,0]',
+            b2: JSON.stringify(b2) === '[0,1,1,0,1,1,0,1]',
+            bRangeErr,
+            spC1: JSON.stringify(spC1) === '["b"]',
+            pStandalone: JSON.stringify(pStandalone) === '[{"myKnob":0.25}]',
+            pChained: pChained.length === 1 && pChained[0].s === 'bd' && pChained[0].myKnob === 0.75,
+            pRaw: pRaw.length === 1 && pRaw[0].s === 'bd' && pRaw[0].myKnob === 0.5,
+            pTwoArg: pTwoArg.length === 1 && pTwoArg[0].s === 'sd' && pTwoArg[0].myKnob === 0.9,
+            pMulti: pMulti.length === 1 && pMulti[0].px === 1 && pMulti[0].py === 2,
+            protoBlocked,
+          };
+          const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([k]) => k);
+          if (failed.length > 0) {
+            throw new Error('failed checks: ' + failed.join(', '));
+          }
+          globalThis.__finalCompatOk = 1;
+          silence
+        "#,
+    )
+    .expect("remaining compat helpers");
+    assert_eq!(runtime.get_number("__finalCompatOk"), Some(1.0));
+
+    // Displacing a built-in via createParam restores cleanly on the next score.
+    let displaced = eval_haps(&runtime, r#"createParam("gain"); s("bd").gain(0.4)"#);
+    assert_eq!(
+        displaced[0].value.as_object().unwrap().get("gain"),
+        Some(&Value::F64(0.4))
+    );
+    let restored = eval_haps(&runtime, r#"s("bd").gain(0.6)"#);
+    assert_eq!(
+        restored[0].value.as_object().unwrap().get("gain"),
+        Some(&Value::F64(0.6))
+    );
+
+    let logs = runtime.take_logs();
+    assert!(
+        logs.iter().all(|line| !line.contains("is not supported")),
+        "unexpected stand-in warnings: {logs:?}"
+    );
+}

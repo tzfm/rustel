@@ -399,7 +399,7 @@ impl OrdinaryStringLiteralRanges {
             .iter()
             .chain(ERROR_MESSAGE_CALLS.iter())
             .map(|(name, _)| *name)
-            .chain(["initImage", "initVideo", "import", "talkit"])
+            .chain(["initImage", "initVideo", "import", "talkit", "createParams"])
             .any(|name| source.contains(name))
         {
             return Self::default();
@@ -424,7 +424,7 @@ impl OrdinaryStringLiteralRanges {
 /// `.midi("Pilote IAC Bus 1")` reaches the call as four words: `Pilote`,
 /// `IAC`, `Bus`, `1`. The transpiler leaves the string unchanged, so a
 /// name means the same in single and double quotes.
-const PORT_NAMED_CALLS: [(&str, usize); 26] = [
+const PORT_NAMED_CALLS: [(&str, usize); 27] = [
     ("midi", 0),
     ("midin", 0),
     ("midikeys", 0),
@@ -447,6 +447,8 @@ const PORT_NAMED_CALLS: [(&str, usize); 26] = [
     ("mondi", 0),
     // WebSocket URL is an address, not mini-notation.
     ("websocket", 0),
+    // Custom control parameter name, not mini-notation.
+    ("createParam", 0),
     // A bank to fetch and the base it hangs off: a URL and a path, both
     // of which mini-notation would cut into words at every space.
     ("samples", 0),
@@ -512,6 +514,21 @@ impl HydraImageStringCollector {
                     self.ranges.push((span.start as usize, span.end as usize));
                 }
                 _ => {}
+            }
+        }
+        if name == "createParams" {
+            for argument in arguments {
+                match argument {
+                    Argument::StringLiteral(literal) => {
+                        let span = literal.span();
+                        self.ranges.push((span.start as usize, span.end as usize));
+                    }
+                    Argument::TemplateLiteral(template) if template.expressions.is_empty() => {
+                        let span = template.span();
+                        self.ranges.push((span.start as usize, span.end as usize));
+                    }
+                    _ => {}
+                }
             }
         }
         // Plugin option keys name parameters. A preset value names a file.
@@ -1412,7 +1429,7 @@ pub fn call_form(name: &str) -> CallForm {
     let forms = FORMS.get_or_init(|| {
         let other = ["K", "slider", "arrange", "samples", "talkit"]
             .into_iter()
-            .chain(["initImage", "initVideo"])
+            .chain(["initImage", "initVideo", "createParams"])
             .chain(PORT_NAMED_CALLS.iter().map(|(call, _)| *call))
             .chain(ERROR_MESSAGE_CALLS.iter().map(|(call, _)| *call))
             .map(|name| (name, CallForm::Other));

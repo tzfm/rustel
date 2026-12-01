@@ -14,6 +14,7 @@ pub(super) const STEPCAT: &str = "stepcat";
 #[derive(Clone, Copy)]
 enum CatKind {
     Slow,
+    SlowPrime,
     Fast,
 }
 
@@ -58,6 +59,7 @@ fn finish_cat<'js>(
     let (patterns, sidecars) = wrapper_values(&ctx, &values)?;
     let pattern = match kind {
         CatKind::Slow => rustel_core::slowcat(patterns),
+        CatKind::SlowPrime => rustel_core::slowcat_prime(patterns),
         CatKind::Fast if patterns.is_empty() => rustel_core::slowcat(patterns),
         CatKind::Fast => rustel_core::fastcat(patterns),
     };
@@ -414,6 +416,7 @@ pub(super) fn install<'js>(
     for (name, kind) in [
         ("cat", CatKind::Slow),
         ("slowcat", CatKind::Slow),
+        ("slowcatPrime", CatKind::SlowPrime),
         ("fastcat", CatKind::Fast),
         ("sequence", CatKind::Fast),
         ("seq", CatKind::Fast),
@@ -430,11 +433,14 @@ pub(super) fn install<'js>(
             .set(name, function.clone())
             .map_err(|error| error.to_string())?;
         let list = match kind {
-            CatKind::Slow => ListKind::SlowCat,
-            CatKind::Fast => ListKind::FastCat,
+            CatKind::Slow => Some(ListKind::SlowCat),
+            CatKind::Fast => Some(ListKind::FastCat),
+            CatKind::SlowPrime => None,
         };
-        record_builtin_global(ctx, name, function.into_value(), BuiltinGlobal::List(list))
-            .map_err(|error| error.to_string())?;
+        if let Some(list) = list {
+            record_builtin_global(ctx, name, function.into_value(), BuiltinGlobal::List(list))
+                .map_err(|error| error.to_string())?;
+        }
     }
 
     let stepcat_fn = ordinary(

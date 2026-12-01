@@ -442,6 +442,48 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         &["internals"],
         true,
     ),
+    pattern_helper_ref(
+        "setContext",
+        "Replaces each hap's context object with the given context.",
+        "Equivalent to `withContext(() => context)`.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "bjorklund",
+        "Returns a Euclidean rhythm array of 0s and 1s.",
+        "Distributes `pulses` evenly across `steps` using the Bjorklund algorithm. Negative pulses invert the result.",
+        &["rhythm"],
+        false,
+    ),
+    pattern_helper_ref(
+        "isPattern",
+        "Returns true when the given value is a Pattern.",
+        "Checks whether a value is a Pattern instance.",
+        &["internals"],
+        true,
+    ),
+    pattern_helper_ref(
+        "slowcatPrime",
+        "Concatenates patterns one cycle at a time without slowing them down.",
+        "Switches between patterns each cycle while keeping each pattern's own cycle clock advancing.",
+        &["combiners"],
+        false,
+    ),
+    pattern_helper_ref(
+        "createParam",
+        "Creates a custom control parameter function and installs it on Pattern.prototype.",
+        "Returns a control function `fn(value, pat)` and installs `.name(value)` on `Pattern.prototype`.",
+        &["internals"],
+        false,
+    ),
+    pattern_helper_ref(
+        "createParams",
+        "Creates several custom control parameters and returns them in an object.",
+        "Calls `createParam` for each given name and returns an object mapping each name to its control function.",
+        &["internals"],
+        false,
+    ),
 ];
 
 fn format_css_number(value: f64) -> String {
@@ -736,6 +778,223 @@ fn collect<'js>(
         (wrapper.pattern.collect(), Sidecar::of(&wrapper))
     };
     derive_wrapper(ctx, pattern, &[sidecar])
+}
+
+fn remove_undefineds_method<'js>(
+    ctx: Ctx<'js>,
+    this: rquickjs::function::This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
+) -> NativeResult<'js> {
+    let (pattern, sidecar) = {
+        let wrapper = this.0.borrow();
+        let filtered = wrapper.pattern.map_haps_native(|hap| {
+            (!matches!(
+                rustel_core::materialize_js_value(&hap.value),
+                Value::Undefined
+            ))
+            .then(|| hap.clone())
+        });
+        (filtered, Sidecar::of(&wrapper))
+    };
+    derive_wrapper(ctx, pattern, &[sidecar])
+}
+
+#[derive(Trace, JsLifetime)]
+struct ConstantContextMapper<'js> {
+    context: rquickjs::Value<'js>,
+}
+
+impl<'js> JsClass<'js> for ConstantContextMapper<'js> {
+    const NAME: &'static str = "ConstantContextMapper";
+    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
+    type Mutable = Readable;
+
+    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
+        Ok(Some(Function::prototype(ctx.clone())))
+    }
+
+    fn constructor(
+        _ctx: &Ctx<'js>,
+    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
+        Ok(None)
+    }
+
+    fn call<'a>(
+        this: &JsCell<'js, Self>,
+        _params: Params<'a, 'js>,
+    ) -> rquickjs::Result<rquickjs::Value<'js>> {
+        Ok(this.borrow().context.clone())
+    }
+}
+
+fn set_context_method<'js>(
+    ctx: Ctx<'js>,
+    This(pattern): This<rquickjs::Value<'js>>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let context = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let mapper = rquickjs::Class::instance(ctx.clone(), ConstantContextMapper { context })?
+        .into_value()
+        .into_function()
+        .expect("a callable class is a function");
+    mapper.set_name("")?;
+    mapper.set_length(1)?;
+    mapper.set_constructor(false);
+    call_method(&ctx, pattern, "withContext", [mapper.into_value()])
+}
+
+const MAX_CUSTOM_PARAM_NAME_BYTES: usize = 128;
+
+fn is_valid_custom_param_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_CUSTOM_PARAM_NAME_BYTES
+        && !matches!(
+            name,
+            "__proto__" | "constructor" | "prototype" | "toString" | "valueOf"
+        )
+}
+
+fn wrap_custom_param(key: &Arc<str>, pattern: Pattern) -> Pattern {
+    let key = Arc::clone(key);
+    pattern.fmap(move |value| Value::object([(key.as_ref().to_owned(), value.clone())]))
+}
+
+fn apply_custom_param(key: &Arc<str>, receiver: Pattern, value: Option<Pattern>) -> Pattern {
+    match value {
+        Some(value) => {
+            let named = wrap_custom_param(key, value);
+            rustel_core::compose::compose(
+                &receiver,
+                &named,
+                rustel_core::compose::ComposeOp::Set,
+                rustel_core::compose::default_alignment(),
+            )
+        }
+        None => wrap_custom_param(key, receiver),
+    }
+}
+
+fn install_custom_param<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Function<'js>> {
+    if !is_valid_custom_param_name(name) {
+        return Err(throw_type_error(
+            ctx,
+            &format!("createParam: invalid parameter name '{name}'"),
+        ));
+    }
+    let proto = rquickjs::Class::<NativePatternWrapper>::prototype(ctx)?
+        .ok_or_else(|| throw_type_error(ctx, "Pattern has no prototype"))?;
+    crate::surface::remember_surface_name(ctx, name)?;
+
+    let key: Arc<str> = Arc::from(name);
+    let method_key = Arc::clone(&key);
+    let method = Function::new(
+        ctx.clone(),
+        hr_this_rest(move |ctx, this, args| {
+            let (receiver, mut sidecars) = {
+                let borrowed = this.0.borrow();
+                (borrowed.pattern.clone(), vec![Sidecar::of(&borrowed)])
+            };
+            let value = match args.0.first() {
+                Some(arg) if !arg.is_undefined() => {
+                    let (pat, sidecar) = reify_bridged(&ctx, arg)?;
+                    sidecars.push(sidecar);
+                    Some(pat)
+                }
+                _ => None,
+            };
+            let pattern = apply_custom_param(&method_key, receiver, value);
+            derive_wrapper(ctx, pattern, &sidecars)
+        }),
+    )?;
+    configure_function(&method, name, 1, false)?;
+    proto.prop(
+        name,
+        rquickjs::object::Property::from(method.clone())
+            .writable()
+            .configurable(),
+    )?;
+    let raw_name = format!("_{name}");
+    proto.prop(
+        raw_name.as_str(),
+        rquickjs::object::Property::from(method)
+            .writable()
+            .configurable(),
+    )?;
+
+    let free_key = Arc::clone(&key);
+    let free = Function::new(
+        ctx.clone(),
+        hr_rest(move |ctx, args| {
+            let value = args
+                .0
+                .first()
+                .cloned()
+                .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+            let pat_arg = args.0.get(1);
+            let is_truthy_pat = pat_arg.is_some_and(|p| {
+                !(p.is_undefined()
+                    || p.is_null()
+                    || p.as_bool() == Some(false)
+                    || p.as_number().is_some_and(|n| n == 0.0 || n.is_nan())
+                    || p.as_string()
+                        .is_some_and(|s| s.to_string().ok().is_some_and(|t| t.is_empty())))
+            });
+            if is_truthy_pat && let Some(pat_arg) = pat_arg {
+                let (receiver, pat_sidecar) = reify_bridged(&ctx, pat_arg)?;
+                let mut sidecars = vec![pat_sidecar];
+                let val = if value.is_undefined() {
+                    None
+                } else {
+                    let (pat, sidecar) = reify_bridged(&ctx, &value)?;
+                    sidecars.push(sidecar);
+                    Some(pat)
+                };
+                let pattern = apply_custom_param(&free_key, receiver, val);
+                return derive_wrapper(ctx, pattern, &sidecars);
+            }
+            let (value_pat, sidecar) = reify_bridged(&ctx, &value)?;
+            let pattern = wrap_custom_param(&free_key, value_pat);
+            derive_wrapper(ctx, pattern, &[sidecar])
+        }),
+    )?;
+    configure_function(&free, name, 2, false)?;
+    Ok(free)
+}
+
+fn create_param_global<'js>(
+    ctx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<Function<'js>> {
+    let Some(name_val) = args.0.first().and_then(rquickjs::Value::as_string) else {
+        return Err(throw_type_error(
+            &ctx,
+            "createParam expects a string parameter name",
+        ));
+    };
+    let name = name_val.to_string()?;
+    install_custom_param(&ctx, &name)
+}
+
+fn create_params_global<'js>(
+    ctx: Ctx<'js>,
+    args: Rest<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Object<'js>> {
+    let out = rquickjs::Object::new(ctx.clone())?;
+    for arg in &args.0 {
+        let Some(name_val) = arg.as_string() else {
+            return Err(throw_type_error(
+                &ctx,
+                "createParams expects string parameter names",
+            ));
+        };
+        let name = name_val.to_string()?;
+        let param_fn = install_custom_param(&ctx, &name)?;
+        out.set(name.as_str(), param_fn)?;
+    }
+    Ok(out)
 }
 
 fn unjoin<'js>(
@@ -1344,6 +1603,36 @@ pub(super) fn install<'js>(
         "value",
         0,
     )?;
+    define_method(
+        proto,
+        "removeUndefineds",
+        Function::new(ctx.clone(), remove_undefineds_method).map_err(|error| error.to_string())?,
+        "removeUndefineds",
+        0,
+    )?;
+    define_method(
+        proto,
+        "setContext",
+        Function::new(ctx.clone(), set_context_method).map_err(|error| error.to_string())?,
+        "setContext",
+        1,
+    )?;
+
+    let create_param =
+        Function::new(ctx.clone(), create_param_global).map_err(|error| error.to_string())?;
+    configure_function(&create_param, "createParam", 1, false)
+        .map_err(|error| error.to_string())?;
+    globals
+        .set("createParam", create_param)
+        .map_err(|error| error.to_string())?;
+
+    let create_params =
+        Function::new(ctx.clone(), create_params_global).map_err(|error| error.to_string())?;
+    configure_function(&create_params, "createParams", 0, false)
+        .map_err(|error| error.to_string())?;
+    globals
+        .set("createParams", create_params)
+        .map_err(|error| error.to_string())?;
 
     for (name, arity) in [
         ("mask", 2),
