@@ -18,6 +18,7 @@ mod vim;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
+use std::ops::{Range, RangeInclusive};
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ropey::Rope;
@@ -1172,6 +1173,17 @@ impl Editor {
     /// shallowest indentation in the range so a block stays aligned.
     fn toggle_comment(&mut self, moment: HistoryMoment) -> Result<(), EditorError> {
         let lines = self.selected_lines()?;
+        self.toggle_comment_lines(lines, moment)?;
+        Ok(())
+    }
+
+    /// Comments `lines`, or uncomments them when all are comments. Returns
+    /// whether the text changed. Blank lines stay as they are.
+    fn toggle_comment_lines(
+        &mut self,
+        lines: Vec<usize>,
+        moment: HistoryMoment,
+    ) -> Result<bool, EditorError> {
         let mut content = Vec::with_capacity(lines.len());
         for line in lines {
             let start = self.document.line_start(line);
@@ -1187,7 +1199,7 @@ impl Editor {
             .filter(|(_, text, indent)| *indent < text.len())
             .collect::<Vec<_>>();
         if substantive.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let all_commented = substantive
             .iter()
@@ -1219,7 +1231,7 @@ impl Editor {
             }
         }
         if edits.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
         let after = self.selections.map_through(&edits);
@@ -1230,24 +1242,27 @@ impl Editor {
                 origin: EditOrigin::Indent,
             },
             moment,
-        )
+        )?;
+        Ok(true)
     }
 
     fn selected_lines(&self) -> Result<Vec<usize>, EditorError> {
         let mut lines = BTreeSet::new();
         for selection in self.selections.ranges() {
-            let ordered = selection.ordered();
-            let start_line = self.document.line_of(ordered.start)?;
-            let mut end_line = self.document.line_of(ordered.end)?;
-            if ordered.end > ordered.start
-                && end_line > start_line
-                && ordered.end == self.document.line_start(end_line)
-            {
-                end_line -= 1;
-            }
-            lines.extend(start_line..=end_line);
+            lines.extend(self.lines_in(&selection.ordered())?);
         }
         Ok(lines.into_iter().collect())
+    }
+
+    /// The lines `range` touches. A range that ends where a line starts
+    /// does not touch that line.
+    fn lines_in(&self, range: &Range<ByteOffset>) -> Result<RangeInclusive<usize>, EditorError> {
+        let start_line = self.document.line_of(range.start)?;
+        let mut end_line = self.document.line_of(range.end)?;
+        if end_line > start_line && range.end == self.document.line_start(end_line) {
+            end_line -= 1;
+        }
+        Ok(start_line..=end_line)
     }
 
     fn delete(

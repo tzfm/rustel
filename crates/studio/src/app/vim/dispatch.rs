@@ -435,6 +435,38 @@ mod tests {
         assert_eq!(run("// a\n// b\n", true, &keys), chord);
     }
 
+    /// The shipped `gcl` map shares its first keys with the `gc` operator,
+    /// so the keys go through the maps here.
+    #[test]
+    fn gc_comments_the_lines_of_a_motion_or_text_object() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let source = "a\nb\n\nc\nd\n";
+        for (keys, expected) in [
+            ("gcc", "// a\nb\n\nc\nd\n"),
+            ("2gcc", "// a\n// b\n\nc\nd\n"),
+            ("gcj", "// a\n// b\n\nc\nd\n"),
+            ("gc3j", "// a\n// b\n\n// c\nd\n"),
+            ("gcip", "// a\n// b\n\nc\nd\n"),
+            ("gcG", "// a\n// b\n\n// c\n// d\n"),
+            ("Ggcgg", "// a\n// b\n\n// c\n// d\n"),
+            ("gccgcc", source),
+            ("gcc3j.", "// a\nb\n\n// c\nd\n"),
+            ("gcipu", source),
+            // Another operator ends the command, and the text stays.
+            ("gcd", source),
+            ("dgc", source),
+        ] {
+            let mut app = vim_app(directory.path(), source, "");
+            typed(&mut app, keys);
+            assert_eq!(app.editor().source(), expected, "{keys}");
+            assert_eq!(
+                app.editor().vim_label().as_deref(),
+                Some("NORMAL"),
+                "{keys}"
+            );
+        }
+    }
+
     /// A yank is the newest copy even when the register already holds the
     /// same text: a copy made elsewhere in between must not win the put.
     #[test]

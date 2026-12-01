@@ -74,6 +74,8 @@ enum Operator {
     Delete,
     Change,
     Yank,
+    /// `gc` comments each line of the range, or uncomments them.
+    Comment,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -115,7 +117,8 @@ impl Pending {
 /// A prefix that owns the next key.
 #[derive(Clone, Debug)]
 enum Awaiting {
-    /// `g` waits for the second `g` of `gg`, or the `J` of `gJ`.
+    /// `g` waits for the second `g` of `gg`, the `J` of `gJ`, or the `c`
+    /// of `gc`.
     G,
     /// A text object's `i` or `a` waits for the character that names it.
     TextObject(TextObjectKind),
@@ -349,10 +352,11 @@ impl Editor {
             if let Some(count) = count.filter(|count| count.get() > 1) {
                 label.push_str(&count.to_string());
             }
-            label.push(match operator {
-                Operator::Delete => 'd',
-                Operator::Change => 'c',
-                Operator::Yank => 'y',
+            label.push_str(match operator {
+                Operator::Delete => "d",
+                Operator::Change => "c",
+                Operator::Yank => "y",
+                Operator::Comment => "gc",
             });
         }
         if let Some(count) = self.vim.pending.count {
@@ -671,12 +675,18 @@ impl Editor {
                     let edit = match operator {
                         Operator::Delete => VisualEdit::Delete,
                         Operator::Change => VisualEdit::Change,
-                        Operator::Yank => unreachable!("yank returns false"),
+                        Operator::Yank | Operator::Comment => {
+                            unreachable!("neither makes a Visual change")
+                        }
                     };
                     self.vim_record_change(RepeatableAction::Visual { edit, shape }, None);
                 }
             } else if let Some((pending, before)) = self.vim.pending.operator.take() {
-                if pending == operator {
+                // `gcc` doubles the last key of its operator, as `dd` does.
+                if pending == operator
+                    || (pending, operator) == (Operator::Comment, Operator::Change)
+                {
+                    let operator = pending;
                     let after = self.vim.pending.count.take();
                     let explicit_count = match (before, after) {
                         (Some(before), Some(after)) => Some(before.saturating_mul(after).get()),
@@ -758,7 +768,9 @@ impl Editor {
                         let edit = match operator {
                             Operator::Delete => VisualEdit::Delete,
                             Operator::Change => VisualEdit::Change,
-                            Operator::Yank => unreachable!("yank returns false"),
+                            Operator::Yank | Operator::Comment => {
+                                unreachable!("neither makes a Visual change")
+                            }
                         };
                         self.vim_record_change(RepeatableAction::Visual { edit, shape }, None);
                     }
@@ -867,6 +879,12 @@ impl Editor {
                 } else if key.code == KeyCode::Char('J') && self.vim.pending.operator.is_none() {
                     let count = self.vim.pending.count.take().map(NonZeroUsize::get);
                     self.vim_join(false, count, moment)?;
+                } else if key.code == KeyCode::Char('c')
+                    && self.vim.mode == Mode::Normal
+                    && self.vim.pending.operator.is_none()
+                {
+                    let count = self.vim.pending.count.take();
+                    self.vim.pending.operator = Some((Operator::Comment, count));
                 } else {
                     self.vim_cancel_pending();
                 }
@@ -1280,6 +1298,12 @@ impl Editor {
             }
             self.vim_normalize_caret()?;
             return Ok(false);
+        }
+        if operator == Operator::Comment {
+            let lines = self.lines_in(&range)?.collect();
+            let changed = self.toggle_comment_lines(lines, moment)?;
+            self.vim_normalize_caret()?;
+            return Ok(changed);
         }
         if operator == Operator::Yank {
             self.vim_fill_register(register, linewise);

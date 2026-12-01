@@ -1094,7 +1094,9 @@ copy text, and `p` or `P` to put it back. A yank or delete fills the
 register and the system clipboard, so `p` pastes the newest copy from any
 surface. `r` then a character replaces the character under the cursor, and
 a count replaces that many. `J` joins the next line with one space, `gJ`
-joins it as it is, and a count joins that many lines. `D` deletes to the end
+joins it as it is, and a count joins that many lines. `gcc` comments or
+uncomments the line, and `gc` with a motion or text object, such as `gc3j` or
+`gcip`, its lines. `D` deletes to the end
 of the line.
 `C` changes that text. `v` selects characters and `V` selects lines.
 A selection made with the mouse or with Shift+arrows enters Visual. `d`,

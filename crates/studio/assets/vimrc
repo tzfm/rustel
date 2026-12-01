@@ -9,7 +9,7 @@ nnoremap [$ ?\$<CR>
 nnoremap M i_<C-c>l
 nnoremap X hx
 inoremap jk <Esc>
-nnoremap gcl <Action:comment>
+nnoremap gcl gcc
 vnoremap gc <Action:comment>
 nnoremap gf <Action:reference>
 nnoremap <Space>H <Action:previous-scene>
