@@ -7,15 +7,19 @@
 use std::ops::Range;
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Argument, CallExpression, ChainElement, Expression, Statement};
+use oxc_ast::ast::{CallExpression, ChainElement, Expression, Statement};
 use oxc_parser::{ParseOptions, Parser};
-use oxc_span::{GetSpan, SourceType};
+use oxc_span::{GetSpan, SourceType, Span};
 
-use crate::format::{FormatOptions, LaneSpacing, TrailingCommas};
+use crate::format::{FormatOptions, LaneSpacing, TrailingCommas, needs_semicolon_before_rest};
 use crate::{
-    RegexLiteralRanges, Scanned, has_code_slash, label_has_code, scan_statements,
-    split_trailing_trivia,
+    RegexLiteralRanges, Scanned, comment_end_at, label_has_code, scan_quoted, scan_statements,
+    skip_trivia, split_trailing_trivia,
 };
+
+/// Stands for a line break inside a string or a template while an edit is
+/// built. The edit then moves only lines of code, and offsets stay the same.
+const QUOTED_LINE_BREAK: char = '\0';
 
 /// Which stack/unstack refactoring is available for the current selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,15 +66,106 @@ pub fn lane_stack_actions(
     }
     let (sel_start, sel_end) = clamp_selection(source, selection);
     let options = options.normalized();
-    let run = move |source: &str| lane_stack_actions_here(source, sel_start..sel_end, options);
-    if has_code_slash(source) {
-        crate::on_parse_stack(source, run).unwrap_or_default()
-    } else {
-        run(source)
-    }
+    crate::on_parse_stack(source, move |source| {
+        let Some(marked) = mark_quoted_line_breaks(source) else {
+            return Vec::new();
+        };
+        let mut actions = find_actions(&marked, sel_start..sel_end, options);
+        actions.retain_mut(|action| {
+            action.replacement = restore_line_breaks(&action.replacement);
+            // The last line can now end with a comment.
+            let next = skip_trivia(source.as_bytes(), action.range.end);
+            if next < source.len() && !source[action.range.end..next].contains('\n') {
+                action.replacement.push('\n');
+            }
+            edit_keeps_the_rest(source, action)
+        });
+        actions
+    })
+    .unwrap_or_default()
 }
 
-fn lane_stack_actions_here(
+/// `None` when the score has the marker character already.
+fn mark_quoted_line_breaks(source: &str) -> Option<String> {
+    if source.contains(QUOTED_LINE_BREAK) {
+        return None;
+    }
+    let bytes = source.as_bytes();
+    let regexes = RegexLiteralRanges::parse(source);
+    let mut marked = String::with_capacity(source.len());
+    let mut copied = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if matches!(bytes[index], b'\'' | b'"' | b'`') {
+            let end = scan_quoted(bytes, index, bytes[index]);
+            marked.push_str(&source[copied..index]);
+            marked.extend(source[index..end].chars().map(|ch| match ch {
+                '\n' => QUOTED_LINE_BREAK,
+                other => other,
+            }));
+            copied = end;
+            index = end;
+        } else if let Some(end) = comment_end_at(bytes, index).or_else(|| regexes.end_at(index)) {
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    marked.push_str(&source[copied..]);
+    Some(marked)
+}
+
+fn restore_line_breaks(text: &str) -> String {
+    text.replace(QUOTED_LINE_BREAK, "\n")
+}
+
+/// Whether the whole score still parses after `action`, with the same
+/// statements around the edit and each comment of the replaced text.
+fn edit_keeps_the_rest(source: &str, action: &LaneStackAction) -> bool {
+    let range = &action.range;
+    let mut edited = source.to_owned();
+    edited.replace_range(range.clone(), &action.replacement);
+
+    let allocator = Allocator::default();
+    let parse = |text| Parser::new(&allocator, text, SourceType::mjs()).parse();
+    let before = parse(source);
+    let after = parse(&edited);
+    let replacement = parse(&action.replacement);
+    if [&before, &after, &replacement]
+        .iter()
+        .any(|parsed| parsed.panicked || !parsed.diagnostics.is_empty())
+    {
+        return false;
+    }
+    let count = |body: &[Statement<'_>]| {
+        body.iter()
+            .filter(|stmt| !matches!(stmt, Statement::EmptyStatement(_)))
+            .count()
+    };
+    let in_range = |span: Span| range.contains(&(span.start as usize));
+    let replaced: Vec<&Statement<'_>> = before
+        .program
+        .body
+        .iter()
+        .filter(|stmt| in_range(stmt.span()) && !matches!(stmt, Statement::EmptyStatement(_)))
+        .collect();
+    let comment_lines_stay = before
+        .program
+        .comments
+        .iter()
+        .filter(|comment| in_range(comment.span))
+        .flat_map(|comment| source[comment.span.start as usize..comment.span.end as usize].lines())
+        .all(|line| action.replacement.contains(line.trim()));
+
+    replaced
+        .iter()
+        .all(|stmt| stmt.span().end as usize <= range.end)
+        && count(&after.program.body) + replaced.len()
+            == count(&before.program.body) + count(&replacement.program.body)
+        && comment_lines_stay
+}
+
+fn find_actions(
     source: &str,
     selection: Range<usize>,
     options: FormatOptions,
@@ -89,12 +184,19 @@ fn lane_stack_actions_here(
                 .trim()
                 .is_empty()
     };
-    let end_with_semi = |stmt: &Scanned| -> usize {
-        if source.as_bytes().get(stmt.end) == Some(&b';') {
-            stmt.end + 1
-        } else {
-            stmt.end
-        }
+    let end_with_semi = |stmt: &Scanned| statement_end_with_semi(source, stmt);
+    let lane_labels: Vec<&str> = statements
+        .iter()
+        .filter(|stmt| is_lane(stmt))
+        .map(|stmt| lane_label(source, stmt))
+        .collect();
+    // Of the lanes with one name, only the last plays. An edit of one of them
+    // can bring a lost lane back or lose another.
+    let shares_name = |stmt: &Scanned| {
+        let label = lane_label(source, stmt);
+        !label.contains('$')
+            && !is_muted_label(label)
+            && lane_labels.iter().filter(|other| **other == label).count() > 1
     };
 
     if selection.start < selection.end {
@@ -109,6 +211,9 @@ fn lane_stack_actions_here(
                     && stmt.start < selection.end
             })
             .collect();
+        if touched.iter().any(|stmt| shares_name(stmt)) {
+            return Vec::new();
+        }
         if touched.len() >= 2 && touched.iter().all(|stmt| is_lane(stmt)) {
             if let Some(action) = build_stack_action(source, &touched, regexes_are_present, options)
             {
@@ -132,7 +237,7 @@ fn lane_stack_actions_here(
     // `stack(...)` or `.stack(...)` lane.
     let caret = selection.start;
     let target = statements.iter().find(|stmt| {
-        if !is_lane(stmt) {
+        if !is_lane(stmt) || shares_name(stmt) {
             return false;
         }
         let end = end_with_semi(stmt);
@@ -170,11 +275,15 @@ fn build_stack_action(
     let range_start = first.start;
     let range_end = statement_end_with_semi(source, last);
 
-    let labels: Vec<&str> = lanes
-        .iter()
-        .map(|stmt| &source[stmt.start..stmt.name_end])
-        .collect();
+    let labels: Vec<&str> = lanes.iter().map(|stmt| lane_label(source, stmt)).collect();
     let all_muted = labels.iter().all(|label| is_muted_label(label));
+    // One lane cannot be both soloed and not.
+    let mut playing = labels.iter().filter(|label| !is_muted_label(label));
+    if let Some(first) = playing.next()
+        && playing.any(|label| is_solo_label(label) != is_solo_label(first))
+    {
+        return None;
+    }
     let result_label = choose_stacked_label(&labels, all_muted);
 
     let indent = options.indent_unit();
@@ -208,13 +317,21 @@ fn build_stack_action(
         let code_clean = code_part.trim().trim_end_matches(';').trim_end();
         let trailing_comment = extract_trailing_comment(trivia_part);
 
+        for comment in label_comments(source, stmt) {
+            lines.push(format!("{indent}{comment}"));
+        }
+
         let comment_out = !all_muted && is_muted_label(labels[idx]);
+        if !comment_out && !is_one_argument(code_clean) {
+            return None;
+        }
         let dedented = dedent_body(code_clean);
 
         if comment_out {
             // Keep muted lanes silent inside an active `stack(...)` by
             // commenting their lines out rather than unmuting them. Include a
             // comma inside the comment so uncommenting the line yields valid JS.
+            let dedented = restore_line_breaks(&dedented);
             let body_lines: Vec<&str> = dedented.lines().collect();
             let comment_comma = if idx + 1 < lanes.len() || trailing_comma {
                 ","
@@ -268,11 +385,8 @@ fn build_stack_action(
         prev_end = statement_end_with_semi(source, stmt);
     }
 
-    let semi = if options.semicolons { ";" } else { "" };
+    let semi = last_semicolon(source, range_end, options);
     let replacement = format!("{result_label}: stack(\n{}\n){semi}", lines.join("\n"));
-    if !parses_cleanly(&replacement) {
-        return None;
-    }
 
     Some(LaneStackAction {
         kind: LaneStackKind::StackLanes { count: lanes.len() },
@@ -282,37 +396,31 @@ fn build_stack_action(
 }
 
 fn choose_stacked_label(labels: &[&str], all_muted: bool) -> String {
-    let relevant = labels
+    let relevant: Vec<&str> = labels
         .iter()
         .copied()
-        .filter(|label| all_muted || !is_muted_label(label));
-    let mut named: Option<&str> = None;
-    let mut distinct_named = false;
-    for label in relevant {
-        let bare = label.trim_matches('_');
-        if bare == "$" || bare.is_empty() {
-            continue;
-        }
-        match named {
-            None => named = Some(label),
-            Some(prev) if prev.trim_matches('_') == bare => {}
-            Some(_) => {
-                distinct_named = true;
-                break;
-            }
-        }
+        .filter(|label| all_muted || !is_muted_label(label))
+        .collect();
+    let mut names = relevant
+        .iter()
+        .filter(|label| !matches!(label.trim_matches('_'), "" | "$" | "S$"));
+    if let Some(chosen) = names.next()
+        && names.all(|label| label.trim_matches('_') == chosen.trim_matches('_'))
+    {
+        return (*chosen).to_owned();
     }
-    if !distinct_named && let Some(chosen) = named {
-        if all_muted && !is_muted_label(chosen) {
-            return format!("_{chosen}");
-        }
-        return chosen.to_owned();
-    }
-    if all_muted {
-        "_$".to_owned()
-    } else {
-        "$".to_owned()
-    }
+    let solo = relevant.iter().all(|label| is_solo_label(label));
+    anonymous_label(all_muted, solo).to_owned()
+}
+
+/// Whether the expression `code` is one argument of a call, and playing it
+/// there is the same as playing it as a lane. The label adds `.p()` after the
+/// text of a lane, so in `a ? b : c` only `c` is a lane.
+fn is_one_argument(code: &str) -> bool {
+    let allocator = Allocator::default();
+    Parser::new(&allocator, code, SourceType::mjs())
+        .parse_expression()
+        .is_ok_and(|expr| !needs_parens_for_member(&expr))
 }
 
 // ---------------------------------------------------------------------------
@@ -322,7 +430,8 @@ fn choose_stacked_label(labels: &[&str], all_muted: bool) -> String {
 struct ExtractedVoice {
     /// Byte span of the voice expression relative to `body_code`.
     span: Range<usize>,
-    /// Whether attaching a trailing `.method()` requires wrapping this voice in `(...)`.
+    /// Whether attaching a `.method()` requires wrapping this voice in
+    /// `(...)`. A label attaches `.p()` to each lane.
     needs_parens_for_member: bool,
     /// Leading comments that sit before this voice inside `stack(...)`.
     leading_comments: Vec<String>,
@@ -351,7 +460,7 @@ fn build_unstack_actions(
 ) -> Vec<LaneStackAction> {
     let range_start = stmt.start;
     let range_end = statement_end_with_semi(source, stmt);
-    let orig_label = &source[stmt.start..stmt.name_end];
+    let orig_label = lane_label(source, stmt);
     let raw_body = &source[stmt.body_start..stmt.end];
     let (code_part, trivia_part) = split_trailing_trivia(raw_body, regexes_are_present);
     let code_trimmed = code_part.trim_end().trim_end_matches(';').trim_end();
@@ -370,6 +479,11 @@ fn build_unstack_actions(
         LaneSpacing::None | LaneSpacing::Keep => "\n",
     };
     let semi = if options.semicolons { ";" } else { "" };
+    let last_semi = last_semicolon(source, range_end, options);
+    let mut label_comments = label_comments(source, stmt).join("\n");
+    if !label_comments.is_empty() {
+        label_comments.push('\n');
+    }
     let unstacked_label = safe_unstacked_label(orig_label, decomp.voices.len());
 
     let mut actions = Vec::new();
@@ -406,26 +520,24 @@ fn build_unstack_actions(
                 );
                 let extracted_label = safe_unstacked_label(orig_label, 2);
                 let mut blocks = vec![stacked_part];
-                for &idx in &selected_indices {
+                for (pos, &idx) in selected_indices.iter().enumerate() {
+                    let is_last = pos + 1 == selected_indices.len();
                     blocks.push(format_voice_as_lane(
                         &extracted_label,
                         code_trimmed,
                         &decomp.voices[idx],
                         &decomp.tail_chain,
-                        semi,
+                        if is_last { last_semi } else { semi },
                     ));
                 }
-                let replacement = blocks.join(lane_sep);
-                if parses_cleanly(&replacement) {
-                    actions.push(LaneStackAction {
-                        kind: LaneStackKind::UnstackSelected {
-                            selected: selected_indices.len(),
-                            total: decomp.voices.len(),
-                        },
-                        range: range_start..range_end,
-                        replacement,
-                    });
-                }
+                actions.push(LaneStackAction {
+                    kind: LaneStackKind::UnstackSelected {
+                        selected: selected_indices.len(),
+                        total: decomp.voices.len(),
+                    },
+                    range: range_start..range_end,
+                    replacement: label_comments.clone() + &blocks.join(lane_sep),
+                });
             }
         }
     }
@@ -433,18 +545,22 @@ fn build_unstack_actions(
     // Full unstack of all voices into separate lanes.
     let mut blocks: Vec<String> = Vec::with_capacity(decomp.voices.len());
     for (idx, voice) in decomp.voices.iter().enumerate() {
+        let is_last = idx + 1 == decomp.voices.len();
         let mut block = format_voice_as_lane(
             &unstacked_label,
             code_trimmed,
             voice,
             &decomp.tail_chain,
-            semi,
+            if is_last { last_semi } else { semi },
         );
-        if idx + 1 == decomp.voices.len() {
-            if let Some(comment) = lane_trailing_comment
-                && !block.lines().last().is_some_and(|l| l.contains("//"))
-            {
-                block.push(' ');
+        if is_last {
+            if let Some(comment) = lane_trailing_comment {
+                // The line can end with the comment of the voice.
+                block.push(if voice.trailing_comment.is_some() {
+                    '\n'
+                } else {
+                    ' '
+                });
                 block.push_str(comment);
             }
             for comment in &decomp.dangling_comments {
@@ -454,16 +570,13 @@ fn build_unstack_actions(
         }
         blocks.push(block);
     }
-    let replacement = blocks.join(lane_sep);
-    if parses_cleanly(&replacement) {
-        actions.push(LaneStackAction {
-            kind: LaneStackKind::UnstackAll {
-                count: decomp.voices.len(),
-            },
-            range: range_start..range_end,
-            replacement,
-        });
-    }
+    actions.push(LaneStackAction {
+        kind: LaneStackKind::UnstackAll {
+            count: decomp.voices.len(),
+        },
+        range: range_start..range_end,
+        replacement: label_comments + &blocks.join(lane_sep),
+    });
 
     actions
 }
@@ -529,7 +642,7 @@ fn decompose_stack_body(body_code: &str, options: FormatOptions) -> Option<Stack
         || call
             .arguments
             .iter()
-            .any(|arg| matches!(arg, Argument::SpreadElement(_)))
+            .any(|arg| !arg.as_expression().is_some_and(can_be_lane))
     {
         return None;
     }
@@ -669,7 +782,7 @@ fn format_voice_as_lane(
     let dedented = dedent_body(raw_voice);
     out.push_str(label);
     out.push_str(": ");
-    if !tail_chain.is_empty() && voice.needs_parens_for_member {
+    if voice.needs_parens_for_member {
         out.push('(');
         out.push_str(&dedented);
         out.push(')');
@@ -743,20 +856,63 @@ fn format_remaining_stack(
 /// - Labels containing `$` (`$:`, `_$:`, `$drums:`, `_$drums:`) receive unique
 ///   suffixes at runtime, so keeping them preserves every voice.
 /// - Non-`$` named labels (`drums:`, `_drums:`) overwrite earlier lanes with the
-///   same name, so when splitting into 2+ lanes we emit `$` (or `_$` when muted).
+///   same name, so when splitting into 2+ lanes we emit an anonymous label that
+///   is muted or soloed as the named one was.
 fn safe_unstacked_label(orig_label: &str, count: usize) -> String {
     if count <= 1 || orig_label.contains('$') {
         return orig_label.to_owned();
     }
-    if is_muted_label(orig_label) {
-        "_$".to_owned()
-    } else {
-        "$".to_owned()
+    anonymous_label(is_muted_label(orig_label), is_solo_label(orig_label)).to_owned()
+}
+
+fn anonymous_label(muted: bool, solo: bool) -> &'static str {
+    match (muted, solo) {
+        (false, false) => "$",
+        (false, true) => "S$",
+        (true, false) => "_$",
+        (true, true) => "_S$",
     }
 }
 
 fn is_muted_label(label: &str) -> bool {
     label.starts_with('_') || label.ends_with('_')
+}
+
+/// Whether the lane is soloed when it is not muted.
+fn is_solo_label(label: &str) -> bool {
+    let name = label.trim_matches('_');
+    name.len() > 1 && name.starts_with('S')
+}
+
+fn lane_label<'a>(source: &'a str, stmt: &Scanned) -> &'a str {
+    &source[stmt.start..stmt.name_end]
+}
+
+/// The comments between the name of a label and the code of its lane.
+fn label_comments<'a>(source: &'a str, stmt: &Scanned) -> Vec<&'a str> {
+    let bytes = source.as_bytes();
+    let mut comments = Vec::new();
+    let mut index = stmt.name_end;
+    while index < stmt.body_start {
+        if let Some(end) = comment_end_at(bytes, index) {
+            comments.push(source[index..end].trim_end());
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    comments
+}
+
+/// The semicolon after the last lane of an edit, which replaces the text
+/// before `range_end`.
+fn last_semicolon(source: &str, range_end: usize, options: FormatOptions) -> &'static str {
+    let had_one = source[..range_end].ends_with(';');
+    if options.semicolons || (had_one && needs_semicolon_before_rest(source, range_end)) {
+        ";"
+    } else {
+        ""
+    }
 }
 
 fn statement_end_with_semi(source: &str, stmt: &Scanned) -> usize {
@@ -877,6 +1033,31 @@ fn needs_parens_for_member(expr: &Expression<'_>) -> bool {
     )
 }
 
+/// Whether `.p()` can be called on a `stack()` argument. `stack()` makes
+/// patterns from arrays and numbers, but a lane does not.
+fn can_be_lane(expr: &Expression<'_>) -> bool {
+    match expr {
+        Expression::ParenthesizedExpression(paren) => can_be_lane(&paren.expression),
+        Expression::ConditionalExpression(cond) => {
+            can_be_lane(&cond.consequent) && can_be_lane(&cond.alternate)
+        }
+        Expression::LogicalExpression(log) => can_be_lane(&log.left) && can_be_lane(&log.right),
+        Expression::ArrayExpression(_)
+        | Expression::ObjectExpression(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::RegExpLiteral(_)
+        | Expression::UnaryExpression(_)
+        | Expression::UpdateExpression(_)
+        | Expression::BinaryExpression(_)
+        | Expression::ArrowFunctionExpression(_)
+        | Expression::FunctionExpression(_) => false,
+        _ => true,
+    }
+}
+
 fn clamp_selection(source: &str, selection: Range<usize>) -> (usize, usize) {
     let mut start = selection.start.min(source.len());
     let mut end = selection.end.min(source.len());
@@ -890,12 +1071,6 @@ fn clamp_selection(source: &str, selection: Range<usize>) -> (usize, usize) {
         end += 1;
     }
     (start, end)
-}
-
-fn parses_cleanly(source: &str) -> bool {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
-    !parsed.panicked && parsed.diagnostics.is_empty()
 }
 
 #[cfg(test)]
@@ -1114,5 +1289,179 @@ mod tests {
             },
         );
         assert_eq!(apply(&stacked, &unstack[0]), source);
+    }
+
+    /// The score after the first action at `selected`, or `None` when there
+    /// is no action.
+    fn edited(source: &str, selected: &str) -> Option<String> {
+        let start = source.find(selected).expect("selected text");
+        let options = FormatOptions {
+            blank_lines_between_lanes: LaneSpacing::None,
+            ..FormatOptions::default()
+        };
+        lane_stack_actions(source, start..start + selected.len(), &options)
+            .first()
+            .map(|action| apply(source, action))
+    }
+
+    #[test]
+    fn stack_and_unstack_keep_which_lanes_play() {
+        for (what, source, selected, expected) in [
+            (
+                "a solo lane with one that is not",
+                "S$: s(\"bd\")\n$: s(\"hh\")\n",
+                "S$: s(\"bd\")\n$: s(\"hh\")",
+                None,
+            ),
+            (
+                "solo lanes with two names",
+                "Sa: s(\"bd\")\nSb: s(\"hh\")\n$: s(\"cp\")\n",
+                "Sa: s(\"bd\")\nSb: s(\"hh\")",
+                Some("S$: stack(\n  s(\"bd\"),\n  s(\"hh\"),\n)\n$: s(\"cp\")\n"),
+            ),
+            (
+                "a solo lane with a muted one",
+                "S$: s(\"bd\")\n_$: s(\"hh\")\n",
+                "S$: s(\"bd\")\n_$: s(\"hh\")",
+                Some("S$: stack(\n  s(\"bd\"),\n  // s(\"hh\"),\n)\n"),
+            ),
+            (
+                "voices of a named solo lane",
+                "Sdrums: stack(s(\"bd\"), s(\"hh\"))\n$: s(\"cp\")\n",
+                "stack",
+                Some("S$: s(\"bd\")\nS$: s(\"hh\")\n$: s(\"cp\")\n"),
+            ),
+            (
+                "voices of a named muted solo lane",
+                "_Sdrums: stack(s(\"bd\"), s(\"hh\"))\n",
+                "stack",
+                Some("_S$: s(\"bd\")\n_S$: s(\"hh\")\n"),
+            ),
+            (
+                "two selected lanes with one name",
+                "d: s(\"bd\")\nd: s(\"hh\")\n",
+                "d: s(\"bd\")\nd: s(\"hh\")",
+                None,
+            ),
+            (
+                "one selected lane of two with one name",
+                "d: s(\"bd\")\n$: s(\"cp\")\nd: s(\"hh\")\n",
+                "d: s(\"bd\")\n$: s(\"cp\")",
+                None,
+            ),
+            (
+                "a stack that a later lane replaces",
+                "d: stack(s(\"bd\"), s(\"cp\"))\nd: s(\"hh\")\n",
+                "stack",
+                None,
+            ),
+            (
+                "a conditional voice",
+                "$: stack(t ? s(\"bd\") : s(\"hh\"), s(\"cp\"))\n",
+                "stack",
+                Some("$: (t ? s(\"bd\") : s(\"hh\"))\n$: s(\"cp\")\n"),
+            ),
+            (
+                "a conditional lane, where the label takes one branch",
+                "$: t ? s(\"bd\") : s(\"hh\")\n$: s(\"cp\")\n",
+                "$: t ? s(\"bd\") : s(\"hh\")\n$: s(\"cp\")",
+                None,
+            ),
+            (
+                "an array voice",
+                "$: stack([\"bd\", \"hh\"], \"cp\").s()\n",
+                "stack",
+                None,
+            ),
+            ("a number voice", "$: stack(1, n(2))\n", "stack", None),
+        ] {
+            assert_eq!(edited(source, selected).as_deref(), expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn stack_and_unstack_keep_the_code_after_the_lane() {
+        for (source, selected, expected) in [
+            (
+                "$: s(\"a\")\n$: s(\"b\");\n(function(){})()\n",
+                "$: s(\"a\")\n$: s(\"b\")",
+                Some("$: stack(\n  s(\"a\"),\n  s(\"b\"),\n);\n(function(){})()\n"),
+            ),
+            (
+                "$: stack(s(\"a\"), s(\"b\"));\n[1].map(f)\n",
+                "stack",
+                Some("$: s(\"a\")\n$: s(\"b\");\n[1].map(f)\n"),
+            ),
+            (
+                "$: stack(s(\"a\"), s(\"b\")\n  // end\n); foo()\n",
+                "stack(",
+                Some("$: s(\"a\")\n$: s(\"b\");\n// end\n foo()\n"),
+            ),
+            // The lane scan ends the lane before this `?.`.
+            ("$: stack(s(\"a\"), s(\"b\"))\n?.gain(1)\n", "stack", None),
+            ("$: stack(s(\"a\"), s(\"b\"))\nfoo(\n", "stack", None),
+        ] {
+            assert_eq!(edited(source, selected).as_deref(), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn stack_and_unstack_keep_label_and_lane_comments() {
+        for (source, selected, expected) in [
+            (
+                "$: // kick\n  s(\"bd\")\n$: s(\"hh\")\n",
+                "$: // kick\n  s(\"bd\")\n$: s(\"hh\")",
+                "$: stack(\n  // kick\n  s(\"bd\"),\n  s(\"hh\"),\n)\n",
+            ),
+            (
+                "$: /* drums */ stack(s(\"a\"), s(\"b\"))\n",
+                "stack",
+                "/* drums */\n$: s(\"a\")\n$: s(\"b\")\n",
+            ),
+            (
+                "$: stack(s(\"bd\"), s(\"hh\") // hat\n) // drums\n",
+                "stack",
+                "$: s(\"bd\")\n$: s(\"hh\") // hat\n// drums\n",
+            ),
+            (
+                "$: stack(s(\"bd\"), s('http://x')) // drums\n",
+                "stack",
+                "$: s(\"bd\")\n$: s('http://x') // drums\n",
+            ),
+        ] {
+            assert_eq!(
+                edited(source, selected).as_deref(),
+                Some(expected),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stack_and_unstack_keep_the_text_of_templates() {
+        for (source, selected, expected) in [
+            (
+                "$: s(`\n    bd\n\n      hh`)\n$: s(\"cp\")\n",
+                "$: s(`\n    bd\n\n      hh`)\n$: s(\"cp\")",
+                "$: stack(\n  s(`\n    bd\n\n      hh`),\n  s(\"cp\"),\n)\n",
+            ),
+            (
+                "$: stack(\n  s(`bd\n    hh`),\n  s(\"cp\"),\n)\n  .note(`c\n\n      e`)\n",
+                "stack",
+                "$: s(`bd\n    hh`)\n  .note(`c\n\n      e`)\n$: s(\"cp\")\n  .note(`c\n\n      e`)\n",
+            ),
+            // Each line of a muted lane is commented out.
+            (
+                "$: s(\"cp\")\n_$: s(`bd\n hh`)\n",
+                "$: s(\"cp\")\n_$: s(`bd\n hh`)",
+                "$: stack(\n  s(\"cp\"),\n  // s(`bd\n  //  hh`),\n)\n",
+            ),
+        ] {
+            assert_eq!(
+                edited(source, selected).as_deref(),
+                Some(expected),
+                "{source:?}"
+            );
+        }
     }
 }

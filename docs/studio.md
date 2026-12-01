@@ -685,7 +685,10 @@ the caret or selection sits on a `stack(...)` or `.stack(...)` lane, it splits
 the voices back into separate lanes and carries any trailing method chain onto
 each voice. Selecting a subset of voices inside a three-or-more voice
 `stack(...)` also offers pulling just the selected voices out into separate
-lanes. These source edits require an update before they change playback.
+lanes. The action is not offered when the score has a syntax error, or when the
+edit would change which lanes play: for example, a soloed lane with one that is
+not, or a named lane when another lane has the same name. These source edits
+require an update before they change playback.
 
 The sliders page in Settings can bind a MIDI knob or controller axis to a
 slider. The keybinds page can bind a button to any studio action, Update and
@@ -1041,8 +1044,9 @@ mappings, and served over LSP `textDocument/formatting` and
 `textDocument/rangeFormatting`) formats the selected line(s), expanding
 best-effort to the enclosing statement or lane root so untouched lanes stay as
 written (select all to format the whole score). Strudel quote semantics (`"..."`
-mini-notation, `'...'` literal strings, and template literals) stay intact, and
-unparseable selections are left unchanged.
+mini-notation, `'...'` literal strings, and template literals) and comments
+stay intact. A score with a syntax error anywhere is left unchanged, and so is
+one whose meaning the result would change.
 
 Settings > General > Formatting controls the everyday options (indent, line
 width, method chain wrapping, blank lines between lanes, and format on save).
