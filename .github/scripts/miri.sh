@@ -63,18 +63,6 @@ MIRIFLAGS="$MIRIFLAGS -Zmiri-many-seeds=0..16" \
     pool::tests::each_posted_job_runs_once_when_the_callback_and_the_workers_race \
     pool::tests::a_worker_that_parks_never_misses_a_post
 
-# PipeWire MIDI, which only Linux compiles: the state that callbacks reach
-# through raw pointers, the registry and buffer parsing, and the output queue
-# between its producer and consumer threads, under 16 thread schedules.
-if [[ "$(uname -s)" == Linux ]]; then
-  miri -p rustel-midi --lib -- pipewire::state::tests \
-    pipewire::registry::tests pipewire::pod::tests pipewire::cycle::tests \
-    pipewire::ring::tests
-  MIRIFLAGS="$MIRIFLAGS -Zmiri-many-seeds=0..16" \
-    miri -p rustel-midi --lib -- \
-      pipewire::ring::tests::a_producer_and_a_consumer_on_two_threads_keep_every_message_whole
-fi
-
 # AVX2 kernels. Miri reports only the CPU features of the build, so this build
 # turns AVX2 on.
 RUSTFLAGS="-C target-feature=+avx2" miri -p rustel-audio --lib -- _kernel:: \

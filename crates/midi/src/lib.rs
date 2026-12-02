@@ -27,9 +27,6 @@ later version.
 #[cfg(feature = "device")]
 pub mod input;
 
-#[cfg(all(feature = "device", target_os = "linux"))]
-pub(crate) mod pipewire;
-
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -261,7 +258,11 @@ impl MidiMessage {
     /// All-notes-off (123) and all-sound-off (120) are here for the same
     /// reason - they are the last thing that can rescue a stuck note.
     pub fn ends_sound(&self) -> bool {
-        ends_sound(self.as_slice())
+        match self.bytes[0] & 0xf0 {
+            0x80 => true,
+            0xb0 => matches!(self.bytes[1], 120 | 123),
+            _ => false,
+        }
     }
 
     fn starts_sound(&self) -> bool {
@@ -280,16 +281,6 @@ impl MidiMessage {
     pub fn stop() -> Self {
         Self::one(0xfc)
     }
-}
-
-/// [`MidiMessage::ends_sound`] for an encoded message.
-pub(crate) fn ends_sound(bytes: &[u8]) -> bool {
-    matches!(bytes, [status, ..] if status & 0xf0 == 0x80) || is_emergency_silence(bytes)
-}
-
-/// Whether the message is an all-sound-off or an all-notes-off.
-pub(crate) fn is_emergency_silence(bytes: &[u8]) -> bool {
-    matches!(bytes, [status, 120 | 123, ..] if status & 0xf0 == 0xb0)
 }
 
 /// `gain * velocity` in 0..1 to a 1-127 velocity.
@@ -533,19 +524,9 @@ pub struct StartedNote {
 pub trait MidiPort: Send {
     fn send(&mut self, bytes: &[u8]) -> Result<(), String>;
 
-    /// Send now, with the queue deadline available to ports that place the
-    /// message themselves.
+    /// Send now, with the queue deadline available to capture ports.
     fn send_scheduled(&mut self, _due: Instant, bytes: &[u8]) -> Result<(), String> {
         self.send(bytes)
-    }
-
-    /// Drop the accepted messages that have not reached the device, except
-    /// those that end a sound. This comes before an emergency silence.
-    fn cancel_queued(&mut self) {}
-
-    /// Accepted messages that the port dropped as late since the last call.
-    fn take_dropped_late(&mut self) -> u64 {
-        0
     }
 }
 
@@ -595,9 +576,6 @@ struct Queue {
     next_expiry_frame: Option<u64>,
     /// The last score notes that started, oldest first.
     started: VecDeque<StartedNote>,
-    /// An emergency silence has replaced the heap, and the port has yet to
-    /// cancel what it holds.
-    cancel_port: bool,
     stopping: bool,
 }
 
@@ -796,29 +774,31 @@ pub(crate) enum PortDirection {
     Input,
 }
 
-/// A listed port. Any client of its backend can open it.
-#[cfg(feature = "device")]
-pub(crate) enum PortHandle<P> {
-    Midir(P),
-    #[cfg(target_os = "linux")]
-    PipeWire(pipewire::PipeWirePort),
-}
-
 /// The ports of one direction, in the order a numeric selector indexes them.
 #[cfg(feature = "device")]
 pub(crate) struct PortList<P> {
-    pub(crate) handles: Vec<PortHandle<P>>,
+    pub(crate) ports: Vec<P>,
     pub(crate) names: Vec<String>,
 }
 
 #[cfg(feature = "device")]
 impl<P> PortList<P> {
+    /// Order the ports that `midir` lists. On Linux, Rustel's own
+    /// connections are left out and the kernel's `Midi Through` loopback
+    /// comes last, so a bare `.midi()` does not land on the loopback.
+    pub(crate) fn new(ports: Vec<(P, String)>) -> Self {
+        #[cfg(target_os = "linux")]
+        let ports = order_linux_ports(ports);
+        let (ports, names) = ports.into_iter().unzip();
+        Self { ports, names }
+    }
+
     /// Take the port that `selector` names, or the first port without one.
     pub(crate) fn select(
         mut self,
         selector: Option<&str>,
         direction: PortDirection,
-    ) -> Result<(PortHandle<P>, String), String> {
+    ) -> Result<(P, String), String> {
         let (kind, none) = match direction {
             PortDirection::Output => ("MIDI port", "no MIDI output ports available"),
             PortDirection::Input => ("MIDI input", "no MIDI input ports available"),
@@ -827,75 +807,13 @@ impl<P> PortList<P> {
             return Err(none.into());
         }
         let index = resolve_port(selector, &self.names, kind)?;
-        Ok((
-            self.handles.swap_remove(index),
-            self.names.swap_remove(index),
-        ))
+        Ok((self.ports.swap_remove(index), self.names.swap_remove(index)))
     }
 }
 
-/// The ports that `midir` does not list. One scan serves both directions.
 #[cfg(all(feature = "device", target_os = "linux"))]
-pub(crate) struct NativePorts(Option<pipewire::Registry>);
-
-#[cfg(all(feature = "device", target_os = "linux"))]
-impl NativePorts {
-    pub(crate) fn scan() -> Self {
-        Self(pipewire::discover())
-    }
-
-    /// Add these ports to `midir`'s. Without an ALSA sequencer, the ports of
-    /// PipeWire's ALSA bridge stand in for it.
-    pub(crate) fn merge<P>(
-        &self,
-        direction: PortDirection,
-        midir: Result<Vec<(P, String)>, String>,
-    ) -> Result<PortList<P>, String> {
-        let visible = |include_bridge| {
-            self.0
-                .as_ref()
-                .map(|registry| registry.visible(direction, include_bridge))
-        };
-        match midir {
-            Ok(ports) => Ok(merge_linux_ports(ports, visible(false).unwrap_or_default())),
-            Err(error) => visible(true)
-                .map(|native| merge_linux_ports(Vec::new(), native))
-                .ok_or(error),
-        }
-    }
-}
-
-/// No other platform has ports that `midir` does not list.
-#[cfg(all(feature = "device", not(target_os = "linux")))]
-pub(crate) struct NativePorts;
-
-#[cfg(all(feature = "device", not(target_os = "linux")))]
-impl NativePorts {
-    pub(crate) fn scan() -> Self {
-        Self
-    }
-
-    pub(crate) fn merge<P>(
-        &self,
-        _direction: PortDirection,
-        midir: Result<Vec<(P, String)>, String>,
-    ) -> Result<PortList<P>, String> {
-        let (handles, names) = midir?
-            .into_iter()
-            .map(|(port, name)| (PortHandle::Midir(port), name))
-            .unzip();
-        Ok(PortList { handles, names })
-    }
-}
-
-/// ALSA devices, then PipeWire ports, then the kernel's `Midi Through`
-/// loopback, so a bare `.midi()` does not land on the loopback.
-#[cfg(all(feature = "device", target_os = "linux"))]
-fn merge_linux_ports<P>(
-    alsa: Vec<(P, String)>,
-    native: Vec<pipewire::PipeWirePort>,
-) -> PortList<P> {
-    let alsa = alsa
+fn order_linux_ports<P>(ports: Vec<(P, String)>) -> Vec<(P, String)> {
+    let mut ports: Vec<_> = ports
         .into_iter()
         .filter(|(_, name)| {
             let name = strip_alsa_addr(name).unwrap_or(name);
@@ -903,36 +821,29 @@ fn merge_linux_ports<P>(
                 .strip_prefix("rustel:")
                 .is_some_and(is_internal_port_name)
         })
-        .map(|(port, name)| (PortHandle::Midir(port), name));
-    let native = native.into_iter().map(|port| {
-        let name = port.name.clone();
-        (PortHandle::PipeWire(port), name)
-    });
-    let mut ports: Vec<_> = alsa.chain(native).collect();
+        .collect();
     ports.sort_by_key(|(_, name)| name.contains("Midi Through:"));
-    let (handles, names) = ports.into_iter().unzip();
-    PortList { handles, names }
+    ports
 }
 
 #[cfg(feature = "device")]
-fn output_ports(native: &NativePorts) -> Result<PortList<midir::MidiOutputPort>, String> {
-    let midir = open_output("rustel").map(|client| {
-        let named = |port| {
-            let name = client.port_name(&port).unwrap_or_else(|_| "?".into());
-            (port, name)
-        };
-        client.ports().into_iter().map(named).collect()
-    });
-    native.merge(PortDirection::Output, midir)
+fn output_ports() -> Result<PortList<midir::MidiOutputPort>, String> {
+    let client = open_output("rustel")?;
+    let named = |port| {
+        let name = client.port_name(&port).unwrap_or_else(|_| "?".into());
+        (port, name)
+    };
+    Ok(PortList::new(
+        client.ports().into_iter().map(named).collect(),
+    ))
 }
 
 /// List the output and the input ports with one scan.
 #[cfg(feature = "device")]
 pub fn port_names() -> (Result<Vec<String>, String>, Result<Vec<String>, String>) {
-    let native = NativePorts::scan();
     (
-        output_ports(&native).map(|ports| ports.names),
-        input::input_ports(&native).map(|ports| ports.names),
+        output_ports().map(|ports| ports.names),
+        input::input_ports().map(|ports| ports.names),
     )
 }
 
@@ -1037,8 +948,6 @@ enum Endpoint {
     /// The label of our ALSA port, and the address it is subscribed to.
     #[cfg(all(feature = "device", target_os = "linux"))]
     Alsa { label: String, address: String },
-    #[cfg(all(feature = "device", target_os = "linux"))]
-    PipeWire(pipewire::Failure),
 }
 
 impl Endpoint {
@@ -1066,8 +975,6 @@ impl Endpoint {
                 .map_or(true, |clients| {
                     alsa_port_is_subscribed(&clients, label, address)
                 }),
-            #[cfg(all(feature = "device", target_os = "linux"))]
-            Self::PipeWire(failure) => failure.get().is_none(),
         }
     }
 }
@@ -1160,7 +1067,7 @@ impl MidiSender {
     /// List the output ports, in the order a numeric `midiport` indexes them.
     #[cfg(feature = "device")]
     pub fn ports() -> Result<Vec<String>, String> {
-        Ok(output_ports(&NativePorts::scan())?.names)
+        Ok(output_ports()?.names)
     }
 
     /// List the INPUT ports, in the order a numeric selector indexes them.
@@ -1197,26 +1104,13 @@ impl MidiSender {
 
     #[cfg(feature = "device")]
     fn open_with_prefix(selector: Option<&str>, port_prefix: &str) -> Result<Self, String> {
-        let (handle, port_name) =
-            output_ports(&NativePorts::scan())?.select(selector, PortDirection::Output)?;
+        let (port, port_name) = output_ports()?.select(selector, PortDirection::Output)?;
         let label = connection_port_name(port_prefix, &port_name);
-        let refused = |error: String| format!("could not open MIDI port \"{port_name}\": {error}");
-        let (connection, endpoint): (Box<dyn MidiPort>, Endpoint) = match handle {
-            PortHandle::Midir(port) => {
-                let connection = open_output("rustel")?
-                    .connect(&port, &label)
-                    .map_err(|error| refused(error.to_string()))?;
-                (Box::new(connection), Endpoint::midir(&port_name, label))
-            }
-            #[cfg(target_os = "linux")]
-            PortHandle::PipeWire(target) => {
-                let output =
-                    pipewire::PipeWireOutput::open(Some(&target), &label).map_err(refused)?;
-                let endpoint = Endpoint::PipeWire(output.failure());
-                (Box::new(output), endpoint)
-            }
-        };
-        let mut sender = Self::try_with_port(connection, port_name)?;
+        let connection = open_output("rustel")?
+            .connect(&port, &label)
+            .map_err(|error| format!("could not open MIDI port \"{port_name}\": {error}"))?;
+        let endpoint = Endpoint::midir(&port_name, label);
+        let mut sender = Self::try_with_port(Box::new(connection), port_name)?;
         sender.endpoint = endpoint;
         Ok(sender)
     }
@@ -1234,23 +1128,11 @@ impl MidiSender {
     #[cfg(all(feature = "device", any(target_os = "linux", target_os = "macos")))]
     pub fn create_virtual(name: &str) -> Result<Self, String> {
         use midir::os::unix::VirtualOutput as _;
-        match open_output("rustel") {
-            Ok(output) => {
-                let connection = output.create_virtual(name).map_err(|error| {
-                    format!("could not create virtual MIDI port \"{name}\": {error}")
-                })?;
-                Self::try_with_port(Box::new(connection), name.to_string())
-            }
-            Err(alsa_err) => {
-                #[cfg(target_os = "linux")]
-                {
-                    if let Ok(pw) = pipewire::PipeWireOutput::open(None, name) {
-                        return Self::try_with_port(Box::new(pw), name.to_string());
-                    }
-                }
-                Err(alsa_err)
-            }
-        }
+        let output = open_output("rustel")?;
+        let connection = output
+            .create_virtual(name)
+            .map_err(|error| format!("could not create virtual MIDI port \"{name}\": {error}"))?;
+        Self::try_with_port(Box::new(connection), name.to_string())
     }
 
     /// Build a sender over any sink. Public so tests can drive the real
@@ -1284,7 +1166,6 @@ impl MidiSender {
                 batches: HashMap::new(),
                 next_expiry_frame: None,
                 started: VecDeque::new(),
-                cancel_port: false,
                 stopping: false,
             }),
             Condvar::new(),
@@ -1319,9 +1200,6 @@ impl MidiSender {
                     let (lock, condvar) = &*queue;
                     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                     loop {
-                        if std::mem::take(&mut guard.cancel_port) {
-                            owned_port.cancel_queued();
-                        }
                         if guard.stopping {
                             // Send only what is already due, which is the
                             // all-notes-off that `Drop` queues, and discard
@@ -1386,7 +1264,6 @@ impl MidiSender {
                         } else {
                             sent.fetch_add(1, Ordering::Relaxed);
                         }
-                        dropped_late.fetch_add(owned_port.take_dropped_late(), Ordering::Relaxed);
                         guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                     }
                 })
@@ -1419,7 +1296,6 @@ impl MidiSender {
                     batches: HashMap::new(),
                     next_expiry_frame: None,
                     started: VecDeque::new(),
-                    cancel_port: false,
                     stopping: true,
                 }),
                 Condvar::new(),
@@ -1727,7 +1603,6 @@ impl MidiSender {
         guard.batches.clear();
         guard.next_expiry_frame = None;
         guard.started.clear();
-        guard.cancel_port = true;
         for channel in 1..=16u8 {
             // CC 123 all-notes-off, then CC 120 all-sound-off for devices that
             // ignore the first.
@@ -1945,7 +1820,7 @@ mod tests {
 
     #[cfg(all(feature = "device", target_os = "linux"))]
     #[test]
-    fn linux_lists_alsa_then_pipewire_then_the_loopback_without_our_connections() {
+    fn linux_lists_devices_then_the_loopback_without_our_connections() {
         let alsa = [
             "Midi Through:Midi Through Port-0 14:0",
             "rustel:rustel-in 130:0",
@@ -1954,26 +1829,14 @@ mod tests {
             "rustel:rustel clock test 135:0",
             "aseqdump:aseqdump 129:0",
         ];
-        let alsa = alsa.iter().map(|name| ((), (*name).to_owned())).collect();
-        let native = |port_id| pipewire::PipeWirePort {
-            node_id: 20,
-            port_id,
-            name: "midi-dump:input".to_owned(),
-        };
-        let list = merge_linux_ports(alsa, vec![native(21), native(22)]);
+        let list = PortList::new(alsa.iter().map(|name| ((), (*name).to_owned())).collect());
         assert_eq!(
             list.names,
             [
                 "rustel:rustel clock test 135:0",
                 "aseqdump:aseqdump 129:0",
-                "midi-dump:input",
-                "midi-dump:input",
                 "Midi Through:Midi Through Port-0 14:0",
             ]
-        );
-        assert!(
-            matches!(&list.handles[3], PortHandle::PipeWire(port) if port.port_id == 22),
-            "two ports of one name are two ports"
         );
     }
 
@@ -2702,37 +2565,6 @@ mod tests {
             .map(|(_, bytes)| bytes.clone())
             .collect::<Vec<_>>();
         assert_eq!(payloads, vec![vec![0xb0, 74, 64]]);
-    }
-
-    #[test]
-    fn a_silence_first_cancels_what_the_port_still_holds() {
-        struct Holding(CapturePort);
-        impl MidiPort for Holding {
-            fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-                self.0.send(bytes)
-            }
-            fn cancel_queued(&mut self) {
-                let _ = self.0.send(b"cancel");
-            }
-            fn take_dropped_late(&mut self) -> u64 {
-                1
-            }
-        }
-        let capture = CapturePort::new();
-        let sender = MidiSender::with_port(Box::new(Holding(capture.clone())), "holding".into());
-        let completion = sender.completion();
-        assert!(sender.send_at(Instant::now(), MidiMessage::note_on(1, 60, 100)));
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while sender.report().dropped_late == 0 {
-            assert!(Instant::now() < deadline, "the port's drop was not counted");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        drop(sender);
-        wait_for_completion(&completion);
-        let sent = capture.messages();
-        assert_eq!(sent[0].1, [0x90, 60, 100]);
-        assert_eq!(sent[1].1, b"cancel");
-        assert_eq!(sent.len(), 34);
     }
 
     #[test]

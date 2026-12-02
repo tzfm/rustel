@@ -19,8 +19,7 @@ rustel-core = { path = "../core" }
 midir = { version = "0.11", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# `access(2)` on the ALSA sequencer device before `midir` opens it, and the
-# dynamic loader and monotonic clock for PipeWire.
+# `access(2)` on the ALSA sequencer device before `midir` opens it.
 libc = "0.2"
 
 [dev-dependencies]

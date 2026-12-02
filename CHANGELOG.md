@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Linux: MIDI input, output and clock work with PipeWire, JACK and Bluetooth MIDI ports. Studio keeps MIDI outputs open between Stop and Play (not on Windows), so patchbay links stay. A device's settings follow it to a new ALSA address.
+- Linux: MIDI lists leave out Rustel's own connections and put `Midi Through` last. Studio keeps MIDI outputs open between Stop and Play (not on Windows), so patchbay links stay. A device's settings follow it to a new ALSA address.
 - Fixed: a full MIDI port name opens that port, not another port whose name contains it.
 
 ## v0.1.12

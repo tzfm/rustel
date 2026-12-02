@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use midir::{MidiInputConnection, MidiInputPort};
 
-use crate::{NativePorts, PortDirection, PortHandle, PortList};
+use crate::{PortDirection, PortList};
 
 /// One decoded message.
 ///
@@ -176,10 +176,10 @@ pub fn decode(bytes: &[u8]) -> Option<MidiEvent> {
     })
 }
 
-/// The one dispatch all listeners share: a modeled packet carries its
+/// The one dispatch both listeners share: a modeled packet carries its
 /// event, and an unmodeled one reaches only a listener that shows raw
 /// bytes, as the packet itself.
-pub(crate) fn dispatch(bytes: &[u8], pass_raw: bool) -> Option<MidiEvent> {
+fn dispatch(bytes: &[u8], pass_raw: bool) -> Option<MidiEvent> {
     match decode(bytes) {
         Some(event) => Some(event),
         None if pass_raw => Some(MidiEvent::Raw),
@@ -199,34 +199,24 @@ pub fn note_name(note: u8) -> String {
     format!("{}{}", NAMES[usize::from(note % 12)], octave)
 }
 
-enum ListenerConnection {
-    Midir {
-        _conn: MidiInputConnection<()>,
-    },
-    #[cfg(target_os = "linux")]
-    PipeWire {
-        _conn: crate::pipewire::PipeWireInput,
-    },
-}
-
 /// An open input port.
 ///
 /// Holding this alive is what keeps the connection open; dropping it closes the
 /// port. The callback runs on the DRIVER's thread, so it must not block.
 pub struct MidiListener {
-    _connection: ListenerConnection,
+    _connection: MidiInputConnection<()>,
     port_name: String,
 }
 
-pub(crate) fn input_ports(native: &NativePorts) -> Result<PortList<MidiInputPort>, String> {
-    let midir = crate::open_input("rustel").map(|client| {
-        let named = |port| {
-            let name = client.port_name(&port).unwrap_or_else(|_| "?".into());
-            (port, name)
-        };
-        client.ports().into_iter().map(named).collect()
-    });
-    native.merge(PortDirection::Input, midir)
+pub(crate) fn input_ports() -> Result<PortList<MidiInputPort>, String> {
+    let client = crate::open_input("rustel")?;
+    let named = |port| {
+        let name = client.port_name(&port).unwrap_or_else(|_| "?".into());
+        (port, name)
+    };
+    Ok(PortList::new(
+        client.ports().into_iter().map(named).collect(),
+    ))
 }
 
 /// One listing of the input ports, which can open several of them.
@@ -234,7 +224,7 @@ pub struct InputPorts(PortList<MidiInputPort>);
 
 impl InputPorts {
     pub fn scan() -> Result<Self, String> {
-        input_ports(&NativePorts::scan()).map(Self)
+        input_ports().map(Self)
     }
 
     /// Open a port for Studio's launch pads and control mappings. `nth` picks
@@ -248,12 +238,12 @@ impl InputPorts {
     where
         F: FnMut(MidiEvent) + Send + 'static,
     {
-        let mut named = (self.0.names.iter().zip(&self.0.handles)).filter(|(n, _)| *n == name);
-        let (_, handle) = named
+        let mut named = (self.0.names.iter().zip(&self.0.ports)).filter(|(n, _)| *n == name);
+        let (_, port) = named
             .nth(nth)
             .ok_or_else(|| format!("MIDI input \"{name}\" not found"))?;
         MidiListener::connect(
-            handle,
+            port,
             name.to_owned(),
             midir::Ignore::All,
             false,
@@ -266,7 +256,7 @@ impl InputPorts {
 impl MidiListener {
     /// List the input ports, in the order a numeric selector indexes them.
     pub fn ports() -> Result<Vec<String>, String> {
-        Ok(input_ports(&NativePorts::scan())?.names)
+        Ok(input_ports()?.names)
     }
 
     /// Open an input by name or index, calling `on_message` for every message.
@@ -343,22 +333,14 @@ impl MidiListener {
         F: FnMut(u64, Instant, MidiEvent, &[u8]) + Send + 'static,
     {
         // Share selector rules with output ports and device authorization.
-        let (handle, port_name) =
-            input_ports(&NativePorts::scan())?.select(selector, PortDirection::Input)?;
-        Self::connect(
-            &handle,
-            port_name,
-            ignore,
-            pass_raw,
-            port_prefix,
-            on_message,
-        )
+        let (port, port_name) = input_ports()?.select(selector, PortDirection::Input)?;
+        Self::connect(&port, port_name, ignore, pass_raw, port_prefix, on_message)
     }
 
     /// Open a listed port. `on_message` gets the backend's own microseconds,
     /// the time of arrival, the event and its bytes.
     fn connect<F>(
-        handle: &PortHandle<MidiInputPort>,
+        port: &MidiInputPort,
         port_name: String,
         ignore: midir::Ignore,
         pass_raw: bool,
@@ -369,30 +351,16 @@ impl MidiListener {
         F: FnMut(u64, Instant, MidiEvent, &[u8]) + Send + 'static,
     {
         let label = crate::connection_port_name(port_prefix, &port_name);
-        let refused = |error: String| format!("could not open MIDI input \"{port_name}\": {error}");
-        let connection = match handle {
-            PortHandle::Midir(port) => {
-                let mut client = crate::open_input("rustel")?;
-                client.ignore(ignore);
-                let receive = move |micros, bytes: &[u8], _: &mut ()| {
-                    if let Some(event) = dispatch(bytes, pass_raw) {
-                        on_message(micros, Instant::now(), event, bytes);
-                    }
-                };
-                let _conn = client
-                    .connect(port, &label, receive, ())
-                    .map_err(|error| refused(error.to_string()))?;
-                ListenerConnection::Midir { _conn }
-            }
-            #[cfg(target_os = "linux")]
-            PortHandle::PipeWire(target) => {
-                let _conn = crate::pipewire::PipeWireInput::open(
-                    target, &label, ignore, pass_raw, on_message,
-                )
-                .map_err(refused)?;
-                ListenerConnection::PipeWire { _conn }
+        let mut client = crate::open_input("rustel")?;
+        client.ignore(ignore);
+        let receive = move |micros, bytes: &[u8], _: &mut ()| {
+            if let Some(event) = dispatch(bytes, pass_raw) {
+                on_message(micros, Instant::now(), event, bytes);
             }
         };
+        let connection = client
+            .connect(port, &label, receive, ())
+            .map_err(|error| format!("could not open MIDI input \"{port_name}\": {error}"))?;
         Ok(Self {
             _connection: connection,
             port_name,
