@@ -178,6 +178,16 @@ impl DirectionGate {
         moved
     }
 
+    /// Whether `port` is equal but for the address to an enabled port that
+    /// is gone. Preferences without the off names cannot tell that device at
+    /// a new address from another equal device, so the first refresh decides.
+    fn may_have_moved(&self, port: &str) -> bool {
+        let base = rustel_midi::strip_alsa_addr(port);
+        (self.enabled.iter()).any(|on| {
+            !self.present.contains(on) && base.is_some() && rustel_midi::strip_alsa_addr(on) == base
+        })
+    }
+
     fn see(&mut self, present: Vec<String>) {
         let off = present.iter().filter(|port| {
             rustel_midi::strip_alsa_addr(port).is_some() && !self.enabled.contains(*port)
@@ -216,6 +226,13 @@ impl MidiEnablement {
                 ..DirectionGate::default()
             };
             gate.see(present);
+            let moved: Vec<String> = (gate.off.iter())
+                .filter(|port| gate.may_have_moved(port))
+                .cloned()
+                .collect();
+            for port in &moved {
+                gate.off.remove(port);
+            }
             gate
         };
         Self {
@@ -2514,6 +2531,19 @@ mod midi_enablement_tests {
 
         assert!(!enabled.toggle(OUT, third));
         assert!(enabled.kept(OUT).is_empty());
+    }
+
+    #[test]
+    fn preferences_without_off_names_follow_a_port_to_its_new_address() {
+        const OUT: MidiDirection = MidiDirection::Out;
+        let (old, new) = ("Synth:MIDI 1 129:0", "Synth:MIDI 1 130:0");
+        let present = inventory(&[new], &[]);
+        let mut enabled = MidiEnablement::from_prefs(Some(&[old.into()]), Some(&[]), &present);
+        let moved = enabled.refresh_present(&present);
+        assert_eq!(moved.outputs, [(old.into(), new.into())]);
+        assert!(enabled.is_enabled(OUT, new));
+        assert!(enabled.allows(OUT, "Synth"));
+        assert!(enabled.kept_off(OUT).is_empty());
     }
 
     #[test]
