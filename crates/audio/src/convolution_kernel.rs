@@ -14,12 +14,12 @@ mod x86;
 
 #[cfg(test)]
 type MultiplyAccumulate = unsafe fn(&mut [Complex<f32>], &[Complex<f32>], &[Complex<f32>]);
-#[cfg(test)]
+#[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
 type MultiplyAccumulate4 =
     unsafe fn(&mut [Complex<f32>], [&[Complex<f32>]; 4], [&[Complex<f32>]; 4]);
-#[cfg(test)]
+#[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
 type UnpackStereo = unsafe fn(&[Complex<f32>], &mut [Complex<f32>], &mut [Complex<f32>]);
-#[cfg(test)]
+#[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
 type PackStereo = unsafe fn(&[Complex<f32>], &[Complex<f32>], &mut [Complex<f32>]);
 type AccumulateSplitAll =
     unsafe fn(&mut [f32], &mut [f32], &[f32], &[f32], usize, usize, usize, usize);
@@ -73,11 +73,11 @@ pub fn selected_convolution_kernel_kind() -> ConvolutionKernelKind {
 pub(crate) struct ConvolutionKernel {
     #[cfg(test)]
     multiply_accumulate: MultiplyAccumulate,
-    #[cfg(test)]
+    #[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
     multiply_accumulate_4: MultiplyAccumulate4,
-    #[cfg(test)]
+    #[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
     unpack_stereo: UnpackStereo,
-    #[cfg(test)]
+    #[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
     pack_stereo: PackStereo,
     accumulate_split_all: AccumulateSplitAll,
     accumulate_stereo_and_pack: AccumulateStereoAndPack,
@@ -90,11 +90,11 @@ impl ConvolutionKernel {
     pub(crate) const PORTABLE: Self = Self {
         #[cfg(test)]
         multiply_accumulate: portable_multiply_accumulate,
-        #[cfg(test)]
+        #[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
         multiply_accumulate_4: portable_multiply_accumulate_4,
-        #[cfg(test)]
+        #[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
         unpack_stereo: portable_unpack_stereo,
-        #[cfg(test)]
+        #[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
         pack_stereo: portable_pack_stereo,
         accumulate_split_all: portable_accumulate_split_all,
         accumulate_stereo_and_pack: portable_accumulate_stereo_and_pack,
@@ -146,7 +146,7 @@ impl ConvolutionKernel {
     /// Accumulate four `(spectrum, partition)` pairs into `accumulator` in exact
     /// pair order `0, 1, 2, 3`, keeping accumulator bins in registers across all
     /// four products.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
     #[inline]
     pub(crate) fn multiply_accumulate_4(
         self,
@@ -163,7 +163,7 @@ impl ConvolutionKernel {
 
     /// Separate `FFT(x_L + i * x_R)` into the lower Hermitian half-spectra
     /// (`N / 2 + 1` bins) of two real signals `x_L` and `x_R`.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
     #[inline]
     pub(crate) fn unpack_stereo(
         self,
@@ -190,7 +190,7 @@ impl ConvolutionKernel {
 
     /// Pack two Hermitian half-spectra `Y_L` and `Y_R` (`N / 2 + 1` bins each)
     /// into one full `N`-bin spectrum `Y_L + i * Y_R`.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
     #[inline]
     pub(crate) fn pack_stereo(
         self,
@@ -386,7 +386,7 @@ unsafe fn portable_multiply_accumulate(
 }
 
 /// Scalar fidelity oracle for four-partition register-blocked accumulation.
-#[cfg(test)]
+#[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
 unsafe fn portable_multiply_accumulate_4(
     accumulator: &mut [Complex<f32>],
     spectra: [&[Complex<f32>]; 4],
@@ -410,8 +410,8 @@ unsafe fn portable_multiply_accumulate_4(
 }
 
 /// Scalar fidelity oracle for stereo-packed spectrum unpacking.
-#[cfg(test)]
-pub(super) unsafe fn portable_unpack_stereo(
+#[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
+unsafe fn portable_unpack_stereo(
     packed: &[Complex<f32>],
     left_out: &mut [Complex<f32>],
     right_out: &mut [Complex<f32>],
@@ -431,8 +431,8 @@ pub(super) unsafe fn portable_unpack_stereo(
 }
 
 /// Scalar fidelity oracle for stereo-packed spectrum packing.
-#[cfg(test)]
-pub(super) unsafe fn portable_pack_stereo(
+#[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
+unsafe fn portable_pack_stereo(
     left_in: &[Complex<f32>],
     right_in: &[Complex<f32>],
     packed: &mut [Complex<f32>],

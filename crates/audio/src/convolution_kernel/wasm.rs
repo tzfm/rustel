@@ -16,8 +16,6 @@ use super::{
     ConvolutionKernel, portable_accumulate_split_all, portable_accumulate_stereo_and_pack,
     portable_pack_stereo_split, portable_unpack_stereo_split,
 };
-#[cfg(test)]
-use super::{portable_pack_stereo, portable_unpack_stereo};
 
 #[cfg(test)]
 const COMPLEX_PER_VECTOR: usize = 2;
@@ -25,43 +23,11 @@ const COMPLEX_PER_VECTOR: usize = 2;
 pub(super) const WASM_SIMD128: ConvolutionKernel = ConvolutionKernel {
     #[cfg(test)]
     multiply_accumulate: wasm_simd128_multiply_accumulate,
-    #[cfg(test)]
-    multiply_accumulate_4: wasm_simd128_multiply_accumulate_4,
-    #[cfg(test)]
-    unpack_stereo: portable_unpack_stereo,
-    #[cfg(test)]
-    pack_stereo: portable_pack_stereo,
     accumulate_split_all: portable_accumulate_split_all,
     accumulate_stereo_and_pack: portable_accumulate_stereo_and_pack,
     unpack_stereo_split: portable_unpack_stereo_split,
     pack_stereo_split: portable_pack_stereo_split,
 };
-
-/// # Safety
-///
-/// The caller must compile with WebAssembly `simd128` enabled.
-#[cfg(test)]
-unsafe fn wasm_simd128_multiply_accumulate_4(
-    accumulator: &mut [Complex<f32>],
-    spectra: [&[Complex<f32>]; 4],
-    partitions: [&[Complex<f32>]; 4],
-) {
-    let len = accumulator
-        .len()
-        .min(spectra[0].len())
-        .min(spectra[1].len())
-        .min(spectra[2].len())
-        .min(spectra[3].len())
-        .min(partitions[0].len())
-        .min(partitions[1].len())
-        .min(partitions[2].len())
-        .min(partitions[3].len());
-    let acc = &mut accumulator[..len];
-    for k in 0..4 {
-        // SAFETY: target feature verified by caller.
-        unsafe { wasm_simd128_multiply_accumulate(acc, &spectra[k][..len], &partitions[k][..len]) };
-    }
-}
 
 /// # Safety
 ///

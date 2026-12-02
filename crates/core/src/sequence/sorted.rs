@@ -3547,7 +3547,7 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
         lb: usize,
         bar_pos: usize,
         before_p0: u32,
-        keys_raw: *const crate::context_keys::Keys,
+        keys_raw: crate::context_keys::RawTrivialKeys,
         layers_ptr: std::ptr::NonNull<crate::sequence::LayersHeader>,
         layer_idx: u16,
     }
@@ -3596,7 +3596,7 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
             lb: 0,
             bar_pos: 0,
             before_p0: 0,
-            keys_raw: std::ptr::null(),
+            keys_raw: None,
             layers_ptr: DUMMY_PTR,
             layer_idx: 0,
         }
@@ -4228,7 +4228,7 @@ fn query_small_grids_kway_direct(
         ticks_pow2: u8,
         loc_base: u32,
         before_p0: u32,
-        keys_raw: *const crate::context_keys::Keys,
+        keys_raw: crate::context_keys::RawTrivialKeys,
         layers_ptr: std::ptr::NonNull<crate::sequence::LayersHeader>,
         layer_idx: u16,
         ord: u8,
@@ -4243,7 +4243,7 @@ fn query_small_grids_kway_direct(
             ticks_pow2: 0,
             loc_base: 0,
             before_p0: 0,
-            keys_raw: std::ptr::null(),
+            keys_raw: None,
             layers_ptr: DUMMY_PTR,
             layer_idx: 0,
             ord: 0,
@@ -4503,7 +4503,7 @@ fn query_small_grids_kway_direct(
         ticks_pow2: u8,
         loc_base: u32,
         before_p0: u32,
-        keys_raw: *const crate::context_keys::Keys,
+        keys_raw: crate::context_keys::RawTrivialKeys,
         layers_ptr: std::ptr::NonNull<crate::sequence::LayersHeader>,
         layer_idx: u16,
         ord: u8,
@@ -4601,7 +4601,7 @@ fn query_small_grids_kway_direct(
             ticks_pow2: 0,
             loc_base: 0,
             before_p0: 0,
-            keys_raw: std::ptr::null(),
+            keys_raw: None,
             layers_ptr: DUMMY_PTR,
             layer_idx: 0,
             ord: 0,
@@ -4866,8 +4866,7 @@ fn query_multi_sorted_with_scratch(
     let mut all_locs_packed = true;
     let mut max_ticks = 0u32;
     let mut layer_keys: [Option<&ContextKeys>; MAX_K] = [None; MAX_K];
-    let mut layer_trivial_keys: [*const crate::context_keys::Keys; MAX_K] =
-        [std::ptr::null(); MAX_K];
+    let mut layer_trivial_keys: [crate::context_keys::RawTrivialKeys; MAX_K] = [None; MAX_K];
     let mut all_keys_empty = true;
     let mut all_keys_trivial = true;
     let mut base_cursor = 0usize;
@@ -6152,7 +6151,7 @@ fn query_multi_sorted_with_scratch(
             step_idx: u16,
             step_len: u16,
             last_turn_end: u16,
-            keys_raw: *const crate::context_keys::Keys,
+            keys_raw: crate::context_keys::RawTrivialKeys,
             turn: i64,
             end_turn: i64,
             period: i64,
@@ -6168,7 +6167,7 @@ fn query_multi_sorted_with_scratch(
             step_idx: 0,
             step_len: 0,
             last_turn_end: 0,
-            keys_raw: std::ptr::null(),
+            keys_raw: None,
             turn: 0,
             end_turn: 0,
             period: 1,
@@ -6463,7 +6462,7 @@ fn query_multi_sorted_with_scratch(
                 step_idx: u16,
                 step_len: u16,
                 last_turn_end: u16,
-                keys_raw: *const crate::context_keys::Keys,
+                keys_raw: crate::context_keys::RawTrivialKeys,
                 turn: i64,
                 end_turn: i64,
                 period: i64,
@@ -6582,7 +6581,7 @@ fn query_multi_sorted_with_scratch(
                 c: &SmallCutCur,
                 value: Value,
                 loc: Locations,
-                keys_raw: *const crate::context_keys::Keys,
+                keys_raw: crate::context_keys::RawTrivialKeys,
             ) -> Hap {
                 // SAFETY: `all_keys_trivial` guarantees `keys_raw` is null or static.
                 let keys = unsafe { ContextKeys::from_raw_trivial(keys_raw) };
@@ -6629,7 +6628,7 @@ fn query_multi_sorted_with_scratch(
                 step_idx: 0,
                 step_len: 0,
                 last_turn_end: 0,
-                keys_raw: std::ptr::null(),
+                keys_raw: None,
                 turn: 0,
                 end_turn: 0,
                 period: 1,

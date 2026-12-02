@@ -17,7 +17,9 @@ later version.
 use crate::{CallbackId, PickLookup, Value};
 use std::cell::RefCell;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::ops::{Deref, DerefMut};
+use std::ptr::NonNull;
 use std::sync::Arc;
 
 /// When a pattern's JavaScript schedule callback runs.
@@ -142,18 +144,22 @@ fn cached_ui_visual_mask(mask: u64) -> Option<&'static Keys> {
     None
 }
 
+/// Copyable raw representation of a copy-trivial [`ContextKeys`] handle
+/// (`None` for empty, or an odd-tagged immortal `&'static Keys`).
+pub(crate) type RawTrivialKeys = Option<NonNull<Keys>>;
+
 /// Compact pointer-sized handle for a hap's [`Keys`]:
-/// - `null`: empty (no keys set)
-/// - `ptr | 1` (odd): immortal `&'static Keys` (zero-atomic clone & drop)
-/// - non-null even `ptr`: owned `Arc::into_raw(Arc<Keys>)`
-pub(crate) struct ContextKeys(*const Keys);
+/// - `None`: empty (no keys set)
+/// - `Some(ptr | 1)` (odd): immortal `&'static Keys` (zero-atomic clone & drop)
+/// - `Some(even ptr)`: owned `Arc::into_raw(Arc<Keys>)`
+pub(crate) struct ContextKeys(Option<NonNull<Keys>>);
 
 const _: () = {
     assert!(std::mem::size_of::<ContextKeys>() == std::mem::size_of::<usize>());
     assert!(std::mem::align_of::<Keys>() >= 2);
 };
 
-// SAFETY: `Keys` is `Send + Sync`; `ContextKeys` holds either null, an immortal
+// SAFETY: `Keys` is `Send + Sync`; `ContextKeys` holds either `None`, an immortal
 // `&'static Keys`, or an owned `Arc<Keys>` pointer.
 unsafe impl Send for ContextKeys {}
 unsafe impl Sync for ContextKeys {}
@@ -168,9 +174,11 @@ impl Default for ContextKeys {
 impl Clone for ContextKeys {
     #[inline(always)]
     fn clone(&self) -> Self {
-        if !self.0.is_null() && (self.0.addr() & 1) == 0 {
+        if let Some(ptr) = self.0
+            && (ptr.addr().get() & 1) == 0
+        {
             // SAFETY: non-null even pointer owns a live `Arc<Keys>` for `&self`.
-            unsafe { Arc::increment_strong_count(self.0) };
+            unsafe { Arc::increment_strong_count(ptr.as_ptr().cast_const()) };
         }
         Self(self.0)
     }
@@ -179,9 +187,11 @@ impl Clone for ContextKeys {
 impl Drop for ContextKeys {
     #[inline(always)]
     fn drop(&mut self) {
-        if !self.0.is_null() && (self.0.addr() & 1) == 0 {
+        if let Some(ptr) = self.0
+            && (ptr.addr().get() & 1) == 0
+        {
             // SAFETY: non-null even pointer owns one strong count from `Arc::into_raw`.
-            unsafe { drop(Arc::from_raw(self.0)) };
+            unsafe { drop(Arc::from_raw(ptr.as_ptr().cast_const())) };
         }
     }
 }
@@ -218,30 +228,30 @@ impl Drop for KeysEditGuard<'_> {
     #[inline(always)]
     fn drop(&mut self) {
         if let Some(arc) = self.arc.take() {
-            self.slot.0 = Arc::into_raw(arc);
+            self.slot.0 = Some(ContextKeys::arc_to_nonnull(arc));
         }
     }
 }
 
 impl ContextKeys {
     /// No key: what a hap holds that nothing gave keys to.
-    pub(crate) const NONE: Self = Self(std::ptr::null());
+    pub(crate) const NONE: Self = Self(None);
 
     #[inline(always)]
     pub(crate) fn is_none(&self) -> bool {
-        self.0.is_null()
+        self.0.is_none()
     }
 
     /// Whether cloning and dropping this handle requires zero atomic traffic
     /// (empty or immortal static entry).
     #[inline(always)]
     pub(crate) fn is_copy_trivial(&self) -> bool {
-        self.0.is_null() || (self.0.addr() & 1) != 0
+        self.0.is_none_or(|p| (p.addr().get() & 1) != 0)
     }
 
     /// Raw representation for a trivial (`is_copy_trivial`) handle.
     #[inline(always)]
-    pub(crate) fn raw_trivial(&self) -> *const Keys {
+    pub(crate) fn raw_trivial(&self) -> RawTrivialKeys {
         debug_assert!(self.is_copy_trivial());
         self.0
     }
@@ -249,11 +259,11 @@ impl ContextKeys {
     /// Reconstruct a trivial handle from [`Self::raw_trivial`].
     ///
     /// # Safety
-    /// `raw` must have been returned by [`Self::raw_trivial`] (either null or a
+    /// `raw` must have been returned by [`Self::raw_trivial`] (either `None` or a
     /// tagged `&'static Keys`).
     #[inline(always)]
-    pub(crate) unsafe fn from_raw_trivial(raw: *const Keys) -> Self {
-        debug_assert!(raw.is_null() || (raw.addr() & 1) != 0);
+    pub(crate) unsafe fn from_raw_trivial(raw: RawTrivialKeys) -> Self {
+        debug_assert!(raw.is_none_or(|p| (p.addr().get() & 1) != 0));
         Self(raw)
     }
 
@@ -269,25 +279,25 @@ impl ContextKeys {
 
     #[inline(always)]
     fn from_static(keys: &'static Keys) -> Self {
-        Self((keys as *const Keys).map_addr(|a| a | 1))
+        const TAG: NonZeroUsize = NonZeroUsize::new(1).unwrap();
+        Self(Some(NonNull::from(keys).map_addr(|a| a | TAG)))
     }
 
     #[inline(always)]
     fn as_ref(&self) -> Option<&Keys> {
-        if self.0.is_null() {
-            None
-        } else if (self.0.addr() & 1) != 0 {
+        let ptr = self.0?;
+        if (ptr.addr().get() & 1) != 0 {
             // SAFETY: odd tagged pointer preserves provenance of an immortal `&'static Keys`.
-            Some(unsafe { &*self.0.map_addr(|a| a & !1) })
+            Some(unsafe { &*ptr.as_ptr().map_addr(|a| a & !1) })
         } else {
             // SAFETY: non-null even pointer came from `Arc::into_raw` and is live for `&self`.
-            Some(unsafe { &*self.0 })
+            Some(unsafe { ptr.as_ref() })
         }
     }
 
     #[inline(always)]
     fn raw_ptr_eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.0, other.0)
+        self.0 == other.0
     }
 }
 
@@ -428,25 +438,32 @@ impl ContextKeys {
     /// `Arc` (returning `None` for empty or already-canonical static entries).
     #[inline]
     pub(crate) fn with_arc<R>(&self, f: impl FnOnce(&Arc<Keys>) -> R) -> Option<R> {
-        if self.0.is_null() || (self.0.addr() & 1) != 0 {
+        let ptr = self.0?;
+        if (ptr.addr().get() & 1) != 0 {
             return None;
         }
         // SAFETY: non-null even pointer owns a live `Arc<Keys>` for `&self`;
         // `ManuallyDrop` borrows it without altering its strong count.
-        let arc = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(self.0) });
+        let arc = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(ptr.as_ptr().cast_const()) });
         Some(f(&arc))
+    }
+
+    #[inline(always)]
+    fn arc_to_nonnull(keys: Arc<Keys>) -> NonNull<Keys> {
+        let raw = Arc::into_raw(keys).cast_mut();
+        debug_assert!((raw.addr() & 1) == 0);
+        // SAFETY: `Arc::into_raw` always returns a non-null pointer.
+        unsafe { NonNull::new_unchecked(raw) }
     }
 
     #[inline]
     pub(crate) fn from_arc(keys: Arc<Keys>) -> Self {
-        let raw = Arc::into_raw(keys);
-        debug_assert!((raw.addr() & 1) == 0);
-        Self(raw)
+        Self(Some(Self::arc_to_nonnull(keys)))
     }
 
     #[inline]
     pub(crate) fn arc_ptr(&self) -> usize {
-        self.0.addr() & !1
+        self.0.map_or(0, |p| p.addr().get() & !1)
     }
 
     #[inline]
@@ -459,7 +476,7 @@ impl ContextKeys {
     /// Whether no key is set, so these share and own nothing.
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_null()
+        self.0.is_none()
     }
 
     /// Whether no live binding, visual bit, or lookup shape is carried here.
@@ -475,15 +492,17 @@ impl ContextKeys {
 
     /// The keys to change, copied first when shared or static.
     pub(crate) fn edit(&mut self) -> KeysEditGuard<'_> {
-        let old = std::mem::replace(&mut self.0, std::ptr::null());
-        let mut arc = if old.is_null() {
-            Arc::new(Keys::default())
-        } else if (old.addr() & 1) != 0 {
-            // SAFETY: odd tagged pointer preserves provenance of an immortal `&'static Keys`.
-            Arc::new(unsafe { &*old.map_addr(|a| a & !1) }.clone())
-        } else {
-            // SAFETY: non-null even pointer transferred ownership of one `Arc<Keys>` count.
-            unsafe { Arc::from_raw(old) }
+        let old = self.0.take();
+        let mut arc = match old {
+            None => Arc::new(Keys::default()),
+            Some(ptr) if (ptr.addr().get() & 1) != 0 => {
+                // SAFETY: odd tagged pointer preserves provenance of an immortal `&'static Keys`.
+                Arc::new(unsafe { &*ptr.as_ptr().map_addr(|a| a & !1) }.clone())
+            }
+            Some(ptr) => {
+                // SAFETY: non-null even pointer transferred ownership of one `Arc<Keys>` count.
+                unsafe { Arc::from_raw(ptr.as_ptr().cast_const()) }
+            }
         };
         let _ = Arc::make_mut(&mut arc);
         KeysEditGuard {
@@ -553,21 +572,20 @@ impl ContextKeys {
         }
         let bit = 1_u64 << slot;
         let single_static = Self::from_static(&UI_VISUAL_SINGLE_KEYS[usize::from(slot)]);
-        let mut local: [Option<(*const Keys, &'a ContextKeys)>; 4] = [None; 4];
+        let mut local: [Option<(NonNull<Keys>, &'a ContextKeys)>; 4] = [None; 4];
         let mut local_next = 0u8;
         for hap in haps {
-            if hap.keys.0.is_null() {
+            let Some(raw_in) = hap.keys.0 else {
                 hap.keys = Self(single_static.0);
                 continue;
-            }
+            };
             let cur = hap.keys.as_ref().expect("non-null context keys");
             if cur.ui_visuals & bit != 0 {
                 continue;
             }
-            let raw_in = hap.keys.0;
             let mut hit: Option<&'a ContextKeys> = None;
             for entry in local.iter().flatten() {
-                if std::ptr::eq(raw_in, entry.0) {
+                if raw_in == entry.0 {
                     hit = Some(entry.1);
                     break;
                 }
@@ -582,23 +600,24 @@ impl ContextKeys {
                 hap.keys = Self::from_static(cached);
                 continue;
             }
-            if (raw_in.addr() & 1) == 0 {
-                let mut arc = unsafe { Arc::from_raw(raw_in) };
+            if (raw_in.addr().get() & 1) == 0 {
+                // SAFETY: non-null even pointer transfers ownership temporarily for unique mutation.
+                let mut arc = unsafe { Arc::from_raw(raw_in.as_ptr().cast_const()) };
                 if let Some(own) = Arc::get_mut(&mut arc) {
                     own.ui_visuals |= bit;
-                    hap.keys.0 = Arc::into_raw(arc);
+                    hap.keys.0 = Some(Self::arc_to_nonnull(arc));
                     continue;
                 }
-                hap.keys.0 = Arc::into_raw(arc);
+                hap.keys.0 = Some(Self::arc_to_nonnull(arc));
             }
             let mut once_hit: Option<&'a ContextKeys> = None;
             for cell in once.iter() {
                 let Some(pair) = cell.get() else {
                     break;
                 };
-                if std::ptr::eq(raw_in, pair.0.0) {
+                if pair.0.0 == Some(raw_in) {
                     let idx = usize::from(local_next & 3);
-                    local[idx] = Some((pair.0.0, &pair.1));
+                    local[idx] = Some((raw_in, &pair.1));
                     local_next = local_next.wrapping_add(1);
                     once_hit = Some(&pair.1);
                     break;
@@ -617,7 +636,7 @@ impl ContextKeys {
         slot_keys: &mut ContextKeys,
         bit: u64,
         once: &'a UiVisualCache,
-        local: &mut [Option<(*const Keys, &'a ContextKeys)>; 4],
+        local: &mut [Option<(NonNull<Keys>, &'a ContextKeys)>; 4],
         local_next: &mut u8,
     ) {
         let cur = slot_keys.as_ref().expect("non-null context keys");
@@ -640,9 +659,11 @@ impl ContextKeys {
             let output = found.clone();
             if let Some(idx) = free_slot {
                 let _ = once[idx].set((slot_keys.clone(), output.clone()));
-                if let Some(pair) = once[idx].get() {
+                if let Some(pair) = once[idx].get()
+                    && let Some(p0) = pair.0.0
+                {
                     let slot_idx = usize::from(*local_next & 3);
-                    local[slot_idx] = Some((pair.0.0, &pair.1));
+                    local[slot_idx] = Some((p0, &pair.1));
                     *local_next = local_next.wrapping_add(1);
                 }
             }
@@ -655,9 +676,11 @@ impl ContextKeys {
         let output = Self::from_arc(Arc::new(next));
         if let Some(idx) = free_slot {
             let _ = once[idx].set((input, output.clone()));
-            if let Some(pair) = once[idx].get() {
+            if let Some(pair) = once[idx].get()
+                && let Some(p0) = pair.0.0
+            {
                 let slot_idx = usize::from(*local_next & 3);
-                local[slot_idx] = Some((pair.0.0, &pair.1));
+                local[slot_idx] = Some((p0, &pair.1));
                 *local_next = local_next.wrapping_add(1);
             }
         }
@@ -790,8 +813,8 @@ impl ContextKeys {
         slider_binding: u64,
         pick_lookup: Option<Arc<PickLookup>>,
     ) -> Self {
-        if first.0.is_null()
-            && second.0.is_null()
+        if first.0.is_none()
+            && second.0.is_none()
             && live_controls == [0; 4]
             && slider_binding == 0
             && pick_lookup.is_none()
@@ -806,8 +829,8 @@ impl ContextKeys {
             return Self::merge(first, second);
         }
         let b = second.get();
-        if first.0.is_null()
-            && !second.0.is_null()
+        if first.0.is_none()
+            && second.0.is_some()
             && b.live_controls == live_controls
             && b.slider_binding == slider_binding
             && same_pick_lookup(&b.pick_lookup, &pick_lookup)

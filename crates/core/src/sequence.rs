@@ -275,7 +275,7 @@ pub struct FastStepSink<'a> {
     locates_alone: bool,
     cut_cycles: bool,
     keys_trivial: bool,
-    keys_raw: *const crate::context_keys::Keys,
+    keys_raw: crate::context_keys::RawTrivialKeys,
     keys: &'a ContextKeys,
     shift: i64,
     span: TimeSpan,
@@ -7910,7 +7910,7 @@ impl Layer {
                 keys_raw: if keys.is_copy_trivial() {
                     keys.raw_trivial()
                 } else {
-                    std::ptr::null()
+                    None
                 },
                 keys,
                 shift,
