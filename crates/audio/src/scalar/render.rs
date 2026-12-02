@@ -4625,10 +4625,7 @@ impl ScalarBackend {
                     let orbit = dmask.trailing_zeros() as usize;
                     dmask &= dmask - 1;
                     let bus = &mut orbit_delays[orbit];
-                    bus.block.input[0][..sub_len].fill(0.0);
-                    bus.block.input[1][..sub_len].fill(0.0);
-                    bus.block.time_mod[..sub_len].fill(0.0);
-                    bus.block.feedback_mod[..sub_len].fill(0.0);
+                    bus.block.clear(sub_len);
                 }
                 if !pending_ducks.is_empty() {
                     let arm_through = start + (sub_start + sub_len) as u64;
@@ -4883,10 +4880,7 @@ impl ScalarBackend {
                 }
                 for bus in orbit_delays.iter_mut() {
                     if bus.active {
-                        bus.block.input[0][..sub_len].fill(0.0);
-                        bus.block.input[1][..sub_len].fill(0.0);
-                        bus.block.time_mod[..sub_len].fill(0.0);
-                        bus.block.feedback_mod[..sub_len].fill(0.0);
+                        bus.block.clear(sub_len);
                     }
                 }
                 let mut buses = effect_buses;
@@ -6815,14 +6809,20 @@ impl ScalarBackend {
                                     }
                                     // A voice that sends to the delay of its
                                     // chain moves that delay.
-                                    if let Some(line) = chain_delay_of(chain_rooms, v) {
-                                        line.block.time_mod[i] += mod_adds.delay_time;
-                                        line.block.feedback_mod[i] += mod_adds.delay_feedback;
-                                    } else {
-                                        let bus = &mut orbit_delays[v.orbit];
-                                        if bus.active {
-                                            bus.block.time_mod[i] += mod_adds.delay_time;
-                                            bus.block.feedback_mod[i] += mod_adds.delay_feedback;
+                                    if mod_adds.delay_time != 0.0 || mod_adds.delay_feedback != 0.0
+                                    {
+                                        if let Some(line) = chain_delay_of(chain_rooms, v) {
+                                            line.block.time_mod[i] += mod_adds.delay_time;
+                                            line.block.feedback_mod[i] += mod_adds.delay_feedback;
+                                            line.block.modulated = true;
+                                        } else {
+                                            let bus = &mut orbit_delays[v.orbit];
+                                            if bus.active {
+                                                bus.block.time_mod[i] += mod_adds.delay_time;
+                                                bus.block.feedback_mod[i] +=
+                                                    mod_adds.delay_feedback;
+                                                bus.block.modulated = true;
+                                            }
                                         }
                                     }
                                 }

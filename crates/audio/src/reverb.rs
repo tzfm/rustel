@@ -32,7 +32,7 @@ use rustfft::num_complex::Complex;
 use rustfft::{FftDirection, algorithm::Radix4};
 
 use crate::DspDispatch;
-use crate::convolution_kernel::ConvolutionKernel;
+use crate::convolution_kernel::{ConvolutionKernel, split_row_stride};
 
 #[cfg(not(target_arch = "wasm32"))]
 struct CachedFftPlans {
@@ -144,22 +144,6 @@ pub struct IrParams {
 /// callback's multiply-accumulate cost) grows linearly with the tail.
 pub const MAX_REVERB_SECONDS: f32 = 10.0;
 
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E3779B97F4A7C15);
-    let mut z = *state;
-    z ^= z >> 30;
-    z = z.wrapping_mul(0xBF58476D1CE4E5B9);
-    z ^= z >> 27;
-    z = z.wrapping_mul(0x94D049BB133111EB);
-    z ^= z >> 31;
-    z
-}
-
-/// Uniform noise in [-1, 1) on the deterministic stream.
-fn noise_sample(state: &mut u64) -> f32 {
-    ((splitmix64(state) >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
-}
-
 /// One lowpass biquad in Direct Form 1, coefficients recomputed every
 /// sample - how Web Audio runs a biquad whose frequency is under a linear
 /// ramp, which the IR's gradual lowpass is.
@@ -243,76 +227,736 @@ impl RampedLowpass {
     }
 }
 
+#[inline]
+fn mix_splitmix64(mut z: u64) -> f32 {
+    z ^= z >> 30;
+    z = z.wrapping_mul(0xBF58476D1CE4E5B9);
+    z ^= z >> 27;
+    z = z.wrapping_mul(0x94D049BB133111EB);
+    z ^= z >> 31;
+    ((z >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+}
+
+const SPLITMIX_INC: u64 = 0x9E3779B97F4A7C15;
+
 /// Generate raw decayed + faded noise for one IR channel.
+#[cfg(test)]
 fn generate_noise_channel(
     total_frames: usize,
     fade_frames: usize,
     decay_base: f64,
     noise: &mut u64,
 ) -> Vec<f32> {
-    let mut channel: Vec<f32> = Vec::with_capacity(total_frames);
+    let mut channel = vec![0.0f32; total_frames];
     let mut envelope = 1.0f64;
-    for _ in 0..total_frames {
-        channel.push((f64::from(noise_sample(noise)) * envelope) as f32);
-        envelope *= decay_base;
-    }
+    let mut state = *noise;
     let fade_len = fade_frames.min(total_frames);
     let fade_f32 = fade_frames as f32;
-    for (j, value) in channel.iter_mut().enumerate().take(fade_len) {
-        *value *= j as f32 / fade_f32;
+    for (j, slot) in channel[..fade_len].iter_mut().enumerate() {
+        state = state.wrapping_add(SPLITMIX_INC);
+        let value = (f64::from(mix_splitmix64(state)) * envelope) as f32;
+        *slot = value * (j as f32 / fade_f32);
+        envelope *= decay_base;
     }
+    let rest = &mut channel[fade_len..];
+    let (chunks, remainder) = rest.as_chunks_mut::<4>();
+    for chunk in chunks {
+        let s0 = state.wrapping_add(SPLITMIX_INC);
+        let s1 = s0.wrapping_add(SPLITMIX_INC);
+        let s2 = s1.wrapping_add(SPLITMIX_INC);
+        let s3 = s2.wrapping_add(SPLITMIX_INC);
+        state = s3;
+        let n0 = mix_splitmix64(s0);
+        let n1 = mix_splitmix64(s1);
+        let n2 = mix_splitmix64(s2);
+        let n3 = mix_splitmix64(s3);
+        let e0 = envelope;
+        let e1 = e0 * decay_base;
+        let e2 = e1 * decay_base;
+        let e3 = e2 * decay_base;
+        envelope = e3 * decay_base;
+        chunk[0] = (f64::from(n0) * e0) as f32;
+        chunk[1] = (f64::from(n1) * e1) as f32;
+        chunk[2] = (f64::from(n2) * e2) as f32;
+        chunk[3] = (f64::from(n3) * e3) as f32;
+    }
+    for slot in remainder {
+        state = state.wrapping_add(SPLITMIX_INC);
+        *slot = (f64::from(mix_splitmix64(state)) * envelope) as f32;
+        envelope *= decay_base;
+    }
+    *noise = state;
     channel
 }
 
-/// Both channels of the generated impulse response, sharing one ramped-lowpass
-/// coefficient evaluation per frame while preserving the exact sequential noise
-/// stream and bit-identical per-channel filtering.
-fn generate_stereo_channels(
+/// Fused stereo IR noise synthesis, gradual AVX2 lowpass filtering (no FMA),
+/// and 4-lane RMS sum-of-squares in a single pass. Eliminates intermediate
+/// noise buffers and duplicate decay-envelope evaluation while staying
+/// bit-identical to two scalar [`generate_channel`] passes plus
+/// [`sum_squares_f64`].
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn generate_and_lowpass_avx2(
+    left: &mut [std::mem::MaybeUninit<f32>],
+    right: &mut [std::mem::MaybeUninit<f32>],
+    fade_len: usize,
+    fade_f32: f32,
+    decay_base: f64,
+    mut state_l: u64,
+    mut state_r: u64,
+    ramp_end: usize,
+    lp_start: f64,
+    lp_end: f64,
+    inv_nyquist: f64,
+    inv_2res: f64,
+    inv_sr: f64,
+    inv_decay: f64,
+) -> f64 {
+    use std::arch::x86_64::{
+        _CMP_GT_OQ, _CMP_LE_OQ, _CMP_LT_OQ, _mm_add_pd, _mm_cvtpd_ps, _mm_cvtps_pd, _mm_cvtss_f32,
+        _mm_mul_pd, _mm_set_pd, _mm_set1_pd, _mm_setzero_pd, _mm_shuffle_ps, _mm_storeu_pd,
+        _mm_sub_pd, _mm_unpackhi_pd, _mm_unpacklo_pd, _mm256_add_pd, _mm256_and_pd,
+        _mm256_blendv_pd, _mm256_castpd256_pd128, _mm256_cmp_pd, _mm256_div_pd,
+        _mm256_extractf128_pd, _mm256_max_pd, _mm256_min_pd, _mm256_movemask_pd, _mm256_mul_pd,
+        _mm256_set1_pd, _mm256_setr_pd, _mm256_sub_pd,
+    };
+
+    let total_frames = left.len();
+    let mut x1 = _mm_setzero_pd();
+    let mut x2 = _mm_setzero_pd();
+    let mut y1 = _mm_setzero_pd();
+    let mut y2 = _mm_setzero_pd();
+    let mut sq0 = _mm_setzero_pd();
+    let mut sq1 = _mm_setzero_pd();
+    let mut sq2 = _mm_setzero_pd();
+    let mut sq3 = _mm_setzero_pd();
+    let mut envelope = 1.0f64;
+
+    macro_rules! step_stereo_sample {
+        ($idx:expr, $xl:expr, $xr:expr, $b0:expr, $b1:expr, $b2:expr, $a1:expr, $a2:expr, $sq:ident) => {{
+            let x = _mm_set_pd(f64::from($xr), f64::from($xl));
+            let y = _mm_sub_pd(
+                _mm_sub_pd(
+                    _mm_add_pd(
+                        _mm_add_pd(_mm_mul_pd($b0, x), _mm_mul_pd($b1, x1)),
+                        _mm_mul_pd($b2, x2),
+                    ),
+                    _mm_mul_pd($a1, y1),
+                ),
+                _mm_mul_pd($a2, y2),
+            );
+            x2 = x1;
+            x1 = x;
+            y2 = y1;
+            y1 = y;
+            let f = _mm_cvtpd_ps(y);
+            left[$idx].write(_mm_cvtss_f32(f));
+            right[$idx].write(_mm_cvtss_f32(_mm_shuffle_ps::<1>(f, f)));
+            let yf = _mm_cvtps_pd(f);
+            $sq = _mm_add_pd($sq, _mm_mul_pd(yf, yf));
+        }};
+    }
+
+    const TILE: usize = 256;
+    let mut tmp_l = [0.0f32; TILE];
+    let mut tmp_r = [0.0f32; TILE];
+
+    let mut fill_tile = |base: usize, dst_l: &mut [f32], dst_r: &mut [f32]| {
+        let len = dst_l.len();
+        let mut i = 0usize;
+        while i < len && base + i < fade_len {
+            state_l = state_l.wrapping_add(SPLITMIX_INC);
+            state_r = state_r.wrapping_add(SPLITMIX_INC);
+            let s = (base + i) as f32 / fade_f32;
+            dst_l[i] = ((f64::from(mix_splitmix64(state_l)) * envelope) as f32) * s;
+            dst_r[i] = ((f64::from(mix_splitmix64(state_r)) * envelope) as f32) * s;
+            envelope *= decay_base;
+            i += 1;
+        }
+        while i + 4 <= len {
+            let sl0 = state_l.wrapping_add(SPLITMIX_INC);
+            let sl1 = sl0.wrapping_add(SPLITMIX_INC);
+            let sl2 = sl1.wrapping_add(SPLITMIX_INC);
+            let sl3 = sl2.wrapping_add(SPLITMIX_INC);
+            state_l = sl3;
+            let sr0 = state_r.wrapping_add(SPLITMIX_INC);
+            let sr1 = sr0.wrapping_add(SPLITMIX_INC);
+            let sr2 = sr1.wrapping_add(SPLITMIX_INC);
+            let sr3 = sr2.wrapping_add(SPLITMIX_INC);
+            state_r = sr3;
+            let e0 = envelope;
+            let e1 = e0 * decay_base;
+            let e2 = e1 * decay_base;
+            let e3 = e2 * decay_base;
+            envelope = e3 * decay_base;
+            dst_l[i] = (f64::from(mix_splitmix64(sl0)) * e0) as f32;
+            dst_l[i + 1] = (f64::from(mix_splitmix64(sl1)) * e1) as f32;
+            dst_l[i + 2] = (f64::from(mix_splitmix64(sl2)) * e2) as f32;
+            dst_l[i + 3] = (f64::from(mix_splitmix64(sl3)) * e3) as f32;
+            dst_r[i] = (f64::from(mix_splitmix64(sr0)) * e0) as f32;
+            dst_r[i + 1] = (f64::from(mix_splitmix64(sr1)) * e1) as f32;
+            dst_r[i + 2] = (f64::from(mix_splitmix64(sr2)) * e2) as f32;
+            dst_r[i + 3] = (f64::from(mix_splitmix64(sr3)) * e3) as f32;
+            i += 4;
+        }
+        while i < len {
+            state_l = state_l.wrapping_add(SPLITMIX_INC);
+            state_r = state_r.wrapping_add(SPLITMIX_INC);
+            dst_l[i] = (f64::from(mix_splitmix64(state_l)) * envelope) as f32;
+            dst_r[i] = (f64::from(mix_splitmix64(state_r)) * envelope) as f32;
+            envelope *= decay_base;
+            i += 1;
+        }
+    };
+
+    let mut j = 0usize;
+    if ramp_end > 0 && lp_start != lp_end {
+        let lp_span = lp_end - lp_start;
+        let zero = _mm256_set1_pd(0.0);
+        let one = _mm256_set1_pd(1.0);
+        let neg_one = _mm256_set1_pd(-1.0);
+        let half = _mm256_set1_pd(0.5);
+        let quarter = _mm256_set1_pd(0.25);
+        let two = _mm256_set1_pd(2.0);
+        let neg_two = _mm256_set1_pd(-2.0);
+        let pi = _mm256_set1_pd(std::f64::consts::PI);
+
+        let lp_start_v = _mm256_set1_pd(lp_start);
+        let lp_span_v = _mm256_set1_pd(lp_span);
+        let inv_sr_v = _mm256_set1_pd(inv_sr);
+        let inv_decay_v = _mm256_set1_pd(inv_decay);
+        let inv_nyquist_v = _mm256_set1_pd(inv_nyquist);
+        let inv_2res_v = _mm256_set1_pd(inv_2res);
+
+        let s1 = _mm256_set1_pd(-1.0 / 6.0);
+        let s2 = _mm256_set1_pd(1.0 / 120.0);
+        let s3 = _mm256_set1_pd(-1.0 / 5_040.0);
+        let s4 = _mm256_set1_pd(1.0 / 362_880.0);
+        let s5 = _mm256_set1_pd(-1.0 / 39_916_800.0);
+        let s6 = _mm256_set1_pd(1.0 / 6_227_020_800.0);
+        let s7 = _mm256_set1_pd(-1.0 / 1_307_674_368_000.0);
+
+        let c1 = _mm256_set1_pd(-0.5);
+        let c2 = _mm256_set1_pd(1.0 / 24.0);
+        let c3 = _mm256_set1_pd(-1.0 / 720.0);
+        let c4 = _mm256_set1_pd(1.0 / 40_320.0);
+        let c5 = _mm256_set1_pd(-1.0 / 3_628_800.0);
+        let c6 = _mm256_set1_pd(1.0 / 479_001_600.0);
+        let c7 = _mm256_set1_pd(-1.0 / 87_178_291_200.0);
+
+        let mut scalar_fallback = RampedLowpass::new();
+        while j < ramp_end {
+            let chunk = (ramp_end - j).min(TILE);
+            fill_tile(j, &mut tmp_l[..chunk], &mut tmp_r[..chunk]);
+            let mut k_tile = 0usize;
+            while k_tile + 4 <= chunk {
+                let idx = j + k_tile;
+                let jf = idx as f64;
+                let jv = _mm256_setr_pd(jf, jf + 1.0, jf + 2.0, jf + 3.0);
+                let t = _mm256_mul_pd(jv, inv_sr_v);
+                let freq_hz = _mm256_add_pd(
+                    lp_start_v,
+                    _mm256_mul_pd(lp_span_v, _mm256_mul_pd(t, inv_decay_v)),
+                );
+                let freq = _mm256_min_pd(
+                    one,
+                    _mm256_max_pd(zero, _mm256_mul_pd(freq_hz, inv_nyquist_v)),
+                );
+                let gt0 = _mm256_cmp_pd::<_CMP_GT_OQ>(freq, zero);
+                let lt1 = _mm256_cmp_pd::<_CMP_LT_OQ>(freq, one);
+                if _mm256_movemask_pd(_mm256_and_pd(gt0, lt1)) == 0xF {
+                    let le_half = _mm256_cmp_pd::<_CMP_LE_OQ>(freq, half);
+                    let g = _mm256_blendv_pd(_mm256_sub_pd(one, freq), freq, le_half);
+                    let cos_sign = _mm256_blendv_pd(neg_one, one, le_half);
+                    let le_quarter = _mm256_cmp_pd::<_CMP_LE_OQ>(g, quarter);
+                    let u = _mm256_blendv_pd(_mm256_sub_pd(half, g), g, le_quarter);
+                    let x = _mm256_mul_pd(pi, u);
+                    let x2 = _mm256_mul_pd(x, x);
+
+                    let mut ps = _mm256_add_pd(s6, _mm256_mul_pd(x2, s7));
+                    ps = _mm256_add_pd(s5, _mm256_mul_pd(x2, ps));
+                    ps = _mm256_add_pd(s4, _mm256_mul_pd(x2, ps));
+                    ps = _mm256_add_pd(s3, _mm256_mul_pd(x2, ps));
+                    ps = _mm256_add_pd(s2, _mm256_mul_pd(x2, ps));
+                    ps = _mm256_add_pd(s1, _mm256_mul_pd(x2, ps));
+                    let s = _mm256_mul_pd(x, _mm256_add_pd(one, _mm256_mul_pd(x2, ps)));
+
+                    let mut pc = _mm256_add_pd(c6, _mm256_mul_pd(x2, c7));
+                    pc = _mm256_add_pd(c5, _mm256_mul_pd(x2, pc));
+                    pc = _mm256_add_pd(c4, _mm256_mul_pd(x2, pc));
+                    pc = _mm256_add_pd(c3, _mm256_mul_pd(x2, pc));
+                    pc = _mm256_add_pd(c2, _mm256_mul_pd(x2, pc));
+                    pc = _mm256_add_pd(c1, _mm256_mul_pd(x2, pc));
+                    let c = _mm256_add_pd(one, _mm256_mul_pd(x2, pc));
+
+                    let sine = _mm256_blendv_pd(c, s, le_quarter);
+                    let cos_raw = _mm256_blendv_pd(s, c, le_quarter);
+                    let cosine = _mm256_mul_pd(cos_sign, cos_raw);
+
+                    let alpha = _mm256_mul_pd(sine, inv_2res_v);
+                    let beta = _mm256_mul_pd(_mm256_sub_pd(one, cosine), half);
+                    let inv_a0 = _mm256_div_pd(one, _mm256_add_pd(one, alpha));
+                    let b0 = _mm256_mul_pd(beta, inv_a0);
+                    let b1 = _mm256_mul_pd(_mm256_mul_pd(two, beta), inv_a0);
+                    let a1 = _mm256_mul_pd(_mm256_mul_pd(neg_two, cosine), inv_a0);
+                    let a2 = _mm256_mul_pd(_mm256_sub_pd(one, alpha), inv_a0);
+
+                    let b0_lo = _mm256_castpd256_pd128(b0);
+                    let b0_hi = _mm256_extractf128_pd::<1>(b0);
+                    let b1_lo = _mm256_castpd256_pd128(b1);
+                    let b1_hi = _mm256_extractf128_pd::<1>(b1);
+                    let a1_lo = _mm256_castpd256_pd128(a1);
+                    let a1_hi = _mm256_extractf128_pd::<1>(a1);
+                    let a2_lo = _mm256_castpd256_pd128(a2);
+                    let a2_hi = _mm256_extractf128_pd::<1>(a2);
+
+                    let b0_0 = _mm_unpacklo_pd(b0_lo, b0_lo);
+                    step_stereo_sample!(
+                        idx,
+                        tmp_l[k_tile],
+                        tmp_r[k_tile],
+                        b0_0,
+                        _mm_unpacklo_pd(b1_lo, b1_lo),
+                        b0_0,
+                        _mm_unpacklo_pd(a1_lo, a1_lo),
+                        _mm_unpacklo_pd(a2_lo, a2_lo),
+                        sq0
+                    );
+                    let b0_1 = _mm_unpackhi_pd(b0_lo, b0_lo);
+                    step_stereo_sample!(
+                        idx + 1,
+                        tmp_l[k_tile + 1],
+                        tmp_r[k_tile + 1],
+                        b0_1,
+                        _mm_unpackhi_pd(b1_lo, b1_lo),
+                        b0_1,
+                        _mm_unpackhi_pd(a1_lo, a1_lo),
+                        _mm_unpackhi_pd(a2_lo, a2_lo),
+                        sq1
+                    );
+                    let b0_2 = _mm_unpacklo_pd(b0_hi, b0_hi);
+                    step_stereo_sample!(
+                        idx + 2,
+                        tmp_l[k_tile + 2],
+                        tmp_r[k_tile + 2],
+                        b0_2,
+                        _mm_unpacklo_pd(b1_hi, b1_hi),
+                        b0_2,
+                        _mm_unpacklo_pd(a1_hi, a1_hi),
+                        _mm_unpacklo_pd(a2_hi, a2_hi),
+                        sq2
+                    );
+                    let b0_3 = _mm_unpackhi_pd(b0_hi, b0_hi);
+                    step_stereo_sample!(
+                        idx + 3,
+                        tmp_l[k_tile + 3],
+                        tmp_r[k_tile + 3],
+                        b0_3,
+                        _mm_unpackhi_pd(b1_hi, b1_hi),
+                        b0_3,
+                        _mm_unpackhi_pd(a1_hi, a1_hi),
+                        _mm_unpackhi_pd(a2_hi, a2_hi),
+                        sq3
+                    );
+                } else {
+                    for k in 0..4 {
+                        let t = (idx + k) as f64 * inv_sr;
+                        let frequency = lp_start + lp_span * (t * inv_decay);
+                        scalar_fallback.update_coefficients(frequency, inv_nyquist, inv_2res);
+                        let b0v = _mm_set1_pd(scalar_fallback.b0);
+                        let b1v = _mm_set1_pd(scalar_fallback.b1);
+                        let b2v = _mm_set1_pd(scalar_fallback.b2);
+                        let a1v = _mm_set1_pd(scalar_fallback.a1);
+                        let a2v = _mm_set1_pd(scalar_fallback.a2);
+                        let xl = tmp_l[k_tile + k];
+                        let xr = tmp_r[k_tile + k];
+                        match k {
+                            0 => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq0),
+                            1 => {
+                                step_stereo_sample!(idx + 1, xl, xr, b0v, b1v, b2v, a1v, a2v, sq1)
+                            }
+                            2 => {
+                                step_stereo_sample!(idx + 2, xl, xr, b0v, b1v, b2v, a1v, a2v, sq2)
+                            }
+                            _ => {
+                                step_stereo_sample!(idx + 3, xl, xr, b0v, b1v, b2v, a1v, a2v, sq3)
+                            }
+                        }
+                    }
+                }
+                k_tile += 4;
+            }
+            while k_tile < chunk {
+                let idx = j + k_tile;
+                let t = idx as f64 * inv_sr;
+                let frequency = lp_start + lp_span * (t * inv_decay);
+                scalar_fallback.update_coefficients(frequency, inv_nyquist, inv_2res);
+                let b0v = _mm_set1_pd(scalar_fallback.b0);
+                let b1v = _mm_set1_pd(scalar_fallback.b1);
+                let b2v = _mm_set1_pd(scalar_fallback.b2);
+                let a1v = _mm_set1_pd(scalar_fallback.a1);
+                let a2v = _mm_set1_pd(scalar_fallback.a2);
+                let xl = tmp_l[k_tile];
+                let xr = tmp_r[k_tile];
+                match idx & 3 {
+                    0 => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq0),
+                    1 => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq1),
+                    2 => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq2),
+                    _ => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq3),
+                }
+                k_tile += 1;
+            }
+            j += chunk;
+        }
+    }
+
+    if j < total_frames {
+        let mut tail_coeff = RampedLowpass::new();
+        tail_coeff.update_coefficients(lp_end, inv_nyquist, inv_2res);
+        let b0v = _mm_set1_pd(tail_coeff.b0);
+        let b1v = _mm_set1_pd(tail_coeff.b1);
+        let b2v = _mm_set1_pd(tail_coeff.b2);
+        let a1v = _mm_set1_pd(tail_coeff.a1);
+        let a2v = _mm_set1_pd(tail_coeff.a2);
+        while j < total_frames {
+            let chunk = (total_frames - j).min(TILE);
+            fill_tile(j, &mut tmp_l[..chunk], &mut tmp_r[..chunk]);
+            let mut k_tile = 0usize;
+            while k_tile < chunk && ((j + k_tile) & 3) != 0 {
+                let idx = j + k_tile;
+                let xl = tmp_l[k_tile];
+                let xr = tmp_r[k_tile];
+                match idx & 3 {
+                    1 => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq1),
+                    2 => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq2),
+                    _ => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq3),
+                }
+                k_tile += 1;
+            }
+            while k_tile + 4 <= chunk {
+                let idx = j + k_tile;
+                step_stereo_sample!(
+                    idx,
+                    tmp_l[k_tile],
+                    tmp_r[k_tile],
+                    b0v,
+                    b1v,
+                    b2v,
+                    a1v,
+                    a2v,
+                    sq0
+                );
+                step_stereo_sample!(
+                    idx + 1,
+                    tmp_l[k_tile + 1],
+                    tmp_r[k_tile + 1],
+                    b0v,
+                    b1v,
+                    b2v,
+                    a1v,
+                    a2v,
+                    sq1
+                );
+                step_stereo_sample!(
+                    idx + 2,
+                    tmp_l[k_tile + 2],
+                    tmp_r[k_tile + 2],
+                    b0v,
+                    b1v,
+                    b2v,
+                    a1v,
+                    a2v,
+                    sq2
+                );
+                step_stereo_sample!(
+                    idx + 3,
+                    tmp_l[k_tile + 3],
+                    tmp_r[k_tile + 3],
+                    b0v,
+                    b1v,
+                    b2v,
+                    a1v,
+                    a2v,
+                    sq3
+                );
+                k_tile += 4;
+            }
+            while k_tile < chunk {
+                let idx = j + k_tile;
+                let xl = tmp_l[k_tile];
+                let xr = tmp_r[k_tile];
+                match idx & 3 {
+                    0 => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq0),
+                    1 => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq1),
+                    2 => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq2),
+                    _ => step_stereo_sample!(idx, xl, xr, b0v, b1v, b2v, a1v, a2v, sq3),
+                }
+                k_tile += 1;
+            }
+            j += chunk;
+        }
+    }
+
+    let sum_pair = _mm_add_pd(_mm_add_pd(sq0, sq1), _mm_add_pd(sq2, sq3));
+    let mut lanes = [0.0f64; 2];
+    // SAFETY: `lanes` is a 2-element `f64` array valid for 16-byte unaligned store.
+    unsafe { _mm_storeu_pd(lanes.as_mut_ptr(), sum_pair) };
+    lanes[0] + lanes[1]
+}
+
+/// Both channels of the generated impulse response plus the 4-lane sum of
+/// squared samples across both channels, sharing one decay envelope and one
+/// ramped-lowpass coefficient evaluation per frame while preserving the exact
+/// sequential noise stream and bit-identical per-channel filtering.
+fn generate_stereo_channels_and_norm(
     sample_rate: u32,
     params: ReverbParams,
     noise: &mut u64,
-) -> (Vec<f32>, Vec<f32>) {
+) -> (Vec<f32>, Vec<f32>, f64) {
     let sr = f64::from(sample_rate);
     let decay_time = f64::from(params.size_secs.clamp(0.001, MAX_REVERB_SECONDS));
     let total_time = decay_time * 1.5;
     let decay_frames = (decay_time * sr).round().max(1.0);
     let total_frames = (total_time * sr).round() as usize;
     let fade_frames = (f64::from(params.fade_secs.max(0.0)) * sr).round() as usize;
+    let fade_len = fade_frames.min(total_frames);
+    let fade_f32 = fade_frames as f32;
     // 60 dB is a factor of 1000 in amplitude.
     let decay_base = (1.0f64 / 1000.0).powf(1.0 / decay_frames);
 
-    // Draw left then right in order, matching `generate_channel` twice.
-    let mut left = generate_noise_channel(total_frames, fade_frames, decay_base, noise);
-    let mut right = generate_noise_channel(total_frames, fade_frames, decay_base, noise);
+    // SplitMix64 has O(1) jump-ahead so left and right stream together while
+    // matching drawing `left` completely then `right` completely.
+    let state_l = *noise;
+    let state_r = state_l.wrapping_add((total_frames as u64).wrapping_mul(SPLITMIX_INC));
+    *noise = state_r.wrapping_add((total_frames as u64).wrapping_mul(SPLITMIX_INC));
+
+    let mut left: Vec<f32> = Vec::with_capacity(total_frames);
+    let mut right: Vec<f32> = Vec::with_capacity(total_frames);
+    let left_dst = &mut left.spare_capacity_mut()[..total_frames];
+    let right_dst = &mut right.spare_capacity_mut()[..total_frames];
 
     // applyGradualLowpass: skipped entirely when lpFreqStart is 0.
-    if params.lp_start_hz != 0.0 {
+    let sum_sq = if params.lp_start_hz != 0.0 {
         let lp_start = f64::from(params.lp_start_hz).min(sr / 2.0);
         let lp_end = f64::from(params.lp_end_hz).min(sr / 2.0);
         let inv_nyquist = 2.0 / sr;
         let inv_2res = 0.5 / 10.0f64.powf(0.0001 / 20.0);
         let inv_sr = 1.0 / sr;
         let inv_decay = 1.0 / decay_time;
-        let mut left_filter = RampedLowpass::new();
-        let mut right_filter = RampedLowpass::new();
-        for (j, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
-            let t = j as f64 * inv_sr;
-            let frequency = if t >= decay_time {
-                lp_end
-            } else {
-                lp_start + (lp_end - lp_start) * (t * inv_decay)
-            };
-            left_filter.update_coefficients(frequency, inv_nyquist, inv_2res);
-            right_filter.b0 = left_filter.b0;
-            right_filter.b1 = left_filter.b1;
-            right_filter.b2 = left_filter.b2;
-            right_filter.a1 = left_filter.a1;
-            right_filter.a2 = left_filter.a2;
-            *l = left_filter.step(f64::from(*l)) as f32;
-            *r = right_filter.step(f64::from(*r)) as f32;
+
+        let mut ramp_end = (decay_frames as usize).min(total_frames);
+        while ramp_end > 0 && ((ramp_end - 1) as f64 * inv_sr) >= decay_time {
+            ramp_end -= 1;
         }
+        while ramp_end < total_frames && (ramp_end as f64 * inv_sr) < decay_time {
+            ramp_end += 1;
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        let avx2_sum = if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 feature verified above; `left_dst` and `right_dst`
+            // both have length `total_frames >= ramp_end`, and every element
+            // `0..total_frames` is written by `generate_and_lowpass_avx2`.
+            Some(unsafe {
+                generate_and_lowpass_avx2(
+                    left_dst,
+                    right_dst,
+                    fade_len,
+                    fade_f32,
+                    decay_base,
+                    state_l,
+                    state_r,
+                    ramp_end,
+                    lp_start,
+                    lp_end,
+                    inv_nyquist,
+                    inv_2res,
+                    inv_sr,
+                    inv_decay,
+                )
+            })
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let avx2_sum: Option<f64> = None;
+
+        if let Some(sum) = avx2_sum {
+            sum
+        } else {
+            let mut left_filter = RampedLowpass::new();
+            let mut right_filter = RampedLowpass::new();
+            let effective_ramp = if lp_start == lp_end { 0 } else { ramp_end };
+            let lp_span = lp_end - lp_start;
+            let mut sl = state_l;
+            let mut sr_state = state_r;
+            let mut envelope = 1.0f64;
+            let mut sq_l = [0.0f64; 4];
+            let mut sq_r = [0.0f64; 4];
+            for j in 0..effective_ramp {
+                sl = sl.wrapping_add(SPLITMIX_INC);
+                sr_state = sr_state.wrapping_add(SPLITMIX_INC);
+                let mut nl = (f64::from(mix_splitmix64(sl)) * envelope) as f32;
+                let mut nr = (f64::from(mix_splitmix64(sr_state)) * envelope) as f32;
+                if j < fade_len {
+                    let s = j as f32 / fade_f32;
+                    nl *= s;
+                    nr *= s;
+                }
+                envelope *= decay_base;
+                let t = j as f64 * inv_sr;
+                let frequency = lp_start + lp_span * (t * inv_decay);
+                left_filter.update_coefficients(frequency, inv_nyquist, inv_2res);
+                right_filter.b0 = left_filter.b0;
+                right_filter.b1 = left_filter.b1;
+                right_filter.b2 = left_filter.b2;
+                right_filter.a1 = left_filter.a1;
+                right_filter.a2 = left_filter.a2;
+                let ol = left_filter.step(f64::from(nl)) as f32;
+                let or = right_filter.step(f64::from(nr)) as f32;
+                left_dst[j].write(ol);
+                right_dst[j].write(or);
+                let dl = f64::from(ol);
+                let dr = f64::from(or);
+                sq_l[j & 3] += dl * dl;
+                sq_r[j & 3] += dr * dr;
+            }
+            if effective_ramp < total_frames {
+                left_filter.update_coefficients(lp_end, inv_nyquist, inv_2res);
+                right_filter.b0 = left_filter.b0;
+                right_filter.b1 = left_filter.b1;
+                right_filter.b2 = left_filter.b2;
+                right_filter.a1 = left_filter.a1;
+                right_filter.a2 = left_filter.a2;
+                for j in effective_ramp..total_frames {
+                    sl = sl.wrapping_add(SPLITMIX_INC);
+                    sr_state = sr_state.wrapping_add(SPLITMIX_INC);
+                    let mut nl = (f64::from(mix_splitmix64(sl)) * envelope) as f32;
+                    let mut nr = (f64::from(mix_splitmix64(sr_state)) * envelope) as f32;
+                    if j < fade_len {
+                        let s = j as f32 / fade_f32;
+                        nl *= s;
+                        nr *= s;
+                    }
+                    envelope *= decay_base;
+                    let ol = left_filter.step(f64::from(nl)) as f32;
+                    let or = right_filter.step(f64::from(nr)) as f32;
+                    left_dst[j].write(ol);
+                    right_dst[j].write(or);
+                    let dl = f64::from(ol);
+                    let dr = f64::from(or);
+                    sq_l[j & 3] += dl * dl;
+                    sq_r[j & 3] += dr * dr;
+                }
+            }
+            ((sq_l[0] + sq_l[1]) + (sq_l[2] + sq_l[3]))
+                + ((sq_r[0] + sq_r[1]) + (sq_r[2] + sq_r[3]))
+        }
+    } else {
+        let mut sl = state_l;
+        let mut sr_state = state_r;
+        let mut envelope = 1.0f64;
+        let mut sq_l = [0.0f64; 4];
+        let mut sq_r = [0.0f64; 4];
+        let mut j = 0usize;
+        while j < fade_len {
+            sl = sl.wrapping_add(SPLITMIX_INC);
+            sr_state = sr_state.wrapping_add(SPLITMIX_INC);
+            let s = j as f32 / fade_f32;
+            let nl = ((f64::from(mix_splitmix64(sl)) * envelope) as f32) * s;
+            let nr = ((f64::from(mix_splitmix64(sr_state)) * envelope) as f32) * s;
+            envelope *= decay_base;
+            left_dst[j].write(nl);
+            right_dst[j].write(nr);
+            let dl = f64::from(nl);
+            let dr = f64::from(nr);
+            sq_l[j & 3] += dl * dl;
+            sq_r[j & 3] += dr * dr;
+            j += 1;
+        }
+        while j < total_frames && (j & 3) != 0 {
+            sl = sl.wrapping_add(SPLITMIX_INC);
+            sr_state = sr_state.wrapping_add(SPLITMIX_INC);
+            let nl = (f64::from(mix_splitmix64(sl)) * envelope) as f32;
+            let nr = (f64::from(mix_splitmix64(sr_state)) * envelope) as f32;
+            envelope *= decay_base;
+            left_dst[j].write(nl);
+            right_dst[j].write(nr);
+            let dl = f64::from(nl);
+            let dr = f64::from(nr);
+            sq_l[j & 3] += dl * dl;
+            sq_r[j & 3] += dr * dr;
+            j += 1;
+        }
+        while j + 4 <= total_frames {
+            let sl0 = sl.wrapping_add(SPLITMIX_INC);
+            let sl1 = sl0.wrapping_add(SPLITMIX_INC);
+            let sl2 = sl1.wrapping_add(SPLITMIX_INC);
+            let sl3 = sl2.wrapping_add(SPLITMIX_INC);
+            sl = sl3;
+            let sr0 = sr_state.wrapping_add(SPLITMIX_INC);
+            let sr1 = sr0.wrapping_add(SPLITMIX_INC);
+            let sr2 = sr1.wrapping_add(SPLITMIX_INC);
+            let sr3 = sr2.wrapping_add(SPLITMIX_INC);
+            sr_state = sr3;
+            let e0 = envelope;
+            let e1 = e0 * decay_base;
+            let e2 = e1 * decay_base;
+            let e3 = e2 * decay_base;
+            envelope = e3 * decay_base;
+            let l0 = (f64::from(mix_splitmix64(sl0)) * e0) as f32;
+            let l1 = (f64::from(mix_splitmix64(sl1)) * e1) as f32;
+            let l2 = (f64::from(mix_splitmix64(sl2)) * e2) as f32;
+            let l3 = (f64::from(mix_splitmix64(sl3)) * e3) as f32;
+            let r0 = (f64::from(mix_splitmix64(sr0)) * e0) as f32;
+            let r1 = (f64::from(mix_splitmix64(sr1)) * e1) as f32;
+            let r2 = (f64::from(mix_splitmix64(sr2)) * e2) as f32;
+            let r3 = (f64::from(mix_splitmix64(sr3)) * e3) as f32;
+            left_dst[j].write(l0);
+            left_dst[j + 1].write(l1);
+            left_dst[j + 2].write(l2);
+            left_dst[j + 3].write(l3);
+            right_dst[j].write(r0);
+            right_dst[j + 1].write(r1);
+            right_dst[j + 2].write(r2);
+            right_dst[j + 3].write(r3);
+            let (dl0, dl1, dl2, dl3) = (f64::from(l0), f64::from(l1), f64::from(l2), f64::from(l3));
+            let (dr0, dr1, dr2, dr3) = (f64::from(r0), f64::from(r1), f64::from(r2), f64::from(r3));
+            sq_l[0] += dl0 * dl0;
+            sq_l[1] += dl1 * dl1;
+            sq_l[2] += dl2 * dl2;
+            sq_l[3] += dl3 * dl3;
+            sq_r[0] += dr0 * dr0;
+            sq_r[1] += dr1 * dr1;
+            sq_r[2] += dr2 * dr2;
+            sq_r[3] += dr3 * dr3;
+            j += 4;
+        }
+        while j < total_frames {
+            sl = sl.wrapping_add(SPLITMIX_INC);
+            sr_state = sr_state.wrapping_add(SPLITMIX_INC);
+            let nl = (f64::from(mix_splitmix64(sl)) * envelope) as f32;
+            let nr = (f64::from(mix_splitmix64(sr_state)) * envelope) as f32;
+            envelope *= decay_base;
+            left_dst[j].write(nl);
+            right_dst[j].write(nr);
+            let dl = f64::from(nl);
+            let dr = f64::from(nr);
+            sq_l[j & 3] += dl * dl;
+            sq_r[j & 3] += dr * dr;
+            j += 1;
+        }
+        ((sq_l[0] + sq_l[1]) + (sq_l[2] + sq_l[3])) + ((sq_r[0] + sq_r[1]) + (sq_r[2] + sq_r[3]))
+    };
+
+    // SAFETY: every branch above wrote every slot `0..total_frames` of both
+    // `left_dst` and `right_dst`.
+    unsafe {
+        left.set_len(total_frames);
+        right.set_len(total_frames);
     }
-    (left, right)
+    (left, right, sum_sq)
 }
 
 /// One channel of the generated impulse response.
@@ -373,72 +1017,42 @@ fn stage_bounds_for_ir(ir_len: usize) -> [(usize, usize); TAIL_STAGE_COUNT] {
     }
 }
 
-/// Fill a spectrum's upper half with the conjugates of its lower half.
-fn fill_conjugate_half(spectrum: &mut [Complex<f32>]) {
-    let len = spectrum.len();
-    for k in 1..len / 2 {
-        let lower = spectrum[k];
-        spectrum[len - k] = Complex {
-            re: lower.re,
-            im: -lower.im,
-        };
+/// Allocate a zero-initialized `Arc<[f32]>` directly so partition spectra
+/// never pay for a temporary `Vec<f32>` copy and free on `into()`.
+#[inline]
+fn alloc_zeroed_arc_f32(len: usize) -> Arc<[f32]> {
+    let uninit = Arc::<[f32]>::new_zeroed_slice(len);
+    // SAFETY: all-zero bit pattern is valid `0.0f32`.
+    unsafe { uninit.assume_init() }
+}
+
+/// Copy the lower Hermitian half-spectrum (`bins` complex bins) into one
+/// interleaved-8 split-complex row (`[re0..re7, im0..im7]` per 8-bin block).
+#[inline]
+fn copy_half_to_split(src: &[Complex<f32>], dst_row: &mut [f32], bins: usize) {
+    let blocks8 = bins.div_ceil(8);
+    let last_off = (blocks8 - 1) * 16;
+    dst_row[last_off..last_off + 16].fill(0.0);
+    for (k, c) in src.iter().enumerate().take(bins) {
+        let off = (k >> 3) * 16 + (k & 7);
+        dst_row[off] = c.re;
+        dst_row[off + 8] = c.im;
     }
 }
 
-/// Accumulate `count` partitioned half-spectra (`bins` complex values each)
-/// from flat ring `history` and flat `partitions` in exact lag order `0..count`,
-/// tiling across frequency bins so the active accumulator slice stays in L1d
-/// cache while register-blocking four partitions per pass.
+/// Fill a full Hermitian spectrum (`fft_size` bins) from a split-complex lower
+/// half-spectrum (`bins = fft_size / 2 + 1`).
 #[inline]
-fn accumulate_flat(
-    kernel: ConvolutionKernel,
-    accumulator: &mut [Complex<f32>],
-    history: &[Complex<f32>],
-    partitions: &[Complex<f32>],
-    head: usize,
-    count: usize,
-    bins: usize,
-) {
-    const BIN_TILE: usize = 1024;
-    let acc = &mut accumulator[..bins];
-    let mut base = 0usize;
-    while base < bins {
-        let end = (base + BIN_TILE).min(bins);
-        let acc_tile = &mut acc[base..end];
-        acc_tile.fill(Complex::default());
-        let mut lag = 0usize;
-        while lag + 4 <= count {
-            let s0 = (head + count - lag) % count;
-            let s1 = (head + count - (lag + 1)) % count;
-            let s2 = (head + count - (lag + 2)) % count;
-            let s3 = (head + count - (lag + 3)) % count;
-            kernel.multiply_accumulate_4(
-                acc_tile,
-                [
-                    &history[s0 * bins + base..s0 * bins + end],
-                    &history[s1 * bins + base..s1 * bins + end],
-                    &history[s2 * bins + base..s2 * bins + end],
-                    &history[s3 * bins + base..s3 * bins + end],
-                ],
-                [
-                    &partitions[lag * bins + base..lag * bins + end],
-                    &partitions[(lag + 1) * bins + base..(lag + 1) * bins + end],
-                    &partitions[(lag + 2) * bins + base..(lag + 2) * bins + end],
-                    &partitions[(lag + 3) * bins + base..(lag + 3) * bins + end],
-                ],
-            );
-            lag += 4;
-        }
-        while lag < count {
-            let slot = (head + count - lag) % count;
-            kernel.multiply_accumulate(
-                acc_tile,
-                &history[slot * bins + base..slot * bins + end],
-                &partitions[lag * bins + base..lag * bins + end],
-            );
-            lag += 1;
-        }
-        base = end;
+fn fill_hermitian_from_split(re: &[f32], im: &[f32], spectrum: &mut [Complex<f32>]) {
+    let len = spectrum.len();
+    let half = len / 2;
+    spectrum[0] = Complex::new(re[0], im[0]);
+    spectrum[half] = Complex::new(re[half], im[half]);
+    for k in 1..half {
+        let r = re[k];
+        let i = im[k];
+        spectrum[k] = Complex::new(r, i);
+        spectrum[len - k] = Complex::new(r, -i);
     }
 }
 
@@ -465,19 +1079,24 @@ struct TailConvolver {
     bins: usize,
     fft: Arc<dyn Fft<f32>>,
     ifft: Arc<dyn Fft<f32>>,
-    /// Flat contiguous Hermitian half-spectra (`partition_count * bins`),
-    /// shared by the reverbs made from one [`ReverbResponse`].
-    partitions: Arc<[Complex<f32>]>,
+    /// Flat split-complex Hermitian half-spectra (`partition_count * 2 * bins`:
+    /// `[re: bins, im: bins]` per partition), shared across reverbs from one
+    /// [`ReverbResponse`].
+    partitions: Arc<[f32]>,
     partition_count: usize,
-    /// Flat contiguous input history (`partition_count * bins`, or empty
+    /// Flat split-complex input history (`partition_count * 2 * bins`, or empty
     /// when held inside a [`ReverbResponse`]).
-    history: Box<[Complex<f32>]>,
+    history: Box<[f32]>,
     head: usize,
+    /// Number of hops written into `history` since creation or reset, capped
+    /// at `partition_count`. Slots at lags `>= filled` are guaranteed exact `+0.0`.
+    filled: usize,
     previous_block: Vec<f32>,
     stage: Vec<f32>,
     stage_fill: usize,
     work: Vec<Complex<f32>>,
-    accumulator: Vec<Complex<f32>>,
+    acc_re: Box<[f32]>,
+    acc_im: Box<[f32]>,
     scratch: Vec<Complex<f32>>,
     scratch_len: usize,
     /// Output for the block now being played, produced one hop ahead.
@@ -491,29 +1110,50 @@ struct TailConvolver {
 impl TailConvolver {
     fn approx_bytes(&self) -> usize {
         let complex = std::mem::size_of::<Complex<f32>>();
-        (self.partitions.len()
-            + self.history.len()
-            + self.work.len()
-            + self.accumulator.len()
-            + self.scratch.len())
-            * complex
-            + (self.previous_block.len() + self.stage.len() + self.wet.len())
-                * std::mem::size_of::<f32>()
+        let f32_size = std::mem::size_of::<f32>();
+        (self.work.len() + self.scratch.len()) * complex
+            + (self.partitions.len()
+                + self.history.len()
+                + self.acc_re.len()
+                + self.acc_im.len()
+                + self.previous_block.len()
+                + self.stage.len()
+                + self.wet.len())
+                * f32_size
     }
 
     #[allow(clippy::too_many_arguments)]
     fn from_partitions(
         block_size: usize,
-        partitions: Arc<[Complex<f32>]>,
+        partitions: Arc<[f32]>,
         partition_count: usize,
         fft: Arc<dyn Fft<f32>>,
         ifft: Arc<dyn Fft<f32>>,
         scratch_len: usize,
+        work: Option<Vec<Complex<f32>>>,
+        scratch: Option<Vec<Complex<f32>>>,
+        allocate_workspace: bool,
         kernel: ConvolutionKernel,
     ) -> Self {
         let fft_size = 2 * block_size;
         let bins = block_size + 1;
-        let history = vec![Complex::default(); partition_count * bins].into_boxed_slice();
+        let row_stride = split_row_stride(bins);
+        let acc_len = bins.div_ceil(8) * 8;
+        let history = vec![0.0f32; partition_count * row_stride].into_boxed_slice();
+        let work = work.unwrap_or_else(|| {
+            if allocate_workspace {
+                vec![Complex::default(); fft_size]
+            } else {
+                Vec::new()
+            }
+        });
+        let scratch = scratch.unwrap_or_else(|| {
+            if allocate_workspace {
+                vec![Complex::default(); scratch_len]
+            } else {
+                Vec::new()
+            }
+        });
         Self {
             kernel,
             block_size,
@@ -525,12 +1165,14 @@ impl TailConvolver {
             partition_count,
             history,
             head: 0,
+            filled: 0,
             previous_block: vec![0.0; block_size],
             stage: vec![0.0; block_size],
             stage_fill: 0,
-            work: vec![Complex::default(); fft_size],
-            accumulator: vec![Complex::default(); fft_size],
-            scratch: vec![Complex::default(); scratch_len],
+            work,
+            acc_re: vec![0.0f32; acc_len].into_boxed_slice(),
+            acc_im: vec![0.0f32; acc_len].into_boxed_slice(),
+            scratch,
             scratch_len,
             wet: vec![0.0; block_size],
             wet_read: 0,
@@ -546,6 +1188,7 @@ impl TailConvolver {
     /// Build one coarse tail stage covering `ir[block_size..stage_end]`.
     fn new_stage(
         ir: &[f32],
+        scale: f64,
         block_size: usize,
         stage_end: usize,
         planner: &mut FftPlanSource,
@@ -554,6 +1197,7 @@ impl TailConvolver {
         let tail = Self::stage_slice(ir, block_size, stage_end)?;
         let fft_size = 2 * block_size;
         let bins = block_size + 1;
+        let row_stride = split_row_stride(bins);
         let fft = planner.forward(fft_size);
         let ifft = planner.inverse(fft_size);
         let scratch_len = fft
@@ -562,40 +1206,57 @@ impl TailConvolver {
         let mut scratch = vec![Complex::default(); scratch_len];
         let mut work = vec![Complex::default(); fft_size];
         let count = tail.len().div_ceil(block_size);
-        let mut partitions = vec![Complex::default(); count * bins];
+        let mut partitions = alloc_zeroed_arc_f32(count * row_stride);
+        let parts_mut = Arc::get_mut(&mut partitions).expect("unique newly allocated arc");
         for (p, chunk) in tail.chunks(block_size).enumerate() {
-            work.fill(Complex::default());
-            for (bin, &sample) in work.iter_mut().zip(chunk) {
-                bin.re = sample;
+            if scale == 1.0 {
+                for (bin, &sample) in work.iter_mut().zip(chunk) {
+                    *bin = Complex::new(sample, 0.0);
+                }
+            } else {
+                for (bin, &sample) in work.iter_mut().zip(chunk) {
+                    *bin = Complex::new((f64::from(sample) * scale) as f32, 0.0);
+                }
             }
+            work[chunk.len()..].fill(Complex::default());
             fft.process_with_scratch(&mut work, &mut scratch);
-            partitions[p * bins..(p + 1) * bins].copy_from_slice(&work[..bins]);
+            copy_half_to_split(
+                &work,
+                &mut parts_mut[p * row_stride..(p + 1) * row_stride],
+                bins,
+            );
         }
         Some(Self::from_partitions(
             block_size,
-            partitions.into(),
+            partitions,
             count,
             fft,
             ifft,
             scratch_len,
+            Some(work),
+            Some(scratch),
+            true,
             kernel,
         ))
     }
 
     fn new_stages(
         ir: &[f32],
+        scale: f64,
         planner: &mut FftPlanSource,
         kernel: ConvolutionKernel,
     ) -> [Option<Self>; TAIL_STAGE_COUNT] {
         stage_bounds_for_ir(ir.len())
-            .map(|(block, end)| Self::new_stage(ir, block, end, planner, kernel))
+            .map(|(block, end)| Self::new_stage(ir, scale, block, end, planner, kernel))
     }
 
     /// Build left and right tail stages together using one stereo-packed FFT
     /// per IR partition when both channels share the same stage length.
+    #[allow(clippy::too_many_arguments)]
     fn new_stereo_stage(
         left_ir: &[f32],
         right_ir: &[f32],
+        scale: f64,
         block_size: usize,
         stage_end: usize,
         planner: &mut FftPlanSource,
@@ -605,18 +1266,19 @@ impl TailConvolver {
         let right_tail = Self::stage_slice(right_ir, block_size, stage_end);
         let (Some(lt), Some(rt)) = (left_tail, right_tail) else {
             return (
-                Self::new_stage(left_ir, block_size, stage_end, planner, kernel),
-                Self::new_stage(right_ir, block_size, stage_end, planner, kernel),
+                Self::new_stage(left_ir, scale, block_size, stage_end, planner, kernel),
+                Self::new_stage(right_ir, scale, block_size, stage_end, planner, kernel),
             );
         };
         if lt.len() != rt.len() {
             return (
-                Self::new_stage(left_ir, block_size, stage_end, planner, kernel),
-                Self::new_stage(right_ir, block_size, stage_end, planner, kernel),
+                Self::new_stage(left_ir, scale, block_size, stage_end, planner, kernel),
+                Self::new_stage(right_ir, scale, block_size, stage_end, planner, kernel),
             );
         }
         let fft_size = 2 * block_size;
         let bins = block_size + 1;
+        let row_stride = split_row_stride(bins);
         let fft = planner.forward(fft_size);
         let ifft = planner.inverse(fft_size);
         let scratch_len = fft
@@ -625,36 +1287,52 @@ impl TailConvolver {
         let mut scratch = vec![Complex::default(); scratch_len];
         let mut work = vec![Complex::default(); fft_size];
         let count = lt.len().div_ceil(block_size);
-        let mut left_parts = vec![Complex::default(); count * bins];
-        let mut right_parts = vec![Complex::default(); count * bins];
+        let mut left_parts = alloc_zeroed_arc_f32(count * row_stride);
+        let mut right_parts = alloc_zeroed_arc_f32(count * row_stride);
+        let left_mut = Arc::get_mut(&mut left_parts).expect("unique newly allocated arc");
+        let right_mut = Arc::get_mut(&mut right_parts).expect("unique newly allocated arc");
         for (p, (lc, rc)) in lt.chunks(block_size).zip(rt.chunks(block_size)).enumerate() {
-            work.fill(Complex::default());
-            for (bin, (&l, &r)) in work.iter_mut().zip(lc.iter().zip(rc.iter())) {
-                *bin = Complex::new(l, r);
+            if scale == 1.0 {
+                for (bin, (&l, &r)) in work.iter_mut().zip(lc.iter().zip(rc.iter())) {
+                    *bin = Complex::new(l, r);
+                }
+            } else {
+                for (bin, (&l, &r)) in work.iter_mut().zip(lc.iter().zip(rc.iter())) {
+                    *bin =
+                        Complex::new((f64::from(l) * scale) as f32, (f64::from(r) * scale) as f32);
+                }
             }
+            work[lc.len()..].fill(Complex::default());
             fft.process_with_scratch(&mut work, &mut scratch);
-            kernel.unpack_stereo(
+            kernel.unpack_stereo_split(
                 &work,
-                &mut left_parts[p * bins..(p + 1) * bins],
-                &mut right_parts[p * bins..(p + 1) * bins],
+                &mut left_mut[p * row_stride..(p + 1) * row_stride],
+                &mut right_mut[p * row_stride..(p + 1) * row_stride],
             );
         }
         let left = Self::from_partitions(
             block_size,
-            left_parts.into(),
+            left_parts,
             count,
             Arc::clone(&fft),
             Arc::clone(&ifft),
             scratch_len,
+            Some(work),
+            Some(scratch),
+            true,
             kernel,
         );
+        // Right channel borrows `left.work`/`left.scratch` on every hop.
         let right = Self::from_partitions(
             block_size,
-            right_parts.into(),
+            right_parts,
             count,
             fft,
             ifft,
             scratch_len,
+            None,
+            None,
+            false,
             kernel,
         );
         (Some(left), Some(right))
@@ -663,6 +1341,7 @@ impl TailConvolver {
     fn new_stereo_stages(
         left_ir: &[f32],
         right_ir: &[f32],
+        scale: f64,
         planner: &mut FftPlanSource,
         kernel: ConvolutionKernel,
     ) -> (
@@ -673,7 +1352,8 @@ impl TailConvolver {
         let mut right: [Option<Self>; TAIL_STAGE_COUNT] = [const { None }; TAIL_STAGE_COUNT];
         let bounds = stage_bounds_for_ir(left_ir.len().max(right_ir.len()));
         for (idx, &(block, end)) in bounds.iter().enumerate() {
-            let (l, r) = Self::new_stereo_stage(left_ir, right_ir, block, end, planner, kernel);
+            let (l, r) =
+                Self::new_stereo_stage(left_ir, right_ir, scale, block, end, planner, kernel);
             left[idx] = l;
             right[idx] = r;
         }
@@ -682,16 +1362,22 @@ impl TailConvolver {
 
     /// A tail with the same response and no input. With `history` false it
     /// holds no input history or working buffers and must not run.
-    fn share(&self, history: bool) -> Self {
-        let (hist_len, work_len, scratch_len, buf_len) = if history {
+    fn share(&self, history: bool, allocate_workspace: bool) -> Self {
+        let row_stride = split_row_stride(self.bins);
+        let (hist_len, work_len, acc_len, scratch_len, buf_len) = if history {
             (
-                self.partition_count * self.bins,
-                self.fft_size,
-                self.scratch_len,
+                self.partition_count * row_stride,
+                if allocate_workspace { self.fft_size } else { 0 },
+                self.bins.div_ceil(8) * 8,
+                if allocate_workspace {
+                    self.scratch_len
+                } else {
+                    0
+                },
                 self.block_size,
             )
         } else {
-            (0, 0, 0, 0)
+            (0, 0, 0, 0, 0)
         };
         Self {
             kernel: self.kernel,
@@ -702,13 +1388,15 @@ impl TailConvolver {
             ifft: Arc::clone(&self.ifft),
             partitions: Arc::clone(&self.partitions),
             partition_count: self.partition_count,
-            history: vec![Complex::default(); hist_len].into_boxed_slice(),
+            history: vec![0.0f32; hist_len].into_boxed_slice(),
             head: 0,
+            filled: 0,
             previous_block: vec![0.0; buf_len],
             stage: vec![0.0; buf_len],
             stage_fill: 0,
             work: vec![Complex::default(); work_len],
-            accumulator: vec![Complex::default(); work_len],
+            acc_re: vec![0.0f32; acc_len].into_boxed_slice(),
+            acc_im: vec![0.0f32; acc_len].into_boxed_slice(),
             scratch: vec![Complex::default(); scratch_len],
             scratch_len: self.scratch_len,
             wet: vec![0.0; buf_len],
@@ -718,13 +1406,13 @@ impl TailConvolver {
     }
 
     fn reset(&mut self) {
-        self.history.fill(Complex::default());
         self.previous_block.fill(0.0);
         self.stage.fill(0.0);
         self.wet.fill(0.0);
         self.stage_fill = self.phase;
         self.wet_read = self.phase;
         self.head = 0;
+        self.filled = 0;
     }
 
     /// Stages `hops` head hops of silence, so the tail hops come that much
@@ -750,6 +1438,26 @@ impl TailConvolver {
         wet
     }
 
+    /// Take one input sample, running any completed hop using a borrowed
+    /// `(work, scratch)` workspace when this tail shares one with its stereo peer.
+    #[inline]
+    fn step_with_workspace(
+        &mut self,
+        sample: f32,
+        work: &mut [Complex<f32>],
+        scratch: &mut [Complex<f32>],
+    ) -> f32 {
+        let wet = self.wet[self.wet_read];
+        self.wet_read += 1;
+        self.stage[self.stage_fill] = sample;
+        self.stage_fill += 1;
+        if self.stage_fill == self.block_size {
+            self.run_hop_with_workspace(work, scratch);
+            self.wet_read = 0;
+        }
+        wet
+    }
+
     /// Advance the tail's staging without transforming anything.
     fn skip_hop(&mut self) {
         self.stage[self.stage_fill..self.stage_fill + REVERB_BLOCK].fill(0.0);
@@ -765,27 +1473,37 @@ impl TailConvolver {
 
     #[inline]
     fn accumulate(&mut self) {
-        accumulate_flat(
-            self.kernel,
-            &mut self.accumulator,
+        self.kernel.accumulate_split_all(
+            &mut self.acc_re,
+            &mut self.acc_im,
             &self.history,
             &self.partitions,
             self.head,
             self.partition_count,
+            self.filled,
             self.bins,
         );
     }
 
     fn run_hop(&mut self) {
+        let mut work = std::mem::take(&mut self.work);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        self.run_hop_with_workspace(&mut work, &mut scratch);
+        self.work = work;
+        self.scratch = scratch;
+    }
+
+    fn run_hop_with_workspace(&mut self, work: &mut [Complex<f32>], scratch: &mut [Complex<f32>]) {
         let block = self.block_size;
         let bins = self.bins;
-        for (slot, &sample) in self.work.iter_mut().zip(self.previous_block.iter()) {
+        let row_stride = split_row_stride(bins);
+        for (slot, &sample) in work.iter_mut().zip(self.previous_block.iter()) {
             *slot = Complex {
                 re: sample,
                 im: 0.0,
             };
         }
-        for (slot, &sample) in self.work[block..].iter_mut().zip(self.stage.iter()) {
+        for (slot, &sample) in work[block..].iter_mut().zip(self.stage.iter()) {
             *slot = Complex {
                 re: sample,
                 im: 0.0,
@@ -794,18 +1512,17 @@ impl TailConvolver {
         self.previous_block.copy_from_slice(&self.stage);
         self.stage_fill = 0;
 
-        self.fft
-            .process_with_scratch(&mut self.work, &mut self.scratch);
+        self.fft.process_with_scratch(work, scratch);
         self.head = (self.head + 1) % self.partition_count;
-        let off = self.head * bins;
-        self.history[off..off + bins].copy_from_slice(&self.work[..bins]);
+        self.filled = (self.filled + 1).min(self.partition_count);
+        let off = self.head * row_stride;
+        copy_half_to_split(work, &mut self.history[off..off + row_stride], bins);
 
         self.accumulate();
-        fill_conjugate_half(&mut self.accumulator);
-        self.ifft
-            .process_with_scratch(&mut self.accumulator, &mut self.scratch);
+        fill_hermitian_from_split(&self.acc_re, &self.acc_im, work);
+        self.ifft.process_with_scratch(work, scratch);
         let scale = 1.0 / self.fft_size as f32;
-        for (slot, bin) in self.wet.iter_mut().zip(&self.accumulator[block..]) {
+        for (slot, bin) in self.wet.iter_mut().zip(&work[block..]) {
             *slot = bin.re * scale;
         }
     }
@@ -816,6 +1533,7 @@ impl TailConvolver {
 fn run_stereo_tail_hop(left: &mut TailConvolver, right: &mut TailConvolver) {
     let block = left.block_size;
     let bins = left.bins;
+    let row_stride = split_row_stride(bins);
     for (slot, (&l, &r)) in left
         .work
         .iter_mut()
@@ -838,21 +1556,42 @@ fn run_stereo_tail_hop(left: &mut TailConvolver, right: &mut TailConvolver) {
         .process_with_scratch(&mut left.work, &mut left.scratch);
     left.head = (left.head + 1) % left.partition_count;
     right.head = (right.head + 1) % right.partition_count;
-    let l_off = left.head * bins;
-    let r_off = right.head * bins;
-    left.kernel.unpack_stereo(
+    left.filled = (left.filled + 1).min(left.partition_count);
+    right.filled = (right.filled + 1).min(right.partition_count);
+    let l_off = left.head * row_stride;
+    let r_off = right.head * row_stride;
+    left.kernel.unpack_stereo_split(
         &left.work,
-        &mut left.history[l_off..l_off + bins],
-        &mut right.history[r_off..r_off + bins],
+        &mut left.history[l_off..l_off + row_stride],
+        &mut right.history[r_off..r_off + row_stride],
     );
 
-    left.accumulate();
-    right.accumulate();
-    left.kernel.pack_stereo(
-        &left.accumulator[..bins],
-        &right.accumulator[..bins],
-        &mut left.work,
-    );
+    if left.head == right.head
+        && left.partition_count == right.partition_count
+        && left.filled == right.filled
+        && left.filled <= crate::convolution_kernel::STEREO_FUSED_MAX_LAGS
+    {
+        left.kernel.accumulate_stereo_and_pack(
+            &left.history,
+            &left.partitions,
+            &right.history,
+            &right.partitions,
+            left.head,
+            left.partition_count,
+            left.filled,
+            &mut left.work,
+        );
+    } else {
+        left.accumulate();
+        right.accumulate();
+        left.kernel.pack_stereo_split(
+            &left.acc_re,
+            &left.acc_im,
+            &right.acc_re,
+            &right.acc_im,
+            &mut left.work,
+        );
+    }
     left.ifft
         .process_with_scratch(&mut left.work, &mut left.scratch);
     let scale = 1.0 / left.fft_size as f32;
@@ -874,18 +1613,22 @@ struct MonoConvolver {
     kernel: ConvolutionKernel,
     fft: Arc<dyn Fft<f32>>,
     ifft: Arc<dyn Fft<f32>>,
-    /// Flat contiguous IR block half-spectra (`partition_count * HEAD_BINS`),
+    /// Flat split-complex IR block half-spectra (`partition_count * 2 * HEAD_BINS`),
     /// oldest lag first. Shared by the reverbs made from one [`ReverbResponse`].
-    partitions: Arc<[Complex<f32>]>,
+    partitions: Arc<[f32]>,
     partition_count: usize,
-    /// Flat contiguous ring of recent input-block half-spectra; `head` is the newest.
-    history: Box<[Complex<f32>]>,
+    /// Flat split-complex ring of recent input-block half-spectra; `head` is the newest.
+    history: Box<[f32]>,
     head: usize,
+    /// Number of hops written into `history` since creation or reset, capped
+    /// at `partition_count`. Slots at lags `>= filled` are guaranteed exact `+0.0`.
+    filled: usize,
     previous_block: [f32; REVERB_BLOCK],
     /// Any input processed since the last reset (guards the reset cost).
     dirty: bool,
     work: Vec<Complex<f32>>,
-    accumulator: Vec<Complex<f32>>,
+    acc_re: Box<[f32]>,
+    acc_im: Box<[f32]>,
     scratch: Vec<Complex<f32>>,
     scratch_len: usize,
     /// Input staging: a hop runs only on exactly REVERB_BLOCK gathered
@@ -969,12 +1712,10 @@ const WET_CAP: usize = 2 * REVERB_BLOCK;
 impl MonoConvolver {
     fn approx_bytes(&self) -> usize {
         let complex = std::mem::size_of::<Complex<f32>>();
-        (self.partitions.len()
-            + self.history.len()
-            + self.work.len()
-            + self.accumulator.len()
-            + self.scratch.len())
-            * complex
+        let f32_size = std::mem::size_of::<f32>();
+        (self.work.len() + self.scratch.len()) * complex
+            + (self.partitions.len() + self.history.len() + self.acc_re.len() + self.acc_im.len())
+                * f32_size
             + self
                 .tails
                 .iter()
@@ -985,14 +1726,18 @@ impl MonoConvolver {
 
     #[cfg(test)]
     fn new(ir: &[f32], planner: &mut FftPlanSource, kernel: ConvolutionKernel) -> Self {
-        Self::build_partitioned(ir, planner, None, kernel)
+        Self::build_partitioned(ir, 1.0, planner, None, kernel)
     }
 
-    fn split_direct(ir: &[f32], streaming: bool) -> (Option<Box<DirectHead>>, &[f32]) {
+    fn split_direct(ir: &[f32], scale: f64, streaming: bool) -> (Option<Box<DirectHead>>, &[f32]) {
         if streaming {
             let mut taps = [0.0f32; REVERB_BLOCK];
-            for (slot, sample) in taps.iter_mut().zip(ir) {
-                *slot = *sample;
+            for (slot, &sample) in taps.iter_mut().zip(ir) {
+                *slot = if scale == 1.0 {
+                    sample
+                } else {
+                    (f64::from(sample) * scale) as f32
+                };
             }
             let rest = ir.get(REVERB_BLOCK..).unwrap_or(&[]);
             (
@@ -1010,23 +1755,42 @@ impl MonoConvolver {
 
     #[allow(clippy::too_many_arguments)]
     fn from_parts(
-        partitions: Arc<[Complex<f32>]>,
+        partitions: Arc<[f32]>,
         partition_count: usize,
         fft: Arc<dyn Fft<f32>>,
         ifft: Arc<dyn Fft<f32>>,
         scratch_len: usize,
+        work: Option<Vec<Complex<f32>>>,
+        scratch: Option<Vec<Complex<f32>>>,
+        allocate_workspace: bool,
         tails: [Option<TailConvolver>; TAIL_STAGE_COUNT],
         ir_frames: usize,
         direct: Option<Box<DirectHead>>,
         kernel: ConvolutionKernel,
     ) -> Self {
-        let history = vec![Complex::default(); partition_count * HEAD_BINS].into_boxed_slice();
+        let row_stride = split_row_stride(HEAD_BINS);
+        let acc_len = HEAD_BINS.div_ceil(8) * 8;
+        let history = vec![0.0f32; partition_count * row_stride].into_boxed_slice();
         let max_tail_block = tails
             .iter()
             .flatten()
             .map(|t| t.block_size)
             .max()
             .unwrap_or(0);
+        let work = work.unwrap_or_else(|| {
+            if allocate_workspace {
+                vec![Complex::default(); FFT_SIZE]
+            } else {
+                Vec::new()
+            }
+        });
+        let scratch = scratch.unwrap_or_else(|| {
+            if allocate_workspace {
+                vec![Complex::default(); scratch_len]
+            } else {
+                Vec::new()
+            }
+        });
         Self {
             kernel,
             fft,
@@ -1035,11 +1799,13 @@ impl MonoConvolver {
             partition_count,
             history,
             head: 0,
+            filled: 0,
             previous_block: [0.0; REVERB_BLOCK],
             dirty: false,
-            work: vec![Complex::default(); FFT_SIZE],
-            accumulator: vec![Complex::default(); FFT_SIZE],
-            scratch: vec![Complex::default(); scratch_len],
+            work,
+            acc_re: vec![0.0f32; acc_len].into_boxed_slice(),
+            acc_im: vec![0.0f32; acc_len].into_boxed_slice(),
+            scratch,
             scratch_len,
             stage: [0.0; REVERB_BLOCK],
             stage_fill: 0,
@@ -1057,6 +1823,7 @@ impl MonoConvolver {
 
     fn build_partitioned(
         ir: &[f32],
+        scale: f64,
         planner: &mut FftPlanSource,
         direct: Option<Box<DirectHead>>,
         kernel: ConvolutionKernel,
@@ -1070,22 +1837,37 @@ impl MonoConvolver {
         let mut work = vec![Complex::default(); FFT_SIZE];
         let head = &ir[..ir.len().min(TAIL_START)];
         let count = head.len().div_ceil(REVERB_BLOCK).max(1);
-        let mut partitions = vec![Complex::default(); count * HEAD_BINS];
+        let row_stride = split_row_stride(HEAD_BINS);
+        let mut partitions = alloc_zeroed_arc_f32(count * row_stride);
+        let parts_mut = Arc::get_mut(&mut partitions).expect("unique newly allocated arc");
         for (p, chunk) in head.chunks(REVERB_BLOCK).enumerate() {
-            work.fill(Complex::default());
-            for (bin, &sample) in work.iter_mut().zip(chunk) {
-                bin.re = sample;
+            if scale == 1.0 {
+                for (bin, &sample) in work.iter_mut().zip(chunk) {
+                    *bin = Complex::new(sample, 0.0);
+                }
+            } else {
+                for (bin, &sample) in work.iter_mut().zip(chunk) {
+                    *bin = Complex::new((f64::from(sample) * scale) as f32, 0.0);
+                }
             }
+            work[chunk.len()..].fill(Complex::default());
             fft.process_with_scratch(&mut work, &mut scratch);
-            partitions[p * HEAD_BINS..(p + 1) * HEAD_BINS].copy_from_slice(&work[..HEAD_BINS]);
+            copy_half_to_split(
+                &work,
+                &mut parts_mut[p * row_stride..(p + 1) * row_stride],
+                HEAD_BINS,
+            );
         }
-        let tails = TailConvolver::new_stages(ir, planner, kernel);
+        let tails = TailConvolver::new_stages(ir, scale, planner, kernel);
         Self::from_parts(
-            partitions.into(),
+            partitions,
             count,
             fft,
             ifft,
             scratch_len,
+            Some(work),
+            Some(scratch),
+            true,
             tails,
             ir.len(),
             direct,
@@ -1098,16 +1880,17 @@ impl MonoConvolver {
     fn build_stereo_pair(
         left_ir: &[f32],
         right_ir: &[f32],
+        scale: f64,
         planner: &mut FftPlanSource,
         streaming: bool,
         kernel: ConvolutionKernel,
     ) -> (Self, Self) {
-        let (left_direct, left_ir) = Self::split_direct(left_ir, streaming);
-        let (right_direct, right_ir) = Self::split_direct(right_ir, streaming);
+        let (left_direct, left_ir) = Self::split_direct(left_ir, scale, streaming);
+        let (right_direct, right_ir) = Self::split_direct(right_ir, scale, streaming);
         if left_ir.len() != right_ir.len() {
             return (
-                Self::build_partitioned(left_ir, planner, left_direct, kernel),
-                Self::build_partitioned(right_ir, planner, right_direct, kernel),
+                Self::build_partitioned(left_ir, scale, planner, left_direct, kernel),
+                Self::build_partitioned(right_ir, scale, planner, right_direct, kernel),
             );
         }
         let fft = planner.forward(FFT_SIZE);
@@ -1119,43 +1902,61 @@ impl MonoConvolver {
         let mut work = vec![Complex::default(); FFT_SIZE];
         let head_len = left_ir.len().min(TAIL_START);
         let count = head_len.div_ceil(REVERB_BLOCK).max(1);
-        let mut left_parts = vec![Complex::default(); count * HEAD_BINS];
-        let mut right_parts = vec![Complex::default(); count * HEAD_BINS];
+        let row_stride = split_row_stride(HEAD_BINS);
+        let mut left_parts = alloc_zeroed_arc_f32(count * row_stride);
+        let mut right_parts = alloc_zeroed_arc_f32(count * row_stride);
+        let left_mut = Arc::get_mut(&mut left_parts).expect("unique newly allocated arc");
+        let right_mut = Arc::get_mut(&mut right_parts).expect("unique newly allocated arc");
         for (p, (lc, rc)) in left_ir[..head_len]
             .chunks(REVERB_BLOCK)
             .zip(right_ir[..head_len].chunks(REVERB_BLOCK))
             .enumerate()
         {
-            work.fill(Complex::default());
-            for (bin, (&l, &r)) in work.iter_mut().zip(lc.iter().zip(rc.iter())) {
-                *bin = Complex::new(l, r);
+            if scale == 1.0 {
+                for (bin, (&l, &r)) in work.iter_mut().zip(lc.iter().zip(rc.iter())) {
+                    *bin = Complex::new(l, r);
+                }
+            } else {
+                for (bin, (&l, &r)) in work.iter_mut().zip(lc.iter().zip(rc.iter())) {
+                    *bin =
+                        Complex::new((f64::from(l) * scale) as f32, (f64::from(r) * scale) as f32);
+                }
             }
+            work[lc.len()..].fill(Complex::default());
             fft.process_with_scratch(&mut work, &mut scratch);
-            kernel.unpack_stereo(
+            kernel.unpack_stereo_split(
                 &work,
-                &mut left_parts[p * HEAD_BINS..(p + 1) * HEAD_BINS],
-                &mut right_parts[p * HEAD_BINS..(p + 1) * HEAD_BINS],
+                &mut left_mut[p * row_stride..(p + 1) * row_stride],
+                &mut right_mut[p * row_stride..(p + 1) * row_stride],
             );
         }
         let (left_tails, right_tails) =
-            TailConvolver::new_stereo_stages(left_ir, right_ir, planner, kernel);
+            TailConvolver::new_stereo_stages(left_ir, right_ir, scale, planner, kernel);
         let left = Self::from_parts(
-            left_parts.into(),
+            left_parts,
             count,
             Arc::clone(&fft),
             Arc::clone(&ifft),
             scratch_len,
+            Some(work),
+            Some(scratch),
+            true,
             left_tails,
             left_ir.len(),
             left_direct,
             kernel,
         );
+        // Right channel keeps the small head workspace (4 KiB) for standalone
+        // accounting minimums while sharing `left`'s large tail workspaces.
         let right = Self::from_parts(
-            right_parts.into(),
+            right_parts,
             count,
             fft,
             ifft,
             scratch_len,
+            None,
+            None,
+            true,
             right_tails,
             right_ir.len(),
             right_direct,
@@ -1166,11 +1967,17 @@ impl MonoConvolver {
 
     /// A convolver with the same response and no input. With `history`
     /// false it holds no input history or working buffers and must not run.
-    fn share(&self, history: bool) -> Self {
-        let (hist_len, work_len, scratch_len) = if history {
-            (self.partition_count * HEAD_BINS, FFT_SIZE, self.scratch_len)
+    fn share(&self, history: bool, allocate_tail_workspace: bool) -> Self {
+        let row_stride = split_row_stride(HEAD_BINS);
+        let (hist_len, work_len, acc_len, scratch_len) = if history {
+            (
+                self.partition_count * row_stride,
+                FFT_SIZE,
+                HEAD_BINS.div_ceil(8) * 8,
+                self.scratch_len,
+            )
         } else {
-            (0, 0, 0)
+            (0, 0, 0, 0)
         };
         Self {
             kernel: self.kernel,
@@ -1178,12 +1985,14 @@ impl MonoConvolver {
             ifft: Arc::clone(&self.ifft),
             partitions: Arc::clone(&self.partitions),
             partition_count: self.partition_count,
-            history: vec![Complex::default(); hist_len].into_boxed_slice(),
+            history: vec![0.0f32; hist_len].into_boxed_slice(),
             head: 0,
+            filled: 0,
             previous_block: [0.0; REVERB_BLOCK],
             dirty: false,
             work: vec![Complex::default(); work_len],
-            accumulator: vec![Complex::default(); work_len],
+            acc_re: vec![0.0f32; acc_len].into_boxed_slice(),
+            acc_im: vec![0.0f32; acc_len].into_boxed_slice(),
             scratch: vec![Complex::default(); scratch_len],
             scratch_len: self.scratch_len,
             stage: [0.0; REVERB_BLOCK],
@@ -1191,7 +2000,11 @@ impl MonoConvolver {
             wet: [0.0; WET_CAP],
             wet_head: 0,
             wet_len: 0,
-            tails: std::array::from_fn(|i| self.tails[i].as_ref().map(|t| t.share(history))),
+            tails: std::array::from_fn(|i| {
+                self.tails[i]
+                    .as_ref()
+                    .map(|t| t.share(history, allocate_tail_workspace))
+            }),
             max_tail_block: self.max_tail_block,
             ir_frames: self.ir_frames,
             silent_frames: usize::MAX / 2,
@@ -1208,21 +2021,20 @@ impl MonoConvolver {
     /// Bytes of the response spectra, which the reverbs made from one
     /// response share.
     fn response_bytes(&self) -> usize {
-        let complex = std::mem::size_of::<Complex<f32>>();
+        let f32_size = std::mem::size_of::<f32>();
         let tail: usize = self
             .tails
             .iter()
             .flatten()
             .map(|t| t.partitions.len())
             .sum();
-        (self.partitions.len() + tail) * complex
+        (self.partitions.len() + tail) * f32_size
     }
 
     fn reset(&mut self) {
         if !self.dirty {
             return;
         }
-        self.history.fill(Complex::default());
         self.previous_block.fill(0.0);
         if let Some(head) = self.direct.as_mut() {
             head.history.fill(0.0);
@@ -1231,6 +2043,8 @@ impl MonoConvolver {
         self.stage_fill = 0;
         self.wet_head = 0;
         self.wet_len = 0;
+        self.head = 0;
+        self.filled = 0;
         self.dirty = false;
         self.silent_frames = usize::MAX / 2;
         for tail in self.tails.iter_mut().flatten() {
@@ -1282,13 +2096,14 @@ impl MonoConvolver {
 
     #[inline]
     fn accumulate(&mut self) {
-        accumulate_flat(
-            self.kernel,
-            &mut self.accumulator,
+        self.kernel.accumulate_split_all(
+            &mut self.acc_re,
+            &mut self.acc_im,
             &self.history,
             &self.partitions,
             self.head,
             self.partition_count,
+            self.filled,
             HEAD_BINS,
         );
     }
@@ -1330,8 +2145,63 @@ impl MonoConvolver {
         }
     }
 
+    /// Convolve one ≤128-frame block and ADD the wet result into `out`,
+    /// borrowing FFT workspaces from `peer` when this channel holds none.
+    fn process_block_borrowing(&mut self, input: &[f32], out: &mut [f32], peer: &mut Self) {
+        debug_assert!(input.len() <= REVERB_BLOCK && out.len() >= input.len());
+        self.dirty = true;
+        for &sample in input {
+            if sample.abs() > SILENCE_EPSILON {
+                self.silent_frames = 0;
+            } else {
+                self.silent_frames = self.silent_frames.saturating_add(1);
+            }
+            self.stage[self.stage_fill] = sample;
+            self.stage_fill += 1;
+            if self.stage_fill == REVERB_BLOCK {
+                self.run_hop_borrowing(peer);
+            }
+        }
+        if self.wet_len < input.len() {
+            self.bridge_underflow();
+        }
+        for (slot, &sample) in out[..input.len()].iter_mut().zip(input) {
+            let wet = self.wet[self.wet_head];
+            self.wet_head = (self.wet_head + 1) % WET_CAP;
+            self.wet_len -= 1;
+            *slot += wet
+                + self
+                    .direct
+                    .as_mut()
+                    .map_or(0.0, |head| head.process(sample));
+        }
+    }
+
     /// One overlap-save hop over the gathered stage; wet lands in the FIFO.
     fn run_hop(&mut self) {
+        let mut work = std::mem::take(&mut self.work);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        self.run_hop_inner(&mut work, &mut scratch, None);
+        self.work = work;
+        self.scratch = scratch;
+    }
+
+    /// One overlap-save hop borrowing workspaces from stereo peer `peer` when
+    /// this channel owns no `work`/`scratch` buffers.
+    fn run_hop_borrowing(&mut self, peer: &mut Self) {
+        if !self.work.is_empty() {
+            self.run_hop();
+            return;
+        }
+        self.run_hop_inner(&mut peer.work, &mut peer.scratch, Some(&mut peer.tails));
+    }
+
+    fn run_hop_inner(
+        &mut self,
+        work: &mut [Complex<f32>],
+        scratch: &mut [Complex<f32>],
+        mut peer_tails: Option<&mut [Option<TailConvolver>; TAIL_STAGE_COUNT]>,
+    ) {
         debug_assert!(self.wet_len + REVERB_BLOCK <= WET_CAP);
         if self.is_idle_hop() {
             self.previous_block.copy_from_slice(&self.stage);
@@ -1346,13 +2216,13 @@ impl MonoConvolver {
             return;
         }
         // Overlap-save frame: previous block then this one.
-        for (slot, &sample) in self.work.iter_mut().zip(self.previous_block.iter()) {
+        for (slot, &sample) in work.iter_mut().zip(self.previous_block.iter()) {
             *slot = Complex {
                 re: sample,
                 im: 0.0,
             };
         }
-        for (slot, &sample) in self.work[REVERB_BLOCK..].iter_mut().zip(self.stage.iter()) {
+        for (slot, &sample) in work[REVERB_BLOCK..].iter_mut().zip(self.stage.iter()) {
             *slot = Complex {
                 re: sample,
                 im: 0.0,
@@ -1362,23 +2232,37 @@ impl MonoConvolver {
         self.previous_block.copy_from_slice(&self.stage);
         self.stage_fill = 0;
 
-        self.fft
-            .process_with_scratch(&mut self.work, &mut self.scratch);
+        self.fft.process_with_scratch(work, scratch);
         self.head = (self.head + 1) % self.partition_count;
-        let off = self.head * HEAD_BINS;
-        self.history[off..off + HEAD_BINS].copy_from_slice(&self.work[..HEAD_BINS]);
+        self.filled = (self.filled + 1).min(self.partition_count);
+        let row_stride = split_row_stride(HEAD_BINS);
+        let off = self.head * row_stride;
+        copy_half_to_split(work, &mut self.history[off..off + row_stride], HEAD_BINS);
 
         self.accumulate();
-        fill_conjugate_half(&mut self.accumulator);
-        self.ifft
-            .process_with_scratch(&mut self.accumulator, &mut self.scratch);
+        fill_hermitian_from_split(&self.acc_re, &self.acc_im, work);
+        self.ifft.process_with_scratch(work, scratch);
         // rustfft's inverse is unnormalized; the valid overlap-save half is
         // the SECOND 128 samples.
         let scale = 1.0 / FFT_SIZE as f32;
-        for (bin, &sample) in self.accumulator[REVERB_BLOCK..].iter().zip(staged.iter()) {
+        for (bin, &sample) in work[REVERB_BLOCK..].iter().zip(staged.iter()) {
             let mut sum = bin.re * scale;
-            for tail in self.tails.iter_mut().flatten() {
-                sum += tail.step(sample);
+            if let Some(peer) = peer_tails.as_deref_mut() {
+                for (tail_opt, peer_opt) in self.tails.iter_mut().zip(peer.iter_mut()) {
+                    if let Some(tail) = tail_opt.as_mut() {
+                        if tail.work.is_empty()
+                            && let Some(pt) = peer_opt.as_mut()
+                        {
+                            sum += tail.step_with_workspace(sample, &mut pt.work, &mut pt.scratch);
+                        } else {
+                            sum += tail.step(sample);
+                        }
+                    }
+                }
+            } else {
+                for tail in self.tails.iter_mut().flatten() {
+                    sum += tail.step(sample);
+                }
             }
             self.wet[(self.wet_head + self.wet_len) % WET_CAP] = sum;
             self.wet_len += 1;
@@ -1428,21 +2312,43 @@ fn compute_stereo_head_wet(
         .process_with_scratch(&mut left.work, &mut left.scratch);
     left.head = (left.head + 1) % left.partition_count;
     right.head = (right.head + 1) % right.partition_count;
-    let l_off = left.head * HEAD_BINS;
-    let r_off = right.head * HEAD_BINS;
-    left.kernel.unpack_stereo(
+    left.filled = (left.filled + 1).min(left.partition_count);
+    right.filled = (right.filled + 1).min(right.partition_count);
+    let row_stride = split_row_stride(HEAD_BINS);
+    let l_off = left.head * row_stride;
+    let r_off = right.head * row_stride;
+    left.kernel.unpack_stereo_split(
         &left.work,
-        &mut left.history[l_off..l_off + HEAD_BINS],
-        &mut right.history[r_off..r_off + HEAD_BINS],
+        &mut left.history[l_off..l_off + row_stride],
+        &mut right.history[r_off..r_off + row_stride],
     );
 
-    left.accumulate();
-    right.accumulate();
-    left.kernel.pack_stereo(
-        &left.accumulator[..HEAD_BINS],
-        &right.accumulator[..HEAD_BINS],
-        &mut left.work,
-    );
+    if left.head == right.head
+        && left.partition_count == right.partition_count
+        && left.filled == right.filled
+        && left.filled <= crate::convolution_kernel::STEREO_FUSED_MAX_LAGS
+    {
+        left.kernel.accumulate_stereo_and_pack(
+            &left.history,
+            &left.partitions,
+            &right.history,
+            &right.partitions,
+            left.head,
+            left.partition_count,
+            left.filled,
+            &mut left.work,
+        );
+    } else {
+        left.accumulate();
+        right.accumulate();
+        left.kernel.pack_stereo_split(
+            &left.acc_re,
+            &left.acc_im,
+            &right.acc_re,
+            &right.acc_im,
+            &mut left.work,
+        );
+    }
     left.ifft
         .process_with_scratch(&mut left.work, &mut left.scratch);
 }
@@ -1475,7 +2381,11 @@ fn advance_stereo_tail_stage(
             left_tail.wet_read = 0;
         }
         if right_tail.stage_fill == block {
-            right_tail.run_hop();
+            if right_tail.work.is_empty() {
+                right_tail.run_hop_with_workspace(&mut left_tail.work, &mut left_tail.scratch);
+            } else {
+                right_tail.run_hop();
+            }
             right_tail.wet_read = 0;
         }
     }
@@ -1612,11 +2522,12 @@ impl ReverbResponse {
     /// A new reverb with this response and no sound in it. Not real-time
     /// safe: it allocates the input history.
     pub fn reverb(&self) -> OrbitReverb {
+        let same_shape = self.0.left.ir_frames == self.0.right.ir_frames;
         OrbitReverb {
             params: self.0.params,
             dispatch: self.0.dispatch,
-            left: self.0.left.share(true),
-            right: self.0.right.share(true),
+            left: self.0.left.share(true, true),
+            right: self.0.right.share(true, !same_shape),
         }
     }
 
@@ -1668,38 +2579,45 @@ impl OrbitReverb {
         dispatch: DspDispatch,
     ) -> Self {
         let max_frames = custom_ir_ceiling_frames(source.sample_rate());
-        let (mut left_ir, mut right_ir, logical_frames) =
+        let (left_ir, right_ir, logical_frames) =
             custom_ir(sample_rate, params, source, max_frames);
         // Include the omitted zero tail in the RMS divisor to preserve the
         // wet level of the full-length IR.
         Self::normalize_and_plan_mode(
             sample_rate,
             params,
-            &mut left_ir,
-            &mut right_ir,
+            &left_ir,
+            &right_ir,
             logical_frames * 2,
             false,
             dispatch,
         )
     }
 
-    fn normalize_and_plan(
-        sample_rate: u32,
+    fn plan_with_scale(
         params: ReverbParams,
-        left_ir: &mut [f32],
-        right_ir: &mut [f32],
+        left_ir: &[f32],
+        right_ir: &[f32],
+        scale: f64,
+        streaming: bool,
         dispatch: DspDispatch,
     ) -> Self {
-        let power_frames = left_ir.len() + right_ir.len();
-        Self::normalize_and_plan_mode(
-            sample_rate,
-            params,
+        let mut planner = FftPlanSource::new();
+        let kernel = dispatch.convolution();
+        let (left, right) = MonoConvolver::build_stereo_pair(
             left_ir,
             right_ir,
-            power_frames,
-            false,
+            scale,
+            &mut planner,
+            streaming,
+            kernel,
+        );
+        Self {
+            params,
             dispatch,
-        )
+            left,
+            right,
+        }
     }
 
     /// `power_frames` is the sample count the RMS power is averaged over:
@@ -1708,26 +2626,14 @@ impl OrbitReverb {
     fn normalize_and_plan_mode(
         sample_rate: u32,
         params: ReverbParams,
-        left_ir: &mut [f32],
-        right_ir: &mut [f32],
+        left_ir: &[f32],
+        right_ir: &[f32],
         power_frames: usize,
         streaming: bool,
         dispatch: DspDispatch,
     ) -> Self {
         let scale = normalization_scale(sample_rate, left_ir, right_ir, power_frames);
-        for sample in left_ir.iter_mut().chain(right_ir.iter_mut()) {
-            *sample = (f64::from(*sample) * scale) as f32;
-        }
-        let mut planner = FftPlanSource::new();
-        let kernel = dispatch.convolution();
-        let (left, right) =
-            MonoConvolver::build_stereo_pair(left_ir, right_ir, &mut planner, streaming, kernel);
-        Self {
-            params,
-            dispatch,
-            left,
-            right,
-        }
+        Self::plan_with_scale(params, left_ir, right_ir, scale, streaming, dispatch)
     }
 
     /// Generate the IR and preplan the convolution for a caller that feeds
@@ -1748,17 +2654,11 @@ impl OrbitReverb {
         dispatch: DspDispatch,
     ) -> Self {
         let mut noise = 0x5EEDC0DE_u64;
-        let (mut left_ir, mut right_ir) = generate_stereo_channels(sample_rate, params, &mut noise);
-        let power_frames = left_ir.len() + right_ir.len();
-        Self::normalize_and_plan_mode(
-            sample_rate,
-            params,
-            &mut left_ir,
-            &mut right_ir,
-            power_frames,
-            true,
-            dispatch,
-        )
+        let (left_ir, right_ir, sum_sq) =
+            generate_stereo_channels_and_norm(sample_rate, params, &mut noise);
+        let scale =
+            normalization_scale_from_sum(sample_rate, sum_sq, left_ir.len() + right_ir.len());
+        Self::plan_with_scale(params, &left_ir, &right_ir, scale, true, dispatch)
     }
 
     pub fn generate(sample_rate: u32, params: ReverbParams) -> Self {
@@ -1775,8 +2675,11 @@ impl OrbitReverb {
         // Fixed stream; both channels draw from it in order, mirroring the
         // two-channel loop in generateReverb.
         let mut noise = 0x5EEDC0DE_u64;
-        let (mut left_ir, mut right_ir) = generate_stereo_channels(sample_rate, params, &mut noise);
-        Self::normalize_and_plan(sample_rate, params, &mut left_ir, &mut right_ir, dispatch)
+        let (left_ir, right_ir, sum_sq) =
+            generate_stereo_channels_and_norm(sample_rate, params, &mut noise);
+        let scale =
+            normalization_scale_from_sum(sample_rate, sum_sq, left_ir.len() + right_ir.len());
+        Self::plan_with_scale(params, &left_ir, &right_ir, scale, false, dispatch)
     }
 
     pub const fn dispatch(&self) -> DspDispatch {
@@ -1842,8 +2745,8 @@ impl OrbitReverb {
         ReverbResponse(Self {
             params: self.params,
             dispatch: self.dispatch,
-            left: self.left.share(false),
-            right: self.right.share(false),
+            left: self.left.share(false, false),
+            right: self.right.share(false, false),
         })
     }
 
@@ -1913,7 +2816,7 @@ impl OrbitReverb {
             self.left.run_hop();
             self.right.stage.copy_from_slice(input_right);
             self.right.stage_fill = REVERB_BLOCK;
-            self.right.run_hop();
+            self.right.run_hop_borrowing(&mut self.left);
             for k in 0..REVERB_BLOCK {
                 out_left[k] += self.left.wet[self.left.wet_head];
                 self.left.wet_head = (self.left.wet_head + 1) % WET_CAP;
@@ -1952,7 +2855,7 @@ impl OrbitReverb {
                         run_stereo_hop_fifo(&mut self.left, &mut self.right);
                     } else {
                         self.left.run_hop();
-                        self.right.run_hop();
+                        self.right.run_hop_borrowing(&mut self.left);
                     }
                 }
             }
@@ -1990,26 +2893,59 @@ impl OrbitReverb {
         }
 
         self.left.process_block(input_left, out_left);
-        self.right.process_block(input_right, out_right);
+        self.right
+            .process_block_borrowing(input_right, out_right, &mut self.left);
     }
 }
 
 /// ConvolverNode normalization: RMS level across both channels, with
 /// `power_frames` counting samples from both channels. Apply a 0.000125 RMS
 /// floor and a -58 dB calibration at the 44100 Hz reference rate.
+fn sum_squares_f64(samples: &[f32]) -> f64 {
+    let mut s0 = 0.0f64;
+    let mut s1 = 0.0f64;
+    let mut s2 = 0.0f64;
+    let mut s3 = 0.0f64;
+    let (chunks, rem) = samples.as_chunks::<4>();
+    for chunk in chunks {
+        let a = f64::from(chunk[0]);
+        let b = f64::from(chunk[1]);
+        let c = f64::from(chunk[2]);
+        let d = f64::from(chunk[3]);
+        s0 += a * a;
+        s1 += b * b;
+        s2 += c * c;
+        s3 += d * d;
+    }
+    if let Some(&v) = rem.first() {
+        let a = f64::from(v);
+        s0 += a * a;
+    }
+    if let Some(&v) = rem.get(1) {
+        let b = f64::from(v);
+        s1 += b * b;
+    }
+    if let Some(&v) = rem.get(2) {
+        let c = f64::from(v);
+        s2 += c * c;
+    }
+    (s0 + s1) + (s2 + s3)
+}
+
+#[inline]
+fn normalization_scale_from_sum(sample_rate: u32, sum: f64, power_frames: usize) -> f64 {
+    let power = (sum / power_frames.max(1) as f64).sqrt().max(0.000125);
+    (1.0 / power) * 10f64.powf(-58.0 / 20.0) * (44_100.0 / f64::from(sample_rate))
+}
+
 fn normalization_scale(
     sample_rate: u32,
     left_ir: &[f32],
     right_ir: &[f32],
     power_frames: usize,
 ) -> f64 {
-    let sum: f64 = left_ir
-        .iter()
-        .chain(right_ir.iter())
-        .map(|sample| f64::from(*sample) * f64::from(*sample))
-        .sum();
-    let power = (sum / power_frames.max(1) as f64).sqrt().max(0.000125);
-    (1.0 / power) * 10f64.powf(-58.0 / 20.0) * (44_100.0 / f64::from(sample_rate))
+    let sum = sum_squares_f64(left_ir) + sum_squares_f64(right_ir);
+    normalization_scale_from_sum(sample_rate, sum, power_frames)
 }
 
 /// Maximum filled source frames for a resolver-admitted `roomsize`, whose
@@ -2668,6 +3604,61 @@ mod tests {
             fresh.process_block(input, &mut want);
             for i in 0..REVERB_BLOCK {
                 assert_eq!(got[i].to_bits(), want[i].to_bits(), "step {step}:{i}");
+            }
+        }
+    }
+
+    #[test]
+    fn generate_stereo_channels_matches_scalar_channel_bit_for_bit() {
+        let cases = [
+            ReverbParams {
+                ir: None,
+                size_secs: 0.25,
+                fade_secs: 0.02,
+                lp_start_hz: 15_000.0,
+                lp_end_hz: 1_000.0,
+            },
+            ReverbParams {
+                ir: None,
+                size_secs: 0.1,
+                fade_secs: 0.0,
+                lp_start_hz: 24_000.0,
+                lp_end_hz: 0.0,
+            },
+            ReverbParams {
+                ir: None,
+                size_secs: 0.1,
+                fade_secs: 0.01,
+                lp_start_hz: 4_000.0,
+                lp_end_hz: 4_000.0,
+            },
+            ReverbParams {
+                ir: None,
+                size_secs: 0.1,
+                fade_secs: 0.01,
+                lp_start_hz: 0.0,
+                lp_end_hz: 1_000.0,
+            },
+        ];
+        for params in cases {
+            let mut n_stereo = 0x5EEDC0DE_u64;
+            let (sl, sr, fused_sum) =
+                generate_stereo_channels_and_norm(48_000, params, &mut n_stereo);
+            let mut n_scalar = 0x5EEDC0DE_u64;
+            let xl = generate_channel(48_000, params, &mut n_scalar);
+            let xr = generate_channel(48_000, params, &mut n_scalar);
+            assert_eq!(n_stereo, n_scalar);
+            assert_eq!(sl.len(), xl.len());
+            assert_eq!(sr.len(), xr.len());
+            let expected_sum = sum_squares_f64(&xl) + sum_squares_f64(&xr);
+            assert_eq!(
+                fused_sum.to_bits(),
+                expected_sum.to_bits(),
+                "sum_sq {params:?}"
+            );
+            for i in 0..sl.len() {
+                assert_eq!(sl[i].to_bits(), xl[i].to_bits(), "L {params:?}:{i}");
+                assert_eq!(sr[i].to_bits(), xr[i].to_bits(), "R {params:?}:{i}");
             }
         }
     }

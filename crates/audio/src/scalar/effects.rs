@@ -6,7 +6,40 @@ impl Default for OrbitDelayBlock {
             input: [[0.0; crate::reverb::REVERB_BLOCK]; 2],
             time_mod: [0.0; crate::reverb::REVERB_BLOCK],
             feedback_mod: [0.0; crate::reverb::REVERB_BLOCK],
+            modulated: false,
         }
+    }
+}
+
+impl OrbitDelayBlock {
+    #[inline]
+    pub(super) fn clear(&mut self, frames: usize) {
+        self.input[0][..frames].fill(0.0);
+        self.input[1][..frames].fill(0.0);
+        if self.modulated {
+            self.time_mod.fill(0.0);
+            self.feedback_mod.fill(0.0);
+            self.modulated = false;
+        }
+    }
+}
+
+/// Split a delay-line buffer into non-overlapping `(write_slice, fb_slice)`
+/// of length `chunk` when `[write..write+chunk)` and `[fb..fb+chunk)` are
+/// strictly disjoint.
+#[inline]
+fn split_disjoint_delay(
+    line: &mut [f32],
+    write: usize,
+    fb_idx: usize,
+    chunk: usize,
+) -> (&mut [f32], &[f32]) {
+    if write < fb_idx {
+        let (first, second) = line.split_at_mut(fb_idx);
+        (&mut first[write..write + chunk], &second[..chunk])
+    } else {
+        let (first, second) = line.split_at_mut(write);
+        (&mut second[..chunk], &first[fb_idx..fb_idx + chunk])
     }
 }
 
@@ -106,8 +139,9 @@ impl OrbitDelay {
         if frames == 0 || len == 0 {
             return;
         }
-        let unmodulated = self.block.time_mod[..frames].iter().all(|&m| m == 0.0)
-            && self.block.feedback_mod[..frames].iter().all(|&m| m == 0.0);
+        let unmodulated = !self.block.modulated
+            || (self.block.time_mod[..frames].iter().all(|&m| m == 0.0)
+                && self.block.feedback_mod[..frames].iter().all(|&m| m == 0.0));
         if unmodulated {
             let ceiling = (len - 1) as f32;
             let floor = 128.0_f32.min(ceiling);
@@ -125,6 +159,66 @@ impl OrbitDelay {
                 let line_r = &mut self.right;
                 let in_l = &self.block.input[0];
                 let in_r = &self.block.input[1];
+                if frames <= crate::reverb::REVERB_BLOCK
+                    && len >= 2 * frames
+                    && out_whole >= frames
+                    && out_whole <= len - frames
+                    && fb_whole >= frames
+                    && fb_whole <= len - frames
+                {
+                    let mut done = 0usize;
+                    while done < frames {
+                        let rem = frames - done;
+                        let chunk = rem.min(len - write).min(len - out_idx).min(len - fb_idx);
+                        for ((dst, &src), (dst_r, &src_r)) in left[done..done + chunk]
+                            .iter_mut()
+                            .zip(&line_l[out_idx..out_idx + chunk])
+                            .zip(
+                                right[done..done + chunk]
+                                    .iter_mut()
+                                    .zip(&line_r[out_idx..out_idx + chunk]),
+                            )
+                        {
+                            *dst += src;
+                            *dst_r += src_r;
+                        }
+                        let (wr_l, fb_l) = split_disjoint_delay(line_l, write, fb_idx, chunk);
+                        let (wr_r, fb_r) = split_disjoint_delay(line_r, write, fb_idx, chunk);
+                        let in_l_slice = &in_l[done..done + chunk];
+                        let in_r_slice = &in_r[done..done + chunk];
+                        let mut old_e = 0usize;
+                        let mut new_e = 0usize;
+                        for k in 0..chunk {
+                            let ol = wr_l[k];
+                            let or = wr_r[k];
+                            let nl = storable(in_l_slice[k] + feedback * fb_l[k]);
+                            let nr = storable(in_r_slice[k] + feedback * fb_r[k]);
+                            wr_l[k] = nl;
+                            wr_r[k] = nr;
+                            old_e += usize::from(ol.abs() > Self::SILENCE_FLOOR)
+                                + usize::from(or.abs() > Self::SILENCE_FLOOR);
+                            new_e += usize::from(nl.abs() > Self::SILENCE_FLOOR)
+                                + usize::from(nr.abs() > Self::SILENCE_FLOOR);
+                        }
+                        energized = energized.saturating_sub(old_e).saturating_add(new_e);
+                        done += chunk;
+                        write += chunk;
+                        if write == len {
+                            write = 0;
+                        }
+                        out_idx += chunk;
+                        if out_idx == len {
+                            out_idx = 0;
+                        }
+                        fb_idx += chunk;
+                        if fb_idx == len {
+                            fb_idx = 0;
+                        }
+                    }
+                    self.write = write;
+                    self.energized = energized;
+                    return;
+                }
                 for i in 0..frames {
                     left[i] += line_l[out_idx];
                     right[i] += line_r[out_idx];

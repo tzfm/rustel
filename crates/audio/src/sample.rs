@@ -718,14 +718,22 @@ pub fn decode_wav(bytes: &[u8]) -> Result<DecodedSample, String> {
 pub(crate) fn bundled_sample(sample: BundledSample) -> Result<DecodedSample, String> {
     match sample {
         BundledSample::Bd => {
-            let decoded = decode_pcm16_mono_wav_with_identity(
-                include_bytes!("../assets/bd.wav"),
-                Some(BUNDLED_BD_SAMPLE_IDENTITY),
-            )?;
-            if decoded.sample_rate() != 48_000 || decoded.frames() != 12_000 {
-                return Err("bundled bd.wav metadata does not match its pinned contract".to_owned());
-            }
-            Ok(decoded)
+            static CACHED: std::sync::OnceLock<Result<DecodedSample, String>> =
+                std::sync::OnceLock::new();
+            CACHED
+                .get_or_init(|| {
+                    let decoded = decode_pcm16_mono_wav_with_identity(
+                        include_bytes!("../assets/bd.wav"),
+                        Some(BUNDLED_BD_SAMPLE_IDENTITY),
+                    )?;
+                    if decoded.sample_rate() != 48_000 || decoded.frames() != 12_000 {
+                        return Err(
+                            "bundled bd.wav metadata does not match its pinned contract".to_owned()
+                        );
+                    }
+                    Ok(decoded)
+                })
+                .clone()
         }
     }
 }

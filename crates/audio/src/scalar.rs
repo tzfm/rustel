@@ -110,6 +110,7 @@ struct OrbitDelayBlock {
     input: [[f32; crate::reverb::REVERB_BLOCK]; 2],
     time_mod: [f32; crate::reverb::REVERB_BLOCK],
     feedback_mod: [f32; crate::reverb::REVERB_BLOCK],
+    modulated: bool,
 }
 
 /// One `.FX()` stage's inline feedback delay.

@@ -4,26 +4,43 @@
 //! vector holds two complex bins and uses IEEE-754 multiply/add/xor without
 //! FMA so every operation rounds identically to the scalar oracle.
 
+#[cfg(test)]
 use std::arch::wasm32::{
     f32x4_add, f32x4_mul, i32x4_shuffle, u32x4, v128, v128_load, v128_store, v128_xor,
 };
 
+#[cfg(test)]
 use rustfft::num_complex::Complex;
 
-use super::{ConvolutionKernel, portable_pack_stereo, portable_unpack_stereo};
+use super::{
+    ConvolutionKernel, portable_accumulate_split_all, portable_accumulate_stereo_and_pack,
+    portable_pack_stereo_split, portable_unpack_stereo_split,
+};
+#[cfg(test)]
+use super::{portable_pack_stereo, portable_unpack_stereo};
 
+#[cfg(test)]
 const COMPLEX_PER_VECTOR: usize = 2;
 
 pub(super) const WASM_SIMD128: ConvolutionKernel = ConvolutionKernel {
+    #[cfg(test)]
     multiply_accumulate: wasm_simd128_multiply_accumulate,
+    #[cfg(test)]
     multiply_accumulate_4: wasm_simd128_multiply_accumulate_4,
+    #[cfg(test)]
     unpack_stereo: portable_unpack_stereo,
+    #[cfg(test)]
     pack_stereo: portable_pack_stereo,
+    accumulate_split_all: portable_accumulate_split_all,
+    accumulate_stereo_and_pack: portable_accumulate_stereo_and_pack,
+    unpack_stereo_split: portable_unpack_stereo_split,
+    pack_stereo_split: portable_pack_stereo_split,
 };
 
 /// # Safety
 ///
 /// The caller must compile with WebAssembly `simd128` enabled.
+#[cfg(test)]
 unsafe fn wasm_simd128_multiply_accumulate_4(
     accumulator: &mut [Complex<f32>],
     spectra: [&[Complex<f32>]; 4],
@@ -49,6 +66,7 @@ unsafe fn wasm_simd128_multiply_accumulate_4(
 /// # Safety
 ///
 /// The caller must compile with WebAssembly `simd128` enabled.
+#[cfg(test)]
 unsafe fn wasm_simd128_multiply_accumulate(
     accumulator: &mut [Complex<f32>],
     spectrum: &[Complex<f32>],

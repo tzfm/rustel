@@ -629,12 +629,7 @@ impl ChainRoom {
             channel[..frames].fill(0.0);
         }
         if let Some(delay) = self.delay.as_mut() {
-            let block = &mut delay.block;
-            for channel in &mut block.input {
-                channel[..frames].fill(0.0);
-            }
-            block.time_mod[..frames].fill(0.0);
-            block.feedback_mod[..frames].fill(0.0);
+            delay.block.clear(frames);
         }
     }
 
