@@ -89,8 +89,6 @@ struct MiniMemo {
     graphs: HashMap<Box<str>, MiniLiterals, BuildHasherDefault<rustel_core::WordHasher>>,
     /// The graphs that `graphs` holds, by text and offset.
     held: usize,
-    /// The room that each read of a literal takes its plans in.
-    room: rustel_mini::Room,
 }
 
 /// The graphs of one text, at each score offset the text was read at. Most
@@ -160,6 +158,9 @@ thread_local! {
     /// parsing and allocating it again. The offset stays in the key because
     /// a literal's haps carry the source locations of its offset.
     static MINI_MEMO: RefCell<MiniMemo> = RefCell::default();
+    /// Bounded scratch workspace reused across mini parses on this thread so
+    /// fresh evaluations do not reallocate temporary parser buffers.
+    static MINI_ROOM: RefCell<rustel_mini::Room> = RefCell::default();
 }
 
 /// Forget the graphs of mini literals that this thread remembers. The next
@@ -169,11 +170,16 @@ pub fn forget_mini_literals() {
     MINI_MEMO.with(|memo| *memo.borrow_mut() = MiniMemo::default());
 }
 
-/// Put away the room that the literals of an evaluation were read in. Its
-/// lists are as long as the longest literal, and the evaluation after this
-/// one reads few literals or none: the memo holds their graphs.
+thread_local! {
+    static MINI_ROOM_USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Clear and bound the scratch room that the literals of an evaluation were
+/// read in, releasing oversized buffers while keeping small scratch warm.
 pub(crate) fn rest_mini_room() {
-    MINI_MEMO.with(|memo| memo.borrow_mut().room = rustel_mini::Room::default());
+    if MINI_ROOM_USED.with(|used| used.replace(false)) {
+        MINI_ROOM.with(|room| room.borrow_mut().rest());
+    }
 }
 
 /// Parse a mini-notation literal known not to be a single-word constant,
@@ -188,8 +194,10 @@ pub(crate) fn parse_mini_non_word_in_room(source: &str, offset: i64) -> Result<P
         {
             return Ok(pattern);
         }
+        MINI_ROOM_USED.with(|used| used.set(true));
         let at = usize::try_from(offset).unwrap_or(0);
-        let pattern = rustel_mini::mini_non_word_in(&mut memo.room, source, at)
+        let pattern = MINI_ROOM
+            .with(|room| rustel_mini::mini_non_word_in(&mut room.borrow_mut(), source, at))
             .map_err(|error| error.to_string())?;
         let pattern = if offset < 0 {
             pattern
@@ -236,9 +244,10 @@ pub(crate) fn transpiled_mini(source: &str, offset: i64) -> Result<Pattern, Stri
     {
         return Ok(pattern);
     }
+    MINI_ROOM_USED.with(|used| used.set(true));
     let at = usize::try_from(offset).unwrap_or(0);
-    let pattern = MINI_MEMO
-        .with(|memo| rustel_mini::mini_in(&mut memo.borrow_mut().room, source, at))
+    let pattern = MINI_ROOM
+        .with(|room| rustel_mini::mini_in(&mut room.borrow_mut(), source, at))
         .map_err(|error| error.to_string())?;
     let pattern = if offset < 0 {
         pattern

@@ -149,6 +149,1332 @@ pub trait StepSource: Send + Sync {
     /// reads from zero to its end.
     fn steps(&self, begin: Fraction, end: Fraction, each: &mut dyn FnMut(SourceStep))
     -> Option<()>;
+
+    /// Optional direct emission path writing reduced `(i64, NonZeroU32)`
+    /// rational endpoints into `sink` without per-step `i128` `Fraction`
+    /// reductions or virtual calls.
+    ///
+    /// Returns `Some(true)` when handled, `Some(false)` to fall back to
+    /// [`Self::steps`], or `None` when the span exceeds the source's range.
+    fn emit_fast(
+        &self,
+        _begin: Fraction,
+        _end: Fraction,
+        _sink: &mut FastStepSink<'_>,
+    ) -> Option<bool> {
+        Some(false)
+    }
+
+    /// Number of weighted squeezed parts when unsorted multi-turn queries must
+    /// emit part-by-part across turns to match `timecat` layer order (`0` when
+    /// steps belong to one unsqueezed layer).
+    fn squeezed_parts(&self) -> usize {
+        0
+    }
+
+    /// Emit steps of squeezed part `part_idx` (`0..self.squeezed_parts()`) that
+    /// meet `[begin, end)` in period-relative cycles.
+    fn steps_squeezed_part(
+        &self,
+        _part_idx: usize,
+        _begin: Fraction,
+        _end: Fraction,
+        _each: &mut dyn FnMut(SourceStep),
+    ) -> Option<()> {
+        None
+    }
+
+    /// Borrow a contiguous bar-indexed flat step table when this source can
+    /// serve `[begin, end)` from one, allowing zero-copy direct merges across
+    /// stacked tracks and integer-boundary selector scans.
+    fn flat_bar_table(&self, _begin: Fraction, _end: Fraction) -> Option<FlatBarTableRef<'_>> {
+        None
+    }
+
+    /// Downcast handle for structural source equality checks.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
+    /// Whether two independently built step sources describe the same steps.
+    fn same_source(&self, _other: &dyn StepSource) -> bool {
+        false
+    }
+}
+
+/// Compact 16-byte bar-relative step for direct batched emission via
+/// [`FastStepSink::push_flat_single_cycle`] / [`FastStepSink::push_flat_multi_cycle`].
+#[derive(Clone, Copy)]
+pub struct FlatStep {
+    pub bn: u16,
+    pub en: u16,
+    pub bd: std::num::NonZeroU16,
+    pub ed: std::num::NonZeroU16,
+    pub value: u16,
+    pub loc_packed: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<FlatStep>() == 16);
+
+impl FlatStep {
+    /// Pack a bar-relative reduced step `[bn/bd, en/ed)` and single source
+    /// location `(loc_begin, loc_len)` into a compact [`FlatStep`].
+    #[inline]
+    pub fn new(
+        bn: u16,
+        bd: std::num::NonZeroU16,
+        en: u16,
+        ed: std::num::NonZeroU16,
+        value: u16,
+        loc_begin: u32,
+        loc_len: u16,
+    ) -> Option<Self> {
+        let loc_packed = Locations::pack_small(loc_begin, u32::from(loc_len))?;
+        Some(Self {
+            bn,
+            en,
+            bd,
+            ed,
+            value,
+            loc_packed,
+        })
+    }
+}
+
+/// One bar range inside a contiguous bar-indexed flat step table.
+#[derive(Clone, Copy)]
+pub struct FlatBarSpan {
+    pub start_cycle: u32,
+    pub end_cycle: u32,
+    pub atom_start: u32,
+    pub atom_end: u32,
+}
+
+/// Borrowed view of a bar-indexed flat step table exposed by a [`StepSource`].
+#[derive(Clone, Copy)]
+pub struct FlatBarTableRef<'a> {
+    pub total_cycles: u32,
+    pub equal_bars: bool,
+    pub sorted: bool,
+    pub cut_sorted: bool,
+    pub has_crossing_cuts: bool,
+    pub max_value: u16,
+    pub bars: &'a [FlatBarSpan],
+    pub atoms: &'a [FlatStep],
+}
+
+/// Direct step sink passed to [`StepSource::emit_fast`]: materializes haps
+/// straight into the query output vector from reduced `(i64, NonZeroU32)`
+/// period-relative endpoints without per-step `i128` GCDs or virtual dispatch.
+pub struct FastStepSink<'a> {
+    values: Values<'a>,
+    dress: &'a Dress,
+    before_p0: u32,
+    before_p1: u32,
+    fast_loc_only: bool,
+    locates_alone: bool,
+    cut_cycles: bool,
+    keys_trivial: bool,
+    keys_raw: *const crate::context_keys::Keys,
+    keys: &'a ContextKeys,
+    shift: i64,
+    span: TimeSpan,
+    span_begin_n: i128,
+    span_begin_d: i128,
+    span_end_n: i128,
+    span_end_d: i128,
+    out: &'a mut Vec<Hap>,
+    stopped: Option<SequenceStop>,
+    sorted_out: bool,
+}
+
+impl<'a> FastStepSink<'a> {
+    #[inline(always)]
+    pub fn shift(&self) -> i64 {
+        self.shift
+    }
+
+    #[inline(always)]
+    pub fn cut_cycles(&self) -> bool {
+        self.cut_cycles
+    }
+
+    #[inline(always)]
+    pub fn mark_sorted(&mut self) {
+        self.sorted_out = true;
+    }
+
+    #[inline]
+    pub fn reserve(&mut self, additional: usize) {
+        if additional > 0 {
+            let need = additional.min(4096);
+            if self.out.capacity() - self.out.len() < need {
+                self.out.reserve(need);
+            }
+        }
+    }
+
+    /// Batched emission across a contiguous slice of single-cycle bars in a
+    /// flat bar table, using a single `SharedLayers::clone_batch` atomic
+    /// increment, one output reservation, and one value/location dispatch.
+    #[inline]
+    pub fn push_flat_single_cycle_bars(
+        &mut self,
+        sink_shift: i64,
+        bars: &[FlatBarSpan],
+        atoms: &[FlatStep],
+        total_atoms: usize,
+    ) {
+        use crate::locations::PackedLocations;
+        if total_atoms == 0 || bars.is_empty() {
+            return;
+        }
+        let before_p0 = self.before_p0;
+        let before_p1 = self.before_p1;
+        if self.keys_trivial
+            && let Values::SeqLayer(layers, layer_idx) = self.values
+            && (self.locates_alone || self.fast_loc_only)
+        {
+            let keys_raw = self.keys_raw;
+            self.out.reserve(total_atoms);
+            let mut batch = layers.clone_batch(total_atoms);
+            if self.locates_alone {
+                for bar in bars {
+                    if bar.atom_start == bar.atom_end {
+                        continue;
+                    }
+                    let shift = sink_shift + i64::from(bar.start_cycle);
+                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                    self.out.extend(steps.iter().map(|s| {
+                        let bd = NonZeroU32::from(s.bd);
+                        let ed = NonZeroU32::from(s.ed);
+                        Hap::of_whole_parts(
+                            i64::from(s.bn) + shift * i64::from(bd.get()),
+                            bd,
+                            i64::from(s.en) + shift * i64::from(ed.get()),
+                            ed,
+                            Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                batch.take(),
+                                layer_idx,
+                                u32::from(s.value),
+                            )),
+                            Locations::from_packed_copy(PackedLocations::from_pair(
+                                s.loc_packed,
+                                0,
+                            )),
+                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                        )
+                    }));
+                }
+            } else if before_p1 == 0 {
+                for bar in bars {
+                    if bar.atom_start == bar.atom_end {
+                        continue;
+                    }
+                    let shift = sink_shift + i64::from(bar.start_cycle);
+                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                    self.out.extend(steps.iter().map(|s| {
+                        let bd = NonZeroU32::from(s.bd);
+                        let ed = NonZeroU32::from(s.ed);
+                        Hap::of_whole_parts(
+                            i64::from(s.bn) + shift * i64::from(bd.get()),
+                            bd,
+                            i64::from(s.en) + shift * i64::from(ed.get()),
+                            ed,
+                            Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                batch.take(),
+                                layer_idx,
+                                u32::from(s.value),
+                            )),
+                            Locations::from_packed_copy(PackedLocations::from_pair(
+                                before_p0,
+                                s.loc_packed,
+                            )),
+                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                        )
+                    }));
+                }
+            } else {
+                for bar in bars {
+                    if bar.atom_start == bar.atom_end {
+                        continue;
+                    }
+                    let shift = sink_shift + i64::from(bar.start_cycle);
+                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                    self.out.extend(steps.iter().map(|s| {
+                        let bd = NonZeroU32::from(s.bd);
+                        let ed = NonZeroU32::from(s.ed);
+                        Hap::of_whole_parts(
+                            i64::from(s.bn) + shift * i64::from(bd.get()),
+                            bd,
+                            i64::from(s.en) + shift * i64::from(ed.get()),
+                            ed,
+                            Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                batch.take(),
+                                layer_idx,
+                                u32::from(s.value),
+                            )),
+                            Locations::from_packed([before_p0, before_p1, s.loc_packed, 0]),
+                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                        )
+                    }));
+                }
+            }
+            return;
+        }
+        self.push_flat_single_cycle_bars_slow(sink_shift, bars, atoms, total_atoms);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_flat_single_cycle_bars_slow(
+        &mut self,
+        sink_shift: i64,
+        bars: &[FlatBarSpan],
+        atoms: &[FlatStep],
+        total_atoms: usize,
+    ) {
+        use crate::locations::PackedLocations;
+        let before_p0 = self.before_p0;
+        let before_p1 = self.before_p1;
+        if let Values::SeqLayer(layers, layer_idx) = self.values {
+            self.out.reserve(total_atoms);
+            let mut batch = layers.clone_batch(total_atoms);
+            if self.keys_trivial {
+                let keys_raw = self.keys_raw;
+                if let Some((mut tmpl, insert_at, total_len)) = self.dress.packed_template()
+                    && Locations::with_shared_loc_cache(|cache| {
+                        let prefix_h = Locations::hash_packed_prefix(total_len, &tmpl[..insert_at]);
+                        if total_len > 4 {
+                            for bar in bars {
+                                if bar.atom_start == bar.atom_end {
+                                    continue;
+                                }
+                                let shift = sink_shift + i64::from(bar.start_cycle);
+                                let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                                self.out.extend(steps.iter().map(|s| {
+                                    let bd = NonZeroU32::from(s.bd);
+                                    let ed = NonZeroU32::from(s.ed);
+                                    tmpl[insert_at] = s.loc_packed;
+                                    let loc = cache.resolve_spilled_with_prefix(
+                                        total_len, prefix_h, insert_at, tmpl,
+                                    );
+                                    Hap::of_whole_parts(
+                                        i64::from(s.bn) + shift * i64::from(bd.get()),
+                                        bd,
+                                        i64::from(s.en) + shift * i64::from(ed.get()),
+                                        ed,
+                                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                            batch.take(),
+                                            layer_idx,
+                                            u32::from(s.value),
+                                        )),
+                                        loc,
+                                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                                    )
+                                }));
+                            }
+                        } else {
+                            for bar in bars {
+                                if bar.atom_start == bar.atom_end {
+                                    continue;
+                                }
+                                let shift = sink_shift + i64::from(bar.start_cycle);
+                                let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                                self.out.extend(steps.iter().map(|s| {
+                                    let bd = NonZeroU32::from(s.bd);
+                                    let ed = NonZeroU32::from(s.ed);
+                                    tmpl[insert_at] = s.loc_packed;
+                                    let loc = cache.resolve_packed_with_prefix(
+                                        total_len, prefix_h, insert_at, tmpl,
+                                    );
+                                    Hap::of_whole_parts(
+                                        i64::from(s.bn) + shift * i64::from(bd.get()),
+                                        bd,
+                                        i64::from(s.en) + shift * i64::from(ed.get()),
+                                        ed,
+                                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                            batch.take(),
+                                            layer_idx,
+                                            u32::from(s.value),
+                                        )),
+                                        loc,
+                                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                                    )
+                                }));
+                            }
+                        }
+                    })
+                    .is_some()
+                {
+                } else {
+                    let dress = self.dress;
+                    for bar in bars {
+                        if bar.atom_start == bar.atom_end {
+                            continue;
+                        }
+                        let shift = sink_shift + i64::from(bar.start_cycle);
+                        let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                        self.out.extend(steps.iter().map(|s| {
+                            let bd = NonZeroU32::from(s.bd);
+                            let ed = NonZeroU32::from(s.ed);
+                            let loc = Locations::from_packed_copy(PackedLocations::from_pair(
+                                s.loc_packed,
+                                0,
+                            ));
+                            Hap::of_whole_parts(
+                                i64::from(s.bn) + shift * i64::from(bd.get()),
+                                bd,
+                                i64::from(s.en) + shift * i64::from(ed.get()),
+                                ed,
+                                Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                    batch.take(),
+                                    layer_idx,
+                                    u32::from(s.value),
+                                )),
+                                dress.around_owned(loc),
+                                // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                                unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                            )
+                        }));
+                    }
+                }
+            } else {
+                let dress = self.dress;
+                let locates_alone = self.locates_alone;
+                let fast_loc_only = self.fast_loc_only;
+                let keys_ref = self.keys;
+                for bar in bars {
+                    if bar.atom_start == bar.atom_end {
+                        continue;
+                    }
+                    let shift = sink_shift + i64::from(bar.start_cycle);
+                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                    self.out.extend(steps.iter().map(|s| {
+                        let bd = NonZeroU32::from(s.bd);
+                        let ed = NonZeroU32::from(s.ed);
+                        let loc = if locates_alone {
+                            Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0))
+                        } else if fast_loc_only && before_p1 == 0 {
+                            Locations::from_packed_copy(PackedLocations::from_pair(
+                                before_p0,
+                                s.loc_packed,
+                            ))
+                        } else if fast_loc_only {
+                            Locations::from_packed([before_p0, before_p1, s.loc_packed, 0])
+                        } else {
+                            dress.around_owned(Locations::from_packed_copy(
+                                PackedLocations::from_pair(s.loc_packed, 0),
+                            ))
+                        };
+                        Hap::of_whole_parts(
+                            i64::from(s.bn) + shift * i64::from(bd.get()),
+                            bd,
+                            i64::from(s.en) + shift * i64::from(ed.get()),
+                            ed,
+                            Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                batch.take(),
+                                layer_idx,
+                                u32::from(s.value),
+                            )),
+                            loc,
+                            keys_ref.clone(),
+                        )
+                    }));
+                }
+            }
+            return;
+        }
+        if self.keys_trivial
+            && let Values::Table(table) = self.values
+        {
+            let keys_raw = self.keys_raw;
+            self.out.reserve(total_atoms);
+            if self.locates_alone {
+                for bar in bars {
+                    if bar.atom_start == bar.atom_end {
+                        continue;
+                    }
+                    let shift = sink_shift + i64::from(bar.start_cycle);
+                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                    self.out.extend(steps.iter().map(|s| {
+                        let bd = NonZeroU32::from(s.bd);
+                        let ed = NonZeroU32::from(s.ed);
+                        Hap::of_whole_parts(
+                            i64::from(s.bn) + shift * i64::from(bd.get()),
+                            bd,
+                            i64::from(s.en) + shift * i64::from(ed.get()),
+                            ed,
+                            Value::Object(
+                                table
+                                    .map(usize::from(s.value))
+                                    .expect("a step holds a value of its layer"),
+                            ),
+                            Locations::from_packed_copy(PackedLocations::from_pair(
+                                s.loc_packed,
+                                0,
+                            )),
+                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                        )
+                    }));
+                }
+            } else if self.fast_loc_only && before_p1 == 0 {
+                for bar in bars {
+                    if bar.atom_start == bar.atom_end {
+                        continue;
+                    }
+                    let shift = sink_shift + i64::from(bar.start_cycle);
+                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                    self.out.extend(steps.iter().map(|s| {
+                        let bd = NonZeroU32::from(s.bd);
+                        let ed = NonZeroU32::from(s.ed);
+                        Hap::of_whole_parts(
+                            i64::from(s.bn) + shift * i64::from(bd.get()),
+                            bd,
+                            i64::from(s.en) + shift * i64::from(ed.get()),
+                            ed,
+                            Value::Object(
+                                table
+                                    .map(usize::from(s.value))
+                                    .expect("a step holds a value of its layer"),
+                            ),
+                            Locations::from_packed_copy(PackedLocations::from_pair(
+                                before_p0,
+                                s.loc_packed,
+                            )),
+                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                        )
+                    }));
+                }
+            } else if let Some((mut tmpl, insert_at, total_len)) = self.dress.packed_template()
+                && Locations::with_shared_loc_cache(|cache| {
+                    let prefix_h = Locations::hash_packed_prefix(total_len, &tmpl[..insert_at]);
+                    for bar in bars {
+                        if bar.atom_start == bar.atom_end {
+                            continue;
+                        }
+                        let shift = sink_shift + i64::from(bar.start_cycle);
+                        let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                        self.out.extend(steps.iter().map(|s| {
+                            let bd = NonZeroU32::from(s.bd);
+                            let ed = NonZeroU32::from(s.ed);
+                            tmpl[insert_at] = s.loc_packed;
+                            let loc = cache
+                                .resolve_packed_with_prefix(total_len, prefix_h, insert_at, tmpl);
+                            Hap::of_whole_parts(
+                                i64::from(s.bn) + shift * i64::from(bd.get()),
+                                bd,
+                                i64::from(s.en) + shift * i64::from(ed.get()),
+                                ed,
+                                Value::Object(
+                                    table
+                                        .map(usize::from(s.value))
+                                        .expect("a step holds a value of its layer"),
+                                ),
+                                loc,
+                                // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                                unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                            )
+                        }));
+                    }
+                })
+                .is_some()
+            {
+            } else {
+                let dress = self.dress;
+                for bar in bars {
+                    if bar.atom_start == bar.atom_end {
+                        continue;
+                    }
+                    let shift = sink_shift + i64::from(bar.start_cycle);
+                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                    self.out.extend(steps.iter().map(|s| {
+                        let bd = NonZeroU32::from(s.bd);
+                        let ed = NonZeroU32::from(s.ed);
+                        let loc = Locations::from_packed_copy(PackedLocations::from_pair(
+                            s.loc_packed,
+                            0,
+                        ));
+                        Hap::of_whole_parts(
+                            i64::from(s.bn) + shift * i64::from(bd.get()),
+                            bd,
+                            i64::from(s.en) + shift * i64::from(ed.get()),
+                            ed,
+                            Value::Object(
+                                table
+                                    .map(usize::from(s.value))
+                                    .expect("a step holds a value of its layer"),
+                            ),
+                            dress.around_owned(loc),
+                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                        )
+                    }));
+                }
+            }
+            return;
+        }
+        for bar in bars {
+            if bar.atom_start != bar.atom_end {
+                let shift = sink_shift + i64::from(bar.start_cycle);
+                let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                self.push_flat_single_cycle(shift, steps);
+            }
+        }
+    }
+
+    /// Batched emission for a slice of bar-relative [`FlatStep`]s whose shifted
+    /// endpoints each lie strictly inside a single cycle and inside the query
+    /// span (`shift.unsigned_abs() <= (1 << 40)`). Hoists all value/location
+    /// dispatch outside the loop and writes via `TrustedLen` `Vec::extend`.
+    #[inline]
+    pub fn push_flat_single_cycle(&mut self, shift: i64, steps: &[FlatStep]) {
+        use crate::locations::PackedLocations;
+        if steps.is_empty() {
+            return;
+        }
+        let before_p0 = self.before_p0;
+        let before_p1 = self.before_p1;
+        if self.keys_trivial
+            && let Values::SeqLayer(layers, layer_idx) = self.values
+        {
+            let keys_raw = self.keys_raw;
+            self.out.reserve(steps.len());
+            let mut batch = layers.clone_batch(steps.len());
+            if self.locates_alone {
+                self.out.extend(steps.iter().map(|s| {
+                    let bd = NonZeroU32::from(s.bd);
+                    let ed = NonZeroU32::from(s.ed);
+                    Hap::of_whole_parts(
+                        i64::from(s.bn) + shift * i64::from(bd.get()),
+                        bd,
+                        i64::from(s.en) + shift * i64::from(ed.get()),
+                        ed,
+                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                            batch.take(),
+                            layer_idx,
+                            u32::from(s.value),
+                        )),
+                        Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0)),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                }));
+            } else if self.fast_loc_only && before_p1 == 0 {
+                self.out.extend(steps.iter().map(|s| {
+                    let bd = NonZeroU32::from(s.bd);
+                    let ed = NonZeroU32::from(s.ed);
+                    Hap::of_whole_parts(
+                        i64::from(s.bn) + shift * i64::from(bd.get()),
+                        bd,
+                        i64::from(s.en) + shift * i64::from(ed.get()),
+                        ed,
+                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                            batch.take(),
+                            layer_idx,
+                            u32::from(s.value),
+                        )),
+                        Locations::from_packed_copy(PackedLocations::from_pair(
+                            before_p0,
+                            s.loc_packed,
+                        )),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                }));
+            } else if self.fast_loc_only {
+                self.out.extend(steps.iter().map(|s| {
+                    let bd = NonZeroU32::from(s.bd);
+                    let ed = NonZeroU32::from(s.ed);
+                    Hap::of_whole_parts(
+                        i64::from(s.bn) + shift * i64::from(bd.get()),
+                        bd,
+                        i64::from(s.en) + shift * i64::from(ed.get()),
+                        ed,
+                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                            batch.take(),
+                            layer_idx,
+                            u32::from(s.value),
+                        )),
+                        Locations::from_packed([before_p0, before_p1, s.loc_packed, 0]),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                }));
+            } else {
+                let dress = self.dress;
+                self.out.extend(steps.iter().map(|s| {
+                    let bd = NonZeroU32::from(s.bd);
+                    let ed = NonZeroU32::from(s.ed);
+                    let loc =
+                        Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0));
+                    Hap::of_whole_parts(
+                        i64::from(s.bn) + shift * i64::from(bd.get()),
+                        bd,
+                        i64::from(s.en) + shift * i64::from(ed.get()),
+                        ed,
+                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                            batch.take(),
+                            layer_idx,
+                            u32::from(s.value),
+                        )),
+                        dress.around_owned(loc),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                }));
+            }
+            return;
+        }
+        if self.keys_trivial
+            && let Values::Held(values) = self.values
+        {
+            let keys_raw = self.keys_raw;
+            if self.locates_alone {
+                self.out.extend(steps.iter().map(|s| {
+                    let bd = NonZeroU32::from(s.bd);
+                    let ed = NonZeroU32::from(s.ed);
+                    Hap::of_whole_parts(
+                        i64::from(s.bn) + shift * i64::from(bd.get()),
+                        bd,
+                        i64::from(s.en) + shift * i64::from(ed.get()),
+                        ed,
+                        values[usize::from(s.value)].clone(),
+                        Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0)),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                }));
+            } else if self.fast_loc_only && before_p1 == 0 {
+                self.out.extend(steps.iter().map(|s| {
+                    let bd = NonZeroU32::from(s.bd);
+                    let ed = NonZeroU32::from(s.ed);
+                    Hap::of_whole_parts(
+                        i64::from(s.bn) + shift * i64::from(bd.get()),
+                        bd,
+                        i64::from(s.en) + shift * i64::from(ed.get()),
+                        ed,
+                        values[usize::from(s.value)].clone(),
+                        Locations::from_packed_copy(PackedLocations::from_pair(
+                            before_p0,
+                            s.loc_packed,
+                        )),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                }));
+            } else {
+                let dress = self.dress;
+                self.out.extend(steps.iter().map(|s| {
+                    let bd = NonZeroU32::from(s.bd);
+                    let ed = NonZeroU32::from(s.ed);
+                    let loc =
+                        Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0));
+                    Hap::of_whole_parts(
+                        i64::from(s.bn) + shift * i64::from(bd.get()),
+                        bd,
+                        i64::from(s.en) + shift * i64::from(ed.get()),
+                        ed,
+                        values[usize::from(s.value)].clone(),
+                        dress.around_owned(loc),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                }));
+            }
+            return;
+        }
+        let dress = self.dress;
+        let locates_alone = self.locates_alone;
+        let fast_loc_only = self.fast_loc_only;
+        let keys_ref = self.keys;
+        let values = self.values;
+        self.out.extend(steps.iter().map(|s| {
+            let bd = NonZeroU32::from(s.bd);
+            let ed = NonZeroU32::from(s.ed);
+            let value = values
+                .get(usize::from(s.value))
+                .expect("a step holds a value of its layer");
+            let context = if locates_alone {
+                Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0))
+            } else if fast_loc_only && before_p1 == 0 {
+                Locations::from_packed_copy(PackedLocations::from_pair(before_p0, s.loc_packed))
+            } else if fast_loc_only {
+                Locations::from_packed([before_p0, before_p1, s.loc_packed, 0])
+            } else {
+                dress.around_owned(Locations::from_packed_copy(PackedLocations::from_pair(
+                    s.loc_packed,
+                    0,
+                )))
+            };
+            Hap::of_whole_parts(
+                i64::from(s.bn) + shift * i64::from(bd.get()),
+                bd,
+                i64::from(s.en) + shift * i64::from(ed.get()),
+                ed,
+                value,
+                context,
+                keys_ref.clone(),
+            )
+        }));
+    }
+
+    /// Batched emission for a slice of bar-relative [`FlatStep`]s from a
+    /// multi-cycle bar whose shifted endpoints lie inside the query span.
+    /// Splits steps crossing cycle boundaries when `self.cut_cycles` is true.
+    #[inline]
+    pub fn push_flat_multi_cycle(&mut self, shift: i64, steps: &[FlatStep]) {
+        use crate::locations::PackedLocations;
+        if !self.cut_cycles {
+            self.push_flat_single_cycle(shift, steps);
+            return;
+        }
+        if steps.is_empty() {
+            return;
+        }
+        let before_p0 = self.before_p0;
+        let before_p1 = self.before_p1;
+        if let Values::SeqLayer(layers, layer_idx) = self.values {
+            let keys_trivial = self.keys_trivial;
+            let keys_raw = self.keys_raw;
+            self.out.reserve(steps.len());
+            let mut batch = layers.clone_batch(steps.len());
+            for s in steps {
+                let bd = NonZeroU32::from(s.bd);
+                let ed = NonZeroU32::from(s.ed);
+                let bd_i64 = i64::from(bd.get());
+                let ed_i64 = i64::from(ed.get());
+                let bn = i64::from(s.bn) + shift * bd_i64;
+                let en = i64::from(s.en) + shift * ed_i64;
+                let c0 = if bd_i64 == 1 {
+                    bn
+                } else if (bd_i64 as u64).is_power_of_two() {
+                    bn >> bd_i64.trailing_zeros()
+                } else {
+                    bn.div_euclid(bd_i64)
+                };
+                let c1 = if ed_i64 == 1 {
+                    en - 1
+                } else if (ed_i64 as u64).is_power_of_two() {
+                    (en - 1) >> ed_i64.trailing_zeros()
+                } else {
+                    (en - 1).div_euclid(ed_i64)
+                };
+                let value = Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                    batch.take(),
+                    layer_idx,
+                    u32::from(s.value),
+                ));
+                let context = if self.locates_alone {
+                    Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0))
+                } else if self.fast_loc_only && before_p1 == 0 {
+                    Locations::from_packed_copy(PackedLocations::from_pair(before_p0, s.loc_packed))
+                } else if self.fast_loc_only {
+                    Locations::from_packed([before_p0, before_p1, s.loc_packed, 0])
+                } else {
+                    self.dress.around_owned(Locations::from_packed_copy(
+                        PackedLocations::from_pair(s.loc_packed, 0),
+                    ))
+                };
+                if c0 == c1 {
+                    let keys = if keys_trivial {
+                        // SAFETY: `keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) }
+                    } else {
+                        self.keys.clone()
+                    };
+                    self.out
+                        .push(Hap::of_whole_parts(bn, bd, en, ed, value, context, keys));
+                } else {
+                    self.push_cut_cycles(bn, bd, en, ed, c0, c1, value, context);
+                }
+            }
+            return;
+        }
+        self.out.reserve(steps.len());
+        for s in steps {
+            let bd = NonZeroU32::from(s.bd);
+            let ed = NonZeroU32::from(s.ed);
+            let bd_i64 = i64::from(bd.get());
+            let ed_i64 = i64::from(ed.get());
+            let bn = i64::from(s.bn) + shift * bd_i64;
+            let en = i64::from(s.en) + shift * ed_i64;
+            let c0 = if bd_i64 == 1 {
+                bn
+            } else if (bd_i64 as u64).is_power_of_two() {
+                bn >> bd_i64.trailing_zeros()
+            } else {
+                bn.div_euclid(bd_i64)
+            };
+            let c1 = if ed_i64 == 1 {
+                en - 1
+            } else if (ed_i64 as u64).is_power_of_two() {
+                (en - 1) >> ed_i64.trailing_zeros()
+            } else {
+                (en - 1).div_euclid(ed_i64)
+            };
+            let value = self
+                .values
+                .get(usize::from(s.value))
+                .expect("a step holds a value of its layer");
+            let context =
+                if self.locates_alone {
+                    Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0))
+                } else if self.fast_loc_only && before_p1 == 0 {
+                    Locations::from_packed_copy(PackedLocations::from_pair(before_p0, s.loc_packed))
+                } else if self.fast_loc_only {
+                    Locations::from_packed([before_p0, before_p1, s.loc_packed, 0])
+                } else {
+                    self.dress.around_owned(Locations::from_packed_copy(
+                        PackedLocations::from_pair(s.loc_packed, 0),
+                    ))
+                };
+            if c0 == c1 {
+                let keys = if self.keys_trivial {
+                    // SAFETY: `self.keys_trivial` guarantees `self.keys_raw` is null or static.
+                    unsafe { ContextKeys::from_raw_trivial(self.keys_raw) }
+                } else {
+                    self.keys.clone()
+                };
+                self.out
+                    .push(Hap::of_whole_parts(bn, bd, en, ed, value, context, keys));
+            } else {
+                self.push_cut_cycles(bn, bd, en, ed, c0, c1, value, context);
+            }
+        }
+    }
+
+    /// Ultra-fast emission when the step's already-shifted reduced
+    /// `[bn/bd, en/ed)` lies strictly inside the query span AND inside a
+    /// single cycle (so neither span clipping nor cycle cutting can apply).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_one_loc_shifted_single_cycle(
+        &mut self,
+        bn: i64,
+        begin_d: NonZeroU32,
+        en: i64,
+        end_d: NonZeroU32,
+        value: u32,
+        loc_begin: u32,
+        loc_len: u16,
+    ) {
+        let value = match self.values {
+            Values::SeqLayer(layers, layer_idx) => {
+                Value::Object(crate::OrderedMap::from_seq_layer(layers, layer_idx, value))
+            }
+            Values::Held(values) => values[value as usize].clone(),
+            _ => self
+                .values
+                .get(value as usize)
+                .expect("a step holds a value of its layer"),
+        };
+        let context = if self.locates_alone {
+            Locations::one(loc_begin, loc_len)
+        } else if self.fast_loc_only {
+            let mut loc = Locations::one(loc_begin, loc_len);
+            if !loc.prepend_packed(self.before_p0, self.before_p1) {
+                loc = self.dress.around_owned(loc);
+            }
+            loc
+        } else {
+            self.dress.around_owned(Locations::one(loc_begin, loc_len))
+        };
+        let keys = if self.keys_trivial {
+            // SAFETY: `self.keys_trivial` guarantees `self.keys_raw` is null or static.
+            unsafe { ContextKeys::from_raw_trivial(self.keys_raw) }
+        } else {
+            self.keys.clone()
+        };
+        self.out.push(Hap::of_whole_parts(
+            bn, begin_d, en, end_d, value, context, keys,
+        ));
+    }
+
+    /// Emit a step whose already-shifted reduced `[bn/bd, en/ed)` lies
+    /// strictly inside the query span (`span.begin <= bn/bd < en/ed <= span.end`)
+    /// and carries one source location `(loc_begin, loc_len)`.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_one_loc_shifted_inside(
+        &mut self,
+        bn: i64,
+        begin_d: NonZeroU32,
+        en: i64,
+        end_d: NonZeroU32,
+        value: u32,
+        loc_begin: u32,
+        loc_len: u16,
+    ) {
+        if !self.cut_cycles {
+            self.push_one_loc_shifted_single_cycle(
+                bn, begin_d, en, end_d, value, loc_begin, loc_len,
+            );
+            return;
+        }
+        let bd = i64::from(begin_d.get());
+        let ed = i64::from(end_d.get());
+        let c0 = if bd == 1 {
+            bn
+        } else if (bd as u64).is_power_of_two() {
+            bn >> bd.trailing_zeros()
+        } else {
+            bn.div_euclid(bd)
+        };
+        let c1 = if ed == 1 {
+            en - 1
+        } else if (ed as u64).is_power_of_two() {
+            (en - 1) >> ed.trailing_zeros()
+        } else {
+            (en - 1).div_euclid(ed)
+        };
+        if c0 == c1 {
+            self.push_one_loc_shifted_single_cycle(
+                bn, begin_d, en, end_d, value, loc_begin, loc_len,
+            );
+            return;
+        }
+        let value = self
+            .values
+            .get(value as usize)
+            .expect("a step holds a value of its layer");
+        let loc = Locations::one(loc_begin, loc_len);
+        let context = if self.locates_alone {
+            loc
+        } else {
+            self.dress.around_owned(loc)
+        };
+        self.push_cut_cycles(bn, begin_d, en, end_d, c0, c1, value, context);
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_one_loc(
+        &mut self,
+        begin_n: i64,
+        begin_d: NonZeroU32,
+        end_n: i64,
+        end_d: NonZeroU32,
+        value: u32,
+        loc_begin: u32,
+        loc_len: u16,
+    ) {
+        if self.stopped.is_some() {
+            return;
+        }
+        let loc = Locations::one(loc_begin, loc_len);
+        self.push_inner(begin_n, begin_d, end_n, end_d, value, loc);
+    }
+
+    #[inline(always)]
+    pub fn push_locs(
+        &mut self,
+        begin_n: i64,
+        begin_d: NonZeroU32,
+        end_n: i64,
+        end_d: NonZeroU32,
+        value: u32,
+        locations: Locations,
+    ) {
+        if self.stopped.is_some() {
+            return;
+        }
+        self.push_inner(begin_n, begin_d, end_n, end_d, value, locations);
+    }
+
+    #[inline(always)]
+    fn push_inner(
+        &mut self,
+        begin_n: i64,
+        begin_d: NonZeroU32,
+        end_n: i64,
+        end_d: NonZeroU32,
+        value: u32,
+        locations: Locations,
+    ) {
+        let (bn, en) = if self.shift == 0 {
+            (begin_n, end_n)
+        } else {
+            let Some(sb) = self
+                .shift
+                .checked_mul(i64::from(begin_d.get()))
+                .and_then(|s| begin_n.checked_add(s))
+            else {
+                self.stopped = Some(SequenceStop::Range);
+                return;
+            };
+            let Some(se) = self
+                .shift
+                .checked_mul(i64::from(end_d.get()))
+                .and_then(|s| end_n.checked_add(s))
+            else {
+                self.stopped = Some(SequenceStop::Range);
+                return;
+            };
+            (sb, se)
+        };
+        let value = self
+            .values
+            .get(value as usize)
+            .expect("a step holds a value of its layer");
+        let context = if self.locates_alone {
+            locations
+        } else {
+            self.dress.around_owned(locations)
+        };
+        if self.cut_cycles {
+            let bd = i64::from(begin_d.get());
+            let ed = i64::from(end_d.get());
+            let c0 = bn.div_euclid(bd);
+            let c1 = (en - 1).div_euclid(ed);
+            if c0 < c1 {
+                self.push_cut_cycles(bn, begin_d, en, end_d, c0, c1, value, context);
+                return;
+            }
+        }
+        let inside_begin =
+            i128::from(bn) * self.span_begin_d >= self.span_begin_n * i128::from(begin_d.get());
+        let inside_end =
+            i128::from(en) * self.span_end_d <= self.span_end_n * i128::from(end_d.get());
+        if inside_begin && inside_end {
+            self.out.push(Hap::of_whole_parts(
+                bn,
+                begin_d,
+                en,
+                end_d,
+                value,
+                context,
+                self.keys.clone(),
+            ));
+            return;
+        }
+        self.push_clipped(
+            bn,
+            begin_d,
+            en,
+            end_d,
+            inside_begin,
+            inside_end,
+            value,
+            context,
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn push_cut_cycles(
+        &mut self,
+        bn: i64,
+        begin_d: NonZeroU32,
+        en: i64,
+        end_d: NonZeroU32,
+        c0: i64,
+        c1: i64,
+        value: Value,
+        context: Locations,
+    ) {
+        let span = self.span;
+        let instant = span.begin == span.end;
+        if !instant
+            && span.begin.denom() == 1
+            && span.end.denom() == 1
+            && let (Ok(sb), Ok(se), Ok(wbn), Some(wbd), Ok(wen), Some(wed)) = (
+                i64::try_from(span.begin.numer()),
+                i64::try_from(span.end.numer()),
+                i32::try_from(bn),
+                u16::try_from(begin_d.get())
+                    .ok()
+                    .and_then(std::num::NonZeroU16::new),
+                i32::try_from(en),
+                u16::try_from(end_d.get())
+                    .ok()
+                    .and_then(std::num::NonZeroU16::new),
+            )
+            && let (Ok(fc), Ok(lc)) = (i32::try_from(c0.max(sb)), i32::try_from(c1.min(se - 1)))
+            && lc < i32::MAX
+            && let (Ok(c0_i32), Ok(c1_i32)) = (i32::try_from(c0), i32::try_from(c1))
+        {
+            if fc > lc {
+                return;
+            }
+            for c in fc..=lc {
+                let (pbn, pbd) = if c == c0_i32 {
+                    (wbn, wbd)
+                } else {
+                    (c, std::num::NonZeroU16::MIN)
+                };
+                let (pen, ped) = if c == c1_i32 {
+                    (wen, wed)
+                } else {
+                    (c + 1, std::num::NonZeroU16::MIN)
+                };
+                let (val, ctx) = (value.clone(), context.clone());
+                let keys = if self.keys_trivial {
+                    // SAFETY: `self.keys_trivial` guarantees `self.keys_raw` is null or static.
+                    unsafe { ContextKeys::from_raw_trivial(self.keys_raw) }
+                } else {
+                    self.keys.clone()
+                };
+                self.out.push(Hap::of_cut_small(
+                    pbn, pbd, pen, ped, wbn, wbd, wen, wed, val, ctx, keys,
+                ));
+            }
+            return;
+        }
+        let Some(begin) = Fraction::checked_new(i128::from(bn), i128::from(begin_d.get())) else {
+            self.stopped = Some(SequenceStop::Range);
+            return;
+        };
+        let Some(end) = Fraction::checked_new(i128::from(en), i128::from(end_d.get())) else {
+            self.stopped = Some(SequenceStop::Range);
+            return;
+        };
+        let whole = TimeSpan::new(begin, end);
+        let first_c = i128::from(c0).max(span.begin.floor_int());
+        let last_c = if instant {
+            first_c
+        } else {
+            let span_end_c = if span.end.denom() == 1 {
+                span.end.numer() - 1
+            } else {
+                span.end.floor_int()
+            };
+            i128::from(c1).min(span_end_c)
+        };
+        for c in first_c..=last_c {
+            let cyc_b = Fraction::int(c);
+            let cyc_e = Fraction::int(c + 1);
+            let pb = begin.max(cyc_b).max(span.begin);
+            let pe = end.min(cyc_e).min(span.end);
+            if pb < pe || (instant && pb == pe && span.begin >= cyc_b && span.begin < cyc_e) {
+                self.out.push(Hap::of_sequence(
+                    whole,
+                    TimeSpan::new(pb, pe),
+                    value.clone(),
+                    context.clone(),
+                    self.keys.clone(),
+                ));
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn push_clipped(
+        &mut self,
+        bn: i64,
+        begin_d: NonZeroU32,
+        en: i64,
+        end_d: NonZeroU32,
+        inside_begin: bool,
+        inside_end: bool,
+        value: Value,
+        context: Locations,
+    ) {
+        let Some(begin) = Fraction::checked_new(i128::from(bn), i128::from(begin_d.get())) else {
+            self.stopped = Some(SequenceStop::Range);
+            return;
+        };
+        let Some(end) = Fraction::checked_new(i128::from(en), i128::from(end_d.get())) else {
+            self.stopped = Some(SequenceStop::Range);
+            return;
+        };
+        let whole = TimeSpan::new(begin, end);
+        let part_begin = if inside_begin { begin } else { self.span.begin };
+        let part_end = if inside_end { end } else { self.span.end };
+        self.out.push(Hap::of_sequence(
+            whole,
+            TimeSpan::new(part_begin, part_end),
+            value,
+            context,
+            self.keys.clone(),
+        ));
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn push_fraction(
+        &mut self,
+        begin: Fraction,
+        end: Fraction,
+        value: u32,
+        locations: Locations,
+    ) {
+        if self.stopped.is_some() {
+            return;
+        }
+        let Some(begin) = begin.checked_add_int(i128::from(self.shift)) else {
+            self.stopped = Some(SequenceStop::Range);
+            return;
+        };
+        let Some(end) = end.checked_add_int(i128::from(self.shift)) else {
+            self.stopped = Some(SequenceStop::Range);
+            return;
+        };
+        let whole = TimeSpan::new(begin, end);
+        let value = self
+            .values
+            .get(value as usize)
+            .expect("a step holds a value of its layer");
+        let context = if self.locates_alone {
+            locations
+        } else {
+            self.dress.around_owned(locations)
+        };
+        if self.cut_cycles && !whole.within_one_cycle() {
+            let span = self.span;
+            let instant = span.begin == span.end;
+            let c0 = begin.floor_int().max(span.begin.floor_int());
+            let end_c = if end.denom() == 1 {
+                end.numer() - 1
+            } else {
+                end.floor_int()
+            };
+            let last_c = if instant {
+                c0
+            } else {
+                let span_end_c = if span.end.denom() == 1 {
+                    span.end.numer() - 1
+                } else {
+                    span.end.floor_int()
+                };
+                end_c.min(span_end_c)
+            };
+            for c in c0..=last_c {
+                let cyc_b = Fraction::int(c);
+                let cyc_e = Fraction::int(c + 1);
+                let pb = begin.max(cyc_b).max(span.begin);
+                let pe = end.min(cyc_e).min(span.end);
+                if pb < pe || (instant && pb == pe && span.begin >= cyc_b && span.begin < cyc_e) {
+                    self.out.push(Hap::of_sequence(
+                        whole,
+                        TimeSpan::new(pb, pe),
+                        value.clone(),
+                        context.clone(),
+                        self.keys.clone(),
+                    ));
+                }
+            }
+            return;
+        }
+        let part = TimeSpan::new(begin.max(self.span.begin), end.min(self.span.end));
+        self.out.push(Hap::of_sequence(
+            whole,
+            part,
+            value,
+            context,
+            self.keys.clone(),
+        ));
+    }
 }
 
 /// One step that a [`StepSource`] writes: its window in cycles from the
@@ -252,6 +1578,9 @@ impl Steps {
 struct Sourced {
     steps: Arc<dyn StepSource>,
     read: OnceLock<Listing>,
+    /// Whether 1-cycle constant controls folded onto this source require
+    /// cutting any step that spans multiple cycles at integer cycle boundaries.
+    cut_cycles: bool,
 }
 
 /// The steps of a layer in a list: on a grid when their times fit one,
@@ -587,6 +1916,72 @@ impl CompactGrid {
             N1, N2, N3, N4, N5, N6, N7, N8, N9, N10, N11, N12, N13, N14, N15, N16, P1, P2, P3, P4,
             P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, PMany
         )
+    }
+
+    #[inline(always)]
+    pub(crate) fn strong_count(&self) -> usize {
+        macro_rules! get_cnt {
+            ($($var:ident),+) => {
+                match self {
+                    $(Self::$var(a) => Arc::strong_count(a),)+
+                    Self::OneStep(_) | Self::OneStepVal(_) | Self::Uniform(_) => 2,
+                }
+            };
+        }
+        get_cnt!(
+            N1, N2, N3, N4, N5, N6, N7, N8, N9, N10, N11, N12, N13, N14, N15, N16, P1, P2, P3, P4,
+            P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, PMany
+        )
+    }
+
+    /// Cheap equality-invariant signature `(ptr, sig, strong_count)` for heap-backed
+    /// compact grids: two structurally equal grids always produce identical `sig`.
+    #[inline(always)]
+    pub(crate) fn intern_info(&self) -> Option<(usize, u64, usize)> {
+        macro_rules! info {
+            (plain: [$($p:ident => $pn:literal),+], packed: [$($k:ident => $kn:literal),+]) => {
+                match self {
+                    $(Self::$p(g) => Some((
+                        Arc::as_ptr(g) as usize,
+                        (u64::from(g.ticks.get()) << 32) ^ u64::from(g.base) ^ ($pn << 48),
+                        Arc::strong_count(g),
+                    )),)+
+                    $(Self::$k(g) => Some((
+                        Arc::as_ptr(g) as usize,
+                        (u64::from(g.ticks.get()) << 32) ^ u64::from(g.base) ^ (($kn + 32) << 48),
+                        Arc::strong_count(g),
+                    )),)+
+                    Self::PMany(g) => Some((
+                        Arc::as_ptr(g) as usize,
+                        (u64::from(g.ticks.get()) << 32)
+                            ^ u64::from(g.base)
+                            ^ ((g.steps.len() as u64) << 48)
+                            ^ (1u64 << 63),
+                        Arc::strong_count(g),
+                    )),
+                    Self::OneStep(_) | Self::OneStepVal(_) | Self::Uniform(_) => None,
+                }
+            };
+        }
+        info!(
+            plain: [
+                N1 => 1u64, N2 => 2u64, N3 => 3u64, N4 => 4u64,
+                N5 => 5u64, N6 => 6u64, N7 => 7u64, N8 => 8u64,
+                N9 => 9u64, N10 => 10u64, N11 => 11u64, N12 => 12u64,
+                N13 => 13u64, N14 => 14u64, N15 => 15u64, N16 => 16u64
+            ],
+            packed: [
+                P1 => 1u64, P2 => 2u64, P3 => 3u64, P4 => 4u64,
+                P5 => 5u64, P6 => 6u64, P7 => 7u64, P8 => 8u64,
+                P9 => 9u64, P10 => 10u64, P11 => 11u64, P12 => 12u64,
+                P13 => 13u64, P14 => 14u64, P15 => 15u64, P16 => 16u64
+            ]
+        )
+    }
+
+    #[inline(always)]
+    pub(crate) fn intern_sig(&self) -> u64 {
+        self.intern_info().map_or(0, |(_, sig, _)| sig)
     }
 
     #[inline(always)]
@@ -1198,6 +2593,26 @@ impl Listing {
         }
     }
 
+    /// Borrow the packed spare-location run table (if any) directly from an
+    /// uncut small grid listing without constructing a full [`GridView`].
+    #[inline(always)]
+    fn fast_packed_runs(&self) -> PackedRunsRef<'_> {
+        match self {
+            Self::CompactGrid(
+                CompactGrid::OneStep(_) | CompactGrid::OneStepVal(_) | CompactGrid::Uniform(_),
+            )
+            | Self::Places(_) => PackedRunsRef::None,
+            Self::CompactGrid(grid) => match grid.parts().3 {
+                Some(small) => PackedRunsRef::Small(small),
+                None => PackedRunsRef::None,
+            },
+            Self::Grid(grid) => match grid.side.as_deref() {
+                Some(side) if !side.packed.is_empty() => PackedRunsRef::Wide(&side.packed),
+                _ => PackedRunsRef::None,
+            },
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::Places(listed) => listed.places.len(),
@@ -1755,22 +3170,26 @@ enum SpareRare {
 const _: () = assert!(std::mem::size_of::<SpareRare>() == 24);
 
 /// Stack-backed growable buffer for small `Copy` items during grid construction,
-/// avoiding intermediate `Vec` allocations for typical mini patterns.
+/// avoiding intermediate `Vec` allocations and stack zero-initialization for
+/// typical mini patterns.
 enum SmallCopyBuf<T: Copy, const N: usize> {
-    Inline { len: usize, data: [T; N] },
+    Inline {
+        len: usize,
+        data: [std::mem::MaybeUninit<T>; N],
+    },
     Heap(Vec<T>),
 }
 
 impl<T: Copy, const N: usize> SmallCopyBuf<T, N> {
-    #[inline]
-    fn new(zero: T) -> Self {
+    #[inline(always)]
+    fn new(_zero: T) -> Self {
         Self::Inline {
             len: 0,
-            data: [zero; N],
+            data: [const { std::mem::MaybeUninit::uninit() }; N],
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn len(&self) -> usize {
         match self {
             Self::Inline { len, .. } => *len,
@@ -1778,12 +3197,12 @@ impl<T: Copy, const N: usize> SmallCopyBuf<T, N> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    #[inline]
+    #[inline(always)]
     fn clear(&mut self) {
         match self {
             Self::Inline { len, .. } => *len = 0,
@@ -1791,16 +3210,19 @@ impl<T: Copy, const N: usize> SmallCopyBuf<T, N> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn push(&mut self, value: T) {
         match self {
             Self::Inline { len, data } => {
                 if *len < N {
-                    data[*len] = value;
+                    data[*len].write(value);
                     *len += 1;
                 } else {
                     let mut vec = Vec::with_capacity(N * 2);
-                    vec.extend_from_slice(&data[..*len]);
+                    // SAFETY: `0..*len` are initialized and `T: Copy`.
+                    let init =
+                        unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<T>(), *len) };
+                    vec.extend_from_slice(init);
                     vec.push(value);
                     *self = Self::Heap(vec);
                 }
@@ -1809,25 +3231,35 @@ impl<T: Copy, const N: usize> SmallCopyBuf<T, N> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn last_mut(&mut self) -> Option<&mut T> {
         match self {
-            Self::Inline { len, data } => (*len > 0).then(|| &mut data[*len - 1]),
+            Self::Inline { len, data } => {
+                // SAFETY: `*len - 1 < *len`, so that slot is initialized.
+                (*len > 0).then(|| unsafe { data[*len - 1].assume_init_mut() })
+            }
             Self::Heap(vec) => vec.last_mut(),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn as_slice(&self) -> &[T] {
         match self {
-            Self::Inline { len, data } => &data[..*len],
+            Self::Inline { len, data } => {
+                // SAFETY: `0..*len` are initialized and `T: Copy`.
+                unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<T>(), *len) }
+            }
             Self::Heap(vec) => vec.as_slice(),
         }
     }
 
     fn into_boxed_slice(self) -> Box<[T]> {
         match self {
-            Self::Inline { len, data } => Box::from(&data[..len]),
+            Self::Inline { len, data } => {
+                // SAFETY: `0..len` are initialized and `T: Copy`.
+                let init = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<T>(), len) };
+                Box::from(init)
+            }
             Self::Heap(vec) => vec.into_boxed_slice(),
         }
     }
@@ -2243,6 +3675,14 @@ impl Grid {
         self.side.as_deref().is_none_or(|s| s.rare.is_none())
     }
 
+    #[inline(always)]
+    pub(crate) fn intern_sig(&self) -> u64 {
+        (u64::from(self.ticks.get()) << 32)
+            ^ u64::from(self.base)
+            ^ ((self.small_steps.len() as u64) << 48)
+            ^ (1u64 << 62)
+    }
+
     pub(crate) fn hash_intern(&self, state: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         self.ticks.get().hash(state);
@@ -2374,8 +3814,55 @@ impl<'a> GridView<'a> {
         }
         let base = self.base & !Grid::SMALL;
         if packed & PackedLoc::SPARE != 0 {
-            let mut out = Locations::new();
             let start = (packed & PackedLoc::INDEX_MASK) as usize;
+            let mut buf = [0u32; 8];
+            let mut n = 0usize;
+            let mut all_packed = true;
+            match self.packed {
+                PackedRunsRef::Small(runs) => {
+                    for &word in &runs[start..] {
+                        let entry = word & !SMALL_RUN_END;
+                        let begin = base + u32::from(entry >> SMALL_RUN_LEN_BITS);
+                        let length = u32::from((entry & SMALL_RUN_LEN_MASK) - 1);
+                        if n < buf.len()
+                            && let Some(p) = Locations::pack_small(begin, length)
+                        {
+                            buf[n] = p;
+                            n += 1;
+                        } else {
+                            all_packed = false;
+                            break;
+                        }
+                        if (word & SMALL_RUN_END) != 0 {
+                            break;
+                        }
+                    }
+                }
+                PackedRunsRef::Wide(runs) => {
+                    for &word in &runs[start..] {
+                        let entry = word & !PackedLoc::SPARE;
+                        let begin = base + (entry >> PackedLoc::LENGTH_BITS);
+                        let length = (entry & PackedLoc::LENGTH_MASK) - 1;
+                        if n < buf.len()
+                            && let Some(p) = Locations::pack_small(begin, length)
+                        {
+                            buf[n] = p;
+                            n += 1;
+                        } else {
+                            all_packed = false;
+                            break;
+                        }
+                        if word & PackedLoc::SPARE != 0 {
+                            break;
+                        }
+                    }
+                }
+                PackedRunsRef::None => unreachable!("a spare location has packed runs"),
+            }
+            if all_packed {
+                return Locations::from_packed_u32s(&buf[..n]);
+            }
+            let mut out = Locations::new();
             match self.packed {
                 PackedRunsRef::Small(runs) => {
                     for &word in &runs[start..] {
@@ -2406,6 +3893,115 @@ impl<'a> GridView<'a> {
         let begin = base + (packed >> PackedLoc::LENGTH_BITS);
         let length = (packed & PackedLoc::LENGTH_MASK) - 1;
         Locations::one(begin, length as u16)
+    }
+
+    /// Build the dressed `Locations` for step `index` in a single allocation
+    /// (zero allocations when inline) by assembling `dress.before`, the step's
+    /// packed run, and `dress.after` on the stack before constructing `Locations`.
+    #[inline]
+    pub(super) fn locations_dressed(self, index: usize, dress: Option<&Dress>) -> Locations {
+        let Some(dress) = dress else {
+            return self.locations(index);
+        };
+        let packed = self.steps.get(index).loc.0;
+        let mut buf = [0u32; 12];
+        let mut n = 0usize;
+        let mut ok = true;
+        if dress.before_packed[0] != 0 {
+            buf[0] = dress.before_packed[0];
+            n = 1;
+            if dress.before_packed[1] != 0 {
+                buf[1] = dress.before_packed[1];
+                n = 2;
+            }
+        } else if let Some(tail) = &dress.tail
+            && !tail.before.is_empty()
+        {
+            match tail.before.copy_packed_u32s(&mut buf) {
+                Some(k) => n = k,
+                None => ok = false,
+            }
+        }
+        if ok && packed != 0 {
+            if packed & PackedLoc::WIDE_MASK == PackedLoc::WIDE_MASK {
+                let rare = self.rare.expect("a wide location has a rare side");
+                let wide = &rare.wide()[(packed & PackedLoc::INDEX_MASK) as usize];
+                match wide.copy_packed_u32s(&mut buf[n..]) {
+                    Some(k) => n += k,
+                    None => ok = false,
+                }
+            } else {
+                let base = self.base & !Grid::SMALL;
+                if packed & PackedLoc::SPARE != 0 {
+                    let start = (packed & PackedLoc::INDEX_MASK) as usize;
+                    match self.packed {
+                        PackedRunsRef::Small(runs) => {
+                            for &word in &runs[start..] {
+                                let entry = word & !SMALL_RUN_END;
+                                let begin = base + u32::from(entry >> SMALL_RUN_LEN_BITS);
+                                let length = u32::from((entry & SMALL_RUN_LEN_MASK) - 1);
+                                if n < buf.len()
+                                    && let Some(p) = Locations::pack_small(begin, length)
+                                {
+                                    buf[n] = p;
+                                    n += 1;
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                                if (word & SMALL_RUN_END) != 0 {
+                                    break;
+                                }
+                            }
+                        }
+                        PackedRunsRef::Wide(runs) => {
+                            for &word in &runs[start..] {
+                                let entry = word & !PackedLoc::SPARE;
+                                let begin = base + (entry >> PackedLoc::LENGTH_BITS);
+                                let length = (entry & PackedLoc::LENGTH_MASK) - 1;
+                                if n < buf.len()
+                                    && let Some(p) = Locations::pack_small(begin, length)
+                                {
+                                    buf[n] = p;
+                                    n += 1;
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                                if word & PackedLoc::SPARE != 0 {
+                                    break;
+                                }
+                            }
+                        }
+                        PackedRunsRef::None => unreachable!("a spare location has packed runs"),
+                    }
+                } else {
+                    let begin = base + (packed >> PackedLoc::LENGTH_BITS);
+                    let length = (packed & PackedLoc::LENGTH_MASK) - 1;
+                    if n < buf.len()
+                        && let Some(p) = Locations::pack_small(begin, length)
+                    {
+                        buf[n] = p;
+                        n += 1;
+                    } else {
+                        ok = false;
+                    }
+                }
+            }
+        }
+        if ok
+            && let Some(tail) = &dress.tail
+            && !tail.after.is_empty()
+        {
+            match tail.after.copy_packed_u32s(&mut buf[n..]) {
+                Some(k) => n += k,
+                None => ok = false,
+            }
+        }
+        if ok {
+            return Locations::from_packed_u32s(&buf[..n]);
+        }
+        dress.around_owned(self.locations(index))
     }
 
     fn places(self) -> Vec<Place> {
@@ -2812,10 +4408,10 @@ enum Values<'a> {
     /// The maps that read a table.
     Table(&'a Arc<Table>),
     /// Direct maps backed by a direct-keyed layer in `Arc<[Layer]>`, with no `Table`.
-    SeqLayer(&'a Arc<[Layer]>, u16),
+    SeqLayer(&'a SharedLayers, u16),
     /// Single built-in key with no dress tail: emits zero-Arc `StaticInt` maps
     /// for `-128..=127` numeric steps and falls back to `SeqLayer` otherwise.
-    SingleBuiltin(&'a Arc<[Layer]>, u16, u16, &'a [Value]),
+    SingleBuiltin(&'a SharedLayers, u16, u16, &'a [Value]),
     /// Direct-keyed layer read without an owning `Arc<[Layer]>` (build folds / tests).
     DirectKeyed(&'a Layer),
 }
@@ -2831,6 +4427,451 @@ struct Maker<'a> {
     /// The dress when it adds locations before or after each step's own.
     loc_dress: Option<&'a Dress>,
     keys: &'a ContextKeys,
+}
+
+/// Tiny stack-allocated deduplication cache for spilled (`!is_packed`) dressed
+/// `SmallGridStep::loc` contexts within a single layer emission pass.
+struct SmallLocCache {
+    keys: [u16; 8],
+    locs: [Locations; 8],
+    len: usize,
+}
+
+impl SmallLocCache {
+    #[inline(always)]
+    const fn new() -> Self {
+        Self {
+            keys: [0; 8],
+            locs: [const { Locations::new() }; 8],
+            len: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn get_or_build(
+        &mut self,
+        maker: &Maker<'_>,
+        grid: GridView<'_>,
+        index: usize,
+        loc_raw: u16,
+    ) -> Locations {
+        if let Some(contexts) = maker.contexts {
+            return contexts[index].clone();
+        }
+        if self.len != 0 {
+            for i in 0..self.len {
+                if self.keys[i] == loc_raw {
+                    return self.locs[i].clone();
+                }
+            }
+        }
+        let built = maker.make_grid_small_context(grid, index, loc_raw);
+        if !built.is_packed() && self.len < self.keys.len() {
+            let idx = self.len;
+            self.keys[idx] = loc_raw;
+            self.locs[idx] = built.clone();
+            self.len = idx + 1;
+        }
+        built
+    }
+}
+
+/// Zero-`Hap`, zero-allocation section iterator for integer-tick weighted
+/// `Pick` selectors (e.g. `"<intro@4 verse@4 chorus@8 ...>"`, where each layer
+/// has `ticks == 1`, integer period `P`, no cuts, no step sources, and direct
+/// `Values::Held` values).
+///
+/// Returns:
+/// - `None` if `layers` does not match this simple non-overlapping integer
+///   selector shape (caller falls back to general sequence querying).
+/// - `Some(true)` if all matching sections in `[span_b, span_e)` were visited
+///   in exact chronological order.
+/// - `Some(false)` if `visit` returned `None` (stopped / error).
+#[allow(clippy::type_complexity)]
+pub(crate) fn for_each_int_selector_section(
+    layers: &SharedLayers,
+    span_b: i128,
+    span_e: i128,
+    mut visit: impl FnMut(i128, i128, i128, i128, bool, &Value, &Locations, &ContextKeys) -> Option<()>,
+) -> Option<bool> {
+    const MAX_SECTIONS: usize = 64;
+    if layers.is_empty() || layers.len() > MAX_SECTIONS || span_b >= span_e {
+        return None;
+    }
+    let period = layers[0].period();
+    if period.denom() != 1 || period.numer() <= 0 || period.numer() > i128::from(u16::MAX) {
+        return None;
+    }
+    let p_cycles = period.numer();
+    let start_turn = span_b.div_euclid(p_cycles);
+    let last_turn = (span_e - 1).div_euclid(p_cycles);
+    let single_turn = start_turn == last_turn;
+    let start_rem = span_b.rem_euclid(p_cycles) as u16;
+    let end_rem = ((span_e - 1).rem_euclid(p_cycles) + 1) as u16;
+
+    // Single-layer `StepSource` selector (e.g. `pickRestart("<0@4 1@8 ...>", ...)`):
+    // read exact integer-boundary bars directly from its `FlatBarTableRef` without
+    // materializing intermediate cut-per-cycle selector `Hap`s.
+    if layers.len() == 1
+        && let Some(source) = layers[0].source()
+    {
+        let layer = &layers[0];
+        if layer.has_rev_order() {
+            return None;
+        }
+        let tbl = source.flat_bar_table(
+            Fraction::int(i128::from(start_rem)),
+            Fraction::int(if single_turn {
+                i128::from(end_rem)
+            } else {
+                p_cycles
+            }),
+        )?;
+        if i128::from(tbl.total_cycles) != p_cycles {
+            return None;
+        }
+        let maker = layer.maker(Some((layers, 0)));
+        if maker.contexts.is_some() {
+            return None;
+        }
+        let Values::Held(vals) = maker.values else {
+            return None;
+        };
+        let (check_lo, check_hi) = if single_turn {
+            let sr = u32::from(start_rem);
+            let er = u32::from(end_rem);
+            let fb = if tbl.equal_bars {
+                sr as usize
+            } else {
+                tbl.bars.partition_point(|b| b.end_cycle <= sr)
+            };
+            let lb = if tbl.equal_bars {
+                er as usize
+            } else {
+                fb + tbl.bars[fb..].partition_point(|b| b.start_cycle < er)
+            };
+            (fb, lb)
+        } else {
+            (0, tbl.bars.len())
+        };
+        // Validate all candidate bars before visiting so returning `None` leaves zero output.
+        for bar in &tbl.bars[check_lo..check_hi] {
+            if bar.atom_start == bar.atom_end {
+                continue;
+            }
+            if bar.atom_end - bar.atom_start != 1 {
+                return None;
+            }
+            let s = tbl.atoms[bar.atom_start as usize];
+            if s.bn != 0
+                || s.bd.get() != 1
+                || s.ed.get() != 1
+                || u32::from(s.en) != bar.end_cycle - bar.start_cycle
+                || usize::from(s.value) >= vals.len()
+            {
+                return None;
+            }
+        }
+        let cut_cycles = layer.has_cut_cycles();
+        let loc_dress = maker.loc_dress;
+        let (before_p0, before_p1, fast_loc_only) = match loc_dress {
+            Some(d) => (
+                d.before_packed[0],
+                d.before_packed[1],
+                d.before_packed[0] != 0 && d.tail.as_deref().is_none_or(|t| t.after.is_empty()),
+            ),
+            None => (0, 0, false),
+        };
+        for turn in start_turn..=last_turn {
+            let shift = turn.checked_mul(p_cycles)?;
+            let bars = if single_turn {
+                &tbl.bars[check_lo..check_hi]
+            } else {
+                tbl.bars
+            };
+            for bar in bars {
+                if bar.atom_start == bar.atom_end {
+                    continue;
+                }
+                let wb = shift.checked_add(i128::from(bar.start_cycle))?;
+                let we = shift.checked_add(i128::from(bar.end_cycle))?;
+                if we <= span_b || wb >= span_e {
+                    continue;
+                }
+                let part_b = wb.max(span_b);
+                let part_e = we.min(span_e);
+                let s = tbl.atoms[bar.atom_start as usize];
+                let val = &vals[usize::from(s.value)];
+                let loc = if loc_dress.is_none() {
+                    Locations::from_packed_copy(crate::locations::PackedLocations::from_pair(
+                        s.loc_packed,
+                        0,
+                    ))
+                } else if fast_loc_only && before_p1 == 0 {
+                    Locations::from_packed_copy(crate::locations::PackedLocations::from_pair(
+                        before_p0,
+                        s.loc_packed,
+                    ))
+                } else if let Some(d) = loc_dress {
+                    d.around_owned(Locations::from_packed_copy(
+                        crate::locations::PackedLocations::from_pair(s.loc_packed, 0),
+                    ))
+                } else {
+                    Locations::new()
+                };
+                let cut_merged = cut_cycles && (part_e - part_b) > 1;
+                if visit(wb, we, part_b, part_e, cut_merged, val, &loc, maker.keys).is_none() {
+                    return Some(false);
+                }
+            }
+        }
+        return Some(true);
+    }
+
+    // Collect `(part_begin, part_end, layer_idx, step_idx, value_idx, step_loc)`
+    // for all active sections (only overlapping sections on single-turn queries,
+    // all sections of the period on multi-turn queries).
+    let mut entries = [(0u16, 0u16, 0u16, 0u16, 0u16, 0u16); MAX_SECTIONS];
+    let mut count = 0usize;
+    for (li, layer) in layers.iter().enumerate() {
+        if layer.source().is_some() || layer.period() != period || layer.has_rev_order() {
+            return None;
+        }
+        let mut any_added = false;
+        let fast_ok = match layer.listing_fast_uncut() {
+            Some(FastSmallGrid::OneStep {
+                ticks,
+                part_begin,
+                part_end,
+                value,
+                loc,
+                ..
+            }) => {
+                if ticks != 1 || part_begin >= part_end || i128::from(part_end) > p_cycles {
+                    return None;
+                }
+                if !single_turn || (part_end > start_rem && part_begin < end_rem) {
+                    if count >= MAX_SECTIONS {
+                        return None;
+                    }
+                    entries[count] = (part_begin, part_end, li as u16, 0, value, loc);
+                    count += 1;
+                    any_added = true;
+                }
+                true
+            }
+            Some(FastSmallGrid::Slice { ticks, steps, .. }) => {
+                if ticks != 1 {
+                    return None;
+                }
+                for (si, &s) in steps.iter().enumerate() {
+                    if s.part_begin >= s.part_end || i128::from(s.part_end) > p_cycles {
+                        return None;
+                    }
+                    if single_turn && (s.part_end <= start_rem || s.part_begin >= end_rem) {
+                        continue;
+                    }
+                    if count >= MAX_SECTIONS {
+                        return None;
+                    }
+                    entries[count] = (
+                        s.part_begin,
+                        s.part_end,
+                        li as u16,
+                        si as u16,
+                        s.value,
+                        s.loc,
+                    );
+                    count += 1;
+                    any_added = true;
+                }
+                true
+            }
+            _ => false,
+        };
+        if !fast_ok {
+            let ok = layer
+                .listing()
+                .with_grid_view(|grid| {
+                    if grid.ticks.get() != 1 || grid.rare.is_some_and(SpareRare::has_cuts) {
+                        return false;
+                    }
+                    let GridStepsRef::Small(steps) = grid.steps else {
+                        return false;
+                    };
+                    for (si, &s) in steps.iter().enumerate() {
+                        if s.part_begin >= s.part_end || i128::from(s.part_end) > p_cycles {
+                            return false;
+                        }
+                        if single_turn && (s.part_end <= start_rem || s.part_begin >= end_rem) {
+                            continue;
+                        }
+                        if count >= MAX_SECTIONS {
+                            return false;
+                        }
+                        entries[count] = (
+                            s.part_begin,
+                            s.part_end,
+                            li as u16,
+                            si as u16,
+                            s.value,
+                            s.loc,
+                        );
+                        count += 1;
+                        any_added = true;
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !ok {
+                return None;
+            }
+        }
+        if any_added {
+            let maker = layer.maker(Some((layers, li as u16)));
+            if maker.contexts.is_some() || !matches!(maker.values, Values::Held(_)) {
+                return None;
+            }
+        }
+    }
+    if count == 0 {
+        return Some(true);
+    }
+    // Insertion sort by `(part_begin, part_end)` (typically 1..15 items).
+    for i in 1..count {
+        let key = entries[i];
+        let mut j = i;
+        while j > 0 && (entries[j - 1].0, entries[j - 1].1) > (key.0, key.1) {
+            entries[j] = entries[j - 1];
+            j -= 1;
+        }
+        entries[j] = key;
+    }
+    // Require non-overlapping sections so visiting in order is guaranteed
+    // globally sorted with zero tie-breaking ambiguity.
+    for i in 1..count {
+        if entries[i - 1].1 > entries[i].0 {
+            return None;
+        }
+    }
+    let empty_loc = Locations::new();
+    for turn in start_turn..=last_turn {
+        let shift = turn.checked_mul(p_cycles)?;
+        for &(pb, pe, li, si, v_idx, s_loc) in &entries[..count] {
+            let wb = shift.checked_add(i128::from(pb))?;
+            let we = shift.checked_add(i128::from(pe))?;
+            if we <= span_b || wb >= span_e {
+                continue;
+            }
+            let part_b = wb.max(span_b);
+            let part_e = we.min(span_e);
+            let layer = &layers[usize::from(li)];
+            let maker = layer.maker(Some((layers, li)));
+            let Values::Held(vals) = maker.values else {
+                return None;
+            };
+            let val = vals.get(usize::from(v_idx))?;
+            if s_loc == 0 && maker.loc_dress.is_none() {
+                if visit(wb, we, part_b, part_e, false, val, &empty_loc, maker.keys).is_none() {
+                    return Some(false);
+                }
+            } else {
+                let loc = layer.listing().with_grid_view(|grid| {
+                    grid.locations_dressed(usize::from(si), maker.loc_dress)
+                })?;
+                if visit(wb, we, part_b, part_e, false, val, &loc, maker.keys).is_none() {
+                    return Some(false);
+                }
+            }
+        }
+    }
+    Some(true)
+}
+
+/// Whether every layer in `layers` has integer period and `ticks == 1` (no
+/// sub-cycle steps, no step sources, no cuts), so every step's `whole` and
+/// `part` begin and end on exact integers (e.g. `<a@4 b@4 c@8>` selectors).
+pub(crate) fn layers_have_integer_boundaries(layers: &[Layer]) -> bool {
+    for layer in layers {
+        if layer.source().is_some() {
+            return false;
+        }
+        let period = layer.period();
+        if period.denom() != 1 || period.numer() <= 0 {
+            return false;
+        }
+        let ok = layer
+            .listing()
+            .with_grid_view(|grid| {
+                grid.ticks.get() == 1 && !grid.rare.is_some_and(SpareRare::has_cuts)
+            })
+            .unwrap_or(false);
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// Returns `true` when every layer in `layers` emits steps that each lie
+/// strictly inside a single integer cycle, so querying a contiguous integer
+/// span `[a, c]` produces the same set of haps as querying `[a, a+1], ...`.
+pub(crate) fn layers_stay_within_one_cycle(layers: &[Layer]) -> bool {
+    for layer in layers {
+        if layer.source().is_some() {
+            return false;
+        }
+        let period = layer.period();
+        let (p_cycles, sub_period) = if period.denom() == 1 && period.numer() > 0 {
+            (period.numer(), false)
+        } else if period.numer() == 1 && period.denom() > 1 {
+            (1i128, true)
+        } else {
+            return false;
+        };
+        let ok =
+            layer
+                .listing()
+                .with_grid_view(|grid| {
+                    let GridStepsRef::Small(steps) = grid.steps else {
+                        return Some(false);
+                    };
+                    let ticks_u32 = grid.ticks.get();
+                    if sub_period {
+                        let q = u32::try_from(period.denom()).ok()?;
+                        if ticks_u32 % q != 0 {
+                            return Some(false);
+                        }
+                        let sub_ticks = ticks_u32 / q;
+                        return Some(steps.iter().all(|s| {
+                            s.part_begin < s.part_end && u32::from(s.part_end) <= sub_ticks
+                        }));
+                    }
+                    if p_cycles == 1 {
+                        return Some(steps.iter().all(|s| {
+                            s.part_begin < s.part_end && u32::from(s.part_end) <= ticks_u32
+                        }));
+                    }
+                    let Some(max_ticks) = u64::try_from(p_cycles)
+                        .ok()
+                        .and_then(|p| p.checked_mul(u64::from(ticks_u32)))
+                    else {
+                        return Some(false);
+                    };
+                    Some(steps.iter().all(|s| {
+                        s.part_begin < s.part_end
+                            && u64::from(s.part_end) <= max_ticks
+                            && (u32::from(s.part_begin) / ticks_u32)
+                                == ((u32::from(s.part_end) - 1) / ticks_u32)
+                    }))
+                })
+                .flatten()
+                .unwrap_or(false);
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 impl Maker<'_> {
@@ -2861,11 +4902,7 @@ impl Maker<'_> {
     #[cold]
     #[inline(never)]
     fn make_grid_context_slow(&self, grid: GridView<'_>, index: usize) -> Locations {
-        let step_loc = grid.locations(index);
-        match self.loc_dress {
-            Some(dress) => dress.around_owned(step_loc),
-            None => step_loc,
-        }
+        grid.locations_dressed(index, self.loc_dress)
     }
 
     #[inline(always)]
@@ -3010,6 +5047,8 @@ const _: () = assert!(size_of::<Layer>() == 48);
 mod dress;
 pub(crate) use dress::Dress;
 use dress::{BARE, DressSet, unpack_dress_loc};
+mod layers;
+pub(crate) use layers::{LayersHeader, SharedLayers};
 
 /// One dress for the layers of `layers` that are dressed alike, as a fold
 /// that dresses each layer on its own makes them.
@@ -3039,7 +5078,7 @@ fn share_dresses(layers: &mut [Layer]) {
 
 /// `layers`, each in the dress that `change` makes of its own, collected
 /// directly into `Arc<[Layer]>` without an intermediate `Vec<Layer>`.
-fn redressed_arc(layers: &[Layer], change: impl Fn(&mut Dress)) -> Arc<[Layer]> {
+fn redressed_arc(layers: &[Layer], change: impl Fn(&mut Dress)) -> SharedLayers {
     let mut last: Option<(*const Dress, Option<Arc<Dress>>)> = None;
     layers
         .iter()
@@ -3328,8 +5367,26 @@ impl Layer {
     }
 
     #[inline]
+    pub(crate) fn grid_intern_info(&self) -> Option<(usize, u64, usize)> {
+        match &self.steps {
+            Steps::Listed(Listing::CompactGrid(g)) => g.intern_info(),
+            Steps::Listed(Listing::Grid(g)) if g.can_intern() => Some((
+                Arc::as_ptr(g) as usize,
+                g.intern_sig(),
+                Arc::strong_count(g),
+            )),
+            _ => None,
+        }
+    }
+
     pub(crate) fn can_alias(&self) -> bool {
-        Arc::strong_count(&self.values) > 1
+        let grid_aliased = match &self.steps {
+            Steps::Listed(Listing::CompactGrid(g)) => g.strong_count() > 1,
+            Steps::Listed(Listing::Grid(g)) => Arc::strong_count(g) > 1,
+            _ => true,
+        };
+        grid_aliased
+            && Arc::strong_count(&self.values) > 1
             && self
                 .dress
                 .as_ref()
@@ -3467,6 +5524,7 @@ impl Layer {
         let sourced = Sourced {
             steps: layer.steps,
             read: OnceLock::new(),
+            cut_cycles: false,
         };
         let steps = Steps::Source(Arc::new(sourced));
         Self::holding(layer.period, steps, layer.in_cycles, layer.values)
@@ -4105,7 +6163,7 @@ impl Layer {
     }
 
     #[inline]
-    fn period(&self) -> Fraction {
+    pub(crate) fn period(&self) -> Fraction {
         let denom = self.period_denom_flags & LAYER_DENOM_MASK;
         if denom == 1 {
             Fraction::int(i128::from(self.period_numer))
@@ -4166,15 +6224,38 @@ impl Layer {
             Steps::Listed(listing) => listing,
             Steps::Source(sourced) => sourced.read.get_or_init(|| {
                 let mut raws = Vec::with_capacity(sourced.steps.count());
+                let cut_cycles = sourced.cut_cycles;
                 let written = sourced
                     .steps
                     .steps(Fraction::ZERO, self.period(), &mut |step| {
-                        raws.push(Raw {
-                            whole: TimeSpan::new(step.begin, step.end),
-                            part: None,
-                            value: step.value,
-                            locations: step.locations,
-                        });
+                        let whole = TimeSpan::new(step.begin, step.end);
+                        if cut_cycles && !whole.within_one_cycle() {
+                            let c0 = step.begin.floor_int();
+                            let c1 = if step.end.denom() == 1 {
+                                step.end.numer() - 1
+                            } else {
+                                step.end.floor_int()
+                            };
+                            for c in c0..=c1 {
+                                let pb = step.begin.max(Fraction::int(c));
+                                let pe = step.end.min(Fraction::int(c + 1));
+                                if pb < pe {
+                                    raws.push(Raw {
+                                        whole,
+                                        part: Some(TimeSpan::new(pb, pe)),
+                                        value: step.value,
+                                        locations: step.locations.clone(),
+                                    });
+                                }
+                            }
+                        } else {
+                            raws.push(Raw {
+                                whole,
+                                part: None,
+                                value: step.value,
+                                locations: step.locations,
+                            });
+                        }
                     });
                 debug_assert!(written.is_some(), "a source reads its period");
                 Listing::of(raws)
@@ -4183,6 +6264,37 @@ impl Layer {
                 unreachable!("inner unwraps WithPeriod and Cached")
             }
         }
+    }
+
+    /// Whether this layer holds a lazy [`Steps::Source`] that cuts multi-cycle
+    /// steps at integer cycle boundaries.
+    #[inline]
+    pub(super) fn has_cut_cycles(&self) -> bool {
+        matches!(self.steps.inner(), Steps::Source(sourced) if sourced.cut_cycles)
+    }
+
+    /// Clone this layer with `cut_cycles = true` on its lazy [`Steps::Source`]
+    /// and `in_cycles = true`, so 1-cycle constant controls fold directly onto
+    /// the layer without materializing its steps.
+    pub(super) fn with_cut_cycles(&self) -> Option<Self> {
+        let Steps::Source(sourced) = self.steps.inner() else {
+            return None;
+        };
+        if sourced.cut_cycles {
+            let mut layer = self.with(|_| {});
+            layer.set_in_cycles(true);
+            return Some(layer);
+        }
+        let next_sourced = Arc::new(Sourced {
+            steps: Arc::clone(&sourced.steps),
+            read: OnceLock::new(),
+            cut_cycles: true,
+        });
+        let period = self.period();
+        let mut layer = self.with(|_| {});
+        layer.set_in_cycles(true);
+        layer.set_period_and_steps(period, Steps::Source(next_sourced));
+        Some(layer)
     }
 
     /// The list of the steps, when it is made. A read of it makes none.
@@ -4197,7 +6309,7 @@ impl Layer {
     }
 
     /// The source of the steps, when no fold made their list.
-    fn source(&self) -> Option<&dyn StepSource> {
+    pub(crate) fn source(&self) -> Option<&dyn StepSource> {
         match self.steps.inner() {
             Steps::Source(sourced) if sourced.read.get().is_none() => Some(&*sourced.steps),
             _ => None,
@@ -4205,7 +6317,7 @@ impl Layer {
     }
 
     /// How many steps a period holds.
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         match self.source() {
             Some(source) => source.count(),
             None => self.listing().len(),
@@ -4330,7 +6442,7 @@ impl Layer {
     ///
     /// A layer that names or sets its values already [takes no
     /// name](Self::takes_name).
-    fn named_arc(layers: &[Layer], spec: &crate::controls::ControlSpec) -> Arc<[Layer]> {
+    fn named_arc(layers: &[Layer], spec: &crate::controls::ControlSpec) -> SharedLayers {
         let id = if spec.id != 0 {
             spec.id
         } else {
@@ -4499,6 +6611,7 @@ impl Layer {
         &self,
         map: &HapMapFn,
         note: &NoteFn,
+        degree_notes: Option<&[crate::value::SharedStr; crate::combinators::SCALE_DEGREE_LEN]>,
         known_keys: Option<&ContextKeys>,
         dress_cache: &mut RenoteDressCache,
     ) -> Option<Self> {
@@ -4513,9 +6626,25 @@ impl Layer {
         {
             (v, d, false)
         } else {
-            let renoted = |value: &Value| match value {
-                Value::F64(_) | Value::Str(_) => note(value),
-                _ => None,
+            let renoted = |value: &Value| {
+                if let Value::F64(n) = *value
+                    && let Some(notes) = degree_notes
+                {
+                    let i = n as i64;
+                    if (i as f64) == n
+                        && (crate::combinators::SCALE_DEGREE_MIN
+                            ..crate::combinators::SCALE_DEGREE_MAX)
+                            .contains(&i)
+                    {
+                        return Some(Value::Str(
+                            notes[(i - crate::combinators::SCALE_DEGREE_MIN) as usize].clone(),
+                        ));
+                    }
+                }
+                match value {
+                    Value::F64(_) | Value::Str(_) => note(value),
+                    _ => None,
+                }
             };
             let mut data = true;
             let mut no_objects = true;
@@ -4755,7 +6884,7 @@ impl Layer {
 
     /// What makes the haps of the steps of this layer, read once for a loop.
     #[inline]
-    fn maker<'a>(&'a self, owner: Option<(&'a Arc<[Layer]>, u16)>) -> Maker<'a> {
+    fn maker<'a>(&'a self, owner: Option<(&'a SharedLayers, u16)>) -> Maker<'a> {
         let dress = self.dress();
         let (values, contexts) = self.reader_and_contexts(dress, owner);
         Maker {
@@ -4780,14 +6909,14 @@ impl Layer {
     }
 
     /// The values as the dress makes them, read once for a loop of steps.
-    fn reader<'a>(&'a self, owner: Option<(&'a Arc<[Layer]>, u16)>) -> Values<'a> {
+    fn reader<'a>(&'a self, owner: Option<(&'a SharedLayers, u16)>) -> Values<'a> {
         self.reader_and_contexts(self.dress(), owner).0
     }
 
     fn reader_and_contexts<'a>(
         &'a self,
         dress: &Dress,
-        owner: Option<(&'a Arc<[Layer]>, u16)>,
+        owner: Option<(&'a SharedLayers, u16)>,
     ) -> (Values<'a>, Option<&'a [Locations]>) {
         if self.is_direct() {
             let values = match owner {
@@ -4996,7 +7125,10 @@ impl Layer {
             (Steps::Source(own), Steps::Source(others)) => {
                 // Two layers of one source hold the same steps, whatever was
                 // read of it, and are the same when their values are.
-                if std::ptr::addr_eq(Arc::as_ptr(&own.steps), Arc::as_ptr(&others.steps)) {
+                if own.cut_cycles == others.cut_cycles
+                    && (std::ptr::addr_eq(Arc::as_ptr(&own.steps), Arc::as_ptr(&others.steps))
+                        || own.steps.same_source(others.steps.as_ref()))
+                {
                     return Arc::ptr_eq(&self.values, &other.values)
                         || self.values.len() == other.values.len()
                             && self
@@ -5051,7 +7183,7 @@ impl Layer {
     fn push(
         &self,
         thread: &QueryThread,
-        owner: Option<(&Arc<[Layer]>, u16)>,
+        owner: Option<(&SharedLayers, u16)>,
         turn: &Turn,
         span: TimeSpan,
         others: usize,
@@ -5059,7 +7191,8 @@ impl Layer {
     ) -> Result<(), SequenceStop> {
         if let Some(source) = self.source() {
             let held = out.len();
-            if let Some(pushed) = self.push_written(thread, owner, source, turn, span, others, out)
+            if let Some(pushed) =
+                self.push_written(thread, owner, source, turn, span, others, None, out)
             {
                 return pushed;
             }
@@ -5101,7 +7234,7 @@ impl Layer {
     fn push_grid(
         &self,
         thread: &QueryThread,
-        owner: Option<(&Arc<[Layer]>, u16)>,
+        owner: Option<(&SharedLayers, u16)>,
         grid: GridView<'_>,
         turn: &Turn,
         span: TimeSpan,
@@ -5111,7 +7244,7 @@ impl Layer {
         // Whole-turn power-of-two fast path (e.g. cycle-by-cycle SlowCatPure /
         // `iter` queries): skips `ticks_at`, binary search, and per-step
         // `dress.around_owned` when `step.loc == 0`.
-        if grid.rare.is_none()
+        if !grid.rare.is_some_and(SpareRare::has_cuts)
             && turn.begin == Fraction::ZERO
             && turn.end == self.period()
             && span.begin < span.end
@@ -5398,7 +7531,7 @@ impl Layer {
     fn push_whole_int_turns(
         &self,
         thread: &QueryThread,
-        owner: Option<(&Arc<[Layer]>, u16)>,
+        owner: Option<(&SharedLayers, u16)>,
         period_cycles: i128,
         first_turn_index: i128,
         whole_start: i128,
@@ -5415,14 +7548,14 @@ impl Layer {
         }
         let listing = self.listing();
         listing.with_grid_view(|grid| {
-            if grid.rare.is_some() {
+            if grid.rare.is_some_and(SpareRare::has_cuts) {
                 return None;
             }
             let GridStepsRef::Small(steps) = grid.steps else {
                 return None;
             };
             let len = steps.len();
-            if len == 0 || len > 64 {
+            if len == 0 || len > 256 {
                 return None;
             }
             let period_ticks = i64::try_from(period_cycles)
@@ -5458,22 +7591,90 @@ impl Layer {
                 time
             };
             let maker = self.maker(owner);
-            let mut base_spans = [TimeSpan::new(Fraction::ZERO, Fraction::ZERO); 64];
-            let mut base_locs: [Locations; 64] = std::array::from_fn(|_| Locations::new());
-            let mut step_vals = [0u16; 64];
+            let mut base_spans = [TimeSpan::new(Fraction::ZERO, Fraction::ZERO); 256];
+            let mut base_locs: [Locations; 256] = [const { Locations::new() }; 256];
+            let mut step_vals = [0u16; 256];
+            let mut loc_cache = SmallLocCache::new();
             for i in 0..len {
                 let s = steps[i];
                 base_spans[i] = TimeSpan::new(at0(s.part_begin), at0(s.part_end));
                 step_vals[i] = s.value;
-                base_locs[i] = if let Some(contexts) = maker.contexts {
-                    contexts[i].clone()
-                } else {
-                    let step_loc = grid.locations(i);
-                    match maker.loc_dress {
-                        Some(dress) => dress.around_owned(step_loc),
-                        None => step_loc,
+                base_locs[i] = loc_cache.get_or_build(&maker, grid, i, s.loc);
+            }
+            let max_shift_ok = grid.ticks.get() <= 65_536
+                && whole_start
+                    .checked_mul(period_cycles)
+                    .is_some_and(|v| v.abs() <= (1i128 << 20))
+                && (whole_end - 1)
+                    .checked_mul(period_cycles)
+                    .is_some_and(|v| v.abs() <= (1i128 << 20));
+            if max_shift_ok
+                && let Values::SeqLayer(own_layers, li) = maker.values
+                && step_vals[..len]
+                    .iter()
+                    .all(|&v| usize::from(v) < own_layers[usize::from(li)].values.len())
+            {
+                let mut fast_spans = [(
+                    0i64,
+                    std::num::NonZeroU32::MIN,
+                    0i64,
+                    std::num::NonZeroU32::MIN,
+                ); 256];
+                let mut all_small_den = true;
+                for i in 0..len {
+                    let b = base_spans[i].begin;
+                    let e = base_spans[i].end;
+                    if let (Ok(bn), Some(bd), Ok(en), Some(ed)) = (
+                        i64::try_from(b.numer()),
+                        u32::try_from(b.denom())
+                            .ok()
+                            .and_then(std::num::NonZeroU32::new),
+                        i64::try_from(e.numer()),
+                        u32::try_from(e.denom())
+                            .ok()
+                            .and_then(std::num::NonZeroU32::new),
+                    ) {
+                        fast_spans[i] = (bn, bd, en, ed);
+                    } else {
+                        all_small_den = false;
+                        break;
                     }
-                };
+                }
+                if all_small_den {
+                    let empty_keys = maker.keys.is_empty();
+                    let p_i64 = period_cycles as i64;
+                    let mut batch = own_layers.clone_batch(total_haps);
+                    for turn_idx in whole_start..whole_end {
+                        if turn_idx != first_turn_index && thread.stop_requested() {
+                            return Some(Err(SequenceStop::Query));
+                        }
+                        let shift = (turn_idx as i64) * p_i64;
+                        out.extend((0..len).map(|i| {
+                            let (bn, bd, en, ed) = fast_spans[i];
+                            let value = Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                batch.take(),
+                                li,
+                                u32::from(step_vals[i]),
+                            ));
+                            let keys = if empty_keys {
+                                ContextKeys::default()
+                            } else {
+                                maker.keys.clone()
+                            };
+                            Hap::of_whole_parts(
+                                bn + shift * i64::from(bd.get()),
+                                bd,
+                                en + shift * i64::from(ed.get()),
+                                ed,
+                                value,
+                                base_locs[i].clone(),
+                                keys,
+                            )
+                        }));
+                    }
+                    thread.note_accumulated(out.len() - others);
+                    return Some(Ok(()));
+                }
             }
             for turn_idx in whole_start..whole_end {
                 if turn_idx != first_turn_index && thread.stop_requested() {
@@ -5561,7 +7762,7 @@ impl Layer {
     fn push_places(
         &self,
         thread: &QueryThread,
-        owner: Option<(&Arc<[Layer]>, u16)>,
+        owner: Option<(&SharedLayers, u16)>,
         places: &[Place],
         turn: &Turn,
         span: TimeSpan,
@@ -5620,7 +7821,7 @@ impl Layer {
     fn push_grid_whole_turn(
         &self,
         thread: &QueryThread,
-        owner: Option<(&Arc<[Layer]>, u16)>,
+        owner: Option<(&SharedLayers, u16)>,
         grid: GridView<'_>,
         steps: &[SmallGridStep],
         offset: i64,
@@ -5639,6 +7840,7 @@ impl Layer {
                 .loc_dress
                 .map_or_else(Locations::new, |d| d.around_owned(Locations::new()))
         });
+        let mut loc_cache = SmallLocCache::new();
         let mut last_tick = u16::MAX;
         let mut last_time = Fraction::ZERO;
         for (index, &s) in steps.iter().enumerate() {
@@ -5664,14 +7866,8 @@ impl Layer {
                 && let Some(loc) = &zero_loc
             {
                 loc.clone()
-            } else if let Some(contexts) = maker.contexts {
-                contexts[index].clone()
             } else {
-                let step_loc = grid.locations(index);
-                match maker.loc_dress {
-                    Some(dress) => dress.around_owned(step_loc),
-                    None => step_loc,
-                }
+                loc_cache.get_or_build(&maker, grid, index, s.loc)
             };
             out.push(Hap::of_sequence(ts, ts, value, context, maker.keys.clone()));
         }
@@ -5686,16 +7882,70 @@ impl Layer {
     fn push_written(
         &self,
         thread: &QueryThread,
-        owner: Option<(&Arc<[Layer]>, u16)>,
+        owner: Option<(&SharedLayers, u16)>,
         source: &dyn StepSource,
         turn: &Turn,
         span: TimeSpan,
         others: usize,
+        sorted_out: Option<&mut bool>,
         out: &mut Vec<Hap>,
     ) -> Option<Result<(), SequenceStop>> {
-        let mut stop = None;
         let dress = self.dress();
+        let cut_cycles = self.has_cut_cycles();
+        if let Some(shift) = turn.whole_cycles.and_then(|c| i64::try_from(c).ok()) {
+            let keys = dress.keys();
+            let before_p0 = dress.before_packed[0];
+            let before_p1 = dress.before_packed[1];
+            let fast_loc_only =
+                before_p0 != 0 && dress.tail.as_deref().is_none_or(|t| t.after.is_empty());
+            let mut sink = FastStepSink {
+                values: self.reader(owner),
+                dress,
+                before_p0,
+                before_p1,
+                fast_loc_only,
+                locates_alone: dress.locates_alone(),
+                cut_cycles,
+                keys_trivial: keys.is_copy_trivial(),
+                keys_raw: if keys.is_copy_trivial() {
+                    keys.raw_trivial()
+                } else {
+                    std::ptr::null()
+                },
+                keys,
+                shift,
+                span,
+                span_begin_n: span.begin.numer(),
+                span_begin_d: span.begin.denom(),
+                span_end_n: span.end.numer(),
+                span_end_d: span.end.denom(),
+                out,
+                stopped: None,
+                sorted_out: false,
+            };
+            if source.emit_fast(turn.begin, turn.end, &mut sink)? {
+                if let Some(stop) = sink.stopped {
+                    return Some(Err(stop));
+                }
+                if let Some(flag) = sorted_out
+                    && !sink.sorted_out
+                {
+                    *flag = false;
+                }
+                let added = sink.out.len() - others;
+                if !thread.charge(added) {
+                    return Some(Err(SequenceStop::Query));
+                }
+                thread.note_accumulated(added);
+                return Some(Ok(()));
+            }
+        }
+        if let Some(flag) = sorted_out {
+            *flag = false;
+        }
+        let mut stop = None;
         let mut values: Option<Values<'_>> = None;
+        let instant = span.begin == span.end;
         let written = source.steps(turn.begin, turn.end, &mut |step| {
             let times = turn
                 .moved(step.begin)
@@ -5706,7 +7956,6 @@ impl Layer {
                 Err(range) => return stop = Some(range),
             };
             let whole = TimeSpan::new(begin, end);
-            let part = TimeSpan::new(begin.max(span.begin), end.min(span.end));
             let values = values.get_or_insert_with(|| self.reader(owner));
             let value = values
                 .get(step.value as usize)
@@ -5715,6 +7964,42 @@ impl Layer {
                 true => step.locations,
                 false => dress.around(&step.locations),
             };
+            if cut_cycles && !whole.within_one_cycle() {
+                let c0 = begin.floor_int().max(span.begin.floor_int());
+                let end_c = if end.denom() == 1 {
+                    end.numer() - 1
+                } else {
+                    end.floor_int()
+                };
+                let last_c = if instant {
+                    c0
+                } else {
+                    let span_end_c = if span.end.denom() == 1 {
+                        span.end.numer() - 1
+                    } else {
+                        span.end.floor_int()
+                    };
+                    end_c.min(span_end_c)
+                };
+                for c in c0..=last_c {
+                    let cyc_b = Fraction::int(c);
+                    let cyc_e = Fraction::int(c + 1);
+                    let pb = begin.max(cyc_b).max(span.begin);
+                    let pe = end.min(cyc_e).min(span.end);
+                    if pb < pe || (instant && pb == pe && span.begin >= cyc_b && span.begin < cyc_e)
+                    {
+                        out.push(Hap::of_sequence(
+                            whole,
+                            TimeSpan::new(pb, pe),
+                            value.clone(),
+                            context.clone(),
+                            dress.keys().clone(),
+                        ));
+                    }
+                }
+                return;
+            }
+            let part = TimeSpan::new(begin.max(span.begin), end.min(span.end));
             out.push(Hap::of_sequence(
                 whole,
                 part,
@@ -5728,6 +8013,99 @@ impl Layer {
         }
         written?;
         // The budget reads the steps of a turn after they are written.
+        if !thread.charge(out.len() - others) {
+            return Some(Err(SequenceStop::Query));
+        }
+        thread.note_accumulated(out.len() - others);
+        Some(Ok(()))
+    }
+
+    /// Push the haps of one squeezed part `part_idx` of `source` in `turn` for
+    /// unsorted multi-turn queries.
+    #[cold]
+    #[allow(clippy::too_many_arguments)]
+    fn push_written_squeezed_part(
+        &self,
+        thread: &QueryThread,
+        owner: Option<(&SharedLayers, u16)>,
+        source: &dyn StepSource,
+        part_idx: usize,
+        turn: &Turn,
+        span: TimeSpan,
+        others: usize,
+        out: &mut Vec<Hap>,
+    ) -> Option<Result<(), SequenceStop>> {
+        let mut stop = None;
+        let dress = self.dress();
+        let cut_cycles = self.has_cut_cycles();
+        let instant = span.begin == span.end;
+        let mut values: Option<Values<'_>> = None;
+        let written = source.steps_squeezed_part(part_idx, turn.begin, turn.end, &mut |step| {
+            let times = turn
+                .moved(step.begin)
+                .and_then(|begin| Ok((begin, turn.moved(step.end)?)));
+            let (begin, end) = match times {
+                Ok(times) if stop.is_none() => times,
+                Ok(_) => return,
+                Err(range) => return stop = Some(range),
+            };
+            let whole = TimeSpan::new(begin, end);
+            let values = values.get_or_insert_with(|| self.reader(owner));
+            let value = values
+                .get(step.value as usize)
+                .expect("a step holds a value of its layer");
+            let context = match dress.locates_alone() {
+                true => step.locations,
+                false => dress.around(&step.locations),
+            };
+            if cut_cycles && !whole.within_one_cycle() {
+                let c0 = begin.floor_int().max(span.begin.floor_int());
+                let end_c = if end.denom() == 1 {
+                    end.numer() - 1
+                } else {
+                    end.floor_int()
+                };
+                let last_c = if instant {
+                    c0
+                } else {
+                    let span_end_c = if span.end.denom() == 1 {
+                        span.end.numer() - 1
+                    } else {
+                        span.end.floor_int()
+                    };
+                    end_c.min(span_end_c)
+                };
+                for c in c0..=last_c {
+                    let cyc_b = Fraction::int(c);
+                    let cyc_e = Fraction::int(c + 1);
+                    let pb = begin.max(cyc_b).max(span.begin);
+                    let pe = end.min(cyc_e).min(span.end);
+                    if pb < pe || (instant && pb == pe && span.begin >= cyc_b && span.begin < cyc_e)
+                    {
+                        out.push(Hap::of_sequence(
+                            whole,
+                            TimeSpan::new(pb, pe),
+                            value.clone(),
+                            context.clone(),
+                            dress.keys().clone(),
+                        ));
+                    }
+                }
+                return;
+            }
+            let part = TimeSpan::new(begin.max(span.begin), end.min(span.end));
+            out.push(Hap::of_sequence(
+                whole,
+                part,
+                value,
+                context,
+                dress.keys().clone(),
+            ));
+        });
+        if let Some(stop) = stop {
+            return Some(Err(stop));
+        }
+        written?;
         if !thread.charge(out.len() - others) {
             return Some(Err(SequenceStop::Query));
         }
@@ -5818,7 +8196,7 @@ fn grid_max_tick(period: Fraction, ticks: NonZeroU32) -> Option<u32> {
 #[inline]
 fn node_of_one_sound(layer: Layer) -> Pattern {
     debug_assert!(layer.is_sound() && layer.count() > 0);
-    let layers: Arc<[Layer]> = Arc::new([layer]);
+    let layers = SharedLayers::from_single(layer);
     Pattern::of(Node::Sequence(layers))
 }
 
@@ -6602,7 +8980,7 @@ fn node_of_one(layer: Layer) -> Option<Pattern> {
     if layer.count() == 0 {
         return Some(silence());
     }
-    let layers: Arc<[Layer]> = Arc::new([layer]);
+    let layers = SharedLayers::from_single(layer);
     Some(Pattern::of(Node::Sequence(layers)))
 }
 
@@ -6619,7 +8997,7 @@ fn node(layers: Vec<Layer>) -> Option<Pattern> {
 fn node_of_sound(mut layers: Vec<Layer>) -> Pattern {
     layers.retain(|layer| layer.count() > 0);
     share_dresses(&mut layers);
-    let layers: Arc<[Layer]> = layers.into();
+    let layers = SharedLayers::from_vec(layers);
     if layers.is_empty() {
         silence()
     } else {
@@ -6668,7 +9046,7 @@ fn node_of_sound_stack(layers: &mut [Option<Layer>], len: usize) -> Pattern {
             }
         }
     }
-    let arc: Arc<[Layer]> = layers[..write]
+    let arc: SharedLayers = layers[..write]
         .iter_mut()
         .map(|slot| slot.take().expect("layer present"))
         .collect();
@@ -6990,7 +9368,7 @@ fn apply_rev_order(layer: &Layer, haps: &mut [Hap]) {
 #[inline(never)]
 fn query_layers_multi(
     thread: &QueryThread,
-    owner: &Arc<[Layer]>,
+    owner: &SharedLayers,
     offset: usize,
     layers: &[Layer],
     span: TimeSpan,
@@ -7036,6 +9414,38 @@ fn query_layers_multi(
     for (i, layer) in layers.iter().enumerate() {
         let layer_from = out.len();
         let layer_ref = u16::try_from(offset + i).ok().map(|idx| (owner, idx));
+        if let Some(source) = layer.source() {
+            let parts = source.squeezed_parts();
+            if parts > 0 {
+                let mut ok = true;
+                'parts: for part_idx in 0..parts {
+                    for index in turns.indices.clone() {
+                        if (part_idx != 0 || index != turns.indices.start)
+                            && thread.stop_requested()
+                        {
+                            return Err(SequenceStop::Query);
+                        }
+                        let turn = turns.turn(index)?;
+                        match layer.push_written_squeezed_part(
+                            thread, layer_ref, source, part_idx, turn, span, from, out,
+                        ) {
+                            Some(res) => res?,
+                            None => {
+                                out.truncate(layer_from);
+                                ok = false;
+                                break 'parts;
+                            }
+                        }
+                    }
+                }
+                if ok {
+                    if layer.has_rev_order() {
+                        apply_rev_order(layer, &mut out[layer_from..]);
+                    }
+                    continue;
+                }
+            }
+        }
         if let Some((period_cycles, whole_start, whole_end)) = whole_range {
             if whole_start > turns.indices.start {
                 layer.push(
@@ -7093,7 +9503,7 @@ fn query_layers_multi(
 /// in turn, as a stack of them answers.
 fn query_layers(
     thread: &QueryThread,
-    owner: &Arc<[Layer]>,
+    owner: &SharedLayers,
     offset: usize,
     layers: &[Layer],
     span: TimeSpan,
@@ -7240,6 +9650,45 @@ fn query_layers(
                         .is_power_of_two()
                         .then(|| grid.ticks.trailing_zeros());
                     let maker = layer.maker(layer_ref);
+                    let mut loc_cache = SmallLocCache::new();
+                    if !has_cuts
+                        && let Some(sh) = ticks_pow2
+                        && sh < 24
+                        && let Some(off) = offset
+                        && off.abs() <= (1i64 << 36)
+                        && let Values::SeqLayer(own_layers, li) = maker.values
+                        && begin_exact
+                        && end_exact
+                        && steps[first..last_step].iter().all(|s| {
+                            i64::from(s.part_begin) >= begin_low
+                                && i64::from(s.part_end) <= end_high
+                                && usize::from(s.value) < own_layers[usize::from(li)].values.len()
+                        })
+                    {
+                        let empty_keys = maker.keys.is_empty();
+                        let mut batch = own_layers.clone_batch(met);
+                        for (index, &s) in steps[first..last_step].iter().enumerate() {
+                            let step_idx = first + index;
+                            let (bn, bd) =
+                                Fraction::dyadic_i64_parts(off + i64::from(s.part_begin), sh);
+                            let (en, ed) =
+                                Fraction::dyadic_i64_parts(off + i64::from(s.part_end), sh);
+                            let value = Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                batch.take(),
+                                li,
+                                u32::from(s.value),
+                            ));
+                            let context = loc_cache.get_or_build(&maker, grid, step_idx, s.loc);
+                            let keys = if empty_keys {
+                                ContextKeys::default()
+                            } else {
+                                maker.keys.clone()
+                            };
+                            out.push(Hap::of_whole_parts(bn, bd, en, ed, value, context, keys));
+                        }
+                        thread.note_accumulated(out.len() - from);
+                        return Some(Ok(()));
+                    }
                     let mut last_tick = u16::MAX;
                     let mut last_time = Fraction::ZERO;
                     for (index, &s) in steps[first..last_step].iter().enumerate() {
@@ -7296,13 +9745,17 @@ fn query_layers(
                                 vis_end
                             },
                         );
-                        out.push(maker.make_grid_small(
-                            grid,
-                            step_idx,
-                            u32::from(s.value),
-                            s.loc,
+                        let value = maker
+                            .values
+                            .get(usize::from(s.value))
+                            .expect("a step holds a value of its layer");
+                        let context = loc_cache.get_or_build(&maker, grid, step_idx, s.loc);
+                        out.push(Hap::of_sequence(
                             whole,
                             part,
+                            value,
+                            context,
+                            maker.keys.clone(),
                         ));
                     }
                     thread.note_accumulated(out.len() - from);
@@ -7328,7 +9781,7 @@ fn query_layers(
 /// [`sequence`].
 pub(crate) fn query_sequence_onto(
     thread: &QueryThread,
-    layers: &Arc<[Layer]>,
+    layers: &SharedLayers,
     state: &State,
     out: &mut Vec<Hap>,
 ) {
@@ -7356,16 +9809,19 @@ pub(crate) fn query_sequence_onto(
             .iter()
             .map(|layer| {
                 let p = layer.period();
-                let turns = if p.denom() == 1 && p.numer() > 1 {
+                if p.denom() == 1 && p.numer() > 1 {
                     let pn = usize::try_from(p.numer()).unwrap_or(1);
-                    cycles.div_ceil(pn)
+                    if cycles < pn {
+                        layer.count().saturating_mul(cycles).div_ceil(pn).max(4)
+                    } else {
+                        layer.count().saturating_mul(cycles.div_ceil(pn))
+                    }
                 } else {
-                    cycles
-                };
-                layer.count().saturating_mul(turns)
+                    layer.count().saturating_mul(cycles)
+                }
             })
             .fold(0usize, usize::saturating_add);
-        out.reserve(est.min(MOST_ROOM));
+        crate::hap::reserve_haps(out, est.min(MOST_ROOM));
     }
     let from = out.len();
     if layers.len() == 1 {
@@ -7406,14 +9862,248 @@ pub(crate) fn query_sequence_onto(
     }
 }
 
+/// Single-layer `StepSource` sorted query: streams directly through
+/// `emit_fast` and skips `sort_haps_for_query_in_place` whenever every turn
+/// reports guaranteed sorted output (such as a non-clipping `FlatBarTable`).
+pub(super) fn query_single_source_sorted_onto(
+    thread: &QueryThread,
+    layers: &SharedLayers,
+    state: &State,
+    out: &mut Vec<Hap>,
+) -> bool {
+    query_single_source_layer_sorted_onto(thread, layers, 0, state, out)
+}
+
+pub(super) fn query_single_source_layer_sorted_onto(
+    thread: &QueryThread,
+    layers: &SharedLayers,
+    layer_idx: usize,
+    state: &State,
+    out: &mut Vec<Hap>,
+) -> bool {
+    let layer = &layers[layer_idx];
+    if layer.has_rev_order() {
+        return false;
+    }
+    let Some(source) = layer.source() else {
+        return false;
+    };
+    let span = state.span;
+    if span.begin > span.end {
+        return true;
+    }
+    let period = layer.period();
+    if period.denom() != 1 || period.numer() <= 0 {
+        return false;
+    }
+    let Ok(mut turns) = Turns::of(period, span) else {
+        return false;
+    };
+    let from = out.len();
+    let mut all_sorted = true;
+    let indices = turns.indices.clone();
+    let start_idx = indices.start;
+    let layer_u16 = u16::try_from(layer_idx).ok();
+    let owner = layer_u16.map(|idx| (layers, idx));
+    for index in indices {
+        if index != start_idx && thread.stop_requested() {
+            out.truncate(from);
+            return true;
+        }
+        let Ok(turn) = turns.turn(index) else {
+            out.truncate(from);
+            return false;
+        };
+        match layer.push_written(
+            thread,
+            owner,
+            source,
+            turn,
+            span,
+            from,
+            Some(&mut all_sorted),
+            out,
+        ) {
+            Some(Ok(())) => {}
+            Some(Err(stop)) => {
+                if matches!(stop, SequenceStop::Range) {
+                    refuse(QueryLimit::NativeFraction {
+                        operation: "sequence",
+                    });
+                }
+                out.truncate(from);
+                return true;
+            }
+            None => {
+                out.truncate(from);
+                return false;
+            }
+        }
+    }
+    let added = out.len() - from;
+    if added > 0 {
+        if thread.deadline_after(u32::try_from(added).unwrap_or(u32::MAX)) {
+            out.truncate(from);
+            return true;
+        }
+        thread.note_materialised(added);
+    }
+    if !all_sorted {
+        crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+    }
+    true
+}
+
+/// Sorted fallback for multi-layer (`2..=16`) `Node::Sequence` queries whose
+/// step count or grid representation exceeds `query_multi_sorted_inner`:
+/// emits each layer's sorted run into the shared scratch buffer (eliminating
+/// the extra `out -> scratch` copy) and merges the `<= 16` pre-sorted runs
+/// directly into `out`. Falls back to in-place merging if scratch is borrowed.
+pub(crate) fn query_sequence_sorted_runs_onto(
+    thread: &QueryThread,
+    layers: &SharedLayers,
+    state: &State,
+    out: &mut Vec<Hap>,
+) -> bool {
+    const MOST_ROOM: usize = 4096;
+    let k = layers.len();
+    if !(2..=16).contains(&k) {
+        return false;
+    }
+    let span = state.span;
+    if span.begin > span.end {
+        return true;
+    }
+    let emit_layer_sorted = |i: usize, dst: &mut Vec<Hap>, base: usize| -> Result<(), ()> {
+        let run_start = dst.len();
+        if layers[i].source().is_some()
+            && query_single_source_layer_sorted_onto(thread, layers, i, state, dst)
+        {
+            if thread.stop_requested() || thread.error_pending() {
+                return Err(());
+            }
+            return Ok(());
+        }
+        if let Err(stop) = query_layers(thread, layers, i, &layers[i..=i], span, base, dst) {
+            if matches!(stop, SequenceStop::Range) {
+                refuse(QueryLimit::NativeFraction {
+                    operation: "sequence",
+                });
+            }
+            return Err(());
+        }
+        let run_end = dst.len();
+        if run_end > run_start + 1 {
+            let run = &mut dst[run_start..run_end];
+            if !run
+                .windows(2)
+                .all(|w| crate::hap::query_order(&w[0], &w[1]) != std::cmp::Ordering::Greater)
+            {
+                crate::hap::sort_haps_for_query_in_place(run);
+            }
+        }
+        Ok(())
+    };
+    let from = out.len();
+    if let Some(added) = crate::host::try_emit_and_merge_sorted_runs(out, |scratch, runs| {
+        let mut n_runs = 0usize;
+        for i in 0..k {
+            let run_start = scratch.len();
+            if emit_layer_sorted(i, scratch, 0).is_err() {
+                return None;
+            }
+            let run_end = scratch.len();
+            if run_end > run_start {
+                runs[n_runs] = (run_start, run_end);
+                n_runs += 1;
+            }
+            if !thread.charge(run_end) {
+                return None;
+            }
+            thread.note_accumulated(run_end);
+        }
+        Some(n_runs)
+    }) {
+        if added > 0 {
+            if !thread.charge(added)
+                || thread.deadline_after(u32::try_from(added).unwrap_or(u32::MAX))
+            {
+                out.truncate(from);
+                return true;
+            }
+            thread.note_materialised(added);
+        }
+        return true;
+    }
+    let long = span
+        .begin
+        .checked_add_int(1)
+        .is_some_and(|after_cycle| span.end >= after_cycle);
+    if long {
+        let cycles: usize = span
+            .end
+            .checked_sub(span.begin)
+            .and_then(|len| usize::try_from(len.ceil().numer()).ok())
+            .unwrap_or(1)
+            .clamp(1, 256);
+        let est: usize = layers
+            .iter()
+            .map(|layer| {
+                let p = layer.period();
+                if p.denom() == 1 && p.numer() > 1 {
+                    let pn = usize::try_from(p.numer()).unwrap_or(1);
+                    if cycles < pn {
+                        layer.count().saturating_mul(cycles).div_ceil(pn).max(4)
+                    } else {
+                        layer.count().saturating_mul(cycles.div_ceil(pn))
+                    }
+                } else {
+                    layer.count().saturating_mul(cycles)
+                }
+            })
+            .fold(0usize, usize::saturating_add);
+        crate::hap::reserve_haps(out, est.min(MOST_ROOM));
+    }
+    let mut runs = [(0usize, 0usize); 16];
+    let mut n_runs = 0usize;
+    for i in 0..k {
+        let run_start = out.len();
+        if emit_layer_sorted(i, out, from).is_err() {
+            out.truncate(from);
+            return true;
+        }
+        let run_end = out.len();
+        if run_end > run_start {
+            runs[n_runs] = (run_start, run_end);
+            n_runs += 1;
+        }
+    }
+    let added = out.len() - from;
+    if added > 0 {
+        thread.note_accumulated(added);
+        if !thread.charge(added) || thread.deadline_after(u32::try_from(added).unwrap_or(u32::MAX))
+        {
+            out.truncate(from);
+            return true;
+        }
+        thread.note_materialised(added);
+        if n_runs >= 2 {
+            crate::host::merge_sorted_runs_in_place(out, from, &runs[..n_runs]);
+        }
+    }
+    true
+}
+
 mod met;
 use met::{PackedRunsBuilder, lie_in_spans};
 
 mod sorted;
 pub(crate) use sorted::{
     push_whole_cycle_scaled_pow2, query_multi_window_sorted_budgeted,
-    query_multi_window_sorted_onto, query_sequence_sorted_onto, single_cycle_step_count,
-    try_query_fast_pow2_slowcat_static_int, try_query_single_uniform_window,
+    query_multi_window_sorted_onto, query_sequence_sorted_onto,
+    query_stack_pure_flat_bars_sorted_onto, query_stack_pure_small_grids_sorted_onto,
+    single_cycle_step_count, try_query_fast_pow2_slowcat_static_int,
+    try_query_single_uniform_window,
 };
 
 mod folds;
@@ -8351,12 +11041,16 @@ mod tests {
                                 locs,
                                 len,
                                 slowcat,
+                                rate,
+                                rate_loc,
                             } => {
                                 let n = usize::from(len);
                                 let pat = super::pattern_of_flat_numbers(
                                     &values[..n],
                                     &locs[..n],
                                     slowcat,
+                                    rate,
+                                    rate_loc,
                                 )
                                 .expect("flat numbers convert to sequence pattern");
                                 spec.apply_to(pattern, Some(pat))

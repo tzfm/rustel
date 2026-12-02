@@ -16,7 +16,7 @@ mod string;
 
 pub use lane::{LaneBodySource, LaneStatement, ReadLane, ReadLanes};
 pub use program::{
-    At, FuncAt, Held, PropRow, Row, ScoreExpr, ScoreFunction, ScoreParams, ScoreProgram,
+    At, BinaryOp, FuncAt, Held, PropRow, Row, ScoreExpr, ScoreFunction, ScoreParams, ScoreProgram,
     ScoreProperty, ScoreStatement, ScoreStr, Written,
 };
 pub use reader::{CallForm, MAX_NESTING, Read, left_at, read};

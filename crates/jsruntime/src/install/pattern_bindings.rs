@@ -576,7 +576,9 @@ pub(super) fn install<'js>(ctx: Ctx<'js>, surface: &SemanticSurface<'js>) -> Res
         }),
     )
     .map_err(|e| e.to_string())?;
-    proto.set("bite", bite).map_err(|e| e.to_string())?;
+    proto.set("bite", bite.clone()).map_err(|e| e.to_string())?;
+    record_builtin_method(&ctx, "bite", bite.into_value(), BuiltinMethod::Bite)
+        .map_err(|error| error.to_string())?;
 
     // ```js
     // export const arpWith = register('arpWith', (func, pat) =>

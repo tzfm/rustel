@@ -765,7 +765,13 @@ pub(super) fn install_combinator<'js>(
         .curry
         .call((raw, arity, name))
         .map_err(|e: rquickjs::Error| e.to_string())?;
-    globals.set(name, curried).map_err(|e| e.to_string())?;
+    globals
+        .set(name, curried.clone())
+        .map_err(|e| e.to_string())?;
+    if compilable && !matches!(name, "vst" | "vsti") {
+        record_builtin_global(ctx, name, curried, BuiltinGlobal::Combinator(registration))
+            .map_err(|error| error.to_string())?;
+    }
     globals
         .remove(raw_name.as_str())
         .map_err(|e| e.to_string())?;

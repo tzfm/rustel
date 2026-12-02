@@ -284,6 +284,19 @@ impl JsRuntime {
             .map(|pattern| pattern.with_shared_runtime_settings(self.plain_settings_extras()))
     }
 
+    /// Clone the active Rust pattern for installation inside a session that
+    /// binds this runtime's settings around every scheduler query. Pure native
+    /// graphs avoid allocating `plain_settings_extras` on evaluation.
+    #[doc(hidden)]
+    pub fn active_pattern_for_session(&self) -> Option<Pattern> {
+        if self.native_active_query_class.get() >= 2
+            && let Some(pattern) = &*self.native_active.borrow()
+        {
+            return Some(pattern.clone());
+        }
+        self.active_pattern()
+    }
+
     /// The active graph as its score built it, before the export takes this
     /// runtime's settings, for tests that compare two builds of a score.
     #[doc(hidden)]

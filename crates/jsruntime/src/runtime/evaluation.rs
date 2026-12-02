@@ -1344,9 +1344,13 @@ impl JsRuntime {
                 EffectPolicy::NONE
             };
             let _policy_guard = PolicyGuard(self, self.replace_effect_policy(policy));
-            let native = self
-                .core_settings
-                .with(|| self.native_score(program, Some(source)));
+            let native = if let Some(_fast_settings) = self.core_settings.bind_default_query_fast()
+            {
+                self.native_score(program, Some(source))
+            } else {
+                self.core_settings
+                    .with(|| self.native_score(program, Some(source)))
+            };
             if let Some(score) = native {
                 if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err(QueryError::Limit(rustel_core::QueryLimit::Cancelled));

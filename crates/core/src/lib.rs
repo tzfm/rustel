@@ -84,10 +84,11 @@ pub use locations::Locations;
 pub use print::PrintFormat;
 use rustel_fraction::Fraction;
 pub use sequence::{
-    GivenLayer, IndexedLayer, SequenceBuilder, SequenceLayer, SequenceStep, SourceStep,
-    SourcedLayer, StepSource, TickCut, TickStep, sequence, sequence_of, sequence_of_cut_ticks,
-    sequence_of_equal_values, sequence_of_indexed_slice, sequence_of_indexed_ticks_plain,
-    sequence_of_sourced, sequence_of_ticks, sequence_of_ticks_plain,
+    FastStepSink, FlatBarSpan, FlatBarTableRef, FlatStep, GivenLayer, IndexedLayer,
+    SequenceBuilder, SequenceLayer, SequenceStep, SourceStep, SourcedLayer, StepSource, TickCut,
+    TickStep, sequence, sequence_of, sequence_of_cut_ticks, sequence_of_equal_values,
+    sequence_of_indexed_slice, sequence_of_indexed_ticks_plain, sequence_of_sourced,
+    sequence_of_ticks, sequence_of_ticks_plain,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -508,14 +509,15 @@ struct PitchRewrite {
     /// Prebuilt `Dress` for renoting a bare (`dress == None`) layer under
     /// `keys`, shared across all voices using the same rewrite.
     bare_dress: Option<Arc<sequence::Dress>>,
-    /// Optional precomputed note names for integer scale degrees `-8..24`,
-    /// allowing `IntRange` scale renoting without virtual calls or TLS guards.
-    degree_notes: Option<Arc<[value::SharedStr; 32]>>,
+    /// Optional precomputed note names for integer scale degrees `-24..32`,
+    /// allowing `IntRange`, `Sequence`, and `Pick` scale renoting without
+    /// virtual calls or TLS signal guards.
+    degree_notes: Option<Arc<[value::SharedStr; combinators::SCALE_DEGREE_LEN]>>,
 }
 
 thread_local! {
-    static PITCH_REWRITE_TLS: std::cell::RefCell<([Option<Arc<PitchRewrite>>; 4], usize)> =
-        const { std::cell::RefCell::new(([const { None }; 4], 0)) };
+    static PITCH_REWRITE_TLS: std::cell::RefCell<([Option<Arc<PitchRewrite>>; 16], usize)> =
+        const { std::cell::RefCell::new(([const { None }; 16], 0)) };
 }
 
 static PITCH_REWRITE_POOL: std::sync::OnceLock<
@@ -677,14 +679,18 @@ impl<'a> NodeRef<'a> {
         let Node::AppRight(node) = structured.node_kind() else {
             return None;
         };
-        let AppNode(functions, structure, Combine::With(combine), LookupFlow::Left) = &**node
-        else {
+        let AppNode(functions, structure, apply, LookupFlow::Left) = &**node else {
             return None;
+        };
+        let is_keep = match apply {
+            Combine::Composed(compose::ComposeOp::KeepIf) => true,
+            Combine::With(combine) => compose::is_keep_if(combine),
+            _ => false,
         };
         let kept = KEEP_DEFINED
             .get()
             .is_some_and(|defined| Arc::ptr_eq(defined, keep))
-            && compose::is_keep_if(combine);
+            && is_keep;
         let keeps_structured = match self {
             Self::Pat(pat) => pat.keeps_runtime_over(structured),
             Self::Plain(..) => !structured.has_runtime_settings(),
@@ -1774,6 +1780,7 @@ impl Meeting {
         meeting: &RunMeeting,
         part: TimeSpan,
         cache: Option<&mut value::SharedWaveCache>,
+        loc_cache: Option<&mut locations::LocMergeCache>,
     ) -> bool {
         let single_key = meeting.apply.single_key();
         if single_key != 0 {
@@ -1801,7 +1808,7 @@ impl Meeting {
                 map.set_data_single_cached(key, &meeting.value, cache);
             }
             hf.set_part(part);
-            meeting.prepend_context_to(&mut hf.context);
+            meeting.prepend_context_to_cached(&mut hf.context, loc_cache);
             return true;
         }
         let Some(op) = meeting.in_place_op() else {
@@ -1847,7 +1854,7 @@ impl Meeting {
         }
         compose::compose_data_in_place_cached(op, &mut hf.value, &meeting.value, cache);
         hf.set_part(part);
-        meeting.prepend_context_to(&mut hf.context);
+        meeting.prepend_context_to_cached(&mut hf.context, loc_cache);
         true
     }
 
@@ -1962,11 +1969,12 @@ impl Meeting {
             let k = hf.keys.get();
             let slot = controls::live_slot(key.as_str());
             if k.slider_binding != 0 || slot.is_some_and(|s| k.live_controls[s] != 0) {
-                let edit = hf.keys.edit();
+                let mut edit = hf.keys.edit();
                 if let Some(slot) = slot {
                     edit.live_controls[slot] = 0;
                 }
                 edit.slider_binding = 0;
+                drop(edit);
                 hf.keys.trim();
             }
         }
@@ -2135,6 +2143,64 @@ fn pick_where_it_is(outer: &Hap, inner: &mut Hap, whole: Option<TimeSpan>, part:
 /// The haps come after those of `out`. A pick that fails writes none.
 /// `before` runs before each hap of the selector picks its pattern.
 #[inline(never)]
+/// Returns `true` when querying a pure pattern over a contiguous integer-cycle
+/// span `[a, c]` (`a < c`) emits the exact same multiset of haps (with identical
+/// `whole`, `part`, `value`, `context`, `keys`) as querying `[a, a+1], ..., [c-1, c]`.
+fn cell_preserves_cycle_splits(cell: &NodeCell, depth: u8) -> bool {
+    if depth >= 8 {
+        return false;
+    }
+    match &cell.kind {
+        Node::Silence
+        | Node::IntRange { .. }
+        | Node::SplitQueries(..)
+        | Node::SplitQueriesBoxed(_) => true,
+        Node::Sequence(layers) => sequence::layers_stay_within_one_cycle(layers),
+        Node::Stack(pats) => pats.iter().all(|p| p.preserves_cycle_splits(depth + 1)),
+        Node::StackPure(cells) => cells
+            .iter()
+            .all(|c| cell_preserves_cycle_splits(c, depth + 1)),
+        Node::AppWave(app) => {
+            app.waves.iter().all(|w| w.steps == 0) && app.inner.preserves_cycle_splits(depth + 1)
+        }
+        Node::AppRight(app) => {
+            app.0.is_pure() && app.1.is_discrete() && app.1.preserves_cycle_splits(depth + 1)
+        }
+        Node::Degrade(boxed) => boxed.0.preserves_cycle_splits(depth + 1),
+        Node::Constants(node) => node.0.preserves_cycle_splits(depth + 1),
+        Node::UiVisual(node) => node.inner.preserves_cycle_splits(depth + 1),
+        Node::ControlMap(inner, _, _, _) => cell_preserves_cycle_splits(inner, depth + 1),
+        Node::ControlMapBoxed(boxed) => boxed.0.preserves_cycle_splits(depth + 1),
+        Node::AddContext(boxed) => boxed.0.preserves_cycle_splits(depth + 1),
+        Node::FmapNative(boxed) => boxed.0.preserves_cycle_splits(depth + 1),
+        Node::FilterValues(boxed) => boxed.0.preserves_cycle_splits(depth + 1),
+        Node::Fast(node) => {
+            node.1.denom() == 1 && node.1.numer() >= 1 && node.0.preserves_cycle_splits(depth + 1)
+        }
+        Node::FastSmall(inner, _, numer, denom, _) => {
+            *denom == 1 && *numer >= 1 && cell_preserves_cycle_splits(inner, depth + 1)
+        }
+        Node::Pick(node) => {
+            matches!(node.mode, JoinMode::Restart | JoinMode::Reset)
+                && matches!(
+                    node.selector.node_kind(),
+                    Node::Sequence(layers) if sequence::layers_have_integer_boundaries(layers)
+                )
+                && node
+                    .lookup
+                    .patterns()
+                    .all(|p| p.preserves_cycle_splits(depth + 1))
+        }
+        _ => false,
+    }
+}
+
+impl Pattern {
+    pub(crate) fn preserves_cycle_splits(&self, depth: u8) -> bool {
+        cell_preserves_cycle_splits(&self.node, depth)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn query_pick(
     thread: &QueryThread,
@@ -2152,9 +2218,27 @@ fn query_pick(
         if thread.error_pending() {
             return None;
         }
+        let mut loc_cache = locations::LocMergeCache::new();
+        let mut loc_cache_ctx: Option<Locations> = None;
         for outer in selectors.drain(..) {
             before();
-            pick_of(thread, &outer, lookup, index_mode, mode, state, from, out)?;
+            if !outer.context.is_empty() && loc_cache_ctx.as_ref() != Some(&outer.context) {
+                loc_cache.clear();
+                loc_cache_ctx = Some(outer.context.clone());
+            }
+            pick_of(
+                thread,
+                &outer,
+                None,
+                lookup,
+                index_mode,
+                mode,
+                state,
+                from,
+                out,
+                false,
+                &mut loc_cache,
+            )?;
             if thread.error_pending() {
                 return None;
             }
@@ -2166,6 +2250,186 @@ fn query_pick(
     }
 }
 
+/// Sorted fast path for `Node::Pick` in `Restart` / `Reset` mode: queries the
+/// selector in chronological order, coalesces contiguous integer-cycle pieces of
+/// the same section when the selected pattern preserves cycle splits, and emits
+/// each selected section sorted.
+/// When selector parts are non-empty, non-overlapping, and ascending (true for
+/// all section arrangements), concatenating sorted sections is already globally
+/// sorted with zero global sort pass.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn query_pick_sorted(
+    thread: &QueryThread,
+    selector: &Pattern,
+    lookup: LookupRef<'_>,
+    index_mode: PickIndexMode,
+    mode: JoinMode,
+    state: &State,
+    out: &mut Vec<Hap>,
+) {
+    debug_assert!(matches!(mode, JoinMode::Restart | JoinMode::Reset));
+    let from = out.len();
+    if state.span.begin < state.span.end
+        && state.span.begin.denom() == 1
+        && state.span.end.denom() == 1
+        && selector.same_or_no_runtime(thread)
+        && !selector.is_volatile()
+        && thread.depth.get() < MAX_PATTERN_DEPTH
+        && let Node::Sequence(layers) = selector.node_kind()
+        && !layers.is_empty()
+    {
+        let mut loc_cache: Option<locations::LocMergeCache> = None;
+        let mut loc_cache_ctx: Option<Locations> = None;
+        if let Some(ok) = sequence::for_each_int_selector_section(
+            layers,
+            state.span.begin.numer(),
+            state.span.end.numer(),
+            |wb, we, pb, pe, cut_merged, val, ctx, keys| {
+                if !ctx.is_empty() && loc_cache_ctx.as_ref() != Some(ctx) {
+                    if let Some(cache) = loc_cache.as_mut() {
+                        cache.clear();
+                    }
+                    loc_cache_ctx = Some(ctx.clone());
+                }
+                pick_of_restart_parts(
+                    thread,
+                    TimeSpan::new(Fraction::int(wb), Fraction::int(we)),
+                    TimeSpan::new(Fraction::int(pb), Fraction::int(pe)),
+                    cut_merged,
+                    val,
+                    ctx,
+                    keys,
+                    lookup,
+                    index_mode,
+                    mode,
+                    state,
+                    from,
+                    out,
+                    true,
+                    &mut loc_cache,
+                )?;
+                if thread.error_pending() {
+                    return None;
+                }
+                Some(())
+            },
+        ) {
+            if !ok {
+                out.truncate(from);
+            }
+            return;
+        }
+    }
+    let mut globally_sorted = true;
+    let picked = with_list(|selectors| {
+        let sel_sorted = if selector.same_or_no_runtime(thread)
+            && !selector.is_volatile()
+            && thread.depth.get() < MAX_PATTERN_DEPTH
+            && let Node::Sequence(layers) = selector.node_kind()
+            && !layers.is_empty()
+        {
+            sequence::query_sequence_sorted_onto(thread, layers, state, selectors)
+        } else {
+            false
+        };
+        if !sel_sorted {
+            selector.answer_child_onto(thread, state, selectors);
+        }
+        if thread.error_pending() || thread.stop_requested() {
+            return None;
+        }
+        let mut prev_end: Option<Fraction> = None;
+        let mut loc_cache = locations::LocMergeCache::new();
+        let mut loc_cache_ctx: Option<Locations> = None;
+        let mut idx = 0usize;
+        while idx < selectors.len() {
+            let outer = &selectors[idx];
+            let Some(outer_whole) = outer.whole() else {
+                idx += 1;
+                continue;
+            };
+            let first_part = outer.part();
+            let mut merged_part: Option<TimeSpan> = None;
+            let mut next_idx = idx + 1;
+            if next_idx < selectors.len()
+                && outer_whole.begin.denom() == 1
+                && first_part.begin.denom() == 1
+                && first_part.end.denom() == 1
+                && first_part.begin < first_part.end
+                && outer.keys.is_empty()
+            {
+                let second = &selectors[next_idx];
+                let sp = second.part();
+                if second.whole() == Some(outer_whole)
+                    && sp.begin == first_part.end
+                    && sp.end.denom() == 1
+                    && sp.begin < sp.end
+                    && second.keys.is_empty()
+                    && second.value == outer.value
+                    && second.context == outer.context
+                    && let Ok(inner_pat) = lookup.select(&outer.value, index_mode)
+                    && inner_pat.is_pure()
+                    && inner_pat.preserves_cycle_splits(0)
+                {
+                    let mut cur_end = sp.end;
+                    next_idx += 1;
+                    while next_idx < selectors.len() {
+                        let cand = &selectors[next_idx];
+                        let cp = cand.part();
+                        if cand.whole() == Some(outer_whole)
+                            && cp.begin == cur_end
+                            && cp.end.denom() == 1
+                            && cp.begin < cp.end
+                            && cand.keys.is_empty()
+                            && cand.value == outer.value
+                            && cand.context == outer.context
+                        {
+                            cur_end = cp.end;
+                            next_idx += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    merged_part = Some(TimeSpan::new(first_part.begin, cur_end));
+                }
+            }
+            let part = merged_part.unwrap_or(first_part);
+            if part.begin >= part.end || prev_end.is_some_and(|pe| part.begin < pe) {
+                globally_sorted = false;
+            }
+            prev_end = Some(part.end);
+            if !outer.context.is_empty() && loc_cache_ctx.as_ref() != Some(&outer.context) {
+                loc_cache.clear();
+                loc_cache_ctx = Some(outer.context.clone());
+            }
+            pick_of(
+                thread,
+                outer,
+                merged_part,
+                lookup,
+                index_mode,
+                mode,
+                state,
+                from,
+                out,
+                globally_sorted,
+                &mut loc_cache,
+            )?;
+            if thread.error_pending() {
+                return None;
+            }
+            idx = next_idx;
+        }
+        Some(())
+    });
+    if picked.is_none() {
+        out.truncate(from);
+    } else if !globally_sorted {
+        hap::sort_haps_for_query_in_place(&mut out[from..]);
+    }
+}
+
 /// What a pick makes of the selector hap `outer`, after the haps of `out`,
 /// which held `from` haps of other nodes before the pick wrote. `None`
 /// when the pick fails or stops.
@@ -2173,12 +2437,15 @@ fn query_pick(
 fn pick_of(
     thread: &QueryThread,
     outer: &Hap,
+    outer_part_override: Option<TimeSpan>,
     lookup: LookupRef<'_>,
     index_mode: PickIndexMode,
     mode: JoinMode,
     state: &State,
     from: usize,
     out: &mut Vec<Hap>,
+    want_sorted: bool,
+    loc_cache: &mut locations::LocMergeCache,
 ) -> Option<()> {
     if matches!(
         mode,
@@ -2233,7 +2500,6 @@ fn pick_of(
                 &state.set_span(outer.part()),
                 out,
             );
-            let mut loc_cache = locations::LocMergeCache::new();
             retain_from(out, picked, |inner| {
                 let whole = match inner.whole() {
                     Some(inner_whole) => match inner_whole.intersection(&outer_whole) {
@@ -2265,74 +2531,302 @@ fn pick_of(
             let Some(outer_whole) = outer.whole() else {
                 return Some(());
             };
-            let shift = if mode == JoinMode::Restart {
-                outer_whole.begin
-            } else {
-                outer_whole.begin.cycle_pos()
-            };
-            let outer_has_keys = !outer.keys.is_empty();
-            let outer_has_ctx = !outer.context.is_empty();
-            let outer_whole_int = (outer_whole.begin.denom() == 1 && outer_whole.end.denom() == 1)
-                .then(|| (outer_whole.begin.numer(), outer_whole.end.numer()));
-            let mut loc_cache = locations::LocMergeCache::new();
-            let mut meet = |inner: &mut Hap, part| {
-                let whole = inner.whole().and_then(|inner_whole| {
-                    if let Some((ob, oe)) = outer_whole_int
-                        && inner_whole.begin < inner_whole.end
-                        && inner_whole.begin.floor_int() >= ob
-                        && if inner_whole.end.denom() == 1 {
-                            inner_whole.end.numer() <= oe
-                        } else {
-                            inner_whole.end.floor_int() < oe
-                        }
-                    {
-                        return Some(inner_whole);
-                    }
-                    inner_whole.intersection(&outer_whole)
-                });
-                inner.set_spans(whole, part);
-                if outer_has_keys {
-                    inner.keys = ContextKeys::merge(&inner.keys, &outer.keys);
-                }
-                if outer_has_ctx {
-                    loc_cache.prepend_into(&outer.context, &mut inner.context);
-                }
-            };
-            if let Node::Sequence(layers) = inner_pattern.node_kind()
-                && inner_pattern.is_discrete()
-            {
-                // Each sequence step already lies inside the part it answers.
-                let asked = state.set_span(outer.part());
-                if shift == Fraction::ZERO || sequence::repeats_at(layers, shift, outer.part()) {
-                    inner_pattern.answer_child_onto(thread, &asked, out);
-                } else {
-                    inner_pattern.query_moved_onto(thread, shift, "late", &asked, out);
-                }
-                for inner in &mut out[picked..] {
-                    meet(inner, inner.part());
-                }
-            } else {
-                inner_pattern.query_restarted_onto(thread, shift, state, outer.part(), out);
-                retain_from(out, picked, |inner| {
-                    let part = if inner.part() == outer.part() {
-                        if inner.part().begin <= inner.part().end {
-                            inner.part()
-                        } else {
-                            return false;
-                        }
-                    } else {
-                        let Some(part) = inner.part().intersection(&outer.part()) else {
-                            return false;
-                        };
-                        part
-                    };
-                    meet(inner, part);
-                    true
-                });
-            }
+            let outer_part = outer_part_override.unwrap_or_else(|| outer.part());
+            return pick_of_restart_parts_with_cache(
+                thread,
+                outer_whole,
+                outer_part,
+                false,
+                &outer.value,
+                &outer.context,
+                &outer.keys,
+                lookup,
+                index_mode,
+                mode,
+                state,
+                from,
+                out,
+                want_sorted,
+                Some(loc_cache),
+            );
         }
     }
     // The pick holds the haps of each selector hap so far.
+    let held = out.len() - from;
+    if !thread.charge(held) {
+        return None;
+    }
+    thread.note_accumulated(held);
+    Some(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_of_restart_parts(
+    thread: &QueryThread,
+    outer_whole: TimeSpan,
+    outer_part: TimeSpan,
+    cut_merged: bool,
+    outer_value: &Value,
+    outer_context: &Locations,
+    outer_keys: &ContextKeys,
+    lookup: LookupRef<'_>,
+    index_mode: PickIndexMode,
+    mode: JoinMode,
+    state: &State,
+    from: usize,
+    out: &mut Vec<Hap>,
+    want_sorted: bool,
+    loc_cache_slot: &mut Option<locations::LocMergeCache>,
+) -> Option<()> {
+    let cache = if outer_context.is_empty() {
+        None
+    } else {
+        Some(loc_cache_slot.get_or_insert_with(locations::LocMergeCache::new))
+    };
+    pick_of_restart_parts_with_cache(
+        thread,
+        outer_whole,
+        outer_part,
+        cut_merged,
+        outer_value,
+        outer_context,
+        outer_keys,
+        lookup,
+        index_mode,
+        mode,
+        state,
+        from,
+        out,
+        want_sorted,
+        cache,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_of_restart_parts_with_cache(
+    thread: &QueryThread,
+    outer_whole: TimeSpan,
+    outer_part: TimeSpan,
+    cut_merged: bool,
+    outer_value: &Value,
+    outer_context: &Locations,
+    outer_keys: &ContextKeys,
+    lookup: LookupRef<'_>,
+    index_mode: PickIndexMode,
+    mode: JoinMode,
+    state: &State,
+    from: usize,
+    out: &mut Vec<Hap>,
+    want_sorted: bool,
+    mut loc_cache: Option<&mut locations::LocMergeCache>,
+) -> Option<()> {
+    let inner_pattern = match lookup.select(outer_value, index_mode) {
+        Ok(pattern) => pattern,
+        Err(key) => {
+            signal_query_error(|| format!("no {key:?} in the pick lookup"));
+            return None;
+        }
+    };
+    if cut_merged
+        && !(inner_pattern.is_pure() && inner_pattern.preserves_cycle_splits(0))
+        && outer_part.begin.denom() == 1
+        && outer_part.end.denom() == 1
+    {
+        let pb = outer_part.begin.numer();
+        let pe = outer_part.end.numer();
+        for c in pb..pe {
+            pick_of_restart_parts_with_cache(
+                thread,
+                outer_whole,
+                TimeSpan::new(Fraction::int(c), Fraction::int(c + 1)),
+                false,
+                outer_value,
+                outer_context,
+                outer_keys,
+                lookup,
+                index_mode,
+                mode,
+                state,
+                from,
+                out,
+                want_sorted,
+                loc_cache.as_deref_mut(),
+            )?;
+            if thread.error_pending() || thread.stop_requested() {
+                return None;
+            }
+        }
+        return Some(());
+    }
+    let picked = out.len();
+    let shift = if mode == JoinMode::Restart {
+        outer_whole.begin
+    } else {
+        outer_whole.begin.cycle_pos()
+    };
+    let outer_has_keys = !outer_keys.is_empty();
+    let outer_has_ctx = !outer_context.is_empty();
+    let outer_whole_int = (outer_whole.begin.denom() == 1 && outer_whole.end.denom() == 1)
+        .then(|| (outer_whole.begin.numer(), outer_whole.end.numer()));
+    let outer_whole_int_i64 =
+        outer_whole_int.and_then(|(ob, oe)| i64::try_from(ob).ok().zip(i64::try_from(oe).ok()));
+    let outer_part_int_i64 = (outer_part.begin.denom() == 1 && outer_part.end.denom() == 1)
+        .then(|| {
+            i64::try_from(outer_part.begin.numer())
+                .ok()
+                .zip(i64::try_from(outer_part.end.numer()).ok())
+        })
+        .flatten();
+    let meet = |inner: &mut Hap, part, loc_cache: &mut Option<&mut locations::LocMergeCache>| {
+        let whole = inner.whole().and_then(|inner_whole| {
+            if let Some((ob, oe)) = outer_whole_int
+                && inner_whole.begin < inner_whole.end
+                && inner_whole.begin.floor_int() >= ob
+                && if inner_whole.end.denom() == 1 {
+                    inner_whole.end.numer() <= oe
+                } else {
+                    inner_whole.end.floor_int() < oe
+                }
+            {
+                return Some(inner_whole);
+            }
+            inner_whole.intersection(&outer_whole)
+        });
+        inner.set_spans(whole, part);
+        if outer_has_keys {
+            inner.keys = ContextKeys::merge(&inner.keys, outer_keys);
+        }
+        if outer_has_ctx && let Some(cache) = loc_cache.as_deref_mut() {
+            cache.prepend_into(outer_context, &mut inner.context);
+        }
+    };
+    if let Node::Sequence(layers) = inner_pattern.node_kind()
+        && inner_pattern.is_discrete()
+    {
+        // Each sequence step already lies inside the part it answers.
+        let asked = state.set_span(outer_part);
+        let direct_sorted = want_sorted
+            && !layers.is_empty()
+            && inner_pattern.same_or_no_runtime(thread)
+            && !inner_pattern.is_volatile()
+            && thread.depth.get() < MAX_PATTERN_DEPTH;
+        let mut is_sorted = false;
+        if shift == Fraction::ZERO || sequence::repeats_at(layers, shift, outer_part) {
+            if direct_sorted && sequence::query_sequence_sorted_onto(thread, layers, &asked, out) {
+                is_sorted = true;
+            } else {
+                inner_pattern.answer_child_onto(thread, &asked, out);
+            }
+        } else if direct_sorted
+            && query::query_moved_sequence_sorted_onto(thread, layers, shift, "late", &asked, out)
+        {
+            is_sorted = true;
+        } else {
+            inner_pattern.query_moved_onto(thread, shift, "late", &asked, out);
+        }
+        if thread.stop_requested() {
+            return None;
+        }
+        let all_in_bounds =
+            if let (Some((ob, oe)), Some((pb, pe))) = (outer_whole_int_i64, outer_part_int_i64) {
+                ob <= pb && pe <= oe && sequence::layers_stay_within_one_cycle(layers)
+            } else {
+                false
+            };
+        if all_in_bounds {
+            if outer_has_keys || outer_has_ctx {
+                for inner in &mut out[picked..] {
+                    if outer_has_keys {
+                        inner.keys = ContextKeys::merge(&inner.keys, outer_keys);
+                    }
+                    if outer_has_ctx && let Some(cache) = loc_cache.as_deref_mut() {
+                        cache.prepend_into(outer_context, &mut inner.context);
+                    }
+                }
+            }
+        } else if let Some((ob, oe)) = outer_whole_int_i64 {
+            for inner in &mut out[picked..] {
+                if inner.whole_within_int_bounds(ob, oe) {
+                    if outer_has_keys {
+                        inner.keys = ContextKeys::merge(&inner.keys, outer_keys);
+                    }
+                    if outer_has_ctx && let Some(cache) = loc_cache.as_deref_mut() {
+                        cache.prepend_into(outer_context, &mut inner.context);
+                    }
+                } else {
+                    meet(inner, inner.part(), &mut loc_cache);
+                }
+            }
+        } else {
+            for inner in &mut out[picked..] {
+                meet(inner, inner.part(), &mut loc_cache);
+            }
+        }
+        if want_sorted && !is_sorted {
+            hap::sort_haps_for_query_in_place(&mut out[picked..]);
+        }
+    } else {
+        let mut is_sorted = false;
+        if want_sorted
+            && inner_pattern.is_cacheable()
+            && inner_pattern.span_read() == purity::SpanRead::No
+            && thread.depth.get() < MAX_PATTERN_DEPTH
+        {
+            let asked = state.set_span(outer_part);
+            if shift == Fraction::ZERO {
+                inner_pattern.answer_child_sorted_onto(thread, &asked, out);
+            } else {
+                query::query_moved_with_onto(thread, shift, "late", &asked, out, |shifted, out| {
+                    inner_pattern.answer_child_sorted_onto(thread, shifted, out);
+                });
+            }
+            is_sorted = true;
+        }
+        if !is_sorted {
+            inner_pattern.query_restarted_onto(thread, shift, state, outer_part, out);
+        }
+        if thread.stop_requested() {
+            return None;
+        }
+        let fast_bounds = outer_part_int_i64
+            .zip(outer_whole_int_i64)
+            .and_then(|((pb, pe), (ob, oe))| (ob <= pb && pe <= oe).then_some((pb, pe)));
+        let mut clipped = false;
+        retain_from(out, picked, |inner| {
+            if let Some((pb, pe)) = fast_bounds
+                && inner.whole_within_int_bounds(pb, pe)
+            {
+                if outer_has_keys {
+                    inner.keys = ContextKeys::merge(&inner.keys, outer_keys);
+                }
+                if outer_has_ctx && let Some(cache) = loc_cache.as_deref_mut() {
+                    cache.prepend_into(outer_context, &mut inner.context);
+                }
+                return true;
+            }
+            let ip = inner.part();
+            let part = if ip == outer_part {
+                if ip.begin <= ip.end {
+                    ip
+                } else {
+                    return false;
+                }
+            } else {
+                let Some(part) = ip.intersection(&outer_part) else {
+                    return false;
+                };
+                if part != ip {
+                    clipped = true;
+                }
+                part
+            };
+            meet(inner, part, &mut loc_cache);
+            true
+        });
+        if want_sorted && (!is_sorted || clipped) {
+            hap::sort_haps_for_query_in_place(&mut out[picked..]);
+        }
+    }
     let held = out.len() - from;
     if !thread.charge(held) {
         return None;
@@ -2534,7 +3028,7 @@ pub(crate) enum Node {
         steps: u32,
     },
     /// The steps of every cycle, as one node. See [`sequence`].
-    Sequence(Arc<[sequence::Layer]>),
+    Sequence(sequence::SharedLayers),
     /// Mutation control - never built.
     ///
     /// Stands in for a QuickJS value stored in L1: `Rc` is `!Send + !Sync`
@@ -4425,6 +4919,13 @@ impl Pattern {
         self.met([meeting]).with_steps(self.steps())
     }
 
+    pub(crate) fn met_control_owned(self, control: Value, context: Locations) -> Self {
+        let steps = self.steps();
+        let set = Combine::Composed(compose::ComposeOp::Set);
+        let meeting = RunMeeting::of(set, LookupFlow::Set, control, context);
+        self.met_owned([meeting]).with_steps(steps)
+    }
+
     /// Whether each constant control on this pattern is a meeting in a node
     /// of its own: the pattern [meets constants](Self::meets_constants),
     /// and it is of no kind that takes a control where it is. A row of
@@ -4780,14 +5281,31 @@ impl Pattern {
             // as it meets it in the stack. One pattern that takes the
             // control repays it: each other pattern meets the constant
             // through a node of its own.
-            Node::Stack(patterns) => patterns
-                .iter()
-                .any(|pattern| !pattern.is_rest() && pattern.takes_control(control)),
-            Node::StackPure(cells) => cells.iter().any(|cell| match &cell.kind {
-                Node::Silence => false,
-                Node::Sequence(layers) => sequence::takes_set_layers(layers, control),
-                _ => plain_pattern(cell, 0).takes_control(control),
-            }),
+            Node::Stack(patterns) => {
+                let mut any = false;
+                patterns.iter().all(|pattern| {
+                    if pattern.is_rest() {
+                        true
+                    } else {
+                        any = true;
+                        pattern.takes_control(control)
+                    }
+                }) && any
+            }
+            Node::StackPure(cells) => {
+                let mut any = false;
+                cells.iter().all(|cell| match &cell.kind {
+                    Node::Silence => true,
+                    Node::Sequence(layers) => {
+                        any = true;
+                        sequence::takes_set_layers(layers, control)
+                    }
+                    _ => {
+                        any = true;
+                        plain_pattern(cell, 0).takes_control(control)
+                    }
+                }) && any
+            }
             Node::FilterValues(..) => self
                 .under_structure()
                 .is_some_and(|functions| functions.takes_control(control)),
@@ -4933,7 +5451,7 @@ impl Pattern {
     fn own_node(&mut self) -> Option<&mut NodeCell> {
         if Arc::get_mut(&mut self.node).is_none() {
             let copy = match self.node_kind() {
-                Node::Sequence(layers) => Node::Sequence(Arc::clone(layers)),
+                Node::Sequence(layers) => Node::Sequence(layers.clone()),
                 Node::AppLeft(pair) => Node::AppLeft(Box::new(AppLeftNode(
                     pair.0.clone(),
                     pair.1.clone(),
@@ -5887,14 +6405,31 @@ impl Pattern {
                 .lookup
                 .patterns()
                 .all(|picked| picked.is_rest() || picked.takes_constants()),
-            Node::Stack(patterns) => patterns
-                .iter()
-                .any(|pattern| !pattern.is_rest() && pattern.takes_constants()),
-            Node::StackPure(cells) => cells.iter().any(|cell| match &cell.kind {
-                Node::Silence => false,
-                Node::Sequence(_) => true,
-                _ => plain_pattern(cell, 0).takes_constants(),
-            }),
+            Node::Stack(patterns) => {
+                let mut any = false;
+                patterns.iter().all(|pattern| {
+                    if pattern.is_rest() {
+                        true
+                    } else {
+                        any = true;
+                        pattern.takes_constants()
+                    }
+                }) && any
+            }
+            Node::StackPure(cells) => {
+                let mut any = false;
+                cells.iter().all(|cell| match &cell.kind {
+                    Node::Silence => true,
+                    Node::Sequence(_) => {
+                        any = true;
+                        true
+                    }
+                    _ => {
+                        any = true;
+                        plain_pattern(cell, 0).takes_constants()
+                    }
+                }) && any
+            }
             Node::FilterValues(..) => self.under_structure().is_some_and(Self::takes_constants),
             Node::Constants(node) => node.1.last().is_some_and(RunMeeting::takes_sets),
             // A control of a wave, which a constant goes under.
@@ -6236,7 +6771,12 @@ impl Pattern {
     /// the rewrite makes of a note or a step that a hap holds alone.
     fn interned_pitch_rewrite_with_degrees<F, G>(
         key: &str,
-        make: impl FnOnce() -> (F, G, Option<Arc<str>>, Option<Arc<[value::SharedStr; 32]>>),
+        make: impl FnOnce() -> (
+            F,
+            G,
+            Option<Arc<str>>,
+            Option<Arc<[value::SharedStr; combinators::SCALE_DEGREE_LEN]>>,
+        ),
     ) -> Arc<PitchRewrite>
     where
         F: Fn(&Hap) -> Option<Hap> + Send + Sync + 'static,
@@ -6287,7 +6827,7 @@ impl Pattern {
         let rewrite = held.unwrap_or_else(|| interned_closure(pool, key.to_owned(), build));
         let _ = PITCH_REWRITE_TLS.try_with(|cell| {
             if let Ok(mut cache) = cell.try_borrow_mut() {
-                let idx = cache.1 & 3;
+                let idx = cache.1 & 15;
                 cache.0[idx] = Some(Arc::clone(&rewrite));
                 cache.1 = cache.1.wrapping_add(1);
             }
@@ -6311,73 +6851,56 @@ impl Pattern {
 
     /// Direct owned pitch rewrite for scale lookups carrying precomputed
     /// integer degree notes: borrows the TLS-cached rewrite without refcount
-    /// traffic when renoting a uniquely-owned `Node::IntRange` in place.
+    /// traffic on `IntRange`, `Sequence`, and `Pick` patterns.
     pub(crate) fn map_scale_pitch_owned<F, G>(
-        mut self,
+        self,
         key: &str,
-        make: impl FnOnce() -> (F, G, Option<Arc<str>>, Option<Arc<[value::SharedStr; 32]>>),
+        make: impl FnOnce() -> (
+            F,
+            G,
+            Option<Arc<str>>,
+            Option<Arc<[value::SharedStr; combinators::SCALE_DEGREE_LEN]>>,
+        ),
     ) -> Self
     where
         F: Fn(&Hap) -> Option<Hap> + Send + Sync + 'static,
         G: Fn(&Value) -> Option<Value> + Send + Sync + 'static,
     {
         let steps = self.steps();
-        if let Node::IntRange {
-            start,
-            count,
-            loc0,
-            loc1,
-            named_id,
-            step_neg,
-        } = *self.node_kind()
-            && key.len() <= 64
-            && sequence::folds(&self)
-            && Arc::strong_count(&self.node) == 1
+        let skip_bare_cache = matches!(self.node_kind(), Node::IntRange { loc0, .. } if *loc0 != 0);
+        let mut pat = Some(self);
+        if key.len() <= 64
+            && let Ok(Some(done)) = PITCH_REWRITE_TLS.try_with(|cell| {
+                let cache = cell.borrow();
+                let entry = cache
+                    .0
+                    .iter()
+                    .flatten()
+                    .find(|entry| entry.key.as_ref() == key)?;
+                let mut dress_cache = if !skip_bare_cache && entry.keys.is_some() {
+                    sequence::RenoteDressCache::with_bare(entry.bare_dress.clone())
+                } else {
+                    sequence::RenoteDressCache::default()
+                };
+                let owned = pat.take().expect("pattern present");
+                Some(
+                    owned
+                        .pitched_owned(entry, &mut dress_cache)
+                        .with_steps(steps),
+                )
+            })
         {
-            let fast_layer = PITCH_REWRITE_TLS
-                .try_with(|cell| {
-                    let cache = cell.borrow();
-                    let entry = cache
-                        .0
-                        .iter()
-                        .flatten()
-                        .find(|entry| entry.key.as_ref() == key)?;
-                    let mut dress_cache = if loc0 == 0 && entry.keys.is_some() {
-                        sequence::RenoteDressCache::with_bare(entry.bare_dress.clone())
-                    } else {
-                        sequence::RenoteDressCache::default()
-                    };
-                    sequence::renoted_int_range_layer(
-                        start,
-                        count,
-                        loc0,
-                        loc1,
-                        named_id,
-                        step_neg,
-                        &entry.hap,
-                        &entry.note,
-                        entry.degree_notes.as_deref(),
-                        entry.keys.as_ref(),
-                        &mut dress_cache,
-                    )
-                })
-                .ok()
-                .flatten();
-            if let Some(layer) = fast_layer
-                && let Some(cell) = Arc::get_mut(&mut self.node)
-            {
-                cell.kind = Node::Sequence(Arc::from([layer]));
-                return self.with_steps(steps);
-            }
+            return done;
         }
         let interned = Self::interned_pitch_rewrite_with_degrees(key, make);
-        let skip_bare_cache = matches!(self.node_kind(), Node::IntRange { loc0, .. } if *loc0 != 0);
         let mut dress_cache = if !skip_bare_cache && interned.keys.is_some() {
             sequence::RenoteDressCache::with_bare(interned.bare_dress.clone())
         } else {
             sequence::RenoteDressCache::default()
         };
-        self.pitched_owned(&interned, &mut dress_cache)
+        pat.take()
+            .expect("pattern present")
+            .pitched_owned(&interned, &mut dress_cache)
             .with_steps(steps)
     }
 
@@ -6461,13 +6984,13 @@ impl Pattern {
             )
             && let Some(cell) = Arc::get_mut(&mut self.node)
         {
-            cell.kind = Node::Sequence(Arc::from([layer]));
-            return self;
+            cell.kind = Node::Sequence(sequence::SharedLayers::from_single(layer));
+            return Pattern::holding(self.node);
         }
         if let Node::Sequence(layers) = self.node_kind()
             && sequence::folds(&self)
             && Arc::strong_count(&self.node) == 1
-            && Arc::strong_count(layers) == 1
+            && sequence::SharedLayers::strong_count(layers) == 1
         {
             if let Some(cell) = Arc::get_mut(&mut self.node)
                 && let Node::Sequence(layers) = &mut cell.kind
@@ -6475,11 +6998,12 @@ impl Pattern {
                     layers,
                     &rewrite.hap,
                     &rewrite.note,
+                    rewrite.degree_notes.as_deref(),
                     rewrite.keys.as_ref(),
                     dress_cache,
                 )
             {
-                return self;
+                return Pattern::holding(self.node);
             }
         } else if let Node::Pick(picked) = self.node_kind()
             && picked.mode != JoinMode::Squeeze
@@ -6489,11 +7013,14 @@ impl Pattern {
             && let Some(cell) = self.own_node()
             && let Node::Pick(picked) = &mut cell.kind
         {
+            let steps = (picked.mode == JoinMode::Outer)
+                .then_some(picked.selector.steps())
+                .flatten();
             for slot in picked.lookup.patterns_mut() {
                 let owned = std::mem::replace(slot, silence());
                 *slot = owned.pitched_owned(rewrite, dress_cache);
             }
-            return self;
+            return Pattern::holding(self.node).with_steps(steps);
         }
         self.pitched_cached(rewrite, dress_cache)
     }
@@ -6507,6 +7034,7 @@ impl Pattern {
             self,
             &rewrite.hap,
             &rewrite.note,
+            rewrite.degree_notes.as_deref(),
             rewrite.keys.as_ref(),
             dress_cache,
         ) {
@@ -6724,6 +7252,12 @@ impl Pattern {
     }
 
     pub fn remove_undefineds(&self) -> Self {
+        if let Node::Sequence(layers) = self.node_kind()
+            && sequence::folds(self)
+            && sequence::has_no_undefined_or_null(layers)
+        {
+            return self.clone();
+        }
         let predicate = KEEP_DEFINED
             .get_or_init(|| {
                 let predicate: ValuePredicate =
@@ -6760,14 +7294,18 @@ impl Pattern {
         let Node::AppRight(node) = structured.node_kind() else {
             return None;
         };
-        let AppNode(functions, structure, Combine::With(combine), LookupFlow::Left) = &**node
-        else {
+        let AppNode(functions, structure, apply, LookupFlow::Left) = &**node else {
             return None;
+        };
+        let is_keep = match apply {
+            Combine::Composed(compose::ComposeOp::KeepIf) => true,
+            Combine::With(combine) => compose::is_keep_if(combine),
+            _ => false,
         };
         let kept = KEEP_DEFINED
             .get()
             .is_some_and(|defined| Arc::ptr_eq(defined, keep))
-            && compose::is_keep_if(combine);
+            && is_keep;
         let bound = self.keeps_runtime_over(structured) && structured.keeps_runtime_over(functions);
         (kept && sequence::is_bare(structure) && bound).then_some(functions)
     }
@@ -6801,6 +7339,15 @@ impl Pattern {
         Pattern::of(Node::Degrade(Box::new((self.clone(), amount, kind)))).with_steps_of(self)
     }
 
+    pub(crate) fn degrade_by_rand_plain(&self, amount: f64, inverted: bool) -> Self {
+        let kind = if inverted {
+            DegradeKind::RandInverted
+        } else {
+            DegradeKind::Rand
+        };
+        Pattern::of(Node::Degrade(Box::new((self.clone(), amount, kind))))
+    }
+
     pub fn repeat_cycles(&self, count: Fraction) -> Self {
         if count == Fraction::ZERO {
             return silence();
@@ -6813,18 +7360,8 @@ impl Pattern {
     /// Structure `self` with a binary pattern. The structure pattern's wholes
     /// survive, as in `keepif.out(structure)`.
     pub fn struct_with(&self, structure: Pattern) -> Self {
-        self.app_right_with_lookup(
-            structure,
-            |value, keep| {
-                if keep.js_truthy() {
-                    value.clone()
-                } else {
-                    Value::Undefined
-                }
-            },
-            LookupFlow::Left,
-        )
-        .remove_undefineds()
+        self.app_right_composed(structure, compose::ComposeOp::KeepIf, LookupFlow::Left)
+            .remove_undefineds()
     }
 
     /// Default `set.in` alignment: preserve this pattern's structure and let
@@ -6951,7 +7488,8 @@ impl Pattern {
 
     /// The [`Node::Fast`] behind [`combinators::checked_fast`].
     pub(crate) fn fast_node(&self, factor: Fraction, operation: &'static str) -> Self {
-        if let Some(faster) = sequence::faster(self, factor) {
+        let is_int_range = matches!(self.node_kind(), Node::IntRange { .. });
+        if !is_int_range && let Some(faster) = sequence::faster(self, factor) {
             return faster;
         }
         let is_slow = match operation {
@@ -6959,7 +7497,7 @@ impl Pattern {
             "slow" => Some(true),
             _ => None,
         };
-        let node = if self.is_plain_handle()
+        let node = if (self.is_plain_handle() || (is_int_range && self.extras.is_none()))
             && let Some(is_slow) = is_slow
             && let (Ok(n), Ok(d)) = (i16::try_from(factor.numer()), u16::try_from(factor.denom()))
         {
@@ -8134,58 +8672,289 @@ pub(crate) fn number_signal(signal: &SignalFn) -> Option<NumberSignal> {
 }
 
 impl Pattern {
+    /// Single-pass static classification of a pattern for native query fast paths:
+    /// - `3`: fully settings-independent, error-free, data-only (zero settings bind)
+    /// - `2`: pure, error-free, data-only, depends at most on default settings (lock-free fast scope)
+    /// - `1`: pure, data-only, default-settings-fast, may raise a query error (lock-free fast scope + error boundary)
+    /// - `0`: general (requires full `RuntimeSettings::bind` and callback host)
+    ///
+    /// When `runtime` is `Some(r)`, nodes bound to that same `RuntimeSettings`
+    /// handle are accepted alongside unbound nodes.
+    pub fn query_static_class_for(&self, runtime: Option<&settings::RuntimeSettings>) -> u8 {
+        #[inline]
+        fn same_or_no_rs(pat: &Pattern, runtime: Option<&settings::RuntimeSettings>) -> bool {
+            match pat.runtime_settings() {
+                None => true,
+                Some(rs) => runtime.is_some_and(|r| rs.same_handle(r)),
+            }
+        }
+        let allow_default_voicings = runtime.is_some_and(|r| !r.has_host_owned_voicings_fast());
+        let forbidden_flags = if allow_default_voicings {
+            FLAG_IMPURE | FLAG_VOLATILE
+        } else {
+            FLAG_IMPURE | FLAG_VOLATILE | FLAG_HOST_VOICINGS
+        };
+        fn node_class(
+            kind: &Node,
+            depth: u8,
+            runtime: Option<&settings::RuntimeSettings>,
+            forbidden_flags: u8,
+        ) -> u8 {
+            if depth >= 16 {
+                return 0;
+            }
+            match kind {
+                Node::Silence | Node::IntRange { .. } => 3,
+                Node::Pure(v) => {
+                    if v.is_data(0) {
+                        3
+                    } else {
+                        0
+                    }
+                }
+                Node::PureAt(b) => {
+                    if b.0.is_data(0) {
+                        3
+                    } else {
+                        0
+                    }
+                }
+                Node::NumberSignal(body) | Node::SegmentSignal { body, .. } => {
+                    if signal::is_rand_body(*body) {
+                        2
+                    } else {
+                        3
+                    }
+                }
+                Node::Sequence(layers) => {
+                    if sequence::holds_data(layers) {
+                        3
+                    } else {
+                        0
+                    }
+                }
+                Node::Iter(node) => {
+                    if same_or_no_rs(&node.inner, runtime)
+                        && (node.inner.effective_flags() & forbidden_flags) == 0
+                        && sequence::is_data(&node.inner)
+                    {
+                        if (node.inner.effective_flags() & FLAG_HOST_VOICINGS) != 0 {
+                            2
+                        } else {
+                            3
+                        }
+                    } else {
+                        0
+                    }
+                }
+                Node::Fast(node) => pat_class(&node.0, depth + 1, runtime, forbidden_flags),
+                Node::Shift(node) => pat_class(&node.0, depth + 1, runtime, forbidden_flags),
+                Node::FastSmall(inner, flags, ..)
+                | Node::ShiftSmall(inner, flags, ..)
+                | Node::ControlMap(inner, flags, ..)
+                | Node::SplitQueries(inner, flags) => {
+                    if (*flags & forbidden_flags) == 0 {
+                        let c = node_class(&inner.kind, depth + 1, runtime, forbidden_flags);
+                        if (*flags & FLAG_HOST_VOICINGS) != 0 {
+                            c.min(2)
+                        } else {
+                            c
+                        }
+                    } else {
+                        0
+                    }
+                }
+                Node::SplitQueriesBoxed(p) | Node::Rev(p) => {
+                    pat_class(p, depth + 1, runtime, forbidden_flags)
+                }
+                Node::ControlMapBoxed(b) => pat_class(&b.0, depth + 1, runtime, forbidden_flags),
+                Node::StackPure(cells)
+                | Node::SlowCatPure(cells)
+                | Node::SlowCatPrimePure(cells) => {
+                    let mut acc = 3u8;
+                    for c in cells.iter() {
+                        acc = acc.min(node_class(&c.kind, depth + 1, runtime, forbidden_flags));
+                        if acc == 0 {
+                            return 0;
+                        }
+                    }
+                    acc
+                }
+                Node::Stack(pats) | Node::SlowCat(pats) | Node::SlowCatPrime(pats) => {
+                    let mut acc = 3u8;
+                    for p in pats.iter() {
+                        acc = acc.min(pat_class(p, depth + 1, runtime, forbidden_flags));
+                        if acc == 0 {
+                            return 0;
+                        }
+                    }
+                    acc
+                }
+                Node::Constants(node) => {
+                    let c = pat_class(&node.0, depth + 1, runtime, forbidden_flags);
+                    if c == 0 {
+                        return 0;
+                    }
+                    if node.1.iter().all(|m| {
+                        m.value.is_data(0)
+                            && (m.in_place_op().is_some() || m.apply.single_key() != 0)
+                    }) {
+                        c
+                    } else {
+                        0
+                    }
+                }
+                Node::UiVisual(node) => pat_class(&node.inner, depth + 1, runtime, forbidden_flags),
+                Node::Pick(node) => {
+                    if !matches!(
+                        node.mode,
+                        JoinMode::Restart | JoinMode::Reset | JoinMode::Inner | JoinMode::Outer
+                    ) {
+                        return 0;
+                    }
+                    let mut acc = pat_class(&node.selector, depth + 1, runtime, forbidden_flags);
+                    if acc == 0 {
+                        return 0;
+                    }
+                    for p in node.lookup.patterns() {
+                        acc = acc.min(pat_class(p, depth + 1, runtime, forbidden_flags));
+                        if acc == 0 {
+                            return 0;
+                        }
+                    }
+                    acc
+                }
+                Node::AppWave(app) => {
+                    let c = pat_class(&app.inner, depth + 1, runtime, forbidden_flags);
+                    if c == 0 {
+                        return 0;
+                    }
+                    if app.waves.iter().any(|w| w.wave.is_rand()) {
+                        c.min(2)
+                    } else {
+                        c
+                    }
+                }
+                Node::AppLeft(app) => {
+                    if !matches!(app.3, Combine::Composed(_) | Combine::SetMerged) {
+                        return 0;
+                    }
+                    let c0 = pat_class(&app.0, depth + 1, runtime, forbidden_flags);
+                    if c0 == 0 {
+                        return 0;
+                    }
+                    c0.min(pat_class(&app.1, depth + 1, runtime, forbidden_flags))
+                }
+                Node::AppRight(app) | Node::AppBoth(app) => {
+                    if !matches!(app.2, Combine::Composed(_) | Combine::SetMerged) {
+                        return 0;
+                    }
+                    let c0 = pat_class(&app.0, depth + 1, runtime, forbidden_flags);
+                    if c0 == 0 {
+                        return 0;
+                    }
+                    c0.min(pat_class(&app.1, depth + 1, runtime, forbidden_flags))
+                }
+                Node::Degrade(boxed) => {
+                    pat_class(&boxed.0, depth + 1, runtime, forbidden_flags).min(2)
+                }
+                Node::AddContext(boxed) => pat_class(&boxed.0, depth + 1, runtime, forbidden_flags),
+                Node::RepeatCycles(boxed) => {
+                    pat_class(&boxed.0, depth + 1, runtime, forbidden_flags)
+                }
+                Node::FastGap(boxed) => pat_class(&boxed.0, depth + 1, runtime, forbidden_flags),
+                Node::WithRandSeed(boxed) => {
+                    pat_class(&boxed.0, depth + 1, runtime, forbidden_flags).min(2)
+                }
+                Node::FilterValues(boxed) if Pattern::is_keep_defined(&boxed.1) => {
+                    pat_class(&boxed.0, depth + 1, runtime, forbidden_flags)
+                }
+                Node::ExpandHapsNative(boxed) => {
+                    pat_class(&boxed.0, depth + 1, runtime, forbidden_flags).min(1)
+                }
+                Node::Join(cell, flags, _) => {
+                    if (*flags & forbidden_flags) != 0 {
+                        return 0;
+                    }
+                    match &cell.kind {
+                        Node::PatternOfPureOperand(pair, _) => {
+                            let c0 = pat_class(&pair.0, depth + 1, runtime, forbidden_flags);
+                            if c0 == 0 {
+                                return 0;
+                            }
+                            c0.min(pat_class(&pair.1, depth + 1, runtime, forbidden_flags))
+                                .min(1)
+                        }
+                        Node::PatternOfPure(boxed) => {
+                            pat_class(&boxed.0, depth + 1, runtime, forbidden_flags).min(1)
+                        }
+                        _ => 0,
+                    }
+                }
+                Node::JoinBoxed(boxed) => {
+                    let inner = &boxed.0;
+                    if !same_or_no_rs(inner, runtime)
+                        || (inner.effective_flags() & forbidden_flags) != 0
+                    {
+                        return 0;
+                    }
+                    match inner.node_kind() {
+                        Node::PatternOfPureOperand(pair, _) => {
+                            let c0 = pat_class(&pair.0, depth + 1, runtime, forbidden_flags);
+                            if c0 == 0 {
+                                return 0;
+                            }
+                            c0.min(pat_class(&pair.1, depth + 1, runtime, forbidden_flags))
+                                .min(1)
+                        }
+                        Node::PatternOfPure(inner_box) => {
+                            pat_class(&inner_box.0, depth + 1, runtime, forbidden_flags).min(1)
+                        }
+                        _ => 0,
+                    }
+                }
+                _ => 0,
+            }
+        }
+        fn pat_class(
+            pat: &Pattern,
+            depth: u8,
+            runtime: Option<&settings::RuntimeSettings>,
+            forbidden_flags: u8,
+        ) -> u8 {
+            let eff = pat.effective_flags();
+            if depth >= 16 || !same_or_no_rs(pat, runtime) || (eff & forbidden_flags) != 0 {
+                return 0;
+            }
+            let c = node_class(pat.node_kind(), depth, runtime, forbidden_flags);
+            if (eff & FLAG_HOST_VOICINGS) != 0 {
+                c.min(2)
+            } else {
+                c
+            }
+        }
+        pat_class(self, 0, runtime, forbidden_flags)
+    }
+
+    #[inline]
+    pub fn query_static_class(&self) -> u8 {
+        self.query_static_class_for(self.runtime_settings())
+    }
+
     /// Whether querying this pattern is guaranteed settings-independent solely
     /// from its immutable node flags (excluding `FLAG_HOST_VOICINGS`), so a
     /// runtime can cache this property once when installing an active pattern.
     #[inline]
     pub fn is_query_settings_independent_static(&self) -> bool {
-        if self.has_runtime_settings()
-            || (self.effective_flags() & (FLAG_VOLATILE | FLAG_HOST_VOICINGS)) != 0
-        {
-            return false;
-        }
-        match self.node_kind() {
-            Node::IntRange { .. } => true,
-            Node::SegmentSignal { body, .. } => !signal::is_rand_body(*body),
-            Node::Sequence(layers) => sequence::holds_data(layers),
-            Node::Iter(node) => {
-                !node.inner.has_runtime_settings()
-                    && (node.inner.effective_flags() & (FLAG_VOLATILE | FLAG_HOST_VOICINGS)) == 0
-                    && sequence::is_data(&node.inner)
-            }
-            Node::Fast(node) => {
-                !node.0.has_runtime_settings()
-                    && (node.0.effective_flags() & (FLAG_VOLATILE | FLAG_HOST_VOICINGS)) == 0
-                    && match node.0.node_kind() {
-                        Node::IntRange { .. } => true,
-                        Node::Sequence(layers) => sequence::holds_data(layers),
-                        Node::Iter(it) => {
-                            !it.inner.has_runtime_settings()
-                                && (it.inner.effective_flags()
-                                    & (FLAG_VOLATILE | FLAG_HOST_VOICINGS))
-                                    == 0
-                                && sequence::is_data(&it.inner)
-                        }
-                        _ => false,
-                    }
-            }
-            Node::FastSmall(cell, flags, ..)
-                if (*flags & (FLAG_VOLATILE | FLAG_HOST_VOICINGS)) == 0 =>
-            {
-                match &cell.kind {
-                    Node::IntRange { .. } => true,
-                    Node::Sequence(layers) => sequence::holds_data(layers),
-                    Node::Iter(it) => {
-                        !it.inner.has_runtime_settings()
-                            && (it.inner.effective_flags() & (FLAG_VOLATILE | FLAG_HOST_VOICINGS))
-                                == 0
-                            && sequence::is_data(&it.inner)
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
-        }
+        self.query_static_class() == 3
+    }
+
+    /// Whether querying this pattern is guaranteed pure, error-free, and
+    /// dependent at most on default RNG settings (`rng_mode`), allowing a
+    /// lock-free default-settings fast path on runtimes with default settings.
+    #[inline]
+    pub fn is_query_default_settings_error_free_static(&self) -> bool {
+        self.query_static_class() >= 2
     }
 
     /// Whether querying this pattern cannot read `RuntimeSettings`, cannot
@@ -8243,7 +9012,18 @@ impl Pattern {
         {
             return Pattern::of(Node::SegmentSignal { body, steps }).with_steps(Some(rate));
         }
-        let pulse = pure(Value::Bool(true)).fast(rate);
+        let pulse = if !sequence::builds_each_node()
+            && rate.denom() == 1
+            && (1..=64).contains(&rate.numer())
+        {
+            static PULSES: [std::sync::OnceLock<Pattern>; 64] =
+                [const { std::sync::OnceLock::new() }; 64];
+            PULSES[(rate.numer() - 1) as usize]
+                .get_or_init(|| pure(Value::Bool(true)).fast(rate))
+                .clone()
+        } else {
+            pure(Value::Bool(true)).fast(rate)
+        };
         compose::compose(
             self,
             &pulse,
@@ -8645,9 +9425,36 @@ impl Pattern {
         if !self.is_pure() {
             return true;
         }
-        let mut stack: Vec<&NodeCell> = Vec::with_capacity(16);
-        stack.push(self.node.as_ref());
-        while let Some(cell) = stack.pop() {
+        let mut inline: [Option<&NodeCell>; 32] = [None; 32];
+        let mut inline_len = 1usize;
+        inline[0] = Some(self.node.as_ref());
+        let mut overflow: Vec<&NodeCell> = Vec::new();
+        fn push<'a>(
+            cell: &'a NodeCell,
+            inline: &mut [Option<&'a NodeCell>; 32],
+            inline_len: &mut usize,
+            overflow: &mut Vec<&'a NodeCell>,
+        ) {
+            if *inline_len < inline.len() {
+                inline[*inline_len] = Some(cell);
+                *inline_len += 1;
+            } else {
+                overflow.push(cell);
+            }
+        }
+        while let Some(cell) = overflow.pop().or_else(|| {
+            if inline_len > 0 {
+                inline_len -= 1;
+                inline[inline_len].take()
+            } else {
+                None
+            }
+        }) {
+            macro_rules! push_cell {
+                ($c:expr) => {
+                    push($c, &mut inline, &mut inline_len, &mut overflow)
+                };
+            }
             match &cell.kind {
                 Node::Silence
                 | Node::IntRange { .. }
@@ -8656,7 +9463,7 @@ impl Pattern {
                 | Node::SegmentSignal { .. }
                 | Node::QueryError(_)
                 | Node::QueryLimit(_) => {}
-                Node::Iter(node) => stack.push(node.inner.node.as_ref()),
+                Node::Iter(node) => push_cell!(node.inner.node.as_ref()),
                 Node::Pure(val) => {
                     if value_may_be_plugin_note(val) {
                         return true;
@@ -8679,21 +9486,21 @@ impl Pattern {
                 }
                 Node::Stack(pats) | Node::SlowCat(pats) | Node::SlowCatPrime(pats) => {
                     for p in pats.iter() {
-                        stack.push(p.node.as_ref());
+                        push_cell!(p.node.as_ref());
                     }
                 }
                 Node::StackPure(cells)
                 | Node::SlowCatPure(cells)
                 | Node::SlowCatPrimePure(cells) => {
                     for c in cells.iter() {
-                        stack.push(c.as_ref());
+                        push_cell!(c.as_ref());
                     }
                 }
                 Node::FastSmall(inner, ..)
                 | Node::ShiftSmall(inner, ..)
                 | Node::ControlMap(inner, ..)
                 | Node::SplitQueries(inner, _)
-                | Node::Join(inner, ..) => stack.push(inner.as_ref()),
+                | Node::Join(inner, ..) => push_cell!(inner.as_ref()),
                 Node::SplitQueriesBoxed(p)
                 | Node::Rev(p)
                 | Node::StepJoin(p)
@@ -8702,36 +9509,36 @@ impl Pattern {
                 | Node::SortHapsByPart(p)
                 | Node::Collect(p)
                 | Node::CycleOnsetIndex(p)
-                | Node::CycleOnsetCount(p) => stack.push(p.node.as_ref()),
-                Node::Fast(n) => stack.push(n.0.node.as_ref()),
-                Node::Shift(n) => stack.push(n.0.node.as_ref()),
-                Node::Degrade(b) => stack.push(b.0.node.as_ref()),
-                Node::Cpm(b) => stack.push(b.0.node.as_ref()),
-                Node::AddContext(b) => stack.push(b.0.node.as_ref()),
-                Node::FilterValues(b) => stack.push(b.0.node.as_ref()),
-                Node::FilterHaps(b) => stack.push(b.0.node.as_ref()),
-                Node::FmapNative(b) => stack.push(b.0.node.as_ref()),
-                Node::MapHapsNative(b) => stack.push(b.0.node.as_ref()),
-                Node::ExpandHapsNative(b) => stack.push(b.0.node.as_ref()),
-                Node::MapHapsWithState(b) => stack.push(b.0.node.as_ref()),
-                Node::WithRandSeed(b) => stack.push(b.0.node.as_ref()),
-                Node::FastGap(b) => stack.push(b.0.node.as_ref()),
-                Node::RepeatCycles(b) => stack.push(b.0.node.as_ref()),
-                Node::LoopAt(b) => stack.push(b.0.node.as_ref()),
-                Node::ControlMapBoxed(b) => stack.push(b.0.node.as_ref()),
-                Node::JoinBoxed(b) => stack.push(b.0.node.as_ref()),
-                Node::WithQueryTime(b) | Node::WithHapTime(b) => stack.push(b.0.node.as_ref()),
-                Node::WithQuerySpan(b) | Node::WithHapSpan(b) => stack.push(b.0.node.as_ref()),
-                Node::InnerJoin(b) => stack.push(b.0.node.as_ref()),
-                Node::PatternOfPure(b) => stack.push(b.0.node.as_ref()),
+                | Node::CycleOnsetCount(p) => push_cell!(p.node.as_ref()),
+                Node::Fast(n) => push_cell!(n.0.node.as_ref()),
+                Node::Shift(n) => push_cell!(n.0.node.as_ref()),
+                Node::Degrade(b) => push_cell!(b.0.node.as_ref()),
+                Node::Cpm(b) => push_cell!(b.0.node.as_ref()),
+                Node::AddContext(b) => push_cell!(b.0.node.as_ref()),
+                Node::FilterValues(b) => push_cell!(b.0.node.as_ref()),
+                Node::FilterHaps(b) => push_cell!(b.0.node.as_ref()),
+                Node::FmapNative(b) => push_cell!(b.0.node.as_ref()),
+                Node::MapHapsNative(b) => push_cell!(b.0.node.as_ref()),
+                Node::ExpandHapsNative(b) => push_cell!(b.0.node.as_ref()),
+                Node::MapHapsWithState(b) => push_cell!(b.0.node.as_ref()),
+                Node::WithRandSeed(b) => push_cell!(b.0.node.as_ref()),
+                Node::FastGap(b) => push_cell!(b.0.node.as_ref()),
+                Node::RepeatCycles(b) => push_cell!(b.0.node.as_ref()),
+                Node::LoopAt(b) => push_cell!(b.0.node.as_ref()),
+                Node::ControlMapBoxed(b) => push_cell!(b.0.node.as_ref()),
+                Node::JoinBoxed(b) => push_cell!(b.0.node.as_ref()),
+                Node::WithQueryTime(b) | Node::WithHapTime(b) => push_cell!(b.0.node.as_ref()),
+                Node::WithQuerySpan(b) | Node::WithHapSpan(b) => push_cell!(b.0.node.as_ref()),
+                Node::InnerJoin(b) => push_cell!(b.0.node.as_ref()),
+                Node::PatternOfPure(b) => push_cell!(b.0.node.as_ref()),
                 Node::Timeline(b, _) => {
-                    stack.push(b.0.node.as_ref());
-                    stack.push(b.1.node.as_ref());
+                    push_cell!(b.0.node.as_ref());
+                    push_cell!(b.1.node.as_ref());
                 }
-                Node::AppWave(app) => stack.push(app.inner.node.as_ref()),
-                Node::UiVisual(node) => stack.push(node.inner.node.as_ref()),
+                Node::AppWave(app) => push_cell!(app.inner.node.as_ref()),
+                Node::UiVisual(node) => push_cell!(node.inner.node.as_ref()),
                 Node::Constants(node) => {
-                    stack.push(node.0.node.as_ref());
+                    push_cell!(node.0.node.as_ref());
                     for m in node.1.iter() {
                         if value_may_be_plugin_note(&m.value) {
                             return true;
@@ -8739,49 +9546,49 @@ impl Pattern {
                     }
                 }
                 Node::AppLeft(a) => {
-                    stack.push(a.0.node.as_ref());
-                    stack.push(a.1.node.as_ref());
+                    push_cell!(a.0.node.as_ref());
+                    push_cell!(a.1.node.as_ref());
                 }
                 Node::AppRight(a) | Node::AppBoth(a) => {
-                    stack.push(a.0.node.as_ref());
-                    stack.push(a.1.node.as_ref());
+                    push_cell!(a.0.node.as_ref());
+                    push_cell!(a.1.node.as_ref());
                 }
                 Node::Pick(pick) => {
-                    stack.push(pick.selector.node.as_ref());
+                    push_cell!(pick.selector.node.as_ref());
                     for p in pick.lookup.patterns() {
-                        stack.push(p.node.as_ref());
+                        push_cell!(p.node.as_ref());
                     }
                 }
                 Node::PickPatternified { patterns, .. } | Node::Arp(patterns) => {
-                    stack.push(patterns.0.node.as_ref());
-                    stack.push(patterns.1.node.as_ref());
+                    push_cell!(patterns.0.node.as_ref());
+                    push_cell!(patterns.1.node.as_ref());
                 }
                 Node::ChooseCycles(b) => {
                     for p in b.0.iter() {
-                        stack.push(p.node.as_ref());
+                        push_cell!(p.node.as_ref());
                     }
                 }
                 Node::WChoose(c) => {
-                    stack.push(c.chooser.node.as_ref());
-                    stack.push(c.total.node.as_ref());
+                    push_cell!(c.chooser.node.as_ref());
+                    push_cell!(c.total.node.as_ref());
                     for p in c.cumulative.iter().chain(c.values.iter()) {
-                        stack.push(p.node.as_ref());
+                        push_cell!(p.node.as_ref());
                     }
                 }
                 Node::PatternOfPureOperand(b, _) => {
-                    stack.push(b.0.node.as_ref());
-                    stack.push(b.1.node.as_ref());
+                    push_cell!(b.0.node.as_ref());
+                    push_cell!(b.1.node.as_ref());
                 }
                 Node::PatternOfHap(b) => {
-                    stack.push(b.0.node.as_ref());
+                    push_cell!(b.0.node.as_ref());
                     for p in b.1.iter() {
-                        stack.push(p.node.as_ref());
+                        push_cell!(p.node.as_ref());
                     }
                 }
                 Node::XenPatterns(b) => {
-                    stack.push(b.0.node.as_ref());
+                    push_cell!(b.0.node.as_ref());
                     for p in b.1.iter() {
-                        stack.push(p.node.as_ref());
+                        push_cell!(p.node.as_ref());
                     }
                 }
                 _ => return true,

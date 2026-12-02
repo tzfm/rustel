@@ -564,22 +564,49 @@ pub(crate) fn static_int_of(value: &Value) -> Option<i8> {
     (f64::from(i) == x).then_some(i)
 }
 
+#[inline]
+fn static_single_str_arc(index: usize, text: &'static str) -> Arc<[Value]> {
+    static TABLE: [std::sync::OnceLock<Arc<[Value]>>; 13] =
+        [const { std::sync::OnceLock::new() }; 13];
+    Arc::clone(TABLE[index].get_or_init(|| Arc::from([Value::Str(SharedStr::from(text))])))
+}
+
 /// Build a 1-element `Arc<[Value]>`, reusing a bounded static handle for exact
-/// small integers (`-24..=24`, excluding `-0.0`) to eliminate transient single-
-/// value slice allocations on numeric atoms and patterns.
+/// small integers (`-24..=24`, excluding `-0.0`) and common rhythm tokens to
+/// eliminate transient single-value slice allocations on leaf patterns.
 #[inline]
 pub fn arc_single_value(value: Value) -> Arc<[Value]> {
-    if let Value::F64(x) = value {
-        if x == 0.0 {
-            if !x.is_sign_negative() {
-                return static_single_int_arc(24);
-            }
-        } else {
-            let i = x as i8;
-            if (-24..=24).contains(&i) && f64::from(i) == x {
-                return static_single_int_arc((i + 24) as usize);
+    match &value {
+        Value::F64(x) => {
+            let x = *x;
+            if x == 0.0 {
+                if !x.is_sign_negative() {
+                    return static_single_int_arc(24);
+                }
+            } else {
+                let i = x as i8;
+                if (-24..=24).contains(&i) && f64::from(i) == x {
+                    return static_single_int_arc((i + 24) as usize);
+                }
             }
         }
+        Value::Str(s) => match s.as_str() {
+            "bd" => return static_single_str_arc(0, "bd"),
+            "sd" => return static_single_str_arc(1, "sd"),
+            "hh" => return static_single_str_arc(2, "hh"),
+            "oh" => return static_single_str_arc(3, "oh"),
+            "cp" => return static_single_str_arc(4, "cp"),
+            "rim" => return static_single_str_arc(5, "rim"),
+            "lt" => return static_single_str_arc(6, "lt"),
+            "mt" => return static_single_str_arc(7, "mt"),
+            "ht" => return static_single_str_arc(8, "ht"),
+            "cb" => return static_single_str_arc(9, "cb"),
+            "cr" => return static_single_str_arc(10, "cr"),
+            "rd" => return static_single_str_arc(11, "rd"),
+            "x" => return static_single_str_arc(12, "x"),
+            _ => {}
+        },
+        _ => {}
     }
     Arc::from([value])
 }
@@ -914,9 +941,10 @@ pub(crate) type KeyedParts<'a> = (&'a Key, &'a [Value], Slice<'a>);
 #[derive(Clone)]
 pub(crate) enum PatchedBase {
     Table(Arc<Table>),
-    SeqLayer(Arc<[crate::sequence::Layer]>, u16),
+    SeqLayer(crate::sequence::SharedLayers, u16),
     Builtin(Arc<dyn BuiltinEntries>),
     Patched(PooledPatched),
+    StepPatch(PooledStepPatch),
     /// Detached sentinel used only while a recycled `StepPatchData` rests in
     /// the thread-local pool so zero score references are retained.
     Empty,
@@ -930,6 +958,7 @@ impl PatchedBase {
             Self::SeqLayer(layers, _) => layers[usize::from(layer_idx)].seq_layout(row),
             Self::Builtin(entries) => Layout::Plain(entries.as_slice()),
             Self::Patched(patched) => Layout::Overlay(patched, row, layer_idx),
+            Self::StepPatch(step) => Layout::StepOverlay(&step.head, &step.values, row, layer_idx),
             Self::Empty => Layout::Plain(Slice::EMPTY),
         }
     }
@@ -941,6 +970,7 @@ impl PatchedBase {
             Self::SeqLayer(layers, _) => layers[usize::from(layer_idx)].seq_len(row),
             Self::Builtin(entries) => entries.keys().len(),
             Self::Patched(patched) => patched.len(),
+            Self::StepPatch(step) => step.head.len(),
             Self::Empty => 0,
         }
     }
@@ -952,6 +982,7 @@ impl PatchedBase {
             Self::SeqLayer(layers, _) => layers[usize::from(layer_idx)].seq_at(row, index),
             Self::Builtin(entries) => entries.as_slice().at(index),
             Self::Patched(patched) => patched.at(row, layer_idx, index),
+            Self::StepPatch(step) => step.head.at(&step.values, row, layer_idx, index),
             Self::Empty => unreachable!("Empty PatchedBase is never indexed"),
         }
     }
@@ -963,6 +994,7 @@ impl PatchedBase {
             Self::SeqLayer(layers, layer_idx) => layers[usize::from(*layer_idx)].seq_marks(),
             Self::Builtin(entries) => entries.as_slice().marks(),
             Self::Patched(patched) => patched.marks,
+            Self::StepPatch(step) => step.head.marks,
             Self::Empty => 0,
         }
     }
@@ -976,6 +1008,7 @@ impl PatchedBase {
             }
             Self::Builtin(_) | Self::Empty => true,
             Self::Patched(patched) => patched.base.has_uniform_keys(),
+            Self::StepPatch(step) => step.head.base.has_uniform_keys(),
         }
     }
 
@@ -983,9 +1016,12 @@ impl PatchedBase {
     pub(crate) fn same_source(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Table(a), Self::Table(b)) => Arc::ptr_eq(a, b),
-            (Self::SeqLayer(a, ai), Self::SeqLayer(b, bi)) => Arc::ptr_eq(a, b) && ai == bi,
+            (Self::SeqLayer(a, ai), Self::SeqLayer(b, bi)) => {
+                crate::sequence::SharedLayers::ptr_eq(a, b) && ai == bi
+            }
             (Self::Builtin(a), Self::Builtin(b)) => Arc::ptr_eq(a, b),
             (Self::Patched(a), Self::Patched(b)) => PooledPatched::ptr_eq(a, b),
+            (Self::StepPatch(a), Self::StepPatch(b)) => PooledStepPatch::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -996,9 +1032,11 @@ impl PatchedBase {
     }
 
     #[inline(always)]
-    fn matches_seq_layer(&self, layers: &Arc<[crate::sequence::Layer]>, layer_idx: u16) -> bool {
+    fn matches_seq_layer(&self, layers: &crate::sequence::SharedLayers, layer_idx: u16) -> bool {
         match self {
-            Self::SeqLayer(other, other_idx) if Arc::ptr_eq(other, layers) => {
+            Self::SeqLayer(other, other_idx)
+                if crate::sequence::SharedLayers::ptr_eq(other, layers) =>
+            {
                 *other_idx == layer_idx
                     || layers[usize::from(layer_idx)]
                         .seq_same_key_layout(&layers[usize::from(*other_idx)])
@@ -1024,7 +1062,7 @@ impl PatchedBase {
                 Heads::Keyed(None, _) | Heads::Other(_) => None,
             },
             Self::SeqLayer(layers, layer_idx) => layers[usize::from(*layer_idx)].seq_keyed_parts(),
-            Self::Builtin(_) | Self::Patched(_) | Self::Empty => None,
+            Self::Builtin(_) | Self::Patched(_) | Self::StepPatch(_) | Self::Empty => None,
         }
     }
 }
@@ -1082,14 +1120,14 @@ const _: () = assert!(std::mem::size_of::<Patched>() <= 216);
 /// Returning entries resets all handle fields (`base`, `overlay`, `keys`,
 /// `values`, `tail`) so zero score references are retained between queries.
 struct PatchedPool {
-    slots: [Option<Arc<Patched>>; 24],
+    slots: [Option<Arc<Patched>>; 128],
     len: usize,
 }
 
 impl PatchedPool {
     const fn new() -> Self {
         Self {
-            slots: [const { None }; 24],
+            slots: [const { None }; 128],
             len: 0,
         }
     }
@@ -1119,16 +1157,20 @@ impl Patched {
 
     #[inline(never)]
     fn return_to_pool(mut arc: Arc<Self>) {
+        // Detach child handles before borrowing `PATCHED_POOL` so nested
+        // `Patched` or `StepPatch` bases recycle without re-entrant borrow.
+        let Some(data) = Arc::get_mut(&mut arc) else {
+            return;
+        };
+        data.base = PatchedBase::Empty;
+        data.overlay = None;
+        data.keys = [const { None }; INLINE_PATCHES];
+        data.values = [const { Value::Undefined }; INLINE_PATCHES];
+        data.tail = None;
         let _ = PATCHED_POOL.try_with(|cell| {
             if let Ok(mut pool) = cell.try_borrow_mut()
                 && pool.len < pool.slots.len()
-                && let Some(data) = Arc::get_mut(&mut arc)
             {
-                data.base = PatchedBase::Empty;
-                data.overlay = None;
-                data.keys = [const { None }; INLINE_PATCHES];
-                data.values = [const { Value::Undefined }; INLINE_PATCHES];
-                data.tail = None;
                 let idx = pool.len;
                 pool.slots[idx] = Some(arc);
                 pool.len = idx + 1;
@@ -1244,14 +1286,14 @@ const _: () = assert!(std::mem::size_of::<StepPatchData>() <= 448);
 /// allocations. Returning entries clears `head.base` to `PatchedBase::Empty`
 /// and resets `values` so zero score references are retained.
 struct StepPatchPool {
-    slots: [Option<Arc<StepPatchData>>; 24],
+    slots: [Option<Arc<StepPatchData>>; 128],
     len: usize,
 }
 
 impl StepPatchPool {
     const fn new() -> Self {
         Self {
-            slots: [const { None }; 24],
+            slots: [const { None }; 128],
             len: 0,
         }
     }
@@ -1281,18 +1323,22 @@ impl StepPatchData {
 
     #[inline(never)]
     fn return_to_pool(mut arc: Arc<Self>) {
+        // Detach `head.base` before borrowing `STEP_PATCH_POOL` so a nested
+        // `PatchedBase::StepPatch` can also recycle into the same pool cleanly.
+        let Some(data) = Arc::get_mut(&mut arc) else {
+            return;
+        };
+        data.head.base = PatchedBase::Empty;
+        debug_assert!(
+            data.values
+                .iter()
+                .all(|v| matches!(v, Value::F64(_) | Value::Undefined)),
+            "StepPatchData must only hold scalar F64/Undefined slots"
+        );
         let _ = STEP_PATCH_POOL.try_with(|cell| {
             if let Ok(mut pool) = cell.try_borrow_mut()
                 && pool.len < pool.slots.len()
-                && let Some(data) = Arc::get_mut(&mut arc)
             {
-                data.head.base = PatchedBase::Empty;
-                debug_assert!(
-                    data.values
-                        .iter()
-                        .all(|v| matches!(v, Value::F64(_) | Value::Undefined)),
-                    "StepPatchData must only hold scalar F64/Undefined slots"
-                );
                 let idx = pool.len;
                 pool.slots[idx] = Some(arc);
                 pool.len = idx + 1;
@@ -1760,7 +1806,7 @@ impl Patched {
         })
     }
 
-    /// Build a single-slot numeric overlay directly from a non-nested base.
+    /// Build a single-slot numeric overlay directly from a non-`Patched` base.
     pub(crate) fn new_single_slot(
         base: PatchedBase,
         row: u32,
@@ -2109,6 +2155,7 @@ impl Patched {
             }
             PatchedBase::Builtin(entries) => entries.as_slice().get_str(key.name()),
             PatchedBase::Patched(patched) => patched.get(row, layer_idx, key),
+            PatchedBase::StepPatch(step) => step.head.get(&step.values, row, layer_idx, key),
             PatchedBase::Empty => None,
         }
     }
@@ -2164,6 +2211,7 @@ impl Patched {
             }
             PatchedBase::Builtin(entries) => entries.as_slice().position_str(key.name()),
             PatchedBase::Patched(patched) => patched.position(row, layer_idx, key),
+            PatchedBase::StepPatch(step) => step.head.position(row, layer_idx, key),
             PatchedBase::Empty => None,
         }
     }
@@ -2321,7 +2369,7 @@ impl SharedWaveCache {
     #[inline]
     fn get_seq_layer(
         &self,
-        layers: &Arc<[crate::sequence::Layer]>,
+        layers: &crate::sequence::SharedLayers,
         layer_idx: u16,
         row_tag: u32,
     ) -> Option<&PooledPatched> {
@@ -2385,6 +2433,14 @@ enum Entries {
     Made(Arc<[(Key, Value)]>),
     /// Compact `u16`-keyed entries for canonical built-in controls `(entries, made)`.
     Builtin(Arc<dyn BuiltinEntries>, bool),
+    /// Compact 2-key canonical built-in row sharing one `Arc<[[Value; 2]]>`
+    /// allocation across every distinct `(k0, k1)` pair of a folded sequence layer.
+    TwoKey {
+        pairs: Arc<[[Value; 2]]>,
+        keys: [u16; 2],
+        row: u16,
+        made: bool,
+    },
     /// Single canonical built-in control holding an exact `-128..=127` integer
     /// value without heap allocation or `Arc` refcounts: `(id, value, made)`.
     StaticInt(u16, i8, bool),
@@ -2395,7 +2451,7 @@ enum Entries {
     Dressed(Arc<Table>, u32),
     /// Direct view of one step of a direct-keyed sequence layer without
     /// allocating an intermediate [`Table`]: `(layers, row, layer_idx)`.
-    SeqLayer(Arc<[crate::sequence::Layer]>, u32, u16),
+    SeqLayer(crate::sequence::SharedLayers, u32, u16),
     /// A small overlay of up to [`MAX_PATCHES`] entries over a dressed row,
     /// carrying `layer_idx` for shared `SeqLayer` bases (0 otherwise).
     Patched(PooledPatched, u32, u16),
@@ -2574,6 +2630,7 @@ impl Table {
             Entries::Shared(entries) | Entries::Made(entries) => Some(Arc::clone(entries)),
             Entries::Empty => None,
             Entries::Builtin(..)
+            | Entries::TwoKey { .. }
             | Entries::StaticInt(..)
             | Entries::Dressed(..)
             | Entries::SeqLayer(..)
@@ -2604,6 +2661,7 @@ impl Table {
                         Entries::Empty => Arc::from([]),
                         // The entries of a dressed or compact map, copied once.
                         Entries::Builtin(..)
+                        | Entries::TwoKey { .. }
                         | Entries::StaticInt(..)
                         | Entries::Dressed(..)
                         | Entries::SeqLayer(..)
@@ -2722,6 +2780,7 @@ impl Table {
             Entries::Shared(entries) | Entries::Made(entries) => Arc::clone(entries),
             Entries::Empty => Arc::from([]),
             Entries::Builtin(..)
+            | Entries::TwoKey { .. }
             | Entries::StaticInt(..)
             | Entries::Dressed(..)
             | Entries::SeqLayer(..)
@@ -3373,6 +3432,9 @@ impl OrderedMap {
                 Layout::Plain(Slice::Plain(entries))
             }
             Entries::Builtin(entries, _) => Layout::Plain(entries.as_slice()),
+            Entries::TwoKey {
+                pairs, keys, row, ..
+            } => Layout::Plain(Slice::Builtin(keys, &pairs[usize::from(*row)])),
             Entries::StaticInt(id, n, _) => static_int_layout(*id, *n),
             Entries::Empty => Layout::Plain(Slice::EMPTY),
             Entries::Dressed(table, index) => table.layout(*index),
@@ -3389,12 +3451,75 @@ impl OrderedMap {
     /// Map view directly referencing one step of a direct-keyed sequence layer.
     #[inline(always)]
     pub(crate) fn from_seq_layer(
-        layers: &Arc<[crate::sequence::Layer]>,
+        layers: &crate::sequence::SharedLayers,
         layer_idx: u16,
         row: u32,
     ) -> Self {
         Self {
-            entries: Entries::SeqLayer(Arc::clone(layers), row, layer_idx),
+            entries: Entries::SeqLayer(layers.clone(), row, layer_idx),
+        }
+    }
+
+    /// Map view taking an already-cloned [`SharedLayers`](crate::sequence::SharedLayers)
+    /// handle (e.g. from [`SharedLayers::clone_batch`](crate::sequence::SharedLayers::clone_batch))
+    /// with zero per-hap atomic operations.
+    #[inline(always)]
+    pub(crate) fn from_seq_layer_owned(
+        layers: crate::sequence::SharedLayers,
+        layer_idx: u16,
+        row: u32,
+    ) -> Self {
+        Self {
+            entries: Entries::SeqLayer(layers, row, layer_idx),
+        }
+    }
+
+    /// Return the backing [`LayersHeader`](crate::sequence::LayersHeader) pointer
+    /// if this map is a direct sequence-layer view.
+    #[inline(always)]
+    pub(crate) fn seq_layer_ptr(&self) -> Option<std::ptr::NonNull<crate::sequence::LayersHeader>> {
+        match &self.entries {
+            Entries::SeqLayer(layers, ..) => Some(layers.raw_ptr()),
+            _ => None,
+        }
+    }
+
+    /// Whether this map uses a pure unwind-free representation suitable for
+    /// super-period stamping (`Dressed`, `StaticInt`, `Builtin`, `Shared`,
+    /// `Made`, or `Empty`).
+    #[inline(always)]
+    pub(crate) fn is_stamp_cloneable(&self) -> bool {
+        matches!(
+            self.entries,
+            Entries::Dressed(..)
+                | Entries::StaticInt(..)
+                | Entries::Builtin(..)
+                | Entries::TwoKey { .. }
+                | Entries::Shared(..)
+                | Entries::Made(..)
+                | Entries::Empty
+        )
+    }
+
+    /// Clone a `SeqLayer` map using a strong reference count already reserved
+    /// via [`SharedLayers::add_strong_raw`](crate::sequence::SharedLayers::add_strong_raw).
+    ///
+    /// # Safety
+    /// `self` must be backed by `Entries::SeqLayer` and the caller must own a
+    /// pre-incremented strong reference to its `SharedLayers`.
+    #[inline(always)]
+    pub(crate) unsafe fn clone_seq_layer_prebumped(&self) -> Self {
+        match &self.entries {
+            Entries::SeqLayer(layers, row, layer_idx) => Self {
+                entries: Entries::SeqLayer(
+                    // SAFETY: Caller transferred one pre-incremented ref for `layers.raw_ptr()`.
+                    unsafe { crate::sequence::SharedLayers::from_prebumped_raw(layers.raw_ptr()) },
+                    *row,
+                    *layer_idx,
+                ),
+            },
+            // SAFETY: Caller verified `seq_layer_ptr().is_some()`.
+            _ => unsafe { std::hint::unreachable_unchecked() },
         }
     }
 
@@ -3446,7 +3571,7 @@ impl OrderedMap {
                 table.has_uniform_keys(),
             )),
             Entries::SeqLayer(layers, row, layer_idx) if *row <= StepPatch::MAX_ROW => Some((
-                PatchedBase::SeqLayer(Arc::clone(layers), *layer_idx),
+                PatchedBase::SeqLayer(layers.clone(), *layer_idx),
                 *row,
                 *layer_idx,
                 layers[usize::from(*layer_idx)].seq_has_uniform_keys(),
@@ -3455,14 +3580,27 @@ impl OrderedMap {
                 Some((PatchedBase::Builtin(Arc::clone(entries)), 0, 0, true))
             }
             Entries::Patched(patched, row, layer_idx)
-                if !matches!(patched.base, PatchedBase::Patched(_))
-                    && *row <= StepPatch::MAX_ROW =>
+                if !matches!(
+                    patched.base,
+                    PatchedBase::Patched(_) | PatchedBase::StepPatch(_)
+                ) && *row <= StepPatch::MAX_ROW =>
             {
                 Some((
                     PatchedBase::Patched(patched.clone()),
                     *row,
                     *layer_idx,
                     patched.base.has_uniform_keys(),
+                ))
+            }
+            Entries::StepPatch(step, packed, layer_idx)
+                if !matches!(step.head.base, PatchedBase::StepPatch(_))
+                    && *packed <= StepPatch::MAX_ROW =>
+            {
+                Some((
+                    PatchedBase::StepPatch(step.clone()),
+                    *packed,
+                    *layer_idx,
+                    step.head.base.has_uniform_keys(),
                 ))
             }
             _ => None,
@@ -3483,7 +3621,7 @@ impl OrderedMap {
                 Entries::SeqLayer(layers, row, layer_idx),
                 PatchedBase::SeqLayer(other_layers, other_idx),
             ) if *row <= StepPatch::MAX_ROW
-                && Arc::ptr_eq(layers, other_layers)
+                && crate::sequence::SharedLayers::ptr_eq(layers, other_layers)
                 && (*layer_idx == *other_idx
                     || layers[usize::from(*layer_idx)]
                         .seq_same_key_layout(&layers[usize::from(*other_idx)])) =>
@@ -3499,6 +3637,11 @@ impl OrderedMap {
                 if PooledPatched::ptr_eq(patched, other) && *row <= StepPatch::MAX_ROW =>
             {
                 Some((*row, *layer_idx))
+            }
+            (Entries::StepPatch(step, packed, layer_idx), PatchedBase::StepPatch(other))
+                if PooledStepPatch::ptr_eq(step, other) && *packed <= StepPatch::MAX_ROW =>
+            {
+                Some((*packed, *layer_idx))
             }
             _ => None,
         }
@@ -3544,7 +3687,7 @@ impl OrderedMap {
         match &self.entries {
             Entries::Dressed(table, row) => Some((PatchedBase::Table(Arc::clone(table)), *row)),
             Entries::SeqLayer(layers, row, layer_idx) => {
-                Some((PatchedBase::SeqLayer(Arc::clone(layers), *layer_idx), *row))
+                Some((PatchedBase::SeqLayer(layers.clone(), *layer_idx), *row))
             }
             _ => None,
         }
@@ -3585,6 +3728,12 @@ impl OrderedMap {
             }
             Entries::Builtin(entries, _) => {
                 self.entries = Entries::Shared(entries.as_slice().to_shares());
+            }
+            Entries::TwoKey {
+                pairs, keys, row, ..
+            } => {
+                self.entries =
+                    Entries::Shared(Slice::Builtin(keys, &pairs[usize::from(*row)]).to_shares());
             }
             Entries::StaticInt(id, n, _) => {
                 self.entries = Entries::Shared(static_int_layout(*id, *n).to_shares());
@@ -3663,15 +3812,22 @@ impl OrderedMap {
     #[inline]
     pub(crate) fn stable_identity(&self) -> Option<(usize, u64)> {
         match &self.entries {
-            Entries::SeqLayer(layers, row, layer_idx) if Arc::strong_count(layers) >= 2 => Some((
-                Arc::as_ptr(layers) as *const () as usize,
-                (u64::from(*layer_idx) << 32) | u64::from(*row),
-            )),
+            Entries::SeqLayer(layers, row, layer_idx)
+                if crate::sequence::SharedLayers::strong_count(layers) >= 2 =>
+            {
+                Some((
+                    crate::sequence::SharedLayers::as_ptr(layers) as usize,
+                    (u64::from(*layer_idx) << 32) | u64::from(*row),
+                ))
+            }
             Entries::Dressed(table, row) if Arc::strong_count(table) >= 2 => {
                 Some((Arc::as_ptr(table) as usize, u64::from(*row)))
             }
             Entries::Builtin(entries, _) if Arc::strong_count(entries) >= 2 => {
                 Some((Arc::as_ptr(entries) as *const () as usize, 0))
+            }
+            Entries::TwoKey { pairs, row, .. } if Arc::strong_count(pairs) >= 2 => {
+                Some((Arc::as_ptr(pairs) as *const () as usize, u64::from(*row)))
             }
             Entries::Shared(entries) | Entries::Made(entries)
                 if Arc::strong_count(entries) >= 2 =>
@@ -3694,6 +3850,9 @@ impl OrderedMap {
             Entries::Empty => Some(Slice::EMPTY),
             Entries::Shared(entries) | Entries::Made(entries) => Some(Slice::Plain(entries)),
             Entries::Builtin(entries, _) => Some(entries.as_slice()),
+            Entries::TwoKey {
+                pairs, keys, row, ..
+            } => Some(Slice::Builtin(keys, &pairs[usize::from(*row)])),
             _ => None,
         }
     }
@@ -3926,6 +4085,21 @@ impl OrderedMap {
         }
     }
 
+    /// Reconstruct a 2-entry data-only built-in map referencing row `row` of a
+    /// shared `Arc<[[Value; 2]]>` table.
+    #[inline]
+    pub(crate) fn from_two_packed_row(pairs: Arc<[[Value; 2]]>, keys: [u16; 2], row: u16) -> Self {
+        debug_assert!(usize::from(row) < pairs.len());
+        Self {
+            entries: Entries::TwoKey {
+                pairs,
+                keys,
+                row,
+                made: true,
+            },
+        }
+    }
+
     /// Reconstruct a data-only built-in map from `k0: v0`, a built-in `tail`
     /// slice, and `k1: v1` (all keys disjoint, total length `<= MAX_BUILTIN_MAP_LEN`).
     pub(crate) fn from_keyed_tail_and_packed(
@@ -4011,6 +4185,12 @@ impl OrderedMap {
                 None => Held::View(Layout::Plain(Slice::Plain(entries))),
             },
             Entries::Builtin(entries, _) => Held::View(Layout::Plain(entries.as_slice())),
+            Entries::TwoKey {
+                pairs, keys, row, ..
+            } => Held::View(Layout::Plain(Slice::Builtin(
+                keys,
+                &pairs[usize::from(*row)],
+            ))),
             Entries::StaticInt(id, n, _) => Held::View(static_int_layout(*id, *n)),
             Entries::Empty => Held::View(Layout::Plain(Slice::EMPTY)),
             Entries::Dressed(table, index) => Held::View(table.layout(*index)),
@@ -4063,7 +4243,7 @@ impl OrderedMap {
         }
         if let Entries::SeqLayer(layers, row, layer_idx) = &self.entries
             && let Some(patched) = Patched::of_one(
-                PatchedBase::SeqLayer(Arc::clone(layers), *layer_idx),
+                PatchedBase::SeqLayer(layers.clone(), *layer_idx),
                 *row,
                 *layer_idx,
                 entry.0.clone(),
@@ -4116,6 +4296,13 @@ impl OrderedMap {
             Entries::Builtin(entries, _) => {
                 let (key, value) = entry;
                 Layout::Plain(entries.as_slice()).with_entries(&key, None, value, false)
+            }
+            Entries::TwoKey {
+                pairs, keys, row, ..
+            } => {
+                let (key, value) = entry;
+                Layout::Plain(Slice::Builtin(&keys, &pairs[usize::from(row)]))
+                    .with_entries(&key, None, value, false)
             }
             Entries::StaticInt(id, n, _) => {
                 let (key, value) = entry;
@@ -4428,7 +4615,7 @@ impl OrderedMap {
                     let row = *row;
                     let layer_idx = *layer_idx;
                     if let Some(mut patched) = Patched::empty(
-                        PatchedBase::SeqLayer(Arc::clone(layers), layer_idx),
+                        PatchedBase::SeqLayer(layers.clone(), layer_idx),
                         row,
                         layer_idx,
                         false,
@@ -4558,7 +4745,7 @@ impl OrderedMap {
                 None => other.clone(),
             };
             if let Some(patched) = Patched::of_one(
-                PatchedBase::SeqLayer(Arc::clone(layers), layer_idx),
+                PatchedBase::SeqLayer(layers.clone(), layer_idx),
                 row,
                 layer_idx,
                 key.clone(),
@@ -4602,6 +4789,9 @@ impl OrderedMap {
                 Slice::Plain(entries).position(key)
             }
             Entries::Builtin(entries, _) => entries.as_slice().position_str(key.name()),
+            Entries::TwoKey {
+                pairs, keys, row, ..
+            } => Slice::Builtin(keys, &pairs[usize::from(*row)]).position_str(key.name()),
             Entries::StaticInt(id, _, _) => {
                 (crate::controls::builtin_name_str_by_id(*id) == Some(key.name())).then_some(0)
             }
@@ -4625,7 +4815,9 @@ impl OrderedMap {
     pub(crate) fn holds_only_data(&self) -> bool {
         match &self.entries {
             Entries::Empty | Entries::Made(_) => true,
-            Entries::Builtin(_, made) | Entries::StaticInt(_, _, made) => *made,
+            Entries::Builtin(_, made)
+            | Entries::TwoKey { made, .. }
+            | Entries::StaticInt(_, _, made) => *made,
             Entries::Dressed(table, _) => table.is_made(),
             Entries::SeqLayer(layers, _, layer_idx) => {
                 layers[usize::from(*layer_idx)].seq_is_made()
@@ -4657,11 +4849,27 @@ impl OrderedMap {
                 return true;
             }
             (Entries::SeqLayer(a, at, ai), Entries::SeqLayer(b, to, bi))
-                if Arc::ptr_eq(a, b) && at == to && ai == bi =>
+                if crate::sequence::SharedLayers::ptr_eq(a, b) && at == to && ai == bi =>
             {
                 return true;
             }
             (Entries::Builtin(a, _), Entries::Builtin(b, _)) if Arc::ptr_eq(a, b) => {
+                return true;
+            }
+            (
+                Entries::TwoKey {
+                    pairs: a,
+                    keys: ak,
+                    row: ar,
+                    ..
+                },
+                Entries::TwoKey {
+                    pairs: b,
+                    keys: bk,
+                    row: br,
+                    ..
+                },
+            ) if Arc::ptr_eq(a, b) && ak == bk && ar == br => {
                 return true;
             }
             (Entries::StaticInt(ai, an, _), Entries::StaticInt(bi, bn, _)) => {
@@ -4772,7 +4980,7 @@ impl OrderedMap {
             let layer_idx = *layer_idx;
             let at = self.position(key);
             if let Some(patched) = Patched::of_one(
-                PatchedBase::SeqLayer(Arc::clone(layers), layer_idx),
+                PatchedBase::SeqLayer(layers.clone(), layer_idx),
                 row,
                 layer_idx,
                 key.clone(),
@@ -4844,7 +5052,7 @@ impl OrderedMap {
                         return;
                     }
                     if let Some(mut patched) = Patched::empty(
-                        PatchedBase::SeqLayer(Arc::clone(layers), layer_idx),
+                        PatchedBase::SeqLayer(layers.clone(), layer_idx),
                         row,
                         layer_idx,
                         true,
@@ -5022,7 +5230,7 @@ impl OrderedMap {
                         return;
                     }
                     if let Some(mut patched) = Patched::empty(
-                        PatchedBase::SeqLayer(Arc::clone(layers), layer_idx),
+                        PatchedBase::SeqLayer(layers.clone(), layer_idx),
                         row,
                         layer_idx,
                         true,
@@ -5183,7 +5391,7 @@ impl OrderedMap {
                         return;
                     }
                     if let Some(patched) = Patched::with_overlay(
-                        PatchedBase::SeqLayer(Arc::clone(layers), layer_idx),
+                        PatchedBase::SeqLayer(layers.clone(), layer_idx),
                         row,
                         layer_idx,
                         Arc::clone(ov_entries),
@@ -5343,7 +5551,7 @@ impl OrderedMap {
                         return;
                     }
                     if let Some(mut patched) = Patched::empty(
-                        PatchedBase::SeqLayer(Arc::clone(layers), layer_idx),
+                        PatchedBase::SeqLayer(layers.clone(), layer_idx),
                         row,
                         layer_idx,
                         true,
@@ -5465,7 +5673,7 @@ impl OrderedMap {
                             let row = *row;
                             let layer_idx = *layer_idx;
                             if let Some(mut patched) = Patched::empty(
-                                PatchedBase::SeqLayer(Arc::clone(layers), layer_idx),
+                                PatchedBase::SeqLayer(layers.clone(), layer_idx),
                                 row,
                                 layer_idx,
                                 true,
@@ -5572,6 +5780,12 @@ impl OrderedMap {
                         }
                     }
                     Entries::Builtin(entries, _) => Held::View(Layout::Plain(entries.as_slice())),
+                    Entries::TwoKey {
+                        pairs, keys, row, ..
+                    } => Held::View(Layout::Plain(Slice::Builtin(
+                        keys,
+                        &pairs[usize::from(*row)],
+                    ))),
                     Entries::StaticInt(id, n, _) => Held::View(static_int_layout(*id, *n)),
                     Entries::Empty => Held::View(Layout::Plain(Slice::EMPTY)),
                     Entries::Dressed(table, index) => Held::View(table.layout(*index)),
@@ -5725,7 +5939,7 @@ impl OrderedMap {
             let layout = layers[usize::from(layer_idx)].seq_layout(row);
             let old = at.map(|idx| layout.at(idx).1.clone());
             if let Some(patched) = Patched::of_one(
-                PatchedBase::SeqLayer(Arc::clone(layers), layer_idx),
+                PatchedBase::SeqLayer(layers.clone(), layer_idx),
                 row,
                 layer_idx,
                 key.clone(),
@@ -5767,6 +5981,9 @@ impl OrderedMap {
             Entries::Empty => None,
             Entries::Shared(entries) | Entries::Made(entries) => Slice::Plain(entries).get_str(key),
             Entries::Builtin(entries, _) => entries.as_slice().get_str(key),
+            Entries::TwoKey {
+                pairs, keys, row, ..
+            } => Slice::Builtin(keys, &pairs[usize::from(*row)]).get_str(key),
             Entries::StaticInt(id, n, _) => (crate::controls::builtin_name_str_by_id(*id)
                 == Some(key))
             .then(|| static_int_value(*n)),
@@ -5810,6 +6027,7 @@ impl OrderedMap {
             Entries::Empty => 0,
             Entries::Shared(entries) | Entries::Made(entries) => entries.len(),
             Entries::Builtin(entries, _) => entries.keys().len(),
+            Entries::TwoKey { .. } => 2,
             Entries::StaticInt(..) => 1,
             Entries::Dressed(table, index) => table.layout(*index).len(),
             Entries::SeqLayer(layers, row, layer_idx) => {
@@ -6507,7 +6725,7 @@ impl FunctionRef {
     }
 
     /// Apply with no runtime settings bound to the result.
-    pub(crate) fn apply_unbound(&self, pattern: crate::Pattern) -> crate::Pattern {
+    pub fn apply_unbound(&self, pattern: crate::Pattern) -> crate::Pattern {
         match &self.kind {
             FunctionKind::Native { any, .. } => any(pattern),
             FunctionKind::NativeProgram(program) => program.apply(pattern),

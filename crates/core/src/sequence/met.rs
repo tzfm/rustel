@@ -13,7 +13,7 @@ pub(super) struct PackedRunsBuilder {
     /// Inline cache of up to 8 distinct 2-word runs `(w0, w1, start_pos)` for
     /// small multi-step meets so repeated note/control location pairs match
     /// without scanning `runs` or allocating `ht`.
-    pair_cache: [(u32, u32, u16); 8],
+    pair_cache: [std::mem::MaybeUninit<(u32, u32, u16)>; 8],
     pair_len: u8,
     prev: ([u32; 4], usize, usize),
 }
@@ -25,7 +25,7 @@ impl PackedRunsBuilder {
             runs: SmallCopyBuf::new(0),
             ht: None,
             distinct: 0,
-            pair_cache: [(0, 0, 0); 8],
+            pair_cache: [const { std::mem::MaybeUninit::uninit() }; 8],
             pair_len: 0,
             prev: ([0; 4], 0, 0),
         }
@@ -80,7 +80,9 @@ impl PackedRunsBuilder {
         if n == 2 {
             let (w0, w1) = (needle[0], needle[1]);
             let plen = usize::from(self.pair_len);
-            for &(c0, c1, pos) in &self.pair_cache[..plen] {
+            for slot in &self.pair_cache[..plen] {
+                // SAFETY: `0..plen` were initialized before `pair_len` was incremented.
+                let &(c0, c1, pos) = unsafe { slot.assume_init_ref() };
                 if c0 == w0 && c1 == w1 {
                     return Some(usize::from(pos));
                 }
@@ -93,7 +95,7 @@ impl PackedRunsBuilder {
                 self.runs.push(w0);
                 self.runs.push(w1);
                 if start < usize::from(u16::MAX) {
-                    self.pair_cache[plen] = (w0, w1, start as u16);
+                    self.pair_cache[plen].write((w0, w1, start as u16));
                     self.pair_len += 1;
                 }
                 self.distinct += 1;
@@ -291,6 +293,38 @@ impl<'a> GridView<'a> {
 }
 
 impl Layer {
+    /// Quick zero-allocation check whether cutting this multi-cycle layer at
+    /// integer cycle boundaries can preserve non-decreasing `part.begin` order.
+    /// Returns `false` only when two consecutive steps prove cycle-cutting will
+    /// emit an out-of-order piece (for example simultaneous 2-cycle chord notes).
+    pub(super) fn can_cut_in_cycles(&self) -> bool {
+        if self.in_cycles() || self.source().is_some() {
+            return true;
+        }
+        self.listing()
+            .with_grid_view(|grid| {
+                let ticks = grid.ticks.get();
+                let len = grid.steps.len();
+                if len < 2 {
+                    return true;
+                }
+                let mut prev_last_cycle_tick = 0u32;
+                for i in 0..len {
+                    let s = grid.steps.get(i);
+                    if s.part_begin < prev_last_cycle_tick {
+                        return false;
+                    }
+                    if s.part_end > s.part_begin {
+                        let c0 = s.part_begin / ticks;
+                        let c1 = (s.part_end - 1) / ticks;
+                        prev_last_cycle_tick = if c1 > c0 { c1 * ticks } else { s.part_begin };
+                    }
+                }
+                true
+            })
+            .unwrap_or(true)
+    }
+
     /// This layer with each step cut against the steps of `values` that its
     /// part meets, its whole kept and its contexts joined. `side` tells
     /// which side of the application this layer is: the structure side —
@@ -331,6 +365,29 @@ impl Layer {
             });
             return Some((met, pairs));
         }
+        // A lazy `StepSource` whose steps may span multiple cycles can still
+        // fold a 1-cycle constant directly by cutting multi-cycle steps lazily
+        // at query time, avoiding materializing the entire score during eval.
+        if !self.in_cycles() && values.fills_each_cycle() {
+            if !self.can_cut_in_cycles() {
+                return None;
+            }
+            if let Some(mut met) = self.with_cut_cycles() {
+                let count = u32::try_from(self.values.len()).ok()?;
+                let mut pairs = SmallCopyBuf::<(u32, u32), 16>::new((0, 0));
+                for value in 0..count {
+                    pairs.push((value, 0));
+                }
+                met.change_dress(|dress| {
+                    match side {
+                        Side::Functions => dress.prepend_before(values.context(0)),
+                        Side::Values => dress.append_after(&values.context(0)),
+                    }
+                    dress.set_keys(keys);
+                });
+                return Some((met, pairs));
+            }
+        }
         if let Some(fast) = self.met_grids(values, side, &keys) {
             return Some(fast);
         }
@@ -347,6 +404,15 @@ impl Layer {
         if turns <= 0 || turns > MAX_FOLDED_STEPS as i128 {
             return None;
         }
+        // Never materialize a lazy `StepSource` when its total step count
+        // already exceeds `MAX_FOLDED_STEPS` (or `values` is also a large source).
+        let room = usize::try_from(turns).ok()?.saturating_mul(self.count());
+        if self.source().is_some() && room > MAX_FOLDED_STEPS {
+            return None;
+        }
+        if values.source().is_some() && values.count() > MAX_FOLDED_STEPS {
+            return None;
+        }
         let moved = |span: TimeSpan, start: Fraction| {
             Some(TimeSpan::new(
                 span.begin.checked_add(start)?,
@@ -359,7 +425,6 @@ impl Layer {
         }
         let mut pairs = SmallCopyBuf::<(u32, u32), 16>::new((0, 0));
         // Room for a step that meets one value in each turn.
-        let room = usize::try_from(turns).ok()?.saturating_mul(self.count());
         let mut raws = SPARE_RAWS
             .try_with(|cell| std::mem::take(&mut *cell.borrow_mut()))
             .unwrap_or_default();
@@ -975,9 +1040,17 @@ impl Layer {
         &self,
         rhs_locs: &[(u32, u16)],
         slowcat: bool,
+        rate: u8,
+        rate_loc: (u32, u16),
     ) -> Option<(Layer, SmallCopyBuf<(u32, u32), 16>)> {
         let k = rhs_locs.len();
         if !(2..=8).contains(&k) {
+            return None;
+        }
+        let fast_alt = rate > 1;
+        if fast_alt
+            && (!slowcat || rate_loc.1 == 0 || u32::from(rate_loc.1) >= PackedLoc::LENGTH_MASK)
+        {
             return None;
         }
         let own_period = self.period();
@@ -986,7 +1059,6 @@ impl Layer {
         if n1 == 0 || d1 == 0 {
             return None;
         }
-        let n2 = if slowcat { k as u32 } else { 1u32 };
         let gcd = |mut a: u32, mut b: u32| -> u32 {
             while b != 0 {
                 let r = a % b;
@@ -996,17 +1068,32 @@ impl Layer {
             a
         };
         let lcm = |a: u32, b: u32| -> Option<u32> { (a / gcd(a, b)).checked_mul(b) };
-        // `rhs_period = n2 / 1` is always an integer, so `lcm(n1/d1, n2)` is
-        // the integer `lcm(n1, n2)` and `turns = (p_num / n1) * d1`.
-        let p_num = lcm(n1, n2)?;
-        if i128::from(p_num) > MAX_PERIOD_TERM {
-            return None;
-        }
-        let turns = (p_num / n1).checked_mul(d1)?;
+        let rate_u32 = u32::from(rate);
+        let (period, p_num, p_den, turns, t2) = if fast_alt {
+            let g_kr = gcd(k as u32, rate_u32);
+            let n2 = (k as u32) / g_kr;
+            let d2 = rate_u32 / g_kr;
+            let p_num = lcm(n1, n2)?;
+            let p_den = gcd(d1, d2);
+            if i128::from(p_num) > MAX_PERIOD_TERM || i128::from(p_den) > MAX_PERIOD_TERM {
+                return None;
+            }
+            let turns = (p_num / n1).checked_mul(d1 / p_den)?;
+            let period = Fraction::checked_new(i128::from(p_num), i128::from(p_den))?;
+            (period, p_num, p_den, turns, rate_u32)
+        } else {
+            let n2 = if slowcat { k as u32 } else { 1u32 };
+            let p_num = lcm(n1, n2)?;
+            if i128::from(p_num) > MAX_PERIOD_TERM {
+                return None;
+            }
+            let turns = (p_num / n1).checked_mul(d1)?;
+            let t2 = if slowcat { 1u32 } else { k as u32 };
+            (Fraction::int(i128::from(p_num)), p_num, 1u32, turns, t2)
+        };
         if turns == 0 || turns > MAX_FOLDED_STEPS as u32 {
             return None;
         }
-        let period = Fraction::int(i128::from(p_num));
         let has_self_before = self.dress().before_len() != 0;
         let mut dress_base = u32::MAX;
         let mut self_before_buf;
@@ -1017,7 +1104,7 @@ impl Layer {
         } else {
             &[]
         };
-        let mut rhs_base = u32::MAX;
+        let mut rhs_base = if fast_alt { rate_loc.0 } else { u32::MAX };
         for &(b, l) in rhs_locs {
             if u32::from(l) >= PackedLoc::LENGTH_MASK {
                 return None;
@@ -1027,9 +1114,8 @@ impl Layer {
         self.listing()
             .with_grid_view(|own| {
                 let t1 = own.ticks.get();
-                let t2 = if slowcat { 1u32 } else { k as u32 };
                 let ticks = lcm(lcm(t1, t2)?, d1)?;
-                let period_ticks = u64::from(p_num) * u64::from(ticks);
+                let period_ticks = u64::from(p_num) * u64::from(ticks / p_den);
                 if period_ticks > u64::from(u32::MAX) {
                     return None;
                 }
@@ -1037,7 +1123,12 @@ impl Layer {
                 let scale1 = ticks / t1;
                 let scale2 = ticks / t2;
                 let p1_ticks = n1.checked_mul(ticks / d1)?;
-                let p2_ticks = n2.checked_mul(ticks)?;
+                let p2_ticks = if fast_alt {
+                    (k as u32).checked_mul(scale2)?
+                } else {
+                    let n2 = if slowcat { k as u32 } else { 1u32 };
+                    n2.checked_mul(ticks)?
+                };
                 let own_base = own.base & !Grid::SMALL;
                 let mut base = dress_base.min(rhs_base);
                 if own_base != 0 || !own.steps.has_no_locations() {
@@ -1079,6 +1170,189 @@ impl Layer {
                 let scale2_pow2 = scale2.is_power_of_two().then(|| scale2.trailing_zeros());
                 let ticks64 = u64::from(ticks);
                 let own_has_cuts = own.rare.is_some();
+                // Fast path: cycle-aligned uncut `slowcat` (`rate == 1`, e.g.
+                // `note("<0 12>")`) maps every step in cycle `c` to a single
+                // RHS index `c % k` with zero cuts, zero divisions, and direct
+                // step emission into the final slice.
+                if self.in_cycles()
+                    && slowcat
+                    && !fast_alt
+                    && d1 == 1
+                    && !own_has_cuts
+                    && !has_self_before
+                    && period_ticks_u32 <= u32::from(u16::MAX)
+                    && let Some(total_steps) = (turns as usize).checked_mul(own.steps.len())
+                    && total_steps > 0
+                    && total_steps <= MAX_FOLDED_STEPS
+                    && let GridStepsRef::Small(own_small) = own.steps
+                {
+                    let mut fast_ok = true;
+                    let mut direct_inline = [GridSteps::ZERO_SMALL; MAX_INLINE_GRID_LEN];
+                    let mut direct_vec = if total_steps > MAX_INLINE_GRID_LEN {
+                        Vec::with_capacity(total_steps)
+                    } else {
+                        Vec::new()
+                    };
+                    let mut out_idx = 0usize;
+                    'fast_slowcat: for turn in 0..turns {
+                        let start1 = turn * p1_ticks;
+                        let mut cycle_end = ticks;
+                        let mut j = ((turn * n1) as usize) % k;
+                        for (i, own_s) in own_small.iter().enumerate() {
+                            let sb = u32::from(own_s.part_begin);
+                            let se = u32::from(own_s.part_end);
+                            while sb >= cycle_end {
+                                cycle_end += ticks;
+                                j += 1;
+                                if j == k {
+                                    j = 0;
+                                }
+                            }
+                            if se > cycle_end || sb >= se {
+                                fast_ok = false;
+                                break 'fast_slowcat;
+                            }
+                            let piece_b = (start1 + sb) as u16;
+                            let piece_e = (start1 + se) as u16;
+                            let val_u32 = u32::from(own_s.value);
+                            let pair = (val_u32, j as u32);
+                            let pair_idx = if use_tiny_map && (val_u32 as usize) < own_vlen {
+                                let flat = ((val_u32 as usize) * k + j) & 15;
+                                let cached = pair_map_tiny[flat];
+                                if cached != u8::MAX {
+                                    usize::from(cached)
+                                } else {
+                                    let idx = pairs.len();
+                                    pairs.push(pair);
+                                    pair_map_tiny[flat] = idx as u8;
+                                    idx
+                                }
+                            } else {
+                                match pairs.as_slice().iter().position(|known| *known == pair) {
+                                    Some(idx) => idx,
+                                    None => {
+                                        pairs.push(pair);
+                                        pairs.len() - 1
+                                    }
+                                }
+                            };
+                            let key_a = own_s.to_wide().loc.0;
+                            let key_b = j as u8;
+                            let loc = if pair_idx < 16 && loc_by_pair_key[pair_idx] == key_a {
+                                PackedLoc(loc_by_pair_val[pair_idx])
+                            } else if let Some(&(_, _, cached)) = loc_pair_cache[..loc_cache_len]
+                                .iter()
+                                .find(|&&(a, b, _)| a == key_a && b == key_b)
+                            {
+                                PackedLoc(cached)
+                            } else {
+                                step_locs.clear();
+                                step_locs.push(rhs_locs[j]);
+                                if (key_a & PackedLoc::SPARE) == 0 {
+                                    if key_a != 0 {
+                                        let b = own_base + (key_a >> PackedLoc::LENGTH_BITS);
+                                        let l = ((key_a & PackedLoc::LENGTH_MASK) - 1) as u16;
+                                        step_locs.push((b, l));
+                                    }
+                                } else {
+                                    let mut dummy_base = base;
+                                    if own
+                                        .push_inline_locs_raw(i, &mut step_locs, &mut dummy_base)
+                                        .is_none()
+                                    {
+                                        fast_ok = false;
+                                        break 'fast_slowcat;
+                                    }
+                                }
+                                let sl = step_locs.as_slice();
+                                if sl.len() > 16 {
+                                    fast_ok = false;
+                                    break 'fast_slowcat;
+                                }
+                                let Some(built_loc) = pack_met_step_loc(
+                                    base,
+                                    sl,
+                                    &mut packed_runs,
+                                    &mut wide_locs_inline,
+                                    &mut wide_locs_len,
+                                    &mut wide_locs_spill,
+                                ) else {
+                                    fast_ok = false;
+                                    break 'fast_slowcat;
+                                };
+                                if pair_idx < 16 && loc_by_pair_key[pair_idx] == u32::MAX {
+                                    loc_by_pair_key[pair_idx] = key_a;
+                                    loc_by_pair_val[pair_idx] = built_loc.0;
+                                } else if loc_cache_len < loc_pair_cache.len() {
+                                    loc_pair_cache[loc_cache_len] = (key_a, key_b, built_loc.0);
+                                    loc_cache_len += 1;
+                                }
+                                built_loc
+                            };
+                            let Some(step_small) = SmallGridStep::from_wide(GridStep {
+                                part_begin: u32::from(piece_b),
+                                part_end: u32::from(piece_e),
+                                value: pair_idx as u32,
+                                loc,
+                            }) else {
+                                fast_ok = false;
+                                break 'fast_slowcat;
+                            };
+                            if total_steps > MAX_INLINE_GRID_LEN {
+                                direct_vec.push(step_small);
+                            } else {
+                                direct_inline[out_idx] = step_small;
+                                out_idx += 1;
+                            }
+                        }
+                    }
+                    if fast_ok {
+                        let steps = if total_steps > MAX_INLINE_GRID_LEN {
+                            GridSteps::Small(direct_vec.into_boxed_slice())
+                        } else {
+                            GridSteps::Inline(out_idx as u8, direct_inline)
+                        };
+                        let wide_box =
+                            finish_wide_locs(&mut wide_locs_inline, wide_locs_len, wide_locs_spill);
+                        let rare = (!wide_box.is_empty())
+                            .then(|| Box::new(SpareRare::from_parts(&[], wide_box, Box::from([]))));
+                        let packed = if packed_runs.is_empty() {
+                            PackedRunsInput::None
+                        } else if rare.is_none()
+                            && let Some(small) = try_pack_runs_u16(packed_runs.as_slice())
+                        {
+                            PackedRunsInput::Small(small)
+                        } else {
+                            PackedRunsInput::Wide(packed_runs.into_boxed_slice())
+                        };
+                        let listing = Listing::from_parts(
+                            NonZeroU32::new(ticks)?,
+                            base | Grid::SMALL,
+                            steps,
+                            packed,
+                            rare,
+                        );
+                        let mut met = self.clone();
+                        met.set_in_cycles(true);
+                        met.set_period_and_steps(period, Steps::Listed(listing));
+                        if met.dress.is_some() {
+                            met.change_dress(|dress| {
+                                dress.clear_before();
+                            });
+                        }
+                        debug_assert!(met.is_in_order());
+                        return Some((met, pairs));
+                    }
+                    // Reset scratch if rare fallback triggered.
+                    pairs.clear();
+                    packed_runs = PackedRunsBuilder::new();
+                    wide_locs_inline = [None, None, None, None];
+                    wide_locs_len = 0;
+                    wide_locs_spill.clear();
+                    loc_cache_len = 0;
+                    pair_map_tiny = [u8::MAX; 16];
+                    loc_by_pair_key = [u32::MAX; 16];
+                }
                 let mut prev_piece_b = 0u32;
                 let mut prev_piece_e = 0u32;
                 let mut step_count = 0usize;
@@ -1179,6 +1453,9 @@ impl Layer {
                                 } else {
                                     step_locs.clear();
                                     step_locs.push(rhs_loc);
+                                    if fast_alt {
+                                        step_locs.push(rate_loc);
+                                    }
                                     if !has_self_before && (key_a & PackedLoc::SPARE) == 0 {
                                         if key_a != 0 {
                                             let b = own_base + (key_a >> PackedLoc::LENGTH_BITS);
@@ -1327,9 +1604,9 @@ fn pack_met_step_loc(
             let (b, l) = sl[0];
             PackedLoc::range_raw(base, b, u32::from(l))
         }
-        2..=4 => {
+        2..=8 => {
             let n = sl.len();
-            let mut run = [0u32; 4];
+            let mut run = [0u32; 8];
             for (k, &(b, l)) in sl.iter().enumerate() {
                 run[k] = PackedLoc::range_raw(base, b, u32::from(l))?.0;
             }

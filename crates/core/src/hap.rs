@@ -257,6 +257,19 @@ pub(crate) fn sort_haps_for_query_in_place(haps: &mut [Hap]) {
     stable_sort_in_place(haps);
 }
 
+/// Reserve room for `additional` haps in `out`: exact when `out` is empty
+/// (single-producer fast paths) and geometric growth once `out` already holds
+/// haps (multi-child / multi-cycle callers such as `Stack`, `Pick`, and
+/// `SplitQueries`), preventing quadratic reallocations.
+#[inline]
+pub(crate) fn reserve_haps(out: &mut Vec<Hap>, additional: usize) {
+    if out.is_empty() {
+        out.reserve_exact(additional);
+    } else {
+        out.reserve(additional);
+    }
+}
+
 /// Compact 32-byte exact rational sort key for discrete window haps whose
 /// parts and wholes fit `(i32, u16)` (100% of fast-path window emissions).
 /// Each reduced rational packs `(numer as u32 as u64) | ((denom as u64) << 32)`
@@ -474,41 +487,65 @@ fn cmp_i32_u16(
 /// sorts first.
 #[inline(always)]
 pub(crate) fn query_order(a: &Hap, b: &Hap) -> std::cmp::Ordering {
-    if let (
-        SpansView::CutSmall {
-            part_begin_n: apbn,
-            part_end_n: apen,
-            whole_begin_n: awbn,
-            whole_end_n: awen,
-            part_begin_d: apbd,
-            part_end_d: aped,
-            whole_begin_d: awbd,
-            whole_end_d: awed,
-        },
-        SpansView::CutSmall {
-            part_begin_n: bpbn,
-            part_end_n: bpen,
-            whole_begin_n: bwbn,
-            whole_end_n: bwen,
-            part_begin_d: bpbd,
-            part_end_d: bped,
-            whole_begin_d: bwbd,
-            whole_end_d: bwed,
-        },
-    ) = (a.spans.view(), b.spans.view())
-    {
-        match cmp_i32_u16(apbn, apbd, bpbn, bpbd) {
-            std::cmp::Ordering::Equal => {}
-            ord => return ord,
+    match (a.spans.view(), b.spans.view()) {
+        (
+            SpansView::Whole {
+                begin_n: abn,
+                end_n: aen,
+                begin_d: abd,
+                end_d: aed,
+            },
+            SpansView::Whole {
+                begin_n: bbn,
+                end_n: ben,
+                begin_d: bbd,
+                end_d: bed,
+            },
+        ) => {
+            let b_ord = (i128::from(abn) * i128::from(bbd.get()))
+                .cmp(&(i128::from(bbn) * i128::from(abd.get())));
+            if b_ord != std::cmp::Ordering::Equal {
+                return b_ord;
+            }
+            return (i128::from(aen) * i128::from(bed.get()))
+                .cmp(&(i128::from(ben) * i128::from(aed.get())));
         }
-        match cmp_i32_u16(apen, aped, bpen, bped) {
-            std::cmp::Ordering::Equal => {}
-            ord => return ord,
+        (
+            SpansView::CutSmall {
+                part_begin_n: apbn,
+                part_end_n: apen,
+                whole_begin_n: awbn,
+                whole_end_n: awen,
+                part_begin_d: apbd,
+                part_end_d: aped,
+                whole_begin_d: awbd,
+                whole_end_d: awed,
+            },
+            SpansView::CutSmall {
+                part_begin_n: bpbn,
+                part_end_n: bpen,
+                whole_begin_n: bwbn,
+                whole_end_n: bwen,
+                part_begin_d: bpbd,
+                part_end_d: bped,
+                whole_begin_d: bwbd,
+                whole_end_d: bwed,
+            },
+        ) => {
+            match cmp_i32_u16(apbn, apbd, bpbn, bpbd) {
+                std::cmp::Ordering::Equal => {}
+                ord => return ord,
+            }
+            match cmp_i32_u16(apen, aped, bpen, bped) {
+                std::cmp::Ordering::Equal => {}
+                ord => return ord,
+            }
+            match cmp_i32_u16(awbn, awbd, bwbn, bwbd) {
+                std::cmp::Ordering::Equal => return cmp_i32_u16(awen, awed, bwen, bwed),
+                ord => return ord,
+            }
         }
-        match cmp_i32_u16(awbn, awbd, bwbn, bwbd) {
-            std::cmp::Ordering::Equal => return cmp_i32_u16(awen, awed, bwen, bwed),
-            ord => return ord,
-        }
+        _ => {}
     }
     struct DiscreteSpanParts {
         pb_n: i64,
@@ -559,6 +596,26 @@ pub(crate) fn query_order(a: &Hap, b: &Hap) -> std::cmp::Ordering {
             }),
             SpansView::Analog { .. } | SpansView::Wide(_) => None,
         }
+    }
+    if let (
+        SpansView::Whole {
+            begin_n: abn,
+            end_n: aen,
+            begin_d: abd,
+            end_d: aed,
+        },
+        SpansView::Whole {
+            begin_n: bbn,
+            end_n: ben,
+            begin_d: bbd,
+            end_d: bed,
+        },
+    ) = (a.spans.view(), b.spans.view())
+    {
+        return match cmp_i64_u32(abn, abd, bbn, bbd) {
+            std::cmp::Ordering::Equal => cmp_i64_u32(aen, aed, ben, bed),
+            ord => ord,
+        };
     }
     if let (Some(fa), Some(fb)) = (fast_discrete(&a.spans), fast_discrete(&b.spans)) {
         match cmp_i64_u32(fa.pb_n, fa.pb_d, fb.pb_n, fb.pb_d) {
@@ -618,12 +675,42 @@ pub(crate) fn order_key(time: &Fraction) -> f64 {
 }
 
 #[inline(always)]
-fn order_key_i64_u32(n: i64, d: std::num::NonZeroU32) -> f64 {
+pub(crate) fn order_key_i64_u32(n: i64, d: std::num::NonZeroU32) -> f64 {
     const EXACT: u64 = 1 << 53;
     if n.unsigned_abs() < EXACT {
-        n as f64 / f64::from(d.get())
+        let dv = d.get();
+        if dv.is_power_of_two() {
+            let scale = f64::from_bits(u64::from(1023 - dv.trailing_zeros()) << 52);
+            (n as f64) * scale
+        } else {
+            n as f64 / f64::from(dv)
+        }
     } else {
         f64::NAN
+    }
+}
+
+/// Extract a monotone `f64` order key for a hap's `part.begin` (or `NaN` when
+/// the numerator exceeds `2^53`). Equal or `NaN` keys fall back to exact
+/// [`query_order`].
+#[inline(always)]
+pub(crate) fn part_begin_key(hap: &Hap) -> f64 {
+    match hap.spans.view() {
+        SpansView::Whole {
+            begin_n, begin_d, ..
+        }
+        | SpansView::Analog {
+            begin_n, begin_d, ..
+        } => order_key_i64_u32(begin_n, begin_d),
+        SpansView::CutSmall {
+            part_begin_n,
+            part_begin_d,
+            ..
+        } => order_key_i64_u32(
+            i64::from(part_begin_n),
+            std::num::NonZeroU32::from(part_begin_d),
+        ),
+        SpansView::Wide(_) => order_key(&hap.part().begin),
     }
 }
 
@@ -699,34 +786,7 @@ fn cmp_order_keys(ak: OrderKey, bk: OrderKey, a: &Hap, b: &Hap) -> std::cmp::Ord
     if ak.pb > bk.pb {
         return std::cmp::Ordering::Greater;
     }
-    let ap = a.part();
-    let bp = b.part();
-    if ap.begin != bp.begin {
-        return ap.begin.cmp(&bp.begin);
-    }
-    if ak.pe < bk.pe {
-        return std::cmp::Ordering::Less;
-    }
-    if ak.pe > bk.pe {
-        return std::cmp::Ordering::Greater;
-    }
-    if ap.end != bp.end {
-        return ap.end.cmp(&bp.end);
-    }
-    match (a.whole(), b.whole()) {
-        (None, None) => std::cmp::Ordering::Equal,
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (Some(aw), Some(bw)) => {
-            if aw.begin != bw.begin {
-                aw.begin.cmp(&bw.begin)
-            } else if aw.end != bw.end {
-                aw.end.cmp(&bw.end)
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        }
-    }
+    query_order(a, b)
 }
 
 #[inline(never)]
@@ -814,121 +874,143 @@ fn sort_few_haps<const CAP: usize>(haps: &mut [Hap], first_bad: usize) {
     }
 }
 
-/// Sort `65..=512` out-of-order haps on the stack without heap allocations or
-/// thread-local retained buffers. Exploits natural sorted runs (multi-layer
-/// sequences emit one sorted run per layer) with a bottom-up pairwise merge.
+struct SortMediumScratch {
+    keys: [OrderKey; 1024],
+    indices: [u16; 1024],
+    tmp: [u16; 1024],
+}
+
+thread_local! {
+    static SORT_MEDIUM_SCRATCH: std::cell::RefCell<Box<SortMediumScratch>> =
+        std::cell::RefCell::new(Box::new(SortMediumScratch {
+            keys: [OrderKey::ZERO; 1024],
+            indices: [0u16; 1024],
+            tmp: [0u16; 1024],
+        }));
+}
+
+/// Sort `65..=1024` out-of-order haps without heap allocations using a
+/// reusable `Copy`-only thread-local scratch buffer (avoiding a ~20 KiB stack
+/// frame per call). Exploits natural sorted runs with a bottom-up pairwise merge.
 #[inline(never)]
 fn sort_medium_haps(haps: &mut [Hap]) {
-    const CAP: usize = 512;
+    const CAP: usize = 1024;
     const MAX_RUNS: usize = 16;
     let n = haps.len();
     debug_assert!(n <= CAP);
-    let mut keys = [OrderKey::ZERO; CAP];
-    let mut prev: Option<(&Hap, OrderKey)> = None;
-    for (slot, hap) in keys[..n].iter_mut().zip(haps.iter()) {
-        let k = OrderKey::of(hap, prev);
-        *slot = k;
-        prev = Some((hap, k));
-    }
-    let mut indices = [0u16; CAP];
-    for (idx, slot) in indices[..n].iter_mut().enumerate() {
-        *slot = idx as u16;
-    }
-    // Detect natural ascending runs: stacked multi-layer queries yield one
-    // sorted run per layer, so bottom-up pairwise merge does O(N log K) work.
-    let mut runs = [(0u16, 0u16); MAX_RUNS];
-    let mut run_count = 0usize;
-    let mut run_start = 0usize;
-    let mut too_many_runs = false;
-    for i in 1..n {
-        if cmp_order_keys(keys[i - 1], keys[i], &haps[i - 1], &haps[i])
-            == std::cmp::Ordering::Greater
-        {
-            if run_count >= MAX_RUNS - 1 {
-                too_many_runs = true;
-                break;
+    let sorted = SORT_MEDIUM_SCRATCH.with(|cell| {
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let SortMediumScratch { keys, indices, tmp } = &mut **guard;
+        let mut prev: Option<(&Hap, OrderKey)> = None;
+        for (slot, hap) in keys[..n].iter_mut().zip(haps.iter()) {
+            let k = OrderKey::of(hap, prev);
+            *slot = k;
+            prev = Some((hap, k));
+        }
+        for (idx, slot) in indices[..n].iter_mut().enumerate() {
+            *slot = idx as u16;
+        }
+        // Detect natural ascending runs: stacked multi-layer queries yield one
+        // sorted run per layer, so bottom-up pairwise merge does O(N log K) work.
+        let mut runs = [(0u16, 0u16); MAX_RUNS];
+        let mut run_count = 0usize;
+        let mut run_start = 0usize;
+        let mut too_many_runs = false;
+        for i in 1..n {
+            if cmp_order_keys(keys[i - 1], keys[i], &haps[i - 1], &haps[i])
+                == std::cmp::Ordering::Greater
+            {
+                if run_count >= MAX_RUNS - 1 {
+                    too_many_runs = true;
+                    break;
+                }
+                runs[run_count] = (run_start as u16, i as u16);
+                run_count += 1;
+                run_start = i;
             }
-            runs[run_count] = (run_start as u16, i as u16);
+        }
+        if !too_many_runs {
+            runs[run_count] = (run_start as u16, n as u16);
             run_count += 1;
-            run_start = i;
-        }
-    }
-    if !too_many_runs {
-        runs[run_count] = (run_start as u16, n as u16);
-        run_count += 1;
-        let mut tmp = [0u16; CAP];
-        let mut src_is_indices = true;
-        while run_count > 1 {
-            let (src, dst) = if src_is_indices {
-                (&indices[..n], &mut tmp[..n])
-            } else {
-                (&tmp[..n], &mut indices[..n])
-            };
-            let mut next_runs = 0usize;
-            let mut r = 0usize;
-            while r + 1 < run_count {
-                let (a_start, a_end) = (usize::from(runs[r].0), usize::from(runs[r].1));
-                let (b_start, b_end) = (usize::from(runs[r + 1].0), usize::from(runs[r + 1].1));
-                let mut i = a_start;
-                let mut j = b_start;
-                let mut out = a_start;
-                while i < a_end && j < b_end {
-                    let ai = usize::from(src[i]);
-                    let bi = usize::from(src[j]);
-                    if cmp_order_keys(keys[ai], keys[bi], &haps[ai], &haps[bi])
-                        != std::cmp::Ordering::Greater
-                    {
-                        dst[out] = src[i];
-                        i += 1;
-                    } else {
-                        dst[out] = src[j];
-                        j += 1;
+            let mut src_is_indices = true;
+            while run_count > 1 {
+                let (src, dst) = if src_is_indices {
+                    (&indices[..n], &mut tmp[..n])
+                } else {
+                    (&tmp[..n], &mut indices[..n])
+                };
+                let mut next_runs = 0usize;
+                let mut r = 0usize;
+                while r + 1 < run_count {
+                    let (a_start, a_end) = (usize::from(runs[r].0), usize::from(runs[r].1));
+                    let (b_start, b_end) = (usize::from(runs[r + 1].0), usize::from(runs[r + 1].1));
+                    let mut i = a_start;
+                    let mut j = b_start;
+                    let mut out = a_start;
+                    while i < a_end && j < b_end {
+                        let ai = usize::from(src[i]);
+                        let bi = usize::from(src[j]);
+                        if cmp_order_keys(keys[ai], keys[bi], &haps[ai], &haps[bi])
+                            != std::cmp::Ordering::Greater
+                        {
+                            dst[out] = src[i];
+                            i += 1;
+                        } else {
+                            dst[out] = src[j];
+                            j += 1;
+                        }
+                        out += 1;
                     }
-                    out += 1;
+                    if i < a_end {
+                        let rem = a_end - i;
+                        dst[out..out + rem].copy_from_slice(&src[i..a_end]);
+                    } else if j < b_end {
+                        let rem = b_end - j;
+                        dst[out..out + rem].copy_from_slice(&src[j..b_end]);
+                    }
+                    runs[next_runs] = (a_start as u16, b_end as u16);
+                    next_runs += 1;
+                    r += 2;
                 }
-                if i < a_end {
-                    let rem = a_end - i;
-                    dst[out..out + rem].copy_from_slice(&src[i..a_end]);
-                } else if j < b_end {
-                    let rem = b_end - j;
-                    dst[out..out + rem].copy_from_slice(&src[j..b_end]);
+                if r < run_count {
+                    let (s, e) = (usize::from(runs[r].0), usize::from(runs[r].1));
+                    dst[s..e].copy_from_slice(&src[s..e]);
+                    runs[next_runs] = runs[r];
+                    next_runs += 1;
                 }
-                runs[next_runs] = (a_start as u16, b_end as u16);
-                next_runs += 1;
-                r += 2;
+                run_count = next_runs;
+                src_is_indices = !src_is_indices;
             }
-            if r < run_count {
-                let (s, e) = (usize::from(runs[r].0), usize::from(runs[r].1));
-                dst[s..e].copy_from_slice(&src[s..e]);
-                runs[next_runs] = runs[r];
-                next_runs += 1;
+            if !src_is_indices {
+                indices[..n].copy_from_slice(&tmp[..n]);
             }
-            run_count = next_runs;
-            src_is_indices = !src_is_indices;
+        } else {
+            indices[..n].sort_unstable_by(|&a, &b| {
+                let ai = usize::from(a);
+                let bi = usize::from(b);
+                cmp_order_keys(keys[ai], keys[bi], &haps[ai], &haps[bi]).then_with(|| a.cmp(&b))
+            });
         }
-        if !src_is_indices {
-            indices[..n].copy_from_slice(&tmp[..n]);
-        }
-    } else {
-        indices[..n].sort_unstable_by(|&a, &b| {
-            let ai = usize::from(a);
-            let bi = usize::from(b);
-            cmp_order_keys(keys[ai], keys[bi], &haps[ai], &haps[bi]).then_with(|| a.cmp(&b))
-        });
-    }
-    for i in 0..n {
-        let mut dst = i;
-        let mut src = usize::from(indices[dst]);
-        if src == dst {
-            continue;
-        }
-        while src != i {
-            haps.swap(dst, src);
+        for i in 0..n {
+            let mut dst = i;
+            let mut src = usize::from(indices[dst]);
+            if src == dst {
+                continue;
+            }
+            while src != i {
+                haps.swap(dst, src);
+                indices[dst] = dst as u16;
+                dst = src;
+                src = usize::from(indices[dst]);
+            }
             indices[dst] = dst as u16;
-            dst = src;
-            src = usize::from(indices[dst]);
         }
-        indices[dst] = dst as u16;
+        true
+    });
+    if !sorted {
+        haps.sort_by(query_order);
     }
 }
 
@@ -955,7 +1037,7 @@ pub(crate) fn stable_sort_in_place(haps: &mut [Hap]) {
         sort_few_haps::<FEW_HAPS>(haps, first_bad);
         return;
     }
-    if n <= 512 {
+    if n <= 1024 {
         sort_medium_haps(haps);
         return;
     }
@@ -1235,7 +1317,7 @@ const _: () = assert!(std::mem::size_of::<HapSpans>() == 24);
 
 impl HapSpans {
     #[inline(always)]
-    fn view(&self) -> SpansView<'_> {
+    pub(crate) fn view(&self) -> SpansView<'_> {
         match self {
             Self::Wide(boxed) => SpansView::Wide(boxed),
             Self::Inline(inline) => {
@@ -1472,6 +1554,212 @@ impl HapSpans {
             Self::Wide(boxed) => boxed.0.is_some(),
         }
     }
+
+    #[inline(always)]
+    fn try_shift_int(&mut self, whole: i64) -> bool {
+        let Self::Inline(inline) = self else {
+            return false;
+        };
+        let w2 = inline.w2();
+        match w2 & SPAN_TAG_MASK {
+            SPAN_TAG_WHOLE | SPAN_TAG_ANALOG => {
+                let bd = (w2 & 0x7fff_ffff) as i64;
+                let ed = ((w2 >> 31) & 0x3fff_ffff) as i64;
+                let Some(db) = whole.checked_mul(bd) else {
+                    return false;
+                };
+                let Some(de) = whole.checked_mul(ed) else {
+                    return false;
+                };
+                let Some(bn) = (inline.w0 as i64).checked_add(db) else {
+                    return false;
+                };
+                let Some(en) = (inline.w1 as i64).checked_add(de) else {
+                    return false;
+                };
+                inline.w0 = bn as u64;
+                inline.w1 = en as u64;
+                true
+            }
+            _ => {
+                let pbn = i64::from(inline.w0 as u32 as i32);
+                let pen = i64::from((inline.w0 >> 32) as u32 as i32);
+                let wbn = i64::from(inline.w1 as u32 as i32);
+                let wen = i64::from((inline.w1 >> 32) as u32 as i32);
+                let pbd = (w2 & 0x7fff) as i64;
+                let ped = ((w2 >> 15) & 0x7fff) as i64;
+                let wbd = ((w2 >> 30) & 0x7fff) as i64;
+                let wed = ((w2 >> 45) & 0x7fff) as i64;
+                let (Some(npbn), Some(npen), Some(nwbn), Some(nwen)) = (
+                    whole
+                        .checked_mul(pbd)
+                        .and_then(|d| pbn.checked_add(d))
+                        .and_then(|v| i32::try_from(v).ok()),
+                    whole
+                        .checked_mul(ped)
+                        .and_then(|d| pen.checked_add(d))
+                        .and_then(|v| i32::try_from(v).ok()),
+                    whole
+                        .checked_mul(wbd)
+                        .and_then(|d| wbn.checked_add(d))
+                        .and_then(|v| i32::try_from(v).ok()),
+                    whole
+                        .checked_mul(wed)
+                        .and_then(|d| wen.checked_add(d))
+                        .and_then(|v| i32::try_from(v).ok()),
+                ) else {
+                    return false;
+                };
+                inline.w0 = (npbn as u32 as u64) | ((npen as u32 as u64) << 32);
+                inline.w1 = (nwbn as u32 as u64) | ((nwen as u32 as u64) << 32);
+                true
+            }
+        }
+    }
+
+    /// Reflect an inline span around integer `pivot`: `[b, e] -> [pivot - e, pivot - b]`.
+    /// Preserves reduced form (`gcd(pivot * d - n, d) == gcd(n, d) == 1`) with zero `Fraction` work.
+    #[inline]
+    fn try_reflect_int(&mut self, pivot: i64) -> bool {
+        let Self::Inline(inline) = self else {
+            return false;
+        };
+        let w2 = inline.w2();
+        let tag = w2 & SPAN_TAG_MASK;
+        match tag {
+            SPAN_TAG_WHOLE | SPAN_TAG_ANALOG => {
+                let bd = (w2 & 0x7fff_ffff) as i64;
+                let ed = ((w2 >> 31) & 0x3fff_ffff) as i64;
+                if bd > 0x3fff_ffff {
+                    return false;
+                }
+                let bn = inline.w0 as i64;
+                let en = inline.w1 as i64;
+                let (Some(new_bn), Some(new_en)) = (
+                    pivot.checked_mul(ed).and_then(|p| p.checked_sub(en)),
+                    pivot.checked_mul(bd).and_then(|p| p.checked_sub(bn)),
+                ) else {
+                    return false;
+                };
+                let new_w2 = tag | (ed as u64) | ((bd as u64) << 31);
+                *inline = InlineSpans::from_words(new_bn as u64, new_en as u64, new_w2);
+                true
+            }
+            _ => {
+                let pbn = i64::from(inline.w0 as u32 as i32);
+                let pen = i64::from((inline.w0 >> 32) as u32 as i32);
+                let wbn = i64::from(inline.w1 as u32 as i32);
+                let wen = i64::from((inline.w1 >> 32) as u32 as i32);
+                let pbd = (w2 & 0x7fff) as i64;
+                let ped = ((w2 >> 15) & 0x7fff) as i64;
+                let wbd = ((w2 >> 30) & 0x7fff) as i64;
+                let wed = ((w2 >> 45) & 0x7fff) as i64;
+                let (Some(npbn), Some(npen), Some(nwbn), Some(nwen)) = (
+                    pivot
+                        .checked_mul(ped)
+                        .and_then(|p| p.checked_sub(pen))
+                        .and_then(|v| i32::try_from(v).ok()),
+                    pivot
+                        .checked_mul(pbd)
+                        .and_then(|p| p.checked_sub(pbn))
+                        .and_then(|v| i32::try_from(v).ok()),
+                    pivot
+                        .checked_mul(wed)
+                        .and_then(|p| p.checked_sub(wen))
+                        .and_then(|v| i32::try_from(v).ok()),
+                    pivot
+                        .checked_mul(wbd)
+                        .and_then(|p| p.checked_sub(wbn))
+                        .and_then(|v| i32::try_from(v).ok()),
+                ) else {
+                    return false;
+                };
+                let new_w0 = (npbn as u32 as u64) | ((npen as u32 as u64) << 32);
+                let new_w1 = (nwbn as u32 as u64) | ((nwen as u32 as u64) << 32);
+                let new_w2 = tag
+                    | (ped as u64)
+                    | ((pbd as u64) << 15)
+                    | ((wed as u64) << 30)
+                    | ((wbd as u64) << 45);
+                *inline = InlineSpans::from_words(new_w0, new_w1, new_w2);
+                true
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn inline_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Inline(a), Self::Inline(b)) => a.w0 == b.w0 && a.w1 == b.w1 && a.w2() == b.w2(),
+            _ => false,
+        }
+    }
+
+    #[inline(always)]
+    fn is_uncut_whole_in_one_cycle(&self) -> bool {
+        let Self::Inline(inline) = self else {
+            return false;
+        };
+        let w2 = inline.w2();
+        if (w2 & SPAN_TAG_MASK) != SPAN_TAG_WHOLE {
+            return false;
+        }
+        let bn = inline.w0 as i64;
+        let en = inline.w1 as i64;
+        let bd = (w2 & 0x7fff_ffff) as i64;
+        let ed = ((w2 >> 31) & 0x3fff_ffff) as i64;
+        if bd == ed {
+            if bn >= en {
+                return false;
+            }
+            if bd == 1 {
+                return en.checked_sub(bn) == Some(1);
+            }
+            if (bd as u64).is_power_of_two() {
+                let shift = (bd as u64).trailing_zeros();
+                return (bn >> shift) == ((en - 1) >> shift);
+            }
+            return bn.div_euclid(bd) == (en - 1).div_euclid(bd);
+        }
+        if i128::from(bn) * i128::from(ed) >= i128::from(en) * i128::from(bd) {
+            return false;
+        }
+        let c = bn.div_euclid(bd);
+        c.checked_add(1)
+            .and_then(|next| next.checked_mul(ed))
+            .is_some_and(|bound| en <= bound)
+    }
+
+    #[inline(always)]
+    fn whole_within_int_bounds(&self, ob: i64, oe: i64) -> bool {
+        let Self::Inline(inline) = self else {
+            return false;
+        };
+        let w2 = inline.w2();
+        if (w2 & SPAN_TAG_MASK) != SPAN_TAG_WHOLE {
+            return false;
+        }
+        let bn = inline.w0 as i64;
+        let en = inline.w1 as i64;
+        let bd = (w2 & 0x7fff_ffff) as i64;
+        let ed = ((w2 >> 31) & 0x3fff_ffff) as i64;
+        // `bn / bd < en / ed`, `ob <= bn / bd`, and `en / ed <= oe`.
+        // Fast path avoids `i128` whenever `ob, oe, bd, ed` are small.
+        let Some(ob_bd) = ob.checked_mul(bd) else {
+            return false;
+        };
+        let Some(oe_ed) = oe.checked_mul(ed) else {
+            return false;
+        };
+        if bn < ob_bd || en > oe_ed {
+            return false;
+        }
+        if bd == ed {
+            bn < en
+        } else {
+            i128::from(bn) * i128::from(ed) < i128::from(en) * i128::from(bd)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1701,15 +1989,16 @@ impl Hap {
             if !self.keys.is_empty() {
                 let keys = self.keys.get();
                 if keys.live_controls != [0; 4] || keys.slider_binding != 0 {
-                    let edit = self.keys.edit();
+                    let mut edit = self.keys.edit();
                     edit.live_controls = [0; 4];
                     edit.slider_binding = 0;
+                    drop(edit);
                     self.keys.trim();
                 }
             }
             return;
         }
-        let edit = self.keys.edit();
+        let mut edit = self.keys.edit();
         edit.live_controls = live_controls;
         edit.slider_binding = slider_binding;
     }
@@ -2024,6 +2313,80 @@ impl Hap {
         }
     }
 
+    /// Fast in-place integer cycle shift (`t -> t + whole`) for inline spans.
+    /// Returns `Ok(())` when every hap shifted inline without overflow, or
+    /// `Err(index)` with the first unshifted hap index so the caller can finish
+    /// the tail via [`Self::map_times`].
+    #[inline]
+    pub(crate) fn shift_int_in_place(haps: &mut [Self], whole: i64) -> Result<(), usize> {
+        if whole == 0 {
+            return Ok(());
+        }
+        for (idx, hap) in haps.iter_mut().enumerate() {
+            if !hap.spans.try_shift_int(whole) {
+                return Err(idx);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reflect every hap's inline spans around integer `pivot` (`[b, e] -> [pivot - e, pivot - b]`).
+    /// Returns `Err(idx)` at the first hap that requires general `Fraction` arithmetic.
+    pub(crate) fn reflect_int_in_place(haps: &mut [Self], pivot: i64) -> Result<(), usize> {
+        for (idx, hap) in haps.iter_mut().enumerate() {
+            if !hap.spans.try_reflect_int(pivot) {
+                return Err(idx);
+            }
+        }
+        Ok(())
+    }
+
+    /// True when this hap is an inline uncut `Whole` (`whole == Some(part)`)
+    /// with non-empty span lying strictly within `[ob, oe]`.
+    #[inline(always)]
+    pub(crate) fn whole_within_int_bounds(&self, ob: i64, oe: i64) -> bool {
+        self.spans.whole_within_int_bounds(ob, oe)
+    }
+
+    /// True when both haps carry identical inline span representations
+    /// (guaranteeing identical `part` and `whole` spans).
+    #[inline(always)]
+    pub(crate) fn spans_inline_eq(&self, other: &Self) -> bool {
+        self.spans.inline_eq(&other.spans)
+    }
+
+    /// True when this hap is an inline uncut `Whole` (`whole == Some(part)`)
+    /// whose span is non-empty and ends within the cycle it starts in.
+    #[inline(always)]
+    pub(crate) fn is_uncut_whole_in_one_cycle(&self) -> bool {
+        self.spans.is_uncut_whole_in_one_cycle()
+    }
+
+    /// Fast `whole_or_part().begin.to_f64()` plus whether this hap is an
+    /// already-validated inline uncut `Whole` (`whole == part` with `begin <= end`).
+    #[inline(always)]
+    pub(crate) fn whole_or_part_begin_f64(&self) -> (f64, bool) {
+        if let SpansView::Whole {
+            begin_n,
+            end_n,
+            begin_d,
+            end_d,
+        } = self.spans.view()
+        {
+            let b = order_key_i64_u32(begin_n, begin_d);
+            if !b.is_nan() {
+                let ok = if begin_d == end_d {
+                    begin_n <= end_n
+                } else {
+                    i128::from(begin_n) * i128::from(end_d.get())
+                        <= i128::from(end_n) * i128::from(begin_d.get())
+                };
+                return (b, ok);
+            }
+        }
+        (self.whole_or_part().begin.to_f64(), false)
+    }
+
     /// Replace only the visible part of a hap, retaining its notional whole.
     ///
     /// Native extension nodes use this for the same intersected-child shape
@@ -2063,12 +2426,13 @@ impl Hap {
             let drop_lookup = k.pick_lookup.is_some() && value != self.value;
             let clear_live = k.live_controls != [0; 4] || k.slider_binding != 0;
             if drop_lookup || clear_live {
-                let edit = keys.edit();
+                let mut edit = keys.edit();
                 if drop_lookup {
                     edit.pick_lookup = None;
                 }
                 edit.live_controls = [0; 4];
                 edit.slider_binding = 0;
+                drop(edit);
                 keys.trim();
             }
             keys
@@ -2096,12 +2460,13 @@ impl Hap {
             let drop_lookup = k.pick_lookup.is_some() && value != self.value;
             let clear_live = k.live_controls != [0; 4] || k.slider_binding != 0;
             if drop_lookup || clear_live {
-                let edit = self.keys.edit();
+                let mut edit = self.keys.edit();
                 if drop_lookup {
                     edit.pick_lookup = None;
                 }
                 edit.live_controls = [0; 4];
                 edit.slider_binding = 0;
+                drop(edit);
                 self.keys.trim();
             }
         }

@@ -73,7 +73,28 @@ pub fn decode(raw: &str, allow_line_breaks: bool) -> Result<Cow<'_, str>, Decode
     if raw.bytes().all(as_written) {
         return Ok(Cow::Borrowed(raw));
     }
-    let mut output = String::new();
+    if allow_line_breaks && !raw.as_bytes().contains(&b'\\') {
+        let bytes = raw.as_bytes();
+        let mut output = String::with_capacity(raw.len());
+        let mut start = 0;
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\r' {
+                output.push_str(&raw[start..i]);
+                output.push('\n');
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'\n' {
+                    i += 1;
+                }
+                start = i;
+            } else {
+                i += 1;
+            }
+        }
+        output.push_str(&raw[start..]);
+        return Ok(Cow::Owned(output));
+    }
+    let mut output = String::with_capacity(raw.len());
     let mut chars = raw.char_indices().peekable();
     while let Some((offset, ch)) = chars.next() {
         if ch != '\\' {

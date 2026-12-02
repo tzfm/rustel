@@ -450,12 +450,18 @@ pub(super) fn install<'js>(
         Function::new(ctx.clone(), stepcat).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    globals
-        .set("stepcat", stepcat_fn.clone())
+    for name in ["stepcat", "timecat"] {
+        globals
+            .set(name, stepcat_fn.clone())
+            .map_err(|error| error.to_string())?;
+        record_builtin_global(
+            ctx,
+            name,
+            stepcat_fn.clone().into_value(),
+            BuiltinGlobal::StepCat,
+        )
         .map_err(|error| error.to_string())?;
-    globals
-        .set("timecat", stepcat_fn.clone())
-        .map_err(|error| error.to_string())?;
+    }
     state
         .set(STEPCAT, stepcat_fn)
         .map_err(|error| error.to_string())?;
@@ -495,12 +501,18 @@ pub(super) fn install<'js>(
         Function::new(ctx.clone(), polymeter).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    globals
-        .set("polymeter", polymeter.clone())
+    for name in ["polymeter", "pm"] {
+        globals
+            .set(name, polymeter.clone())
+            .map_err(|error| error.to_string())?;
+        record_builtin_global(
+            ctx,
+            name,
+            polymeter.clone().into_value(),
+            BuiltinGlobal::Polymeter,
+        )
         .map_err(|error| error.to_string())?;
-    globals
-        .set("pm", polymeter)
-        .map_err(|error| error.to_string())?;
+    }
 
     let install_canonical_shrink_grow = super::stepwise::install(ctx, globals, proto)
         .map_err(|error| describe_js_error(ctx, error))?;

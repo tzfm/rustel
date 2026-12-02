@@ -323,7 +323,15 @@ impl Segment {
         let (count, pulse) = crate::sequence::pulse(layers)?;
         let direct_wave = if pulse.js_truthy()
             && flow == LookupFlow::Left
-            && matches!(apply, Combine::With(f) if crate::compose::is_keep_if(f))
+            && matches!(
+                apply,
+                Combine::Composed(crate::compose::ComposeOp::KeepIf) | Combine::With(_)
+            )
+            && match apply {
+                Combine::Composed(crate::compose::ComposeOp::KeepIf) => true,
+                Combine::With(f) => crate::compose::is_keep_if(f),
+                _ => false,
+            }
             && !functions.has_runtime_settings()
         {
             Wave::of(functions).filter(|w| !w.has_cuts())
@@ -882,6 +890,13 @@ pub struct Wave {
     body: crate::NumberSignal,
 }
 
+impl Wave {
+    #[inline(always)]
+    pub(crate) fn is_rand(&self) -> bool {
+        crate::signal::is_rand_body(self.body)
+    }
+}
+
 const _: () = assert!(std::mem::size_of::<Wave>() <= 48);
 
 /// One change of time over a [`Wave`]. Factors and shifts are bounded below
@@ -1415,6 +1430,131 @@ impl Wave {
         part: &TimeSpan,
         controls: &crate::OrderedMap,
     ) -> Option<f64> {
+        // Fast zero-GCD `i64`/`f64` path for ordinary playback fractions:
+        // when `|tn|, td < 2^52`, `(tn as f64) / (td as f64)` is IEEE-754
+        // bit-identical to `Fraction::new(tn, td).to_f64()`.
+        const FAST_BITS: u32 = 30;
+        let mbn = met.begin.numer();
+        let mbd = met.begin.denom();
+        let men = met.end.numer();
+        let med = met.end.denom();
+        let pbn0 = part.begin.numer();
+        let pbd0 = part.begin.denom();
+        let pen0 = part.end.numer();
+        let ped0 = part.end.denom();
+        if (mbn.unsigned_abs() >> FAST_BITS) == 0
+            && (mbd >> FAST_BITS) == 0
+            && (men.unsigned_abs() >> FAST_BITS) == 0
+            && (med >> FAST_BITS) == 0
+            && (pbn0.unsigned_abs() >> FAST_BITS) == 0
+            && (pbd0 >> FAST_BITS) == 0
+            && (pen0.unsigned_abs() >> FAST_BITS) == 0
+            && (ped0 >> FAST_BITS) == 0
+        {
+            let (times, cut_mask) = self.times.parts();
+            let mut tn = mbn as i64;
+            let mut td = mbd as i64;
+            let mut pbn = pbn0 as i64;
+            let mut pbd = pbd0 as i64;
+            let mut pen = pen0 as i64;
+            let mut ped = ped0 as i64;
+            let mut fast_ok = true;
+            for (over, change) in times.iter().enumerate() {
+                match *change {
+                    WaveTime::Fast(n, d) => {
+                        let n64 = i64::from(n);
+                        let d64 = i64::from(d.get());
+                        let (Some(nt), Some(dt)) = (tn.checked_mul(n64), td.checked_mul(d64))
+                        else {
+                            fast_ok = false;
+                            break;
+                        };
+                        tn = nt;
+                        td = dt;
+                        if cut_mask != 0 {
+                            let (Some(nb), Some(db), Some(ne), Some(de)) = (
+                                pbn.checked_mul(n64),
+                                pbd.checked_mul(d64),
+                                pen.checked_mul(n64),
+                                ped.checked_mul(d64),
+                            ) else {
+                                fast_ok = false;
+                                break;
+                            };
+                            pbn = nb;
+                            pbd = db;
+                            pen = ne;
+                            ped = de;
+                            if (cut_mask & (1u8 << (over + 1))) != 0 {
+                                let next_cycle = pbn.div_euclid(pbd).checked_add(1);
+                                let Some(rhs) = next_cycle.and_then(|c| c.checked_mul(ped)) else {
+                                    fast_ok = false;
+                                    break;
+                                };
+                                if pen > rhs {
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+                    WaveTime::Late(n, d) => {
+                        if n != 0 {
+                            let n64 = i64::from(n);
+                            let d64 = i64::from(d.get());
+                            let (Some(nt), Some(dt)) = (
+                                tn.checked_mul(d64).and_then(|a| {
+                                    td.checked_mul(n64).and_then(|b| a.checked_sub(b))
+                                }),
+                                td.checked_mul(d64),
+                            ) else {
+                                fast_ok = false;
+                                break;
+                            };
+                            tn = nt;
+                            td = dt;
+                            if cut_mask != 0 {
+                                let (Some(nb), Some(db), Some(ne), Some(de)) = (
+                                    pbn.checked_mul(d64).and_then(|a| {
+                                        pbd.checked_mul(n64).and_then(|b| a.checked_sub(b))
+                                    }),
+                                    pbd.checked_mul(d64),
+                                    pen.checked_mul(d64).and_then(|a| {
+                                        ped.checked_mul(n64).and_then(|b| a.checked_sub(b))
+                                    }),
+                                    ped.checked_mul(d64),
+                                ) else {
+                                    fast_ok = false;
+                                    break;
+                                };
+                                pbn = nb;
+                                pbd = db;
+                                pen = ne;
+                                ped = de;
+                                if (cut_mask & (1u8 << (over + 1))) != 0 {
+                                    let next_cycle = pbn.div_euclid(pbd).checked_add(1);
+                                    let Some(rhs) = next_cycle.and_then(|c| c.checked_mul(ped))
+                                    else {
+                                        fast_ok = false;
+                                        break;
+                                    };
+                                    if pen > rhs {
+                                        return None;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if fast_ok
+                && tn.unsigned_abs() < (1u64 << 52)
+                && (td as u64) < (1u64 << 52)
+                && let Some(number) =
+                    crate::signal::eval_signal_f64(self.body, (tn as f64) / (td as f64), controls)
+            {
+                return self.math.apply(number);
+            }
+        }
         Self::plain(met.end, 48)?;
         Self::plain(part.begin, 48)?;
         Self::plain(part.end, 48)?;

@@ -3459,6 +3459,18 @@ fn intern_flat_word(
     Some(idx)
 }
 
+#[inline]
+fn collect_flat_values(src: &str, seen_words: &[(u16, u16, u32)]) -> std::sync::Arc<[Value]> {
+    if let &[(ws, we, _)] = seen_words {
+        rustel_core::arc_single_value(flat_atom_value(&src[usize::from(ws)..usize::from(we)]))
+    } else {
+        seen_words
+            .iter()
+            .map(|&(ws, we, _)| flat_atom_value(&src[usize::from(ws)..usize::from(we)]))
+            .collect()
+    }
+}
+
 /// Single-pass fast path for plain ASCII sequences (`"bd ~ sd ~"`, `"c3 e3 g3"`)
 /// and plain equal alternations (`"<c3 e3 g3>"`) of up to 16 words, building
 /// `SmallGridStep` directly on a tiny stack frame without `FlatItem`,
@@ -3598,10 +3610,7 @@ fn try_plain_flat_into(
     {
         return None;
     }
-    let layer_values: std::sync::Arc<[Value]> = seen_words[..seen_len]
-        .iter()
-        .map(|&(ws, we, _)| flat_atom_value(&src[usize::from(ws)..usize::from(we)]))
-        .collect();
+    let layer_values: std::sync::Arc<[Value]> = collect_flat_values(src, &seen_words[..seen_len]);
     let (period, ticks) = if is_alt {
         (
             Fraction::int(i128::from(count as u32)),
@@ -3638,18 +3647,21 @@ pub enum WordConstant {
     Many(std::sync::Arc<[Value]>),
 }
 
-/// Parsed flat numeric sequence (`"0.8 0.6"`) or flat numeric slow alternation
-/// (`"<0.15 0.3 0.2 0.25>"`) of 2..=8 finite numbers with exact source ranges.
+/// Parsed flat numeric sequence (`"0.8 0.6"`), flat numeric slow alternation
+/// (`"<0.15 0.3 0.2 0.25>"`), or fast numeric alternation (`"<0.6 0.8 0.5 0.7>*4"`)
+/// of 2..=8 finite numbers with exact source ranges.
 #[derive(Clone, Copy, Debug)]
 pub struct FlatNumberMini {
     pub values: [f64; 8],
     pub locs: [(u32, u16); 8],
     pub len: u8,
     pub slowcat: bool,
+    pub rate: u8,
+    pub rate_loc: (u32, u16),
 }
 
-/// Extract a flat sequence or slow alternation of 2..=8 plain finite numbers
-/// without allocating an AST, `Layer`, or `Pattern`.
+/// Extract a flat sequence, slow alternation, or fast alternation (`<...>*N`)
+/// of 2..=8 plain finite numbers without allocating an AST, `Layer`, or `Pattern`.
 pub fn flat_number_sequence_parts(src: &str, offset: usize) -> Option<FlatNumberMini> {
     if src.len() > usize::from(u16::MAX) {
         return None;
@@ -3667,13 +3679,49 @@ pub fn flat_number_sequence_parts(src: &str, offset: usize) -> Option<FlatNumber
         limit -= 1;
     }
     let mut slowcat = false;
+    let mut rate = 1u8;
+    let mut rate_loc = (0u32, 0u16);
     if bytes[pos] == b'<' {
-        if bytes[limit - 1] != b'>' {
-            return None;
-        }
+        let close = if bytes[limit - 1] == b'>' {
+            limit - 1
+        } else {
+            let rel_close = bytes[pos + 1..limit].iter().position(|&b| b == b'>')?;
+            let close = pos + 1 + rel_close;
+            if close + 1 >= limit || bytes[close + 1] != b'*' {
+                return None;
+            }
+            let dstart = close + 2;
+            let mut dend = dstart;
+            let mut val = 0u32;
+            while dend < limit && bytes[dend].is_ascii_digit() {
+                val = val
+                    .checked_mul(10)?
+                    .checked_add(u32::from(bytes[dend] - b'0'))?;
+                dend += 1;
+            }
+            if dend == dstart || dend != limit || !(2..=64).contains(&val) {
+                return None;
+            }
+            let (rb, re) = leaf_place(
+                src,
+                offset,
+                &Span {
+                    start: dstart,
+                    end: dend,
+                },
+            );
+            let rbegin = u32::try_from(rb).ok()?;
+            let rlen = u16::try_from(re.checked_sub(rb)?).ok()?;
+            if rlen == 0 || rlen >= 255 {
+                return None;
+            }
+            rate = val as u8;
+            rate_loc = (rbegin, rlen);
+            close
+        };
         slowcat = true;
         pos += 1;
-        limit -= 1;
+        limit = close;
         while pos < limit && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
             pos += 1;
         }
@@ -3747,6 +3795,8 @@ pub fn flat_number_sequence_parts(src: &str, offset: usize) -> Option<FlatNumber
         locs,
         len: len as u8,
         slowcat,
+        rate,
+        rate_loc,
     })
 }
 
@@ -3956,6 +4006,170 @@ fn flat_sequence(src: &str, offset: usize) -> Option<Pattern> {
     flat_sequence_core(src, offset, None)
 }
 
+/// Fast path for `atom*<r0 r1 ...>` where `atom` is a plain word without `:`
+/// and `<r0 r1 ...>` holds 2..=16 positive integer rates (e.g.
+/// `"bd*<1 2 4 8>"`, `"hh*<4 8 16 32>"`). Matches `Rhythm::at_rates` exactly,
+/// placing each cycle's rate span before the atom span.
+fn try_flat_atom_alt_fast(
+    src: &str,
+    bytes: &[u8],
+    offset: usize,
+    pos: usize,
+    limit: usize,
+    into: &mut Option<&mut rustel_core::SequenceBuilder>,
+) -> Option<Pattern> {
+    let word_end = flat_word_end(src, bytes, pos, limit)?;
+    let word = &src[pos..word_end];
+    if word.contains(':')
+        || word_end + 3 >= limit
+        || bytes[word_end] != b'*'
+        || bytes[word_end + 1] != b'<'
+        || bytes[limit - 1] != b'>'
+    {
+        return None;
+    }
+    let mut ap = score_whitespace_end(bytes, word_end + 2);
+    let mut alim = limit - 1;
+    while alim > ap && matches!(bytes[alim - 1], b' ' | b'\t' | b'\r' | b'\n') {
+        alim -= 1;
+    }
+    if ap >= alim || bytes[ap] == b'^' {
+        return None;
+    }
+    let mut rates: [(u32, u16, u16); 16] = [(0, 0, 0); 16];
+    let mut rate_count = 0usize;
+    let mut ticks = 1u32;
+    let mut total_steps = 0usize;
+    while ap < alim {
+        if rate_count >= rates.len() {
+            return None;
+        }
+        let rs = ap;
+        let mut re = rs;
+        let mut val = 0u32;
+        while re < alim && bytes[re].is_ascii_digit() {
+            val = val
+                .checked_mul(10)?
+                .checked_add(u32::from(bytes[re] - b'0'))?;
+            re += 1;
+        }
+        if re == rs || val == 0 || val > 64 {
+            return None;
+        }
+        let next = score_whitespace_end(bytes, re).min(alim);
+        if next == re && next < alim {
+            return None;
+        }
+        let mut a = ticks;
+        let mut b = val;
+        while b != 0 {
+            let r = a % b;
+            a = b;
+            b = r;
+        }
+        ticks = (ticks / a).checked_mul(val)?;
+        if ticks > 256 {
+            return None;
+        }
+        total_steps = total_steps.checked_add(val as usize)?;
+        if total_steps > 128 {
+            return None;
+        }
+        rates[rate_count] = (val, rs as u16, re as u16);
+        rate_count += 1;
+        ap = next;
+    }
+    if rate_count < 2 {
+        return None;
+    }
+    let total_ticks = (rate_count as u32).checked_mul(ticks)?;
+    if total_ticks > u32::from(u16::MAX) {
+        return None;
+    }
+    let steps_meta = Some(Fraction::ONE);
+    if matches!(word, "~" | "-") {
+        return Some(if into.is_some() {
+            silence()
+        } else {
+            silence().with_steps(steps_meta)
+        });
+    }
+    let loc_of = |s: u16, e: u16| -> Option<(u32, u16)> {
+        let (lb, le) = leaf_place(
+            src,
+            offset,
+            &Span {
+                start: usize::from(s),
+                end: usize::from(e),
+            },
+        );
+        let lb = u32::try_from(lb).ok()?;
+        let ll = u16::try_from(le.checked_sub(lb as usize)?).ok()?;
+        (ll > 0 && ll < 255).then_some((lb, ll))
+    };
+    let (loc1_begin, loc1_len) = loc_of(pos as u16, word_end as u16)?;
+    let mut min_begin = loc1_begin;
+    let mut max_begin = loc1_begin;
+    const ZERO_TS: rustel_core::TickStep = rustel_core::TickStep {
+        part_begin: 0,
+        part_end: 0,
+        value: 0,
+        loc0_begin: 0,
+        loc0_len: 0,
+        loc1_begin: 0,
+        loc1_len: 0,
+    };
+    let mut raw_steps = [ZERO_TS; 128];
+    let mut step_len = 0usize;
+    for (c, &(rate, rs, re)) in rates[..rate_count].iter().enumerate() {
+        let (loc0_begin, loc0_len) = loc_of(rs, re)?;
+        min_begin = min_begin.min(loc0_begin);
+        max_begin = max_begin.max(loc0_begin);
+        let w = ticks / rate;
+        let cycle_base = (c as u32) * ticks;
+        for j in 0..rate {
+            let pb = cycle_base + j * w;
+            raw_steps[step_len] = rustel_core::TickStep {
+                part_begin: pb as u16,
+                part_end: (pb + w) as u16,
+                value: 0,
+                loc0_begin,
+                loc0_len,
+                loc1_begin,
+                loc1_len,
+            };
+            step_len += 1;
+        }
+    }
+    if min_begin >= (1 << 31) || max_begin - min_begin >= (1 << 22) {
+        return None;
+    }
+    let layer_values = rustel_core::arc_single_value(flat_atom_value(word));
+    let period = Fraction::int(rate_count as i128);
+    let ticks_nz = std::num::NonZeroU32::new(ticks)?;
+    if let Some(builder) = into.as_deref_mut() {
+        return builder
+            .push_cut_ticks(
+                period,
+                ticks_nz,
+                layer_values,
+                true,
+                &raw_steps[..step_len],
+                &[],
+            )
+            .then(silence);
+    }
+    let pattern = rustel_core::sequence_of_cut_ticks(
+        period,
+        ticks_nz,
+        layer_values,
+        true,
+        &raw_steps[..step_len],
+        &[],
+    )?;
+    Some(pattern.with_steps(steps_meta))
+}
+
 fn flat_sequence_core(
     src: &str,
     offset: usize,
@@ -3972,6 +4186,12 @@ fn flat_sequence_core(
     let mut limit = bytes.len();
     while limit > pos && matches!(bytes[limit - 1], b' ' | b'\t' | b'\r' | b'\n') {
         limit -= 1;
+    }
+    if bytes[limit - 1] == b'>'
+        && bytes[pos] != b'<'
+        && let Some(pat) = try_flat_atom_alt_fast(src, bytes, offset, pos, limit, &mut into)
+    {
+        return Some(pat);
     }
     #[derive(Clone, Copy)]
     enum RateSuffix {
@@ -4005,7 +4225,7 @@ fn flat_sequence_core(
             return None;
         }
         let suffix = if op == b'*' {
-            if val > 16 {
+            if val > 64 {
                 return None;
             }
             RateSuffix::Fast(val as u8, digit_start as u16, digit_end as u16)
@@ -4107,6 +4327,17 @@ fn flat_sequence_core(
             first: u16,
             len: u16,
             suffix: RateSuffix,
+            weight: u8,
+        },
+        NestedGroup {
+            first: u16,
+            len: u16,
+            denom: u16,
+        },
+        AltNested {
+            first: u16,
+            len: u16,
+            sub_lcm: u16,
         },
     }
     const EMPTY_ITEM: FlatItem = FlatItem::Word {
@@ -4117,7 +4348,7 @@ fn flat_sequence_core(
     };
     let mut items_small;
     let mut items_large;
-    let items: &mut [FlatItem] = if limit - pos <= 31 {
+    let items: &mut [FlatItem] = if limit - pos <= 31 && !bytes[pos..limit].contains(&b'!') {
         items_small = [EMPTY_ITEM; 16];
         &mut items_small
     } else {
@@ -4137,6 +4368,10 @@ fn flat_sequence_core(
         &mut alt_large
     };
     let mut alt_words_len = 0usize;
+    let mut nested_steps_buf = [(0u16, 0u16, 0u16, 0u16); 64];
+    let mut nested_steps_len = 0usize;
+    let mut alt_slots_buf = [(0u16, 0u16, 0u16); 32];
+    let mut alt_slots_len = 0usize;
     let mut count = 0usize;
     let mut sounding = 0usize;
     let mut any_fast = false;
@@ -4150,22 +4385,56 @@ fn flat_sequence_core(
             || (is_alt && !matches!(alt_suffix, RateSuffix::Slow(..)) && bytes[pos] == b'[')
         {
             let is_group = bytes[pos] == b'[';
-            let close_ch = if is_group { b']' } else { b'>' };
-            let close = bytes[pos + 1..limit].iter().position(|&b| b == close_ch)? + pos + 1;
-            let next_after = score_whitespace_end(bytes, close + 1).min(limit);
-            let (suffix, next_after) = if next_after == close + 1 && next_after < limit {
-                if is_alt {
+            let close = if is_group {
+                let mut cur = pos + 1;
+                let mut depth = 1u8;
+                while cur < limit && depth > 0 {
+                    match bytes[cur] {
+                        b'[' => {
+                            depth += 1;
+                            if depth > 2 {
+                                return None;
+                            }
+                        }
+                        b']' => depth -= 1,
+                        _ => {}
+                    }
+                    cur += 1;
+                }
+                if depth != 0 {
                     return None;
                 }
-                let (sfx, after) = parse_rate_suffix(close + 1, limit)?;
-                if is_group && matches!(sfx, RateSuffix::Slow(..)) && (count != 0 || after != limit)
-                {
-                    return None;
-                }
-                (sfx, after)
+                cur - 1
             } else {
-                (RateSuffix::None, next_after)
+                bytes[pos + 1..limit].iter().position(|&b| b == b'>')? + pos + 1
             };
+            let next_after = score_whitespace_end(bytes, close + 1).min(limit);
+            let (suffix, group_weight, next_after) =
+                if next_after == close + 1 && next_after < limit {
+                    if matches!(bytes[close + 1], b'<' | b'[') && !is_alt {
+                        (RateSuffix::None, 1u8, close + 1)
+                    } else if is_group && !is_alt && bytes[close + 1] == b'@' {
+                        let (w, after) = parse_weight_suffix(close + 1, limit)?;
+                        if w != 1 {
+                            any_weight = true;
+                        }
+                        (RateSuffix::None, w, after)
+                    } else {
+                        if is_alt {
+                            return None;
+                        }
+                        let (sfx, after) = parse_rate_suffix(close + 1, limit)?;
+                        if is_group
+                            && matches!(sfx, RateSuffix::Slow(..))
+                            && (count != 0 || after != limit)
+                        {
+                            return None;
+                        }
+                        (sfx, 1u8, after)
+                    }
+                } else {
+                    (RateSuffix::None, 1u8, next_after)
+                };
             let mut inner_pos = score_whitespace_end(bytes, pos + 1);
             let mut inner_limit = close;
             while inner_limit > inner_pos
@@ -4178,7 +4447,7 @@ fn flat_sequence_core(
             }
             let first = alt_words_len;
             if is_group && bytes[inner_pos..inner_limit].contains(&b',') {
-                // Comma-separated chord of plain words (`[a2, a3]`, `[c3, e3, g3]`).
+                // Comma-separated chord of plain words (`[a2, a3]`, `[c3, e3, g3]`, `[0, 3, 7]@4`).
                 if !matches!(suffix, RateSuffix::None) && (count != 0 || next_after != limit) {
                     return None;
                 }
@@ -4220,8 +4489,324 @@ fn flat_sequence_core(
                     first: first as u16,
                     len: chord_len as u16,
                     suffix,
+                    weight: group_weight,
                 };
                 any_group = true;
+                count += 1;
+                pos = next_after;
+                continue;
+            }
+            if group_weight != 1 {
+                return None;
+            }
+            // Single `<a b ...>*N` / `/N` inside `[...]` (e.g. `[<c4 c5>*4]`):
+            // a 1-element group is identical to the inner alternation.
+            if is_group
+                && !is_alt
+                && matches!(suffix, RateSuffix::None)
+                && bytes[inner_pos] == b'<'
+                && let Some(rel_end) = bytes[inner_pos + 1..inner_limit]
+                    .iter()
+                    .position(|&b| b == b'>')
+            {
+                let angle_close = inner_pos + 1 + rel_end;
+                let (inner_sfx, after_inner) = parse_rate_suffix(angle_close + 1, inner_limit)?;
+                if after_inner != inner_limit {
+                    return None;
+                }
+                let mut ap = score_whitespace_end(bytes, inner_pos + 1);
+                let mut alim = angle_close;
+                while alim > ap && matches!(bytes[alim - 1], b' ' | b'\t' | b'\r' | b'\n') {
+                    alim -= 1;
+                }
+                if ap >= alim || bytes[ap] == b'^' {
+                    return None;
+                }
+                while ap < alim {
+                    let s = ap;
+                    let e = flat_word_end(src, bytes, s, alim)?;
+                    let word = &src[s..e];
+                    let next_ap = score_whitespace_end(bytes, e).min(alim);
+                    if next_ap == e && next_ap < alim {
+                        return None;
+                    }
+                    if alt_words_len >= alt_words.len() {
+                        return None;
+                    }
+                    alt_words[alt_words_len] = (s as u16, e as u16);
+                    alt_words_len += 1;
+                    if !matches!(word, "~" | "-") {
+                        sounding += 1;
+                    }
+                    ap = next_ap;
+                }
+                let inner_len = alt_words_len - first;
+                if inner_len == 0 || count >= items.len() {
+                    return None;
+                }
+                match inner_sfx {
+                    RateSuffix::None => {}
+                    RateSuffix::Fast(..) => any_fast = true,
+                    RateSuffix::Slow(..) => any_slow = true,
+                    RateSuffix::Rep(..) => any_rep = true,
+                }
+                items[count] = FlatItem::Alt {
+                    first: first as u16,
+                    len: inner_len as u16,
+                    suffix: inner_sfx,
+                };
+                any_inner_alt = true;
+                count += 1;
+                pos = next_after;
+                continue;
+            }
+            // Depth-2 flat group `[a [b c d]]` or `[~ [cp cp cp]]`.
+            if is_group
+                && !is_alt
+                && matches!(suffix, RateSuffix::None)
+                && bytes[inner_pos..inner_limit].contains(&b'[')
+            {
+                if bytes[inner_pos..inner_limit].iter().any(|&b| {
+                    matches!(
+                        b,
+                        b',' | b'<' | b'>' | b'*' | b'/' | b'!' | b'@' | b':' | b'^' | b'_'
+                    )
+                }) {
+                    return None;
+                }
+                let gcd_u32 = |mut a: u32, mut b: u32| -> u32 {
+                    while b != 0 {
+                        let r = a % b;
+                        a = b;
+                        b = r;
+                    }
+                    a
+                };
+                // Parse top-level slots inside `[...]` into plain words or flat `[...]` sub-groups.
+                let mut slots: [(u16, u16, bool); 16] = [(0, 0, false); 16];
+                let mut slot_lens: [u16; 16] = [0; 16];
+                let mut slot_count = 0usize;
+                let mut inner_lcm = 1u32;
+                let mut gp = inner_pos;
+                while gp < inner_limit {
+                    if slot_count >= slots.len() {
+                        return None;
+                    }
+                    if bytes[gp] == b'[' {
+                        let sub_close =
+                            bytes[gp + 1..inner_limit].iter().position(|&b| b == b']')? + gp + 1;
+                        let sp = score_whitespace_end(bytes, gp + 1);
+                        let mut slim = sub_close;
+                        while slim > sp && matches!(bytes[slim - 1], b' ' | b'\t' | b'\r' | b'\n') {
+                            slim -= 1;
+                        }
+                        if sp >= slim || bytes[sp..slim].contains(&b'[') {
+                            return None;
+                        }
+                        let mut sub_n = 0u32;
+                        let mut scan = sp;
+                        while scan < slim {
+                            let we = flat_word_end(src, bytes, scan, slim)?;
+                            let nxt = score_whitespace_end(bytes, we).min(slim);
+                            if nxt == we && nxt < slim {
+                                return None;
+                            }
+                            sub_n += 1;
+                            scan = nxt;
+                        }
+                        if sub_n == 0 || sub_n > 16 {
+                            return None;
+                        }
+                        inner_lcm = (inner_lcm / gcd_u32(inner_lcm, sub_n)).checked_mul(sub_n)?;
+                        if inner_lcm > 32 {
+                            return None;
+                        }
+                        slots[slot_count] = (sp as u16, slim as u16, true);
+                        slot_lens[slot_count] = sub_n as u16;
+                        slot_count += 1;
+                        let nxt = score_whitespace_end(bytes, sub_close + 1).min(inner_limit);
+                        if nxt == sub_close + 1 && nxt < inner_limit && bytes[sub_close + 1] != b'['
+                        {
+                            return None;
+                        }
+                        gp = nxt;
+                    } else {
+                        let we = flat_word_end(src, bytes, gp, inner_limit)?;
+                        let nxt = score_whitespace_end(bytes, we).min(inner_limit);
+                        if nxt == we && nxt < inner_limit && bytes[we] != b'[' {
+                            return None;
+                        }
+                        slots[slot_count] = (gp as u16, we as u16, false);
+                        slot_lens[slot_count] = 1;
+                        slot_count += 1;
+                        gp = nxt;
+                    }
+                }
+                let denom = (slot_count as u32).checked_mul(inner_lcm)?;
+                if slot_count == 0 || denom > 256 || count >= items.len() {
+                    return None;
+                }
+                let nfirst = nested_steps_len;
+                for idx in 0..slot_count {
+                    let (ss, se, is_sub) = slots[idx];
+                    let base_sub = (idx as u32) * inner_lcm;
+                    if !is_sub {
+                        let s = usize::from(ss);
+                        let e = usize::from(se);
+                        if !(e - s == 1 && matches!(bytes[s], b'~' | b'-')) {
+                            if nested_steps_len >= nested_steps_buf.len() {
+                                return None;
+                            }
+                            nested_steps_buf[nested_steps_len] =
+                                (ss, se, base_sub as u16, (base_sub + inner_lcm) as u16);
+                            nested_steps_len += 1;
+                            sounding += 1;
+                        }
+                    } else {
+                        let sub_n = u32::from(slot_lens[idx]);
+                        let step_w = inner_lcm / sub_n;
+                        let mut sp = usize::from(ss);
+                        let slim = usize::from(se);
+                        let mut j = 0u32;
+                        while sp < slim {
+                            let we = flat_word_end(src, bytes, sp, slim)?;
+                            if !(we - sp == 1 && matches!(bytes[sp], b'~' | b'-')) {
+                                if nested_steps_len >= nested_steps_buf.len() {
+                                    return None;
+                                }
+                                let sb = base_sub + j * step_w;
+                                nested_steps_buf[nested_steps_len] =
+                                    (sp as u16, we as u16, sb as u16, (sb + step_w) as u16);
+                                nested_steps_len += 1;
+                                sounding += 1;
+                            }
+                            j += 1;
+                            sp = score_whitespace_end(bytes, we).min(slim);
+                        }
+                    }
+                }
+                items[count] = FlatItem::NestedGroup {
+                    first: nfirst as u16,
+                    len: (nested_steps_len - nfirst) as u16,
+                    denom: denom as u16,
+                };
+                any_group = true;
+                count += 1;
+                pos = next_after;
+                continue;
+            }
+            // Inner `<...>` alternation containing plain words and flat `[...]` groups
+            // (e.g. `"~ ~ ~ <~ [sd sd]>"`, `"~ cp ~ <cp [cp cp]>"`).
+            if !is_group
+                && !is_alt
+                && matches!(suffix, RateSuffix::None)
+                && bytes[inner_pos..inner_limit].contains(&b'[')
+            {
+                if bytes[inner_pos..inner_limit].iter().any(|&b| {
+                    matches!(
+                        b,
+                        b',' | b'<' | b'*' | b'/' | b'!' | b'@' | b':' | b'^' | b'_'
+                    )
+                }) {
+                    return None;
+                }
+                let gcd_u32 = |mut a: u32, mut b: u32| -> u32 {
+                    while b != 0 {
+                        let r = a % b;
+                        a = b;
+                        b = r;
+                    }
+                    a
+                };
+                let slot_first = alt_slots_len;
+                let mut sub_lcm = 1u32;
+                let mut ap = inner_pos;
+                while ap < inner_limit {
+                    if alt_slots_len >= alt_slots_buf.len() {
+                        return None;
+                    }
+                    if bytes[ap] == b'[' {
+                        let sub_close =
+                            bytes[ap + 1..inner_limit].iter().position(|&b| b == b']')? + ap + 1;
+                        let mut sp = score_whitespace_end(bytes, ap + 1);
+                        let mut slim = sub_close;
+                        while slim > sp && matches!(bytes[slim - 1], b' ' | b'\t' | b'\r' | b'\n') {
+                            slim -= 1;
+                        }
+                        if sp >= slim || bytes[sp..slim].contains(&b'[') {
+                            return None;
+                        }
+                        let nfirst = nested_steps_len;
+                        let mut sub_n = 0u32;
+                        while sp < slim {
+                            let we = flat_word_end(src, bytes, sp, slim)?;
+                            let nxt = score_whitespace_end(bytes, we).min(slim);
+                            if nxt == we && nxt < slim {
+                                return None;
+                            }
+                            if !(we - sp == 1 && matches!(bytes[sp], b'~' | b'-')) {
+                                if nested_steps_len >= nested_steps_buf.len() {
+                                    return None;
+                                }
+                                nested_steps_buf[nested_steps_len] =
+                                    (sp as u16, we as u16, sub_n as u16, (sub_n + 1) as u16);
+                                nested_steps_len += 1;
+                                sounding += 1;
+                            }
+                            sub_n += 1;
+                            sp = nxt;
+                        }
+                        if sub_n == 0 || sub_n > 16 {
+                            return None;
+                        }
+                        sub_lcm = (sub_lcm / gcd_u32(sub_lcm, sub_n)).checked_mul(sub_n)?;
+                        if sub_lcm > 64 {
+                            return None;
+                        }
+                        alt_slots_buf[alt_slots_len] = (
+                            nfirst as u16,
+                            (nested_steps_len - nfirst) as u16,
+                            sub_n as u16,
+                        );
+                        alt_slots_len += 1;
+                        let nxt = score_whitespace_end(bytes, sub_close + 1).min(inner_limit);
+                        if nxt == sub_close + 1 && nxt < inner_limit && bytes[sub_close + 1] != b'['
+                        {
+                            return None;
+                        }
+                        ap = nxt;
+                    } else {
+                        let we = flat_word_end(src, bytes, ap, inner_limit)?;
+                        let nxt = score_whitespace_end(bytes, we).min(inner_limit);
+                        if nxt == we && nxt < inner_limit && bytes[we] != b'[' {
+                            return None;
+                        }
+                        if we - ap == 1 && matches!(bytes[ap], b'~' | b'-') {
+                            alt_slots_buf[alt_slots_len] = (0, 0, 1);
+                        } else {
+                            if nested_steps_len >= nested_steps_buf.len() {
+                                return None;
+                            }
+                            let nfirst = nested_steps_len;
+                            nested_steps_buf[nested_steps_len] = (ap as u16, we as u16, 0, 1);
+                            nested_steps_len += 1;
+                            sounding += 1;
+                            alt_slots_buf[alt_slots_len] = (nfirst as u16, 1, 1);
+                        }
+                        alt_slots_len += 1;
+                        ap = nxt;
+                    }
+                }
+                let alt_len = alt_slots_len - slot_first;
+                if alt_len == 0 || count >= items.len() {
+                    return None;
+                }
+                items[count] = FlatItem::AltNested {
+                    first: slot_first as u16,
+                    len: alt_len as u16,
+                    sub_lcm: sub_lcm as u16,
+                };
+                any_inner_alt = true;
                 count += 1;
                 pos = next_after;
                 continue;
@@ -4295,16 +4880,17 @@ fn flat_sequence_core(
         let next_pos = score_whitespace_end(bytes, end).min(limit);
         let (suffix, weight, next_pos) = if next_pos == end && next_pos < limit {
             if bytes[end] == b'!' {
-                if is_alt || count > 0 {
-                    return None;
-                }
                 let (reps, next_pos) = parse_rep_suffix(end, limit)?;
-                if next_pos != limit {
-                    return None;
+                if !is_alt && count == 0 && next_pos == limit {
+                    (RateSuffix::Rep(reps as u8), 1u8, next_pos)
+                } else {
+                    if word.contains(':') || (is_alt && !matches!(alt_suffix, RateSuffix::None)) {
+                        return None;
+                    }
+                    (RateSuffix::Rep(reps as u8), 1u8, next_pos)
                 }
-                (RateSuffix::Rep(reps as u8), 1u8, next_pos)
             } else if bytes[end] == b'@' {
-                if word.contains(':') || (is_alt && !matches!(alt_suffix, RateSuffix::None)) {
+                if word.contains(':') {
                     return None;
                 }
                 let (w, next_pos) = parse_weight_suffix(end, limit)?;
@@ -4356,8 +4942,43 @@ fn flat_sequence_core(
         let ll = u16::try_from(le.checked_sub(lb as usize)?).ok()?;
         (ll < 255).then_some((lb, ll))
     };
-    // Single `atom*N`, `atom/N`, `atom!N`, `[a b ...]`, or `[a b ...]*N` outside `<...>`.
-    if !is_alt && count == 1 {
+    // Single-word alternation (`"<d1>"`) with no suffix or weight.
+    if is_alt
+        && count == 1
+        && matches!(alt_suffix, RateSuffix::None)
+        && let FlatItem::Word {
+            start,
+            end,
+            suffix: RateSuffix::None,
+            weight: 1,
+        } = items[0]
+    {
+        if sounding == 0 {
+            return Some(if into.is_some() {
+                silence()
+            } else {
+                silence().with_steps(Some(Fraction::ONE))
+            });
+        }
+        let word = &src[usize::from(start)..usize::from(end)];
+        let (loc_begin, loc_len) = loc_of(start, end)?;
+        if loc_begin >= (1 << 31) || loc_len >= 255 {
+            return None;
+        }
+        let layer_values = rustel_core::arc_single_value(flat_atom_value(word));
+        let step = [(0u16, 1u16, 0u16, loc_begin, loc_len)];
+        let ticks = std::num::NonZeroU32::new(1).expect("non-zero");
+        if let Some(builder) = into.as_deref_mut() {
+            return builder
+                .push_ticks_plain(Fraction::ONE, ticks, layer_values, true, &step)
+                .then(silence);
+        }
+        let pattern =
+            rustel_core::sequence_of_ticks(Fraction::ONE, ticks, layer_values, true, &step)?;
+        return Some(pattern.with_steps(Some(Fraction::ONE)));
+    }
+    // Single `atom*N`, `atom/N`, `atom!N`, `atom@N`, `[a b ...]`, or `[a b ...]*N` outside `<...>`.
+    if !is_alt && count == 1 && !matches!(items[0], FlatItem::NestedGroup { .. }) {
         let steps_meta = Some(Fraction::ONE);
         match items[0] {
             FlatItem::Word {
@@ -4366,6 +4987,37 @@ fn flat_sequence_core(
                 suffix,
                 weight,
             } => {
+                if weight != 1 && matches!(suffix, RateSuffix::None) {
+                    let word_steps = Some(Fraction::int(i128::from(weight)));
+                    if sounding == 0 {
+                        return Some(if into.is_some() {
+                            silence()
+                        } else {
+                            silence().with_steps(word_steps)
+                        });
+                    }
+                    let word = &src[usize::from(start)..usize::from(end)];
+                    let (loc_begin, loc_len) = loc_of(start, end)?;
+                    if loc_begin >= (1 << 31) || loc_len >= 255 {
+                        return None;
+                    }
+                    let layer_values = rustel_core::arc_single_value(flat_atom_value(word));
+                    let step = [(0u16, 1u16, 0u16, loc_begin, loc_len)];
+                    let ticks = std::num::NonZeroU32::new(1).expect("non-zero");
+                    if let Some(builder) = into.as_deref_mut() {
+                        return builder
+                            .push_ticks_plain(Fraction::ONE, ticks, layer_values, true, &step)
+                            .then(silence);
+                    }
+                    let pattern = rustel_core::sequence_of_ticks(
+                        Fraction::ONE,
+                        ticks,
+                        layer_values,
+                        true,
+                        &step,
+                    )?;
+                    return Some(pattern.with_steps(word_steps));
+                }
                 if weight != 1 || matches!(suffix, RateSuffix::None) {
                     return None;
                 }
@@ -4625,10 +5277,8 @@ fn flat_sequence_core(
                 if base >= (1 << 31) || (min_begin != u32::MAX && max_begin - base >= (1 << 22)) {
                     return None;
                 }
-                let layer_values: std::sync::Arc<[Value]> = seen_words[..seen_len]
-                    .iter()
-                    .map(|&(ws, we, _)| flat_atom_value(&src[usize::from(ws)..usize::from(we)]))
-                    .collect();
+                let layer_values: std::sync::Arc<[Value]> =
+                    collect_flat_values(src, &seen_words[..seen_len]);
                 let ticks = std::num::NonZeroU32::new(ticks)?;
                 if let Some(builder) = into.as_deref_mut() {
                     return builder
@@ -4652,15 +5302,21 @@ fn flat_sequence_core(
                 )?;
                 return Some(pattern.with_steps(steps_meta));
             }
-            FlatItem::Chord { first, len, suffix } => {
+            FlatItem::Chord {
+                first,
+                len,
+                suffix,
+                weight,
+            } => {
                 if !matches!(suffix, RateSuffix::None) {
                     return None;
                 }
+                let chord_steps = Some(Fraction::int(i128::from(weight)));
                 if sounding == 0 {
                     return Some(if into.is_some() {
                         silence()
                     } else {
-                        silence().with_steps(steps_meta)
+                        silence().with_steps(chord_steps)
                     });
                 }
                 let mut seen_small;
@@ -4699,10 +5355,8 @@ fn flat_sequence_core(
                     layer_steps[layer_len] = (value_idx, loc0_begin, loc0_len);
                     layer_len += 1;
                 }
-                let layer_values: std::sync::Arc<[Value]> = seen_words[..seen_len]
-                    .iter()
-                    .map(|&(ws, we, _)| flat_atom_value(&src[usize::from(ws)..usize::from(we)]))
-                    .collect();
+                let layer_values: std::sync::Arc<[Value]> =
+                    collect_flat_values(src, &seen_words[..seen_len]);
                 let ticks = std::num::NonZeroU32::new(1).expect("non-zero");
                 if let Some(builder) = into.as_deref_mut() {
                     for &(value_idx, loc0_begin, loc0_len) in &layer_steps[..layer_len] {
@@ -4732,19 +5386,276 @@ fn flat_sequence_core(
                         return None;
                     }
                 }
-                return Some(builder.finish()?.with_steps(steps_meta));
+                return Some(builder.finish()?.with_steps(chord_steps));
             }
-            FlatItem::Alt { .. } => return None,
+            FlatItem::Alt { .. } | FlatItem::NestedGroup { .. } | FlatItem::AltNested { .. } => {
+                return None;
+            }
         }
     }
-    if count < 2 || any_rep {
+    if count == 0 || (count < 2 && !matches!(items[0], FlatItem::NestedGroup { .. })) {
         return None;
+    }
+    // Multi-item `!N` sequence or alternation (e.g. `a!3 b`, `<d1!3 d2>`,
+    // `<d1!7 [d2 d1]>`, `hh!8 [hh hh hh hh]*2`, `hh!16 [hh hh]*8`): emits one
+    // layer per item so unsorted multi-cycle queries preserve exact `timecat`
+    // layer ordering.
+    if any_rep {
+        if (is_alt && !matches!(alt_suffix, RateSuffix::None))
+            || any_weight
+            || any_slow
+            || any_inner_alt
+        {
+            return None;
+        }
+        let mut total_slots = 0u32;
+        for &item in &items[..count] {
+            let slots = match item {
+                FlatItem::Word {
+                    suffix: RateSuffix::Rep(r),
+                    ..
+                } => u32::from(r),
+                FlatItem::Word {
+                    suffix: RateSuffix::None | RateSuffix::Fast(..),
+                    ..
+                }
+                | FlatItem::Group {
+                    suffix: RateSuffix::None | RateSuffix::Fast(..),
+                    multi_rep: false,
+                    ..
+                } => 1,
+                _ => return None,
+            };
+            total_slots = total_slots.checked_add(slots)?;
+        }
+        if total_slots == 0 || total_slots > 64 {
+            return None;
+        }
+        let (period, slot_scale, steps_meta) = if is_alt {
+            (
+                Fraction::int(i128::from(total_slots)),
+                1u32,
+                Some(Fraction::ONE),
+            )
+        } else {
+            (
+                Fraction::ONE,
+                total_slots,
+                Some(Fraction::int(i128::from(total_slots))),
+            )
+        };
+        if sounding == 0 {
+            return Some(if into.is_some() {
+                silence()
+            } else {
+                silence().with_steps(steps_meta)
+            });
+        }
+        let mut own_builder = into
+            .is_none()
+            .then(|| rustel_core::SequenceBuilder::with_capacity(count));
+        let builder = match into {
+            Some(b) => b,
+            None => own_builder.as_mut().expect("own builder"),
+        };
+        const ZERO_TS: rustel_core::TickStep = rustel_core::TickStep {
+            part_begin: 0,
+            part_end: 0,
+            value: 0,
+            loc0_begin: 0,
+            loc0_len: 0,
+            loc1_begin: 0,
+            loc1_len: 0,
+        };
+        let mut cursor = 0u32;
+        let mut raw_steps = [ZERO_TS; 64];
+        let mut seen_words = [(0u16, 0u16, 0u32); 64];
+        for &item in &items[..count] {
+            match item {
+                FlatItem::Word {
+                    start, end, suffix, ..
+                } => {
+                    let item_slots = match suffix {
+                        RateSuffix::Rep(r) => u32::from(r),
+                        _ => 1,
+                    };
+                    let slot_b = cursor;
+                    cursor += item_slots;
+                    let s = usize::from(start);
+                    let e = usize::from(end);
+                    if e - s == 1 && matches!(bytes[s], b'~' | b'-') {
+                        continue;
+                    }
+                    let (loc0_begin, loc0_len) = loc_of(start, end)?;
+                    if loc0_begin >= (1 << 31) || loc0_len >= 255 {
+                        return None;
+                    }
+                    let layer_values = rustel_core::arc_single_value(flat_atom_value(&src[s..e]));
+                    match suffix {
+                        RateSuffix::None => {
+                            let ticks = std::num::NonZeroU32::new(slot_scale)?;
+                            let step =
+                                [(slot_b as u16, (slot_b + 1) as u16, 0, loc0_begin, loc0_len)];
+                            if !builder.push_ticks_plain(period, ticks, layer_values, true, &step) {
+                                return None;
+                            }
+                        }
+                        RateSuffix::Rep(r) => {
+                            let r_usize = usize::from(r);
+                            let mut plain = [(0u16, 0u16, 0u16, 0u32, 0u16); 64];
+                            for (k, slot) in plain.iter_mut().enumerate().take(r_usize) {
+                                let pb = (slot_b + k as u32) as u16;
+                                *slot = (pb, pb + 1, 0, loc0_begin, loc0_len);
+                            }
+                            let ticks = std::num::NonZeroU32::new(slot_scale)?;
+                            if !builder.push_ticks_plain(
+                                period,
+                                ticks,
+                                layer_values,
+                                true,
+                                &plain[..r_usize],
+                            ) {
+                                return None;
+                            }
+                        }
+                        RateSuffix::Fast(rate, rs, re) => {
+                            let rate_u32 = u32::from(rate);
+                            let ticks_u32 = slot_scale.checked_mul(rate_u32)?;
+                            if ticks_u32 > u32::from(u16::MAX)
+                                || usize::from(rate) > raw_steps.len()
+                            {
+                                return None;
+                            }
+                            let (loc1_begin, loc1_len) = loc_of(rs, re)?;
+                            if loc0_len == 0 || loc1_len == 0 {
+                                return None;
+                            }
+                            let min_b = loc0_begin.min(loc1_begin);
+                            let max_b = loc0_begin.max(loc1_begin);
+                            if min_b >= (1 << 31) || max_b - min_b >= (1 << 22) {
+                                return None;
+                            }
+                            let base_tick = slot_b * rate_u32;
+                            for (k, slot) in
+                                raw_steps.iter_mut().enumerate().take(usize::from(rate))
+                            {
+                                let pb = (base_tick + k as u32) as u16;
+                                *slot = rustel_core::TickStep {
+                                    part_begin: pb,
+                                    part_end: pb + 1,
+                                    value: 0,
+                                    loc0_begin,
+                                    loc0_len,
+                                    loc1_begin,
+                                    loc1_len,
+                                };
+                            }
+                            let ticks = std::num::NonZeroU32::new(ticks_u32)?;
+                            if !builder.push_cut_ticks(
+                                period,
+                                ticks,
+                                layer_values,
+                                true,
+                                &raw_steps[..usize::from(rate)],
+                                &[],
+                            ) {
+                                return None;
+                            }
+                        }
+                        RateSuffix::Slow(..) => unreachable!(),
+                    }
+                }
+                FlatItem::Group {
+                    first, len, suffix, ..
+                } => {
+                    let slot_b = cursor;
+                    cursor += 1;
+                    let (rate_u32, loc1_begin, loc1_len) = match suffix {
+                        RateSuffix::None => (1u32, 0u32, 0u16),
+                        RateSuffix::Fast(rate, rs, re) => {
+                            let (lb, ll) = loc_of(rs, re)?;
+                            if ll == 0 {
+                                return None;
+                            }
+                            (u32::from(rate), lb, ll)
+                        }
+                        _ => unreachable!(),
+                    };
+                    let item_sub = u32::from(len).checked_mul(rate_u32)?;
+                    let ticks_u32 = slot_scale.checked_mul(item_sub)?;
+                    if ticks_u32 > u32::from(u16::MAX) || (item_sub as usize) > raw_steps.len() {
+                        return None;
+                    }
+                    let mut seen_len = 0usize;
+                    let mut step_len = 0usize;
+                    let mut min_b = if loc1_len > 0 { loc1_begin } else { u32::MAX };
+                    let mut max_b = if loc1_len > 0 { loc1_begin } else { 0 };
+                    let base_tick = slot_b * item_sub;
+                    for r in 0..rate_u32 {
+                        for k in 0..usize::from(len) {
+                            let (ws, we) = alt_words[usize::from(first) + k];
+                            let s = usize::from(ws);
+                            let e = usize::from(we);
+                            if e - s == 1 && matches!(bytes[s], b'~' | b'-') {
+                                continue;
+                            }
+                            let value_idx =
+                                intern_flat_word(bytes, &mut seen_words, &mut seen_len, s, e)?;
+                            let (loc0_begin, loc0_len) = loc_of(ws, we)?;
+                            if loc1_len > 0 && loc0_len == 0 {
+                                return None;
+                            }
+                            if loc0_len > 0 {
+                                min_b = min_b.min(loc0_begin);
+                                max_b = max_b.max(loc0_begin);
+                            }
+                            let pb = (base_tick + r * u32::from(len) + k as u32) as u16;
+                            raw_steps[step_len] = rustel_core::TickStep {
+                                part_begin: pb,
+                                part_end: pb + 1,
+                                value: value_idx,
+                                loc0_begin,
+                                loc0_len,
+                                loc1_begin,
+                                loc1_len,
+                            };
+                            step_len += 1;
+                        }
+                    }
+                    if step_len == 0 {
+                        continue;
+                    }
+                    let base = if min_b == u32::MAX { 0 } else { min_b };
+                    if base >= (1 << 31) || (min_b != u32::MAX && max_b - base >= (1 << 22)) {
+                        return None;
+                    }
+                    let layer_values: std::sync::Arc<[Value]> =
+                        collect_flat_values(src, &seen_words[..seen_len]);
+                    let ticks = std::num::NonZeroU32::new(ticks_u32)?;
+                    if !builder.push_cut_ticks(
+                        period,
+                        ticks,
+                        layer_values,
+                        true,
+                        &raw_steps[..step_len],
+                        &[],
+                    ) {
+                        return None;
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        return match own_builder {
+            Some(b) => Some(b.finish()?.with_steps(steps_meta)),
+            None => Some(silence()),
+        };
     }
     let total_weight: u32 = if any_weight {
         let mut sum = 0u32;
         for &item in &items[..count] {
             let w = match item {
-                FlatItem::Word { weight, .. } => u32::from(weight),
+                FlatItem::Word { weight, .. } | FlatItem::Chord { weight, .. } => u32::from(weight),
                 _ => 1,
             };
             sum = sum.checked_add(w)?;
@@ -4768,14 +5679,23 @@ fn flat_sequence_core(
             silence().with_steps(steps_meta)
         });
     }
-    // Plain flat sequence or plain `<a b ...>` (optionally with `@N` weights)
-    // and no `*N` / `/N` suffix, inner `<...>`, or `[...]`.
+    let all_word_or_chord = !any_group
+        || items[..count]
+            .iter()
+            .all(|it| matches!(it, FlatItem::Word { .. } | FlatItem::Chord { .. }));
+    // Plain flat sequence, weighted sequence/chords, or `<a b ...>` (optionally
+    // with `@N` weights and outer `*N`/`/N` rate suffix).
     if !any_fast
         && !any_slow
         && !any_inner_alt
-        && !any_group
-        && matches!(alt_suffix, RateSuffix::None)
+        && ((all_word_or_chord
+            && matches!(alt_suffix, RateSuffix::None)
+            && (!any_group || (!is_alt && any_weight)))
+            || (!any_group && is_alt && any_weight))
     {
+        if sounding > 64 {
+            return None;
+        }
         let mut seen_small;
         let mut seen_large;
         let seen_words: &mut [(u16, u16, u32)] = if sounding <= 16 {
@@ -4801,30 +5721,68 @@ fn flat_sequence_core(
         let mut max_len = 0u16;
         let mut cursor = 0u32;
         for &item in &items[..count] {
-            let FlatItem::Word {
-                start, end, weight, ..
-            } = item
-            else {
-                unreachable!()
-            };
-            let pb = cursor;
-            let pe = pb + u32::from(weight);
-            cursor = pe;
-            let s = usize::from(start);
-            let e = usize::from(end);
-            if e - s == 1 && matches!(bytes[s], b'~' | b'-') {
-                continue;
+            match item {
+                FlatItem::Word {
+                    start, end, weight, ..
+                } => {
+                    let pb = cursor;
+                    let pe = pb + u32::from(weight);
+                    cursor = pe;
+                    let s = usize::from(start);
+                    let e = usize::from(end);
+                    if e - s == 1 && matches!(bytes[s], b'~' | b'-') {
+                        continue;
+                    }
+                    let value_idx = intern_flat_word(bytes, seen_words, &mut seen_len, s, e)?;
+                    let (loc_begin, loc_len) = loc_of(start, end)?;
+                    if loc_len > 0 {
+                        min_begin = min_begin.min(loc_begin);
+                        max_begin = max_begin.max(loc_begin);
+                        max_len = max_len.max(loc_len);
+                    }
+                    raw_steps[step_len] = (pb as u16, pe as u16, value_idx, loc_begin, loc_len);
+                    step_len += 1;
+                }
+                FlatItem::Chord {
+                    first, len, weight, ..
+                } => {
+                    let pb = cursor;
+                    let pe = pb + u32::from(weight);
+                    cursor = pe;
+                    for k in 0..usize::from(len) {
+                        let (start, end) = alt_words[usize::from(first) + k];
+                        let s = usize::from(start);
+                        let e = usize::from(end);
+                        if e - s == 1 && matches!(bytes[s], b'~' | b'-') {
+                            continue;
+                        }
+                        let value_idx = intern_flat_word(bytes, seen_words, &mut seen_len, s, e)?;
+                        let (loc_begin, loc_len) = loc_of(start, end)?;
+                        if loc_len > 0 {
+                            min_begin = min_begin.min(loc_begin);
+                            max_begin = max_begin.max(loc_begin);
+                            max_len = max_len.max(loc_len);
+                        }
+                        raw_steps[step_len] = (pb as u16, pe as u16, value_idx, loc_begin, loc_len);
+                        step_len += 1;
+                    }
+                }
+                _ => unreachable!(),
             }
-            let value_idx = intern_flat_word(bytes, seen_words, &mut seen_len, s, e)?;
-            let (loc_begin, loc_len) = loc_of(start, end)?;
-            if loc_len > 0 {
-                min_begin = min_begin.min(loc_begin);
-                max_begin = max_begin.max(loc_begin);
-                max_len = max_len.max(loc_len);
-            }
-            raw_steps[step_len] = (pb as u16, pe as u16, value_idx, loc_begin, loc_len);
-            step_len += 1;
         }
+        let (loc1_begin, loc1_len) = match alt_suffix {
+            RateSuffix::Fast(_, rs, re) | RateSuffix::Slow(_, rs, re) => {
+                let (lb, ll) = loc_of(rs, re)?;
+                if ll == 0 {
+                    return None;
+                }
+                min_begin = min_begin.min(lb);
+                max_begin = max_begin.max(lb);
+                max_len = max_len.max(ll);
+                (lb, ll)
+            }
+            RateSuffix::None | RateSuffix::Rep(..) => (0u32, 0u16),
+        };
         let base = if min_begin == u32::MAX { 0 } else { min_begin };
         if base >= (1 << 31)
             || (min_begin != u32::MAX && max_begin - base >= (1 << 22))
@@ -4832,10 +5790,85 @@ fn flat_sequence_core(
         {
             return None;
         }
-        let layer_values: std::sync::Arc<[Value]> = seen_words[..seen_len]
-            .iter()
-            .map(|&(ws, we, _)| flat_atom_value(&src[usize::from(ws)..usize::from(we)]))
-            .collect();
+        let layer_values: std::sync::Arc<[Value]> =
+            collect_flat_values(src, &seen_words[..seen_len]);
+        if any_weight && is_alt && !matches!(alt_suffix, RateSuffix::None) {
+            let (period, ticks, mul, fast_rate) = match alt_suffix {
+                RateSuffix::Slow(times, _, _) => {
+                    let times_u32 = u32::from(times);
+                    let p = total_weight.checked_mul(times_u32)?;
+                    if p > u32::from(u16::MAX) {
+                        return None;
+                    }
+                    (
+                        Fraction::int(i128::from(p)),
+                        std::num::NonZeroU32::new(1).expect("non-zero"),
+                        times_u32,
+                        0u32,
+                    )
+                }
+                RateSuffix::Fast(rate, _, _) => {
+                    let rate_u32 = u32::from(rate);
+                    (
+                        Fraction::checked_new(i128::from(total_weight), i128::from(rate_u32))?,
+                        std::num::NonZeroU32::new(rate_u32)?,
+                        1u32,
+                        rate_u32,
+                    )
+                }
+                RateSuffix::None | RateSuffix::Rep(..) => unreachable!(),
+            };
+            let push_one = |builder: &mut rustel_core::SequenceBuilder,
+                            pb: u16,
+                            pe: u16,
+                            value_idx: u16,
+                            loc_begin: u32,
+                            loc_len: u16|
+             -> Option<()> {
+                if loc_len == 0 {
+                    return None;
+                }
+                let spb = (u32::from(pb) * mul) as u16;
+                let spe = (u32::from(pe) * mul) as u16;
+                let step_in_cycles = if fast_rate != 0 {
+                    fast_rate.is_multiple_of(total_weight)
+                        || (total_weight.is_multiple_of(fast_rate)
+                            && u32::from(spb) / fast_rate == u32::from(spe - 1) / fast_rate)
+                } else {
+                    spe - spb <= 1
+                };
+                let step = [rustel_core::TickStep {
+                    part_begin: spb,
+                    part_end: spe,
+                    value: value_idx,
+                    loc0_begin: loc_begin,
+                    loc0_len: loc_len,
+                    loc1_begin,
+                    loc1_len,
+                }];
+                builder
+                    .push_cut_ticks(
+                        period,
+                        ticks,
+                        std::sync::Arc::clone(&layer_values),
+                        step_in_cycles,
+                        &step,
+                        &[],
+                    )
+                    .then_some(())
+            };
+            if let Some(builder) = into.as_deref_mut() {
+                for &(pb, pe, value_idx, loc_begin, loc_len) in &raw_steps[..step_len] {
+                    push_one(builder, pb, pe, value_idx, loc_begin, loc_len)?;
+                }
+                return Some(silence());
+            }
+            let mut builder = rustel_core::SequenceBuilder::with_capacity(step_len);
+            for &(pb, pe, value_idx, loc_begin, loc_len) in &raw_steps[..step_len] {
+                push_one(&mut builder, pb, pe, value_idx, loc_begin, loc_len)?;
+            }
+            return Some(builder.finish()?.with_steps(steps_meta));
+        }
         let (period, ticks) = if is_alt {
             (
                 Fraction::int(i128::from(total_weight)),
@@ -5072,12 +6105,14 @@ fn flat_sequence_core(
                         step_len += 1;
                     }
                 }
-                FlatItem::Alt { .. } => unreachable!(),
+                FlatItem::Alt { .. }
+                | FlatItem::NestedGroup { .. }
+                | FlatItem::AltNested { .. } => unreachable!(),
             }
         }
         (period, ticks, in_cycles)
     } else {
-        if !is_alt && count > 16 {
+        if !is_alt && count > 32 {
             return None;
         }
         let gcd_u32 = |mut a: u32, mut b: u32| {
@@ -5158,6 +6193,22 @@ fn flat_sequence_core(
                 }
                 FlatItem::Chord { suffix, .. } => {
                     if !matches!(suffix, RateSuffix::None) {
+                        return None;
+                    }
+                }
+                FlatItem::NestedGroup { denom, .. } => {
+                    let g = u32::from(denom);
+                    sub_ticks = (sub_ticks / gcd_u32(sub_ticks, g)).checked_mul(g)?;
+                    if sub_ticks > 256 {
+                        return None;
+                    }
+                }
+                FlatItem::AltNested { len, sub_lcm, .. } => {
+                    let p = u32::from(len);
+                    let g = u32::from(sub_lcm);
+                    period_cycles = (period_cycles / gcd_u32(period_cycles, p)).checked_mul(p)?;
+                    sub_ticks = (sub_ticks / gcd_u32(sub_ticks, g)).checked_mul(g)?;
+                    if period_cycles > 64 || sub_ticks > 256 {
                         return None;
                     }
                 }
@@ -5467,6 +6518,64 @@ fn flat_sequence_core(
                             step_len += 1;
                         }
                     }
+                    FlatItem::NestedGroup { first, len, denom } => {
+                        let w = sub_ticks / u32::from(denom);
+                        for k in 0..usize::from(len) {
+                            let (start, end, sb, se) = nested_steps_buf[usize::from(first) + k];
+                            let s = usize::from(start);
+                            let e = usize::from(end);
+                            let value_idx =
+                                intern_flat_word(bytes, &mut seen_words, &mut seen_len, s, e)?;
+                            let (loc0_begin, loc0_len) = loc_of(start, end)?;
+                            if loc0_len > 0 {
+                                min_begin = min_begin.min(loc0_begin);
+                                max_begin = max_begin.max(loc0_begin);
+                            }
+                            if step_len >= raw_steps.len() {
+                                return None;
+                            }
+                            raw_steps[step_len] = rustel_core::TickStep {
+                                part_begin: (slot_start + u32::from(sb) * w) as u16,
+                                part_end: (slot_start + u32::from(se) * w) as u16,
+                                value: value_idx,
+                                loc0_begin,
+                                loc0_len,
+                                loc1_begin: 0,
+                                loc1_len: 0,
+                            };
+                            step_len += 1;
+                        }
+                    }
+                    FlatItem::AltNested { first, len, .. } => {
+                        let (nf, nlen, sdenom) =
+                            alt_slots_buf[usize::from(first) + (t as usize) % usize::from(len)];
+                        let w = sub_ticks / u32::from(sdenom);
+                        for k in 0..usize::from(nlen) {
+                            let (start, end, sb, se) = nested_steps_buf[usize::from(nf) + k];
+                            let s = usize::from(start);
+                            let e = usize::from(end);
+                            let value_idx =
+                                intern_flat_word(bytes, &mut seen_words, &mut seen_len, s, e)?;
+                            let (loc0_begin, loc0_len) = loc_of(start, end)?;
+                            if loc0_len > 0 {
+                                min_begin = min_begin.min(loc0_begin);
+                                max_begin = max_begin.max(loc0_begin);
+                            }
+                            if step_len >= raw_steps.len() {
+                                return None;
+                            }
+                            raw_steps[step_len] = rustel_core::TickStep {
+                                part_begin: (slot_start + u32::from(sb) * w) as u16,
+                                part_end: (slot_start + u32::from(se) * w) as u16,
+                                value: value_idx,
+                                loc0_begin,
+                                loc0_len,
+                                loc1_begin: 0,
+                                loc1_len: 0,
+                            };
+                            step_len += 1;
+                        }
+                    }
                 }
             }
         }
@@ -5481,10 +6590,7 @@ fn flat_sequence_core(
     if base >= (1 << 31) || (min_begin != u32::MAX && max_begin - base >= (1 << 22)) {
         return None;
     }
-    let layer_values: std::sync::Arc<[Value]> = seen_words[..seen_len]
-        .iter()
-        .map(|&(s, e, _)| flat_atom_value(&src[usize::from(s)..usize::from(e)]))
-        .collect();
+    let layer_values: std::sync::Arc<[Value]> = collect_flat_values(src, &seen_words[..seen_len]);
     let ticks = std::num::NonZeroU32::new(ticks)?;
     if let Some(builder) = into {
         return builder
@@ -5580,13 +6686,210 @@ fn flat_euclid_core(
     };
 
     const MAX_ITEMS: usize = 16;
-    let empty_item = EuclidItem {
-        word_start: 0,
-        word_end: 0,
-        item_end: 0,
-        kind: EuclidItemKind::Word,
-    };
-    let mut items = [empty_item; MAX_ITEMS];
+    // Single slow-alternation Euclidean rhythm (`"<c2 a1 f1 g1>(5,8)"`, `"<a b c>(3,8,1)"`).
+    if bytes[pos] == b'<'
+        && let Some(rel_close) = bytes[pos + 1..limit].iter().position(|&b| b == b'>')
+    {
+        let close = pos + 1 + rel_close;
+        let peek = score_whitespace_end(bytes, close + 1).min(limit);
+        if peek < limit && bytes[peek] == b'(' {
+            let (pulses, p_start, p_end) = parse_u32(peek + 1)?;
+            let comma = score_whitespace_end(bytes, p_end).min(limit);
+            if comma >= limit || bytes[comma] != b',' {
+                return None;
+            }
+            let (steps, s_start, s_end) = parse_u32(comma + 1)?;
+            if pulses < 1 || steps < pulses || steps > 64 {
+                return None;
+            }
+            let mut after = score_whitespace_end(bytes, s_end).min(limit);
+            let (rot, r_span) = if after < limit && bytes[after] == b')' {
+                (0i32, None)
+            } else {
+                if after < limit && bytes[after] == b',' {
+                    after = score_whitespace_end(bytes, after + 1).min(limit);
+                }
+                let r_start = after;
+                let neg = after < limit && bytes[after] == b'-';
+                if neg {
+                    after += 1;
+                }
+                let mut r_end = after;
+                let mut r_val = 0i32;
+                while r_end < limit && bytes[r_end].is_ascii_digit() {
+                    r_val = r_val
+                        .checked_mul(10)?
+                        .checked_add(i32::from(bytes[r_end] - b'0'))?;
+                    r_end += 1;
+                }
+                if r_end == after || r_val > 64 {
+                    return None;
+                }
+                after = score_whitespace_end(bytes, r_end).min(limit);
+                if after >= limit || bytes[after] != b')' {
+                    return None;
+                }
+                (if neg { -r_val } else { r_val }, Some((r_start, r_end)))
+            };
+            if after + 1 != limit {
+                return None;
+            }
+            let mut inner_pos = score_whitespace_end(bytes, pos + 1);
+            let mut inner_limit = close;
+            while inner_limit > inner_pos
+                && matches!(bytes[inner_limit - 1], b' ' | b'\t' | b'\r' | b'\n')
+            {
+                inner_limit -= 1;
+            }
+            if inner_pos >= inner_limit || bytes[inner_pos] == b'^' {
+                return None;
+            }
+            let mut words = [(0usize, 0usize); MAX_ITEMS];
+            let mut word_len = 0usize;
+            while inner_pos < inner_limit {
+                if word_len >= MAX_ITEMS {
+                    return None;
+                }
+                let ws = inner_pos;
+                let we = flat_word_end(src, bytes, ws, inner_limit)?;
+                if src[ws..we].contains(':') {
+                    return None;
+                }
+                let next_inner = score_whitespace_end(bytes, we).min(inner_limit);
+                if next_inner == we && next_inner < inner_limit {
+                    return None;
+                }
+                words[word_len] = (ws, we);
+                word_len += 1;
+                inner_pos = next_inner;
+            }
+            if word_len == 0 {
+                return None;
+            }
+            let total_ticks = (word_len as u32).checked_mul(steps)?;
+            if total_ticks > u32::from(u16::MAX) {
+                return None;
+            }
+            let ticks_nz = std::num::NonZeroU32::new(steps)?;
+            let mut mask_buf = [0u8; 64];
+            let mask_len = rustel_core::euclid::euclid_rot_into(
+                pulses as i32,
+                steps as usize,
+                rot as isize,
+                &mut mask_buf,
+            )
+            .ok()?;
+            let mut raw_steps = [(0u16, 0u16, 0u16, 0u8); 64];
+            let mut step_len = 0usize;
+            let mut loc_buf = [[(0usize, 0usize); 4]; MAX_ITEMS];
+            let mut loc_lens = [0usize; MAX_ITEMS];
+            let mut seen_words = [(0usize, 0usize); MAX_ITEMS];
+            let mut seen_len = 0usize;
+            let p_place = leaf_place(
+                src,
+                offset,
+                &Span {
+                    start: p_start,
+                    end: p_end,
+                },
+            );
+            let s_place = leaf_place(
+                src,
+                offset,
+                &Span {
+                    start: s_start,
+                    end: s_end,
+                },
+            );
+            let r_place =
+                r_span.map(|(rs, re)| leaf_place(src, offset, &Span { start: rs, end: re }));
+            for (c, &(ws, we)) in words[..word_len].iter().enumerate() {
+                let word = &src[ws..we];
+                if matches!(word, "~" | "-") {
+                    continue;
+                }
+                let val_idx = match seen_words[..seen_len]
+                    .iter()
+                    .position(|&(s, e)| &src[s..e] == word)
+                {
+                    Some(existing) => existing as u16,
+                    None => {
+                        let idx = seen_len as u16;
+                        seen_words[seen_len] = (ws, we);
+                        seen_len += 1;
+                        idx
+                    }
+                };
+                loc_buf[c][0] = leaf_place(src, offset, &Span { start: ws, end: we });
+                loc_buf[c][1] = p_place;
+                loc_buf[c][2] = s_place;
+                loc_lens[c] = if let Some(rp) = r_place {
+                    loc_buf[c][3] = rp;
+                    4
+                } else {
+                    3
+                };
+                let cycle_base = (c as u32) * steps;
+                for (i, &set) in mask_buf[..mask_len].iter().enumerate() {
+                    if set == 0 {
+                        continue;
+                    }
+                    if step_len >= raw_steps.len() {
+                        return None;
+                    }
+                    let b = cycle_base + i as u32;
+                    raw_steps[step_len] = (b as u16, (b + 1) as u16, val_idx, c as u8);
+                    step_len += 1;
+                }
+            }
+            if step_len == 0 {
+                return Some(if into.is_some() {
+                    silence()
+                } else {
+                    silence().with_steps(Some(Fraction::ONE))
+                });
+            }
+            let layer_values: std::sync::Arc<[Value]> = if seen_len == 1 {
+                rustel_core::arc_single_value(flat_atom_value(
+                    &src[seen_words[0].0..seen_words[0].1],
+                ))
+            } else {
+                seen_words[..seen_len]
+                    .iter()
+                    .map(|&(s, e)| flat_atom_value(&src[s..e]))
+                    .collect()
+            };
+            let mut loc_slices: [&[(usize, usize)]; MAX_ITEMS] = [&[]; MAX_ITEMS];
+            for idx in 0..word_len {
+                loc_slices[idx] = &loc_buf[idx][..loc_lens[idx]];
+            }
+            let period = Fraction::int(word_len as i128);
+            if let Some(builder) = into {
+                if !builder.push_indexed_ticks_plain(
+                    period,
+                    ticks_nz,
+                    layer_values,
+                    true,
+                    &raw_steps[..step_len],
+                    &loc_slices[..word_len],
+                ) {
+                    return None;
+                }
+                return Some(silence());
+            }
+            let pattern = rustel_core::sequence_of_indexed_ticks_plain(
+                period,
+                ticks_nz,
+                layer_values,
+                true,
+                &raw_steps[..step_len],
+                &loc_slices[..word_len],
+            )?;
+            return Some(pattern.with_steps(Some(Fraction::ONE)));
+        }
+        return None;
+    }
+    let mut items = [const { std::mem::MaybeUninit::<EuclidItem>::uninit() }; MAX_ITEMS];
     let mut item_len = 0usize;
     let mut has_euclid = false;
     let mut sub_ticks = 1u32;
@@ -5694,12 +6997,12 @@ fn flat_euclid_core(
         if sub_ticks > 256 {
             return None;
         }
-        items[item_len] = EuclidItem {
+        items[item_len].write(EuclidItem {
             word_start,
             word_end,
             item_end,
             kind,
-        };
+        });
         item_len += 1;
         pos = score_whitespace_end(bytes, cur).min(limit);
     }
@@ -5713,15 +7016,17 @@ fn flat_euclid_core(
         return None;
     }
     let steps_meta = Some(Fraction::int(item_len as i128));
-    let mut raw_steps = [(0u16, 0u16, 0u16, 0u8); 64];
+    let mut raw_steps = [const { std::mem::MaybeUninit::<(u16, u16, u16, u8)>::uninit() }; 64];
     let mut step_len = 0usize;
-    let mut loc_buf = [[(0usize, 0usize); 4]; MAX_ITEMS];
+    let mut loc_buf = [[const { std::mem::MaybeUninit::<(usize, usize)>::uninit() }; 4]; MAX_ITEMS];
     let mut loc_lens = [0usize; MAX_ITEMS];
     let mut seen_words = [(0usize, 0usize); MAX_ITEMS];
     let mut seen_len = 0usize;
     let mut mask_buf = [0u8; 64];
 
-    for (item_idx, item) in items[..item_len].iter().enumerate() {
+    for (item_idx, item_slot) in items[..item_len].iter().enumerate() {
+        // SAFETY: `0..item_len` were initialized in the parse loop above.
+        let item = unsafe { item_slot.assume_init_ref() };
         let word = &src[item.word_start..item.word_end];
         if matches!(word, "~" | "-") {
             continue;
@@ -5757,14 +7062,14 @@ fn flat_euclid_core(
                 if step_len >= raw_steps.len() {
                     return None;
                 }
-                loc_buf[item_idx][0] = word_place;
+                loc_buf[item_idx][0].write(word_place);
                 loc_lens[item_idx] = 1;
-                raw_steps[step_len] = (
+                raw_steps[step_len].write((
                     slot_base as u16,
                     (slot_base + sub_ticks) as u16,
                     val_idx,
                     item_idx as u8,
-                );
+                ));
                 step_len += 1;
             }
             EuclidItemKind::Fast(k, ks, ke) => {
@@ -5772,12 +7077,12 @@ fn flat_euclid_core(
                 if step_len + (k as usize) > raw_steps.len() {
                     return None;
                 }
-                loc_buf[item_idx][0] = word_place;
-                loc_buf[item_idx][1] = leaf_place(src, offset, &Span { start: ks, end: ke });
+                loc_buf[item_idx][0].write(word_place);
+                loc_buf[item_idx][1].write(leaf_place(src, offset, &Span { start: ks, end: ke }));
                 loc_lens[item_idx] = 2;
                 for r in 0..k {
                     let b = slot_base + r * w;
-                    raw_steps[step_len] = (b as u16, (b + w) as u16, val_idx, item_idx as u8);
+                    raw_steps[step_len].write((b as u16, (b + w) as u16, val_idx, item_idx as u8));
                     step_len += 1;
                 }
             }
@@ -5797,25 +7102,29 @@ fn flat_euclid_core(
                 )
                 .ok()?;
                 let w = sub_ticks / steps;
-                loc_buf[item_idx][0] = word_place;
-                loc_buf[item_idx][1] = leaf_place(
+                loc_buf[item_idx][0].write(word_place);
+                loc_buf[item_idx][1].write(leaf_place(
                     src,
                     offset,
                     &Span {
                         start: p_span.0,
                         end: p_span.1,
                     },
-                );
-                loc_buf[item_idx][2] = leaf_place(
+                ));
+                loc_buf[item_idx][2].write(leaf_place(
                     src,
                     offset,
                     &Span {
                         start: s_span.0,
                         end: s_span.1,
                     },
-                );
+                ));
                 loc_lens[item_idx] = if let Some((rs, re)) = r_span {
-                    loc_buf[item_idx][3] = leaf_place(src, offset, &Span { start: rs, end: re });
+                    loc_buf[item_idx][3].write(leaf_place(
+                        src,
+                        offset,
+                        &Span { start: rs, end: re },
+                    ));
                     4
                 } else {
                     3
@@ -5828,7 +7137,7 @@ fn flat_euclid_core(
                         return None;
                     }
                     let b = slot_base + (i as u32) * w;
-                    raw_steps[step_len] = (b as u16, (b + w) as u16, val_idx, item_idx as u8);
+                    raw_steps[step_len].write((b as u16, (b + w) as u16, val_idx, item_idx as u8));
                     step_len += 1;
                 }
             }
@@ -5850,9 +7159,18 @@ fn flat_euclid_core(
             .map(|&(s, e)| flat_atom_value(&src[s..e]))
             .collect()
     };
+    // SAFETY: `0..step_len` in `raw_steps` and `0..loc_lens[idx]` in `loc_buf[idx]` were initialized above.
+    let raw_steps_init = unsafe {
+        std::slice::from_raw_parts(raw_steps.as_ptr().cast::<(u16, u16, u16, u8)>(), step_len)
+    };
     let mut loc_slices: [&[(usize, usize)]; MAX_ITEMS] = [&[]; MAX_ITEMS];
     for idx in 0..item_len {
-        loc_slices[idx] = &loc_buf[idx][..loc_lens[idx]];
+        loc_slices[idx] = unsafe {
+            std::slice::from_raw_parts(
+                loc_buf[idx].as_ptr().cast::<(usize, usize)>(),
+                loc_lens[idx],
+            )
+        };
     }
     if let Some(builder) = into {
         if !builder.push_indexed_ticks_plain(
@@ -5860,7 +7178,7 @@ fn flat_euclid_core(
             ticks_nz,
             layer_values,
             true,
-            &raw_steps[..step_len],
+            raw_steps_init,
             &loc_slices[..item_len],
         ) {
             return None;
@@ -5872,7 +7190,7 @@ fn flat_euclid_core(
         ticks_nz,
         layer_values,
         true,
-        &raw_steps[..step_len],
+        raw_steps_init,
         &loc_slices[..item_len],
     )?;
     Some(pattern.with_steps(steps_meta))
@@ -6098,6 +7416,21 @@ fn try_flat_stack(src: &str, offset: usize) -> Option<Option<Pattern>> {
         trimmed[idx] = (ts, te);
     }
 
+    // Fast path when every lane is a plain flat word sequence (e.g.
+    // `"0 -5 -7 -12, 0 -5 -7 -5, -12 -17 -12 -5, 0 -5 0 7"`): share one
+    // `Arc<[Value]>` across all lanes, saving `lane_count - 1` value-slice
+    // allocations and unlocking single-pass `all_same_values` scale renoting.
+    if lane_count >= 2
+        && src.len() <= usize::from(u16::MAX)
+        && (0..lane_count).all(|idx| {
+            (lane_mask[idx] & (CLS_COMMA | CLS_PAREN | CLS_BRACKET | CLS_MODIFIER | CLS_PLUS)) == 0
+                && bytes[trimmed[idx].0] != b'<'
+        })
+        && let Some(pat) = try_flat_stack_all_plain(src, bytes, offset, &trimmed[..lane_count])
+    {
+        return Some(Some(pat));
+    }
+
     let mut builder = rustel_core::SequenceBuilder::with_capacity(lane_count);
     for idx in 0..lane_count {
         let (ts, te) = trimmed[idx];
@@ -6131,6 +7464,769 @@ fn try_flat_stack(src: &str, offset: usize) -> Option<Option<Pattern>> {
     ))
 }
 
+/// Shared-values fast path for multi-lane plain flat stacks (every lane is
+/// whitespace-separated plain words with no `<...>`, brackets, modifiers, or
+/// colons). Emits all lanes sharing a single `Arc<[Value]>`.
+fn try_flat_stack_all_plain(
+    src: &str,
+    bytes: &[u8],
+    offset: usize,
+    lanes: &[(usize, usize)],
+) -> Option<Pattern> {
+    let mut seen_words: [(u16, u16, u32); 64] = [(0, 0, 0); 64];
+    let mut seen_len = 0usize;
+    let mut all_steps: [(u16, u16, u16, u32, u16); 128] = [(0, 0, 0, 0, 0); 128];
+    let mut step_len = 0usize;
+    let mut lane_meta: [(usize, usize, u32); 8] = [(0, 0, 0); 8];
+    let mut non_empty_lanes = 0usize;
+    for (idx, &(ts, te)) in lanes.iter().enumerate() {
+        if te - ts == 1 && matches!(bytes[ts], b'~' | b'-') {
+            lane_meta[idx] = (step_len, step_len, 0);
+            continue;
+        }
+        let lane_start = step_len;
+        let mut pos = ts;
+        let mut count = 0usize;
+        let mut min_begin = u32::MAX;
+        let mut max_begin = 0u32;
+        while pos < te {
+            if bytes[pos] == b'^' {
+                return None;
+            }
+            let s = pos;
+            let e = flat_word_end(src, bytes, s, te)?;
+            let next = score_whitespace_end(bytes, e).min(te);
+            if next == e && next < te {
+                return None;
+            }
+            if !(e - s == 1 && matches!(bytes[s], b'~' | b'-')) {
+                if step_len >= all_steps.len() {
+                    return None;
+                }
+                let val_idx = intern_flat_word(bytes, &mut seen_words, &mut seen_len, s, e)?;
+                let (lb, le) = leaf_place(src, offset, &Span { start: s, end: e });
+                let loc_begin = u32::try_from(lb).ok()?;
+                let loc_len = u16::try_from(le.checked_sub(lb)?).ok()?;
+                if loc_len >= 255 {
+                    return None;
+                }
+                if loc_len > 0 {
+                    min_begin = min_begin.min(loc_begin);
+                    max_begin = max_begin.max(loc_begin);
+                }
+                all_steps[step_len] = (
+                    count as u16,
+                    (count + 1) as u16,
+                    val_idx,
+                    loc_begin,
+                    loc_len,
+                );
+                step_len += 1;
+            }
+            count += 1;
+            if count > 64 {
+                return None;
+            }
+            pos = next;
+        }
+        if count == 0 {
+            return None;
+        }
+        if step_len > lane_start {
+            let base = if min_begin == u32::MAX { 0 } else { min_begin };
+            if base >= (1 << 31) || (min_begin != u32::MAX && max_begin - base >= (1 << 22)) {
+                return None;
+            }
+            non_empty_lanes += 1;
+        }
+        lane_meta[idx] = (lane_start, step_len, count as u32);
+    }
+    if non_empty_lanes == 0 {
+        return Some(silence().with_steps(Some(Fraction::ONE)));
+    }
+    let layer_values: std::sync::Arc<[Value]> = if seen_len == 1 {
+        let (s, e, _) = seen_words[0];
+        rustel_core::arc_single_value(flat_atom_value(&src[usize::from(s)..usize::from(e)]))
+    } else {
+        seen_words[..seen_len]
+            .iter()
+            .map(|&(s, e, _)| flat_atom_value(&src[usize::from(s)..usize::from(e)]))
+            .collect()
+    };
+    let mut builder = rustel_core::SequenceBuilder::with_capacity(non_empty_lanes);
+    for &(rs, re, count) in &lane_meta[..lanes.len()] {
+        if rs == re {
+            continue;
+        }
+        let ticks = std::num::NonZeroU32::new(count)?;
+        if !builder.push_ticks_plain(
+            Fraction::ONE,
+            ticks,
+            std::sync::Arc::clone(&layer_values),
+            true,
+            &all_steps[rs..re],
+        ) {
+            return None;
+        }
+    }
+    Some(
+        builder
+            .finish()
+            .unwrap_or_else(silence)
+            .with_steps(Some(Fraction::ONE)),
+    )
+}
+
+/// Fast path for sequences of `<...>` slow alternations where at least one
+/// alternation contains comma-separated parallel lanes (e.g.
+/// `"<0 -2 -5 -7 ~ 3 0 -2, 0 3 7 3><0 5 7>"`), emitting one plain tick layer
+/// per lane directly into a single `SequenceBuilder`.
+fn flat_stacked_alts(src: &str, offset: usize) -> Option<Pattern> {
+    if !src.is_ascii() || src.len() > usize::from(u16::MAX) {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    let mut pos = score_whitespace_end(bytes, 0);
+    let mut limit = bytes.len();
+    while limit > pos && matches!(bytes[limit - 1], b' ' | b'\t' | b'\r' | b'\n') {
+        limit -= 1;
+    }
+    if pos >= limit || bytes[pos] != b'<' || bytes[limit - 1] != b'>' {
+        return None;
+    }
+    // Parse 2..=8 `<...>` slots; each slot contains 1..=8 comma-separated lanes.
+    let mut slots: [(usize, usize); 8] = [(0, 0); 8];
+    let mut slot_count = 0usize;
+    let mut total_lanes = 0usize;
+    let mut any_comma = false;
+    while pos < limit {
+        if bytes[pos] != b'<' || slot_count >= slots.len() {
+            return None;
+        }
+        let close = bytes[pos + 1..limit].iter().position(|&b| b == b'>')? + pos + 1;
+        let inner = &bytes[pos + 1..close];
+        if inner.iter().any(|&b| {
+            matches!(
+                b,
+                b'<' | b'[' | b']' | b'^' | b':' | b'*' | b'/' | b'!' | b'@'
+            )
+        }) {
+            return None;
+        }
+        let commas = inner.iter().filter(|&&b| b == b',').count();
+        if commas > 0 {
+            any_comma = true;
+        }
+        if commas + 1 > 8 {
+            return None;
+        }
+        total_lanes += commas + 1;
+        slots[slot_count] = (pos + 1, close);
+        slot_count += 1;
+        pos = score_whitespace_end(bytes, close + 1).min(limit);
+    }
+    if slot_count < 2 || !any_comma || total_lanes > 16 {
+        return None;
+    }
+    let m = slot_count as u32;
+    let ticks = std::num::NonZeroU32::new(m)?;
+    let mut words = [(0u16, 0u16); 64];
+    let mut seen_words = [(0u16, 0u16, 0u32); 64];
+    let mut seen_len = 0usize;
+    let mut all_steps = [(0u16, u16::default(), 0u16, 0u32, 0u16); 128];
+    let mut total_steps = 0usize;
+    let mut lane_ranges = [(0usize, 0usize, 0usize); 16];
+    let mut lane_count = 0usize;
+    for (slot_idx, &(inner_start, inner_end)) in slots[..slot_count].iter().enumerate() {
+        let mut lane_start = inner_start;
+        loop {
+            let lane_end = bytes[lane_start..inner_end]
+                .iter()
+                .position(|&b| b == b',')
+                .map_or(inner_end, |rel| lane_start + rel);
+            let mut wp = score_whitespace_end(bytes, lane_start).min(lane_end);
+            let mut wlim = lane_end;
+            while wlim > wp && matches!(bytes[wlim - 1], b' ' | b'\t' | b'\r' | b'\n') {
+                wlim -= 1;
+            }
+            if wp >= wlim {
+                return None;
+            }
+            let mut wcount = 0usize;
+            while wp < wlim {
+                if wcount >= words.len() {
+                    return None;
+                }
+                let s = wp;
+                let e = flat_word_end(src, bytes, s, wlim)?;
+                let next = score_whitespace_end(bytes, e).min(wlim);
+                if next == e && next < wlim {
+                    return None;
+                }
+                words[wcount] = (s as u16, e as u16);
+                wcount += 1;
+                wp = next;
+            }
+            if wcount == 0 || (wcount as u32) * m > u32::from(u16::MAX) {
+                return None;
+            }
+            let step_begin = total_steps;
+            for (t, &(ws, we)) in words[..wcount].iter().enumerate() {
+                let s = usize::from(ws);
+                let e = usize::from(we);
+                if e - s == 1 && matches!(bytes[s], b'~' | b'-') {
+                    continue;
+                }
+                if total_steps >= all_steps.len() {
+                    return None;
+                }
+                let val_idx = intern_flat_word(bytes, &mut seen_words, &mut seen_len, s, e)?;
+                let (lb, le) = leaf_place(src, offset, &Span { start: s, end: e });
+                let loc_begin = u32::try_from(lb).ok()?;
+                let loc_len = u16::try_from(le.checked_sub(lb)?).ok()?;
+                if loc_begin >= (1 << 31) || loc_len >= 255 {
+                    return None;
+                }
+                let pb = ((t as u32) * m + slot_idx as u32) as u16;
+                all_steps[total_steps] = (pb, pb + 1, val_idx, loc_begin, loc_len);
+                total_steps += 1;
+            }
+            if total_steps > step_begin {
+                lane_ranges[lane_count] = (step_begin, total_steps, wcount);
+                lane_count += 1;
+            }
+            if lane_end >= inner_end {
+                break;
+            }
+            lane_start = lane_end + 1;
+        }
+    }
+    if lane_count == 0 {
+        return Some(silence().with_steps(Some(Fraction::int(i128::from(m)))));
+    }
+    let layer_values: std::sync::Arc<[Value]> = if seen_len == 1 {
+        let (s, e, _) = seen_words[0];
+        rustel_core::arc_single_value(flat_atom_value(&src[usize::from(s)..usize::from(e)]))
+    } else {
+        seen_words[..seen_len]
+            .iter()
+            .map(|&(s, e, _)| flat_atom_value(&src[usize::from(s)..usize::from(e)]))
+            .collect()
+    };
+    let mut builder = rustel_core::SequenceBuilder::with_capacity(lane_count);
+    for &(rs, re, wcount) in &lane_ranges[..lane_count] {
+        if !builder.push_ticks_plain(
+            Fraction::int(wcount as i128),
+            ticks,
+            std::sync::Arc::clone(&layer_values),
+            true,
+            &all_steps[rs..re],
+        ) {
+            return None;
+        }
+    }
+    Some(
+        builder
+            .finish()
+            .unwrap_or_else(silence)
+            .with_steps(Some(Fraction::int(i128::from(m)))),
+    )
+}
+
+/// Fast path for large multi-cycle `< ... >` slow alternations of plain words,
+/// `[...]` groups (with optional `@weight`, inner `[a,b]` chords, or flat
+/// nested `[...]` sub-groups), and optional `!reps` cycle replication.
+///
+/// Builds compact tick layers directly with zero `Room`, `Parser`, `Ast`,
+/// `Plans`, or `Fraction` allocations.
+fn flat_alt_of_groups(src: &str, offset: usize) -> Option<Pattern> {
+    if !src.is_ascii() || src.len() > usize::from(u16::MAX) {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    let mut pos = score_whitespace_end(bytes, 0);
+    let mut limit = bytes.len();
+    while limit > pos && matches!(bytes[limit - 1], b' ' | b'\t' | b'\r' | b'\n') {
+        limit -= 1;
+    }
+    if limit <= pos + 2 || bytes[pos] != b'<' || bytes[limit - 1] != b'>' {
+        return None;
+    }
+    pos = score_whitespace_end(bytes, pos + 1);
+    limit -= 1;
+    while limit > pos && matches!(bytes[limit - 1], b' ' | b'\t' | b'\r' | b'\n') {
+        limit -= 1;
+    }
+    if pos >= limit || bytes[pos] == b'^' {
+        return None;
+    }
+    // Reject nested `<`/`>`, rate ops, colons, step-source markers, and underscore weights.
+    if bytes[pos..limit]
+        .iter()
+        .any(|&b| matches!(b, b'<' | b'>' | b'*' | b'/' | b':' | b'^' | b'_'))
+    {
+        return None;
+    }
+    let gcd_u32 = |mut a: u32, mut b: u32| -> u32 {
+        while b != 0 {
+            let r = a % b;
+            a = b;
+            b = r;
+        }
+        a
+    };
+    let lcm_u32 = |a: u32, b: u32| -> Option<u32> { (a / gcd_u32(a, b)).checked_mul(b) };
+    let parse_small_u8 = |start: usize,
+                          end_limit: usize,
+                          default_val: u8,
+                          min_v: u8,
+                          max_v: u8|
+     -> Option<(u8, usize)> {
+        let mut cur = start;
+        let mut val = 0u16;
+        while cur < end_limit && bytes[cur].is_ascii_digit() {
+            val = val
+                .checked_mul(10)?
+                .checked_add(u16::from(bytes[cur] - b'0'))?;
+            cur += 1;
+        }
+        let n = if cur == start {
+            u16::from(default_val)
+        } else {
+            val
+        };
+        if n < u16::from(min_v) || n > u16::from(max_v) {
+            return None;
+        }
+        let next = score_whitespace_end(bytes, cur).min(end_limit);
+        if next == cur && next < end_limit {
+            return None;
+        }
+        Some((n as u8, next))
+    };
+
+    #[derive(Clone, Copy)]
+    enum TopItem {
+        Word {
+            start: u16,
+            end: u16,
+            reps: u8,
+        },
+        Group {
+            start: u16,
+            end: u16,
+            reps: u8,
+            weight_sum: u16,
+        },
+    }
+    let mut top_items = [TopItem::Word {
+        start: 0,
+        end: 0,
+        reps: 1,
+    }; 64];
+    let mut top_count = 0usize;
+    let mut total_cycles = 0u32;
+    let mut ticks = 1u32;
+    let mut any_rep = false;
+
+    while pos < limit {
+        if top_count >= top_items.len() {
+            return None;
+        }
+        if bytes[pos] == b'[' {
+            // Find matching `]` allowing nested `[...]` chords or sub-groups (max depth 2).
+            let mut cur = pos + 1;
+            let mut depth = 1u8;
+            while cur < limit && depth > 0 {
+                match bytes[cur] {
+                    b'[' => {
+                        depth += 1;
+                        if depth > 2 {
+                            return None;
+                        }
+                    }
+                    b']' => depth -= 1,
+                    _ => {}
+                }
+                cur += 1;
+            }
+            if depth != 0 {
+                return None;
+            }
+            let close = cur - 1;
+            let (reps, next_pos) = if close + 1 < limit && bytes[close + 1] == b'!' {
+                any_rep = true;
+                parse_small_u8(close + 2, limit, 2, 2, 16)?
+            } else {
+                let next = score_whitespace_end(bytes, close + 1).min(limit);
+                if next == close + 1 && next < limit {
+                    return None;
+                }
+                (1u8, next)
+            };
+            // Pre-scan group elements to compute `weight_sum` and `inner_lcm`.
+            let mut gp = score_whitespace_end(bytes, pos + 1).min(close);
+            let mut glim = close;
+            while glim > gp && matches!(bytes[glim - 1], b' ' | b'\t' | b'\r' | b'\n') {
+                glim -= 1;
+            }
+            if gp >= glim {
+                return None;
+            }
+            let mut weight_sum = 0u32;
+            let mut inner_lcm = 1u32;
+            while gp < glim {
+                if bytes[gp] == b'[' {
+                    let iclose = bytes[gp + 1..glim].iter().position(|&b| b == b']')? + gp + 1;
+                    let inner_slice = &bytes[gp + 1..iclose];
+                    if inner_slice.contains(&b'[') || inner_slice.contains(&b'!') {
+                        return None;
+                    }
+                    let (w, after_inner) = if iclose + 1 < glim && bytes[iclose + 1] == b'@' {
+                        parse_small_u8(iclose + 2, glim, 2, 1, 16)?
+                    } else {
+                        let next = score_whitespace_end(bytes, iclose + 1).min(glim);
+                        if next == iclose + 1 && next < glim {
+                            return None;
+                        }
+                        (1u8, next)
+                    };
+                    if inner_slice.contains(&b',') {
+                        // Comma-separated chord `[a,b,...]`: verify plain words only.
+                        let mut cp = score_whitespace_end(bytes, gp + 1).min(iclose);
+                        let mut parts = 0usize;
+                        while cp < iclose {
+                            let ce = flat_word_end(src, bytes, cp, iclose)?;
+                            parts += 1;
+                            let after_c = score_whitespace_end(bytes, ce).min(iclose);
+                            if after_c >= iclose {
+                                break;
+                            }
+                            if bytes[after_c] != b',' {
+                                return None;
+                            }
+                            cp = score_whitespace_end(bytes, after_c + 1).min(iclose);
+                            if cp >= iclose {
+                                return None;
+                            }
+                        }
+                        if parts < 2 {
+                            return None;
+                        }
+                    } else {
+                        // Nested flat sub-group `[a b c ...]`: no weights/modifiers inside.
+                        if w != 1 || inner_slice.contains(&b'@') {
+                            return None;
+                        }
+                        let mut sp = score_whitespace_end(bytes, gp + 1).min(iclose);
+                        let mut slim = iclose;
+                        while slim > sp && matches!(bytes[slim - 1], b' ' | b'\t' | b'\r' | b'\n') {
+                            slim -= 1;
+                        }
+                        if sp >= slim {
+                            return None;
+                        }
+                        let mut sub_len = 0u32;
+                        while sp < slim {
+                            let se = flat_word_end(src, bytes, sp, slim)?;
+                            let next_s = score_whitespace_end(bytes, se).min(slim);
+                            if next_s == se && next_s < slim {
+                                return None;
+                            }
+                            sub_len += 1;
+                            sp = next_s;
+                        }
+                        if sub_len == 0 || sub_len > 32 {
+                            return None;
+                        }
+                        inner_lcm = lcm_u32(inner_lcm, sub_len)?;
+                        if inner_lcm > 64 {
+                            return None;
+                        }
+                    }
+                    weight_sum = weight_sum.checked_add(u32::from(w))?;
+                    gp = after_inner;
+                } else {
+                    let we = flat_word_end(src, bytes, gp, glim)?;
+                    let (w, after_w) = if we < glim && bytes[we] == b'@' {
+                        parse_small_u8(we + 1, glim, 2, 1, 16)?
+                    } else {
+                        let next = score_whitespace_end(bytes, we).min(glim);
+                        if next == we && next < glim {
+                            return None;
+                        }
+                        (1u8, next)
+                    };
+                    weight_sum = weight_sum.checked_add(u32::from(w))?;
+                    gp = after_w;
+                }
+            }
+            if weight_sum == 0 || weight_sum > 64 {
+                return None;
+            }
+            let item_ticks = weight_sum.checked_mul(inner_lcm)?;
+            ticks = lcm_u32(ticks, item_ticks)?;
+            if ticks > 256 {
+                return None;
+            }
+            top_items[top_count] = TopItem::Group {
+                start: (pos + 1) as u16,
+                end: close as u16,
+                reps,
+                weight_sum: weight_sum as u16,
+            };
+            top_count += 1;
+            total_cycles = total_cycles.checked_add(u32::from(reps))?;
+            pos = next_pos;
+        } else {
+            let we = flat_word_end(src, bytes, pos, limit)?;
+            let (reps, next_pos) = if we < limit && bytes[we] == b'!' {
+                any_rep = true;
+                parse_small_u8(we + 1, limit, 2, 2, 16)?
+            } else {
+                let next = score_whitespace_end(bytes, we).min(limit);
+                if next == we && next < limit {
+                    return None;
+                }
+                (1u8, next)
+            };
+            top_items[top_count] = TopItem::Word {
+                start: pos as u16,
+                end: we as u16,
+                reps,
+            };
+            top_count += 1;
+            total_cycles = total_cycles.checked_add(u32::from(reps))?;
+            pos = next_pos;
+        }
+    }
+    if top_count == 0 || total_cycles == 0 || total_cycles > 64 {
+        return None;
+    }
+    // Single item `<X!N>` repeats a 1-cycle group identically every cycle.
+    let single_rep = top_count == 1 && any_rep;
+    let effective_cycles = if single_rep { 1u32 } else { total_cycles };
+    if effective_cycles.checked_mul(ticks)? > u32::from(u16::MAX) {
+        return None;
+    }
+
+    let mut seen_words = [(0u16, 0u16, 0u32); 64];
+    let mut seen_len = 0usize;
+    let mut all_steps: Vec<(u16, u16, u16, u32, u16)> =
+        Vec::with_capacity((top_count * 16).min(256));
+    let mut layer_ranges: [(usize, usize); 64] = [(0, 0); 64];
+    let mut layer_count = 0usize;
+    let mut cycle_cursor = 0u32;
+
+    let push_word_step = |s: usize,
+                          e: usize,
+                          pb: u16,
+                          pe: u16,
+                          seen_words: &mut [(u16, u16, u32); 64],
+                          seen_len: &mut usize,
+                          steps: &mut Vec<(u16, u16, u16, u32, u16)>|
+     -> Option<()> {
+        if e - s == 1 && matches!(bytes[s], b'~' | b'-') {
+            return Some(());
+        }
+        if steps.len() >= 1024 {
+            return None;
+        }
+        let val_idx = intern_flat_word(bytes, seen_words, seen_len, s, e)?;
+        let (lb, le) = leaf_place(src, offset, &Span { start: s, end: e });
+        let loc_begin = u32::try_from(lb).ok()?;
+        let loc_len = u16::try_from(le.checked_sub(lb)?).ok()?;
+        if loc_begin >= (1 << 31) || loc_len >= 255 {
+            return None;
+        }
+        steps.push((pb, pe, val_idx, loc_begin, loc_len));
+        Some(())
+    };
+
+    for &item in &top_items[..top_count] {
+        let range_start = all_steps.len();
+        match item {
+            TopItem::Word { start, end, reps } => {
+                let s = usize::from(start);
+                let e = usize::from(end);
+                let r_count = if single_rep { 1u32 } else { u32::from(reps) };
+                for r in 0..r_count {
+                    let cb = (cycle_cursor + r) * ticks;
+                    push_word_step(
+                        s,
+                        e,
+                        cb as u16,
+                        (cb + ticks) as u16,
+                        &mut seen_words,
+                        &mut seen_len,
+                        &mut all_steps,
+                    )?;
+                }
+                cycle_cursor += r_count;
+            }
+            TopItem::Group {
+                start,
+                end,
+                reps,
+                weight_sum,
+                ..
+            } => {
+                let gstart = usize::from(start);
+                let gend = usize::from(end);
+                let r_count = if single_rep { 1u32 } else { u32::from(reps) };
+                let slot_unit = ticks / u32::from(weight_sum);
+                // Emit repetition 0 from source, then copy-shift for `reps > 1`.
+                let rep0_start = all_steps.len();
+                let mut gp = score_whitespace_end(bytes, gstart).min(gend);
+                let mut glim = gend;
+                while glim > gp && matches!(bytes[glim - 1], b' ' | b'\t' | b'\r' | b'\n') {
+                    glim -= 1;
+                }
+                let cb0 = cycle_cursor * ticks;
+                let mut w_cur = 0u32;
+                while gp < glim {
+                    if bytes[gp] == b'[' {
+                        let iclose = bytes[gp + 1..glim].iter().position(|&b| b == b']')? + gp + 1;
+                        let (w, after_inner) = if iclose + 1 < glim && bytes[iclose + 1] == b'@' {
+                            parse_small_u8(iclose + 2, glim, 2, 1, 16)?
+                        } else {
+                            (1u8, score_whitespace_end(bytes, iclose + 1).min(glim))
+                        };
+                        let el_b = cb0 + w_cur * slot_unit;
+                        let el_e = el_b + u32::from(w) * slot_unit;
+                        if bytes[gp + 1..iclose].contains(&b',') {
+                            let mut cp = score_whitespace_end(bytes, gp + 1).min(iclose);
+                            while cp < iclose {
+                                let ce = flat_word_end(src, bytes, cp, iclose)?;
+                                push_word_step(
+                                    cp,
+                                    ce,
+                                    el_b as u16,
+                                    el_e as u16,
+                                    &mut seen_words,
+                                    &mut seen_len,
+                                    &mut all_steps,
+                                )?;
+                                let after_c = score_whitespace_end(bytes, ce).min(iclose);
+                                if after_c >= iclose {
+                                    break;
+                                }
+                                cp = score_whitespace_end(bytes, after_c + 1).min(iclose);
+                            }
+                        } else {
+                            let mut sp = score_whitespace_end(bytes, gp + 1).min(iclose);
+                            let mut slim = iclose;
+                            while slim > sp
+                                && matches!(bytes[slim - 1], b' ' | b'\t' | b'\r' | b'\n')
+                            {
+                                slim -= 1;
+                            }
+                            let mut sub_spans = [(0usize, 0usize); 32];
+                            let mut sub_len = 0usize;
+                            while sp < slim {
+                                let se = flat_word_end(src, bytes, sp, slim)?;
+                                sub_spans[sub_len] = (sp, se);
+                                sub_len += 1;
+                                sp = score_whitespace_end(bytes, se).min(slim);
+                            }
+                            let sub_w = (el_e - el_b) / (sub_len as u32);
+                            for (k, &(ss, se)) in sub_spans[..sub_len].iter().enumerate() {
+                                let pb = el_b + (k as u32) * sub_w;
+                                push_word_step(
+                                    ss,
+                                    se,
+                                    pb as u16,
+                                    (pb + sub_w) as u16,
+                                    &mut seen_words,
+                                    &mut seen_len,
+                                    &mut all_steps,
+                                )?;
+                            }
+                        }
+                        w_cur += u32::from(w);
+                        gp = after_inner;
+                    } else {
+                        let we = flat_word_end(src, bytes, gp, glim)?;
+                        let (w, after_w) = if we < glim && bytes[we] == b'@' {
+                            parse_small_u8(we + 1, glim, 2, 1, 16)?
+                        } else {
+                            (1u8, score_whitespace_end(bytes, we).min(glim))
+                        };
+                        let el_b = cb0 + w_cur * slot_unit;
+                        let el_e = el_b + u32::from(w) * slot_unit;
+                        push_word_step(
+                            gp,
+                            we,
+                            el_b as u16,
+                            el_e as u16,
+                            &mut seen_words,
+                            &mut seen_len,
+                            &mut all_steps,
+                        )?;
+                        w_cur += u32::from(w);
+                        gp = after_w;
+                    }
+                }
+                let rep0_end = all_steps.len();
+                let rep0_len = rep0_end - rep0_start;
+                if r_count > 1 && rep0_len > 0 {
+                    let extra = rep0_len * (r_count as usize - 1);
+                    if all_steps.len() + extra > 1024 {
+                        return None;
+                    }
+                    all_steps.reserve(extra);
+                    for r in 1..r_count {
+                        let shift = (r * ticks) as u16;
+                        for idx in rep0_start..rep0_end {
+                            let (pb, pe, vi, lb, ll) = all_steps[idx];
+                            all_steps.push((pb + shift, pe + shift, vi, lb, ll));
+                        }
+                    }
+                }
+                cycle_cursor += r_count;
+            }
+        }
+        let range_end = all_steps.len();
+        if range_end > range_start {
+            layer_ranges[layer_count] = (range_start, range_end);
+            layer_count += 1;
+        }
+    }
+
+    if all_steps.is_empty() {
+        return Some(silence().with_steps(Some(Fraction::ONE)));
+    }
+    let layer_values: std::sync::Arc<[Value]> = if seen_len == 1 {
+        let (s, e, _) = seen_words[0];
+        rustel_core::arc_single_value(flat_atom_value(&src[usize::from(s)..usize::from(e)]))
+    } else {
+        seen_words[..seen_len]
+            .iter()
+            .map(|&(s, e, _)| flat_atom_value(&src[usize::from(s)..usize::from(e)]))
+            .collect()
+    };
+    let period = Fraction::int(i128::from(effective_cycles));
+    let ticks_nz = std::num::NonZeroU32::new(ticks)?;
+    if !any_rep || layer_count <= 1 {
+        let pattern =
+            rustel_core::sequence_of_ticks_plain(period, ticks_nz, layer_values, true, &all_steps)?;
+        return Some(pattern.with_steps(Some(Fraction::ONE)));
+    }
+    let mut builder = rustel_core::SequenceBuilder::with_capacity(layer_count);
+    for &(rs, re) in &layer_ranges[..layer_count] {
+        if !builder.push_ticks_plain(
+            period,
+            ticks_nz,
+            std::sync::Arc::clone(&layer_values),
+            true,
+            &all_steps[rs..re],
+        ) {
+            return None;
+        }
+    }
+    Some(builder.finish()?.with_steps(Some(Fraction::ONE)))
+}
+
 /// [`mini_in`] for callers that have already checked [`word_constant`] /
 /// [`word_constant_parts`], avoiding a redundant single-word scan.
 pub fn mini_non_word_in(room: &mut Room, src: &str, offset: usize) -> Result<Pattern, ParseError> {
@@ -6153,17 +8249,32 @@ pub fn mini_non_word_in(room: &mut Room, src: &str, offset: usize) -> Result<Pat
                         if let Some(pattern) = stacked {
                             return Ok(pattern);
                         }
-                    } else if (mask & CLS_PAREN) == 0
-                        && let Some(pattern) = flat_sequence(src, offset)
-                    {
-                        return Ok(pattern);
+                    } else if (mask & CLS_PAREN) == 0 {
+                        if let Some(pattern) = flat_sequence(src, offset) {
+                            return Ok(pattern);
+                        }
+                        if (mask & (CLS_BRACKET | CLS_MODIFIER)) == 0
+                            && let Some(pattern) = flat_stacked_alts(src, offset)
+                        {
+                            return Ok(pattern);
+                        }
+                        if (mask & CLS_BRACKET) != 0
+                            && let Some(pattern) = flat_alt_of_groups(src, offset)
+                        {
+                            return Ok(pattern);
+                        }
                     }
                 }
             } else {
-                if (mask & (CLS_PAREN | CLS_PLUS)) == 0
-                    && let Some(pattern) = flat_sequence(src, offset)
-                {
-                    return Ok(pattern);
+                if (mask & (CLS_PAREN | CLS_PLUS)) == 0 {
+                    if let Some(pattern) = flat_sequence(src, offset) {
+                        return Ok(pattern);
+                    }
+                    if (mask & CLS_BRACKET) != 0
+                        && let Some(pattern) = flat_alt_of_groups(src, offset)
+                    {
+                        return Ok(pattern);
+                    }
                 }
                 if (mask & CLS_DOT) != 0
                     && (mask & (CLS_PAREN | CLS_BRACKET | CLS_MODIFIER | CLS_PLUS)) == 0
@@ -7466,32 +9577,75 @@ mod tests {
             "<bd\nsd>",
             "bd\n, sd",
             "bd sd,\nhh\ncp",
+            "<0.9@2 1.5>/3",
+            "<0.9@2 1.5 2>/3",
+            "<0.3 0.5@3>*12",
+            "<0.5 0.7 0.6 0.8>*32",
+            "[0, 3, 7]@4",
+            "[0, 3, 7]@2 [-5, -2, 2]@2",
+            "<d1!3 d2>",
+            "<d1!7 [d2 d1]>",
+            "hh!8 [hh hh hh hh]*2",
+            "hh!16 [hh hh]*8",
+            "<0 -2 -4 -2 0 ~ -2 ~><0 2 4 7>",
+            "[<c4 c5>*4] [<c4 d5>*2] [<c4 c5>*4] [<c4 g5>*4]",
+            "<c2 a1 f1 g1>(5,8)",
+            "<c2 a1 f1 g1>(5,8,2)",
+            "<c2 ~ f1 g1>(3,8,-1)",
+            "<0 -2 -5 -7 ~ 3 0 -2, 0 3 7 3><0 5 7>",
+            "<0 3 7 10 7 3 0 -2, -2 0 3 7, 7 10 12 7><0 4 7>",
+            "<0 3 7 10 12 10 7 3, 0 -2 -5 -7, 7 10 14 10><0 7 12>",
+            "<\n  [[C5,A4] - [C5,A4] - [C5,A4] - [F4,A4] [C5,A4] - [C5,A4] - [F4,A4] [C5,A4] [F4,A4] [C5,A4] -]\n  [[B4,G4] - [B4,G4] - [B4,G4] - [E4,G4] [B4,G4] - [B4,G4] - [E4,G4] [B4,G4] [E4,G4] [B4,G4] -]\n>",
+            "<\n  [C5 A4@2 - E5@2 D5@2 D5 D5 D5 D5 D5@2 C5@2]\n  [C5 A4@2 - D5 D5 D5@2 D5@2 D5 D5 E5@2 C5@2]\n>",
+            "<\n  [[a3,a2] - - [a3,a2] - - [a3,a2] - [a3,a2] - - [a3,a2] - - [a3,a2] -]!3\n  [[c4,c3] - - [c4,c3] - - [c4,c3] - [c4,c3] - - [c4,c3] - - [c4,c3] -]\n>",
+            "<[[A2 A2 C3 ~ E2 ~ ~ ~] [A2 A2 C3 ~ E2 ~ ~ ~]]!8>",
+            "<[[A2 ~ A2 A2 A2 A2 A2 ~ A2 ~ A2 ~ A2 A2 A2 ~]]!8>",
+            "<\n  [A3 A3 A3 A3 A3 ~ A3 A3 C4 C4 C4 C4 D4 D4 D4 D4]\n  [E4 E4 E4 E4 E4 E4 A3 A3 G4 G4 G4 G4 F4 F4 F4 F4]\n  [E4 E4 E4 E4 E4 E4 A3 A3 E4 E4 D4 D4 C4 C4 C4 C4]\n  [D4 D4 D4 D4 D4 D4 C4 C4 D4 D4 E4 E4 C4 C4 C4 C4]\n  [A3 A3 A3 A3 A3 ~ A3 A3 C4 C4 C4 C4 D4 D4 D4 D4]\n  [C4 C4 ~ C4 C4 ~ C4 C4 ~ ~ ~ ~ ~ ~ ~ ~]\n>",
+            "<\n  ~ F2 ~ A2\n  ~ F2 [~ ~ ~ C3] A2\n  [~ ~ ~ C3] F2 [~ ~ ~ ~ ~ ~ E3 D3] A2\n  ~ [F1 ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ F2 ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ E1 E1 ~ ~]\n>",
+            "<[a b]!3 c [d e]!2>",
+            "bd*<1 2 4 8>",
+            "hh*<4 8 16 32>",
+            "bd*<1 2 4 8>, hh*<4 8 16 32>",
+            "~*<1 2 4>",
+            "~ ~ ~ cp, ~ ~ ~ [cp cp], ~ ~ ~ [~ [cp cp cp]]",
+            "[~ [cp cp cp]]",
+            "[bd [sd sd]]",
+            "[[a b] [c d e]]",
+            "~ ~ ~ <~ [sd sd]>",
+            "~ cp ~ <cp [cp cp]>",
+            "bd <sd [sd sd] [sd ~ sd]>",
         ] {
-            let fast = super::mini_at(source, 0).expect(source);
-            let slow = {
-                let ast = parse(source).expect(source);
-                let _scope = super::BuildSource::install_at(source, 0);
-                let pat = super::build_validated(&ast);
-                let meta = super::step_metadata(&ast).expect(source);
-                pat.with_steps(Some(meta.steps))
-            };
-            assert_eq!(fast.steps(), slow.steps(), "steps mismatch on {source:?}");
-            let haps_fast = fast.query_arc_sorted(Fraction::ZERO, Fraction::from(4));
-            let haps_slow = slow.query_arc_sorted(Fraction::ZERO, Fraction::from(4));
-            assert_eq!(
-                haps_fast.len(),
-                haps_slow.len(),
-                "len mismatch on {source:?}"
-            );
-            for (i, (a, b)) in haps_fast.iter().zip(&haps_slow).enumerate() {
-                assert_eq!(a.whole(), b.whole(), "whole[{i}] on {source:?}");
-                assert_eq!(a.part(), b.part(), "part[{i}] on {source:?}");
-                assert_eq!(a.value, b.value, "value[{i}] on {source:?}");
+            for off in [0usize, 17usize] {
+                let fast = super::mini_at(source, off).expect(source);
+                let slow = {
+                    let ast = parse(source).expect(source);
+                    let _scope = super::BuildSource::install_at(source, off);
+                    let pat = super::build_validated(&ast);
+                    let meta = super::step_metadata(&ast).expect(source);
+                    pat.with_steps(Some(meta.steps))
+                };
                 assert_eq!(
-                    a.context.iter().collect::<Vec<_>>(),
-                    b.context.iter().collect::<Vec<_>>(),
-                    "context[{i}] on {source:?}"
+                    fast.steps(),
+                    slow.steps(),
+                    "steps mismatch on {source:?} off={off}"
                 );
+                let haps_fast = fast.query_arc_sorted(Fraction::ZERO, Fraction::from(16));
+                let haps_slow = slow.query_arc_sorted(Fraction::ZERO, Fraction::from(16));
+                assert_eq!(
+                    haps_fast.len(),
+                    haps_slow.len(),
+                    "len mismatch on {source:?} off={off}"
+                );
+                for (i, (a, b)) in haps_fast.iter().zip(&haps_slow).enumerate() {
+                    assert_eq!(a.whole(), b.whole(), "whole[{i}] on {source:?} off={off}");
+                    assert_eq!(a.part(), b.part(), "part[{i}] on {source:?} off={off}");
+                    assert_eq!(a.value, b.value, "value[{i}] on {source:?} off={off}");
+                    assert_eq!(
+                        a.context.iter().collect::<Vec<_>>(),
+                        b.context.iter().collect::<Vec<_>>(),
+                        "context[{i}] on {source:?} off={off}"
+                    );
+                }
             }
         }
         // `+1 .. 3` is a parse error in the grammar and must not be accepted by `flat_range`.

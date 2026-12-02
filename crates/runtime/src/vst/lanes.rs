@@ -386,6 +386,39 @@ impl LaneTable {
         source: &std::sync::Arc<str>,
         lanes_in: rustel_score::ReadLanes,
     ) -> Vec<u64> {
+        if self.is_unlabeled_clean()
+            && matches!(
+                &lanes_in,
+                rustel_score::ReadLanes::One(stmt)
+                    if stmt.label_str(source).is_empty() && !stmt.body_str(source).contains("vst")
+            )
+            && let rustel_score::ReadLanes::One(stmt) = lanes_in
+        {
+            let number = self.next;
+            self.next += 1;
+            let body = match stmt.body {
+                rustel_score::LaneBodySource::Slice(s, e) => {
+                    LaneBody::Slice(std::sync::Arc::clone(source), s, e)
+                }
+                rustel_score::LaneBodySource::Owned(owned) => LaneBody::Owned(owned),
+            };
+            let lane = Lane {
+                number,
+                plugins: Box::new([]),
+                label: rustel_core::value::SharedStr::default(),
+                body,
+                line: u32::try_from(stmt.line).unwrap_or(u32::MAX),
+            };
+            self.candidate = Some((
+                self.reading,
+                std::sync::Arc::clone(source),
+                ScoreLanes {
+                    lanes: LaneList::One(lane),
+                    places: false,
+                },
+            ));
+            return Vec::new();
+        }
         let adopted = std::mem::take(&mut self.adopted);
         let statements = lanes_in.as_slice();
         let reading = self.reading;
@@ -629,7 +662,10 @@ impl LaneTable {
         });
         if let Some((document, _, mut read)) = read {
             for lane in read.lanes.as_mut_slice() {
-                lane.body.share_with(source, lane.line);
+                if !matches!(&lane.body, LaneBody::Slice(kept, ..) if std::sync::Arc::ptr_eq(kept, source))
+                {
+                    lane.body.share_with(source, lane.line);
+                }
             }
             self.put_in_play(document, read);
         } else if let LaneList::One(lane) = &mut self.playing.lanes
@@ -662,6 +698,14 @@ impl LaneTable {
     /// The lanes of `read`, a read of `document`, are now the lanes of the
     /// score in play: see [`Self::install`].
     fn put_in_play(&mut self, document: u64, read: ScoreLanes) {
+        if self.document == document
+            && self.playing.lanes.is_empty()
+            && self.away.is_empty()
+            && !matches!(self.audible, Audible::InPlay)
+        {
+            self.playing = read;
+            return;
+        }
         let mut before = std::mem::replace(&mut self.playing, read).lanes;
         let left = std::mem::replace(&mut self.document, document);
         // The output plays the score before until it plays this one.

@@ -198,6 +198,15 @@ impl TickGrid {
         let (gcd, denominator) = self.reductions[residue as usize];
         from_reduced_i64(ticks / i64::from(gcd.get()), i64::from(denominator.get()))
     }
+
+    /// The reduced `(numer, denom)` parts of a signed tick without constructing
+    /// a [`Fraction`].
+    #[inline]
+    pub fn parts_u32(&self, ticks: i64) -> (i64, NonZeroU32) {
+        let residue = ticks.unsigned_abs() % self.reductions.len() as u64;
+        let (gcd, denominator) = self.reductions[residue as usize];
+        (ticks / i64::from(gcd.get()), NonZeroU32::from(denominator))
+    }
 }
 
 /// Reduce a numerator and a positive denominator from the 64-bit path,

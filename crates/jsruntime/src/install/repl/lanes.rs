@@ -488,18 +488,26 @@ pub(super) fn install<'js>(
 
     let all = Function::new(ctx.clone(), all).map_err(|error| error.to_string())?;
     configure_function(&all, "", 1, false).map_err(|error| error.to_string())?;
-    globals.set("all", all).map_err(|error| error.to_string())?;
+    globals
+        .set("all", all.clone())
+        .map_err(|error| error.to_string())?;
+    record_builtin_global(ctx, "all", all.into_value(), BuiltinGlobal::All)
+        .map_err(|error| error.to_string())?;
 
     let each = Function::new(ctx.clone(), each).map_err(|error| error.to_string())?;
     configure_function(&each, "", 1, false).map_err(|error| error.to_string())?;
     globals
-        .set("each", each)
+        .set("each", each.clone())
+        .map_err(|error| error.to_string())?;
+    record_builtin_global(ctx, "each", each.into_value(), BuiltinGlobal::Each)
         .map_err(|error| error.to_string())?;
 
     let hush = Function::new(ctx.clone(), hush).map_err(|error| error.to_string())?;
     configure_function(&hush, "hush", 0, false).map_err(|error| error.to_string())?;
     globals
-        .set("hush", hush)
+        .set("hush", hush.clone())
+        .map_err(|error| error.to_string())?;
+    record_builtin_global(ctx, "hush", hush.into_value(), BuiltinGlobal::Hush)
         .map_err(|error| error.to_string())?;
 
     let collect = Function::new(ctx.clone(), collect).map_err(|error| error.to_string())?;

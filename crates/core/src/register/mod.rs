@@ -253,43 +253,43 @@ impl CombinatorFn {
             // uniquely-owned combinator receivers, and skip callback retention
             // allocation when no argument is a `Value::Function`.
             CombinatorFn::Native(n) => {
-                if pure_view && pat.is_pure() {
-                    let out = (n.pure)(args, crate::purity::PurePattern::assert_pure(pat)).0;
-                    if args
-                        .iter()
-                        .any(|v| matches!(v, Value::Function(f) if f.has_retained_callbacks()))
-                    {
-                        let callbacks = args
-                            .iter()
-                            .filter_map(|value| match value {
-                                Value::Function(function) if function.has_retained_callbacks() => {
-                                    Some(function.retained_callbacks())
-                                }
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>()
-                            .concat();
-                        out.retaining_callbacks(callbacks)
-                    } else {
-                        out
-                    }
+                let out = if pure_view && pat.is_pure() {
+                    (n.pure)(args, crate::purity::PurePattern::assert_pure(pat)).0
                 } else {
                     (n.any)(args, pat)
+                };
+                if args
+                    .iter()
+                    .any(|v| matches!(v, Value::Function(f) if f.has_retained_callbacks()))
+                {
+                    let callbacks = args
+                        .iter()
+                        .filter_map(|value| match value {
+                            Value::Function(function) if function.has_retained_callbacks() => {
+                                Some(function.retained_callbacks())
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .concat();
+                    out.retaining_callbacks(callbacks)
+                } else {
+                    out
                 }
             }
             CombinatorFn::NativeTransformer(d) => {
                 let func = arg_function(args, d.fn_idx);
-                if pure_view && pat.is_pure() {
-                    let out = (d.pure)(args, func, crate::purity::PurePattern::assert_pure(pat)).0;
-                    if let Some(f) = func
-                        && f.has_retained_callbacks()
-                    {
-                        out.retaining_callbacks(f.retained_callbacks())
-                    } else {
-                        out
-                    }
+                let out = if pure_view && pat.is_pure() {
+                    (d.pure)(args, func, crate::purity::PurePattern::assert_pure(pat)).0
                 } else {
                     (d.any)(args, func, pat)
+                };
+                if let Some(f) = func
+                    && f.has_retained_callbacks()
+                {
+                    out.retaining_callbacks(f.retained_callbacks())
+                } else {
+                    out
                 }
             }
             CombinatorFn::NativePatterned(n) => {
@@ -705,20 +705,20 @@ impl Registration {
         if let CombinatorFn::NativeTransformer(d) = self.func {
             let preserved_steps = self.preserve_steps.then(|| pat.steps()).flatten();
             let pure_view = func.is_native() && leading.iter().all(|v| !v.has_js_function());
-            let result = if pure_view && pat.is_pure() {
-                let out = (d.pure)(
+            let out = if pure_view && pat.is_pure() {
+                (d.pure)(
                     leading,
                     Some(func),
                     crate::purity::PurePattern::assert_pure(pat),
                 )
-                .0;
-                if func.has_retained_callbacks() {
-                    out.retaining_callbacks(func.retained_callbacks())
-                } else {
-                    out
-                }
+                .0
             } else {
                 (d.any)(leading, Some(func), pat)
+            };
+            let result = if func.has_retained_callbacks() {
+                out.retaining_callbacks(func.retained_callbacks())
+            } else {
+                out
             };
             return if self.preserve_steps {
                 result.with_steps(preserved_steps)

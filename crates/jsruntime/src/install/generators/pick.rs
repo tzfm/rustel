@@ -23,8 +23,15 @@ pub(super) fn install<'js>(
     .map_err(|error| error.to_string())?;
     configure_function(&wchoose, "wchoose", 0, false).map_err(|error| error.to_string())?;
     globals
-        .set("wchoose", wchoose)
+        .set("wchoose", wchoose.clone())
         .map_err(|error| error.to_string())?;
+    record_builtin_global(
+        ctx,
+        "wchoose",
+        wchoose.into_value(),
+        BuiltinGlobal::WChoose { cycles: false },
+    )
+    .map_err(|error| error.to_string())?;
 
     let wchoose_cycles = Function::new(
         ctx.clone(),
@@ -33,12 +40,18 @@ pub(super) fn install<'js>(
     .map_err(|error| error.to_string())?;
     configure_function(&wchoose_cycles, "wchooseCycles", 0, false)
         .map_err(|error| error.to_string())?;
-    globals
-        .set("wchooseCycles", wchoose_cycles.clone())
+    for name in ["wchooseCycles", "wrandcat"] {
+        globals
+            .set(name, wchoose_cycles.clone())
+            .map_err(|error| error.to_string())?;
+        record_builtin_global(
+            ctx,
+            name,
+            wchoose_cycles.clone().into_value(),
+            BuiltinGlobal::WChoose { cycles: true },
+        )
         .map_err(|error| error.to_string())?;
-    globals
-        .set("wrandcat", wchoose_cycles)
-        .map_err(|error| error.to_string())?;
+    }
 
     let pick_specs = [
         ("pick", PickIndexMode::Clamp, JoinMode::Inner),

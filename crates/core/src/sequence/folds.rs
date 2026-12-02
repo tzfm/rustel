@@ -25,6 +25,18 @@ pub(crate) fn holds_data(layers: &[Layer]) -> bool {
     layers.iter().all(Layer::is_data)
 }
 
+/// Whether no layer in `layers` can emit `Value::Undefined` or `Value::Null`.
+pub(crate) fn has_no_undefined_or_null(layers: &[Layer]) -> bool {
+    layers.iter().all(|layer| {
+        layer.named_id != 0
+            || layer.maps()
+            || layer
+                .values
+                .iter()
+                .all(|value| !matches!(value, Value::Undefined | Value::Null))
+    })
+}
+
 /// Whether the graph of `pattern` holds each value that it answers, and
 /// each is data only: a sequence or a constant of data values.
 pub(crate) fn is_data(pattern: &Pattern) -> bool {
@@ -375,8 +387,8 @@ pub(crate) fn located(pattern: &Pattern, locations: &[(usize, usize)]) -> Option
 
 /// Append `locations` onto `layers` of an owned `Node::Sequence` in place when
 /// unshared, avoiding `Layer`, `Arc<[Layer]>`, and `NodeCell` cloning.
-pub(crate) fn locate_in_place(layers: &mut Arc<[Layer]>, locations: &[(usize, usize)]) -> bool {
-    let Some(slice) = Arc::get_mut(layers) else {
+pub(crate) fn locate_in_place(layers: &mut SharedLayers, locations: &[(usize, usize)]) -> bool {
+    let Some(slice) = SharedLayers::get_mut(layers) else {
         return false;
     };
     let mut last: Option<(*const Dress, Arc<Dress>)> = None;
@@ -407,8 +419,8 @@ pub(crate) fn locate_in_place(layers: &mut Arc<[Layer]>, locations: &[(usize, us
 
 /// Set UI visual `slot` on `layers` of an owned `Node::Sequence` in place when
 /// unshared, avoiding `Layer` and `NodeCell` cloning.
-pub(crate) fn with_ui_visual_slot_in_place(layers: &mut Arc<[Layer]>, slot: u8) -> bool {
-    let Some(slice) = Arc::get_mut(layers) else {
+pub(crate) fn with_ui_visual_slot_in_place(layers: &mut SharedLayers, slot: u8) -> bool {
+    let Some(slice) = SharedLayers::get_mut(layers) else {
         return false;
     };
     let mut last: Option<(*const Dress, Arc<Dress>)> = None;
@@ -434,7 +446,7 @@ pub(crate) fn with_ui_visual_slot_in_place(layers: &mut Arc<[Layer]>, slot: u8) 
 }
 
 /// `layers` with UI visual `slot` folded into every layer's dress.
-pub(crate) fn with_ui_visual_slot_layers(layers: &[Layer], slot: u8) -> Arc<[Layer]> {
+pub(crate) fn with_ui_visual_slot_layers(layers: &[Layer], slot: u8) -> SharedLayers {
     redressed_arc(layers, |dress| dress.add_ui_visual_slot(slot))
 }
 
@@ -481,7 +493,7 @@ pub(crate) fn selecting_in_place(
     if let Some(cell) = selector.own_node()
         && let Node::Sequence(layers) = &mut cell.kind
     {
-        if let Some(slice) = Arc::get_mut(layers) {
+        if let Some(slice) = SharedLayers::get_mut(layers) {
             let mut last: Option<(*const Dress, Arc<Dress>)> = None;
             for layer in slice.iter_mut() {
                 let from = layer.dress.as_ref().map_or(std::ptr::null(), Arc::as_ptr);
@@ -596,7 +608,7 @@ pub(crate) fn of_single_named(
     };
     let mut layer = Layer::of_single(Fraction::ONE, raw, crate::value::arc_single_value(value));
     Layer::named_in_place(std::slice::from_mut(&mut layer), spec);
-    Pattern::of(Node::Sequence(Arc::from([layer]))).with_steps(Some(Fraction::ONE))
+    Pattern::of(Node::Sequence(SharedLayers::from_single(layer))).with_steps(Some(Fraction::ONE))
 }
 
 /// Build a single-step named sequence for a 2-part compound word (`"bd:2"`)
@@ -619,7 +631,8 @@ pub(crate) fn of_single_named_pair(
             locations,
         };
         let layer = Layer::of_single(Fraction::ONE, raw, Arc::new([Value::Object(map)]));
-        return Pattern::of(Node::Sequence(Arc::from([layer]))).with_steps(Some(Fraction::ONE));
+        return Pattern::of(Node::Sequence(SharedLayers::from_single(layer)))
+            .with_steps(Some(Fraction::ONE));
     }
     of_single_named(Value::List(Arc::from([a, b])), locations, spec)
 }
@@ -641,7 +654,7 @@ pub(crate) fn named(
     let named = match layers {
         Layers::Single([mut layer]) => {
             Layer::named_in_place(std::slice::from_mut(&mut layer), spec);
-            Arc::from([layer])
+            SharedLayers::from_single(layer)
         }
         Layers::Borrowed(slice) => Layer::named_arc(slice, spec),
     };
@@ -651,14 +664,14 @@ pub(crate) fn named(
 /// Try to name `layers` of an owned `Node::Sequence` in place when unshared.
 /// Returns `true` if `layers` were updated in place.
 pub(crate) fn named_in_place(
-    layers: &mut Arc<[Layer]>,
+    layers: &mut SharedLayers,
     spec: &crate::controls::ControlSpec,
     unnamed_only: bool,
 ) -> bool {
     if !layers.iter().all(|layer| layer.takes_name(unnamed_only)) {
         return false;
     }
-    let Some(slice) = Arc::get_mut(layers) else {
+    let Some(slice) = SharedLayers::get_mut(layers) else {
         return false;
     };
     Layer::named_in_place(slice, spec);
@@ -755,17 +768,43 @@ impl RenoteDressCache {
 /// In-place variant of [`renoted_cached`] when `layers` is uniquely owned:
 /// mutates both `Arc<[Layer]>` and uniquely-owned `Arc<[Value]>` slices in
 /// place with zero heap allocations after validating all values on the stack.
+#[inline(always)]
+fn map_renote_value(
+    val: &Value,
+    note: &NoteFn,
+    degree_notes: Option<&[crate::value::SharedStr; crate::combinators::SCALE_DEGREE_LEN]>,
+) -> Option<Value> {
+    if let Value::F64(n) = *val
+        && let Some(notes) = degree_notes
+    {
+        let i = n as i64;
+        if (i as f64) == n
+            && (crate::combinators::SCALE_DEGREE_MIN..crate::combinators::SCALE_DEGREE_MAX)
+                .contains(&i)
+        {
+            return Some(Value::Str(
+                notes[(i - crate::combinators::SCALE_DEGREE_MIN) as usize].clone(),
+            ));
+        }
+    }
+    match val {
+        Value::F64(_) | Value::Str(_) => note(val),
+        _ => None,
+    }
+}
+
 pub(crate) fn renote_in_place(
-    layers: &mut Arc<[Layer]>,
+    layers: &mut SharedLayers,
     map: &HapMapFn,
     note: &NoteFn,
+    degree_notes: Option<&[crate::value::SharedStr; crate::combinators::SCALE_DEGREE_LEN]>,
     known_keys: Option<&ContextKeys>,
     dress_cache: &mut RenoteDressCache,
 ) -> bool {
     if layers.is_empty() {
         return false;
     }
-    let Some(slice) = Arc::get_mut(layers) else {
+    let Some(slice) = SharedLayers::get_mut(layers) else {
         return false;
     };
     let all_same_values = slice.len() > 1
@@ -787,7 +826,25 @@ pub(crate) fn renote_in_place(
             total_values += layer.values.len();
         }
     }
-    without_query_signals(|| {
+    let all_cached_degrees = degree_notes.is_some()
+        && known_keys.is_some()
+        && if all_same_values {
+            slice[0].values.iter().all(|v| {
+                matches!(*v, Value::F64(n) if (n as i64 as f64) == n
+                    && (crate::combinators::SCALE_DEGREE_MIN..crate::combinators::SCALE_DEGREE_MAX)
+                        .contains(&(n as i64)))
+            })
+        } else {
+            slice.iter().all(|l| {
+                l.values.iter().all(|v| {
+                    matches!(*v, Value::F64(n) if (n as i64 as f64) == n
+                        && (crate::combinators::SCALE_DEGREE_MIN
+                            ..crate::combinators::SCALE_DEGREE_MAX)
+                            .contains(&(n as i64)))
+                })
+            })
+        };
+    let mut run = || {
         const INLINE_STAGED: usize = 16;
         let mut stack_staged: [Value; INLINE_STAGED] = [const { Value::Undefined }; INLINE_STAGED];
         let mut vec_staged: Vec<Value> = if total_values > INLINE_STAGED {
@@ -800,44 +857,26 @@ pub(crate) fn renote_in_place(
             if let Some(hit) = dress_cache.get_values(&slice[0].values) {
                 cached_shared = Some(hit);
             } else if total_values <= INLINE_STAGED {
-                let mut cursor = 0usize;
-                for val in slice[0].values.iter() {
-                    match val {
-                        Value::F64(_) | Value::Str(_) => {
-                            stack_staged[cursor] = note(val)?;
-                            cursor += 1;
-                        }
-                        _ => return None,
-                    }
+                for (cursor, val) in slice[0].values.iter().enumerate() {
+                    stack_staged[cursor] = map_renote_value(val, note, degree_notes)?;
                 }
             } else {
                 for val in slice[0].values.iter() {
-                    match val {
-                        Value::F64(_) | Value::Str(_) => vec_staged.push(note(val)?),
-                        _ => return None,
-                    }
+                    vec_staged.push(map_renote_value(val, note, degree_notes)?);
                 }
             }
         } else if total_values <= INLINE_STAGED {
             let mut cursor = 0usize;
             for layer in slice.iter() {
                 for val in layer.values.iter() {
-                    match val {
-                        Value::F64(_) | Value::Str(_) => {
-                            stack_staged[cursor] = note(val)?;
-                            cursor += 1;
-                        }
-                        _ => return None,
-                    }
+                    stack_staged[cursor] = map_renote_value(val, note, degree_notes)?;
+                    cursor += 1;
                 }
             }
         } else {
             for layer in slice.iter() {
                 for val in layer.values.iter() {
-                    match val {
-                        Value::F64(_) | Value::Str(_) => vec_staged.push(note(val)?),
-                        _ => return None,
-                    }
+                    vec_staged.push(map_renote_value(val, note, degree_notes)?);
                 }
             }
         }
@@ -907,17 +946,36 @@ pub(crate) fn renote_in_place(
                 Some(hit) => hit,
                 None => {
                     let len = slice[0].values.len();
-                    let data = staged[..len].iter().all(|v| v.is_data(0));
-                    let built: Arc<[Value]> = staged[..len]
-                        .iter_mut()
-                        .map(|src| std::mem::replace(src, Value::Undefined))
-                        .collect();
-                    dress_cache.put_values(
-                        Arc::as_ptr(&slice[0].values) as *const Value,
-                        len,
-                        Arc::clone(&built),
-                        data,
-                    );
+                    let data = all_cached_degrees || staged[..len].iter().all(|v| v.is_data(0));
+                    let built: Arc<[Value]> = if Arc::strong_count(&slice[0].values) == slice.len()
+                    {
+                        static EMPTY_VALUES: std::sync::OnceLock<Arc<[Value]>> =
+                            std::sync::OnceLock::new();
+                        let empty = EMPTY_VALUES.get_or_init(|| Arc::from([]));
+                        let mut owned = std::mem::replace(&mut slice[0].values, Arc::clone(empty));
+                        for other in &mut slice[1..] {
+                            other.values = Arc::clone(empty);
+                        }
+                        if let Some(vals) = Arc::get_mut(&mut owned) {
+                            for (dst, src) in vals.iter_mut().zip(&mut staged[..len]) {
+                                *dst = std::mem::replace(src, Value::Undefined);
+                            }
+                            owned
+                        } else {
+                            staged[..len]
+                                .iter_mut()
+                                .map(|src| std::mem::replace(src, Value::Undefined))
+                                .collect()
+                        }
+                    } else {
+                        let old_ptr = Arc::as_ptr(&slice[0].values) as *const Value;
+                        let built: Arc<[Value]> = staged[..len]
+                            .iter_mut()
+                            .map(|src| std::mem::replace(src, Value::Undefined))
+                            .collect();
+                        dress_cache.put_values(old_ptr, len, Arc::clone(&built), data);
+                        built
+                    };
                     (built, data)
                 }
             })
@@ -929,19 +987,24 @@ pub(crate) fn renote_in_place(
         for (idx, layer) in slice.iter_mut().enumerate() {
             let (data, no_objects) = if let Some((shared, data)) = &shared_out {
                 layer.values = Arc::clone(shared);
-                (*data, false)
+                (*data, all_cached_degrees)
             } else {
                 let len = layer.values.len();
-                let mut data = true;
-                let mut no_objects = true;
-                for v in &staged[read_at..read_at + len] {
-                    if data && !v.is_data(0) {
-                        data = false;
+                let (data, no_objects) = if all_cached_degrees {
+                    (true, true)
+                } else {
+                    let mut data = true;
+                    let mut no_objects = true;
+                    for v in &staged[read_at..read_at + len] {
+                        if data && !v.is_data(0) {
+                            data = false;
+                        }
+                        if matches!(v, Value::Object(_)) {
+                            no_objects = false;
+                        }
                     }
-                    if matches!(v, Value::Object(_)) {
-                        no_objects = false;
-                    }
-                }
+                    (data, no_objects)
+                };
                 if let Some(vals) = Arc::get_mut(&mut layer.values) {
                     for (dst, src) in vals.iter_mut().zip(&mut staged[read_at..read_at + len]) {
                         *dst = std::mem::replace(src, Value::Undefined);
@@ -968,8 +1031,12 @@ pub(crate) fn renote_in_place(
             layer.refresh_direct_inner(no_objects);
         }
         Some(())
-    })
-    .is_some()
+    };
+    if all_cached_degrees {
+        run().is_some()
+    } else {
+        without_query_signals(run).is_some()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -982,7 +1049,7 @@ pub(crate) fn renoted_int_range_layer(
     step_neg: bool,
     map: &HapMapFn,
     note: &NoteFn,
-    degree_notes: Option<&[crate::value::SharedStr; 32]>,
+    degree_notes: Option<&[crate::value::SharedStr; crate::combinators::SCALE_DEGREE_LEN]>,
     known_keys: Option<&ContextKeys>,
     dress_cache: &mut RenoteDressCache,
 ) -> Option<Layer> {
@@ -1005,13 +1072,13 @@ pub(crate) fn renoted_int_range_layer(
     if let Some(notes) = degree_notes
         && let Some(keys) = known_keys
         && count_usize <= 16
-        && min_deg >= -8
-        && max_deg < 24
+        && min_deg >= crate::combinators::SCALE_DEGREE_MIN
+        && max_deg < crate::combinators::SCALE_DEGREE_MAX
     {
         let values: Arc<[Value]> = (0..count_usize)
             .map(|i| {
                 let deg = first_deg + (i as i64) * dir;
-                Value::Str(notes[(deg + 8) as usize].clone())
+                Value::Str(notes[(deg - crate::combinators::SCALE_DEGREE_MIN) as usize].clone())
             })
             .collect();
         let listing = Listing::CompactGrid(CompactGrid::Uniform(count as u8));
@@ -1147,6 +1214,7 @@ pub(crate) fn renoted_cached(
     pattern: &Pattern,
     map: &HapMapFn,
     note: &NoteFn,
+    degree_notes: Option<&[crate::value::SharedStr; crate::combinators::SCALE_DEGREE_LEN]>,
     known_keys: Option<&ContextKeys>,
     dress_cache: &mut RenoteDressCache,
 ) -> Option<Pattern> {
@@ -1169,7 +1237,7 @@ pub(crate) fn renoted_cached(
             step_neg,
             map,
             note,
-            None,
+            degree_notes,
             known_keys,
             dress_cache,
         )?;
@@ -1178,14 +1246,21 @@ pub(crate) fn renoted_cached(
     let layers = folded(pattern)?;
     without_query_signals(|| {
         if let [layer] = layers {
-            return node_of_one(layer.renoted_cached(map, note, known_keys, dress_cache)?);
+            return node_of_one(layer.renoted_cached(
+                map,
+                note,
+                degree_notes,
+                known_keys,
+                dress_cache,
+            )?);
         }
         if layers.len() <= 8 {
             let mut arr: [Option<Layer>; 8] = Default::default();
             for (slot, layer) in arr.iter_mut().zip(layers.iter()) {
-                *slot = Some(layer.renoted_cached(map, note, known_keys, dress_cache)?);
+                *slot =
+                    Some(layer.renoted_cached(map, note, degree_notes, known_keys, dress_cache)?);
             }
-            let arc: Arc<[Layer]> = arr
+            let arc: SharedLayers = arr
                 .into_iter()
                 .take(layers.len())
                 .map(|layer| layer.expect("layer built"))
@@ -1194,7 +1269,7 @@ pub(crate) fn renoted_cached(
         }
         let mut out = Vec::with_capacity(layers.len());
         for layer in layers {
-            out.push(layer.renoted_cached(map, note, known_keys, dress_cache)?);
+            out.push(layer.renoted_cached(map, note, degree_notes, known_keys, dress_cache)?);
         }
         Some(node_of_sound(out))
     })
@@ -1319,13 +1394,13 @@ pub(crate) fn applied_owned(
     }
     let can_in_place = matches!(
         functions.node_kind(),
-        Node::Sequence(layers) if layers.len() == 1 && Arc::strong_count(layers) == 1
+        Node::Sequence(layers) if layers.len() == 1 && SharedLayers::strong_count(layers) == 1
     ) && Arc::strong_count(&functions.node) == 1;
     if can_in_place {
         if let Some(next_layer) = applied_single_layer(&functions, values, apply, flow)
             && let Some(cell) = functions.own_node()
             && let Node::Sequence(layers) = &mut cell.kind
-            && let Some(slice) = Arc::get_mut(layers)
+            && let Some(slice) = SharedLayers::get_mut(layers)
         {
             slice[0] = next_layer;
             return Ok(functions);
@@ -1475,7 +1550,7 @@ pub(crate) fn applied_constant_owned(
     };
     if let Some(cell) = functions.own_node()
         && let Node::Sequence(target) = &mut cell.kind
-        && let Some(dst) = Arc::get_mut(target)
+        && let Some(dst) = SharedLayers::get_mut(target)
         && dst.len() == len
     {
         if let Some(buf) = &mut stack_buf {
@@ -1497,6 +1572,111 @@ pub(crate) fn applied_constant_owned(
     Ok(out.with_steps(steps))
 }
 
+/// Merge `2..=16` same-period, pairwise-disjoint value layers (such as a
+/// weighted `<a@2 b>` slowcat) into one chronological [`Layer`] so `applied` /
+/// `applied_owned` can fold `AppLeft(Seq, Seq)` in exact query order.
+fn merge_disjoint_value_layers(layers: &[Layer]) -> Option<Layer> {
+    if !(2..=16).contains(&layers.len()) {
+        return None;
+    }
+    let first = &layers[0];
+    let period = first.period();
+    let named_id = first.named_id;
+    let maps = first.maps();
+    let mut total_steps = 0usize;
+    let mut all_shared_values = true;
+    for layer in layers {
+        if layer.period() != period
+            || layer.source().is_some()
+            || layer.has_rev_order()
+            || !layer.is_data()
+            || layer.named_id != named_id
+            || layer.maps() != maps
+            || !layer.dress().keys().is_empty()
+            || layer.dress().has_set_map()
+            || layer
+                .dress()
+                .tail
+                .as_deref()
+                .is_some_and(|t| t.custom_named.is_some() || t.set_other.is_some())
+        {
+            return None;
+        }
+        if !Arc::ptr_eq(&layer.values, &first.values) {
+            all_shared_values = false;
+        }
+        total_steps = total_steps.checked_add(layer.count())?;
+        if total_steps > 64 {
+            return None;
+        }
+    }
+    if total_steps == 0 {
+        return None;
+    }
+    let mut raws = Vec::with_capacity(total_steps);
+    let merged_values: Arc<[Value]> = if all_shared_values {
+        for layer in layers {
+            let listing = layer.listing();
+            for i in 0..listing.len() {
+                let (whole, part) = listing.times(i);
+                let span = part.unwrap_or(whole);
+                if span.begin >= span.end || span.begin < Fraction::ZERO || span.end > period {
+                    return None;
+                }
+                raws.push(Raw {
+                    whole,
+                    part,
+                    value: listing.value(i),
+                    locations: layer.context(i),
+                });
+            }
+        }
+        Arc::clone(&first.values)
+    } else {
+        let mut vals = Vec::new();
+        for layer in layers {
+            let base = u32::try_from(vals.len()).ok()?;
+            vals.extend(layer.values.iter().cloned());
+            let listing = layer.listing();
+            for i in 0..listing.len() {
+                let (whole, part) = listing.times(i);
+                let span = part.unwrap_or(whole);
+                if span.begin >= span.end || span.begin < Fraction::ZERO || span.end > period {
+                    return None;
+                }
+                raws.push(Raw {
+                    whole,
+                    part,
+                    value: base.checked_add(listing.value(i))?,
+                    locations: layer.context(i),
+                });
+            }
+        }
+        Arc::from(vals)
+    };
+    raws.sort_by(|a, b| {
+        let pa = a.part();
+        let pb = b.part();
+        pa.begin.cmp(&pb.begin).then_with(|| pa.end.cmp(&pb.end))
+    });
+    for w in raws.windows(2) {
+        if w[0].part().end > w[1].part().begin {
+            return None;
+        }
+    }
+    let in_cycles = lie_in_spans(period, raws.iter().map(Raw::part));
+    let mut merged = first.clone();
+    merged.values = merged_values;
+    merged.set_in_cycles(in_cycles);
+    merged.set_period_and_steps(period, Steps::Listed(Listing::of_vec(&mut raws)));
+    merged.change_dress(|dress| {
+        dress.clear_before();
+        dress.clear_after();
+    });
+    merged.refresh_direct();
+    Some(merged)
+}
+
 pub(super) fn applied_single_layer(
     functions: &Pattern,
     values: &Pattern,
@@ -1510,8 +1690,13 @@ pub(super) fn applied_single_layer(
         return None;
     };
     let values = self::layers(values)?;
-    let [values] = &*values else {
-        return None;
+    let merged_owned;
+    let values = match &*values {
+        [single] => single,
+        many => {
+            merged_owned = merge_disjoint_value_layers(many)?;
+            &merged_owned
+        }
     };
     if !(values.is_data() && layer.is_data()) {
         return None;
@@ -1530,8 +1715,13 @@ pub(crate) fn applied(
     }
     let layers = layers(functions)?;
     let values = self::layers(values)?;
-    let [values] = &*values else {
-        return None;
+    let merged_owned;
+    let values = match &*values {
+        [single] => single,
+        many => {
+            merged_owned = merge_disjoint_value_layers(many)?;
+            &merged_owned
+        }
     };
     // A value of the script is read through its host, at each query.
     if !(values.is_data() && holds_data(&layers)) {
@@ -1717,18 +1907,41 @@ pub(super) fn apply_layer_with(
         let tail_dress = layer.dress.as_deref().filter(|d| d.has_set_map());
         match tail_dress {
             None => {
-                let met_values: Arc<[Value]> = pairs
-                    .as_slice()
-                    .iter()
-                    .map(|&(f, v)| {
-                        Value::Object(crate::OrderedMap::from_two_packed(
-                            k0,
-                            layer.values[f as usize].clone(),
-                            k1,
-                            values.values[v as usize].clone(),
-                        ))
-                    })
-                    .collect();
+                let pairs_slice = pairs.as_slice();
+                let met_values: Arc<[Value]> =
+                    if pairs_slice.len() >= 2 && pairs_slice.len() <= usize::from(u16::MAX) {
+                        let batch: Arc<[[Value; 2]]> = pairs_slice
+                            .iter()
+                            .map(|&(f, v)| {
+                                [
+                                    layer.values[f as usize].clone(),
+                                    values.values[v as usize].clone(),
+                                ]
+                            })
+                            .collect();
+                        let keys = [k0, k1];
+                        (0..pairs_slice.len())
+                            .map(|row| {
+                                Value::Object(crate::OrderedMap::from_two_packed_row(
+                                    Arc::clone(&batch),
+                                    keys,
+                                    row as u16,
+                                ))
+                            })
+                            .collect()
+                    } else {
+                        pairs_slice
+                            .iter()
+                            .map(|&(f, v)| {
+                                Value::Object(crate::OrderedMap::from_two_packed(
+                                    k0,
+                                    layer.values[f as usize].clone(),
+                                    k1,
+                                    values.values[v as usize].clone(),
+                                ))
+                            })
+                            .collect()
+                    };
                 return Some(met.valued_data_maps(met_values));
             }
             Some(dress)
@@ -2031,7 +2244,7 @@ pub(crate) fn applied_packed_row(
     };
     if let Some(cell) = functions.own_node()
         && let Node::Sequence(target) = &mut cell.kind
-        && let Some(dst) = Arc::get_mut(target)
+        && let Some(dst) = SharedLayers::get_mut(target)
         && dst.len() == len
     {
         if let Some(buf) = &mut stack_buf {
@@ -2073,6 +2286,9 @@ pub(crate) fn applied_constant(
     let Some(layers) = folded(&functions) else {
         return Err((functions, value, locations));
     };
+    if !layers.is_empty() && layers.iter().any(|layer| !layer.can_cut_in_cycles()) {
+        return Ok(functions.met_control_owned(spec.with_value(value), locations));
+    }
     if !holds_data(layers)
         || !layers.iter().all(|layer| {
             layer.is_direct_keyed() && layer.dress().tail.is_none() && layer.named_id != spec.id
@@ -2135,7 +2351,7 @@ pub(crate) fn applied_constant(
     };
     if let Some(cell) = functions.own_node()
         && let Node::Sequence(target) = &mut cell.kind
-        && let Some(dst) = Arc::get_mut(target)
+        && let Some(dst) = SharedLayers::get_mut(target)
         && dst.len() == len
     {
         if let Some(buf) = &mut stack_buf {
@@ -2163,12 +2379,44 @@ pub(crate) fn pattern_of_flat_numbers(
     values: &[f64],
     locs: &[(u32, u16)],
     slowcat: bool,
+    rate: u8,
+    rate_loc: (u32, u16),
 ) -> Option<Pattern> {
     let k = values.len();
     if !(2..=8).contains(&k) || locs.len() != k {
         return None;
     }
     let layer_values: Arc<[Value]> = values.iter().map(|&v| Value::F64(v)).collect();
+    if rate > 1 {
+        if !slowcat || rate_loc.1 == 0 {
+            return None;
+        }
+        let mut raw_steps = [super::TickStep {
+            part_begin: 0,
+            part_end: 0,
+            value: 0,
+            loc0_begin: 0,
+            loc0_len: 0,
+            loc1_begin: 0,
+            loc1_len: 0,
+        }; 8];
+        for (idx, &(b, l)) in locs.iter().enumerate() {
+            raw_steps[idx] = super::TickStep {
+                part_begin: idx as u16,
+                part_end: (idx + 1) as u16,
+                value: idx as u16,
+                loc0_begin: b,
+                loc0_len: l,
+                loc1_begin: rate_loc.0,
+                loc1_len: rate_loc.1,
+            };
+        }
+        let period = Fraction::checked_new(i128::from(k as u32), i128::from(rate))?;
+        let ticks = NonZeroU32::new(u32::from(rate))?;
+        let pat =
+            super::sequence_of_cut_ticks(period, ticks, layer_values, true, &raw_steps[..k], &[])?;
+        return Some(pat.with_steps(Some(Fraction::ONE)));
+    }
     let mut raw_steps = [(0u16, 0u16, 0u16, 0u32, 0u16); 8];
     for (idx, &(b, l)) in locs.iter().enumerate() {
         raw_steps[idx] = (idx as u16, (idx + 1) as u16, idx as u16, b, l);
@@ -2190,15 +2438,17 @@ pub(crate) fn pattern_of_flat_numbers(
     Some(pat.with_steps(steps_meta))
 }
 
-/// Apply a flat numeric control sequence (`"0.8 0.6"`, `"<0.15 0.3 0.2 0.25>"`)
-/// directly onto a folded direct-keyed `Node::Sequence` in a single pass with
-/// zero temporary RHS `Pattern`, `Layer`, or `Grid` allocations.
+/// Apply a flat numeric control sequence (`"0.8 0.6"`, `"<0.15 0.3 0.2 0.25>"`,
+/// `"<0.4 0.6 0.5 0.7>*16"`) directly onto a folded direct-keyed `Node::Sequence`
+/// in a single pass with zero temporary RHS `Pattern`, `Layer`, or `Grid` allocations.
 pub(crate) fn applied_flat_numbers(
     mut functions: Pattern,
     spec: &crate::controls::ControlSpec,
     values: &[f64],
     locs: &[(u32, u16)],
     slowcat: bool,
+    rate: u8,
+    rate_loc: (u32, u16),
 ) -> Result<Pattern, Pattern> {
     let k = values.len();
     if !(2..=8).contains(&k)
@@ -2231,11 +2481,32 @@ pub(crate) fn applied_flat_numbers(
     }
     let steps = functions.steps();
     let apply_one = |layer: &Layer| -> Option<Layer> {
-        let (met, pairs) = layer.met_flat_numbers(locs, slowcat)?;
+        let (met, pairs) = layer.met_flat_numbers(locs, slowcat, rate, rate_loc)?;
         let pairs_slice = pairs.as_slice();
         let k0 = layer.seq_packed_key();
         let tail_dress = layer.dress.as_deref().filter(|d| d.has_set_map());
         let met_values: Arc<[Value]> = match tail_dress {
+            None if pairs_slice.len() >= 2 && pairs_slice.len() <= usize::from(u16::MAX) => {
+                let batch: Arc<[[Value; 2]]> = pairs_slice
+                    .iter()
+                    .map(|&(f, v)| {
+                        [
+                            layer.values[f as usize].clone(),
+                            Value::F64(values[v as usize]),
+                        ]
+                    })
+                    .collect();
+                let keys = [k0, k1];
+                (0..pairs_slice.len())
+                    .map(|row| {
+                        Value::Object(crate::OrderedMap::from_two_packed_row(
+                            Arc::clone(&batch),
+                            keys,
+                            row as u16,
+                        ))
+                    })
+                    .collect()
+            }
             None => pairs_slice
                 .iter()
                 .map(|&(f, v)| {
@@ -2317,7 +2588,7 @@ pub(crate) fn applied_flat_numbers(
         };
         if let Some(cell) = functions.own_node()
             && let Node::Sequence(target) = &mut cell.kind
-            && let Some(dst) = Arc::get_mut(target)
+            && let Some(dst) = SharedLayers::get_mut(target)
             && dst.len() == 1
         {
             dst[0] = one;
@@ -2345,7 +2616,7 @@ pub(crate) fn applied_flat_numbers(
     };
     if let Some(cell) = functions.own_node()
         && let Node::Sequence(target) = &mut cell.kind
-        && let Some(dst) = Arc::get_mut(target)
+        && let Some(dst) = SharedLayers::get_mut(target)
         && dst.len() == len
     {
         if let Some(buf) = &mut stack_buf {
@@ -2370,12 +2641,15 @@ pub(crate) fn applied_flat_numbers(
 /// Compose a direct-keyed `Node::Sequence` with a same-key flat numeric control
 /// sequence (e.g. `.add(note("<0 12>"))`, `.sub(n("0 7"))`) in one pass without
 /// allocating an intermediate RHS `Pattern`, `Layer`, or `Grid`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn composed_control_flat_numbers(
     mut functions: Pattern,
     spec_id: u16,
     values: &[f64],
     locs: &[(u32, u16)],
     slowcat: bool,
+    rate: u8,
+    rate_loc: (u32, u16),
     op: crate::compose::ComposeOp,
     flow: LookupFlow,
 ) -> Result<Pattern, Pattern> {
@@ -2401,13 +2675,13 @@ pub(crate) fn composed_control_flat_numbers(
         layer.is_direct_keyed()
             && layer.dress().tail.is_none()
             && layer.named_id == spec_id
-            && (!layer.has_rev_order() || slowcat)
+            && (!layer.has_rev_order() || (slowcat && rate <= 1))
     }) {
         return Err(functions);
     }
     let steps = functions.steps();
     let apply_one = |layer: &Layer| -> Option<Layer> {
-        let (mut met, pairs) = layer.met_flat_numbers(locs, slowcat)?;
+        let (mut met, pairs) = layer.met_flat_numbers(locs, slowcat, rate, rate_loc)?;
         let l_mask = layer.rev_mask();
         let rev_mask = if l_mask == 0 {
             0u8
@@ -2545,7 +2819,7 @@ pub(crate) fn composed_control_flat_numbers(
         };
         if let Some(cell) = functions.own_node()
             && let Node::Sequence(target) = &mut cell.kind
-            && let Some(dst) = Arc::get_mut(target)
+            && let Some(dst) = SharedLayers::get_mut(target)
             && dst.len() == 1
         {
             dst[0] = one;
@@ -2573,7 +2847,7 @@ pub(crate) fn composed_control_flat_numbers(
     };
     if let Some(cell) = functions.own_node()
         && let Node::Sequence(target) = &mut cell.kind
-        && let Some(dst) = Arc::get_mut(target)
+        && let Some(dst) = SharedLayers::get_mut(target)
         && dst.len() == len
     {
         if let Some(buf) = &mut stack_buf {
@@ -2614,11 +2888,11 @@ pub(crate) fn takes_plain_set(functions: &Pattern) -> bool {
 }
 
 /// Set one plain `(key, value)` control directly on each step of `layers`.
-pub(crate) fn set_single_here(layers: &mut Arc<[Layer]>, key: &crate::Key, value: Value) {
-    if Arc::get_mut(layers).is_none() {
+pub(crate) fn set_single_here(layers: &mut SharedLayers, key: &crate::Key, value: Value) {
+    if SharedLayers::get_mut(layers).is_none() {
         *layers = layers.iter().map(|layer| layer.with(|_| {})).collect();
     }
-    let layers = Arc::get_mut(layers).expect("layers that no other sequence holds");
+    let layers = SharedLayers::get_mut(layers).expect("layers that no other sequence holds");
     if let [layer] = layers
         && let Some(dress) = layer.dress.as_mut().and_then(Arc::get_mut)
     {
@@ -2665,7 +2939,7 @@ pub(crate) fn takes_set(functions: &Pattern, control: &Value) -> bool {
 /// moving values out of `vals` with zero clones for single-layer sequences and
 /// bare multi-layer sequences.
 pub(crate) fn set_packed_layers_owned(
-    layers: &mut Arc<[Layer]>,
+    layers: &mut SharedLayers,
     keys: &[u16],
     vals: &mut [Value],
     context: Locations,
@@ -2675,10 +2949,10 @@ pub(crate) fn set_packed_layers_owned(
         return;
     }
     if layers.iter().all(|layer| layer.dress.is_none()) {
-        if Arc::get_mut(layers).is_none() {
+        if SharedLayers::get_mut(layers).is_none() {
             *layers = layers.iter().map(|layer| layer.with(|_| {})).collect();
         }
-        let layers = Arc::get_mut(layers).expect("layers that no other sequence holds");
+        let layers = SharedLayers::get_mut(layers).expect("layers that no other sequence holds");
         let mut dress = Dress::default();
         dress.set_packed_here_owned(keys, vals, context);
         let shared = dress.into_arc();
@@ -2803,15 +3077,15 @@ fn try_merge_single_map_ref(
 /// Single-layer owned fast path of [`set_packed_here`], moving values out of
 /// `vals` straight into the layer's built-in control map with zero clones.
 pub(crate) fn set_packed_single_layer_owned(
-    layers: &mut Arc<[Layer]>,
+    layers: &mut SharedLayers,
     keys: &[u16],
     vals: &mut [Value],
     mut context: Locations,
 ) {
-    if Arc::get_mut(layers).is_none() {
+    if SharedLayers::get_mut(layers).is_none() {
         *layers = layers.iter().map(|layer| layer.with(|_| {})).collect();
     }
-    let layers = Arc::get_mut(layers).expect("layers that no other sequence holds");
+    let layers = SharedLayers::get_mut(layers).expect("layers that no other sequence holds");
     let [layer] = layers else {
         unreachable!("caller verified single layer");
     };
@@ -2837,7 +3111,7 @@ pub(crate) fn set_packed_single_layer_owned(
 /// an existing `Dress::set_map` and sharing `shared_entries` / `shared_bare_dress`
 /// across sibling sequences in stacks and picks.
 pub(crate) fn set_packed_here(
-    layers: &mut Arc<[Layer]>,
+    layers: &mut SharedLayers,
     keys: &[u16],
     vals: &[Value],
     mut context: Locations,
@@ -2845,10 +3119,10 @@ pub(crate) fn set_packed_here(
     shared_bare_dress: &mut Option<Arc<Dress>>,
     shared_last_dress: &mut Option<(Arc<Dress>, Arc<Dress>)>,
 ) {
-    if Arc::get_mut(layers).is_none() {
+    if SharedLayers::get_mut(layers).is_none() {
         *layers = layers.iter().map(|layer| layer.with(|_| {})).collect();
     }
-    let layers = Arc::get_mut(layers).expect("layers that no other sequence holds");
+    let layers = SharedLayers::get_mut(layers).expect("layers that no other sequence holds");
     if let [layer] = layers {
         if try_merge_single_map_ref(layer, keys, vals, &mut context) {
             return;
@@ -2916,7 +3190,7 @@ pub(crate) fn set_packed_here(
 /// Set `control` at `context` on each step of `layers`, which
 /// [take it](takes_set). The layers are written where no other sequence
 /// holds them, and a copy of them otherwise.
-pub(crate) fn set_here(layers: &mut Arc<[Layer]>, control: &Value, context: Locations) {
+pub(crate) fn set_here(layers: &mut SharedLayers, control: &Value, context: Locations) {
     let mut cache = RenoteDressCache::default();
     set_here_cached(layers, control, context, &mut cache);
 }
@@ -2925,15 +3199,15 @@ pub(crate) fn set_here(layers: &mut Arc<[Layer]>, control: &Value, context: Loca
 /// (such as branches of a `Node::Pick`) via `cache`. Only immutable source
 /// dresses (`None` or shared `Arc`) are inserted into `cache`.
 pub(crate) fn set_here_cached(
-    layers: &mut Arc<[Layer]>,
+    layers: &mut SharedLayers,
     control: &Value,
     mut context: Locations,
     cache: &mut RenoteDressCache,
 ) {
-    if Arc::get_mut(layers).is_none() {
+    if SharedLayers::get_mut(layers).is_none() {
         *layers = layers.iter().map(|layer| layer.with(|_| {})).collect();
     }
-    let layers = Arc::get_mut(layers).expect("layers that no other sequence holds");
+    let layers = SharedLayers::get_mut(layers).expect("layers that no other sequence holds");
     if let [layer] = layers {
         if let Value::Object(map) = control {
             if let Some((pk, val)) = map.single_packed_entry()
@@ -3018,31 +3292,69 @@ pub(crate) fn applied_out(
         return None;
     }
     without_query_signals(|| {
-        let met = values
-            .iter()
-            .map(|layer| {
-                let (met, pairs) = layer.met(functions, Side::Values)?;
-                // What each pair of values makes, with no location: the
-                // locations of both sides are those of the steps.
-                let values = pairs
-                    .as_slice()
-                    .iter()
-                    .map(|&(value, function)| {
-                        let hf = cycle_hap(functions.value(function as usize)?);
-                        let hv = cycle_hap(layer.value(value as usize)?);
-                        let hap = applied_hap(&hf, &hv, hv.whole(), hv.part(), apply, flow);
-                        is_plain(&hap).then(|| {
-                            let mut value = hap.value;
-                            if let Value::Object(map) = &mut value {
-                                map.undress_patched();
-                            }
-                            value
-                        })
+        let is_keep_if =
+            matches!(apply, Combine::Composed(ComposeOp::KeepIf)) && flow == LookupFlow::Left;
+        let can_keep_direct =
+            is_keep_if && !functions.dress().has_set_map() && !functions.dress().has_custom_name();
+        let build_layer = |layer: &Layer| -> Option<Layer> {
+            let (mut met, pairs) = layer.met(functions, Side::Values)?;
+            if can_keep_direct
+                && !layer.dress().has_set_map()
+                && !layer.dress().has_custom_name()
+                && (layer.maps()
+                    || (layer.named_id == 0 && layer.values.iter().all(Value::js_truthy)))
+            {
+                let pairs_slice = pairs.as_slice();
+                let identity = pairs_slice.len() == functions.values.len()
+                    && pairs_slice
+                        .iter()
+                        .enumerate()
+                        .all(|(i, &(_, f))| f as usize == i);
+                met.values = if identity {
+                    Arc::clone(&functions.values)
+                } else {
+                    pairs_slice
+                        .iter()
+                        .map(|&(_, f)| functions.values[f as usize].clone())
+                        .collect()
+                };
+                met.named_id = functions.named_id;
+                met.set_data(functions.is_data());
+                met.set_maps(functions.maps());
+                met.refresh_direct();
+                return Some(met);
+            }
+            // What each pair of values makes, with no location: the
+            // locations of both sides are those of the steps.
+            let values = pairs
+                .as_slice()
+                .iter()
+                .map(|&(value, function)| {
+                    let hf = cycle_hap(functions.value(function as usize)?);
+                    let hv = cycle_hap(layer.value(value as usize)?);
+                    let hap = applied_hap(&hf, &hv, hv.whole(), hv.part(), apply, flow);
+                    is_plain(&hap).then(|| {
+                        let mut value = hap.value;
+                        if let Value::Object(map) = &mut value {
+                            map.undress_patched();
+                        }
+                        value
                     })
-                    .collect::<Option<Vec<Value>>>()?;
-                Some(met.valued(values.into()))
-            })
-            .collect::<Option<Vec<_>>>()?;
+                })
+                .collect::<Option<Vec<Value>>>()?;
+            Some(met.valued(values.into()))
+        };
+        if let [single] = &*values {
+            return node_of_one(build_layer(single)?);
+        }
+        if values.len() <= 8 {
+            let mut buf: [Option<Layer>; 8] = Default::default();
+            for (slot, layer) in buf.iter_mut().zip(values.iter()) {
+                *slot = Some(build_layer(layer)?);
+            }
+            return Some(node_of_sound_stack(&mut buf, values.len()));
+        }
+        let met = values.iter().map(build_layer).collect::<Option<Vec<_>>>()?;
         Some(node_of_sound(met))
     })
 }
@@ -3127,18 +3439,21 @@ pub(super) fn stacked_iter<'a>(
 
 /// Try to rescale an owned `Node::Sequence` by `factor` in place when unshared,
 /// updating unshared `CompactGrid`s in place with zero heap allocations.
-pub(crate) fn faster_in_place(layers: &mut Arc<[Layer]>, factor: Fraction) -> bool {
+pub(crate) fn faster_in_place(layers: &mut SharedLayers, factor: Fraction) -> bool {
     if factor <= Fraction::ZERO {
         return false;
     }
     let small =
         |period: &Fraction| period.numer() <= MAX_PERIOD_TERM && period.denom() <= MAX_PERIOD_TERM;
-    let Some(slice) = Arc::get_mut(layers) else {
+    let Some(slice) = SharedLayers::get_mut(layers) else {
         return false;
     };
     // Validate every layer's new period fits before mutating any layer.
     for layer in slice.iter() {
-        if layer.has_rev_order() || layer.period().checked_div(factor).filter(small).is_none() {
+        if layer.has_rev_order()
+            || layer.has_cut_cycles()
+            || layer.period().checked_div(factor).filter(small).is_none()
+        {
             return false;
         }
     }
@@ -3289,7 +3604,7 @@ pub(crate) fn faster(pattern: &Pattern, factor: Fraction) -> Option<Pattern> {
         ))
     };
     let rescale_layer = |layer: &Layer| -> Option<Layer> {
-        if layer.has_rev_order() {
+        if layer.has_rev_order() || layer.has_cut_cycles() {
             return None;
         }
         let period = layer.period().checked_div(factor).filter(small)?;
@@ -3854,7 +4169,7 @@ pub(crate) fn every_rev_owned(mut pattern: Pattern, n: usize) -> Result<Pattern,
     let new_period = Fraction::int(n as i128);
     if let Some(cell) = pattern.own_node()
         && let Node::Sequence(target) = &mut cell.kind
-        && let Some(dst) = Arc::get_mut(target)
+        && let Some(dst) = SharedLayers::get_mut(target)
         && dst.len() == 1
     {
         let l = &mut dst[0];

@@ -368,9 +368,9 @@ impl Dress {
         {
             *map = canon;
         }
-        if let Some(keys) = self.keys.as_arc()
-            && let Some(canon) = dedup_keys(keys)
-            && !Arc::ptr_eq(keys, &canon)
+        if let Some(Some(canon)) = self
+            .keys
+            .with_arc(|keys| dedup_keys(keys).filter(|canon| !Arc::ptr_eq(keys, canon)))
         {
             self.keys = ContextKeys::from_arc(canon);
         }
@@ -385,11 +385,14 @@ impl Dress {
             DressSet::Builtin(map, _) => dedup_builtin(map, true).filter(|c| !Arc::ptr_eq(map, c)),
             DressSet::None | DressSet::Single(..) => None,
         };
-        let new_keys = self.keys.as_arc().and_then(|keys| {
-            dedup_keys(keys)
-                .filter(|c| !Arc::ptr_eq(keys, c))
-                .map(ContextKeys::from_arc)
-        });
+        let new_keys = self
+            .keys
+            .with_arc(|keys| {
+                dedup_keys(keys)
+                    .filter(|c| !Arc::ptr_eq(keys, c))
+                    .map(ContextKeys::from_arc)
+            })
+            .flatten();
         if new_map.is_none() && new_keys.is_none() {
             return None;
         }
@@ -911,6 +914,41 @@ impl Dress {
     /// Whether a hap of a step at `locations` holds them alone.
     pub(super) fn locates_alone(&self) -> bool {
         self.before_is_empty() && self.after().is_empty()
+    }
+
+    /// Pre-pack `before + [slot] + after` into a flat compact template when all
+    /// dress locations fit in `SHARED_PACKED_LEN` (11) compact 31-bit spans.
+    /// Returns `(template, insert_idx, total_len)`.
+    #[inline]
+    pub(super) fn packed_template(
+        &self,
+    ) -> Option<([u32; crate::locations::SHARED_PACKED_LEN], usize, u8)> {
+        let mut spans = [0u32; crate::locations::SHARED_PACKED_LEN];
+        let mut p = 0usize;
+        if self.before_packed[0] != 0 {
+            spans[0] = self.before_packed[0];
+            p = 1;
+            if self.before_packed[1] != 0 {
+                spans[1] = self.before_packed[1];
+                p = 2;
+            }
+        } else if let Some(tail) = &self.tail
+            && !tail.before.is_empty()
+        {
+            p = tail.before.copy_packed_spans(&mut spans, 0)?;
+        }
+        if p >= crate::locations::SHARED_PACKED_LEN {
+            return None;
+        }
+        let insert_idx = p;
+        let mut total = p + 1;
+        if let Some(tail) = &self.tail
+            && !tail.after.is_empty()
+        {
+            let after_n = tail.after.copy_packed_spans(&mut spans, total)?;
+            total += after_n;
+        }
+        Some((spans, insert_idx, total as u8))
     }
 
     /// The locations of a hap of a step at `locations`: those before, the

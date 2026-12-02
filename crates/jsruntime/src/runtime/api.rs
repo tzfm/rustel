@@ -56,7 +56,7 @@ impl JsRuntime {
             native_left: Cell::new(None),
             native_staged: RefCell::new(None),
             native_active: RefCell::new(None),
-            native_active_independent: Cell::new(false),
+            native_active_query_class: Cell::new(0),
             native_last_good: RefCell::new(None),
             last_good_active: RefCell::new(None),
             last_good_timeline: RefCell::new(None),
@@ -486,6 +486,14 @@ impl JsRuntime {
     #[doc(hidden)]
     pub fn snapshot_published_runtime_settings(&self) -> rustel_core::settings::RuntimeSettings {
         self.core_settings.detached_from(&self.core_settings)
+    }
+
+    /// Lock-free check for whether this runtime still holds untouched default
+    /// core settings.
+    #[doc(hidden)]
+    #[inline]
+    pub fn core_settings_is_fresh_default(&self) -> bool {
+        self.core_settings.is_fresh_default()
     }
 
     /// Allocation-free snapshot of this runtime's published settings state for
@@ -1783,10 +1791,10 @@ impl JsRuntime {
     }
 
     pub(super) fn set_native_active(&self, pattern: Option<Pattern>) {
-        let independent = pattern
+        let query_class = pattern
             .as_ref()
-            .is_some_and(Pattern::is_query_settings_independent_static);
-        self.native_active_independent.set(independent);
+            .map_or(0, |p| p.query_static_class_for(Some(&self.core_settings)));
+        self.native_active_query_class.set(query_class);
         *self.native_active.borrow_mut() = pattern;
     }
 
@@ -1803,7 +1811,7 @@ impl JsRuntime {
     fn query_native(
         &self,
         pattern: &Pattern,
-        known_independent: bool,
+        query_class: u8,
         begin: Fraction,
         end: Fraction,
         budget: std::time::Duration,
@@ -1824,19 +1832,45 @@ impl JsRuntime {
             bridge.interrupted.set(false);
         }
         let state = State::new(rustel_core::TimeSpan::new(begin, end));
-        let outcome = if known_independent || pattern.is_query_settings_independent() {
+        let outcome = if query_class == 3 {
+            let _rt = self.core_settings.bind_runtime_ptr_fast();
             pattern.query_native_independent_sorted_bounded(
                 &state,
                 hap_budget,
                 budget,
                 cancellation,
             )?
+        } else if query_class == 2
+            && let Some(_fast_settings) = self.core_settings.bind_default_query_fast()
+        {
+            pattern.query_native_independent_sorted_bounded(
+                &state,
+                hap_budget,
+                budget,
+                cancellation,
+            )?
+        } else if query_class == 1
+            && let Some(_fast_settings) = self.core_settings.bind_default_query_fast()
+        {
+            rustel_core::with_callback_host(self, || {
+                pattern.query_native_data_checked_sorted_bounded(
+                    &state,
+                    hap_budget,
+                    budget,
+                    cancellation,
+                )
+            })?
         } else {
             let _settings = self.core_settings.bind();
             // A stack reports a lane that threw through the logger of
             // the runtime.
             rustel_core::with_callback_host(self, || {
-                pattern.query_native_sorted_bounded(&state, hap_budget, budget, cancellation)
+                pattern.query_native_general_sorted_bounded(
+                    &state,
+                    hap_budget,
+                    budget,
+                    cancellation,
+                )
             })?
         };
         match outcome {
@@ -1875,7 +1909,7 @@ impl JsRuntime {
             if let Some(pattern) = active.as_ref() {
                 return self.query_native(
                     pattern,
-                    self.native_active_independent.get(),
+                    self.native_active_query_class.get(),
                     begin,
                     end,
                     budget,

@@ -330,7 +330,9 @@ pub(super) fn install<'js>(
     )
     .map_err(|error| error.to_string())?;
     globals
-        .set("irand", irand)
+        .set("irand", irand.clone())
+        .map_err(|error| error.to_string())?;
+    record_builtin_global(ctx, "irand", irand.into_value(), BuiltinGlobal::Irand)
         .map_err(|error| error.to_string())?;
 
     let rand_list = Function::new(
@@ -430,7 +432,9 @@ pub(super) fn install<'js>(
         }),
     )
     .map_err(|error| error.to_string())?;
-    install_function(globals, "run", run, 1)?;
+    install_function(globals, "run", run.clone(), 1)?;
+    record_builtin_global(ctx, "run", run.into_value(), BuiltinGlobal::Run)
+        .map_err(|error| error.to_string())?;
 
     let reference = Function::new(
         ctx.clone(),

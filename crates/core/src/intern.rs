@@ -422,12 +422,12 @@ impl<T> InternTable<T> {
 /// interning into a single hash lookup and a single `Arc::clone`.
 enum LayerCanon {
     Cell(Arc<NodeCell>),
-    Layers(Arc<[Layer]>),
+    Layers(crate::sequence::SharedLayers),
 }
 
 impl LayerCanon {
     #[inline(always)]
-    fn layers(&self) -> &Arc<[Layer]> {
+    fn layers(&self) -> &crate::sequence::SharedLayers {
         match self {
             Self::Cell(cell) => match &cell.kind {
                 Node::Sequence(layers) => layers,
@@ -704,6 +704,8 @@ struct ScanScratch {
     seq_count: usize,
     layer_count: usize,
     node_kind_counts: [u32; 21],
+    grid_sig_once: [u64; 4],
+    grid_sig_twice: [u64; 4],
     seen_ptrs: PtrSet,
     /// `(src_idx, map_val_start, map_val_len)` for each unique built-in map.
     unique_maps: Vec<(u32, u32, u16)>,
@@ -723,6 +725,8 @@ impl ScanScratch {
         self.seq_count = 0;
         self.layer_count = 0;
         self.node_kind_counts = [0; 21];
+        self.grid_sig_once = [0; 4];
+        self.grid_sig_twice = [0; 4];
         self.seen_ptrs.clear();
         self.unique_maps.clear();
         self.map_table.clear();
@@ -783,6 +787,11 @@ pub fn dedup_score_with_reused(
     deduper.builtins_pre_deduped = builtins_pre_deduped || unpooled_builtins <= 1;
     deduper.node_kind_counts = scan.node_kind_counts;
     deduper.seq_count = scan.seq_count;
+    deduper.grid_sig_twice = if reused.is_empty() {
+        scan.grid_sig_twice
+    } else {
+        [u64::MAX; 4]
+    };
     // Temporarily detach extra handles (such as memo parts) that point to
     // newly-built nodes reachable from `root` so their refcount drops to 1 and
     // `Arc::get_mut` can deduplicate them in place without reallocating.
@@ -811,7 +820,9 @@ pub fn dedup_score_with_reused(
         let est = (layer_count / 2).max(4);
         deduper.values.reserve(est);
         deduper.dresses.reserve((seq_count / 2).clamp(4, 64));
-        deduper.compact_grids.reserve(est);
+        if deduper.grid_sig_twice != [0; 4] {
+            deduper.compact_grids.reserve(est);
+        }
     }
     if seq_count >= 2 {
         deduper.layers.reserve((seq_count / 2).max(4));
@@ -867,6 +878,8 @@ fn collect_and_pool_builtins<'a>(
         seq_count,
         layer_count,
         node_kind_counts,
+        grid_sig_once,
+        grid_sig_twice,
         seen_ptrs,
         unique_maps,
         map_table,
@@ -966,16 +979,28 @@ fn collect_and_pool_builtins<'a>(
         node_kind_counts[node_intern_tag(&cell.kind)] += 1;
         match &cell.kind {
             Node::Sequence(layers) => {
-                let visit = if Arc::strong_count(layers) == 1 {
+                let visit = if crate::sequence::SharedLayers::strong_count(layers) == 1 {
                     true
                 } else {
-                    let lid = Arc::as_ptr(layers) as *const Layer as usize;
+                    let lid = crate::sequence::SharedLayers::as_ptr(layers) as usize;
                     seen_layers.insert(lid)
                 };
                 if visit {
                     *seq_count += 1;
                     *layer_count += layers.len();
                     for layer in layers.iter() {
+                        if let Some((gptr, gsig, gcnt)) = layer.grid_intern_info()
+                            && (gcnt == 1 || seen_ptrs.insert(gptr))
+                        {
+                            let h = (gsig.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as usize;
+                            let word = h >> 6;
+                            let bit = 1u64 << (h & 63);
+                            if (grid_sig_once[word] & bit) != 0 {
+                                grid_sig_twice[word] |= bit;
+                            } else {
+                                grid_sig_once[word] |= bit;
+                            }
+                        }
                         layer.for_each_unpooled_builtin(
                             &mut last_dress,
                             &mut last_values,
@@ -1475,13 +1500,14 @@ struct Deduper {
     detached_ids: PtrSet,
     seen_values: PtrMap<Arc<[Value]>>,
     seen_dresses: PtrMap<Arc<Dress>>,
-    seen_layers: PtrMap<Arc<[Layer]>>,
+    seen_layers: PtrMap<crate::sequence::SharedLayers>,
     plain_extras_one: Option<(usize, Arc<PatternExtras>)>,
     plain_extras: FastMap<usize, Arc<PatternExtras>>,
     pooled_builtins: PtrMap<Arc<dyn BuiltinEntries>>,
     builtins_pre_deduped: bool,
     node_kind_counts: [u32; 21],
     seq_count: usize,
+    grid_sig_twice: [u64; 4],
     builtins: InternTable<Arc<dyn BuiltinEntries>>,
     keys: InternTable<Arc<Keys>>,
     values: InternTable<Arc<[Value]>>,
@@ -1506,6 +1532,7 @@ impl Deduper {
         self.builtins_pre_deduped = false;
         self.node_kind_counts = [0; 21];
         self.seq_count = 0;
+        self.grid_sig_twice = [0; 4];
         self.builtins.clear();
         self.keys.clear();
         self.values.clear();
@@ -1749,7 +1776,7 @@ impl Deduper {
         let updated = self.dedup_dress_inner_opt(dress);
         let canon = match updated {
             Some(updated) => {
-                if updated.can_intern() {
+                if updated.can_intern() && updated.can_alias() {
                     let h = hash_with(|st| updated.hash_intern(st));
                     let (canon, _) = self.dresses.intern_with(
                         h,
@@ -1763,7 +1790,7 @@ impl Deduper {
                 }
             }
             None => {
-                if dress.can_intern() {
+                if dress.can_intern() && dress.can_alias() {
                     let h = hash_with(|st| dress.hash_intern(st));
                     let (canon, _) = self.dresses.intern(
                         h,
@@ -1830,8 +1857,17 @@ impl Deduper {
         dress.dedup_inner(&mut dedup_builtin, &mut dedup_keys)
     }
 
+    #[inline(always)]
+    fn grid_sig_may_dup(&self, sig: u64) -> bool {
+        let h = (sig.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as usize;
+        (self.grid_sig_twice[h >> 6] & (1u64 << (h & 63))) != 0
+    }
+
     fn dedup_compact_grid(&mut self, grid: &CompactGrid) -> CompactGrid {
         let ptr = grid.arc_ptr();
+        if ptr != 0 && !self.grid_sig_may_dup(grid.intern_sig()) {
+            return grid.clone();
+        }
         if ptr != 0
             && let Some((seen_ptr, canon)) = &self.last_compact_grid
             && *seen_ptr == ptr
@@ -1851,6 +1887,9 @@ impl Deduper {
 
     fn dedup_compact_grid_mut(&mut self, grid: &mut CompactGrid) {
         let ptr = grid.arc_ptr();
+        if ptr != 0 && !self.grid_sig_may_dup(grid.intern_sig()) {
+            return;
+        }
         if ptr != 0
             && let Some((seen_ptr, canon)) = &self.last_compact_grid
             && *seen_ptr == ptr
@@ -1874,6 +1913,9 @@ impl Deduper {
     }
 
     fn dedup_grid(&mut self, grid: &Arc<Grid>) -> Arc<Grid> {
+        if !self.grid_sig_may_dup(grid.intern_sig()) {
+            return Arc::clone(grid);
+        }
         let h = hash_with(|st| grid.hash_intern(st));
         let (canon, _) = self.grids.intern(
             h,
@@ -1884,6 +1926,9 @@ impl Deduper {
     }
 
     fn dedup_grid_mut(&mut self, grid: &mut Arc<Grid>) {
+        if !self.grid_sig_may_dup(grid.intern_sig()) {
+            return;
+        }
         let h = hash_with(|st| grid.hash_intern(st));
         let (canon, existed) = self.grids.intern(
             h,
@@ -1895,36 +1940,39 @@ impl Deduper {
         }
     }
 
-    fn dedup_layers_mut(&mut self, layers: &mut Arc<[Layer]>) {
-        if let Some(slice) = Arc::get_mut(layers) {
+    fn dedup_layers_mut(&mut self, layers: &mut crate::sequence::SharedLayers) {
+        if let Some(slice) = crate::sequence::SharedLayers::get_mut(layers) {
             for layer in slice.iter_mut() {
                 layer.dedup_in_mut(self);
             }
-            if self.seq_count >= 2 && layers.iter().all(Layer::can_intern) {
+            if self.seq_count >= 2 && layers.iter().all(|l| l.can_intern() && l.can_alias()) {
                 let h = hash_layer_slice(layers);
                 let (canon, existed) = self.layers.intern(
                     h,
                     |other| same_layer_slice(other.layers(), layers),
-                    || LayerCanon::Layers(Arc::clone(layers)),
+                    || LayerCanon::Layers(layers.clone()),
                 );
                 if existed {
-                    *layers = Arc::clone(canon.layers());
+                    *layers = canon.layers().clone();
                 }
             }
             return;
         }
         let next = self.dedup_layers(layers);
-        if !Arc::ptr_eq(layers, &next) {
+        if !crate::sequence::SharedLayers::ptr_eq(layers, &next) {
             *layers = next;
         }
     }
 
-    fn dedup_layers(&mut self, layers: &Arc<[Layer]>) -> Arc<[Layer]> {
-        let id = Arc::as_ptr(layers) as *const Layer as usize;
+    fn dedup_layers(
+        &mut self,
+        layers: &crate::sequence::SharedLayers,
+    ) -> crate::sequence::SharedLayers {
+        let id = crate::sequence::SharedLayers::as_ptr(layers) as usize;
         if let Some(existing) = self.seen_layers.get(id) {
-            return Arc::clone(existing);
+            return existing.clone();
         }
-        let canon: Arc<[Layer]> = if layers.len() <= 8 {
+        let canon: crate::sequence::SharedLayers = if layers.len() <= 8 {
             let mut stack: [Option<Layer>; 8] = Default::default();
             let mut changed = false;
             for (idx, layer) in layers.iter().enumerate() {
@@ -1942,9 +1990,11 @@ impl Deduper {
             }
             if changed {
                 let len = layers.len();
-                if stack[..len]
-                    .iter()
-                    .all(|slot| slot.as_ref().expect("layer present").can_intern())
+                if self.seq_count >= 2
+                    && stack[..len].iter().all(|slot| {
+                        let l = slot.as_ref().expect("layer present");
+                        l.can_intern() && l.can_alias()
+                    })
                 {
                     let h = hash_with(|st| {
                         len.hash(st);
@@ -1971,26 +2021,28 @@ impl Deduper {
                             )
                         },
                     );
-                    Arc::clone(canon.layers())
+                    canon.layers().clone()
                 } else {
                     stack[..len]
                         .iter_mut()
                         .map(|slot| slot.take().expect("layer present"))
                         .collect()
                 }
-            } else if layers.iter().all(Layer::can_intern) {
+            } else if self.seq_count >= 2 && layers.iter().all(|l| l.can_intern() && l.can_alias())
+            {
                 let h = hash_layer_slice(layers);
                 let (canon, _) = self.layers.intern(
                     h,
                     |other| {
                         let other = other.layers();
-                        Arc::ptr_eq(other, layers) || same_layer_slice(other, layers)
+                        crate::sequence::SharedLayers::ptr_eq(other, layers)
+                            || same_layer_slice(other, layers)
                     },
-                    || LayerCanon::Layers(Arc::clone(layers)),
+                    || LayerCanon::Layers(layers.clone()),
                 );
-                Arc::clone(canon.layers())
+                canon.layers().clone()
             } else {
-                Arc::clone(layers)
+                layers.clone()
             }
         } else {
             let mut owned: Option<Vec<Layer>> = None;
@@ -2002,38 +2054,40 @@ impl Deduper {
             }
             match owned {
                 Some(vec) => {
-                    if vec.iter().all(Layer::can_intern) {
+                    if self.seq_count >= 2 && vec.iter().all(|l| l.can_intern() && l.can_alias()) {
                         let h = hash_layer_slice(&vec);
                         let (canon, _) = self.layers.intern_with(
                             h,
                             vec,
                             |other, cand| same_layer_slice(other.layers(), cand),
-                            |vec| LayerCanon::Layers(Arc::from(vec)),
+                            |vec| LayerCanon::Layers(crate::sequence::SharedLayers::from_vec(vec)),
                         );
-                        Arc::clone(canon.layers())
+                        canon.layers().clone()
                     } else {
-                        Arc::from(vec)
+                        crate::sequence::SharedLayers::from_vec(vec)
                     }
                 }
                 None => {
-                    if layers.iter().all(Layer::can_intern) {
+                    if self.seq_count >= 2 && layers.iter().all(|l| l.can_intern() && l.can_alias())
+                    {
                         let h = hash_layer_slice(layers);
                         let (canon, _) = self.layers.intern(
                             h,
                             |other| {
                                 let other = other.layers();
-                                Arc::ptr_eq(other, layers) || same_layer_slice(other, layers)
+                                crate::sequence::SharedLayers::ptr_eq(other, layers)
+                                    || same_layer_slice(other, layers)
                             },
-                            || LayerCanon::Layers(Arc::clone(layers)),
+                            || LayerCanon::Layers(layers.clone()),
                         );
-                        Arc::clone(canon.layers())
+                        canon.layers().clone()
                     } else {
-                        Arc::clone(layers)
+                        layers.clone()
                     }
                 }
             }
         };
-        self.seen_layers.insert(id, Arc::clone(&canon));
+        self.seen_layers.insert(id, canon.clone());
         canon
     }
 
@@ -2083,13 +2137,13 @@ impl Deduper {
                     let Node::Sequence(layers) = &mut node_cell.kind else {
                         unreachable!()
                     };
-                    if let Some(slice) = Arc::get_mut(layers) {
+                    if let Some(slice) = crate::sequence::SharedLayers::get_mut(layers) {
                         for layer in slice.iter_mut() {
                             layer.dedup_in_mut(self);
                         }
                     } else {
                         let next_layers = self.dedup_layers(layers);
-                        if !Arc::ptr_eq(layers, &next_layers) {
+                        if !crate::sequence::SharedLayers::ptr_eq(layers, &next_layers) {
                             *layers = next_layers;
                         }
                     }
@@ -2109,7 +2163,8 @@ impl Deduper {
                         hash_opt,
                         |other| {
                             let ol = other.layers();
-                            Arc::ptr_eq(ol, layers_ro) || same_layer_slice(ol, layers_ro)
+                            crate::sequence::SharedLayers::ptr_eq(ol, layers_ro)
+                                || same_layer_slice(ol, layers_ro)
                         },
                         || LayerCanon::Cell(Arc::clone(cell)),
                     );
@@ -2120,7 +2175,7 @@ impl Deduper {
                                 replaced = true;
                             }
                             LayerCanon::Layers(canon_layers) => {
-                                let canon_layers = Arc::clone(canon_layers);
+                                let canon_layers = canon_layers.clone();
                                 if let Some(nc) = Arc::get_mut(cell)
                                     && let Node::Sequence(l) = &mut nc.kind
                                 {
@@ -2185,7 +2240,7 @@ impl Deduper {
         match kind {
             Node::Sequence(layers) => {
                 self.dedup_layers_mut(layers);
-                Arc::strong_count(layers) > 1
+                crate::sequence::SharedLayers::strong_count(layers) > 1
             }
             Node::Pure(val) => {
                 self.dedup_value_mut(val);
@@ -2546,60 +2601,63 @@ impl Deduper {
             && let Node::Sequence(layers) = &cell.kind
         {
             let next = self.dedup_layers(layers);
-            let canon = if self.seq_count >= 2 && next.iter().all(Layer::can_intern) {
-                let h = hash_layer_slice(&next);
-                let (entry, existed) = self.layers.intern_mut(
-                    h,
-                    |other| {
-                        let ol = other.layers();
-                        Arc::ptr_eq(ol, &next) || same_layer_slice(ol, &next)
-                    },
-                    || {
-                        let c = if Arc::ptr_eq(layers, &next) {
-                            Arc::clone(cell)
-                        } else {
-                            Arc::new(NodeCell {
-                                kind: Node::Sequence(Arc::clone(&next)),
-                            })
-                        };
-                        LayerCanon::Cell(c)
-                    },
-                );
-                if existed {
-                    match entry {
-                        LayerCanon::Cell(canon_cell) => Arc::clone(canon_cell),
-                        LayerCanon::Layers(_) => {
-                            let c = if Arc::ptr_eq(layers, &next) {
+            let canon =
+                if self.seq_count >= 2 && next.iter().all(|l| l.can_intern() && l.can_alias()) {
+                    let h = hash_layer_slice(&next);
+                    let (entry, existed) = self.layers.intern_mut(
+                        h,
+                        |other| {
+                            let ol = other.layers();
+                            crate::sequence::SharedLayers::ptr_eq(ol, &next)
+                                || same_layer_slice(ol, &next)
+                        },
+                        || {
+                            let c = if crate::sequence::SharedLayers::ptr_eq(layers, &next) {
                                 Arc::clone(cell)
                             } else {
                                 Arc::new(NodeCell {
-                                    kind: Node::Sequence(Arc::clone(&next)),
+                                    kind: Node::Sequence(next.clone()),
                                 })
                             };
-                            *entry = LayerCanon::Cell(Arc::clone(&c));
-                            c
+                            LayerCanon::Cell(c)
+                        },
+                    );
+                    if existed {
+                        match entry {
+                            LayerCanon::Cell(canon_cell) => Arc::clone(canon_cell),
+                            LayerCanon::Layers(_) => {
+                                let c = if crate::sequence::SharedLayers::ptr_eq(layers, &next) {
+                                    Arc::clone(cell)
+                                } else {
+                                    Arc::new(NodeCell {
+                                        kind: Node::Sequence(next.clone()),
+                                    })
+                                };
+                                *entry = LayerCanon::Cell(Arc::clone(&c));
+                                c
+                            }
+                        }
+                    } else {
+                        match entry {
+                            LayerCanon::Cell(canon_cell) => Arc::clone(canon_cell),
+                            LayerCanon::Layers(_) => unreachable!("just inserted LayerCanon::Cell"),
                         }
                     }
+                } else if crate::sequence::SharedLayers::ptr_eq(layers, &next) {
+                    Arc::clone(cell)
                 } else {
-                    match entry {
-                        LayerCanon::Cell(canon_cell) => Arc::clone(canon_cell),
-                        LayerCanon::Layers(_) => unreachable!("just inserted LayerCanon::Cell"),
-                    }
-                }
-            } else if Arc::ptr_eq(layers, &next) {
-                Arc::clone(cell)
-            } else {
-                Arc::new(NodeCell {
-                    kind: Node::Sequence(next),
-                })
-            };
+                    Arc::new(NodeCell {
+                        kind: Node::Sequence(next),
+                    })
+                };
             self.visited.insert(id, Arc::clone(&canon));
             return canon;
         }
         let rebuilt: Option<Node> = match &cell.kind {
             Node::Sequence(layers) => {
                 let next = self.dedup_layers(layers);
-                (!Arc::ptr_eq(layers, &next)).then_some(Node::Sequence(next))
+                (!crate::sequence::SharedLayers::ptr_eq(layers, &next))
+                    .then_some(Node::Sequence(next))
             }
             Node::Pure(val) => self.dedup_value(val).map(Node::Pure),
             Node::PureAt(boxed) => self
@@ -3547,7 +3605,7 @@ fn hash_degrade_kind(kind: DegradeKind, state: &mut impl Hasher) {
 /// another `NodeCell`'s child in `self.nodes`).
 fn node_children_can_alias(kind: &Node) -> bool {
     match kind {
-        Node::Sequence(layers) => Arc::strong_count(layers) > 1,
+        Node::Sequence(layers) => crate::sequence::SharedLayers::strong_count(layers) > 1,
         Node::FastSmall(inner, ..)
         | Node::ShiftSmall(inner, ..)
         | Node::ControlMap(inner, ..)
@@ -3607,7 +3665,7 @@ fn hash_node_kind(kind: &Node) -> u64 {
     hash_with(|state| match kind {
         Node::Sequence(layers) => {
             1u8.hash(state);
-            (Arc::as_ptr(layers) as *const Layer as usize).hash(state);
+            (crate::sequence::SharedLayers::as_ptr(layers) as usize).hash(state);
             layers.len().hash(state);
         }
         Node::Pure(v) => {
@@ -3775,7 +3833,7 @@ fn hash_node_kind(kind: &Node) -> u64 {
 
 fn same_node_kind(left: &Node, right: &Node) -> bool {
     match (left, right) {
-        (Node::Sequence(a), Node::Sequence(b)) => Arc::ptr_eq(a, b),
+        (Node::Sequence(a), Node::Sequence(b)) => crate::sequence::SharedLayers::ptr_eq(a, b),
         (Node::Pure(a), Node::Pure(b)) => a.same_data(b),
         (Node::PureAt(a), Node::PureAt(b)) => a.1 == b.1 && a.0.same_data(&b.0),
         (

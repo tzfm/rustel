@@ -147,8 +147,73 @@ impl Session {
         } else {
             0.0
         };
+        let is_fresh = self.generation() == 0
+            && self.last_source.is_none()
+            && self.recovery_prebakes.is_none()
+            && !self.csound_made()
+            && self.js.core_settings_is_fresh_default()
+            && {
+                #[cfg(feature = "device-audio")]
+                {
+                    self.audible_source.is_none()
+                }
+                #[cfg(not(feature = "device-audio"))]
+                {
+                    true
+                }
+            };
+        if is_fresh {
+            // Capture only lightweight scalar fields on a fresh session:
+            // there is no prior score to restore, so `RecoveryCheckpoint` and
+            // `Instant::now()` are only materialized on the cold unwind path.
+            let fresh_cps = self.scheduler.cps();
+            let fresh_cycle = self.scheduler.cycle_at_time(now);
+            let fresh_hap_budget = self.scheduler.query_hap_budget();
+            let fresh_trace = self.scheduler.trace_enabled();
+            let fresh_pattern_tempo = self.scheduler.pattern_tempo();
+            let fresh_js_mem = self.js.memory_limit();
+            #[cfg(feature = "vst")]
+            let fresh_doc = self.lanes.document();
+            let result = CONTAINING.with(|flag| {
+                struct Reset<'a>(&'a std::cell::Cell<bool>, bool);
+                impl Drop for Reset<'_> {
+                    #[inline]
+                    fn drop(&mut self) {
+                        self.0.set(self.1);
+                    }
+                }
+                let _reset = Reset(flag, flag.replace(true));
+                self.panic_is_query.set(false);
+                self.panic_guard_active = true;
+                let res = catch_unwind(AssertUnwindSafe(|| {
+                    let result = operation(self);
+                    self.js.raise_caught_native_panic();
+                    result
+                }));
+                self.panic_guard_active = false;
+                res
+            });
+            return match result {
+                Ok(result) => {
+                    self.panic_is_query.set(false);
+                    result
+                }
+                Err(payload) => self.recover_from_fresh_panic(
+                    now,
+                    fresh_cps,
+                    fresh_cycle,
+                    fresh_hap_budget,
+                    fresh_trace,
+                    fresh_pattern_tempo,
+                    fresh_js_mem,
+                    #[cfg(feature = "vst")]
+                    fresh_doc,
+                    payload,
+                ),
+            };
+        }
         let _containing = Containing::enter();
-        let mut checkpoint = self.recovery_checkpoint(now);
+        let checkpoint = self.recovery_checkpoint(now);
         self.panic_is_query.set(false);
         self.panic_guard_active = true;
         let operation_started = Instant::now();
@@ -163,44 +228,99 @@ impl Session {
                 self.panic_is_query.set(false);
                 result
             }
+            Err(payload) => self.recover_from_panic(now, operation_started, checkpoint, payload),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn recover_from_fresh_panic<T>(
+        &mut self,
+        now: f64,
+        cps: f64,
+        cycle: f64,
+        query_hap_budget: u64,
+        trace_enabled: bool,
+        pattern_tempo: bool,
+        js_memory_limit: usize,
+        #[cfg(feature = "vst")] document: u64,
+        payload: Box<dyn std::any::Any + Send>,
+    ) -> Result<T, RuntimeError> {
+        let checkpoint = RecoveryCheckpoint {
+            source: None,
+            #[cfg(feature = "vst")]
+            document,
+            settings: rustel_core::settings::RuntimeSettingsSnapshot::fresh_default(),
+            prebakes: None,
+            csound: crate::CsoundSnapshot::default(),
+            cps,
+            cycle,
+            query_hap_budget,
+            trace_enabled,
+            pattern_tempo,
+            js_memory_limit,
+            #[cfg(feature = "device-audio")]
+            confirmed_generation: None,
+        };
+        self.recover_from_panic_at(now, checkpoint, payload)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn recover_from_panic<T>(
+        &mut self,
+        now: f64,
+        operation_started: Instant,
+        mut checkpoint: RecoveryCheckpoint,
+        payload: Box<dyn std::any::Any + Send>,
+    ) -> Result<T, RuntimeError> {
+        let elapsed = operation_started.elapsed().as_secs_f64();
+        let recovery_now = now + elapsed;
+        checkpoint.cycle += elapsed * checkpoint.cps;
+        self.recover_from_panic_at(recovery_now, checkpoint, payload)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn recover_from_panic_at<T>(
+        &mut self,
+        recovery_now: f64,
+        mut checkpoint: RecoveryCheckpoint,
+        payload: Box<dyn std::any::Any + Send>,
+    ) -> Result<T, RuntimeError> {
+        self.panic_poisoned = true;
+        if self.panic_is_query.get()
+            && checkpoint
+                .source
+                .as_ref()
+                .is_some_and(|(source, _)| self.recovered_source.as_ref() == Some(source))
+        {
+            checkpoint.source = None;
+        }
+        let detail = panic_message(&*payload);
+        // A panic payload is arbitrary host data and can itself have
+        // a panicking destructor. It is never reused by the Session.
+        drop_caught(payload);
+        let recovery = catch_unwind(AssertUnwindSafe(|| {
+            self.rebuild_after_panic(recovery_now, checkpoint)
+        }));
+        let disposition = match recovery {
+            Ok(Ok(true)) => "last-good source restored",
+            Ok(Ok(false)) => "fresh Session ready for the next score",
+            Ok(Err(_)) => {
+                self.panic_poisoned = true;
+                "Session recovery failed"
+            }
             Err(payload) => {
                 self.panic_poisoned = true;
-                let elapsed = operation_started.elapsed().as_secs_f64();
-                let recovery_now = now + elapsed;
-                checkpoint.cycle += elapsed * checkpoint.cps;
-                if self.panic_is_query.get()
-                    && checkpoint
-                        .source
-                        .as_ref()
-                        .is_some_and(|(source, _)| self.recovered_source.as_ref() == Some(source))
-                {
-                    checkpoint.source = None;
-                }
-                let detail = panic_message(&*payload);
-                // A panic payload is arbitrary host data and can itself have
-                // a panicking destructor. It is never reused by the Session.
                 drop_caught(payload);
-                let recovery = catch_unwind(AssertUnwindSafe(|| {
-                    self.rebuild_after_panic(recovery_now, checkpoint)
-                }));
-                let disposition = match recovery {
-                    Ok(Ok(true)) => "last-good source restored",
-                    Ok(Ok(false)) => "fresh Session ready for the next score",
-                    Ok(Err(_)) => {
-                        self.panic_poisoned = true;
-                        "Session recovery failed"
-                    }
-                    Err(payload) => {
-                        self.panic_poisoned = true;
-                        drop_caught(payload);
-                        "Session recovery failed"
-                    }
-                };
-                Err(RuntimeError::Panic(format!(
-                    "native score work panicked; {disposition} ({detail})"
-                )))
+                "Session recovery failed"
             }
-        }
+        };
+        Err(RuntimeError::Panic(format!(
+            "native score work panicked; {disposition} ({detail})"
+        )))
     }
 
     fn recovery_checkpoint(&self, now: f64) -> RecoveryCheckpoint {

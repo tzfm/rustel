@@ -2,10 +2,22 @@ global FXr control
 global FXrel control
 global FXrelease control
 global accelerate control
+global acid combinator acid
 global activeLabel control
+global ad combinator ad
+global adsr combinator adsr
+global all all
+global almostAlways combinator almostAlways
+global almostNever combinator almostNever
+global always combinator always
 global amp control
 global analyze control
 global anchor control
+global apply combinator apply
+global applyN combinator applyN
+global ar combinator ar
+global arrange arrange
+global as combinator as
 global att control
 global attack control
 global bandf control
@@ -14,10 +26,12 @@ global bank control
 global bb control
 global bbexpr control
 global bbst control
+global beat combinator beat
 global begin control
 global berlin signal
 global bgain control
 global binshift control
+global bjork combinator bjork
 global bp control
 global bpa control
 global bpattack control
@@ -39,6 +53,7 @@ global bpshape control
 global bpskew control
 global bpsustain control
 global bpsync control
+global brak combinator brak
 global brand signal
 global bus control
 global busgain control
@@ -47,26 +62,41 @@ global byteBeatStartTime control
 global cat list SlowCat
 global ccn control
 global ccv control
+global ceil combinator ceil
 global ch control
 global channel control
 global channels control
+global choose choose out
+global chooseCycles choose cycles
+global chooseIn choose in
+global chooseOut choose out
+global chop combinator chop
 global chord control
 global chorus control
+global chunk combinator chunk
+global chunkBack combinator chunkBack
+global chunkback combinator chunkBack
 global clip control
 global close signal
 global coarse control
 global color control
+global colorparty combinator colorparty
 global colour control
 global comb control
+global compress combinator compress
 global compressor control
 global compressorAttack control
 global compressorKnee control
 global compressorRatio control
 global compressorRelease control
+global contract combinator contract
+global control combinator control
 global cosine signal
 global cosine2 signal
+global cpm combinator cpm
 global cps tempo second
 global crush control
+global csoundm combinator csoundm
 global ctf control
 global ctlNum control
 global ctranspose control
@@ -76,6 +106,9 @@ global cutoff control
 global datt control
 global dec control
 global decay control
+global degrade combinator degrade
+global degradeBy combinator degradeBy
+global degradeByWith combinator degradeByWith
 global degree control
 global delay control
 global delayfb control
@@ -100,7 +133,9 @@ global disttype control
 global distvol control
 global djf control
 global drive control
+global drop combinator drop
 global dry control
+global ds combinator ds
 global dt control
 global duck control
 global duckatt control
@@ -111,15 +146,45 @@ global duckonset control
 global duckorbit control
 global dur control
 global duration control
+global each each
+global early combinator early
+global echo combinator echo
+global edoScale combinator edoScale
+global eish combinator euclidish
 global end control
 global enhance control
+global euclid combinator euclid
+global euclidLegato combinator euclidLegato
+global euclidLegatoRot combinator euclidLegatoRot
+global euclidRot combinator euclidRot
+global euclidish combinator euclidish
+global euclidrot combinator euclidRot
+global every combinator firstOf
+global expand combinator expand
 global expression control
+global extend combinator extend
+global fTrans combinator ftrans
+global fTranspose combinator ftrans
 global fadeInTime control
 global fadeOutTime control
 global fadeTime control
 global fanchor control
+global fast combinator fast
+global fastChunk combinator fastchunk
+global fastGap combinator fastGap
 global fastcat list FastCat
+global fastchunk combinator fastchunk
+global fastgap combinator fastGap
 global fft control
+global fill combinator fill
+global filter combinator filter
+global filterWhen combinator filterWhen
+global filtval combinator filtval
+global firstOf combinator firstOf
+global floor combinator floor
+global flux combinator juxFlip
+global fluxBy combinator juxFlipBy
+global fluxby combinator juxFlipBy
 global fm control
 global fm00 control
 global fm01 control
@@ -399,6 +464,7 @@ global fmsustain5 control
 global fmsustain6 control
 global fmsustain7 control
 global fmsustain8 control
+global fmtime combinator fmtime
 global fmwave control
 global fmwave1 control
 global fmwave2 control
@@ -408,18 +474,23 @@ global fmwave5 control
 global fmwave6 control
 global fmwave7 control
 global fmwave8 control
+global focus combinator focus
 global frameRate control
 global frames control
 global freeze control
 global freq control
+global fromBipolar combinator fromBipolar
 global fshift control
 global fshiftnote control
 global fshiftphase control
+global ftrans combinator ftrans
+global ftranspose combinator ftrans
 global ftype control
 global fxr control
 global gain control
 global gat control
 global gate control
+global grab combinator grab
 global group control
 global harmonic control
 global hbrick control
@@ -448,9 +519,17 @@ global hpskew control
 global hpsustain control
 global hpsync control
 global hresonance control
+global hurry combinator hurry
+global hush hush
 global i control
+global ifit combinator ifit
 global imag control
+global inside combinator inside
+global inspire combinator inspire
+global inv combinator invert
+global invert combinator invert
 global ir control
+global irand irand
 global irbegin control
 global iresponse control
 global irspeed control
@@ -458,20 +537,37 @@ global isaw signal
 global isaw2 signal
 global isquare signal
 global isquare2 signal
+global iter combinator iter
+global iterBack combinator iterBack
+global iterback combinator iterBack
 global itri signal
 global itri2 signal
+global jux combinator jux
+global juxBy combinator juxBy
+global juxFlip combinator juxFlip
+global juxFlipBy combinator juxFlipBy
+global juxby combinator juxBy
+global juxflip combinator juxFlip
+global juxflipby combinator juxFlipBy
 global kcutoff control
+global keyDown combinator keyDown
 global krush control
 global label control
+global lastOf combinator lastOf
+global late combinator late
 global lbrick control
 global legato control
 global leslie control
 global limit control
 global limitchar control
+global linger combinator linger
 global lock control
+global log2 combinator log2
 global loop control
+global loopAtCps combinator loopAtCps
 global loopBegin control
 global loopEnd control
+global loopatcps combinator loopAtCps
 global loopb control
 global loope control
 global lp control
@@ -503,14 +599,18 @@ global midicmd control
 global midimap control
 global midiport control
 global miditouch control
+global mini mini
 global minutes control
 global mode control
 global motor control
 global move control
+global mpan combinator mpan
 global mtranspose control
 global n control
+global never combinator never
 global noise control
 global note control
+global nothing nothing
 global nrpnn control
 global nrpv control
 global nudge control
@@ -522,13 +622,18 @@ global octaves control
 global octer control
 global octersub control
 global octersubsub control
+global off combinator off
 global offset control
+global often combinator often
 global open signal
 global orbit control
 global oschost control
 global oscport control
+global outside combinator outside
 global overgain control
 global overshape control
+global pace combinator pace
+global palindrome combinator palindrome
 global pan control
 global panchor control
 global panorient control
@@ -542,6 +647,7 @@ global pdec control
 global pdecay control
 global penv control
 global perlin signal
+global pg combinator pg
 global ph control
 global phasdp control
 global phaser control
@@ -554,15 +660,21 @@ global phd control
 global phs control
 global pitchJump control
 global pitchJumpTime control
+global ply combinator ply
+global pm polymeter
 global polyTouch control
+global polymeter polymeter
 global polyrhythm list Stack
 global postgain control
 global pr list Stack
 global prel control
 global prelease control
+global press combinator press
+global pressBy combinator pressBy
 global progNum control
 global psus control
 global psustain control
+global pure pure
 global pw control
 global pwr control
 global pwrate control
@@ -570,12 +682,24 @@ global pws control
 global pwsweep control
 global rand signal
 global rand2 signal
+global randcat choose cycles
+global range combinator range
+global range2 combinator range2
+global rangex combinator rangex
+global rarely combinator rarely
+global ratio combinator ratio
 global rdim control
 global real control
 global rel control
 global release control
+global repeatCycles combinator repeatCycles
+global replicate combinator replicate
 global resonance control
+global rev combinator rev
+global revv combinator revv
 global rfade control
+global rib combinator ribbon
+global ribbon combinator ribbon
 global ring control
 global ringdf control
 global ringf control
@@ -585,12 +709,24 @@ global roomdim control
 global roomfade control
 global roomlp control
 global roomsize control
+global rootNotes combinator rootNotes
+global round combinator round
 global rsize control
+global run run
 global s control
 global saw signal
 global saw2 signal
+global sb combinator sb
+global scale combinator scale
+global scaleTrans combinator scaleTranspose
+global scaleTranspose combinator scaleTranspose
 global scram control
+global scramble combinator scramble
+global sdbus combinator sdbus
 global seconds control
+global seed combinator seed
+global seg combinator segment
+global segment combinator segment
 global semitone control
 global seq list FastCat
 global sequence list FastCat
@@ -599,33 +735,60 @@ global setCps tempo second
 global setcpm tempo minute
 global setcps tempo second
 global shape control
+global shuffle combinator shuffle
+global silence silence
 global sine signal
 global sine2 signal
 global size control
 global slide control
+global slow combinator slow
+global slowChunk combinator chunk
 global slowcat list SlowCat
+global slowchunk combinator chunk
 global smear control
+global someCycles combinator someCycles
+global someCyclesBy combinator someCyclesBy
+global sometimes combinator sometimes
+global sometimesBy combinator sometimesBy
 global songPtr control
 global sound control
 global source control
+global sparsity combinator slow
 global speed control
 global spread control
+global sq combinator sq
 global square signal
 global square2 signal
 global squiz control
 global src control
 global stack list Stack
+global stepcat stepcat
 global stepsPerOctave control
+global strans combinator scaleTranspose
 global stretch control
+global striate combinator striate
+global strum combinator strum
+global stut combinator stut
+global stxt combinator stxt
 global sus control
 global sustain control
 global sustainpedal control
+global swap combinator swap
+global swing combinator swing
+global swingBy combinator swingBy
+global sysex combinator sysex
 global sysexdata control
 global sysexid control
 global sz control
+global tag combinator tag
+global take combinator take
 global time signal
+global timecat stepcat
+global toBipolar combinator toBipolar
 global topic control
+global trans combinator transpose
 global transient control
+global transpose combinator transpose
 global trem control
 global tremdepth control
 global tremolo control
@@ -642,7 +805,11 @@ global tri signal
 global tri2 signal
 global triode control
 global tsdelay control
+global tune combinator tune
+global tuning combinator tuning
 global uid control
+global undegrade combinator undegrade
+global undegradeBy combinator undegradeBy
 global unison control
 global unit control
 global v control
@@ -654,6 +821,8 @@ global vibmod control
 global vibrato control
 global vmod control
 global voice control
+global voicing combinator voicing
+global voicings combinator voicings
 global vowel control
 global warp control
 global warpatt control
@@ -677,6 +846,13 @@ global wavetablePhaseRand control
 global wavetablePosition control
 global wavetableWarp control
 global wavetableWarpMode control
+global wchoose wchoose out
+global wchooseCycles wchoose cycles
+global when combinator when
+global whenKey combinator whenKey
+global withBase combinator withBase
+global within combinator within
+global wrandcat wchoose cycles
 global wt control
 global wtatt control
 global wtattack control
@@ -699,6 +875,7 @@ global zcrush control
 global zdelay control
 global zmod control
 global znoise control
+global zoom combinator zoom
 global zrand control
 global zzfx control
 method FXr control FXrelease
@@ -746,6 +923,7 @@ method beat registered beat
 method begin control begin
 method bgain control busgain
 method binshift control binshift
+method bite bite
 method bjork registered bjork
 method blshift composer blshift
 method bor composer bor
@@ -1239,6 +1417,7 @@ method hpsustain control hpsustain
 method hpsync control hpsync
 method hresonance control hresonance
 method hurry registered hurry
+method hush hush
 method i control i
 method ifit registered ifit
 method imag control imag

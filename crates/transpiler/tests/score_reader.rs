@@ -67,6 +67,11 @@ fn each_expression<'p, 's>(program: &'p ScoreProgram<'s>, visit: &mut dyn FnMut(
             | ScoreExpr::String(_)
             | ScoreExpr::Mini { .. }
             | ScoreExpr::Name(_) => {}
+            ScoreExpr::Binary { left, right, .. } => {
+                expression(held, held.at(*left), visit);
+                expression(held, held.at(*right), visit);
+            }
+            ScoreExpr::Negate(inner) => expression(held, held.at(*inner), visit),
             ScoreExpr::Object(properties) => {
                 for property in held.props(*properties) {
                     match property {

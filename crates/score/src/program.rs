@@ -468,10 +468,25 @@ impl Same<'_, '_, '_> {
     }
 
     fn exprs(&self, a: &ScoreExpr, b: &ScoreExpr) -> bool {
-        use ScoreExpr::{Array, Arrow, Call, Member, Method, Mini, Name, Number, Object, String};
+        use ScoreExpr::{
+            Array, Arrow, Binary, Call, Member, Method, Mini, Name, Negate, Number, Object, String,
+        };
         match (a, b) {
             (Number(a), Number(b)) => a == b,
             (String(a), String(b)) | (Name(a), Name(b)) => self.0.text(*a) == self.1.text(*b),
+            (
+                Binary { op, left, right },
+                Binary {
+                    op: other_op,
+                    left: other_left,
+                    right: other_right,
+                },
+            ) => {
+                op == other_op
+                    && self.exprs(self.0.at(*left), self.1.at(*other_left))
+                    && self.exprs(self.0.at(*right), self.1.at(*other_right))
+            }
+            (Negate(a), Negate(b)) => self.exprs(self.0.at(*a), self.1.at(*b)),
             (
                 Mini { source, offset },
                 Mini {
@@ -629,11 +644,25 @@ pub enum ScoreProperty {
     Spread(ScoreExpr),
 }
 
+/// Binary arithmetic operator for [`ScoreExpr::Binary`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
 /// One expression of a [`ScoreProgram`].
 #[derive(Clone, Copy, Debug)]
 pub enum ScoreExpr {
     /// A number literal, or number arithmetic folded as JavaScript does.
     Number(f64),
+    /// A binary arithmetic expression (`+`, `-`, `*`, `/`) with at least one
+    /// non-literal operand.
+    Binary { op: BinaryOp, left: At, right: At },
+    /// Unary negation (`-expr`) of a non-literal operand.
+    Negate(At),
     /// A string literal's value.
     String(ScoreStr),
     /// A mini-notation literal and its opening byte offset in the score, stored

@@ -53,6 +53,10 @@ pub(crate) enum BuiltinMethod {
     /// A distortion shortcut such as `diode`, given its algorithm: an
     /// amount and an optional volume.
     Distort(&'static str),
+    /// `.bite(n, i)`: slice a pattern into `n` pieces and index them by `i`.
+    Bite,
+    /// `.hush()`: silence a pattern.
+    Hush,
 }
 
 impl BuiltinMethod {
@@ -162,6 +166,18 @@ impl BuiltinMethod {
                 }
                 _ => return None,
             },
+            Self::Bite => match arguments {
+                [] => return None,
+                [npat] => rustel_core::combinators::bite(
+                    &receiver,
+                    npat.as_ref()?,
+                    &rustel_core::silence(),
+                ),
+                [npat, ipat, ..] => {
+                    rustel_core::combinators::bite(&receiver, npat.as_ref()?, ipat.as_ref()?)
+                }
+            },
+            Self::Hush => rustel_core::silence(),
             Self::Pick { .. } | Self::Visual | Self::Layer { .. } => return None,
         })
     }
@@ -218,6 +234,19 @@ impl BuiltinMethod {
                 )
             }
             Self::Distort(algorithm) => distort_arguments(receiver, arguments, algorithm)?,
+            Self::Bite => match arguments {
+                MethodArgs::Zero => return None,
+                MethodArgs::One(npat) => {
+                    rustel_core::combinators::bite(&receiver, &npat, &rustel_core::silence())
+                }
+                MethodArgs::Two([npat, ipat]) => {
+                    rustel_core::combinators::bite(&receiver, &npat, &ipat)
+                }
+                MethodArgs::Many(args) => {
+                    rustel_core::combinators::bite(&receiver, &args[0], &args[1])
+                }
+            },
+            Self::Hush => rustel_core::silence(),
             Self::Pick { .. } | Self::Visual | Self::Layer { .. } => return None,
         })
     }
@@ -355,6 +384,31 @@ impl BuiltinMethod {
                     provable_pure,
                 ))
             }
+            Self::Bite => {
+                let provable_pure = arguments.as_slice().iter().all(Pattern::is_pure);
+                let (npat, ipat) = match arguments {
+                    MethodArgs::Zero => return None,
+                    MethodArgs::One(npat) => (npat, rustel_core::silence()),
+                    MethodArgs::Two([npat, ipat]) => (npat, ipat),
+                    MethodArgs::Many(mut args) => {
+                        let ipat = args.remove(1);
+                        let npat = args.remove(0);
+                        (npat, ipat)
+                    }
+                };
+                Some(FunctionRef::registered(
+                    name,
+                    std::sync::Arc::new(move |pattern| {
+                        rustel_core::combinators::bite(&pattern, &npat, &ipat)
+                    }),
+                    provable_pure,
+                ))
+            }
+            Self::Hush => Some(FunctionRef::registered(
+                name,
+                std::sync::Arc::new(|_| rustel_core::silence()),
+                true,
+            )),
             Self::Pick { .. } | Self::Visual | Self::Layer { .. } => None,
         }
     }
@@ -389,6 +443,36 @@ pub(crate) enum BuiltinGlobal {
     Tempo { per_minute: bool },
     /// A signal such as `sine`: a pattern held as a value, not called.
     Signal(Pattern),
+    /// `silence` (`gap(1)`): a silent pattern with 1 step.
+    Silence,
+    /// `nothing` (`gap(0)`): a silent pattern with 0 steps.
+    Nothing,
+    /// A registered curried combinator such as `rev` or `fast`.
+    Combinator(&'static Registration),
+    /// `all(fn)`: transform the final stacked score.
+    All,
+    /// `each(fn)`: transform every playing lane before stacking.
+    Each,
+    /// `hush()`: clear collected lanes and transforms, returning `silence`.
+    Hush,
+    /// `pure(value)`: wrap a single value or pattern as a constant pattern.
+    Pure,
+    /// `mini(...args)`: parse raw strings as mini-notation or return a pattern.
+    Mini,
+    /// `irand(n)`: integer random signal in `0..n`.
+    Irand,
+    /// `run(n)`: integer sequence `0..n` across one cycle.
+    Run,
+    /// `stepcat` / `timecat`: weighted stepwise concatenation.
+    StepCat,
+    /// `polymeter` / `pm`: step-aligned polymetric stack.
+    Polymeter,
+    /// `arrange([cycles, pat], ...)`: multi-cycle section arrangement.
+    Arrange,
+    /// `choose`, `chooseOut`, `chooseIn`, `chooseCycles`, `randcat`.
+    Choose { cycles: bool, inner: bool },
+    /// `wchoose`, `wchooseCycles`, `wrandcat`.
+    WChoose { cycles: bool },
 }
 
 /// What a list constructor builds of its patterns.
@@ -403,7 +487,7 @@ pub(crate) enum ListKind {
 #[derive(Default)]
 pub(crate) struct BuiltinMethods {
     methods: BTreeMap<Box<str>, BuiltinMethod>,
-    globals: BTreeMap<&'static str, BuiltinGlobal>,
+    globals: BTreeMap<Box<str>, BuiltinGlobal>,
     sealed: bool,
 }
 
@@ -491,15 +575,16 @@ fn global_slots<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> 
 /// replaces the slot.
 pub(crate) fn record_builtin_global<'js>(
     ctx: &Ctx<'js>,
-    name: &'static str,
+    name: &str,
     slot: rquickjs::Value<'js>,
     global: BuiltinGlobal,
 ) -> rquickjs::Result<()> {
+    let methods = host_builtin_methods(ctx)?;
+    if methods.borrow().sealed {
+        return Ok(());
+    }
     global_slots(ctx)?.set(name, slot)?;
-    host_builtin_methods(ctx)?
-        .borrow_mut()
-        .globals
-        .insert(name, global);
+    methods.borrow_mut().globals.insert(name.into(), global);
     Ok(())
 }
 
@@ -551,7 +636,7 @@ fn static_names() -> &'static StaticNames {
     static NAMES: std::sync::OnceLock<StaticNames> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
         let mut method_list = Vec::with_capacity(1_400);
-        let mut global_list = Vec::with_capacity(600);
+        let mut global_list = Vec::with_capacity(1_024);
         for line in NATIVE_INVENTORY.lines() {
             let Some(((section, name), listing)) = inventory_entry(line.trim_end_matches('\r'))
             else {
@@ -696,6 +781,8 @@ impl BuiltinMethod {
                 format!("layer {}", if *keep_original { "over" } else { "alone" })
             }
             Self::Distort(algorithm) => format!("distort {algorithm}"),
+            Self::Bite => "bite".into(),
+            Self::Hush => "hush".into(),
         })
     }
 
@@ -739,6 +826,8 @@ impl BuiltinMethod {
             ("distort", Some(algorithm), None) => {
                 Self::Distort(DISTORTIONS.into_iter().find(|known| *known == algorithm)?)
             }
+            ("bite", None, None) => Self::Bite,
+            ("hush", None, None) => Self::Hush,
             _ => return None,
         })
     }
@@ -747,19 +836,60 @@ impl BuiltinMethod {
 impl BuiltinGlobal {
     /// This global as the inventory lists it.
     #[cfg(test)]
-    fn listing(&self) -> String {
-        match self {
+    fn listing(&self) -> Option<String> {
+        Some(match self {
             Self::Control(_) => "control".into(),
             Self::List(kind) => format!("list {kind:?}"),
             Self::Tempo { per_minute: true } => "tempo minute".into(),
             Self::Tempo { per_minute: false } => "tempo second".into(),
             Self::Signal(_) => "signal".into(),
-        }
+            Self::Silence => "silence".into(),
+            Self::Nothing => "nothing".into(),
+            Self::Combinator(registration) => {
+                let name = registry().names().into_iter().find(|name| {
+                    registry()
+                        .get(name)
+                        .is_some_and(|held| held.same_definition(registration))
+                })?;
+                format!("combinator {name}")
+            }
+            Self::All => "all".into(),
+            Self::Each => "each".into(),
+            Self::Hush => "hush".into(),
+            Self::Pure => "pure".into(),
+            Self::Mini => "mini".into(),
+            Self::Irand => "irand".into(),
+            Self::Run => "run".into(),
+            Self::StepCat => "stepcat".into(),
+            Self::Polymeter => "polymeter".into(),
+            Self::Arrange => "arrange".into(),
+            Self::Choose {
+                cycles: true,
+                inner: true,
+            } => "choose cycles".into(),
+            Self::Choose {
+                cycles: false,
+                inner: false,
+            } => "choose out".into(),
+            Self::Choose {
+                cycles: false,
+                inner: true,
+            } => "choose in".into(),
+            Self::Choose {
+                cycles: true,
+                inner: false,
+            } => return None,
+            Self::WChoose { cycles: true } => "wchoose cycles".into(),
+            Self::WChoose { cycles: false } => "wchoose out".into(),
+        })
     }
 
     /// The global `name` that a listing describes, read from the native
     /// tables of this build.
     fn listed(name: &str, listing: &str) -> Option<Self> {
+        if let Some(reg_name) = listing.strip_prefix("combinator ") {
+            return Some(Self::Combinator(registry().get(reg_name)?));
+        }
         Some(match listing {
             "control" => Self::Control(control_registry().get(name)?),
             "list Stack" => Self::List(ListKind::Stack),
@@ -775,6 +905,32 @@ impl BuiltinGlobal {
                 let (_, pattern) = signals.iter().find(|(signal, _)| *signal == name)?;
                 Self::Signal(pattern.clone())
             }
+            "silence" => Self::Silence,
+            "nothing" => Self::Nothing,
+            "all" => Self::All,
+            "each" => Self::Each,
+            "hush" => Self::Hush,
+            "pure" => Self::Pure,
+            "mini" => Self::Mini,
+            "irand" => Self::Irand,
+            "run" => Self::Run,
+            "stepcat" => Self::StepCat,
+            "polymeter" => Self::Polymeter,
+            "arrange" => Self::Arrange,
+            "choose cycles" => Self::Choose {
+                cycles: true,
+                inner: true,
+            },
+            "choose out" => Self::Choose {
+                cycles: false,
+                inner: false,
+            },
+            "choose in" => Self::Choose {
+                cycles: false,
+                inner: true,
+            },
+            "wchoose cycles" => Self::WChoose { cycles: true },
+            "wchoose out" => Self::WChoose { cycles: false },
             _ => return None,
         })
     }
@@ -797,7 +953,8 @@ fn proven_inventory(ctx: &Ctx<'_>) -> String {
     }
     for name in methods.globals.keys() {
         if let Some(global) = prove_builtin_global(ctx, name) {
-            lines.push(format!("global {name} {}\n", global.listing()));
+            let listing = global.listing().expect("a registry holds each global");
+            lines.push(format!("global {name} {listing}\n"));
         }
     }
     lines.sort();
@@ -888,14 +1045,14 @@ pub(crate) fn seal_builtin_methods<'js>(
     let slots = global_slots(ctx)?;
     let mut replaced = Vec::new();
     for name in methods.globals.keys() {
-        let slot: rquickjs::Value = slots.get(*name)?;
+        let slot: rquickjs::Value = slots.get(&**name)?;
         if !holds(ctx, globals, name, false, &slot)? {
-            replaced.push(*name);
+            replaced.push(name.clone());
         }
     }
     for name in replaced {
-        methods.globals.remove(name);
-        slots.remove(name)?;
+        methods.globals.remove(&name);
+        slots.remove(&*name)?;
     }
     let stack = host_stack(ctx)?;
     let mini: rquickjs::Value = stack.as_object().get(BUILTIN_MINI_CALLEE)?;

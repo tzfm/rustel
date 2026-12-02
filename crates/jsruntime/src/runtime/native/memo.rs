@@ -259,6 +259,11 @@ impl Memo {
     }
 
     #[inline]
+    pub(in crate::runtime) fn has_parts(&self) -> bool {
+        !self.parts.is_empty()
+    }
+
+    #[inline]
     pub(in crate::runtime) fn part_index_of(&self, written: Written) -> Option<u8> {
         let key = (
             u16::try_from(written.start).ok()?,

@@ -14,8 +14,8 @@
 
 use crate::string::decode;
 use crate::{
-    Held, LaneBodySource, ReadLane, ReadLanes, Row, ScoreExpr, ScoreFunction, ScoreParams,
-    ScoreProgram, ScoreProperty, ScoreStatement, ScoreStr, Written,
+    BinaryOp, Held, LaneBodySource, ReadLane, ReadLanes, Row, ScoreExpr, ScoreFunction,
+    ScoreParams, ScoreProgram, ScoreProperty, ScoreStatement, ScoreStr, Written,
 };
 
 /// The deepest an expression of a program nests, so a host walks a program,
@@ -907,22 +907,31 @@ impl<'s, F: Fn(&str) -> CallForm> Reader<'s, F> {
             }
             self.take(1)?;
             let right = self.sum(precedence + 1)?;
-            let (ScoreExpr::Number(a), ScoreExpr::Number(b)) = (&left.expr, &right.expr) else {
-                return None;
+            let op = match operator {
+                b'+' => BinaryOp::Add,
+                b'-' => BinaryOp::Sub,
+                b'*' => BinaryOp::Mul,
+                _ => BinaryOp::Div,
             };
-            let value = match operator {
-                b'+' => a + b,
-                b'-' => a - b,
-                b'*' => a * b,
-                _ => a / b,
+            left.expr = match (left.expr, right.expr) {
+                (ScoreExpr::Number(a), ScoreExpr::Number(b)) => ScoreExpr::Number(match op {
+                    BinaryOp::Add => a + b,
+                    BinaryOp::Sub => a - b,
+                    BinaryOp::Mul => a * b,
+                    BinaryOp::Div => a / b,
+                }),
+                (lhs, rhs) => ScoreExpr::Binary {
+                    op,
+                    left: self.held.hold(lhs)?,
+                    right: self.held.hold(rhs)?,
+                },
             };
-            left.expr = ScoreExpr::Number(value);
             left.height = left.height.max(right.height) + 1;
             left.form = Form::Other;
         }
     }
 
-    /// An operand, or `-` and a number.
+    /// An operand, or `-` followed by a signed expression.
     fn signed(&mut self) -> Option<Parsed> {
         let negates =
             self.peek() == b'-' && !matches!(self.bytes.get(self.at + 1), Some(b'-' | b'='));
@@ -937,11 +946,12 @@ impl<'s, F: Fn(&str) -> CallForm> Reader<'s, F> {
         let negated = self.signed();
         self.levels -= 1;
         let negated = negated?;
-        let ScoreExpr::Number(value) = negated.expr else {
-            return None;
+        let expr = match negated.expr {
+            ScoreExpr::Number(value) => ScoreExpr::Number(-value),
+            other => ScoreExpr::Negate(self.held.hold(other)?),
         };
         Some(Parsed {
-            expr: ScoreExpr::Number(-value),
+            expr,
             height: negated.height + 1,
             form: Form::Other,
         })
@@ -2276,16 +2286,21 @@ mod tests {
     }
 
     #[test]
-    fn the_line_of_a_sum_of_no_numbers_is_after_its_right_operand() {
-        assert_eq!(left_at("s(\"bd\") +\n1", written), Some(2));
+    fn non_literal_arithmetic_reads_from_calls_strings_and_numbers() {
+        assert!(read("s(\"bd\") +\n1", written).is_some());
+        assert!(read("\"bd\" +\n1", written).is_some());
+        assert!(read("1 +\nx", written).is_some());
+        assert!(read("-x", written).is_some());
+        assert!(read("const bpm = 120\nsetcpm(bpm / 4)", written).is_some());
     }
 
     #[test]
-    fn the_line_of_a_sum_of_no_numbers_is_after_its_right_operand_from_a_string_or_number() {
-        // The fast paths for a string and for a number read the sum that
-        // follows the value, as the one for a name does.
-        assert_eq!(left_at("\"bd\" +\n1", written), Some(2));
-        assert_eq!(left_at("1 +\nx", written), Some(2));
+    fn the_line_of_a_sum_with_unsupported_right_operand_is_reported() {
+        // The fast paths for a string, number, and name all read the sum that
+        // follows the value and stop on the right operand's line when unsupported.
+        assert_eq!(left_at("s(\"bd\") +\n!x", written), Some(2));
+        assert_eq!(left_at("\"bd\" +\n!x", written), Some(2));
+        assert_eq!(left_at("1 +\n!x", written), Some(2));
     }
 
     #[test]

@@ -101,7 +101,7 @@ fn native_scores_play_as_javascript_plays_them() {
             plays_as_javascript_plays_it(&path.display().to_string(), &source)
         })
         .count();
-    assert!(native >= 840, "only {native} corpus scores ran natively");
+    assert!(native >= 1050, "only {native} corpus scores ran natively");
 }
 
 #[test]
@@ -400,4 +400,74 @@ fn an_edit_of_each_corpus_score_builds_what_a_new_session_builds() {
         assert_builds_as_a_new_session(&name, &[&source, &changed, &source, &source]);
     }
     assert!(edits > 1000, "only {edits} corpus scores have a digit");
+}
+
+#[test]
+fn arithmetic_and_raw_strings_play_as_javascript_plays_them() {
+    let scores = [
+        "const bpm = 120\nsetcpm(bpm / 4)\n$: s(\"bd*4\")",
+        "const base = 2\nconst off = -1\n$: s(\"bd sd\").fast(base * 2 + off)",
+        "$: s('bd').gain(0.5)",
+        "const k = 'bd'\n$: s(k).note('c3')",
+        "$: n(\"0 2 4\").scale('C:major').s('piano')",
+        "$: s(\"bd sd\").gain(0.5).hush()",
+        "$: s(\"bd sd hh cp\").bite(4, \"0 2 1 3\")",
+    ];
+    for score in scores {
+        assert!(plays_as_javascript_plays_it(score, score), "{score}");
+    }
+
+    // Once a custom string parser is active in the realm, raw single-quoted
+    // strings fall back to JavaScript so the custom parser runs on them.
+    let mut session = Session::with_config(SessionConfig::default()).expect("a session");
+    session
+        .evaluate("setStringParser(mini)\n$: s(\"bd\")")
+        .expect("custom string parser evaluates");
+    session
+        .evaluate("$: s('bd sd')")
+        .expect("single-quoted string evaluates under setStringParser");
+    assert!(!session.evaluated_natively());
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query succeeds");
+    assert_eq!(haps.len(), 2);
+}
+
+#[test]
+fn promoted_globals_and_combinators_play_as_javascript_plays_them() {
+    let scores = [
+        // Bare and curried combinators.
+        "$: s(\"bd sd hh cp\").jux(rev)",
+        "$: s(\"bd sd hh cp\").sometimes(rev)",
+        "$: s(\"bd sd\").every(4, fast(2))",
+        "$: note(\"c3 e3 g3\").layer(rev, fast(2))",
+        "$: fast(2, s(\"bd sd\"))",
+        "$: rev(s(\"bd sd hh\"))",
+        // Score-level lane transforms and hush.
+        "$: s(\"bd*2\")\n$: s(\"hh*4\")\nall(x => x.gain(0.5))",
+        "$: s(\"bd*2\")\n$: s(\"hh*4\")\neach(fast(2))\nall(rev)",
+        "$: s(\"bd*2\")\nhush()\n$: s(\"hh*4\")",
+        "s(\"bd sd\").fast(2)\nall(x => x.gain(0.5))",
+        // Pure values, silence, nothing, and mini().
+        "$: pure(60).note().s('piano')",
+        "$: stack(s(\"bd\"), silence, nothing)",
+        "$: s(mini('bd sd hh cp'))",
+        "$: note(mini('c3 e3', 'g3 b3')).s('piano')",
+        // Random and sequence generators.
+        "$: n(irand(8)).scale(\"c:minor\").s(\"piano\")",
+        "$: n(run(8)).scale(\"c:major\").s(\"piano\")",
+        // Stepwise, polymetric, arrangement, and choice constructors.
+        "$: stepcat([2, s(\"bd sd\")], [1, s(\"hh*4\")])",
+        "$: timecat([3, note(\"c3 e3 g3\")], [1, note(\"b2\")]).s(\"piano\")",
+        "$: polymeter(note(\"c3 e3 g3\"), note(\"c4 d4\")).s(\"piano\")",
+        "$: pm(s(\"bd sd hh\"), s(\"cp rim\"))",
+        "$: arrange([2, s(\"bd*2\")], [1, s(\"hh*4\")])",
+        "$: chooseCycles(s(\"bd\"), s(\"sd\"), s(\"hh\"))",
+        "$: randcat(note(\"c3\"), note(\"e3\"), note(\"g3\")).s(\"piano\")",
+        "$: wchooseCycles([s(\"bd\"), 3], [s(\"sd\"), 1])",
+        "$: wrandcat([note(\"c3\"), 2], [note(\"g3\"), 1]).s(\"piano\")",
+    ];
+    for score in scores {
+        assert!(plays_as_javascript_plays_it(score, score), "{score}");
+    }
 }

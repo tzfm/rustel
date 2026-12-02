@@ -484,12 +484,15 @@ pub fn compose_number_owned(
 /// Owned variant of [`compose`] for a flat numeric control sequence right-hand
 /// side (e.g. `.add(note("<0 12>"))`): folds directly onto a same-key
 /// `Node::Sequence` without allocating a temporary RHS pattern or grid.
+#[allow(clippy::too_many_arguments)]
 pub fn compose_control_flat_numbers_owned(
     pat: crate::Pattern,
     spec_id: u16,
     values: &[f64],
     locs: &[(u32, u16)],
     slowcat: bool,
+    rate: u8,
+    rate_loc: (u32, u16),
     op: ComposeOp,
     how: Alignment,
 ) -> Result<crate::Pattern, crate::Pattern> {
@@ -503,6 +506,8 @@ pub fn compose_control_flat_numbers_owned(
             values,
             locs,
             slowcat,
+            rate,
+            rate_loc,
             op,
             op.lookup_flow(),
         );
@@ -515,8 +520,13 @@ fn compose_inner<P: PatOps>(pat: &P, other: &P, op: ComposeOp, how: Alignment) -
     // `keepif` bypasses `_composeOp` so that `b`'s value is discarded rather
     // than unioned, then strips the undefineds the falsy branch produced.
     if op == ComposeOp::KeepIf {
-        apply_alignment(pat, other, how, interned_combine(op, true), lookup_flow)
-            .remove_undefineds()
+        match how {
+            Alignment::In => pat.app_left_composed(other.clone(), op, lookup_flow),
+            Alignment::Out => pat.app_right_composed(other.clone(), op, lookup_flow),
+            Alignment::Mix => pat.app_both_composed(other.clone(), op, lookup_flow),
+            _ => apply_alignment(pat, other, how, interned_combine(op, true), lookup_flow),
+        }
+        .remove_undefineds()
     } else {
         // A direct alignment names its op, so that a precomputed table can
         // run it on the structure hap's value where that value is.

@@ -441,9 +441,12 @@ pub struct JsRuntime {
     /// The graph of the native tier in play. While it is `Some`, the active
     /// root of the realm holds no wrapper: one score is in play.
     pub(super) native_active: RefCell<Option<Pattern>>,
-    /// Cached [`Pattern::is_query_settings_independent_static`] for
-    /// [`Self::native_active`], avoiding per-window layer scans.
-    pub(super) native_active_independent: Cell<bool>,
+    /// Cached static query class for [`Self::native_active`], avoiding
+    /// per-window tree scans:
+    /// - `0`: general (binds `RuntimeSettings` and callback host)
+    /// - `1`: pure error-free default-settings safe (lock-free fast scope when default)
+    /// - `2`: fully settings-independent (zero settings bind)
+    pub(super) native_active_query_class: Cell<u8>,
     /// The graph of the native tier that was in play at the last snapshot.
     /// While it is `Some`, `last_good_active` is `None`.
     pub(super) native_last_good: RefCell<Option<Pattern>>,

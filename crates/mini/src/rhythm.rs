@@ -3,13 +3,15 @@
 
 use crate::{Build, ParseError, Postfix, Span};
 use rustel_core::{
-    Locations, Pattern, SequenceBuilder, SequenceLayer, SequenceStep, SourceStep, SourcedLayer,
-    StepSource, TickCut, TickStep, Value, pure, sequence, sequence_of_cut_ticks,
-    sequence_of_indexed_slice, sequence_of_sourced, sequence_of_ticks, silence,
+    FastStepSink, FlatBarSpan, FlatBarTableRef, FlatStep, Locations, Pattern, SequenceBuilder,
+    SequenceLayer, SequenceStep, SourceStep, SourcedLayer, StepSource, TickCut, TickStep, Value,
+    pure, sequence, sequence_of_cut_ticks, sequence_of_indexed_slice, sequence_of_sourced,
+    sequence_of_ticks, silence,
 };
 use rustel_fraction::Fraction;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The most steps that one layer lists. A layer of a plan with more reads
 /// the plan at each query, and a rhythm with more keeps a node for each
@@ -725,6 +727,217 @@ impl Asked<'_> {
     }
 }
 
+/// Fast `i64`/`NonZeroU32` rational reduction: zero-division bit shifts for
+/// power-of-two denominators, binary Stein GCD otherwise.
+#[inline]
+fn reduce_i64_u32(numer: i64, denom: i64) -> Option<(i64, NonZeroU32)> {
+    debug_assert!(denom > 0);
+    if numer == 0 {
+        return Some((0, NonZeroU32::MIN));
+    }
+    let d_u64 = denom as u64;
+    if d_u64.is_power_of_two() {
+        let shift = d_u64.trailing_zeros();
+        let tz = numer.trailing_zeros().min(shift);
+        let d = u32::try_from(d_u64 >> tz).ok()?;
+        return Some((numer >> tz, NonZeroU32::new(d)?));
+    }
+    let mut a = numer.unsigned_abs();
+    let mut b = d_u64;
+    let shift = (a | b).trailing_zeros();
+    a >>= a.trailing_zeros();
+    loop {
+        b >>= b.trailing_zeros();
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        b -= a;
+        if b == 0 {
+            break;
+        }
+    }
+    let g = a << shift;
+    let d = u32::try_from(d_u64 / g).ok()?;
+    Some((numer / (g as i64), NonZeroU32::new(d)?))
+}
+
+struct FastAsked<'a, 's> {
+    from: (i64, i64),
+    to: (i64, i64),
+    instant: bool,
+    cycle_offset: i64,
+    pace_num: i64,
+    pace_den: i64,
+    after: &'a [At],
+    sink: &'a mut FastStepSink<'s>,
+    last: Option<((i64, i64), (i64, NonZeroU32))>,
+}
+
+impl FastAsked<'_, '_> {
+    #[inline(always)]
+    fn is_past(&self, window: Window) -> bool {
+        i128::from(window.end) * i128::from(self.from.1)
+            <= i128::from(self.from.0) * i128::from(window.parts)
+    }
+
+    #[inline(always)]
+    fn is_ahead(&self, window: Window) -> bool {
+        if self.instant {
+            i128::from(window.begin) * i128::from(self.from.1)
+                > i128::from(self.from.0) * i128::from(window.parts)
+        } else {
+            i128::from(window.begin) * i128::from(self.to.1)
+                >= i128::from(self.to.0) * i128::from(window.parts)
+        }
+    }
+
+    #[inline(always)]
+    fn is_past_int(&self, bound: i64) -> bool {
+        if self.from.1 == 1 {
+            bound <= self.from.0
+        } else {
+            i128::from(bound) * i128::from(self.from.1) <= i128::from(self.from.0)
+        }
+    }
+
+    #[inline(always)]
+    fn is_ahead_int(&self, bound: i64) -> bool {
+        if self.instant {
+            if self.from.1 == 1 {
+                bound > self.from.0
+            } else {
+                i128::from(bound) * i128::from(self.from.1) > i128::from(self.from.0)
+            }
+        } else if self.to.1 == 1 {
+            bound >= self.to.0
+        } else {
+            i128::from(bound) * i128::from(self.to.1) >= i128::from(self.to.0)
+        }
+    }
+
+    #[inline(always)]
+    fn is_before_start_int(&self, bound: i64) -> bool {
+        if self.from.1 == 1 {
+            bound < self.from.0
+        } else {
+            i128::from(bound) * i128::from(self.from.1) < i128::from(self.from.0)
+        }
+    }
+
+    #[inline(always)]
+    fn is_past_end_int(&self, bound: i64) -> bool {
+        if self.to.1 == 1 {
+            bound > self.to.0
+        } else {
+            i128::from(bound) * i128::from(self.to.1) > i128::from(self.to.0)
+        }
+    }
+
+    #[inline(always)]
+    fn time_fast(&mut self, bound: i64, parts: i64) -> Option<(i64, NonZeroU32)> {
+        let at = self.cycle_offset.checked_mul(parts)?.checked_add(bound)?;
+        if let Some((known, reduced)) = self.last
+            && known == (at, parts)
+        {
+            return Some(reduced);
+        }
+        let numer = if self.pace_num == 1 {
+            at
+        } else {
+            at.checked_mul(self.pace_num)?
+        };
+        let denom = if self.pace_den == 1 {
+            parts
+        } else {
+            parts.checked_mul(self.pace_den)?
+        };
+        let reduced = reduce_i64_u32(numer, denom)?;
+        self.last = Some(((at, parts), reduced));
+        Some(reduced)
+    }
+
+    #[inline(always)]
+    fn step(
+        &mut self,
+        window: Window,
+        value: u32,
+        loc_begin: u32,
+        loc_len: u16,
+        mut speeds: Option<&Speeds<'_>>,
+    ) -> Option<()> {
+        if self.is_past(window) || self.is_ahead(window) {
+            return Some(());
+        }
+        if let (Some((bn, bd)), Some((en, ed))) = (
+            self.time_fast(window.begin, window.parts),
+            self.time_fast(window.end, window.parts),
+        ) {
+            if speeds.is_none() && self.after.is_empty() {
+                self.sink
+                    .push_one_loc(bn, bd, en, ed, value, loc_begin, loc_len);
+                return Some(());
+            }
+            let mut locations = Locations::new();
+            locations.push(place(written(loc_begin, loc_len)));
+            while let Some(speed) = speeds {
+                locations.push(place(speed.at));
+                speeds = speed.above;
+            }
+            for at in self.after {
+                locations.push(place(*at));
+            }
+            self.sink.push_locs(bn, bd, en, ed, value, locations);
+            return Some(());
+        }
+        self.step_wide(window, value, loc_begin, loc_len, speeds)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn step_wide(
+        &mut self,
+        window: Window,
+        value: u32,
+        loc_begin: u32,
+        loc_len: u16,
+        mut speeds: Option<&Speeds<'_>>,
+    ) -> Option<()> {
+        let make = |bound: i64| {
+            let at = i128::from(self.cycle_offset)
+                .checked_mul(i128::from(window.parts))?
+                .checked_add(i128::from(bound))?;
+            let numer = at.checked_mul(i128::from(self.pace_num))?;
+            let denom = i128::from(window.parts).checked_mul(i128::from(self.pace_den))?;
+            Fraction::checked_new(numer, denom)
+        };
+        let begin = make(window.begin)?;
+        let end = make(window.end)?;
+        let mut locations = Locations::new();
+        locations.push(place(written(loc_begin, loc_len)));
+        while let Some(speed) = speeds {
+            locations.push(place(speed.at));
+            speeds = speed.above;
+        }
+        for at in self.after {
+            locations.push(place(*at));
+        }
+        self.sink.push_fraction(begin, end, value, locations);
+        Some(())
+    }
+}
+
+fn first_part_fast(window: Window, count: i64, asked: &FastAsked<'_, '_>) -> Option<i64> {
+    let (mut low, mut high) = (0, count);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        match asked.is_past(window.parts((middle, middle + 1), count)?) {
+            true => low = middle + 1,
+            false => high = middle,
+        }
+    }
+    Some(low)
+}
+
 /// How `bound`, a bound of the `parts` equal parts of a cycle, lies to
 /// the time `numer / denom`. Whole numbers compare, with no fraction made.
 fn bound_to(bound: i64, parts: i64, (numer, denom): (i128, i128)) -> std::cmp::Ordering {
@@ -824,7 +1037,7 @@ fn written(begin: u32, len: u16) -> At {
 }
 
 /// Compact 8-byte encoding of [`Kind`] stored in [`Plans::kinds`].
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct PackedKind(u64);
 
 const _: () = assert!(std::mem::size_of::<PackedKind>() == 8);
@@ -952,7 +1165,7 @@ impl PackedKind {
 }
 
 /// Where a plan is among the [`Plans`] of its text.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Id(u16);
 
 /// Where the text writes a word or a factor: two offsets in the score.
@@ -965,7 +1178,7 @@ fn place(at: At) -> (usize, usize) {
 
 /// A run of one of the lists of [`Plans`]: its first entry, and the entry
 /// after its last.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Among(u16, u16);
 
 impl Among {
@@ -982,7 +1195,7 @@ impl Among {
 /// The steps of a sequence: each fills units of weight. Steps that all have
 /// the weight one are plain ids among the ids, which need no weights. The
 /// steps of other weights are among the parts.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Steps {
     parts: Among,
     /// Whether each step has the weight one: the steps are then in one
@@ -1022,7 +1235,7 @@ struct Facts {
 }
 
 /// What a walk of each cycle writes as one layer.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Root {
     /// A plan, in the window of the cycle from the unit `from` to the unit
     /// `to` of `of` units.
@@ -1053,7 +1266,7 @@ impl Root {
 /// A count of cycles as a fraction of whole numbers, in the range of a
 /// product of a few counts: a lane, a speed or a slow count each take a
 /// factor of it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Pace {
     numer: u32,
     denom: u32,
@@ -1091,6 +1304,7 @@ impl Pace {
 
 /// Inline storage for speed/slow sites above a layer (0 or 1 site inline with
 /// zero heap allocation, spilling to `Box<[At]>` only for nested speeds).
+#[derive(PartialEq, Eq)]
 enum AfterSites {
     Empty,
     One(At),
@@ -1117,6 +1331,7 @@ impl AfterSites {
 }
 
 /// One layer of the rhythm of a plan.
+#[derive(PartialEq, Eq)]
 struct LayerPlan {
     root: Root,
     /// The cycles of the walk after which the layer repeats.
@@ -1148,8 +1363,17 @@ impl LayerPlan {
         Fraction::int(i128::from(self.turns)).checked_mul(self.pace.fraction()?)
     }
 
+    /// Whether this layer collapses weighted steps into one `Root::Steps`
+    /// plan that preserves squeezed order across turns for unsorted queries.
+    fn is_squeezed(&self) -> bool {
+        matches!(self.root, Root::Steps(steps) if !steps.equal)
+    }
+
     /// Whether the layer holds a list of its `count` steps.
     fn is_listed(&self, count: usize) -> bool {
+        if self.is_squeezed() {
+            return false;
+        }
         let short = |period: Fraction| period < Fraction::int(READ_PERIOD);
         count <= SMALL_LISTED || (self.period().is_some_and(short) && count <= MAX_STEPS)
     }
@@ -1890,6 +2114,10 @@ impl Plans {
                 out.push(LayerPlan::of(Root::Steps(steps), self.turns(steps)?, above));
                 Some(())
             }
+            _ if self.turns(steps) == Some(1) && self.layers(steps) >= 8 => {
+                out.push(LayerPlan::of(Root::Steps(steps), 1, above));
+                Some(())
+            }
             _ => self.each(steps).try_for_each(|(plan, (from, to))| {
                 let facts = self.facts(plan);
                 if facts.layers > 0 {
@@ -2128,9 +2356,28 @@ impl Plans {
         end: Fraction,
         each: &mut dyn FnMut(SourceStep),
     ) -> Option<()> {
-        let LayerPlan {
-            root, turns, after, ..
-        } = layer;
+        self.read_root(
+            layer.root,
+            layer.turns,
+            layer.after.as_slice(),
+            pace,
+            begin,
+            end,
+            each,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_root(
+        &self,
+        root: Root,
+        turns: i64,
+        after: &[At],
+        pace: (i128, i128),
+        begin: Fraction,
+        end: Fraction,
+        each: &mut dyn FnMut(SourceStep),
+    ) -> Option<()> {
         // The span in cycles of the walk: each bound over the pace, as a
         // whole number over a whole number, with no fraction made.
         let walked = |time: Fraction| {
@@ -2153,11 +2400,11 @@ impl Plans {
             instant,
             cycle: 0,
             pace,
-            after: after.as_slice(),
+            after,
             each,
             last: None,
         };
-        for cycle in first..last.min(i128::from(*turns)) {
+        for cycle in first..last.min(i128::from(turns)) {
             // The span, from the cycle that the walk writes.
             let back = |(numer, denom): (i128, i128)| (numer - cycle * denom, denom);
             (asked.from, asked.to) = (back(from), back(to));
@@ -2169,9 +2416,718 @@ impl Plans {
             {
                 continue;
             }
-            self.walk_root(*root, asked.cycle, &mut asked)?;
+            self.walk_root(root, asked.cycle, &mut asked)?;
         }
         Some(())
+    }
+
+    /// Direct fast walk for [`PlanLayer::emit_fast`]: avoids per-step `i128`
+    /// `Fraction` reductions, virtual calls, and redundant `pace`
+    /// multiplication/cancellation for top-level alternations.
+    fn read_fast(
+        &self,
+        layer: &LayerPlan,
+        count: usize,
+        max_bar_parts: u32,
+        begin: Fraction,
+        end: Fraction,
+        sink: &mut FastStepSink<'_>,
+    ) -> Option<bool> {
+        let pace = layer.pace.terms();
+        let walked = |time: Fraction| {
+            let numer = time.numer().checked_mul(pace.1)?;
+            let denom = time.denom().checked_mul(pace.0)?;
+            (numer.abs() <= MOST_SPAN_TERM && denom <= MOST_SPAN_TERM).then_some((numer, denom))
+        };
+        let (from_w, to_w) = (walked(begin)?, walked(end)?);
+        let instant = begin == end;
+        let first = from_w.0.div_euclid(from_w.1).max(0);
+        let last = match instant {
+            true => first + 1,
+            false => -(-to_w.0).div_euclid(to_w.1),
+        };
+        let end_cycle = last.min(i128::from(layer.turns));
+        if first >= end_cycle {
+            return Some(true);
+        }
+        let Ok(first_i64) = i64::try_from(first) else {
+            return Some(false);
+        };
+        let Ok(end_i64) = i64::try_from(end_cycle) else {
+            return Some(false);
+        };
+        // Pre-reserve an approximate count for this turn's slice.
+        if count > 0
+            && !instant
+            && let Some(period) = layer.period()
+            && let Some(span_len) = end.checked_sub(begin)
+            && span_len > Fraction::ZERO
+            && period > Fraction::ZERO
+        {
+            let num = span_len.numer().saturating_mul(period.denom());
+            let den = span_len.denom().saturating_mul(period.numer()).max(1);
+            let est = ((num.saturating_mul(count as i128) + den - 1) / den).clamp(4, 2048);
+            sink.reserve(est as usize);
+        }
+        // Special cancellation for top-level alternations (`pace = (total, 1)`
+        // with `Root::Steps(steps)` of weight total `total`): keep cycle-unit
+        // windows (`parts = 1` at bar level) so bar subdivisions stay small
+        // powers of two and never multiply/divide by `total`.
+        if let Root::Steps(steps) = layer.root
+            && layer.pace.denom == 1
+            && layer.pace.numer == self.total(steps)
+            && let (Ok(bn), Ok(bd), Ok(en), Ok(ed)) = (
+                i64::try_from(begin.numer()),
+                i64::try_from(begin.denom()),
+                i64::try_from(end.numer()),
+                i64::try_from(end.denom()),
+            )
+        {
+            let total = i64::from(layer.pace.numer);
+            let sink_shift = sink.shift();
+            let after_empty = layer.after.as_slice().is_empty();
+            let mut asked = FastAsked {
+                from: (0, 1),
+                to: (0, 1),
+                instant,
+                cycle_offset: 0,
+                pace_num: 1,
+                pace_den: 1,
+                after: layer.after.as_slice(),
+                sink,
+                last: None,
+            };
+            for cycle in first_i64..end_i64 {
+                let Some(cycle_off) = cycle.checked_mul(total) else {
+                    return Some(false);
+                };
+                let Some(fn_) = cycle_off.checked_mul(bd).and_then(|s| bn.checked_sub(s)) else {
+                    return Some(false);
+                };
+                let Some(tn_) = cycle_off.checked_mul(ed).and_then(|s| en.checked_sub(s)) else {
+                    return Some(false);
+                };
+                asked.from = (fn_, bd);
+                asked.to = (tn_, ed);
+                asked.cycle_offset = cycle_off;
+                asked.last = None;
+                let shifted_off = cycle_off.checked_add(sink_shift);
+                let range = steps.parts.range();
+                if steps.equal {
+                    let ids = &self.ids[range];
+                    let first_bar = passed(ids.len(), |at| asked.is_past_int(at as i64 + 1));
+                    for (at, &plan) in ids.iter().enumerate().skip(first_bar) {
+                        let b = at as i64;
+                        if asked.is_ahead_int(b) {
+                            break;
+                        }
+                        if matches!(self.kind(plan), Kind::Rest) {
+                            continue;
+                        }
+                        if !instant
+                            && after_empty
+                            && max_bar_parts != 0
+                            && let Some(soff) = shifted_off
+                            && !asked.is_before_start_int(b)
+                            && !asked.is_past_end_int(b + 1)
+                            && let (Some(sb), Some(se)) =
+                                (soff.checked_add(b), soff.checked_add(b + 1))
+                            && sb >= 0
+                            && se.checked_mul(i64::from(max_bar_parts)).is_some()
+                        {
+                            self.emit_inside::<true>(plan, sb, se, 1, asked.sink);
+                            continue;
+                        }
+                        let w = Window {
+                            begin: b,
+                            end: b + 1,
+                            parts: 1,
+                        };
+                        self.walk_fast(plan, cycle, w, None, &mut asked)?;
+                    }
+                } else {
+                    let parts = &self.parts[range];
+                    let first_bar =
+                        parts.partition_point(|(_, to)| asked.is_past_int(i64::from(*to)));
+                    let mut bar_from = first_bar.checked_sub(1).map_or(0, |before| parts[before].1);
+                    for &(plan, bar_to) in &parts[first_bar..] {
+                        let bf = i64::from(bar_from);
+                        let bt = i64::from(bar_to);
+                        if asked.is_ahead_int(bf) {
+                            break;
+                        }
+                        if !matches!(self.kind(plan), Kind::Rest) {
+                            if !instant
+                                && after_empty
+                                && max_bar_parts != 0
+                                && let Some(soff) = shifted_off
+                                && !asked.is_before_start_int(bf)
+                                && !asked.is_past_end_int(bt)
+                                && let (Some(sb), Some(se)) =
+                                    (soff.checked_add(bf), soff.checked_add(bt))
+                                && sb >= 0
+                                && se.checked_mul(i64::from(max_bar_parts)).is_some()
+                            {
+                                if bt - bf == 1 {
+                                    self.emit_inside::<true>(plan, sb, se, 1, asked.sink);
+                                } else {
+                                    self.emit_inside::<false>(plan, sb, se, 1, asked.sink);
+                                }
+                                bar_from = bar_to;
+                                continue;
+                            }
+                            let w = Window {
+                                begin: bf,
+                                end: bt,
+                                parts: 1,
+                            };
+                            self.walk_fast(plan, cycle, w, None, &mut asked)?;
+                        }
+                        bar_from = bar_to;
+                    }
+                }
+            }
+            return Some(true);
+        }
+        let (Ok(fn0), Ok(fd0), Ok(tn0), Ok(td0)) = (
+            i64::try_from(from_w.0),
+            i64::try_from(from_w.1),
+            i64::try_from(to_w.0),
+            i64::try_from(to_w.1),
+        ) else {
+            return Some(false);
+        };
+        let mut asked = FastAsked {
+            from: (0, 1),
+            to: (0, 1),
+            instant,
+            cycle_offset: 0,
+            pace_num: i64::from(layer.pace.numer),
+            pace_den: i64::from(layer.pace.denom),
+            after: layer.after.as_slice(),
+            sink,
+            last: None,
+        };
+        for cycle in first_i64..end_i64 {
+            let Some(fn_) = cycle.checked_mul(fd0).and_then(|s| fn0.checked_sub(s)) else {
+                return Some(false);
+            };
+            let Some(tn_) = cycle.checked_mul(td0).and_then(|s| tn0.checked_sub(s)) else {
+                return Some(false);
+            };
+            asked.from = (fn_, fd0);
+            asked.to = (tn_, td0);
+            asked.cycle_offset = cycle;
+            asked.last = None;
+            if let Root::Plan { .. } = layer.root
+                && (asked.is_past(layer.root.window()) || asked.is_ahead(layer.root.window()))
+            {
+                continue;
+            }
+            match layer.root {
+                Root::Plan { plan, .. } => {
+                    self.walk_fast(plan, cycle, layer.root.window(), None, &mut asked)?;
+                }
+                Root::Steps(steps) => {
+                    self.walk_steps_fast(steps, cycle, Window::CYCLE, None, &mut asked)?;
+                }
+            }
+        }
+        Some(true)
+    }
+
+    /// Precompute the maximum subdivision denominator across all bars of a
+    /// `Root::Steps` layer if every bar is a simple tree (`Rest`, `Atom`,
+    /// `EqualSequence`, `WeightedSequence`, `Stack`, `StackRun`, `Repeated`)
+    /// with total subdivision fitting in `u32`. Returns `0` otherwise.
+    fn compute_max_bar_parts(&self, layer: &LayerPlan) -> u32 {
+        let Root::Steps(steps) = layer.root else {
+            return 0;
+        };
+        if layer.pace.denom != 1 || layer.pace.numer != self.total(steps) {
+            return 0;
+        }
+        let mut max_p = 1u32;
+        for (plan, _) in self.each(steps) {
+            let Some(p) = self.max_subtree_parts(plan, 1) else {
+                return 0;
+            };
+            max_p = max_p.max(p);
+        }
+        max_p
+    }
+
+    fn max_subtree_parts(&self, id: Id, parts: u32) -> Option<u32> {
+        match self.kind(id) {
+            Kind::Rest | Kind::Atom { .. } => Some(parts),
+            Kind::EqualSequence(range) => {
+                let next = parts.checked_mul(u32::try_from(range.range().len()).ok()?)?;
+                let mut best = next;
+                for &child in &self.ids[range.range()] {
+                    best = best.max(self.max_subtree_parts(child, next)?);
+                }
+                Some(best)
+            }
+            Kind::WeightedSequence(range) => {
+                let slice = &self.parts[range.range()];
+                let Some(&(_, last_to)) = slice.last() else {
+                    return Some(parts);
+                };
+                let next = parts.checked_mul(last_to)?;
+                let mut best = next;
+                for &(child, _) in slice {
+                    best = best.max(self.max_subtree_parts(child, next)?);
+                }
+                Some(best)
+            }
+            kind @ (Kind::Stack(patterns) | Kind::StackRun(patterns)) => {
+                let mut best = parts;
+                for child in self.stacked(patterns, kind.is_run()) {
+                    best = best.max(self.max_subtree_parts(child, parts)?);
+                }
+                Some(best)
+            }
+            Kind::Repeated(inner, times) => {
+                let next = parts.checked_mul(times)?;
+                self.max_subtree_parts(inner, next)
+            }
+            Kind::Alternation(..) | Kind::Faster(..) | Kind::Slower(..) => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn push_inside<const SINGLE_CYCLE: bool>(
+        sink: &mut FastStepSink<'_>,
+        bn: i64,
+        bd: NonZeroU32,
+        en: i64,
+        ed: NonZeroU32,
+        value: u32,
+        begin: u32,
+        len: u16,
+    ) {
+        if SINGLE_CYCLE {
+            sink.push_one_loc_shifted_single_cycle(bn, bd, en, ed, value, begin, len);
+        } else {
+            sink.push_one_loc_shifted_inside(bn, bd, en, ed, value, begin, len);
+        }
+    }
+
+    fn emit_inside<const SINGLE_CYCLE: bool>(
+        &self,
+        id: Id,
+        b: i64,
+        e: i64,
+        parts: i64,
+        sink: &mut FastStepSink<'_>,
+    ) {
+        match self.kind(id) {
+            Kind::Rest => {}
+            Kind::Atom { value, begin, len } => {
+                let (bn, bd) = reduce_i64_u32(b, parts).expect("validated inside parts");
+                let (en, ed) = reduce_i64_u32(e, parts).expect("validated inside parts");
+                Self::push_inside::<SINGLE_CYCLE>(sink, bn, bd, en, ed, value, begin, len);
+            }
+            Kind::EqualSequence(range) => {
+                let ids = &self.ids[range.range()];
+                let total = ids.len() as i64;
+                if total == 1 {
+                    self.emit_inside::<SINGLE_CYCLE>(ids[0], b, e, parts, sink);
+                    return;
+                }
+                let width = e - b;
+                let mut cur_b = b * total;
+                let next_parts = parts * total;
+                if (next_parts as u64).is_power_of_two() {
+                    let shift = next_parts.trailing_zeros();
+                    let reduce_p2 = |n: i64| -> (i64, NonZeroU32) {
+                        if n == 0 {
+                            (0, NonZeroU32::MIN)
+                        } else {
+                            let tz = n.trailing_zeros().min(shift);
+                            let d = 1u32 << (shift - tz);
+                            (n >> tz, NonZeroU32::new(d).expect("pow2 non-zero"))
+                        }
+                    };
+                    let mut last_tick = i64::MIN;
+                    let mut last_rat = (0i64, NonZeroU32::MIN);
+                    for &child in ids {
+                        let cur_e = cur_b + width;
+                        match self.kind(child) {
+                            Kind::Rest => {}
+                            Kind::Atom { value, begin, len } => {
+                                let (bn, bd) = if cur_b == last_tick {
+                                    last_rat
+                                } else {
+                                    reduce_p2(cur_b)
+                                };
+                                let (en, ed) = reduce_p2(cur_e);
+                                last_tick = cur_e;
+                                last_rat = (en, ed);
+                                Self::push_inside::<SINGLE_CYCLE>(
+                                    sink, bn, bd, en, ed, value, begin, len,
+                                );
+                            }
+                            Kind::StackRun(patterns) => {
+                                let (bn, bd) = if cur_b == last_tick {
+                                    last_rat
+                                } else {
+                                    reduce_p2(cur_b)
+                                };
+                                let (en, ed) = reduce_p2(cur_e);
+                                last_tick = cur_e;
+                                last_rat = (en, ed);
+                                self.emit_stack_run_known::<SINGLE_CYCLE>(
+                                    patterns, bn, bd, en, ed, cur_b, cur_e, next_parts, sink,
+                                );
+                            }
+                            _ => self
+                                .emit_inside::<SINGLE_CYCLE>(child, cur_b, cur_e, next_parts, sink),
+                        }
+                        cur_b = cur_e;
+                    }
+                    return;
+                }
+                let mut last_tick = i64::MIN;
+                let mut last_rat = (0i64, NonZeroU32::MIN);
+                for &child in ids {
+                    let cur_e = cur_b + width;
+                    match self.kind(child) {
+                        Kind::Rest => {}
+                        Kind::Atom { value, begin, len } => {
+                            let (bn, bd) = if cur_b == last_tick {
+                                last_rat
+                            } else {
+                                reduce_i64_u32(cur_b, next_parts).expect("validated inside parts")
+                            };
+                            let (en, ed) =
+                                reduce_i64_u32(cur_e, next_parts).expect("validated inside parts");
+                            last_tick = cur_e;
+                            last_rat = (en, ed);
+                            Self::push_inside::<SINGLE_CYCLE>(
+                                sink, bn, bd, en, ed, value, begin, len,
+                            );
+                        }
+                        Kind::StackRun(patterns) => {
+                            let (bn, bd) = if cur_b == last_tick {
+                                last_rat
+                            } else {
+                                reduce_i64_u32(cur_b, next_parts).expect("validated inside parts")
+                            };
+                            let (en, ed) =
+                                reduce_i64_u32(cur_e, next_parts).expect("validated inside parts");
+                            last_tick = cur_e;
+                            last_rat = (en, ed);
+                            self.emit_stack_run_known::<SINGLE_CYCLE>(
+                                patterns, bn, bd, en, ed, cur_b, cur_e, next_parts, sink,
+                            );
+                        }
+                        _ => {
+                            self.emit_inside::<SINGLE_CYCLE>(child, cur_b, cur_e, next_parts, sink)
+                        }
+                    }
+                    cur_b = cur_e;
+                }
+            }
+            Kind::WeightedSequence(range) => {
+                let slice = &self.parts[range.range()];
+                let Some(&(_, last_to)) = slice.last() else {
+                    return;
+                };
+                let total = i64::from(last_to);
+                let width = e - b;
+                let start = b * total;
+                let next_parts = parts * total;
+                let mut from = 0i64;
+                let mut last_tick = i64::MIN;
+                let mut last_rat = (0i64, NonZeroU32::MIN);
+                for &(child, to) in slice {
+                    let to = i64::from(to);
+                    let cur_b = start + width * from;
+                    let cur_e = start + width * to;
+                    match self.kind(child) {
+                        Kind::Rest => {}
+                        Kind::Atom { value, begin, len } => {
+                            let (bn, bd) = if cur_b == last_tick {
+                                last_rat
+                            } else {
+                                reduce_i64_u32(cur_b, next_parts).expect("validated inside parts")
+                            };
+                            let (en, ed) =
+                                reduce_i64_u32(cur_e, next_parts).expect("validated inside parts");
+                            last_tick = cur_e;
+                            last_rat = (en, ed);
+                            Self::push_inside::<SINGLE_CYCLE>(
+                                sink, bn, bd, en, ed, value, begin, len,
+                            );
+                        }
+                        Kind::StackRun(patterns) => {
+                            let (bn, bd) = if cur_b == last_tick {
+                                last_rat
+                            } else {
+                                reduce_i64_u32(cur_b, next_parts).expect("validated inside parts")
+                            };
+                            let (en, ed) =
+                                reduce_i64_u32(cur_e, next_parts).expect("validated inside parts");
+                            last_tick = cur_e;
+                            last_rat = (en, ed);
+                            self.emit_stack_run_known::<SINGLE_CYCLE>(
+                                patterns, bn, bd, en, ed, cur_b, cur_e, next_parts, sink,
+                            );
+                        }
+                        _ => {
+                            self.emit_inside::<SINGLE_CYCLE>(child, cur_b, cur_e, next_parts, sink)
+                        }
+                    }
+                    from = to;
+                }
+            }
+            Kind::StackRun(patterns) => {
+                let (bn, bd) = reduce_i64_u32(b, parts).expect("validated inside parts");
+                let (en, ed) = reduce_i64_u32(e, parts).expect("validated inside parts");
+                self.emit_stack_run_known::<SINGLE_CYCLE>(
+                    patterns, bn, bd, en, ed, b, e, parts, sink,
+                );
+            }
+            Kind::Stack(patterns) => {
+                let mut reduced: Option<(i64, NonZeroU32, i64, NonZeroU32)> = None;
+                for child in self.stacked(patterns, false) {
+                    match self.kind(child) {
+                        Kind::Rest => {}
+                        Kind::Atom { value, begin, len } => {
+                            let (bn, bd, en, ed) = *reduced.get_or_insert_with(|| {
+                                let (bn, bd) =
+                                    reduce_i64_u32(b, parts).expect("validated inside parts");
+                                let (en, ed) =
+                                    reduce_i64_u32(e, parts).expect("validated inside parts");
+                                (bn, bd, en, ed)
+                            });
+                            Self::push_inside::<SINGLE_CYCLE>(
+                                sink, bn, bd, en, ed, value, begin, len,
+                            );
+                        }
+                        _ => self.emit_inside::<SINGLE_CYCLE>(child, b, e, parts, sink),
+                    }
+                }
+            }
+            Kind::Repeated(inner, times) => {
+                let t = i64::from(times);
+                let width = e - b;
+                let mut cur_b = b * t;
+                let next_parts = parts * t;
+                for _ in 0..times {
+                    let cur_e = cur_b + width;
+                    self.emit_inside::<SINGLE_CYCLE>(inner, cur_b, cur_e, next_parts, sink);
+                    cur_b = cur_e;
+                }
+            }
+            _ => unreachable!("validated by compute_max_bar_parts"),
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn emit_stack_run_known<const SINGLE_CYCLE: bool>(
+        &self,
+        patterns: Among,
+        bn: i64,
+        bd: NonZeroU32,
+        en: i64,
+        ed: NonZeroU32,
+        b: i64,
+        e: i64,
+        parts: i64,
+        sink: &mut FastStepSink<'_>,
+    ) {
+        for idx in patterns.range() {
+            let child = Id(idx as u16);
+            match self.kind(child) {
+                Kind::Rest => {}
+                Kind::Atom { value, begin, len } => {
+                    Self::push_inside::<SINGLE_CYCLE>(sink, bn, bd, en, ed, value, begin, len);
+                }
+                _ => self.emit_inside::<SINGLE_CYCLE>(child, b, e, parts, sink),
+            }
+        }
+    }
+
+    fn walk_fast(
+        &self,
+        id: Id,
+        cycle: i64,
+        window: Window,
+        speeds: Option<&Speeds<'_>>,
+        asked: &mut FastAsked<'_, '_>,
+    ) -> Option<()> {
+        match self.kind(id) {
+            Kind::Rest => Some(()),
+            Kind::Atom { value, begin, len } => asked.step(window, value, begin, len, speeds),
+            kind @ (Kind::EqualSequence(parts) | Kind::WeightedSequence(parts)) => {
+                let equal = kind.is_equal();
+                self.walk_steps_fast(Steps { parts, equal }, cycle, window, speeds, asked)
+            }
+            kind @ (Kind::Stack(patterns) | Kind::StackRun(patterns)) => {
+                for pattern in self.stacked(patterns, kind.is_run()) {
+                    self.walk_fast(pattern, cycle, window, speeds, asked)?;
+                }
+                Some(())
+            }
+            Kind::Alternation(lanes) => {
+                for lane in &self.lanes[lanes.range()] {
+                    self.walk_lane_fast(*lane, cycle, window, speeds, asked)?;
+                }
+                Some(())
+            }
+            Kind::Faster(pattern, rate, speed, one_layer) => {
+                if rate > 1 && !one_layer {
+                    return None;
+                }
+                let rate = i64::from(rate);
+                let at = self.sites[speed as usize];
+                let speeds = Speeds { at, above: speeds };
+                let first = cycle.checked_mul(rate)?;
+                for part in first_part_fast(window, rate, asked)?..rate {
+                    let window = window.parts((part, part + 1), rate)?;
+                    if asked.is_ahead(window) {
+                        break;
+                    }
+                    let cycle = first.checked_add(part)?;
+                    self.walk_fast(pattern, cycle, window, Some(&speeds), asked)?;
+                }
+                Some(())
+            }
+            Kind::Slower(..) => None,
+            Kind::Repeated(pattern, times) => {
+                let times = i64::from(times);
+                for part in first_part_fast(window, times, asked)?..times {
+                    let window = window.parts((part, part + 1), times)?;
+                    if asked.is_ahead(window) {
+                        break;
+                    }
+                    self.walk_fast(pattern, cycle, window, speeds, asked)?;
+                }
+                Some(())
+            }
+        }
+    }
+
+    fn walk_steps_fast(
+        &self,
+        steps: Steps,
+        cycle: i64,
+        window: Window,
+        speeds: Option<&Speeds<'_>>,
+        asked: &mut FastAsked<'_, '_>,
+    ) -> Option<()> {
+        let range = steps.parts.range();
+        if steps.equal {
+            let ids = &self.ids[range];
+            if let [plan] = ids {
+                return self.walk_fast(*plan, cycle, window, speeds, asked);
+            }
+            let total = ids.len() as i64;
+            let width = window.end.checked_sub(window.begin)?;
+            let start = window.begin.checked_mul(total)?;
+            let _ = window.end.checked_mul(total)?;
+            let parts = window.parts.checked_mul(total)?;
+            let first = if asked.is_past(Window {
+                begin: start,
+                end: start + width,
+                parts,
+            }) {
+                passed(ids.len(), |at| {
+                    asked.is_past(Window {
+                        begin: start,
+                        end: start + width * (at as i64 + 1),
+                        parts,
+                    })
+                })
+            } else {
+                0
+            };
+            let mut cur_begin = start + width * (first as i64);
+            for &plan in &ids[first..] {
+                let cur_end = cur_begin + width;
+                let w = Window {
+                    begin: cur_begin,
+                    end: cur_end,
+                    parts,
+                };
+                if asked.is_ahead(w) {
+                    break;
+                }
+                if !matches!(self.kind(plan), Kind::Rest) {
+                    self.walk_fast(plan, cycle, w, speeds, asked)?;
+                }
+                cur_begin = cur_end;
+            }
+            return Some(());
+        }
+        let parts_slice = &self.parts[range];
+        let total = i64::from(parts_slice.last()?.1);
+        let width = window.end.checked_sub(window.begin)?;
+        let start = window.begin.checked_mul(total)?;
+        let _ = window.end.checked_mul(total)?;
+        let parts = window.parts.checked_mul(total)?;
+        let first = parts_slice.partition_point(|(_, to)| {
+            asked.is_past(Window {
+                begin: start,
+                end: start + width * i64::from(*to),
+                parts,
+            })
+        });
+        let mut from = first
+            .checked_sub(1)
+            .map_or(0, |before| parts_slice[before].1);
+        for &(plan, to) in &parts_slice[first..] {
+            let w = Window {
+                begin: start + width * i64::from(from),
+                end: start + width * i64::from(to),
+                parts,
+            };
+            if asked.is_ahead(w) {
+                break;
+            }
+            if !matches!(self.kind(plan), Kind::Rest) {
+                self.walk_fast(plan, cycle, w, speeds, asked)?;
+            }
+            from = to;
+        }
+        Some(())
+    }
+
+    fn walk_lane_fast(
+        &self,
+        steps: Steps,
+        cycle: i64,
+        window: Window,
+        speeds: Option<&Speeds<'_>>,
+        asked: &mut FastAsked<'_, '_>,
+    ) -> Option<()> {
+        let range = steps.parts.range();
+        if steps.equal {
+            let ids = &self.ids[range];
+            if ids.is_empty() {
+                return Some(());
+            }
+            let total = ids.len() as i64;
+            let (turn, unit) = (cycle.div_euclid(total), cycle.rem_euclid(total));
+            return self.walk_fast(ids[unit as usize], turn, window, speeds, asked);
+        }
+        let parts = &self.parts[range];
+        let total = i64::from(parts.last()?.1);
+        let (turn, unit) = (cycle.div_euclid(total), cycle.rem_euclid(total));
+        let at = parts.partition_point(|(_, to)| i64::from(*to) <= unit);
+        let (plan, to) = *parts.get(at)?;
+        let from = at.checked_sub(1).map_or(0, |before| parts[before].1);
+        self.walk_fast(
+            self.lane_step(plan, to - from)?,
+            turn,
+            window,
+            speeds,
+            asked,
+        )
     }
 
     /// Populate `steps` with the steps of `layer` in cycles with deduplicated
@@ -2246,20 +3202,119 @@ impl Plans {
         )
     }
 
-    /// These plans with what a walk reads of them, and no more: a pattern
-    /// keeps them for as long as it plays.
-    fn for_walks(mut self) -> Self {
-        self.kinds.shrink_to_fit();
-        self.parts.shrink_to_fit();
-        self.ids.shrink_to_fit();
-        self.sites.shrink_to_fit();
-        self.stacked.shrink_to_fit();
-        self.lanes.shrink_to_fit();
-        Self {
-            facts: Vec::new(),
-            ..self
+    /// Collect bar-relative [`FlatStep`]s for one bar tree (`[b/parts, e/parts)`
+    /// relative to the bar's starting cycle) into `out`.
+    fn collect_flat_steps(
+        &self,
+        id: Id,
+        b: i64,
+        e: i64,
+        parts: i64,
+        out: &mut Vec<FlatStep>,
+    ) -> Option<()> {
+        match self.kind(id) {
+            Kind::Rest => Some(()),
+            Kind::Atom { value, begin, len } => {
+                let (bn, bd) = reduce_i64_u32(b, parts)?;
+                let (en, ed) = reduce_i64_u32(e, parts)?;
+                let step = FlatStep::new(
+                    u16::try_from(bn).ok()?,
+                    NonZeroU16::new(u16::try_from(bd.get()).ok()?)?,
+                    u16::try_from(en).ok()?,
+                    NonZeroU16::new(u16::try_from(ed.get()).ok()?)?,
+                    u16::try_from(value).ok()?,
+                    begin,
+                    len,
+                )?;
+                out.push(step);
+                Some(())
+            }
+            Kind::EqualSequence(range) => {
+                let ids = &self.ids[range.range()];
+                let total = ids.len() as i64;
+                if total == 1 {
+                    return self.collect_flat_steps(ids[0], b, e, parts, out);
+                }
+                let width = e.checked_sub(b)?;
+                let mut cur_b = b.checked_mul(total)?;
+                let next_parts = parts.checked_mul(total)?;
+                for &child in ids {
+                    let cur_e = cur_b.checked_add(width)?;
+                    self.collect_flat_steps(child, cur_b, cur_e, next_parts, out)?;
+                    cur_b = cur_e;
+                }
+                Some(())
+            }
+            Kind::WeightedSequence(range) => {
+                let slice = &self.parts[range.range()];
+                let Some(&(_, last_to)) = slice.last() else {
+                    return Some(());
+                };
+                let total = i64::from(last_to);
+                let width = e.checked_sub(b)?;
+                let start = b.checked_mul(total)?;
+                let next_parts = parts.checked_mul(total)?;
+                let mut from = 0i64;
+                for &(child, to) in slice {
+                    let to = i64::from(to);
+                    let cur_b = start.checked_add(width.checked_mul(from)?)?;
+                    let cur_e = start.checked_add(width.checked_mul(to)?)?;
+                    self.collect_flat_steps(child, cur_b, cur_e, next_parts, out)?;
+                    from = to;
+                }
+                Some(())
+            }
+            kind @ (Kind::Stack(patterns) | Kind::StackRun(patterns)) => {
+                for child in self.stacked(patterns, kind.is_run()) {
+                    self.collect_flat_steps(child, b, e, parts, out)?;
+                }
+                Some(())
+            }
+            Kind::Repeated(inner, times) => {
+                let t = i64::from(times);
+                let width = e.checked_sub(b)?;
+                let mut cur_b = b.checked_mul(t)?;
+                let next_parts = parts.checked_mul(t)?;
+                for _ in 0..times {
+                    let cur_e = cur_b.checked_add(width)?;
+                    self.collect_flat_steps(inner, cur_b, cur_e, next_parts, out)?;
+                    cur_b = cur_e;
+                }
+                Some(())
+            }
+            _ => None,
         }
     }
+
+    /// Snapshot what a walk reads into exact-size allocations while keeping
+    /// the reusable buffers (including `facts`) warm in [`Room`].
+    fn snapshot_for_walks(&self) -> Self {
+        Self {
+            kinds: self.kinds.clone(),
+            facts: Vec::new(),
+            parts: self.parts.clone(),
+            ids: self.ids.clone(),
+            sites: self.sites.clone(),
+            stacked: self.stacked.clone(),
+            lanes: self.lanes.clone(),
+            base_offset: self.base_offset,
+            long: self.long,
+        }
+    }
+}
+
+/// Contiguous bar-indexed flat step table lazily built on first multi-cycle
+/// query of a [`PlanLayer`] so repeated queries bypass AST traversal and
+/// rational reduction completely.
+struct FlatBarTable {
+    total_cycles: u32,
+    equal_bars: bool,
+    sorted: bool,
+    cut_sorted: bool,
+    has_crossing_cuts: bool,
+    max_value: u16,
+    bars: Box<[FlatBarSpan]>,
+    atoms: Box<[FlatStep]>,
 }
 
 /// One layer of a plan as a [`StepSource`]: a query walks the plan over
@@ -2269,6 +3324,282 @@ struct PlanLayer {
     layer: LayerPlan,
     /// How many steps a period holds, at most the most steps of a layer.
     count: u32,
+    /// Max per-bar subdivision when every bar supports unclipped `emit_inside`,
+    /// or `0` when general `walk_fast` is required.
+    max_bar_parts: u32,
+    /// Lazily materialized flat bar table populated only on multi-cycle queries.
+    flat: OnceLock<Option<FlatBarTable>>,
+}
+
+impl PlanLayer {
+    fn build_flat_bar_table(&self) -> Option<FlatBarTable> {
+        let Root::Steps(steps) = self.layer.root else {
+            return None;
+        };
+        if self.layer.turns != 1 || self.layer.pace.denom != 1 {
+            return None;
+        }
+        let total = self.plans.total(steps);
+        if self.layer.pace.numer != total || total == 0 {
+            return None;
+        }
+        let mut bars = Vec::with_capacity(steps.len());
+        let mut atoms = Vec::with_capacity(self.count as usize);
+        if steps.equal {
+            for (i, &plan) in self.plans.ids[steps.parts.range()].iter().enumerate() {
+                let atom_start = u32::try_from(atoms.len()).ok()?;
+                if !matches!(self.plans.kind(plan), Kind::Rest) {
+                    self.plans.collect_flat_steps(plan, 0, 1, 1, &mut atoms)?;
+                }
+                let atom_end = u32::try_from(atoms.len()).ok()?;
+                let sc = i as u32;
+                bars.push(FlatBarSpan {
+                    start_cycle: sc,
+                    end_cycle: sc + 1,
+                    atom_start,
+                    atom_end,
+                });
+            }
+        } else {
+            let mut from = 0u32;
+            for &(plan, to) in &self.plans.parts[steps.parts.range()] {
+                let atom_start = u32::try_from(atoms.len()).ok()?;
+                if !matches!(self.plans.kind(plan), Kind::Rest) {
+                    self.plans
+                        .collect_flat_steps(plan, 0, i64::from(to - from), 1, &mut atoms)?;
+                }
+                let atom_end = u32::try_from(atoms.len()).ok()?;
+                bars.push(FlatBarSpan {
+                    start_cycle: from,
+                    end_cycle: to,
+                    atom_start,
+                    atom_end,
+                });
+                from = to;
+            }
+        }
+        let mut sorted = true;
+        let mut cut_sorted = true;
+        let mut has_crossing_cuts = false;
+        for bar in &bars {
+            let slice = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+            if sorted {
+                for pair in slice.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    let ab = u64::from(a.bn) * u64::from(b.bd.get());
+                    let bb = u64::from(b.bn) * u64::from(a.bd.get());
+                    if ab > bb {
+                        sorted = false;
+                        break;
+                    }
+                    if ab == bb {
+                        let ae = u64::from(a.en) * u64::from(b.ed.get());
+                        let be = u64::from(b.en) * u64::from(a.ed.get());
+                        if ae > be {
+                            sorted = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !sorted {
+                cut_sorted = false;
+            }
+            if bar.end_cycle - bar.start_cycle > 1 {
+                let mut has_crossed = false;
+                let mut max_crossed_c1 = 0u32;
+                for s in slice {
+                    let bd = u32::from(s.bd.get());
+                    let ed = u32::from(s.ed.get());
+                    if cut_sorted && has_crossed && u32::from(s.bn) <= max_crossed_c1 * bd {
+                        cut_sorted = false;
+                    }
+                    let c0 = u32::from(s.bn) / bd;
+                    let c1 = if s.en == 0 {
+                        0
+                    } else {
+                        (u32::from(s.en) - 1) / ed
+                    };
+                    if c1 > c0 {
+                        has_crossed = true;
+                        has_crossing_cuts = true;
+                        if c1 > max_crossed_c1 {
+                            max_crossed_c1 = c1;
+                        }
+                    }
+                }
+            }
+        }
+        let mut max_value = 0u16;
+        for s in &atoms {
+            if s.value > max_value {
+                max_value = s.value;
+            }
+        }
+        Some(FlatBarTable {
+            total_cycles: total,
+            equal_bars: steps.equal,
+            sorted,
+            cut_sorted,
+            has_crossing_cuts,
+            max_value,
+            bars: bars.into_boxed_slice(),
+            atoms: atoms.into_boxed_slice(),
+        })
+    }
+
+    fn emit_from_flat_table(
+        &self,
+        table: &FlatBarTable,
+        begin: Fraction,
+        end: Fraction,
+        sink: &mut FastStepSink<'_>,
+    ) -> Option<bool> {
+        let Root::Steps(steps) = self.layer.root else {
+            return None;
+        };
+        if begin >= end {
+            return None;
+        }
+        let (Ok(bn), Ok(bd), Ok(en), Ok(ed)) = (
+            i64::try_from(begin.numer()),
+            i64::try_from(begin.denom()),
+            i64::try_from(end.numer()),
+            i64::try_from(end.denom()),
+        ) else {
+            return None;
+        };
+        let sink_shift = sink.shift();
+        let total = i64::from(table.total_cycles);
+        if sink_shift.unsigned_abs() > (1u64 << 39) || total > (1i64 << 20) {
+            return None;
+        }
+        if en <= 0 || bn >= total.checked_mul(bd)? {
+            sink.mark_sorted();
+            return Some(true);
+        }
+        let (first_bar, last_bar) = if table.equal_bars {
+            let fb = bn.div_euclid(bd).clamp(0, total) as usize;
+            let lb = (-(-en).div_euclid(ed)).clamp(0, total) as usize;
+            (fb, lb)
+        } else {
+            let fb = table
+                .bars
+                .partition_point(|b| i128::from(b.end_cycle) * i128::from(bd) <= i128::from(bn));
+            let lb = fb
+                + table.bars[fb..].partition_point(|b| {
+                    i128::from(b.start_cycle) * i128::from(ed) < i128::from(en)
+                });
+            (fb, lb)
+        };
+        if first_bar >= last_bar {
+            sink.mark_sorted();
+            return Some(true);
+        }
+        let slice = &table.bars[first_bar..last_bar];
+        let total_atoms = (slice[slice.len() - 1].atom_end - slice[0].atom_start) as usize;
+        if total_atoms == 0 {
+            sink.mark_sorted();
+            return Some(true);
+        }
+        sink.reserve(total_atoms);
+        let first_clips = i128::from(slice[0].start_cycle) * i128::from(bd) < i128::from(bn);
+        let last_clips =
+            i128::from(slice[slice.len() - 1].end_cycle) * i128::from(ed) > i128::from(en);
+        let emit_edge_bar = |bar_idx: usize, sink: &mut FastStepSink<'_>| -> Option<()> {
+            let bar = table.bars[bar_idx];
+            if bar.atom_start == bar.atom_end {
+                return Some(());
+            }
+            let plan = if steps.equal {
+                self.plans.ids[steps.parts.0 as usize + bar_idx]
+            } else {
+                self.plans.parts[steps.parts.0 as usize + bar_idx].0
+            };
+            let mut asked = FastAsked {
+                from: (bn, bd),
+                to: (en, ed),
+                instant: false,
+                cycle_offset: 0,
+                pace_num: 1,
+                pace_den: 1,
+                after: &[],
+                sink,
+                last: None,
+            };
+            let w = Window {
+                begin: i64::from(bar.start_cycle),
+                end: i64::from(bar.end_cycle),
+                parts: 1,
+            };
+            self.plans.walk_fast(plan, 0, w, None, &mut asked)
+        };
+        if first_bar + 1 == last_bar && (first_clips || last_clips) {
+            emit_edge_bar(first_bar, sink)?;
+            return Some(true);
+        }
+        let inner_lo = if first_clips {
+            emit_edge_bar(first_bar, sink)?;
+            first_bar + 1
+        } else {
+            first_bar
+        };
+        let inner_hi = if last_clips { last_bar - 1 } else { last_bar };
+        let mut any_multi_bar = false;
+        if table.equal_bars || !sink.cut_cycles() || !table.has_crossing_cuts {
+            if inner_lo < inner_hi {
+                let inner_bars = &table.bars[inner_lo..inner_hi];
+                let inner_atoms =
+                    (inner_bars[inner_bars.len() - 1].atom_end - inner_bars[0].atom_start) as usize;
+                sink.push_flat_single_cycle_bars(sink_shift, inner_bars, &table.atoms, inner_atoms);
+            }
+        } else {
+            let mut idx = inner_lo;
+            while idx < inner_hi {
+                if table.bars[idx].end_cycle - table.bars[idx].start_cycle == 1 {
+                    let run_start = idx;
+                    idx += 1;
+                    while idx < inner_hi
+                        && table.bars[idx].end_cycle - table.bars[idx].start_cycle == 1
+                    {
+                        idx += 1;
+                    }
+                    let inner_bars = &table.bars[run_start..idx];
+                    let inner_atoms = (inner_bars[inner_bars.len() - 1].atom_end
+                        - inner_bars[0].atom_start) as usize;
+                    sink.push_flat_single_cycle_bars(
+                        sink_shift,
+                        inner_bars,
+                        &table.atoms,
+                        inner_atoms,
+                    );
+                } else {
+                    let bar = table.bars[idx];
+                    if bar.atom_start != bar.atom_end {
+                        any_multi_bar = true;
+                        let shift = sink_shift + i64::from(bar.start_cycle);
+                        let atoms = &table.atoms[bar.atom_start as usize..bar.atom_end as usize];
+                        sink.push_flat_multi_cycle(shift, atoms);
+                    }
+                    idx += 1;
+                }
+            }
+        }
+        if last_clips {
+            emit_edge_bar(last_bar - 1, sink)?;
+        }
+        if !first_clips
+            && !last_clips
+            && if sink.cut_cycles() {
+                table.cut_sorted || (!any_multi_bar && table.sorted)
+            } else {
+                table.sorted
+            }
+        {
+            sink.mark_sorted();
+        }
+        Some(true)
+    }
 }
 
 impl StepSource for PlanLayer {
@@ -2284,6 +3615,137 @@ impl StepSource for PlanLayer {
     ) -> Option<()> {
         self.plans
             .read(&self.layer, self.layer.pace.terms(), begin, end, each)
+    }
+
+    fn flat_bar_table(&self, begin: Fraction, end: Fraction) -> Option<FlatBarTableRef<'_>> {
+        if self.max_bar_parts == 0
+            || self.max_bar_parts > u32::from(u16::MAX)
+            || self.count > 4096
+            || self.layer.turns != 1
+            || !self.layer.after.as_slice().is_empty()
+        {
+            return None;
+        }
+        let table = if let Some(cached) = self.flat.get() {
+            cached.as_ref()?
+        } else if begin < end
+            && let Some(e_n) = end.numer().checked_mul(begin.denom())
+            && let Some(b_n) = begin.numer().checked_mul(end.denom())
+            && let Some(den) = begin.denom().checked_mul(end.denom())
+            && e_n.saturating_sub(b_n) >= den.saturating_mul(2)
+        {
+            self.flat
+                .get_or_init(|| self.build_flat_bar_table())
+                .as_ref()?
+        } else {
+            return None;
+        };
+        Some(FlatBarTableRef {
+            total_cycles: table.total_cycles,
+            equal_bars: table.equal_bars,
+            sorted: table.sorted,
+            cut_sorted: table.cut_sorted,
+            has_crossing_cuts: table.has_crossing_cuts,
+            max_value: table.max_value,
+            bars: &table.bars,
+            atoms: &table.atoms,
+        })
+    }
+
+    fn emit_fast(
+        &self,
+        begin: Fraction,
+        end: Fraction,
+        sink: &mut FastStepSink<'_>,
+    ) -> Option<bool> {
+        if self.max_bar_parts != 0
+            && self.max_bar_parts <= u32::from(u16::MAX)
+            && self.count <= 4096
+            && self.layer.turns == 1
+            && self.layer.after.as_slice().is_empty()
+        {
+            let table_opt = if let Some(cached) = self.flat.get() {
+                cached.as_ref()
+            } else if begin < end
+                && let Some(e_n) = end.numer().checked_mul(begin.denom())
+                && let Some(b_n) = begin.numer().checked_mul(end.denom())
+                && let Some(den) = begin.denom().checked_mul(end.denom())
+                && e_n.saturating_sub(b_n) >= den.saturating_mul(2)
+            {
+                self.flat
+                    .get_or_init(|| self.build_flat_bar_table())
+                    .as_ref()
+            } else {
+                None
+            };
+            if let Some(table) = table_opt
+                && let Some(handled) = self.emit_from_flat_table(table, begin, end, sink)
+            {
+                return Some(handled);
+            }
+        }
+        self.plans.read_fast(
+            &self.layer,
+            self.count as usize,
+            self.max_bar_parts,
+            begin,
+            end,
+            sink,
+        )
+    }
+
+    fn squeezed_parts(&self) -> usize {
+        match self.layer.root {
+            Root::Steps(steps) if !steps.equal => steps.len(),
+            _ => 0,
+        }
+    }
+
+    fn steps_squeezed_part(
+        &self,
+        part_idx: usize,
+        begin: Fraction,
+        end: Fraction,
+        each: &mut dyn FnMut(SourceStep),
+    ) -> Option<()> {
+        let Root::Steps(steps) = self.layer.root else {
+            return None;
+        };
+        let (plan, (from, to)) = self.plans.step(steps, part_idx);
+        if matches!(self.plans.kind(plan), Kind::Rest) {
+            return Some(());
+        }
+        let of = self.plans.total(steps);
+        self.plans.read_root(
+            Root::Plan { plan, from, to, of },
+            self.layer.turns,
+            self.layer.after.as_slice(),
+            self.layer.pace.terms(),
+            begin,
+            end,
+            each,
+        )
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn same_source(&self, other: &dyn StepSource) -> bool {
+        let Some(other) = other.as_any().and_then(|any| any.downcast_ref::<Self>()) else {
+            return false;
+        };
+        self.count == other.count
+            && self.layer == other.layer
+            && (Arc::ptr_eq(&self.plans, &other.plans)
+                || (self.plans.base_offset == other.plans.base_offset
+                    && self.plans.long == other.plans.long
+                    && self.plans.kinds == other.plans.kinds
+                    && self.plans.parts == other.plans.parts
+                    && self.plans.ids == other.plans.ids
+                    && self.plans.sites == other.plans.sites
+                    && self.plans.stacked == other.plans.stacked
+                    && self.plans.lanes == other.plans.lanes))
     }
 }
 
@@ -2356,6 +3818,51 @@ impl Room {
         ]
         .iter()
         .all(|held| *held == 0)
+    }
+
+    /// Clear all scratch buffers and release oversized capacities so the room
+    /// stays warm across evaluations without holding large temporary buffers.
+    pub fn rest(&mut self) {
+        const MAX_KEEP: usize = 128;
+        #[inline]
+        fn trim<T>(v: &mut Vec<T>, max: usize) {
+            v.clear();
+            if v.capacity() > max {
+                *v = Vec::new();
+            }
+        }
+        let Plans {
+            kinds,
+            facts,
+            parts,
+            ids,
+            sites,
+            stacked,
+            lanes,
+            base_offset,
+            long,
+        } = &mut self.plans;
+        trim(kinds, MAX_KEEP);
+        trim(facts, MAX_KEEP);
+        trim(parts, MAX_KEEP);
+        trim(ids, MAX_KEEP);
+        trim(sites, 64);
+        trim(stacked, 64);
+        trim(lanes, 64);
+        *base_offset = 0;
+        *long = false;
+        trim(&mut self.values, 64);
+        trim(&mut self.words, 64);
+        trim(&mut self.known, MAX_KEEP);
+        trim(&mut self.parser_steps, 64);
+        trim(&mut self.parser_items, 64);
+        trim(&mut self.parser_lanes, 64);
+        trim(&mut self.layers_buf, 64);
+        trim(&mut self.counted_layers_buf, 64);
+        trim(&mut self.above_buf, 64);
+        trim(&mut self.steps_buf, MAX_KEEP);
+        trim(&mut self.local_buf, MAX_KEEP);
+        trim(&mut self.held_buf, MAX_KEEP);
     }
 
     /// Empty the room for the plans of `src`, with none to move: a word
@@ -2499,7 +4006,7 @@ impl<'r> Planned<'r> {
         // retained footprint of `Plans` + `PlanLayer` + `Sourced`.
         let all_fit_grid = counted_layers_buf
             .iter()
-            .all(|(_, count)| *count <= MAX_STEPS);
+            .all(|(layer, count)| !layer.is_squeezed() && *count <= MAX_STEPS);
         let force_listed = all_fit_grid && {
             let mut sourced_layers = 0usize;
             let mut sourced_grid_bytes = 0usize;
@@ -2532,9 +4039,9 @@ impl<'r> Planned<'r> {
                 }
             }
         }
-        // A layer that reads the plans keeps them for as long as it
-        // plays: the room then makes new ones.
-        let kept = (!own.is_empty()).then(|| Arc::new(std::mem::take(plans).for_walks()));
+        // A layer that reads the plans keeps an exact snapshot for as long as
+        // it plays while `Room` keeps its scratch buffers warm for the next text.
+        let kept = (!own.is_empty()).then(|| Arc::new(plans.snapshot_for_walks()));
         let plans = kept.as_deref().unwrap_or(plans);
         let mut own = own.into_iter();
         if counted_layers_buf.len() == 1 {
@@ -2549,6 +4056,7 @@ impl<'r> Planned<'r> {
                 steps_buf.clear();
                 pattern
             } else {
+                let max_bar_parts = plans.compute_max_bar_parts(&layer);
                 sequence_of_sourced(SourcedLayer {
                     period,
                     values: own.next()?,
@@ -2557,6 +4065,8 @@ impl<'r> Planned<'r> {
                         plans: Arc::clone(kept.as_ref()?),
                         layer,
                         count: u32::try_from(count).ok()?,
+                        max_bar_parts,
+                        flat: OnceLock::new(),
                     }),
                 })?
             };
@@ -2584,6 +4094,7 @@ impl<'r> Planned<'r> {
                     builder.push_indexed_slice(period, layer_values, in_cycles, steps_buf);
                     steps_buf.clear();
                 } else {
+                    let max_bar_parts = plans.compute_max_bar_parts(&layer);
                     builder.push_sourced(SourcedLayer {
                         period,
                         values: own.next()?,
@@ -2593,6 +4104,8 @@ impl<'r> Planned<'r> {
                             plans: Arc::clone(kept.as_ref()?),
                             layer,
                             count: u32::try_from(count).ok()?,
+                            max_bar_parts,
+                            flat: OnceLock::new(),
                         }),
                     });
                 }
@@ -3621,6 +5134,9 @@ fn collect_tick_layers(
                         *len += 1;
                     }
                 } else {
+                    if plans.layers(lane) >= 8 {
+                        return false;
+                    }
                     for (child, (from, to)) in plans.each(lane) {
                         if matches!(plans.kind(child), Kind::Rest) {
                             continue;

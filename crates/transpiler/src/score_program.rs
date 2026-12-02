@@ -17,7 +17,8 @@ use oxc_ast::ast::{
     VariableDeclaration, VariableDeclarationKind,
 };
 use rustel_score::{
-    Held, ScoreExpr, ScoreFunction, ScoreProgram, ScoreProperty, ScoreStatement, ScoreStr, Written,
+    BinaryOp, Held, ScoreExpr, ScoreFunction, ScoreProgram, ScoreProperty, ScoreStatement,
+    ScoreStr, Written,
 };
 
 /// The [`ScoreProgram`] of a program parsed with no error, or `None` when
@@ -191,25 +192,34 @@ fn expression(node: &Expression<'_>, depth: usize, held: &mut Held<'static>) -> 
             held.hold_string(name.name.as_str().to_owned())?,
         )),
         Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::UnaryNegation => {
-            let ScoreExpr::Number(value) = expression(&unary.argument, depth, held)? else {
-                return None;
-            };
-            Some(ScoreExpr::Number(-value))
+            match expression(&unary.argument, depth, held)? {
+                ScoreExpr::Number(value) => Some(ScoreExpr::Number(-value)),
+                other => Some(ScoreExpr::Negate(held.hold(other)?)),
+            }
         }
         Expression::BinaryExpression(binary) => {
-            let (ScoreExpr::Number(left), ScoreExpr::Number(right)) = (
-                expression(&binary.left, depth, held)?,
-                expression(&binary.right, depth, held)?,
-            ) else {
-                return None;
-            };
-            Some(ScoreExpr::Number(match binary.operator {
-                BinaryOperator::Addition => left + right,
-                BinaryOperator::Subtraction => left - right,
-                BinaryOperator::Multiplication => left * right,
-                BinaryOperator::Division => left / right,
+            let op = match binary.operator {
+                BinaryOperator::Addition => BinaryOp::Add,
+                BinaryOperator::Subtraction => BinaryOp::Sub,
+                BinaryOperator::Multiplication => BinaryOp::Mul,
+                BinaryOperator::Division => BinaryOp::Div,
                 _ => return None,
-            }))
+            };
+            let left = expression(&binary.left, depth, held)?;
+            let right = expression(&binary.right, depth, held)?;
+            match (left, right) {
+                (ScoreExpr::Number(a), ScoreExpr::Number(b)) => Some(ScoreExpr::Number(match op {
+                    BinaryOp::Add => a + b,
+                    BinaryOp::Sub => a - b,
+                    BinaryOp::Mul => a * b,
+                    BinaryOp::Div => a / b,
+                })),
+                (left, right) => Some(ScoreExpr::Binary {
+                    op,
+                    left: held.hold(left)?,
+                    right: held.hold(right)?,
+                }),
+            }
         }
         Expression::CallExpression(call) => call_expression(call, depth, held),
         Expression::ObjectExpression(object) => object_expression(object, depth, held),
@@ -563,7 +573,8 @@ mod tests {
             "[a, , b]",
             "[...a]",
             "a?.b",
-            "'a' + 1",
+            "1 < 2",
+            "1 || 2",
             "`a${b}`",
             "x = 1",
             "if (a) b()",

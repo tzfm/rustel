@@ -156,9 +156,47 @@ impl ControlSpec {
                 Ok(set) => return set,
                 Err(back) => back,
             };
+            if let Some((val, locs)) = crate::sequence::constant_value_at(&value)
+                && !locs.is_empty()
+            {
+                match self.apply_constant_sequence(pattern, val, locs) {
+                    Ok(set) => return set,
+                    Err((back, _, _)) => pattern = back,
+                }
+            }
         }
         let named = value.map_control_owned(self, false);
         crate::compose::compose_owned(pattern, &named, crate::compose::ComposeOp::Set, alignment)
+    }
+
+    fn apply_constant_sequence(
+        &self,
+        pattern: Pattern,
+        val: Value,
+        locs: crate::Locations,
+    ) -> Result<Pattern, (Pattern, Value, crate::Locations)> {
+        if opens_list(&self.names, &val)
+            && self.packed_key != 0
+            && self.second_packed_key != 0
+            && let Value::List(items) = &val
+            && items.len() == 2
+            && matches!(&items[0], Value::F64(_) | Value::Str(_) | Value::Bool(_))
+            && matches!(&items[1], Value::F64(_) | Value::Str(_) | Value::Bool(_))
+        {
+            let keys = [self.packed_key, self.second_packed_key];
+            match crate::sequence::applied_packed_row(
+                pattern,
+                &keys,
+                items,
+                locs.clone(),
+                crate::Locations::new(),
+            ) {
+                Ok(set) => Ok(set),
+                Err(back) => Err((back, val, locs)),
+            }
+        } else {
+            crate::sequence::applied_constant(pattern, self, val, locs)
+        }
     }
 
     /// [`Self::apply_to`] of a `pure` of `value`, as a score writes a
@@ -201,7 +239,7 @@ impl ControlSpec {
                     locations = back_locs;
                 }
             }
-            match crate::sequence::applied_constant(pattern, self, value, locations) {
+            match self.apply_constant_sequence(pattern, value, locations) {
                 Ok(set) => return set,
                 Err((back, back_val, back_locs)) => {
                     pattern = back;
@@ -359,6 +397,8 @@ pub enum ChainArgument {
         locs: [(u32, u16); 8],
         len: u8,
         slowcat: bool,
+        rate: u8,
+        rate_loc: (u32, u16),
     },
     Wave(crate::fused::Wave, u32, bool, u8),
     Pattern(Pattern),
@@ -1017,6 +1057,8 @@ fn apply_argument(spec: &ControlSpec, pattern: Pattern, argument: &ChainArgument
             locs,
             len,
             slowcat,
+            rate,
+            rate_loc,
         } => {
             let n = usize::from(*len);
             match crate::sequence::applied_flat_numbers(
@@ -1025,6 +1067,8 @@ fn apply_argument(spec: &ControlSpec, pattern: Pattern, argument: &ChainArgument
                 &values[..n],
                 &locs[..n],
                 *slowcat,
+                *rate,
+                *rate_loc,
             ) {
                 Ok(done) => done,
                 Err(pattern) => {
@@ -1032,6 +1076,8 @@ fn apply_argument(spec: &ControlSpec, pattern: Pattern, argument: &ChainArgument
                         &values[..n],
                         &locs[..n],
                         *slowcat,
+                        *rate,
+                        *rate_loc,
                     )
                     .expect("flat numbers convert to sequence pattern");
                     spec.apply_to(pattern, Some(pat))
@@ -1069,6 +1115,8 @@ fn apply_argument_owned(spec: &ControlSpec, pattern: Pattern, argument: ChainArg
             locs,
             len,
             slowcat,
+            rate,
+            rate_loc,
         } => {
             let n = usize::from(len);
             match crate::sequence::applied_flat_numbers(
@@ -1077,12 +1125,19 @@ fn apply_argument_owned(spec: &ControlSpec, pattern: Pattern, argument: ChainArg
                 &values[..n],
                 &locs[..n],
                 slowcat,
+                rate,
+                rate_loc,
             ) {
                 Ok(done) => done,
                 Err(pattern) => {
-                    let pat =
-                        crate::sequence::pattern_of_flat_numbers(&values[..n], &locs[..n], slowcat)
-                            .expect("flat numbers convert to sequence pattern");
+                    let pat = crate::sequence::pattern_of_flat_numbers(
+                        &values[..n],
+                        &locs[..n],
+                        slowcat,
+                        rate,
+                        rate_loc,
+                    )
+                    .expect("flat numbers convert to sequence pattern");
                     spec.apply_to(pattern, Some(pat))
                 }
             }

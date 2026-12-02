@@ -29,6 +29,12 @@ struct RuntimeSettingsInner {
     /// voicing dictionary, letting pure native queries avoid `RwLock::read`
     /// and `bind()` on every window.
     has_host_voicings: AtomicBool,
+    /// Lock-free mirror of whether `state` holds default query settings
+    /// (`rng_mode == 0`, `default_join == 0`, no custom voicings/midi/keys).
+    is_default_query: AtomicBool,
+    /// True only while this runtime still holds its untouched `Default` state
+    /// (including `max_polyphony == None` and fresh `legacy_voicing_top_note`).
+    is_fresh_default: AtomicBool,
     /// All clones share this publication slot. A bound operation pins the
     /// selected state identity once, so replacement is atomic across the
     /// complete operation rather than field-by-field in its middle.
@@ -40,6 +46,8 @@ impl Default for RuntimeSettingsInner {
         Self {
             identity: next_runtime_identity(),
             has_host_voicings: AtomicBool::new(false),
+            is_default_query: AtomicBool::new(true),
+            is_fresh_default: AtomicBool::new(true),
             state: RwLock::default(),
         }
     }
@@ -48,6 +56,11 @@ impl Default for RuntimeSettingsInner {
 #[inline]
 fn state_has_host_voicings(state: &SettingsState) -> bool {
     matches!(state.default_voicings(), Some(VoicingDefault::Host { .. }))
+}
+
+#[inline]
+fn state_is_default_query(state: &SettingsState) -> bool {
+    state.rng_mode == 0 && state.default_join == 0 && state.rare.is_none()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -237,12 +250,51 @@ struct BoundSettings {
 thread_local! {
     static CURRENT: RefCell<Vec<BoundSettings>> = const { RefCell::new(Vec::new()) };
     static NEXT_SCOPE: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    static DEFAULT_QUERY_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static FAST_REQUESTED: std::cell::Cell<*const RuntimeSettingsInner> =
+        const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// Lightweight read-only guard active while querying or natively evaluating on
+/// a runtime whose settings are in their default query state.
+pub struct DefaultQuerySettingsScope<'a> {
+    prev_runtime_ptr: usize,
+    prev_fast_requested: *const RuntimeSettingsInner,
+    _owner: PhantomData<&'a RuntimeSettings>,
+    _not_send: PhantomData<Rc<()>>,
+}
+
+impl Drop for DefaultQuerySettingsScope<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        crate::set_current_runtime_ptr(self.prev_runtime_ptr);
+        FAST_REQUESTED.with(|f| f.set(self.prev_fast_requested));
+        DEFAULT_QUERY_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+/// Zero-lock, zero-`Arc` guard setting only the active runtime pointer for
+/// settings-independent queries so child `same_or_no_runtime` checks stay fast.
+pub struct RuntimePtrScope {
+    prev_runtime_ptr: usize,
+    _not_send: PhantomData<Rc<()>>,
+}
+
+impl Drop for RuntimePtrScope {
+    #[inline]
+    fn drop(&mut self) {
+        crate::set_current_runtime_ptr(self.prev_runtime_ptr);
+    }
 }
 
 /// Preserve the historical module state for direct `rustel-core` callers.
 /// `JsRuntime` binds its own `RuntimeSettings` at evaluation and query entry
 /// points, so independent Sessions never read or mutate this fallback.
 static FALLBACK: LazyLock<RuntimeSettings> = LazyLock::new(RuntimeSettings::default);
+/// Set once any caller mutates `FALLBACK` directly (e.g. direct `rustel-core`
+/// tests). While `false`, fresh isolated runtimes can skip `inherit_current`
+/// with zero locks and zero allocations whenever `CURRENT` is empty.
+static FALLBACK_MODIFIED: AtomicBool = AtomicBool::new(false);
 
 /// Restores the previously bound runtime settings on drop.
 pub struct RuntimeSettingsScope {
@@ -270,13 +322,22 @@ impl RuntimeSettingsScope {
 /// recovery actually runs.
 #[doc(hidden)]
 #[derive(Clone, Debug)]
-pub struct RuntimeSettingsSnapshot(Arc<SettingsState>);
+pub struct RuntimeSettingsSnapshot(Option<Arc<SettingsState>>);
 
 impl RuntimeSettingsSnapshot {
+    /// Snapshot representing untouched default runtime settings with zero
+    /// synchronization or allocation.
+    #[doc(hidden)]
+    #[inline]
+    pub const fn fresh_default() -> Self {
+        Self(None)
+    }
+
     /// Identify the selected host dictionary for retained setup replay.
     #[doc(hidden)]
     pub fn host_voicing_identity(&self) -> Option<VoicingDictionaryIdentity> {
-        let Some(VoicingDefault::Host { lease, .. }) = self.0.default_voicings() else {
+        let source = self.0.as_deref()?;
+        let Some(VoicingDefault::Host { lease, .. }) = source.default_voicings() else {
             return None;
         };
         Some(VoicingDictionaryIdentity(Arc::downgrade(&lease._inner)))
@@ -285,7 +346,9 @@ impl RuntimeSettingsSnapshot {
     /// Materialize a fresh-realm recovery copy of this snapshot.
     #[doc(hidden)]
     pub fn recovery_snapshot(&self) -> RuntimeSettings {
-        let source = &self.0;
+        let Some(source) = self.0.as_deref() else {
+            return RuntimeSettings::default();
+        };
         let rare = source.rare.as_deref().map(|r| {
             Box::new(SettingsRare {
                 default_voicings: r.default_voicings.as_ref().map(VoicingDefault::recovered),
@@ -305,10 +368,13 @@ impl RuntimeSettingsSnapshot {
             rare,
             legacy_voicing_top_note: Arc::new(Mutex::new(top_note)),
         };
+        let is_default_query = state_is_default_query(&state);
         RuntimeSettings {
             inner: Arc::new(RuntimeSettingsInner {
                 identity: next_runtime_identity(),
                 has_host_voicings: AtomicBool::new(false),
+                is_default_query: AtomicBool::new(is_default_query),
+                is_fresh_default: AtomicBool::new(false),
                 state: RwLock::new(Arc::new(state)),
             }),
         }
@@ -316,17 +382,28 @@ impl RuntimeSettingsSnapshot {
 }
 
 impl RuntimeSettings {
+    /// Lock-free check for whether this runtime still holds untouched default
+    /// settings.
+    #[doc(hidden)]
+    #[inline]
+    pub fn is_fresh_default(&self) -> bool {
+        self.inner.is_fresh_default.load(Ordering::Relaxed)
+    }
+
     /// Capture an allocation-free snapshot of the currently published settings
     /// state without creating a new `RwLock` publication slot.
     #[doc(hidden)]
     #[inline]
     pub fn snapshot_state(&self) -> RuntimeSettingsSnapshot {
+        if self.inner.is_fresh_default.load(Ordering::Relaxed) {
+            return RuntimeSettingsSnapshot(None);
+        }
         let state = self
             .inner
             .state
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        RuntimeSettingsSnapshot(Arc::clone(&state))
+        RuntimeSettingsSnapshot(Some(Arc::clone(&state)))
     }
 
     /// Conservatively charge immutable native storage retained by a snapshot.
@@ -423,6 +500,49 @@ impl RuntimeSettings {
         self.inner.has_host_voicings.load(Ordering::Relaxed)
     }
 
+    /// Lock-free check for whether this runtime currently holds default query
+    /// settings (`rng_mode == 0`, `default_join == 0`, no rare overrides).
+    #[inline]
+    pub fn is_default_query_fast(&self) -> bool {
+        self.inner.is_default_query.load(Ordering::Relaxed)
+    }
+
+    /// Enter a zero-lock, zero-`Arc` read-only default-settings scope when this
+    /// runtime holds default query settings and no outer explicit settings scope
+    /// is active on the current thread.
+    #[inline]
+    pub fn bind_default_query_fast(&self) -> Option<DefaultQuerySettingsScope<'_>> {
+        if !self.is_default_query_fast() {
+            return None;
+        }
+        let empty = CURRENT.with(|c| c.borrow().is_empty());
+        if !empty {
+            return None;
+        }
+        let prev_runtime_ptr = crate::current_runtime_ptr();
+        crate::set_current_runtime_ptr(self.ptr_id());
+        let prev_fast_requested = FAST_REQUESTED.with(|f| f.replace(Arc::as_ptr(&self.inner)));
+        DEFAULT_QUERY_DEPTH.with(|d| d.set(d.get() + 1));
+        Some(DefaultQuerySettingsScope {
+            prev_runtime_ptr,
+            prev_fast_requested,
+            _owner: PhantomData,
+            _not_send: PhantomData,
+        })
+    }
+
+    /// Set only the thread's active runtime pointer for a settings-independent
+    /// query, restoring the prior pointer on drop.
+    #[inline]
+    pub fn bind_runtime_ptr_fast(&self) -> RuntimePtrScope {
+        let prev_runtime_ptr = crate::current_runtime_ptr();
+        crate::set_current_runtime_ptr(self.ptr_id());
+        RuntimePtrScope {
+            prev_runtime_ptr,
+            _not_send: PhantomData,
+        }
+    }
+
     /// Request this handle for the dynamic extent of `f`.
     ///
     /// A nested handle from the same runtime keeps the snapshot already
@@ -495,8 +615,54 @@ impl RuntimeSettings {
     /// couple that runtime to another one.
     #[doc(hidden)]
     pub fn inherit_current(&self) {
-        let source = Self::snapshot_current();
-        self.replace_with(&source);
+        if self.inner.is_fresh_default.load(Ordering::Relaxed)
+            && !FALLBACK_MODIFIED.load(Ordering::Relaxed)
+            && CURRENT.with(|current| current.borrow().is_empty())
+        {
+            return;
+        }
+        let selected = current_state();
+        self.replace_with_selected(selected);
+    }
+
+    fn replace_with_selected(&self, mut selected: Arc<SettingsState>) {
+        let has_host_voicings = state_has_host_voicings(&selected);
+        let mut target = self
+            .inner
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Host-attached live keyboard state survives ambient/candidate adopts.
+        if selected
+            .rare
+            .as_deref()
+            .and_then(|r| r.held_keys.as_ref())
+            .is_none()
+            && let Some(keys) = target
+                .rare
+                .as_deref()
+                .and_then(|r| r.held_keys.as_ref())
+                .cloned()
+        {
+            let mut updated = SettingsState {
+                max_polyphony: selected.max_polyphony,
+                rng_mode: selected.rng_mode,
+                default_join: selected.default_join,
+                rare: selected.rare.clone(),
+                legacy_voicing_top_note: Arc::clone(&selected.legacy_voicing_top_note),
+            };
+            updated.rare_mut().held_keys = Some(keys);
+            selected = Arc::new(updated);
+        }
+        let is_default_query = state_is_default_query(&selected);
+        *target = selected;
+        self.inner
+            .has_host_voicings
+            .store(has_host_voicings, Ordering::Relaxed);
+        self.inner
+            .is_default_query
+            .store(is_default_query, Ordering::Relaxed);
+        self.inner.is_fresh_default.store(false, Ordering::Relaxed);
     }
 
     /// Return a detached snapshot of the currently selected module state.
@@ -508,10 +674,13 @@ impl RuntimeSettings {
     pub fn snapshot_current() -> Self {
         let selected = current_state();
         let has_host_voicings = state_has_host_voicings(&selected);
+        let is_default_query = state_is_default_query(&selected);
         Self {
             inner: Arc::new(RuntimeSettingsInner {
                 identity: next_runtime_identity(),
                 has_host_voicings: AtomicBool::new(has_host_voicings),
+                is_default_query: AtomicBool::new(is_default_query),
+                is_fresh_default: AtomicBool::new(false),
                 state: RwLock::new(selected),
             }),
         }
@@ -541,10 +710,13 @@ impl RuntimeSettings {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let has_host_voicings = state_has_host_voicings(&selected);
+        let is_default_query = state_is_default_query(&selected);
         Self {
             inner: Arc::new(RuntimeSettingsInner {
                 identity: self.inner.identity,
                 has_host_voicings: AtomicBool::new(has_host_voicings),
+                is_default_query: AtomicBool::new(is_default_query),
+                is_fresh_default: AtomicBool::new(false),
                 state: RwLock::new(selected),
             }),
         }
@@ -615,10 +787,13 @@ impl RuntimeSettings {
             rare,
             legacy_voicing_top_note: Arc::new(Mutex::new(top_note)),
         };
+        let is_default_query = state_is_default_query(&state);
         Self {
             inner: Arc::new(RuntimeSettingsInner {
                 identity: next_runtime_identity(),
                 has_host_voicings: AtomicBool::new(false),
+                is_default_query: AtomicBool::new(is_default_query),
+                is_fresh_default: AtomicBool::new(false),
                 state: RwLock::new(Arc::new(state)),
             }),
         }
@@ -631,10 +806,13 @@ impl RuntimeSettings {
     pub(crate) fn pin_current() -> Self {
         let (identity, selected) = current_binding();
         let has_host_voicings = state_has_host_voicings(&selected);
+        let is_default_query = state_is_default_query(&selected);
         Self {
             inner: Arc::new(RuntimeSettingsInner {
                 identity,
                 has_host_voicings: AtomicBool::new(has_host_voicings),
+                is_default_query: AtomicBool::new(is_default_query),
+                is_fresh_default: AtomicBool::new(false),
                 state: RwLock::new(selected),
             }),
         }
@@ -648,9 +826,24 @@ impl RuntimeSettings {
     /// continues to follow the Session's published state.
     pub(crate) fn current_requested() -> Option<Self> {
         CURRENT.with(|current| {
-            current.borrow().last().map(|bound| Self {
-                inner: Arc::clone(&bound.requested),
-            })
+            if let Some(bound) = current.borrow().last() {
+                return Some(Self {
+                    inner: Arc::clone(&bound.requested),
+                });
+            }
+            let ptr = FAST_REQUESTED.with(std::cell::Cell::get);
+            if ptr.is_null() {
+                return None;
+            }
+            // SAFETY: `FAST_REQUESTED` holds `Arc::as_ptr(&self.inner)` only while
+            // a live `DefaultQuerySettingsScope<'a>` borrows `&'a RuntimeSettings`
+            // on this thread, keeping its strong count >= 1.
+            unsafe {
+                Arc::increment_strong_count(ptr);
+                Some(Self {
+                    inner: Arc::from_raw(ptr),
+                })
+            }
         })
     }
 
@@ -723,10 +916,15 @@ impl RuntimeSettings {
             updated.rare_mut().held_keys = Some(keys);
             selected = Arc::new(updated);
         }
+        let is_default_query = state_is_default_query(&selected);
         *target = selected;
         self.inner
             .has_host_voicings
             .store(has_host_voicings, Ordering::Relaxed);
+        self.inner
+            .is_default_query
+            .store(is_default_query, Ordering::Relaxed);
+        self.inner.is_fresh_default.store(false, Ordering::Relaxed);
     }
 }
 
@@ -852,6 +1050,20 @@ fn current_binding() -> (u64, Arc<SettingsState>) {
                 .map(|bound| (bound.owner.identity, Arc::clone(&bound.selected)))
         })
         .unwrap_or_else(|| {
+            let ptr = FAST_REQUESTED.with(std::cell::Cell::get);
+            if !ptr.is_null() {
+                // SAFETY: `FAST_REQUESTED` is non-null only while a live
+                // `DefaultQuerySettingsScope<'a>` borrows `&'a RuntimeSettings`.
+                let inner = unsafe { &*ptr };
+                return (
+                    inner.identity,
+                    inner
+                        .state
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone(),
+                );
+            }
             (
                 FALLBACK.inner.identity,
                 FALLBACK
@@ -906,14 +1118,34 @@ pub fn current_state_id() -> SettingsStateId {
                 selected: Arc::clone(&bound.selected),
             })
         })
-        .unwrap_or_else(|| SettingsStateId {
-            requested: Arc::clone(&FALLBACK.inner),
-            selected: FALLBACK
-                .inner
-                .state
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
+        .unwrap_or_else(|| {
+            let ptr = FAST_REQUESTED.with(std::cell::Cell::get);
+            if !ptr.is_null() {
+                // SAFETY: `FAST_REQUESTED` is non-null only while a live
+                // `DefaultQuerySettingsScope<'a>` borrows `&'a RuntimeSettings`.
+                let requested = unsafe {
+                    Arc::increment_strong_count(ptr);
+                    Arc::from_raw(ptr)
+                };
+                let selected = requested
+                    .state
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                return SettingsStateId {
+                    requested,
+                    selected,
+                };
+            }
+            SettingsStateId {
+                requested: Arc::clone(&FALLBACK.inner),
+                selected: FALLBACK
+                    .inner
+                    .state
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            }
         })
 }
 
@@ -926,6 +1158,22 @@ pub(crate) fn is_current_state(id: &SettingsStateId) -> bool {
                 && Arc::ptr_eq(&bound.selected, &id.selected)
         }
         None => {
+            let ptr = FAST_REQUESTED.with(std::cell::Cell::get);
+            if !ptr.is_null() {
+                if !std::ptr::eq(ptr, Arc::as_ptr(&id.requested)) {
+                    return false;
+                }
+                // SAFETY: `FAST_REQUESTED` is non-null only while a live
+                // `DefaultQuerySettingsScope<'a>` borrows `&'a RuntimeSettings`.
+                let inner = unsafe { &*ptr };
+                return Arc::ptr_eq(
+                    &inner
+                        .state
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    &id.selected,
+                );
+            }
             Arc::ptr_eq(&FALLBACK.inner, &id.requested)
                 && Arc::ptr_eq(
                     &FALLBACK
@@ -946,6 +1194,17 @@ fn with_current<R>(f: impl FnOnce(&SettingsState) -> R) -> R {
             return f(&bound.selected);
         }
         drop(current);
+        let ptr = FAST_REQUESTED.with(std::cell::Cell::get);
+        if !ptr.is_null() {
+            // SAFETY: `FAST_REQUESTED` is non-null only while a live
+            // `DefaultQuerySettingsScope<'a>` borrows `&'a RuntimeSettings`.
+            let inner = unsafe { &*ptr };
+            let state = inner
+                .state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return f(&state);
+        }
         let fallback = FALLBACK
             .inner
             .state
@@ -983,11 +1242,19 @@ fn update_current<R>(f: impl FnOnce(&mut SettingsState) -> R) -> R {
         };
         let result = f(&mut next);
         let has_host_voicings = state_has_host_voicings(&next);
+        let is_default_query = state_is_default_query(&next);
         let next = Arc::new(next);
         *published = Arc::clone(&next);
         owner
             .has_host_voicings
             .store(has_host_voicings, Ordering::Relaxed);
+        owner
+            .is_default_query
+            .store(is_default_query, Ordering::Relaxed);
+        owner.is_fresh_default.store(false, Ordering::Relaxed);
+        if Arc::ptr_eq(&owner, &FALLBACK.inner) {
+            FALLBACK_MODIFIED.store(true, Ordering::Relaxed);
+        }
         (next, result)
     };
     CURRENT.with(|current| {
@@ -1020,11 +1287,17 @@ pub fn set_held_keys(keys: Option<crate::host_value::HeldKeys>) {
 
 /// The live held-key table bound to the current runtime, if any.
 pub fn held_keys() -> Option<crate::host_value::HeldKeys> {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return None;
+    }
     with_current(|settings| settings.rare.as_deref().and_then(|r| r.held_keys.clone()))
 }
 
 /// Whether every key named by `value` is held in the current runtime.
 pub fn is_key_chord_down(value: &crate::Value) -> bool {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return false;
+    }
     with_current(|settings| {
         settings
             .rare
@@ -1036,6 +1309,9 @@ pub fn is_key_chord_down(value: &crate::Value) -> bool {
 
 /// Whether every canonical key name in `chord` is held in the current runtime.
 pub fn is_canonical_chord_down(chord: &[String]) -> bool {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return false;
+    }
     with_current(|settings| {
         settings
             .rare
@@ -1072,7 +1348,11 @@ pub(crate) fn set_rng_mode(mode: u8) {
     update_current(|settings| settings.rng_mode = mode);
 }
 
+#[inline]
 pub(crate) fn rng_mode() -> u8 {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return 0;
+    }
     with_current(|settings| settings.rng_mode)
 }
 
@@ -1083,7 +1363,11 @@ pub(crate) fn set_default_join(alignment: u8) {
     update_current(|settings| settings.default_join = alignment);
 }
 
+#[inline]
 pub(crate) fn default_join() -> u8 {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return 0;
+    }
     with_current(|settings| settings.default_join)
 }
 
@@ -1131,6 +1415,9 @@ pub(crate) fn register_midi_maps(
 }
 
 pub(crate) fn midi_map(name: &str) -> Option<Arc<HashMap<String, crate::midimap::MidiMapEntry>>> {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return None;
+    }
     with_current(|settings| {
         settings
             .rare
@@ -1141,6 +1428,9 @@ pub(crate) fn midi_map(name: &str) -> Option<Arc<HashMap<String, crate::midimap:
 }
 
 pub(crate) fn midi_maps() -> HashMap<String, Arc<HashMap<String, crate::midimap::MidiMapEntry>>> {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return HashMap::new();
+    }
     with_current(|settings| {
         settings
             .rare
@@ -1172,6 +1462,9 @@ pub(crate) fn register_voicing_dict(
 }
 
 pub(crate) fn user_voicing_dict(name: &str) -> Option<Arc<VoicingDict>> {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return None;
+    }
     with_current(|settings| {
         settings
             .rare
@@ -1184,6 +1477,9 @@ pub(crate) fn user_voicing_dict(name: &str) -> Option<Arc<VoicingDict>> {
 pub(crate) fn user_legacy_voicing_dict(
     name: &str,
 ) -> Option<Arc<crate::voicings::LegacyVoicingDict>> {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return None;
+    }
     with_current(|settings| {
         settings
             .rare
@@ -1194,6 +1490,9 @@ pub(crate) fn user_legacy_voicing_dict(
 }
 
 pub(crate) fn has_custom_voicing_settings() -> bool {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return false;
+    }
     with_current(|settings| {
         settings
             .rare
@@ -1203,6 +1502,9 @@ pub(crate) fn has_custom_voicing_settings() -> bool {
 }
 
 pub(crate) fn default_voicings() -> Option<String> {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return None;
+    }
     with_current(|settings| {
         settings
             .default_voicings()
@@ -1211,6 +1513,9 @@ pub(crate) fn default_voicings() -> Option<String> {
 }
 
 pub(crate) fn default_voicings_is_host_owned() -> bool {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return false;
+    }
     with_current(|settings| {
         matches!(
             settings.default_voicings(),
@@ -1220,6 +1525,9 @@ pub(crate) fn default_voicings_is_host_owned() -> bool {
 }
 
 pub(crate) fn default_host_voicing_dict() -> Option<Arc<RwLock<Option<VoicingDict>>>> {
+    if DEFAULT_QUERY_DEPTH.with(std::cell::Cell::get) > 0 {
+        return None;
+    }
     with_current(|settings| {
         settings
             .default_voicings()
@@ -1246,7 +1554,25 @@ pub(crate) fn sync_host_voicing_dict(name: &str, dict: Option<VoicingDict>) -> b
 }
 
 pub(crate) fn with_legacy_voicing_top_note<R>(f: impl FnOnce(&mut Option<i64>) -> R) -> R {
-    let cell = with_current(|settings| Arc::clone(&settings.legacy_voicing_top_note));
+    let cell = CURRENT.with(|current| {
+        let current = current.borrow();
+        if let Some(bound) = current.last() {
+            bound.owner.is_fresh_default.store(false, Ordering::Relaxed);
+            return Arc::clone(&bound.selected.legacy_voicing_top_note);
+        }
+        drop(current);
+        FALLBACK_MODIFIED.store(true, Ordering::Relaxed);
+        FALLBACK
+            .inner
+            .is_fresh_default
+            .store(false, Ordering::Relaxed);
+        let fallback = FALLBACK
+            .inner
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(&fallback.legacy_voicing_top_note)
+    });
     let mut top_note = cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     f(&mut top_note)
 }

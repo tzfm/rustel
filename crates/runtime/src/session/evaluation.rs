@@ -740,7 +740,9 @@ impl Session {
         // A bounded first-install probe may reject the score after JavaScript
         // has published its slider and voicing candidates. Save the empty
         // baseline so that refusal can restore all three active roots.
-        if self.generation() == 0 {
+        if self.generation() == 0
+            && (self.js.script_engine_started() || self.js.has_loaded_imports())
+        {
             self.js.snapshot_active_as_last_good();
         }
         // A score with no form of JavaScript alone is read as written, with
@@ -955,7 +957,7 @@ impl Session {
                         return Err(error);
                     }
                 };
-                match self.js.active_pattern() {
+                match self.js.active_pattern_for_session() {
                     Some(pattern) => Ok(EvaluatedScore::JavaScript {
                         pattern,
                         effects,
@@ -1623,7 +1625,14 @@ impl Session {
         self.last_source = Some(
             self.js
                 .native_source_text()
-                .filter(|kept| kept.as_ref() == source)
+                .filter(|kept| {
+                    if self.js.evaluated_natively() && kept.len() == source.len() {
+                        debug_assert_eq!(kept.as_ref(), source);
+                        true
+                    } else {
+                        kept.as_ref() == source
+                    }
+                })
                 .unwrap_or_else(|| Arc::from(source)),
         );
         #[cfg(feature = "device-audio")]

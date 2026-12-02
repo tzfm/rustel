@@ -20,6 +20,7 @@ later version.
 //! `PurePattern` and `Pattern` instantiations - a concrete `Pattern` version
 //! would make the purity-preserving view a hand-maintained copy.
 
+use crate::Pattern;
 use crate::compose::{Alignment, ComposeOp};
 use crate::ops::PatOps;
 use crate::util;
@@ -689,6 +690,52 @@ pub fn last_of<P: PatOps>(pat: &P, n: i64, f: Option<&FunctionRef>) -> P {
     P::pat_slowcat_prime(pats)
 }
 
+/// Direct-closure variant of [`last_of`] avoiding `FunctionRef` boxing when
+/// the native evaluator invokes an arrow directly on the concrete pattern.
+pub fn last_of_with(
+    pat: &Pattern,
+    n: i64,
+    f: impl FnOnce(Pattern) -> Option<Pattern>,
+) -> Option<Pattern> {
+    if n < 1 {
+        return Some(Pattern::pat_silence());
+    }
+    if let Some(refused) = refuse_oversized_parts("lastOf", n as u64) {
+        return Some(refused);
+    }
+    let transformed = f(pat.clone())?;
+    let mut pats = Vec::new();
+    if pats.try_reserve_exact(n as usize).is_err() {
+        return Some(host_memory_refusal());
+    }
+    pats.extend((0..n - 1).map(|_| pat.clone()));
+    pats.push(transformed);
+    Some(Pattern::pat_slowcat_prime(pats))
+}
+
+/// Direct-closure variant of [`first_of`] avoiding `FunctionRef` boxing when
+/// the native evaluator invokes an arrow directly on the concrete pattern.
+pub fn first_of_with(
+    pat: &Pattern,
+    n: i64,
+    f: impl FnOnce(Pattern) -> Option<Pattern>,
+) -> Option<Pattern> {
+    if n < 1 {
+        return Some(Pattern::pat_silence());
+    }
+    if let Some(refused) = refuse_oversized_parts("firstOf", n as u64) {
+        return Some(refused);
+    }
+    let transformed = f(pat.clone())?;
+    let mut pats = Vec::new();
+    if pats.try_reserve_exact(n as usize).is_err() {
+        return Some(host_memory_refusal());
+    }
+    pats.push(transformed);
+    pats.extend((0..n - 1).map(|_| pat.clone()));
+    Some(Pattern::pat_slowcat_prime(pats))
+}
+
 /// Applies `f` on the first of every `n` cycles.
 pub fn first_of<P: PatOps>(pat: &P, n: i64, f: Option<&FunctionRef>) -> P {
     if n < 1 {
@@ -766,6 +813,28 @@ pub fn jux_by<P: PatOps>(pat: &P, by: f64, f: Option<&FunctionRef>) -> P {
     };
     let mut pair = [Some(left), Some(right)];
     P::pat_stack_opt(&mut pair).set_steps(steps)
+}
+
+/// Direct-closure variant of [`jux_by`] avoiding `FunctionRef` boxing when the
+/// native evaluator invokes an arrow directly on the concrete pattern.
+pub fn jux_by_with(
+    pat: &Pattern,
+    by: f64,
+    f: impl FnOnce(Pattern) -> Option<Pattern>,
+) -> Option<Pattern> {
+    let by = by / 2.0;
+    let left = pat.fmap(move |v| with_pan(v, -by));
+    let right = f(pat.fmap(move |v| with_pan(v, by)))?;
+    let steps = match (left.pat_steps(), right.pat_steps()) {
+        (Some(a), Some(b)) => match a.checked_lcm(b) {
+            Some(steps) => Some(steps),
+            None => return Some(native_fraction_refusal("juxBy")),
+        },
+        (Some(a), None) => Some(a),
+        (None, b) => b,
+    };
+    let mut pair = [Some(left), Some(right)];
+    Some(Pattern::pat_stack_opt(&mut pair).set_steps(steps))
 }
 
 /// [`jux_by`] at 1.
@@ -2014,6 +2083,20 @@ pub fn undegrade_by<P: PatOps>(pat: &P, x: f64) -> P {
 /// that application is wrapped in — both halves, the coin signals — is
 /// pure, so it is still built once, and only the application itself is
 /// rebuilt per carrier hap.
+/// Direct-closure variant of [`sometimes_by`] avoiding `FunctionRef` boxing
+/// when the native evaluator invokes a pure arrow directly on the concrete pattern.
+pub fn sometimes_by_with(
+    pat: &Pattern,
+    x: f64,
+    f: impl FnOnce(Pattern) -> Option<Pattern>,
+) -> Option<Pattern> {
+    let plain = pat.degrade_by_rand_plain(x, false);
+    let transformed_base = undegrade_by(pat, 1.0 - x);
+    let transformed = f(transformed_base)?;
+    let mut pair = [Some(plain), Some(transformed)];
+    Some(Pattern::pat_stack_opt(&mut pair).split_queries())
+}
+
 pub fn sometimes_by<P: PatOps>(pat: &P, x: f64, f: Option<&FunctionRef>) -> P {
     let plain = degrade_by(pat, x);
     let transformed_base = undegrade_by(pat, 1.0 - x);
@@ -2610,6 +2693,13 @@ pub fn scale_owned<P: PatOps>(pat: P, scale_arg: Value) -> P {
 pub(crate) static NOTE: std::sync::LazyLock<crate::Key> =
     std::sync::LazyLock::new(|| crate::Key::from("note"));
 
+/// Inclusive lower bound of precomputed integer scale degrees cached on `ScaleSteps`.
+pub(crate) const SCALE_DEGREE_MIN: i64 = -24;
+/// Exclusive upper bound of precomputed integer scale degrees cached on `ScaleSteps`.
+pub(crate) const SCALE_DEGREE_MAX: i64 = 32;
+/// Number of precomputed scale-degree entries (`SCALE_DEGREE_MAX - SCALE_DEGREE_MIN`).
+pub(crate) const SCALE_DEGREE_LEN: usize = (SCALE_DEGREE_MAX - SCALE_DEGREE_MIN) as usize;
+
 /// One scale as a `scale` call site reads it: the name, the tag its haps
 /// carry, and its pre-parsed tonic/interval coordinates for zero-allocation
 /// degree lookups.
@@ -2620,27 +2710,27 @@ struct ScaleSteps {
     /// such hap shares them.
     tagged: crate::context_keys::ContextKeys,
     resolved: Result<crate::tonaljs::ResolvedScale, String>,
-    /// Precomputed note names for integer scale degrees `-8..24` when `resolved`
+    /// Precomputed note names for integer scale degrees `-24..32` when `resolved`
     /// is valid, turning common scale-degree lookups into a single array index.
-    degree_cache: Option<std::sync::Arc<[crate::value::SharedStr; 32]>>,
+    degree_cache: Option<std::sync::Arc<[crate::value::SharedStr; SCALE_DEGREE_LEN]>>,
 }
 
 /// The note of a degree of a scale, or why the scale gives none.
 type Degree = Result<crate::value::SharedStr, String>;
 
 impl ScaleSteps {
-    const DEGREE_MIN: i64 = -8;
-    const DEGREE_MAX: i64 = 24;
+    const DEGREE_MIN: i64 = SCALE_DEGREE_MIN;
+    const DEGREE_MAX: i64 = SCALE_DEGREE_MAX;
 
     fn new(name: String) -> Self {
         let tag: std::sync::Arc<str> = std::sync::Arc::from(name.as_str());
         let resolved = crate::tonaljs::ResolvedScale::parse(&name);
         let degree_cache = resolved.as_ref().ok().and_then(|res| {
-            let mut entries: Vec<crate::value::SharedStr> = Vec::with_capacity(32);
+            let mut entries: Vec<crate::value::SharedStr> = Vec::with_capacity(SCALE_DEGREE_LEN);
             for deg in Self::DEGREE_MIN..Self::DEGREE_MAX {
                 entries.push(res.step_shared(deg as f64).ok()?);
             }
-            let boxed: Box<[crate::value::SharedStr; 32]> =
+            let boxed: Box<[crate::value::SharedStr; SCALE_DEGREE_LEN]> =
                 entries.into_boxed_slice().try_into().ok()?;
             Some(std::sync::Arc::from(boxed))
         });

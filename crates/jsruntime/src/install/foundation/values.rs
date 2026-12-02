@@ -1592,7 +1592,9 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> Result<rquickjs::Object<'js>, Stri
     let pure = Function::new(ctx.clone(), pure).map_err(|error| error.to_string())?;
     configure_function(&pure, "pure", 1, true).map_err(|error| error.to_string())?;
     globals
-        .set("pure", pure)
+        .set("pure", pure.clone())
+        .map_err(|error| error.to_string())?;
+    record_builtin_global(ctx, "pure", pure.into_value(), BuiltinGlobal::Pure)
         .map_err(|error| error.to_string())?;
     let gap = Function::new(ctx.clone(), gap).map_err(|error| error.to_string())?;
     configure_function(&gap, "gap", 1, false).map_err(|error| error.to_string())?;
@@ -1606,10 +1608,14 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> Result<rquickjs::Object<'js>, Stri
         .call((0,))
         .map_err(|error| describe_js_error(ctx, error))?;
     globals
-        .set("nothing", nothing)
+        .set("nothing", nothing.clone())
+        .map_err(|error| error.to_string())?;
+    record_builtin_global(ctx, "nothing", nothing, BuiltinGlobal::Nothing)
         .map_err(|error| error.to_string())?;
     globals
-        .set("silence", silence)
+        .set("silence", silence.clone())
+        .map_err(|error| error.to_string())?;
+    record_builtin_global(ctx, "silence", silence, BuiltinGlobal::Silence)
         .map_err(|error| error.to_string())?;
     globals
         .set(
@@ -1626,7 +1632,9 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> Result<rquickjs::Object<'js>, Stri
         Function::new(ctx.clone(), native_mini_sequence).map_err(|error| error.to_string())?;
     mini.set_name("mini").map_err(|error| error.to_string())?;
     globals
-        .set("mini", mini)
+        .set("mini", mini.clone())
+        .map_err(|error| error.to_string())?;
+    record_builtin_global(ctx, "mini", mini.into_value(), BuiltinGlobal::Mini)
         .map_err(|error| error.to_string())?;
 
     Ok(globals)

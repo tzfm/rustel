@@ -18,10 +18,11 @@ use crate::surface::{
 };
 use rustel_core::callback_ir::{PatternTransformInstruction, PatternTransformProgram};
 use rustel_core::controls::{ChainArgument, ControlSpec};
+use rustel_core::ops::PatOps;
 use rustel_core::register::FunctionArgument;
 use rustel_core::value::FunctionRef;
 use rustel_transpiler::{
-    Held, ScoreExpr, ScoreFunction, ScoreProgram, ScoreProperty, ScoreStatement, Written,
+    BinaryOp, Held, ScoreExpr, ScoreFunction, ScoreProgram, ScoreProperty, ScoreStatement, Written,
 };
 
 mod memo;
@@ -33,8 +34,8 @@ pub(super) use memo::Memo;
 enum Native<'p> {
     Pattern(Pattern),
     Number(f64),
-    /// A raw string, which the native tier only passes on unread.
-    String,
+    /// A raw string literal value.
+    String(&'p str),
     /// An object's properties, in the order JavaScript enumerates them.
     Object(Rc<[(&'p str, Native<'p>)]>),
     /// An array's elements.
@@ -48,22 +49,45 @@ enum Native<'p> {
 
 impl Native<'_> {
     /// The value as the surface reifies an argument: a pattern as it is, a
-    /// number as a pure number. A raw string would go through a string
-    /// parser a score may set, and an object or array would keep its
-    /// JavaScript identity, so those are left to JavaScript. A transformer
-    /// is an argument only where [`Turn::method_arguments`] takes one, and
-    /// an arrow's parameter is no value yet.
-    fn reified(&self) -> Option<Pattern> {
+    /// number as a pure number, and a raw string as a pure string when no
+    /// custom string parser is active (`raw_strings`).
+    fn reified_with(&self, raw_strings: bool) -> Option<Pattern> {
         match self {
             Self::Pattern(pattern) => Some(pattern.clone()),
             Self::Number(value) => Some(rustel_core::pure(Value::F64(*value))),
-            Self::String
+            Self::String(text) if raw_strings => {
+                Some(rustel_core::pure(Value::Str((*text).into())))
+            }
+            Self::String(_)
             | Self::Object(_)
             | Self::Array(_)
             | Self::Function(_)
             | Self::Chain(_) => None,
         }
     }
+
+    fn into_reified_with(self, raw_strings: bool) -> Option<Pattern> {
+        match self {
+            Self::Pattern(pattern) => Some(pattern),
+            Self::Number(value) => Some(rustel_core::pure(Value::F64(value))),
+            Self::String(text) if raw_strings => Some(rustel_core::pure(Value::Str(text.into()))),
+            Self::String(_)
+            | Self::Object(_)
+            | Self::Array(_)
+            | Self::Function(_)
+            | Self::Chain(_) => None,
+        }
+    }
+}
+
+#[inline]
+fn gap_one() -> Pattern {
+    rustel_core::silence().with_steps(Some(Fraction::ONE))
+}
+
+#[inline]
+fn gap_zero() -> Pattern {
+    rustel_core::silence().with_steps(Some(Fraction::ZERO))
 }
 
 /// Inline-optimized instruction buffer for an arrow chain, avoiding a heap
@@ -150,11 +174,12 @@ impl LaneName<'_> {
 struct Lane<'p> {
     name: LaneName<'p>,
     pattern: Pattern,
+    lane_number: Option<u32>,
 }
 
 /// Stack-inline lane list avoiding heap allocation for scores with `<= 8` lanes.
 struct SmallLanes<'p> {
-    inline: [Option<Lane<'p>>; 8],
+    inline: [std::mem::MaybeUninit<Lane<'p>>; 8],
     len: usize,
     overflow: Vec<Lane<'p>>,
 }
@@ -162,9 +187,18 @@ struct SmallLanes<'p> {
 impl<'p> Default for SmallLanes<'p> {
     fn default() -> Self {
         Self {
-            inline: [const { None }; 8],
+            inline: [const { std::mem::MaybeUninit::uninit() }; 8],
             len: 0,
             overflow: Vec::new(),
+        }
+    }
+}
+
+impl Drop for SmallLanes<'_> {
+    fn drop(&mut self) {
+        for slot in &mut self.inline[..self.len] {
+            // SAFETY: `inline[0..self.len]` are initialized.
+            unsafe { slot.assume_init_drop() };
         }
     }
 }
@@ -172,7 +206,7 @@ impl<'p> Default for SmallLanes<'p> {
 impl<'p> SmallLanes<'p> {
     fn with_capacity(cap: usize) -> Self {
         Self {
-            inline: [const { None }; 8],
+            inline: [const { std::mem::MaybeUninit::uninit() }; 8],
             len: 0,
             overflow: if cap > 8 {
                 Vec::with_capacity(cap)
@@ -187,12 +221,18 @@ impl<'p> SmallLanes<'p> {
         self.len == 0 && self.overflow.is_empty()
     }
 
+    #[inline(always)]
+    fn total_len(&self) -> usize {
+        self.len + self.overflow.len()
+    }
+
     #[inline]
     fn has_named(&self, name: &str) -> bool {
         if self.overflow.is_empty() {
-            self.inline[..self.len]
-                .iter()
-                .any(|slot| slot.as_ref().is_some_and(|l| l.name.matches_str(name)))
+            self.inline[..self.len].iter().any(|slot| {
+                // SAFETY: `slot` is within `0..self.len`.
+                unsafe { slot.assume_init_ref() }.name.matches_str(name)
+            })
         } else {
             self.overflow.iter().any(|l| l.name.matches_str(name))
         }
@@ -201,9 +241,10 @@ impl<'p> SmallLanes<'p> {
     #[inline]
     fn has_anon(&self, n: u32) -> bool {
         if self.overflow.is_empty() {
-            self.inline[..self.len]
-                .iter()
-                .any(|slot| slot.as_ref().is_some_and(|l| l.name.matches_anon(n)))
+            self.inline[..self.len].iter().any(|slot| {
+                // SAFETY: `slot` is within `0..self.len`.
+                unsafe { slot.assume_init_ref() }.name.matches_anon(n)
+            })
         } else {
             self.overflow.iter().any(|l| l.name.matches_anon(n))
         }
@@ -211,34 +252,76 @@ impl<'p> SmallLanes<'p> {
 
     fn push(&mut self, lane: Lane<'p>) {
         if self.overflow.is_empty() && self.len < self.inline.len() {
-            self.inline[self.len] = Some(lane);
+            self.inline[self.len].write(lane);
             self.len += 1;
         } else {
             if self.overflow.is_empty() {
                 self.overflow.reserve(16);
-                for slot in &mut self.inline[..self.len] {
-                    self.overflow.push(slot.take().expect("lane present"));
+                let len = std::mem::replace(&mut self.len, 0);
+                for slot in &mut self.inline[..len] {
+                    // SAFETY: `0..len` were initialized and `self.len` is now 0.
+                    self.overflow.push(unsafe { slot.assume_init_read() });
                 }
-                self.len = 0;
             }
             self.overflow.push(lane);
         }
     }
 
-    fn into_pattern(mut self) -> Pattern {
-        if self.overflow.is_empty() {
-            if self.len == 1 {
-                return self.inline[0].take().expect("single lane").pattern;
+    fn clear(&mut self) {
+        for slot in &mut self.inline[..self.len] {
+            // SAFETY: `inline[0..self.len]` are initialized.
+            unsafe { slot.assume_init_drop() };
+        }
+        self.len = 0;
+        self.overflow.clear();
+    }
+
+    fn into_pattern(mut self, each: Option<&FunctionRef>, tag_lanes: bool) -> Pattern {
+        let finish_lane = |lane: Lane<'p>| {
+            let pat = match each {
+                Some(transform) => transform.apply_unbound(lane.pattern),
+                None => lane.pattern,
+            };
+            let pat = if pat.may_have_plugin_notes() {
+                let tag = match lane.lane_number {
+                    Some(n) => format!("#{n}"),
+                    None => match lane.name {
+                        LaneName::AnonDollar(n) => format!("${n}"),
+                        LaneName::Named(s) => s.to_owned(),
+                        LaneName::Owned(s) => s,
+                    },
+                };
+                crate::install::lane_tagged(&pat, tag)
+            } else {
+                pat
+            };
+            if tag_lanes && let Some(n) = lane.lane_number {
+                pat.with_lane(n)
+            } else {
+                pat
             }
-            let mut pats = Vec::with_capacity(self.len);
-            for slot in &mut self.inline[..self.len] {
-                pats.push(slot.take().expect("lane present").pattern);
+        };
+        if self.overflow.is_empty() {
+            let len = std::mem::replace(&mut self.len, 0);
+            if len == 1 {
+                // SAFETY: `inline[0]` was initialized and `self.len` is now 0.
+                return finish_lane(unsafe { self.inline[0].assume_init_read() });
+            }
+            let mut pats = Vec::with_capacity(len);
+            for slot in &mut self.inline[..len] {
+                // SAFETY: `0..len` were initialized and `self.len` is now 0.
+                pats.push(finish_lane(unsafe { slot.assume_init_read() }));
             }
             rustel_core::stack_lanes(pats)
         } else if self.overflow.len() == 1 {
-            self.overflow.pop().expect("single lane").pattern
+            finish_lane(self.overflow.pop().expect("single lane"))
         } else {
-            rustel_core::stack_lanes(self.overflow.into_iter().map(|l| l.pattern).collect())
+            rustel_core::stack_lanes(
+                std::mem::take(&mut self.overflow)
+                    .into_iter()
+                    .map(finish_lane)
+                    .collect(),
+            )
         }
     }
 }
@@ -248,7 +331,7 @@ impl<'p> SmallLanes<'p> {
 /// allocations) and uses injective 64-bit tags (`<= 7` bytes need no `memcmp`)
 /// with an open-addressed `u16` index table for larger scopes.
 struct SmallNameMap<'p, V> {
-    inline: [Option<(u64, &'p str, V)>; 4],
+    inline: [std::mem::MaybeUninit<(u64, &'p str, V)>; 4],
     inline_len: usize,
     entries: Vec<(u64, &'p str, V)>,
     slots: Vec<u16>,
@@ -257,10 +340,19 @@ struct SmallNameMap<'p, V> {
 impl<V> Default for SmallNameMap<'_, V> {
     fn default() -> Self {
         Self {
-            inline: [const { None }; 4],
+            inline: [const { std::mem::MaybeUninit::uninit() }; 4],
             inline_len: 0,
             entries: Vec::new(),
             slots: Vec::new(),
+        }
+    }
+}
+
+impl<V> Drop for SmallNameMap<'_, V> {
+    fn drop(&mut self) {
+        for slot in &mut self.inline[..self.inline_len] {
+            // SAFETY: `inline[0..self.inline_len]` are initialized.
+            unsafe { slot.assume_init_drop() };
         }
     }
 }
@@ -274,7 +366,7 @@ impl<'p, V> SmallNameMap<'p, V> {
         }
         let len = (cap.saturating_mul(2).max(16)).next_power_of_two();
         Self {
-            inline: [const { None }; 4],
+            inline: [const { std::mem::MaybeUninit::uninit() }; 4],
             inline_len: 0,
             entries: Vec::with_capacity(cap),
             slots: vec![u16::MAX; len],
@@ -298,10 +390,11 @@ impl<'p, V> SmallNameMap<'p, V> {
 
     fn spill_to_heap(&mut self, new_slots_len: usize) {
         self.entries.reserve(self.inline_len + 4);
-        for slot in &mut self.inline[..self.inline_len] {
-            self.entries.push(slot.take().expect("inline entry"));
+        let len = std::mem::replace(&mut self.inline_len, 0);
+        for slot in &mut self.inline[..len] {
+            // SAFETY: `0..len` were initialized and `self.inline_len` is now 0.
+            self.entries.push(unsafe { slot.assume_init_read() });
         }
-        self.inline_len = 0;
         self.grow_slots(new_slots_len);
     }
 
@@ -320,8 +413,9 @@ impl<'p, V> SmallNameMap<'p, V> {
 
     #[inline]
     fn find_inline(&self, tag: u64, name: &str) -> Option<usize> {
-        for (i, slot) in self.inline.iter().enumerate().take(self.inline_len) {
-            let (etag, ename, _) = slot.as_ref().expect("inline entry");
+        for (i, slot) in self.inline[..self.inline_len].iter().enumerate() {
+            // SAFETY: `i < self.inline_len`.
+            let (etag, ename, _) = unsafe { slot.assume_init_ref() };
             if Self::tag_matches(*etag, ename, tag, name) {
                 return Some(i);
             }
@@ -361,7 +455,8 @@ impl<'p, V> SmallNameMap<'p, V> {
         let tag = rustel_core::value::name_tag(name);
         if self.slots.is_empty() {
             let idx = self.find_inline(tag, name)?;
-            Some(&self.inline[idx].as_ref().expect("inline entry").2)
+            // SAFETY: `find_inline` returns an index `< self.inline_len`.
+            Some(&unsafe { self.inline[idx].assume_init_ref() }.2)
         } else {
             let idx = self.find_heap(tag, name)?;
             Some(&self.entries[idx].2)
@@ -373,7 +468,8 @@ impl<'p, V> SmallNameMap<'p, V> {
         let tag = rustel_core::value::name_tag(name);
         if self.slots.is_empty() {
             let idx = self.find_inline(tag, name)?;
-            Some(&mut self.inline[idx].as_mut().expect("inline entry").2)
+            // SAFETY: `find_inline` returns an index `< self.inline_len`.
+            Some(&mut unsafe { self.inline[idx].assume_init_mut() }.2)
         } else {
             let idx = self.find_heap(tag, name)?;
             Some(&mut self.entries[idx].2)
@@ -384,13 +480,14 @@ impl<'p, V> SmallNameMap<'p, V> {
         let tag = rustel_core::value::name_tag(name);
         if self.slots.is_empty() {
             if let Some(idx) = self.find_inline(tag, name) {
+                // SAFETY: `find_inline` returns an index `< self.inline_len`.
                 return Some(std::mem::replace(
-                    &mut self.inline[idx].as_mut().expect("inline entry").2,
+                    &mut unsafe { self.inline[idx].assume_init_mut() }.2,
                     value,
                 ));
             }
             if self.inline_len < Self::LINEAR_LIMIT {
-                self.inline[self.inline_len] = Some((tag, name, value));
+                self.inline[self.inline_len].write((tag, name, value));
                 self.inline_len += 1;
                 return None;
             }
@@ -416,11 +513,15 @@ impl<'p, V> SmallNameMap<'p, V> {
 
 type Named<'p, T> = SmallNameMap<'p, T>;
 
-/// A score-declared function entry with lazily cached `(single_use, mutated_params)` bitmasks.
+/// A score-declared function entry with call multiplicity, lazily cached
+/// `(single_use, mutated_params)` bitmasks, and optional zero-arg pure result.
 struct DeclaredFunction<'p> {
     number: u32,
     function: &'p ScoreFunction,
+    calls: u8,
+    propagated: bool,
     uses: Option<(u32, u32)>,
+    cached: Option<Native<'p>>,
 }
 
 /// What evaluating the statements of a score built.
@@ -453,12 +554,16 @@ struct Turn<'p> {
     binding_mask: u64,
     /// The names of each function call and arrow in progress, innermost
     /// last.
-    frames: Vec<Frame<'p>>,
+    frames: SmallFrames<'p>,
     /// How many arrows the turn compiled, which numbers the next one.
     arrows: usize,
     lanes: SmallLanes<'p>,
     /// The next number of an anonymous `$` lane.
     anonymous: u32,
+    /// Optional score-level `all(fn)` transform applied after stacking lanes.
+    all_transform: Option<FunctionRef>,
+    /// Optional score-level `each(fn)` transform applied per playing lane.
+    each_transform: Option<FunctionRef>,
     /// Whether to attach lane ids onto each lane's haps.
     tag_lanes: bool,
     /// The tempo the score set last, in cycles per second.
@@ -483,6 +588,10 @@ struct Turn<'p> {
     numbers: Vec<Value>,
     /// Whether any top-level binding or function shadows `MINI_CALLEE` (`"m"`).
     top_shadows_mini: bool,
+    /// Nesting depth inside declared functions called more than once. Only
+    /// while `> 0` is `mini_cache` populated, preserving `Arc::strong_count == 1`
+    /// for in-place folding inside single-call section functions.
+    multi_call_depth: u16,
     /// Per-evaluation cache of parsed mini-notation literals (control_id = 0)
     /// and directly named controls (control_id = spec.id) evaluated inside
     /// function or arrow bodies, dropped when the build ends.
@@ -513,6 +622,12 @@ thread_local! {
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
+        if self.numbers.capacity() == 0
+            && self.mini_cache.capacity() == 0
+            && self.spare.chains.capacity() == 0
+        {
+            return;
+        }
         self.numbers.clear();
         self.mini_cache.clear();
         for chain in &mut self.spare.chains {
@@ -800,6 +915,21 @@ fn walk_expr_names<'p>(
                 );
                 return;
             }
+            ScoreExpr::Binary { left, right, .. } => {
+                let left = held.at(*left);
+                if !matches!(
+                    left,
+                    ScoreExpr::Number(_) | ScoreExpr::String(_) | ScoreExpr::Mini { .. }
+                ) {
+                    walk_expr_names(held, names, left, interest_mask, in_closure, false, on_name);
+                }
+                direct_mutated = false;
+                expr = held.at(*right);
+            }
+            ScoreExpr::Negate(inner) => {
+                direct_mutated = false;
+                expr = held.at(*inner);
+            }
             ScoreExpr::Number(_) | ScoreExpr::String(_) | ScoreExpr::Mini { .. } => return,
         }
     }
@@ -905,6 +1035,135 @@ impl<'p> FrameNames<'p> {
         match self {
             Self::Inline { entries, len } => &mut entries[..usize::from(*len)],
             Self::Heap(vec) => vec.as_mut_slice(),
+        }
+    }
+}
+
+/// Inline-first call-frame stack holding up to 2 active frames on the stack
+/// without heap allocation (covering arrow callbacks, `.layer(...)`, and
+/// single-nested helpers), spilling to a `Vec` only at deeper call stacks.
+struct SmallFrames<'p> {
+    inline: [std::mem::MaybeUninit<Frame<'p>>; 2],
+    inline_len: u8,
+    overflow: Vec<Frame<'p>>,
+}
+
+impl<'p> SmallFrames<'p> {
+    #[inline(always)]
+    fn new() -> Self {
+        Self {
+            inline: [const { std::mem::MaybeUninit::uninit() }; 2],
+            inline_len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    #[inline(always)]
+    fn is_empty(&self) -> bool {
+        self.inline_len == 0 && self.overflow.is_empty()
+    }
+
+    #[inline(always)]
+    fn len(&self) -> usize {
+        if self.overflow.is_empty() {
+            usize::from(self.inline_len)
+        } else {
+            self.overflow.len()
+        }
+    }
+
+    #[inline(always)]
+    fn as_slice(&self) -> &[Frame<'p>] {
+        if self.overflow.is_empty() {
+            // SAFETY: slots `0..self.inline_len` are initialized whenever `overflow` is empty.
+            unsafe {
+                std::slice::from_raw_parts(
+                    self.inline.as_ptr().cast::<Frame<'p>>(),
+                    usize::from(self.inline_len),
+                )
+            }
+        } else {
+            &self.overflow
+        }
+    }
+
+    #[inline(always)]
+    fn as_mut_slice(&mut self) -> &mut [Frame<'p>] {
+        if self.overflow.is_empty() {
+            // SAFETY: slots `0..self.inline_len` are initialized whenever `overflow` is empty.
+            unsafe {
+                std::slice::from_raw_parts_mut(
+                    self.inline.as_mut_ptr().cast::<Frame<'p>>(),
+                    usize::from(self.inline_len),
+                )
+            }
+        } else {
+            &mut self.overflow
+        }
+    }
+
+    #[inline(always)]
+    fn push(&mut self, frame: Frame<'p>) {
+        if self.overflow.is_empty() {
+            let len = usize::from(self.inline_len);
+            if len < self.inline.len() {
+                self.inline[len].write(frame);
+                self.inline_len += 1;
+                return;
+            }
+            let mut vec = Vec::with_capacity(4);
+            for slot in &mut self.inline[..len] {
+                // SAFETY: slots `0..len` are initialized; resetting `inline_len = 0` moves them out.
+                vec.push(unsafe { slot.assume_init_read() });
+            }
+            self.inline_len = 0;
+            vec.push(frame);
+            self.overflow = vec;
+        } else {
+            self.overflow.push(frame);
+        }
+    }
+
+    #[inline(always)]
+    fn pop(&mut self) -> Option<Frame<'p>> {
+        if !self.overflow.is_empty() {
+            return self.overflow.pop();
+        }
+        if self.inline_len == 0 {
+            return None;
+        }
+        self.inline_len -= 1;
+        // SAFETY: slot `self.inline_len` was initialized and is now logically uninitialized.
+        Some(unsafe { self.inline[usize::from(self.inline_len)].assume_init_read() })
+    }
+
+    #[inline(always)]
+    fn last(&self) -> Option<&Frame<'p>> {
+        self.as_slice().last()
+    }
+
+    #[inline(always)]
+    fn last_mut(&mut self) -> Option<&mut Frame<'p>> {
+        self.as_mut_slice().last_mut()
+    }
+
+    #[inline(always)]
+    fn iter(&self) -> std::slice::Iter<'_, Frame<'p>> {
+        self.as_slice().iter()
+    }
+
+    #[inline(always)]
+    fn iter_mut(&mut self) -> std::slice::IterMut<'_, Frame<'p>> {
+        self.as_mut_slice().iter_mut()
+    }
+}
+
+impl Drop for SmallFrames<'_> {
+    fn drop(&mut self) {
+        let len = usize::from(self.inline_len);
+        for slot in &mut self.inline[..len] {
+            // SAFETY: slots `0..len` are initialized and have not been moved out.
+            unsafe { slot.assume_init_drop() };
         }
     }
 }
@@ -1111,6 +1370,7 @@ impl JsRuntime {
                         );
                     }
                     if !self.lane_tagging.get()
+                        && memo.has_parts()
                         && let Some(src) = source
                     {
                         memo.tail_num = detect_tail_numeric_edit(program, src, &memo);
@@ -1224,13 +1484,22 @@ impl JsRuntime {
                 ScoreStatement::Expression(_) => {}
             }
         }
-        let mut static_scratch = SPARE_TURN
-            .try_with(|cell| cell.borrow_mut().take())
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        static_scratch.numbers.clear();
-        static_scratch.mini_cache.clear();
+        let mut static_scratch =
+            if program.statements.len() > 1 || func_count > 0 || binding_count > 0 {
+                SPARE_TURN
+                    .try_with(|cell| cell.borrow_mut().take())
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            } else {
+                StaticTurnScratch::default()
+            };
+        if !static_scratch.numbers.is_empty() {
+            static_scratch.numbers.clear();
+        }
+        if !static_scratch.mini_cache.is_empty() {
+            static_scratch.mini_cache.clear();
+        }
         let mut turn = Turn {
             held: &program.held,
             functions: if func_count > 0 {
@@ -1245,10 +1514,12 @@ impl JsRuntime {
                 Named::default()
             },
             binding_mask: 0,
-            frames: Vec::new(),
+            frames: SmallFrames::new(),
             arrows: 0,
             lanes: SmallLanes::with_capacity(lane_count),
             anonymous: 0,
+            all_transform: None,
+            each_transform: None,
             tag_lanes: self.lane_tagging.get(),
             cps: None,
             depth: 0,
@@ -1261,6 +1532,7 @@ impl JsRuntime {
             },
             numbers: static_scratch.numbers,
             top_shadows_mini: false,
+            multi_call_depth: 0,
             mini_cache: static_scratch.mini_cache,
         };
         match self.build_statements(program, names, &mut turn) {
@@ -1295,7 +1567,10 @@ impl JsRuntime {
                                 DeclaredFunction {
                                     number: named,
                                     function,
+                                    calls: 0,
+                                    propagated: false,
                                     uses: None,
+                                    cached: None,
                                 },
                             )
                             .is_none();
@@ -1324,16 +1599,32 @@ impl JsRuntime {
             }
             named += 1;
         }
-        if !turn.bindings.is_empty() {
+        if !turn.bindings.is_empty() || !turn.functions.is_empty() {
             let binding_mask = turn.binding_mask;
+            let func_mask = turn.func_mask;
+            let interest_mask = binding_mask | func_mask;
+            let mut any_multi_func = false;
             let mut count_ref = |ident: &str, in_closure: bool, direct_mutated: bool| {
-                if let Some((_, uses, mutated_only, _)) = turn.bindings.get_mut(ident) {
+                let bit = name_bloom_bit(ident);
+                if (binding_mask & bit) != 0
+                    && let Some((_, uses, mutated_only, _)) = turn.bindings.get_mut(ident)
+                {
                     if *uses == 0 && !in_closure {
                         *mutated_only = direct_mutated;
                     } else {
                         *mutated_only = false;
                     }
                     *uses = uses.saturating_add(if in_closure { 2 } else { 1 }).min(2);
+                } else if (func_mask & bit) != 0
+                    && let Some(entry) = turn.functions.get_mut(ident)
+                {
+                    entry.calls = entry
+                        .calls
+                        .saturating_add(if in_closure { 2 } else { 1 })
+                        .min(2);
+                    if entry.calls >= 2 {
+                        any_multi_func = true;
+                    }
                 }
             };
             for statement in &program.statements {
@@ -1343,7 +1634,7 @@ impl JsRuntime {
                             &program.held,
                             names,
                             value,
-                            binding_mask,
+                            interest_mask,
                             false,
                             false,
                             &mut count_ref,
@@ -1355,8 +1646,8 @@ impl JsRuntime {
                                 &program.held,
                                 names,
                                 val,
-                                binding_mask,
-                                true,
+                                interest_mask,
+                                false,
                                 false,
                                 &mut count_ref,
                             );
@@ -1365,11 +1656,68 @@ impl JsRuntime {
                             &program.held,
                             names,
                             &function.result,
-                            binding_mask,
-                            true,
+                            interest_mask,
+                            false,
                             false,
                             &mut count_ref,
                         );
+                    }
+                }
+            }
+            if any_multi_func {
+                loop {
+                    let mut progressed = false;
+                    for statement in &program.statements {
+                        let ScoreStatement::Function { name, function, .. } = statement else {
+                            continue;
+                        };
+                        let fname = program.held.text(*name);
+                        let Some(entry) = turn.functions.get_mut(fname) else {
+                            continue;
+                        };
+                        if entry.calls < 2 || entry.propagated {
+                            continue;
+                        }
+                        entry.propagated = true;
+                        progressed = true;
+                        let mut mark_multi =
+                            |ident: &str, _in_closure: bool, _direct_mutated: bool| {
+                                let bit = name_bloom_bit(ident);
+                                if (binding_mask & bit) != 0
+                                    && let Some((_, uses, mutated_only, _)) =
+                                        turn.bindings.get_mut(ident)
+                                {
+                                    *mutated_only = false;
+                                    *uses = 2;
+                                } else if (func_mask & bit) != 0
+                                    && let Some(callee_entry) = turn.functions.get_mut(ident)
+                                {
+                                    callee_entry.calls = 2;
+                                }
+                            };
+                        for (_, val) in &function.bindings {
+                            walk_expr_names(
+                                &program.held,
+                                names,
+                                val,
+                                interest_mask,
+                                true,
+                                false,
+                                &mut mark_multi,
+                            );
+                        }
+                        walk_expr_names(
+                            &program.held,
+                            names,
+                            &function.result,
+                            interest_mask,
+                            true,
+                            false,
+                            &mut mark_multi,
+                        );
+                    }
+                    if !progressed {
+                        break;
                     }
                 }
             }
@@ -1401,11 +1749,14 @@ impl JsRuntime {
                 ScoreStatement::Function { .. } => None,
             };
         }
-        let pattern = if turn.lanes.is_empty() {
+        let mut pattern = if turn.lanes.is_empty() {
             // With no lane, the score plays its last expression.
-            let Native::Pattern(pattern) = last? else {
+            let Native::Pattern(mut pattern) = last? else {
                 return None;
             };
+            if let Some(each) = &turn.each_transform {
+                pattern = each.apply_unbound(pattern);
+            }
             if turn.tag_lanes {
                 pattern.with_lane(0)
             } else {
@@ -1417,8 +1768,12 @@ impl JsRuntime {
             // `JsValue` payloads, so per-lane `lane_tagged` wrappers are
             // guaranteed no-ops and can be omitted.
             drop(last);
-            std::mem::take(&mut turn.lanes).into_pattern()
+            std::mem::take(&mut turn.lanes)
+                .into_pattern(turn.each_transform.as_ref(), turn.tag_lanes)
         };
+        if let Some(all) = &turn.all_transform {
+            pattern = all.apply_unbound(pattern);
+        }
         Some(NativeScore {
             pattern,
             cps: turn.cps,
@@ -1680,7 +2035,30 @@ impl<'p> Turn<'p> {
     ) -> Option<Native<'p>> {
         Some(match expression {
             ScoreExpr::Number(value) => Native::Number(*value),
-            ScoreExpr::String(_) => Native::String,
+            ScoreExpr::Binary { op, left, right } => {
+                let Native::Number(lhs) = self.evaluate(names, self.held.at(*left), runtime)?
+                else {
+                    return None;
+                };
+                let Native::Number(rhs) = self.evaluate(names, self.held.at(*right), runtime)?
+                else {
+                    return None;
+                };
+                Native::Number(match op {
+                    BinaryOp::Add => lhs + rhs,
+                    BinaryOp::Sub => lhs - rhs,
+                    BinaryOp::Mul => lhs * rhs,
+                    BinaryOp::Div => lhs / rhs,
+                })
+            }
+            ScoreExpr::Negate(inner) => {
+                let Native::Number(value) = self.evaluate(names, self.held.at(*inner), runtime)?
+                else {
+                    return None;
+                };
+                Native::Number(-value)
+            }
+            ScoreExpr::String(text) => Native::String(self.held.text(*text)),
             ScoreExpr::Mini { source, offset } => {
                 let source = self.held.text(*source);
                 Native::Pattern(self.eval_mini_literal(names, source, *offset)?)
@@ -1742,6 +2120,15 @@ impl<'p> Turn<'p> {
                 } else {
                     match names.global(name)? {
                         BuiltinGlobal::Signal(pattern) => Native::Pattern(pattern),
+                        BuiltinGlobal::Silence => Native::Pattern(gap_one()),
+                        BuiltinGlobal::Nothing => Native::Pattern(gap_zero()),
+                        BuiltinGlobal::Combinator(registration) if registration.arity == 1 => {
+                            Native::Function(crate::bound_registered_transformer_args(
+                                name,
+                                registration,
+                                crate::MethodArgs::Zero,
+                            ))
+                        }
                         _ => return None,
                     }
                 }
@@ -2043,7 +2430,7 @@ impl<'p> Turn<'p> {
             }
             let source = self.held.text(*source);
             let offset = *offset as i64;
-            if !self.frames.is_empty() {
+            if self.multi_call_depth > 0 {
                 let key = (0u16, source.as_ptr() as usize, source.len(), offset);
                 if let Some(cached) = self.mini_cache.get(&key) {
                     return Some(Native::Pattern(cached.clone()));
@@ -2073,7 +2460,7 @@ impl<'p> Turn<'p> {
                     let at = *offset as usize;
                     let offset = i64::from(*offset);
                     let spec_id = spec.builtin_id();
-                    if !self.frames.is_empty() && spec_id != 0 {
+                    if self.multi_call_depth > 0 && spec_id != 0 {
                         let key = (spec_id, source.as_ptr() as usize, source.len(), offset);
                         if let Some(cached) = self.mini_cache.get(&key) {
                             return Some(Native::Pattern(cached.clone()));
@@ -2140,7 +2527,7 @@ impl<'p> Turn<'p> {
                     let source = self.held.text(*source);
                     let offset = *offset as i64;
                     let spec_id = spec.builtin_id();
-                    if !self.frames.is_empty() && spec_id != 0 {
+                    if self.multi_call_depth > 0 && spec_id != 0 {
                         let key = (spec_id, source.as_ptr() as usize, source.len(), offset);
                         if let Some(cached) = self.mini_cache.get(&key) {
                             return Some(Native::Pattern(cached.clone()));
@@ -2206,19 +2593,21 @@ impl<'p> Turn<'p> {
                 };
                 let built = if arguments.len() <= 8 {
                     let mut buf: [Option<Pattern>; 8] = [const { None }; 8];
+                    let raw_strings = names.raw_strings();
                     for (slot, argument) in buf.iter_mut().zip(arguments) {
-                        let Native::Pattern(pattern) = self.part(names, argument, runtime)? else {
-                            return None;
-                        };
+                        let pattern = self
+                            .part(names, argument, runtime)?
+                            .into_reified_with(raw_strings)?;
                         *slot = Some(pattern);
                     }
                     list_slice(kind, &mut buf[..arguments.len()])?
                 } else {
                     let mut patterns = Vec::with_capacity(arguments.len());
+                    let raw_strings = names.raw_strings();
                     for argument in arguments {
-                        let Native::Pattern(pattern) = self.part(names, argument, runtime)? else {
-                            return None;
-                        };
+                        let pattern = self
+                            .part(names, argument, runtime)?
+                            .into_reified_with(raw_strings)?;
                         patterns.push(pattern);
                     }
                     list(kind, patterns)?
@@ -2231,23 +2620,350 @@ impl<'p> Turn<'p> {
                 Some(Native::Pattern(built))
             }
             BuiltinGlobal::Tempo { per_minute } => {
-                let [ScoreExpr::Number(value)] = arguments else {
+                let [arg] = arguments else {
                     return None;
                 };
-                let cps = if per_minute { value / 60.0 } else { *value };
-                if self.compiling()
-                    || !runtime.effect_policy().allows(EffectPolicy::TEMPO)
-                    || !cps.is_finite()
-                    || cps <= 0.0
-                {
+                if self.compiling() || !runtime.effect_policy().allows(EffectPolicy::TEMPO) {
+                    return None;
+                }
+                let value = match arg {
+                    ScoreExpr::Number(value) => *value,
+                    other => match self.evaluate(names, other, runtime)? {
+                        Native::Number(value) => value,
+                        _ => return None,
+                    },
+                };
+                let cps = if per_minute { value / 60.0 } else { value };
+                if !cps.is_finite() || cps <= 0.0 {
                     return None;
                 }
                 self.cps = Some(cps);
                 self.effect();
                 Some(Native::Pattern(rustel_core::silence()))
             }
-            // A signal is a value: calling it throws.
-            BuiltinGlobal::Signal(_) => None,
+            // A signal or constant pattern is a value: calling it throws.
+            BuiltinGlobal::Signal(_) | BuiltinGlobal::Silence | BuiltinGlobal::Nothing => None,
+            BuiltinGlobal::Combinator(registration) => {
+                let expected = registration.arity.saturating_sub(1);
+                if arguments.len() == expected {
+                    let builtin = BuiltinMethod::Registered(registration);
+                    let (values, _) = self.method_arguments(names, &builtin, arguments, runtime)?;
+                    Some(Native::Function(crate::bound_registered_transformer_args(
+                        callee,
+                        registration,
+                        values,
+                    )))
+                } else if arguments.len() == registration.arity {
+                    let (receiver_expr, leading_exprs) = arguments.split_last()?;
+                    let builtin = BuiltinMethod::Registered(registration);
+                    let (values, _) =
+                        self.method_arguments(names, &builtin, leading_exprs, runtime)?;
+                    let receiver = self.pattern_argument(names, receiver_expr, runtime)?;
+                    builtin.apply(receiver, values).map(Native::Pattern)
+                } else {
+                    None
+                }
+            }
+            BuiltinGlobal::All => {
+                let [arg] = arguments else {
+                    return None;
+                };
+                if self.compiling() {
+                    return None;
+                }
+                let Native::Function(func) = self.evaluate(names, arg, runtime)? else {
+                    return None;
+                };
+                self.all_transform = Some(func);
+                self.effect();
+                Some(Native::Pattern(gap_one()))
+            }
+            BuiltinGlobal::Each => {
+                let [arg] = arguments else {
+                    return None;
+                };
+                if self.compiling() {
+                    return None;
+                }
+                let Native::Function(func) = self.evaluate(names, arg, runtime)? else {
+                    return None;
+                };
+                self.each_transform = Some(func);
+                self.effect();
+                Some(Native::Pattern(gap_one()))
+            }
+            BuiltinGlobal::Hush => {
+                if !arguments.is_empty() || self.compiling() {
+                    return None;
+                }
+                self.lanes.clear();
+                self.anonymous = 0;
+                self.all_transform = None;
+                self.each_transform = None;
+                self.effect();
+                Some(Native::Pattern(gap_one()))
+            }
+            BuiltinGlobal::Pure => {
+                let [arg] = arguments else {
+                    return None;
+                };
+                let pat = match self.evaluate(names, arg, runtime)? {
+                    Native::Pattern(inner) => rustel_core::pure_pattern(inner),
+                    Native::Number(value) => rustel_core::pure(Value::F64(value)),
+                    Native::String(text) => rustel_core::pure(Value::Str(text.into())),
+                    Native::Object(_)
+                    | Native::Array(_)
+                    | Native::Function(_)
+                    | Native::Chain(_) => return None,
+                };
+                Some(Native::Pattern(pat))
+            }
+            BuiltinGlobal::Mini => {
+                if arguments.is_empty() {
+                    return Some(Native::Pattern(rustel_core::silence()));
+                }
+                if let [only] = arguments {
+                    return Some(Native::Pattern(
+                        match self.evaluate(names, only, runtime)? {
+                            Native::Pattern(pat) => pat,
+                            Native::String(source) => {
+                                let parsed = rustel_mini::mini(source).ok()?;
+                                parsed
+                                    .map_haps_native(|hap| {
+                                        Some(hap.clone().with_context(Vec::new()))
+                                    })
+                                    .with_steps(parsed.steps())
+                            }
+                            _ => return None,
+                        },
+                    ));
+                }
+                let mut patterns = Vec::with_capacity(arguments.len());
+                for arg in arguments {
+                    match self.evaluate(names, arg, runtime)? {
+                        Native::Pattern(pat) => patterns.push(pat),
+                        Native::String(source) => {
+                            let parsed = rustel_mini::mini(source).ok()?;
+                            patterns.push(
+                                parsed
+                                    .map_haps_native(|hap| {
+                                        Some(hap.clone().with_context(Vec::new()))
+                                    })
+                                    .with_steps(parsed.steps()),
+                            );
+                        }
+                        _ => return None,
+                    }
+                }
+                Some(Native::Pattern(rustel_core::fastcat(patterns)))
+            }
+            BuiltinGlobal::Irand => {
+                let [arg] = arguments else {
+                    return None;
+                };
+                let count = self.pattern_argument(names, arg, runtime)?;
+                Some(Native::Pattern(rustel_core::signal::irand(&count)))
+            }
+            BuiltinGlobal::Run => {
+                let [arg] = arguments else {
+                    return None;
+                };
+                let count = self.pattern_argument(names, arg, runtime)?;
+                let zero = rustel_core::pure(Value::F64(0.0));
+                let ranged = rustel_core::compose::compose(
+                    &rustel_core::signal::saw(),
+                    &count,
+                    rustel_core::compose::ComposeOp::Mul,
+                    rustel_core::compose::default_alignment(),
+                );
+                let ranged = rustel_core::compose::compose(
+                    &ranged,
+                    &zero,
+                    rustel_core::compose::ComposeOp::Add,
+                    rustel_core::compose::default_alignment(),
+                );
+                let rounded = crate::registry().get("round")?.call(&[], ranged);
+                let pat = crate::registry().get("segment")?.call(&[count], rounded);
+                Some(Native::Pattern(pat))
+            }
+            BuiltinGlobal::StepCat => {
+                let raw_strings = names.raw_strings();
+                let mut items = Vec::with_capacity(arguments.len());
+                for arg in arguments {
+                    match self.evaluate(names, arg, runtime)? {
+                        Native::Array(pair) => {
+                            if pair.len() < 2 {
+                                return None;
+                            }
+                            let Native::Number(w) = pair[0] else {
+                                return None;
+                            };
+                            let weight = Fraction::from_f64(w)?;
+                            let pat = if arguments.len() > 1 && weight == Fraction::ZERO {
+                                rustel_core::silence()
+                            } else {
+                                pair[1].reified_with(raw_strings)?
+                            };
+                            items.push((Some(weight), pat));
+                        }
+                        Native::Pattern(pat) => {
+                            let steps = pat.steps().or(Some(Fraction::ONE));
+                            items.push((steps, pat));
+                        }
+                        Native::Number(value) => {
+                            items.push((Some(Fraction::ONE), rustel_core::pure(Value::F64(value))));
+                        }
+                        Native::String(text) if raw_strings => {
+                            items.push((
+                                Some(Fraction::ONE),
+                                rustel_core::pure(Value::Str(text.into())),
+                            ));
+                        }
+                        _ => return None,
+                    }
+                }
+                Some(Native::Pattern(rustel_core::combinators::stepcat(&items)))
+            }
+            BuiltinGlobal::Polymeter => {
+                builtin_method(names, "pace")?;
+                let arg_count = u64::try_from(arguments.len()).ok()?;
+                if arg_count > rustel_core::MAX_STEPWISE_ENTRIES {
+                    return None;
+                }
+                let mut retained = Vec::with_capacity(arguments.len());
+                for (idx, arg) in arguments.iter().enumerate() {
+                    match self.evaluate(names, arg, runtime)? {
+                        Native::Array(_) if idx == 0 => return None,
+                        Native::Pattern(pat) => {
+                            if let Some(steps) = pat.steps() {
+                                retained.push((pat, steps));
+                            }
+                        }
+                        Native::Number(_) | Native::String(_) => {}
+                        _ => return None,
+                    }
+                }
+                if retained.is_empty() {
+                    return Some(Native::Pattern(gap_one()));
+                }
+                let retained_count = retained.len() as u64;
+                let (last, rest) = retained.split_last()?;
+                let mut steps = last.1;
+                for (_, source_steps) in rest {
+                    steps = steps.checked_lcm(*source_steps)?;
+                }
+                if steps == Fraction::ZERO {
+                    rustel_core::charge_stepwise_entries("polymeter", retained_count).ok()?;
+                    return Some(Native::Pattern(gap_zero()));
+                }
+                let mut split_work = 0_u64;
+                let mut ratios = Vec::with_capacity(retained.len());
+                for (_, source_steps) in &retained {
+                    let ratio = steps.checked_div(*source_steps)?;
+                    let magnitude = ratio.numer().unsigned_abs();
+                    let denominator = ratio.denom() as u128;
+                    let rounded = (magnitude / denominator)
+                        .saturating_add(u128::from(magnitude % denominator != 0));
+                    let rounded = u64::try_from(rounded).unwrap_or(u64::MAX);
+                    split_work = split_work.saturating_add(rounded);
+                    ratios.push(ratio);
+                }
+                let work = retained_count.max(split_work);
+                rustel_core::charge_stepwise_entries("polymeter", work).ok()?;
+                let mut paced = Vec::with_capacity(retained.len());
+                for ((pattern, _), ratio) in retained.into_iter().zip(ratios) {
+                    paced.push(crate::checked_polymeter_raw_fast(pattern, ratio).with_steps(None));
+                }
+                rustel_core::note_stepwise_entries_materialised(retained_count);
+                Some(Native::Pattern(
+                    rustel_core::stack(paced).with_steps(Some(steps)),
+                ))
+            }
+            BuiltinGlobal::Arrange => {
+                let raw_strings = names.raw_strings();
+                let mut items = Vec::with_capacity(arguments.len());
+                let mut total = Fraction::ZERO;
+                for arg in arguments {
+                    let Native::Array(section) = self.evaluate(names, arg, runtime)? else {
+                        return None;
+                    };
+                    if section.len() < 2 {
+                        return None;
+                    }
+                    let Native::Number(cycles_num) = section[0] else {
+                        return None;
+                    };
+                    let cycles = Fraction::from_f64(cycles_num)?;
+                    let mut pattern = section[1].reified_with(raw_strings)?;
+                    if let (Some(Native::Number(from)), Some(Native::Number(to))) =
+                        (section.get(2), section.get(3))
+                        && *from >= 0.0
+                        && from.fract() == 0.0
+                        && *to >= 0.0
+                        && to.fract() == 0.0
+                    {
+                        let (from, to) = (*from as usize, *to as usize);
+                        if from < to {
+                            pattern = pattern.with_added_context(vec![(from, to)]);
+                        }
+                    }
+                    total = total.checked_add(cycles)?;
+                    items.push((Some(cycles), pattern.fast(cycles)));
+                }
+                Some(Native::Pattern(
+                    rustel_core::combinators::stepcat(&items).slow(total),
+                ))
+            }
+            BuiltinGlobal::Choose { cycles, inner } => {
+                let raw_strings = names.raw_strings();
+                let mut entries = Vec::with_capacity(arguments.len());
+                for (index, arg) in arguments.iter().enumerate() {
+                    let pat = self
+                        .evaluate(names, arg, runtime)?
+                        .into_reified_with(raw_strings)?;
+                    entries.push((index, pat));
+                }
+                let len = entries.len();
+                let selector = if cycles {
+                    rustel_core::combinators::segment(&rustel_core::signal::rand(), Fraction::ONE)
+                } else {
+                    rustel_core::signal::rand()
+                };
+                let selector = rustel_core::combinators::range(&selector, 0.0, len as f64)
+                    .fmap(|value| Value::F64(value.as_f64().unwrap_or(f64::NAN).floor()));
+                let lookup = rustel_core::PickLookup::Array {
+                    enumerable_len: len,
+                    length: len,
+                    entries,
+                };
+                let mode = if inner {
+                    rustel_core::JoinMode::Inner
+                } else {
+                    rustel_core::JoinMode::Outer
+                };
+                Some(Native::Pattern(rustel_core::pick(
+                    selector,
+                    lookup,
+                    rustel_core::PickIndexMode::Clamp,
+                    mode,
+                )))
+            }
+            BuiltinGlobal::WChoose { cycles } => {
+                let raw_strings = names.raw_strings();
+                let mut pairs = Vec::with_capacity(arguments.len());
+                for arg in arguments {
+                    let Native::Array(pair) = self.evaluate(names, arg, runtime)? else {
+                        return None;
+                    };
+                    if pair.len() < 2 {
+                        return None;
+                    }
+                    let value = pair[0].reified_with(raw_strings)?;
+                    let weight = pair[1].reified_with(raw_strings)?;
+                    pairs.push((value, weight));
+                }
+                Some(Native::Pattern(rustel_core::wchoose(pairs, cycles)))
+            }
         }
     }
 
@@ -2262,58 +2978,87 @@ impl<'p> Turn<'p> {
         arguments: &'p [ScoreExpr],
         runtime: &JsRuntime,
     ) -> Option<Native<'p>> {
-        let kept = self.reuse.as_ref().map(memo::Reuse::mark);
-        let (single_use, mutated_params) = if let Some(entry) = self.functions.get(callee)
-            && let Some(cached) = entry.uses
-        {
-            cached
-        } else {
-            let computed = analyze_function_uses(self.held, names, function);
-            if let Some(entry) = self.functions.get_mut(callee) {
-                entry.uses = Some(computed);
+        let zero_arg = arguments.is_empty() && function.parameters.is_empty();
+        let (calls, cached_uses) = if let Some(entry) = self.functions.get(callee) {
+            if zero_arg && let Some(cached) = &entry.cached {
+                if let Some(reuse) = &mut self.reuse {
+                    reuse.reads(number);
+                }
+                return Some(cached.clone());
             }
-            computed
-        };
-        let skip_param_keep = if self.reuse.as_ref().is_some_and(|r| !r.keeps_unshared()) {
-            mutated_params
+            (entry.calls, entry.uses)
         } else {
-            0
+            (1, None)
         };
-        let mut values = self.spare.call_values.pop().unwrap_or_default();
-        values.clear();
-        values.reserve(arguments.len());
-        for (arg_idx, argument) in arguments.iter().enumerate() {
-            let keep = !(arg_idx < 32 && (skip_param_keep & (1u32 << arg_idx)) != 0);
-            let Some(val) = self.part_maybe_keep(names, argument, runtime, keep) else {
+        let multi_call = calls >= 2;
+        let kept = self.reuse.as_ref().map(memo::Reuse::mark);
+        let frame = if zero_arg && function.bindings.is_empty() {
+            Frame {
+                names: FrameNames::Inline {
+                    entries: [("", None), ("", None)],
+                    len: 0,
+                },
+                single_use: 0,
+                arrow: false,
+                shadows_mini: false,
+            }
+        } else {
+            let (single_use, mutated_params) = if let Some(cached) = cached_uses {
+                cached
+            } else {
+                let computed = analyze_function_uses(self.held, names, function);
+                if let Some(entry) = self.functions.get_mut(callee) {
+                    entry.uses = Some(computed);
+                }
+                computed
+            };
+            let skip_param_keep = if self.reuse.as_ref().is_some_and(|r| !r.keeps_unshared()) {
+                mutated_params
+            } else {
+                0
+            };
+            let mut values = self.spare.call_values.pop().unwrap_or_default();
+            values.clear();
+            values.reserve(arguments.len());
+            for (arg_idx, argument) in arguments.iter().enumerate() {
+                let keep = !(arg_idx < 32 && (skip_param_keep & (1u32 << arg_idx)) != 0);
+                let Some(val) = self.part_maybe_keep(names, argument, runtime, keep) else {
+                    values.clear();
+                    self.spare.call_values.push(values);
+                    return None;
+                };
+                values.push(val);
+            }
+            // A missing argument is `undefined`, which the native tier does not
+            // hold. An extra one is evaluated and not bound.
+            if values.len() < function.parameters.len() {
                 values.clear();
                 self.spare.call_values.push(values);
                 return None;
-            };
-            values.push(val);
-        }
-        // A missing argument is `undefined`, which the native tier does not
-        // hold. An extra one is evaluated and not bound.
-        if values.len() < function.parameters.len() {
-            values.clear();
+            }
+            let frame = Frame::of(
+                self.held,
+                function,
+                values.drain(..),
+                false,
+                false,
+                single_use,
+                &mut self.spare.frame_names,
+            );
             self.spare.call_values.push(values);
-            return None;
-        }
-        let frame = Frame::of(
-            self.held,
-            function,
-            values.drain(..),
-            false,
-            false,
-            single_use,
-            &mut self.spare.frame_names,
-        );
-        self.spare.call_values.push(values);
-        let frame = frame?;
+            frame?
+        };
         // The call reads the function, and the function what its body
         // reads.
         if let Some(reuse) = &mut self.reuse {
             reuse.reads(number);
             reuse.begin(self.frames.len());
+        }
+        let lanes_before = self.lanes.total_len();
+        let cps_before = self.cps;
+        let cache_minis = multi_call && !zero_arg;
+        if cache_minis {
+            self.multi_call_depth = self.multi_call_depth.saturating_add(1);
         }
         self.frames.push(frame);
         let result = self.function_body(names, function, runtime);
@@ -2323,6 +3068,9 @@ impl<'p> Turn<'p> {
             names.clear();
             self.spare.frame_names.push(names);
         }
+        if cache_minis {
+            self.multi_call_depth = self.multi_call_depth.saturating_sub(1);
+        }
         if let Some(reuse) = &mut self.reuse {
             let read = reuse.end();
             reuse.named(number, read);
@@ -2330,6 +3078,15 @@ impl<'p> Turn<'p> {
             if let Some(kept) = kept {
                 reuse.release(kept);
             }
+        }
+        if zero_arg
+            && multi_call
+            && self.lanes.total_len() == lanes_before
+            && self.cps == cps_before
+            && let Some(res) = &result
+            && let Some(entry) = self.functions.get_mut(callee)
+        {
+            entry.cached = Some(res.clone());
         }
         result
     }
@@ -2453,9 +3210,11 @@ impl<'p> Turn<'p> {
                         locs: flat.locs,
                         len: flat.len,
                         slowcat: flat.slowcat,
+                        rate: flat.rate,
+                        rate_loc: flat.rate_loc,
                     }
                 } else {
-                    let parsed = if !self.frames.is_empty() {
+                    let parsed = if self.multi_call_depth > 0 {
                         let key = (0u16, source.as_ptr() as usize, source.len(), offset_i64);
                         if let Some(cached) = self.mini_cache.get(&key) {
                             Ok(cached.clone())
@@ -2523,9 +3282,11 @@ impl<'p> Turn<'p> {
                         locs: flat.locs,
                         len: flat.len,
                         slowcat: flat.slowcat,
+                        rate: flat.rate,
+                        rate_loc: flat.rate_loc,
                     }
                 } else {
-                    let parsed = if !self.frames.is_empty() {
+                    let parsed = if self.multi_call_depth > 0 {
                         let key = (0u16, source.as_ptr() as usize, source.len(), offset);
                         if let Some(cached) = self.mini_cache.get(&key) {
                             Ok(cached.clone())
@@ -2926,7 +3687,7 @@ impl<'p> Turn<'p> {
         {
             return Some(Native::Pattern(pattern));
         }
-        if !keep {
+        if !keep || !self.frames.is_empty() {
             return self.evaluate(names, expression, runtime);
         }
         reuse.begin(self.frames.len());
@@ -3023,6 +3784,8 @@ impl<'p> Turn<'p> {
                         &flat.values[..n],
                         &flat.locs[..n],
                         flat.slowcat,
+                        flat.rate,
+                        flat.rate_loc,
                         *op,
                         rustel_core::compose::default_alignment(),
                     ) {
@@ -3044,7 +3807,7 @@ impl<'p> Turn<'p> {
                     )))
                 }
                 other => {
-                    let arg = other.reified()?;
+                    let arg = other.into_reified_with(names.raw_strings())?;
                     Some(Native::Pattern(rustel_core::compose::compose_owned(
                         receiver,
                         &arg,
@@ -3059,22 +3822,45 @@ impl<'p> Turn<'p> {
         if let BuiltinMethod::Registered(registration) = &builtin
             && arguments.len() == registration.arity.saturating_sub(1)
         {
-            if let [only_arg] = arguments
-                && registration.names.first().map(|s| &**s) == Some("scale")
-                && names.mini()
-                && self.mini_is_host()
-                && let Some(src) = self.mini_source_text(only_arg)
-            {
-                let mut buf = [0u8; 64];
-                if let Some(scale_name) = parse_ascii_scale_name(src, &mut buf) {
-                    self.steps += 1;
-                    if self.steps > MAX_STEPS {
-                        return None;
-                    }
-                    return Some(Native::Pattern(rustel_core::combinators::scale_str_owned(
-                        receiver, scale_name,
+            match (registration.names.first().map(|s| &**s), arguments) {
+                (Some("slow"), [ScoreExpr::Number(n)])
+                    if *n > 0.0
+                        && n.is_finite()
+                        && let Some(factor) = Fraction::from_f64(*n) =>
+                {
+                    return Some(Native::Pattern(receiver.slow_owned(factor)));
+                }
+                (Some("segment"), [ScoreExpr::Number(n)])
+                    if *n > 0.0
+                        && n.is_finite()
+                        && let Some(rate) = Fraction::from_f64(*n) =>
+                {
+                    return Some(Native::Pattern(rustel_core::combinators::segment(
+                        &receiver, rate,
                     )));
                 }
+                (Some("range"), [ScoreExpr::Number(lo), ScoreExpr::Number(hi)]) => {
+                    return Some(Native::Pattern(rustel_core::combinators::range(
+                        &receiver, *lo, *hi,
+                    )));
+                }
+                (Some("scale"), [only_arg])
+                    if names.mini()
+                        && self.mini_is_host()
+                        && let Some(src) = self.mini_source_text(only_arg) =>
+                {
+                    let mut buf = [0u8; 64];
+                    if let Some(scale_name) = parse_ascii_scale_name(src, &mut buf) {
+                        self.steps += 1;
+                        if self.steps > MAX_STEPS {
+                            return None;
+                        }
+                        return Some(Native::Pattern(rustel_core::combinators::scale_str_owned(
+                            receiver, scale_name,
+                        )));
+                    }
+                }
+                _ => {}
             }
             if arguments.len() <= 4 {
                 let takes_transformer =
@@ -3210,8 +3996,8 @@ impl<'p> Turn<'p> {
                                     if self.held.text(*name_id) == "rev"
                                         && matches!(self.resolve("rev"), Resolved::Host)
                                         && matches!(
-                                            builtin_method(names, "rev"),
-                                            Some(BuiltinMethod::Registered(reg))
+                                            names.global("rev"),
+                                            Some(BuiltinGlobal::Combinator(reg))
                                                 if reg.names.first().map(|s| &**s) == Some("rev")
                                         ) =>
                                 {
@@ -3229,6 +4015,91 @@ impl<'p> Turn<'p> {
                                     return Some(Native::Pattern(folded));
                                 }
                                 Err(rec) => receiver = rec,
+                            }
+                        }
+                        if let ScoreExpr::Arrow(func_id) = last {
+                            let func = self.held.function(*func_id);
+                            let reg_name = registration.names.first().map(|s| &**s);
+                            let direct_arrow = match (reg_name, &stack_vals[..leading.len()]) {
+                                (Some("firstOf"), [Value::F64(n)]) if n.is_finite() => {
+                                    let n_i64 = *n as i64;
+                                    Some(rustel_core::combinators::first_of_with(
+                                        &receiver,
+                                        n_i64,
+                                        |p| self.apply_arrow_direct(names, func, p, runtime),
+                                    ))
+                                }
+                                (Some("lastOf"), [Value::F64(n)]) if n.is_finite() => {
+                                    let n_i64 = *n as i64;
+                                    Some(rustel_core::combinators::last_of_with(
+                                        &receiver,
+                                        n_i64,
+                                        |p| self.apply_arrow_direct(names, func, p, runtime),
+                                    ))
+                                }
+                                (Some("sometimes"), []) => {
+                                    Some(rustel_core::combinators::sometimes_by_with(
+                                        &receiver,
+                                        0.5,
+                                        |p| self.apply_arrow_direct(names, func, p, runtime),
+                                    ))
+                                }
+                                (Some("often"), []) => {
+                                    Some(rustel_core::combinators::sometimes_by_with(
+                                        &receiver,
+                                        0.75,
+                                        |p| self.apply_arrow_direct(names, func, p, runtime),
+                                    ))
+                                }
+                                (Some("rarely"), []) => {
+                                    Some(rustel_core::combinators::sometimes_by_with(
+                                        &receiver,
+                                        0.25,
+                                        |p| self.apply_arrow_direct(names, func, p, runtime),
+                                    ))
+                                }
+                                (Some("almostAlways"), []) => {
+                                    Some(rustel_core::combinators::sometimes_by_with(
+                                        &receiver,
+                                        0.9,
+                                        |p| self.apply_arrow_direct(names, func, p, runtime),
+                                    ))
+                                }
+                                (Some("almostNever"), []) => {
+                                    Some(rustel_core::combinators::sometimes_by_with(
+                                        &receiver,
+                                        0.1,
+                                        |p| self.apply_arrow_direct(names, func, p, runtime),
+                                    ))
+                                }
+                                (Some("sometimesBy"), [Value::F64(x)]) => {
+                                    Some(rustel_core::combinators::sometimes_by_with(
+                                        &receiver,
+                                        *x,
+                                        |p| self.apply_arrow_direct(names, func, p, runtime),
+                                    ))
+                                }
+                                (Some("jux"), []) => Some(rustel_core::combinators::jux_by_with(
+                                    &receiver,
+                                    1.0,
+                                    |p| self.apply_arrow_direct(names, func, p, runtime),
+                                )),
+                                (Some("juxBy"), [Value::F64(by)]) => Some(
+                                    rustel_core::combinators::jux_by_with(&receiver, *by, |p| {
+                                        self.apply_arrow_direct(names, func, p, runtime)
+                                    }),
+                                ),
+                                _ => None,
+                            };
+                            if let Some(outcome) = direct_arrow {
+                                let made = outcome?;
+                                if mini_steps > 0 {
+                                    self.steps += mini_steps;
+                                    if self.steps > MAX_STEPS {
+                                        return None;
+                                    }
+                                }
+                                return Some(Native::Pattern(made));
                             }
                         }
                         let evaluated = self.evaluate(names, last, runtime)?;
@@ -3308,7 +4179,7 @@ impl<'p> Turn<'p> {
                     Native::Function(transformer) if takes_transformer => {
                         rustel_core::pure(Value::function(transformer))
                     }
-                    value => value.reified()?,
+                    value => value.into_reified_with(names.raw_strings())?,
                 });
             }
             return builtin
@@ -3317,6 +4188,184 @@ impl<'p> Turn<'p> {
         }
         let (values, _) = self.method_arguments(names, &builtin, arguments, runtime)?;
         builtin.apply(receiver, values).map(Native::Pattern)
+    }
+
+    /// Fast check whether `param` occurs at most once (and never inside a
+    /// nested arrow) in a binding-free single-parameter arrow body, without
+    /// looking up method names in the inventory.
+    fn param_used_once_in_expr<'a>(held: &'a Held<'a>, param: &str, expr: &'a ScoreExpr) -> bool {
+        fn count_in<'a>(held: &'a Held<'a>, param: &str, mut expr: &'a ScoreExpr, count: &mut u8) {
+            loop {
+                if *count >= 2 {
+                    return;
+                }
+                match expr {
+                    ScoreExpr::Name(name) => {
+                        if held.text(*name) == param {
+                            *count = count.saturating_add(1);
+                        }
+                        return;
+                    }
+                    ScoreExpr::Number(_) | ScoreExpr::String(_) | ScoreExpr::Mini { .. } => return,
+                    ScoreExpr::Binary { left, right, .. } => {
+                        let left = held.at(*left);
+                        if !matches!(
+                            left,
+                            ScoreExpr::Number(_) | ScoreExpr::String(_) | ScoreExpr::Mini { .. }
+                        ) {
+                            count_in(held, param, left, count);
+                            if *count >= 2 {
+                                return;
+                            }
+                        }
+                        expr = held.at(*right);
+                    }
+                    ScoreExpr::Negate(inner) => expr = held.at(*inner),
+                    ScoreExpr::Member { object, .. } => expr = held.at(*object),
+                    ScoreExpr::Method {
+                        receiver,
+                        arguments,
+                        ..
+                    } => {
+                        for arg in held.row(*arguments) {
+                            if !matches!(
+                                arg,
+                                ScoreExpr::Number(_)
+                                    | ScoreExpr::String(_)
+                                    | ScoreExpr::Mini { .. }
+                            ) {
+                                count_in(held, param, arg, count);
+                                if *count >= 2 {
+                                    return;
+                                }
+                            }
+                        }
+                        expr = held.at(*receiver);
+                    }
+                    ScoreExpr::Call {
+                        callee, arguments, ..
+                    } => {
+                        if held.text(*callee) == param {
+                            *count = count.saturating_add(1);
+                            if *count >= 2 {
+                                return;
+                            }
+                        }
+                        for arg in held.row(*arguments) {
+                            if !matches!(
+                                arg,
+                                ScoreExpr::Number(_)
+                                    | ScoreExpr::String(_)
+                                    | ScoreExpr::Mini { .. }
+                            ) {
+                                count_in(held, param, arg, count);
+                                if *count >= 2 {
+                                    return;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    ScoreExpr::Array(row) => {
+                        for elem in held.row(*row) {
+                            if !matches!(
+                                elem,
+                                ScoreExpr::Number(_)
+                                    | ScoreExpr::String(_)
+                                    | ScoreExpr::Mini { .. }
+                            ) {
+                                count_in(held, param, elem, count);
+                                if *count >= 2 {
+                                    return;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    ScoreExpr::Object(props) => {
+                        for prop in held.props(*props) {
+                            let val = match prop {
+                                ScoreProperty::Entry { value, .. }
+                                | ScoreProperty::Spread(value) => value,
+                            };
+                            if !matches!(
+                                val,
+                                ScoreExpr::Number(_)
+                                    | ScoreExpr::String(_)
+                                    | ScoreExpr::Mini { .. }
+                            ) {
+                                count_in(held, param, val, count);
+                                if *count >= 2 {
+                                    return;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    ScoreExpr::Arrow(_) => {
+                        // Conservative: any nested arrow disables single-use move.
+                        *count = 2;
+                        return;
+                    }
+                }
+            }
+        }
+        let mut count = 0u8;
+        count_in(held, param, expr, &mut count);
+        count == 1
+    }
+
+    /// Evaluate a single-parameter arrow expression directly on a concrete
+    /// [`Pattern`] without compiling a throwaway `FunctionRef`,
+    /// `PatternTransformProgram`, or boxed closure chain.
+    fn apply_arrow_direct(
+        &mut self,
+        names: &Names<'_, '_>,
+        function: &'p ScoreFunction,
+        input: Pattern,
+        runtime: &JsRuntime,
+    ) -> Option<Pattern> {
+        if function.parameters.len() != 1 || self.depth >= MAX_DEPTH || self.steps >= MAX_STEPS {
+            return None;
+        }
+        self.steps += 1;
+        let single_use = if function.bindings.is_empty() {
+            let param = self.held.text(function.parameters[0]);
+            u32::from(Self::param_used_once_in_expr(
+                self.held,
+                param,
+                &function.result,
+            ))
+        } else {
+            analyze_function_uses(self.held, names, function).0
+        };
+        let parent_shadows_mini = self.frames.last().is_some_and(|frame| frame.shadows_mini);
+        let mut frame = Frame::of(
+            self.held,
+            function,
+            std::iter::once(Native::Pattern(input)),
+            true,
+            parent_shadows_mini,
+            single_use,
+            &mut self.spare.frame_names,
+        )?;
+        frame.single_use = single_use;
+        self.depth += 1;
+        self.frames.push(frame);
+        let result = self.function_body(names, function, runtime);
+        if let Some(popped) = self.frames.pop()
+            && let FrameNames::Heap(mut names) = popped.names
+        {
+            names.clear();
+            self.spare.frame_names.push(names);
+        }
+        self.depth -= 1;
+        match result? {
+            Native::Pattern(pat) => {
+                Some(pat.with_shared_runtime_settings(runtime.plain_settings_extras()))
+            }
+            _ => None,
+        }
     }
 
     /// `pattern.layer(...transformers)` or `superimpose`: a stack of what
@@ -3333,18 +4382,61 @@ impl<'p> Turn<'p> {
         if arguments.is_empty() {
             return None;
         }
-        let mut transformers = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            let Native::Function(transformer) = self.evaluate(names, argument, runtime)? else {
-                return None;
-            };
-            transformers.push(transformer);
+        let total = arguments.len() + usize::from(keep_original);
+        if total <= 8 {
+            let mut buf: [Option<Pattern>; 8] = [const { None }; 8];
+            let mut dst = 0usize;
+            if keep_original {
+                buf[0] = Some(pattern.clone());
+                dst = 1;
+            }
+            let last_idx = arguments.len() - 1;
+            let mut pattern = Some(pattern);
+            for (idx, argument) in arguments.iter().enumerate() {
+                let pat_for_branch = if idx == last_idx {
+                    pattern.take().expect("pattern present")
+                } else {
+                    pattern.as_ref().expect("pattern present").clone()
+                };
+                let branch = if let ScoreExpr::Arrow(func_id) = argument {
+                    let func = self.held.function(*func_id);
+                    self.apply_arrow_direct(names, func, pat_for_branch, runtime)?
+                } else {
+                    let Native::Function(transformer) = self.evaluate(names, argument, runtime)?
+                    else {
+                        return None;
+                    };
+                    pat_for_branch.apply_fn_owned(&transformer)
+                };
+                buf[dst] = Some(branch);
+                dst += 1;
+            }
+            return Some(Native::Pattern(rustel_core::stack_slice(&mut buf[..dst])));
         }
-        Some(Native::Pattern(if keep_original {
-            rustel_core::combinators::superimpose(&pattern, &transformers)
-        } else {
-            rustel_core::combinators::layer(&pattern, &transformers)
-        }))
+        let mut pats = Vec::with_capacity(total);
+        if keep_original {
+            pats.push(pattern.clone());
+        }
+        let last_idx = arguments.len() - 1;
+        let mut pattern = Some(pattern);
+        for (idx, argument) in arguments.iter().enumerate() {
+            let pat_for_branch = if idx == last_idx {
+                pattern.take().expect("pattern present")
+            } else {
+                pattern.as_ref().expect("pattern present").clone()
+            };
+            let branch = if let ScoreExpr::Arrow(func_id) = argument {
+                let func = self.held.function(*func_id);
+                self.apply_arrow_direct(names, func, pat_for_branch, runtime)?
+            } else {
+                let Native::Function(transformer) = self.evaluate(names, argument, runtime)? else {
+                    return None;
+                };
+                pat_for_branch.apply_fn_owned(&transformer)
+            };
+            pats.push(branch);
+        }
+        Some(Native::Pattern(rustel_core::stack(pats)))
     }
 
     /// One more method call on an arrow's parameter: the step that applies
@@ -3373,7 +4465,7 @@ impl<'p> Turn<'p> {
                     return Some(chain);
                 }
                 other => {
-                    let arg = other.reified()?;
+                    let arg = other.into_reified_with(names.raw_strings())?;
                     chain.steps.push(builtin.step_args(
                         method,
                         crate::MethodArgs::One(arg),
@@ -3394,7 +4486,7 @@ impl<'p> Turn<'p> {
                     return Some(chain);
                 }
                 other => {
-                    let arg = other.reified()?;
+                    let arg = other.into_reified_with(names.raw_strings())?;
                     chain.steps.push(builtin.step_args(
                         method,
                         crate::MethodArgs::One(arg),
@@ -3485,7 +4577,7 @@ impl<'p> Turn<'p> {
                 _ => match self.evaluate(names, only, runtime)? {
                     Native::Number(n) => Some(Value::F64(n)),
                     other => {
-                        let arg = other.reified()?;
+                        let arg = other.into_reified_with(names.raw_strings())?;
                         chain.steps.push(builtin.step_args(
                             method,
                             crate::MethodArgs::One(arg),
@@ -3539,6 +4631,7 @@ impl<'p> Turn<'p> {
             }
             _ => false,
         };
+        let raw_strings = names.raw_strings();
         let eval_last = |turn: &mut Self,
                          expr: &'p ScoreExpr,
                          holds_transformer: &mut bool|
@@ -3548,7 +4641,7 @@ impl<'p> Turn<'p> {
                     *holds_transformer = true;
                     rustel_core::pure(Value::function(transformer))
                 }
-                value => value.reified()?,
+                value => value.into_reified_with(raw_strings)?,
             })
         };
         let mut holds_transformer = false;
@@ -3588,13 +4681,59 @@ impl<'p> Turn<'p> {
         let [lookup] = arguments else {
             return None;
         };
+        let raw_strings = names.raw_strings();
+        if let ScoreExpr::Array(elements) = lookup {
+            let row = self.held.row(*elements);
+            let mut patterns = Vec::with_capacity(row.len());
+            for element in row {
+                patterns.push(
+                    self.evaluate(names, element, runtime)?
+                        .into_reified_with(raw_strings)?,
+                );
+            }
+            let pattern =
+                rustel_core::pick_dense(selector, patterns.into_boxed_slice(), index, join);
+            return Some(Native::Pattern(pattern));
+        }
+        if let ScoreExpr::Object(properties) = lookup {
+            let props = self.held.props(*properties);
+            if props
+                .iter()
+                .all(|prop| matches!(prop, ScoreProperty::Entry { .. }))
+            {
+                let mut entries: Vec<(rustel_core::value::SharedStr, Pattern)> =
+                    Vec::with_capacity(props.len());
+                for prop in props {
+                    let ScoreProperty::Entry { key, value } = prop else {
+                        unreachable!()
+                    };
+                    let key_str = self.held.text(*key);
+                    let pat = self
+                        .evaluate(names, value, runtime)?
+                        .into_reified_with(raw_strings)?;
+                    if let Some((_, existing)) =
+                        entries.iter_mut().find(|(k, _)| k.as_str() == key_str)
+                    {
+                        *existing = pat;
+                    } else {
+                        entries.push((key_str.into(), pat));
+                    }
+                }
+                let lookup = rustel_core::PickLookup::Object {
+                    enumerable_len: entries.len(),
+                    entries,
+                };
+                let pattern = rustel_core::pick(selector, lookup, index, join);
+                return Some(Native::Pattern(pattern));
+            }
+        }
         let pattern = match self.evaluate(names, lookup, runtime)? {
             Native::Object(properties) => {
                 let lookup = rustel_core::PickLookup::Object {
                     enumerable_len: properties.len(),
                     entries: properties
                         .iter()
-                        .map(|(key, value)| Some(((*key).into(), value.reified()?)))
+                        .map(|(key, value)| Some(((*key).into(), value.reified_with(raw_strings)?)))
                         .collect::<Option<_>>()?,
                 };
                 rustel_core::pick(selector, lookup, index, join)
@@ -3602,7 +4741,7 @@ impl<'p> Turn<'p> {
             Native::Array(elements) => {
                 let mut patterns = Vec::with_capacity(elements.len());
                 for value in elements.iter() {
-                    patterns.push(value.reified()?);
+                    patterns.push(value.reified_with(raw_strings)?);
                 }
                 rustel_core::pick_dense(selector, patterns.into_boxed_slice(), index, join)
             }
@@ -3634,14 +4773,15 @@ impl<'p> Turn<'p> {
         }))
     }
 
-    /// An argument as the surface reifies it. See [`Native::reified`].
+    /// An argument as the surface reifies it. See [`Native::reified_with`].
     fn pattern_argument(
         &mut self,
         names: &Names<'_, '_>,
         argument: &'p ScoreExpr,
         runtime: &JsRuntime,
     ) -> Option<Pattern> {
-        self.evaluate(names, argument, runtime)?.reified()
+        self.evaluate(names, argument, runtime)?
+            .into_reified_with(names.raw_strings())
     }
 
     /// `pattern.p(id, number)`: collect a lane as the REPL's lane method
@@ -3663,7 +4803,7 @@ impl<'p> Turn<'p> {
             return None;
         }
         if id.starts_with('_') || id.ends_with('_') {
-            return Some(Native::Pattern(rustel_core::silence()));
+            return Some(Native::Pattern(gap_one()));
         }
         let name = if id == "$" {
             let n = self.anonymous;
@@ -3691,19 +4831,17 @@ impl<'p> Turn<'p> {
             }
             LaneName::Named(id)
         };
-        let lane_pattern = if self.tag_lanes
-            && *lane_number >= 0.0
-            && lane_number.fract() == 0.0
-            && *lane_number <= u32::MAX as f64
-        {
-            pattern.with_lane(*lane_number as u32)
-        } else {
-            // Retain the original pattern for the return value while storing a handle in the lane list.
-            pattern.clone()
-        };
+        let lane_number =
+            if *lane_number >= 0.0 && lane_number.fract() == 0.0 && *lane_number <= u32::MAX as f64
+            {
+                Some(*lane_number as u32)
+            } else {
+                None
+            };
         self.lanes.push(Lane {
             name,
-            pattern: lane_pattern,
+            pattern: pattern.clone(),
+            lane_number,
         });
         self.effect();
         Some(Native::Pattern(pattern))

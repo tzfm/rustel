@@ -425,9 +425,17 @@ pub(super) fn install<'js>(
             )
             .map_err(|error| error.to_string())?;
     }
+    let arrange_fn = Function::new(ctx.clone(), arrange).map_err(|error| error.to_string())?;
     globals
-        .set("arrange", Function::new(ctx.clone(), arrange))
+        .set("arrange", arrange_fn.clone())
         .map_err(|error| error.to_string())?;
+    record_builtin_global(
+        ctx,
+        "arrange",
+        arrange_fn.into_value(),
+        BuiltinGlobal::Arrange,
+    )
+    .map_err(|error| error.to_string())?;
 
     let choose_with_outer = Function::new(ctx.clone(), |ctx, args| {
         choose_with(ctx, args, rustel_core::JoinMode::Outer)
@@ -451,21 +459,49 @@ pub(super) fn install<'js>(
     globals
         .set("chooseInWith", choose_with_inner)
         .map_err(|error| error.to_string())?;
-    globals
-        .set("choose", choose.clone())
+    for name in ["choose", "chooseOut"] {
+        globals
+            .set(name, choose.clone())
+            .map_err(|error| error.to_string())?;
+        record_builtin_global(
+            ctx,
+            name,
+            choose.clone().into_value(),
+            BuiltinGlobal::Choose {
+                cycles: false,
+                inner: false,
+            },
+        )
         .map_err(|error| error.to_string())?;
+    }
     globals
-        .set("chooseIn", choose_in)
+        .set("chooseIn", choose_in.clone())
         .map_err(|error| error.to_string())?;
-    globals
-        .set("chooseOut", choose)
+    record_builtin_global(
+        ctx,
+        "chooseIn",
+        choose_in.into_value(),
+        BuiltinGlobal::Choose {
+            cycles: false,
+            inner: true,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    for name in ["chooseCycles", "randcat"] {
+        globals
+            .set(name, choose_cycles.clone())
+            .map_err(|error| error.to_string())?;
+        record_builtin_global(
+            ctx,
+            name,
+            choose_cycles.clone().into_value(),
+            BuiltinGlobal::Choose {
+                cycles: true,
+                inner: true,
+            },
+        )
         .map_err(|error| error.to_string())?;
-    globals
-        .set("chooseCycles", choose_cycles.clone())
-        .map_err(|error| error.to_string())?;
-    globals
-        .set("randcat", choose_cycles)
-        .map_err(|error| error.to_string())?;
+    }
 
     for name in ["cyclesPer", "per", "perCycle", "perx"] {
         let wrapper = new_wrapper(ctx, NativePatternWrapper::plain(span_signal(name)))
@@ -475,11 +511,10 @@ pub(super) fn install<'js>(
             .map_err(|error| error.to_string())?;
     }
 
-    define_method(
-        proto,
-        "hush",
-        Function::new(ctx.clone(), hush).map_err(|error| error.to_string())?,
-    )?;
+    let hush_method = Function::new(ctx.clone(), hush).map_err(|error| error.to_string())?;
+    define_method(proto, "hush", hush_method.clone())?;
+    record_builtin_method(ctx, "hush", hush_method.into_value(), BuiltinMethod::Hush)
+        .map_err(|error| error.to_string())?;
     define_method(
         proto,
         "splitQueries",

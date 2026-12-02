@@ -867,6 +867,9 @@ impl Combine {
 
     pub(crate) fn apply(&self, function: &Value, value: &Value) -> Value {
         match self {
+            Combine::Composed(compose::ComposeOp::KeepIf) => {
+                compose::ComposeOp::KeepIf.apply_scalar(function, value)
+            }
             Combine::Composed(op) => compose::compose_op(*op, function, value),
             Combine::SetMerged => compose::compose_op(compose::ComposeOp::Set, function, value),
             Combine::With(apply) => apply(function, value),
@@ -877,6 +880,7 @@ impl Combine {
     /// where that value is, when this function is one.
     pub(crate) fn in_place_op(&self) -> Option<compose::ComposeOp> {
         match self {
+            Combine::Composed(compose::ComposeOp::KeepIf) => None,
             Combine::Composed(op) => Some(*op),
             Combine::SetMerged => Some(compose::ComposeOp::Set),
             Combine::With(_) => None,
@@ -1709,6 +1713,653 @@ pub(crate) fn query_stack_onto(
     }
 }
 
+const MERGE_MAX_RUNS: usize = 16;
+const MERGE_MAX_RETAIN_CAP: usize = 2048;
+
+thread_local! {
+    static STACK_MERGE_SCRATCH: std::cell::RefCell<Vec<Hap>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// SAFETY: `runs` are non-empty, disjoint, ascending-sorted slices within
+/// `base_ptr[0..total]` and `dst` points to `total` writable uninitialized slots.
+/// Each element is moved out of `base_ptr` into `dst` exactly once.
+unsafe fn merge_sorted_runs_raw(base_ptr: *const Hap, mut dst: *mut Hap, runs: &[(usize, usize)]) {
+    #[derive(Clone, Copy)]
+    struct MergeRun {
+        cur: usize,
+        end: usize,
+        pb: f64,
+        ord: u8,
+    }
+    #[inline(always)]
+    unsafe fn run_precedes(base_ptr: *const Hap, a: &MergeRun, b: &MergeRun) -> bool {
+        if a.pb < b.pb {
+            return true;
+        }
+        if a.pb > b.pb {
+            return false;
+        }
+        match unsafe { crate::hap::query_order(&*base_ptr.add(a.cur), &*base_ptr.add(b.cur)) } {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => a.ord < b.ord,
+        }
+    }
+    let run_count = runs.len();
+    if run_count == 2 {
+        let (mut a_cur, a_end) = runs[0];
+        let (mut b_cur, b_end) = runs[1];
+        let mut a_pb = unsafe { crate::hap::part_begin_key(&*base_ptr.add(a_cur)) };
+        let mut b_pb = unsafe { crate::hap::part_begin_key(&*base_ptr.add(b_cur)) };
+        while a_cur < a_end && b_cur < b_end {
+            let take_a = if a_pb < b_pb {
+                true
+            } else if a_pb > b_pb {
+                false
+            } else {
+                unsafe {
+                    crate::hap::query_order(&*base_ptr.add(a_cur), &*base_ptr.add(b_cur))
+                        != std::cmp::Ordering::Greater
+                }
+            };
+            if take_a {
+                loop {
+                    let prev_idx = a_cur;
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(base_ptr.add(a_cur), dst, 1);
+                        dst = dst.add(1);
+                    }
+                    a_cur += 1;
+                    while a_cur < a_end
+                        && unsafe {
+                            (*base_ptr.add(a_cur)).spans_inline_eq(&*base_ptr.add(prev_idx))
+                        }
+                    {
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(base_ptr.add(a_cur), dst, 1);
+                            dst = dst.add(1);
+                        }
+                        a_cur += 1;
+                    }
+                    if a_cur == a_end {
+                        break;
+                    }
+                    a_pb = unsafe { crate::hap::part_begin_key(&*base_ptr.add(a_cur)) };
+                    if a_pb >= b_pb {
+                        break;
+                    }
+                }
+            } else {
+                loop {
+                    let prev_idx = b_cur;
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(base_ptr.add(b_cur), dst, 1);
+                        dst = dst.add(1);
+                    }
+                    b_cur += 1;
+                    while b_cur < b_end
+                        && unsafe {
+                            (*base_ptr.add(b_cur)).spans_inline_eq(&*base_ptr.add(prev_idx))
+                        }
+                    {
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(base_ptr.add(b_cur), dst, 1);
+                            dst = dst.add(1);
+                        }
+                        b_cur += 1;
+                    }
+                    if b_cur == b_end {
+                        break;
+                    }
+                    b_pb = unsafe { crate::hap::part_begin_key(&*base_ptr.add(b_cur)) };
+                    if b_pb >= a_pb {
+                        break;
+                    }
+                }
+            }
+        }
+        if a_cur < a_end {
+            let rem = a_end - a_cur;
+            unsafe {
+                std::ptr::copy_nonoverlapping(base_ptr.add(a_cur), dst, rem);
+            }
+        } else if b_cur < b_end {
+            let rem = b_end - b_cur;
+            unsafe {
+                std::ptr::copy_nonoverlapping(base_ptr.add(b_cur), dst, rem);
+            }
+        }
+    } else {
+        let mut active_runs = [MergeRun {
+            cur: 0,
+            end: 0,
+            pb: 0.0,
+            ord: 0,
+        }; MERGE_MAX_RUNS];
+        for (r, &(start, end)) in runs.iter().enumerate().take(run_count) {
+            let pb = unsafe { crate::hap::part_begin_key(&*base_ptr.add(start)) };
+            let cand = MergeRun {
+                cur: start,
+                end,
+                pb,
+                ord: r as u8,
+            };
+            let mut pos = r;
+            while pos > 0 && unsafe { run_precedes(base_ptr, &cand, &active_runs[pos - 1]) } {
+                active_runs[pos] = active_runs[pos - 1];
+                pos -= 1;
+            }
+            active_runs[pos] = cand;
+        }
+        let mut active = run_count;
+        while active > 1 {
+            let mut head = active_runs[0];
+            let second_pb = active_runs[1].pb;
+            loop {
+                let prev_idx = head.cur;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(base_ptr.add(head.cur), dst, 1);
+                    dst = dst.add(1);
+                }
+                head.cur += 1;
+                // Stream simultaneous chord notes with identical spans directly
+                // without recomputing float keys or touching `active_runs`.
+                while head.cur < head.end
+                    && unsafe {
+                        (*base_ptr.add(head.cur)).spans_inline_eq(&*base_ptr.add(prev_idx))
+                    }
+                {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(base_ptr.add(head.cur), dst, 1);
+                        dst = dst.add(1);
+                    }
+                    head.cur += 1;
+                }
+                if head.cur == head.end {
+                    for m in 0..active - 1 {
+                        active_runs[m] = active_runs[m + 1];
+                    }
+                    active -= 1;
+                    break;
+                }
+                let pb = unsafe { crate::hap::part_begin_key(&*base_ptr.add(head.cur)) };
+                head.pb = pb;
+                if pb < second_pb {
+                    continue;
+                }
+                let mut pos = 0usize;
+                while pos + 1 < active
+                    && unsafe { run_precedes(base_ptr, &active_runs[pos + 1], &head) }
+                {
+                    active_runs[pos] = active_runs[pos + 1];
+                    pos += 1;
+                }
+                active_runs[pos] = head;
+                break;
+            }
+        }
+        let rem_run = active_runs[0];
+        let rem = rem_run.end - rem_run.cur;
+        if rem > 0 {
+            unsafe {
+                std::ptr::copy_nonoverlapping(base_ptr.add(rem_run.cur), dst, rem);
+            }
+        }
+    }
+}
+
+/// Merge `2..=16` adjacent sorted runs inside `out[from..]` in-place using a
+/// retained thread-local scratch buffer. Falls back to `sort_haps_for_query_in_place`
+/// if the scratch buffer is already borrowed by an enclosing call.
+pub(crate) fn merge_sorted_runs_in_place(out: &mut Vec<Hap>, from: usize, runs: &[(usize, usize)]) {
+    let total = out.len() - from;
+    if runs.len() < 2 || total <= 1 {
+        return;
+    }
+    if runs.len() > MERGE_MAX_RUNS {
+        crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+        return;
+    }
+    let merged = STACK_MERGE_SCRATCH.with(|cell| {
+        let Ok(mut scratch_guard) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let scratch = &mut *scratch_guard;
+        scratch.clear();
+        scratch.reserve(total);
+        // SAFETY: `scratch` has capacity for `total` and `out[from..from+total]`
+        // is moved to `scratch[0..total]`, merged back into `out[from..from+total]`
+        // exactly once, and `scratch` is reset to length 0 without running drops.
+        unsafe {
+            std::ptr::copy_nonoverlapping(out.as_ptr().add(from), scratch.as_mut_ptr(), total);
+            out.set_len(from);
+            scratch.set_len(total);
+            let mut rel_runs = [(0usize, 0usize); MERGE_MAX_RUNS];
+            for (dst, &(s, e)) in rel_runs[..runs.len()].iter_mut().zip(runs.iter()) {
+                *dst = (s - from, e - from);
+            }
+            merge_sorted_runs_raw(
+                scratch.as_ptr(),
+                out.as_mut_ptr().add(from),
+                &rel_runs[..runs.len()],
+            );
+            out.set_len(from + total);
+            scratch.set_len(0);
+        }
+        if scratch.capacity() > MERGE_MAX_RETAIN_CAP {
+            scratch.shrink_to(MERGE_MAX_RETAIN_CAP);
+        }
+        true
+    });
+    if !merged {
+        crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+    }
+}
+
+/// Run `fill` to emit `<= MERGE_MAX_RUNS` individually sorted runs into the
+/// retained thread-local scratch buffer, then merge them directly into `out`
+/// with a single copy (avoiding the extra `out -> scratch` pass of
+/// `merge_sorted_runs_in_place`). Returns `false` if the scratch buffer is
+/// already borrowed by an enclosing call.
+pub(crate) fn try_emit_and_merge_sorted_runs<F>(out: &mut Vec<Hap>, fill: F) -> Option<usize>
+where
+    F: FnOnce(&mut Vec<Hap>, &mut [(usize, usize); MERGE_MAX_RUNS]) -> Option<usize>,
+{
+    STACK_MERGE_SCRATCH.with(|cell| {
+        let Ok(mut scratch_guard) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let scratch = &mut *scratch_guard;
+        scratch.clear();
+        let mut runs = [(0usize, 0usize); MERGE_MAX_RUNS];
+        let Some(run_count) = fill(scratch, &mut runs) else {
+            scratch.clear();
+            return Some(0);
+        };
+        let total = scratch.len();
+        if total == 0 || run_count == 0 {
+            scratch.clear();
+            return Some(0);
+        }
+        let from = out.len();
+        crate::hap::reserve_haps(out, total);
+        if run_count == 1 {
+            // SAFETY: `out` has capacity for `from + total` and `scratch[0..total]`
+            // is moved out in one contiguous copy without running drops on `scratch`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(scratch.as_ptr(), out.as_mut_ptr().add(from), total);
+                out.set_len(from + total);
+                scratch.set_len(0);
+            }
+        } else {
+            // SAFETY: `out` has reserved `total` slots past `from`. Each element
+            // in `scratch[0..total]` is moved into `out[from..from+total]` exactly
+            // once via `merge_sorted_runs_raw`, then `scratch` length is reset to 0.
+            unsafe {
+                merge_sorted_runs_raw(
+                    scratch.as_ptr(),
+                    out.as_mut_ptr().add(from),
+                    &runs[..run_count],
+                );
+                out.set_len(from + total);
+                scratch.set_len(0);
+            }
+        }
+        if scratch.capacity() > MERGE_MAX_RETAIN_CAP {
+            scratch.shrink_to(MERGE_MAX_RETAIN_CAP);
+        }
+        Some(total)
+    })
+}
+
+fn emit_stack_pure_span_onto(
+    thread: &QueryThread,
+    cells: &[Arc<NodeCell>],
+    state: &State,
+    reserve_mult: usize,
+    out: &mut Vec<Hap>,
+) -> bool {
+    STACK_MERGE_SCRATCH.with(|cell| {
+        let Ok(mut scratch_guard) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let scratch = &mut *scratch_guard;
+        scratch.clear();
+        let from = out.len();
+        let mut runs = [(0usize, 0usize); MERGE_MAX_RUNS];
+        let mut run_count = 0usize;
+        for cell in cells {
+            let Node::Sequence(layers) = &cell.kind else {
+                continue;
+            };
+            if layers.is_empty() {
+                continue;
+            }
+            let start = scratch.len();
+            if !crate::sequence::query_sequence_sorted_onto(thread, layers, state, scratch) {
+                crate::sequence::query_sequence_onto(thread, layers, state, scratch);
+                crate::hap::sort_haps_for_query_in_place(&mut scratch[start..]);
+            }
+            if thread.stop_requested() || thread.error_pending() {
+                scratch.clear();
+                return true;
+            }
+            let end = scratch.len();
+            if end > start {
+                runs[run_count] = (start, end);
+                run_count += 1;
+            }
+            if !thread.charge(end) {
+                scratch.clear();
+                return true;
+            }
+            thread.note_accumulated(end);
+        }
+        let total = scratch.len();
+        if total == 0 {
+            return true;
+        }
+        let reserve_count = total.saturating_mul(reserve_mult.max(1));
+        if run_count == 1 {
+            crate::hap::reserve_haps(out, reserve_count);
+            // SAFETY: `out` has capacity for `from + total` and `scratch[0..total]`
+            // is moved out in one contiguous copy without running drops on `scratch`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(scratch.as_ptr(), out.as_mut_ptr().add(from), total);
+                out.set_len(from + total);
+                scratch.set_len(0);
+            }
+        } else {
+            crate::hap::reserve_haps(out, reserve_count);
+            // SAFETY: `out` has reserved `total` slots past `from`. We move each
+            // element from `scratch[0..total]` into `out[from..from+total]`
+            // exactly once via `merge_sorted_runs_raw`, then update both lengths.
+            unsafe {
+                merge_sorted_runs_raw(
+                    scratch.as_ptr(),
+                    out.as_mut_ptr().add(from),
+                    &runs[..run_count],
+                );
+                out.set_len(from + total);
+                scratch.set_len(0);
+            }
+        }
+        if scratch.capacity() > MERGE_MAX_RETAIN_CAP {
+            scratch.shrink_to(MERGE_MAX_RETAIN_CAP);
+        }
+        if thread.stop_requested() || thread.error_pending() {
+            out.truncate(from);
+        }
+        true
+    })
+}
+
+/// Direct sorted emission for `Node::StackPure(cells)` when every non-silent
+/// child is a `Node::Sequence`: emits each child's sorted run into a retained
+/// thread-local scratch buffer (zero reallocations across queries) and merges
+/// the K sorted runs directly into exact-reserved `out` with cached `f64` keys
+/// and single-move transfers (zero swaps, zero `OrderKey` array passes). When
+/// the query spans multiple exact integer super-periods of all children, period
+/// 0 is merged once and stamped across the remaining periods with batched
+/// `SharedLayers` reference counting.
+pub(crate) fn query_stack_pure_sorted_onto(
+    thread: &QueryThread,
+    cells: &[Arc<NodeCell>],
+    state: &State,
+    out: &mut Vec<Hap>,
+) -> bool {
+    if cells.is_empty()
+        || cells.len() > MERGE_MAX_RUNS
+        || !cells
+            .iter()
+            .all(|c| matches!(c.kind, Node::Silence | Node::Sequence(_)))
+    {
+        return false;
+    }
+    if state.span.begin > state.span.end {
+        return true;
+    }
+    if crate::sequence::query_stack_pure_flat_bars_sorted_onto(thread, cells, state, out)
+        || crate::sequence::query_stack_pure_small_grids_sorted_onto(thread, cells, state, out)
+    {
+        return true;
+    }
+    if state.span.begin < state.span.end
+        && state.span.begin.denom() == 1
+        && state.span.end.denom() == 1
+        && let (Ok(span_b), Ok(span_e)) = (
+            i64::try_from(state.span.begin.numer()),
+            i64::try_from(state.span.end.numer()),
+        )
+        && span_b.unsigned_abs() <= 100_000
+        && span_e.unsigned_abs() <= 100_000
+    {
+        fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
+            while b != 0 {
+                let r = a % b;
+                a = b;
+                b = r;
+            }
+            a
+        }
+        let mut super_period = 1i64;
+        let mut ok_period = true;
+        for cell in cells {
+            let Node::Sequence(layers) = &cell.kind else {
+                continue;
+            };
+            for layer in layers.iter() {
+                let p = layer.period();
+                if p.denom() != 1 || p.numer() <= 0 || p.numer() > 32 {
+                    ok_period = false;
+                    break;
+                }
+                let pi = p.numer() as i64;
+                let g = gcd_i64(super_period, pi);
+                super_period = (super_period / g).saturating_mul(pi);
+                if super_period > 32 {
+                    ok_period = false;
+                    break;
+                }
+            }
+            if !ok_period {
+                break;
+            }
+        }
+        let width = span_e - span_b;
+        if ok_period
+            && span_b.rem_euclid(super_period) == 0
+            && width >= 2 * super_period
+            && width % super_period == 0
+        {
+            let n_periods = (width / super_period) as usize;
+            let from = out.len();
+            let period_state = State {
+                span: crate::TimeSpan::new(
+                    state.span.begin,
+                    rustel_fraction::Fraction::int(i128::from(span_b + super_period)),
+                ),
+                controls: state.controls.clone(),
+            };
+            if !emit_stack_pure_span_onto(thread, cells, &period_state, n_periods, out) {
+                return false;
+            }
+            if thread.stop_requested() || thread.error_pending() {
+                out.truncate(from);
+                return true;
+            }
+            let period_len = out.len() - from;
+            if period_len == 0 {
+                return true;
+            }
+            let total = period_len.saturating_mul(n_periods);
+            if !thread.charge(total) {
+                out.truncate(from);
+                return true;
+            }
+            let period_end = span_b + super_period;
+            let mut unique_ptrs: [(std::ptr::NonNull<crate::sequence::LayersHeader>, usize);
+                MERGE_MAX_RUNS] = [(std::ptr::NonNull::dangling(), 0); MERGE_MAX_RUNS];
+            let mut n_unique = 0usize;
+            let mut all_seq_layer = true;
+            let mut can_stamp = true;
+            for hap in &out[from..from + period_len] {
+                let crate::hap::SpansView::Whole {
+                    begin_n,
+                    end_n,
+                    begin_d,
+                    end_d,
+                } = hap.spans.view()
+                else {
+                    can_stamp = false;
+                    break;
+                };
+                let bd = i64::from(begin_d.get());
+                let ed = i64::from(end_d.get());
+                if bd > (1 << 20)
+                    || ed > (1 << 20)
+                    || begin_n.unsigned_abs() >= (1u64 << 40)
+                    || end_n.unsigned_abs() >= (1u64 << 40)
+                    || begin_n < span_b * bd
+                    || end_n > period_end * ed
+                    || !hap.keys.is_copy_trivial()
+                {
+                    can_stamp = false;
+                    break;
+                }
+                let crate::Value::Object(map) = &hap.value else {
+                    can_stamp = false;
+                    break;
+                };
+                if let Some(ptr) = map.seq_layer_ptr() {
+                    let mut found = false;
+                    for slot in &mut unique_ptrs[..n_unique] {
+                        if slot.0 == ptr {
+                            slot.1 += 1;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if !found {
+                        if n_unique == MERGE_MAX_RUNS {
+                            can_stamp = false;
+                            break;
+                        }
+                        unique_ptrs[n_unique] = (ptr, 1);
+                        n_unique += 1;
+                    }
+                } else if map.is_stamp_cloneable() {
+                    all_seq_layer = false;
+                } else {
+                    can_stamp = false;
+                    break;
+                }
+            }
+            if can_stamp {
+                let extra_turns = n_periods - 1;
+                let extra_haps = period_len * extra_turns;
+                crate::hap::reserve_haps(out, extra_haps);
+                for &(ptr, cnt) in &unique_ptrs[..n_unique] {
+                    // SAFETY: `ptr` is live via `out[from..from+period_len]` and
+                    // the infallible stamping loop below wraps every added count
+                    // into owned `Entries::SeqLayer` handles before returning.
+                    unsafe {
+                        crate::sequence::SharedLayers::add_strong_raw(ptr, cnt * extra_turns);
+                    }
+                }
+                // SAFETY: `out` has reserved `extra_haps` slots past `from + period_len`;
+                // pre-pass verified every source hap is `SpansView::Whole` with
+                // stamp-safe `Value::Object` and copy-trivial `ContextKeys`.
+                unsafe {
+                    let base_ptr = out.as_mut_ptr().add(from);
+                    let mut dst = base_ptr.add(period_len);
+                    if all_seq_layer {
+                        for turn in 1..n_periods {
+                            let delta = (turn as i64) * super_period;
+                            for i in 0..period_len {
+                                let src = &*base_ptr.add(i);
+                                let crate::hap::SpansView::Whole {
+                                    begin_n,
+                                    end_n,
+                                    begin_d,
+                                    end_d,
+                                } = src.spans.view()
+                                else {
+                                    std::hint::unreachable_unchecked();
+                                };
+                                let value = match &src.value {
+                                    crate::Value::Object(map) => {
+                                        crate::Value::Object(map.clone_seq_layer_prebumped())
+                                    }
+                                    _ => std::hint::unreachable_unchecked(),
+                                };
+                                dst.write(Hap::of_whole_parts(
+                                    begin_n
+                                        .wrapping_add(delta.wrapping_mul(i64::from(begin_d.get()))),
+                                    begin_d,
+                                    end_n.wrapping_add(delta.wrapping_mul(i64::from(end_d.get()))),
+                                    end_d,
+                                    value,
+                                    src.context.clone(),
+                                    src.keys.clone_trivial_unchecked(),
+                                ));
+                                dst = dst.add(1);
+                            }
+                        }
+                    } else {
+                        for turn in 1..n_periods {
+                            let delta = (turn as i64) * super_period;
+                            for i in 0..period_len {
+                                let src = &*base_ptr.add(i);
+                                let crate::hap::SpansView::Whole {
+                                    begin_n,
+                                    end_n,
+                                    begin_d,
+                                    end_d,
+                                } = src.spans.view()
+                                else {
+                                    std::hint::unreachable_unchecked();
+                                };
+                                let value = match &src.value {
+                                    crate::Value::Object(map) => {
+                                        if map.seq_layer_ptr().is_some() {
+                                            crate::Value::Object(map.clone_seq_layer_prebumped())
+                                        } else {
+                                            crate::Value::Object(map.clone())
+                                        }
+                                    }
+                                    _ => std::hint::unreachable_unchecked(),
+                                };
+                                dst.write(Hap::of_whole_parts(
+                                    begin_n
+                                        .wrapping_add(delta.wrapping_mul(i64::from(begin_d.get()))),
+                                    begin_d,
+                                    end_n.wrapping_add(delta.wrapping_mul(i64::from(end_d.get()))),
+                                    end_d,
+                                    value,
+                                    src.context.clone(),
+                                    src.keys.clone_trivial_unchecked(),
+                                ));
+                                dst = dst.add(1);
+                            }
+                        }
+                    }
+                    out.set_len(from + total);
+                }
+                thread.note_accumulated(extra_haps);
+                thread.note_materialised(extra_haps);
+                if thread.deadline_after(u32::try_from(extra_haps).unwrap_or(u32::MAX)) {
+                    out.truncate(from);
+                }
+                return true;
+            }
+            out.truncate(from);
+        }
+    }
+    emit_stack_pure_span_onto(thread, cells, state, 1, out)
+}
+
 pub(crate) fn query_stack_pure_onto(
     thread: &QueryThread,
     cells: &[Arc<NodeCell>],
@@ -1716,6 +2367,51 @@ pub(crate) fn query_stack_pure_onto(
     out: &mut Vec<Hap>,
 ) {
     let from = out.len();
+    if state.span.begin < state.span.end {
+        let cycles = state
+            .span
+            .end
+            .checked_sub(state.span.begin)
+            .and_then(|len| usize::try_from(len.ceil().numer()).ok())
+            .unwrap_or(1)
+            .clamp(1, 256);
+        let mut est = 0usize;
+        for cell in cells {
+            let layers = match &cell.kind {
+                Node::Sequence(layers) => Some(layers.as_ref()),
+                Node::Constants(node) => match node.0.node_kind() {
+                    Node::Sequence(layers) => Some(layers.as_ref()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(layers) = layers {
+                for layer in layers {
+                    let p = layer.period();
+                    let per = if p.denom() == 1 && p.numer() > 1 {
+                        let pn = usize::try_from(p.numer()).unwrap_or(1);
+                        let c = layer.count();
+                        c.saturating_mul(cycles).div_ceil(pn)
+                    } else if p.numer() == 1 && p.denom() > 1 {
+                        let pd = usize::try_from(p.denom()).unwrap_or(1);
+                        layer.count().saturating_mul(cycles).saturating_mul(pd)
+                    } else {
+                        layer.count().saturating_mul(cycles)
+                    };
+                    est = est.saturating_add(per);
+                    if est >= 4096 {
+                        break;
+                    }
+                }
+            }
+            if est >= 4096 {
+                break;
+            }
+        }
+        if est > 0 {
+            out.reserve(est.min(4096));
+        }
+    }
     for cell in cells
         .iter()
         .filter(|cell| !matches!(cell.kind, Node::Silence))
@@ -2137,6 +2833,8 @@ pub(crate) struct QueryThread {
     stepwise_remaining: std::cell::Cell<Option<u64>>,
     /// Per-root capacity hint for short window queries (`(root_ptr, cap)`).
     pub(crate) short_query_hint: std::cell::Cell<(usize, u16)>,
+    /// Per-(root, span-width) capacity hint for multi-cycle queries (`(key, cap)`).
+    pub(crate) long_query_hint: std::cell::Cell<(usize, u32)>,
     /// Whether the outermost query enabled the `ContextKeys::merge` cache.
     pub(crate) merge_cache_active: std::cell::Cell<bool>,
     /// Whether `ContextKeys::merge` actually inserted into `MERGE_CACHE`.
@@ -2364,6 +3062,7 @@ thread_local! {
             current_runtime: std::cell::Cell::new(0),
             stepwise_remaining: std::cell::Cell::new(None),
             short_query_hint: std::cell::Cell::new((0, 20)),
+            long_query_hint: std::cell::Cell::new((0, 0)),
             merge_cache_active: std::cell::Cell::new(false),
             merge_cache_dirty: std::cell::Cell::new(false),
             error_published: std::cell::Cell::new(false),

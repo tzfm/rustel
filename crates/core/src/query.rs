@@ -187,8 +187,13 @@ impl RunApply {
     #[inline]
     pub(crate) fn in_place_op(&self) -> Option<compose::ComposeOp> {
         match self {
+            Self::Composed {
+                op: compose::ComposeOp::KeepIf,
+                ..
+            } => None,
             Self::Composed { op, .. } => Some(*op),
             Self::Spilled(s) => match &s.combine {
+                Combine::Composed(compose::ComposeOp::KeepIf) => None,
                 Combine::Composed(op) => Some(*op),
                 Combine::SetMerged => Some(compose::ComposeOp::Set),
                 Combine::With(_) => None,
@@ -204,8 +209,8 @@ impl RunApply {
         }
     }
 
-    fn same(&self, other: &Self) -> bool {
-        if self.flow() != other.flow() || self.single_key() != other.single_key() {
+    fn same_op_and_flow(&self, other: &Self) -> bool {
+        if self.flow() != other.flow() {
             return false;
         }
         match (self, other) {
@@ -287,16 +292,29 @@ impl RunMeeting {
     }
 
     #[inline]
-    pub(crate) fn prepend_context_to(&self, target: &mut Locations) {
+    pub(crate) fn prepend_context_to_cached(
+        &self,
+        target: &mut Locations,
+        loc_cache: Option<&mut locations::LocMergeCache>,
+    ) {
         if let Some(more) = self.apply.more_context() {
-            target.prepend(more);
+            if let Some(cache) = loc_cache {
+                cache.prepend_into(more, target);
+            } else {
+                target.prepend(more);
+            }
         } else if self.apply.loc0() != 0 {
             let loc0 = self.apply.loc0();
             if !target.prepend_packed(loc0, 0) {
-                let mut merged = Locations::new();
-                merged.push(unpack_run_loc(loc0));
-                merged.append(target);
-                *target = merged;
+                if let Some(cache) = loc_cache {
+                    let prefix = Locations::from_packed([loc0, 0, 0, 0]);
+                    cache.prepend_into(&prefix, target);
+                } else {
+                    let mut merged = Locations::new();
+                    merged.push(unpack_run_loc(loc0));
+                    merged.append(target);
+                    *target = merged;
+                }
             }
         }
     }
@@ -376,7 +394,7 @@ impl RunMeeting {
             }
             if overlap.within_one_cycle() {
                 let mut hap = hf;
-                if !Meeting::in_place_run_meeting(&mut hap, self, overlap, cache) {
+                if !Meeting::in_place_run_meeting(&mut hap, self, overlap, cache, None) {
                     let constant = self.as_hap();
                     let apply = self.combine();
                     hap = applied_hap(&hap, &constant, hap.whole(), overlap, &apply, self.flow());
@@ -395,7 +413,8 @@ impl RunMeeting {
                 } else {
                     src.as_ref().expect("hap present").clone()
                 };
-                if !Meeting::in_place_run_meeting(&mut hap, self, part, cache.as_deref_mut()) {
+                if !Meeting::in_place_run_meeting(&mut hap, self, part, cache.as_deref_mut(), None)
+                {
                     let (constant, apply) =
                         fallback.get_or_insert_with(|| (self.as_hap(), self.combine()));
                     hap = applied_hap(&hap, constant, hap.whole(), part, apply, self.flow());
@@ -422,7 +441,7 @@ impl RunMeeting {
         if count == 1 {
             let part = single.expect("count == 1");
             let mut hap = hf;
-            if !Meeting::in_place_run_meeting(&mut hap, self, part, cache) {
+            if !Meeting::in_place_run_meeting(&mut hap, self, part, cache, None) {
                 let constant = self.as_hap();
                 let apply = self.combine();
                 hap = applied_hap(&hap, &constant, hap.whole(), part, &apply, self.flow());
@@ -437,7 +456,7 @@ impl RunMeeting {
                 return;
             };
             let mut hap = hf.clone();
-            if !Meeting::in_place_run_meeting(&mut hap, self, part, cache.as_deref_mut()) {
+            if !Meeting::in_place_run_meeting(&mut hap, self, part, cache.as_deref_mut(), None) {
                 let (constant, apply) =
                     fallback.get_or_insert_with(|| (self.as_hap(), self.combine()));
                 hap = applied_hap(&hap, constant, hap.whole(), part, apply, self.flow());
@@ -495,9 +514,31 @@ impl RunMeeting {
     /// same constants in the same way and in the same order: each value
     /// down to the bits of its numbers, at the same places in the text.
     pub(crate) fn same(left: &[Self], right: &[Self]) -> bool {
+        fn single_key_matches_object(packed_key: u16, val: &Value, other: &Value) -> bool {
+            let Value::Object(map) = other else {
+                return false;
+            };
+            if map.len() != 1 {
+                return false;
+            }
+            let Some(expected_key) = controls::builtin_key_ref_by_id(packed_key & 0x3ff) else {
+                return false;
+            };
+            map.iter()
+                .next()
+                .is_some_and(|(k, v)| k == expected_key.as_str() && v.same_data(val))
+        }
         left.len() == right.len()
             && left.iter().zip(right).all(|(a, b)| {
-                a.apply.same(&b.apply) && a.value.same_data(&b.value) && a.same_context(b)
+                if !a.same_context(b) || !a.apply.same_op_and_flow(&b.apply) {
+                    return false;
+                }
+                match (a.apply.single_key(), b.apply.single_key()) {
+                    (ak, bk) if ak == bk => a.value.same_data(&b.value),
+                    (k, 0) => single_key_matches_object(k, &a.value, &b.value),
+                    (0, k) => single_key_matches_object(k, &b.value, &a.value),
+                    _ => false,
+                }
             })
     }
 
@@ -554,6 +595,9 @@ impl RunMeeting {
         if prev_key != 0 {
             if prev_key == packed_key {
                 self.value = value;
+                let flow = self.apply.flow();
+                let (loc0, more) = Self::pack_context(self.context());
+                self.apply = RunApply::from_parts(Combine::SetMerged, flow, packed_key, loc0, more);
                 return;
             }
             let prev_val = std::mem::replace(&mut self.value, Value::Undefined);
@@ -599,19 +643,14 @@ impl RunMeeting {
         if prev_key != 0 {
             if keys.len() == 1 && keys[0] == prev_key {
                 self.value = vals[0].clone();
-                if !context.is_empty() {
-                    if !self.context_is_empty() {
-                        context.append(&self.context());
-                    }
-                    let (new_loc0, new_more) = Self::pack_context(context);
-                    self.apply = RunApply::from_parts(
-                        Combine::Composed(compose::ComposeOp::Set),
-                        flow,
-                        prev_key,
-                        new_loc0,
-                        new_more,
-                    );
+                if !context.is_empty() && !self.context_is_empty() {
+                    context.append(&self.context());
+                } else if context.is_empty() {
+                    context = self.context();
                 }
+                let (new_loc0, new_more) = Self::pack_context(context);
+                self.apply =
+                    RunApply::from_parts(Combine::SetMerged, flow, prev_key, new_loc0, new_more);
                 return;
             }
             let prev_val = std::mem::replace(&mut self.value, Value::Undefined);
@@ -968,7 +1007,7 @@ fn try_query_fast_pow2_slowcat_onto(
     let n = len as i128;
     let from = out.len();
     if ab.denom() == 1 && ae.denom() == 1 && (1..=64).contains(&len) && est_cycles >= len * 2 {
-        let mut seq_buf: [Option<&Arc<[sequence::Layer]>>; 64] = [None; 64];
+        let mut seq_buf: [Option<&sequence::SharedLayers>; 64] = [None; 64];
         let mut all_seq = true;
         match slice {
             SlowCatSlice::Pure(cells) => {
@@ -995,7 +1034,7 @@ fn try_query_fast_pow2_slowcat_onto(
             }
         }
         if all_seq {
-            let mut refs: [&Arc<[sequence::Layer]>; 64] =
+            let mut refs: [&sequence::SharedLayers; 64] =
                 [seq_buf[0].expect("len >= 1 and all_seq"); 64];
             for (dst, src) in refs[..len].iter_mut().zip(&seq_buf[..len]) {
                 *dst = src.expect("all_seq verified");
@@ -1039,7 +1078,7 @@ fn try_query_fast_pow2_slowcat_onto(
         if first_steps > 0 {
             let want = first_steps.saturating_mul(est_cycles).min(65_536);
             if thread.within_hap_budget(want) {
-                out.reserve_exact(want);
+                crate::hap::reserve_haps(out, want);
                 first_cycle = false;
             }
         }
@@ -1624,6 +1663,200 @@ fn int_range_locations(loc0: u32, loc1: u32) -> Locations {
     Locations::from_packed([loc0, loc1, 0, 0])
 }
 
+/// Direct zero-GCD sorted emission for `Fast(IntRange, 2^k)` / `FastSmall(IntRange, 2^k, 1)`
+/// on exact dyadic query spans, returning `Some(())` when handled directly.
+fn try_query_fast_pow2_int_range_onto(
+    thread: &QueryThread,
+    kind: &Node,
+    factor: Fraction,
+    state: &State,
+    out: &mut Vec<Hap>,
+) -> Option<()> {
+    let Node::IntRange {
+        start,
+        count,
+        loc0,
+        loc1,
+        named_id,
+        step_neg,
+    } = *kind
+    else {
+        return None;
+    };
+    if factor.denom() != 1 || factor.numer() <= 0 || count == 0 || !count.is_power_of_two() {
+        return None;
+    }
+    let f = u32::try_from(factor.numer()).ok()?;
+    if !f.is_power_of_two() {
+        return None;
+    }
+    let count_shift = count.trailing_zeros();
+    let fast_shift = f.trailing_zeros();
+    let shift = count_shift.checked_add(fast_shift)?;
+    if shift >= 24 {
+        return None;
+    }
+    let span = state.span;
+    if span.begin >= span.end {
+        return (span.begin > span.end).then_some(());
+    }
+    let total_denom = 1i128 << shift;
+    if span.begin.denom() > total_denom
+        || span.end.denom() > total_denom
+        || !(span.begin.denom() as u32).is_power_of_two()
+        || !(span.end.denom() as u32).is_power_of_two()
+        || span.begin.numer().abs() > (1i128 << 30)
+        || span.end.numer().abs() > (1i128 << 30)
+    {
+        return None;
+    }
+    let base_loc = int_range_locations(loc0, loc1);
+    let packed_loc = base_loc.as_packed_copy()?;
+    let bd_sh = (span.begin.denom() as u32).trailing_zeros();
+    let ed_sh = (span.end.denom() as u32).trailing_zeros();
+    let first_i64 = (span.begin.numer() as i64) << (shift - bd_sh);
+    let last_i64 = (span.end.numer() as i64) << (shift - ed_sh);
+    let cycles = ((last_i64 - 1) >> count_shift) - (first_i64 >> count_shift) + 1;
+    if i128::from(cycles) > MAX_QUERY_SPAN_CYCLES {
+        refuse(QueryLimit::QuerySpan {
+            cycles: MAX_QUERY_SPAN_CYCLES,
+        });
+        return Some(());
+    }
+    let total = (last_i64 - first_i64) as usize;
+    if total == 0 || !thread.charge(total) {
+        return Some(());
+    }
+    let from = out.len();
+    let dir = if step_neg { -1i64 } else { 1i64 };
+    let min_v = i64::from(start).min(i64::from(start) + i64::from(count - 1) * dir);
+    let max_v = i64::from(start).max(i64::from(start) + i64::from(count - 1) * dir);
+    let mask = i64::from(count - 1);
+    crate::hap::reserve_haps(out, total);
+    if named_id != 0 && min_v >= i64::from(i8::MIN) && max_v <= i64::from(i8::MAX) {
+        let mut cur_k = first_i64;
+        let base_start = i64::from(start);
+        if !step_neg {
+            while cur_k < last_i64 {
+                if cur_k != first_i64 && thread.stop_requested() {
+                    out.truncate(from);
+                    return Some(());
+                }
+                let chunk_end = (cur_k + 1024).min(last_i64);
+                let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
+                out.extend((cur_k..chunk_end).map(move |k| {
+                    let (bn, bd) = (cur_bn, cur_bd);
+                    let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
+                    cur_bn = en;
+                    cur_bd = ed;
+                    let iv = (base_start + (k & mask)) as i8;
+                    Hap::of_whole_parts(
+                        bn,
+                        bd,
+                        en,
+                        ed,
+                        Value::Object(OrderedMap::from_static_int(named_id, iv, false)),
+                        Locations::from_packed_copy(packed_loc),
+                        ContextKeys::default(),
+                    )
+                }));
+                cur_k = chunk_end;
+            }
+        } else {
+            while cur_k < last_i64 {
+                if cur_k != first_i64 && thread.stop_requested() {
+                    out.truncate(from);
+                    return Some(());
+                }
+                let chunk_end = (cur_k + 1024).min(last_i64);
+                let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
+                out.extend((cur_k..chunk_end).map(move |k| {
+                    let (bn, bd) = (cur_bn, cur_bd);
+                    let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
+                    cur_bn = en;
+                    cur_bd = ed;
+                    let iv = (base_start - (k & mask)) as i8;
+                    Hap::of_whole_parts(
+                        bn,
+                        bd,
+                        en,
+                        ed,
+                        Value::Object(OrderedMap::from_static_int(named_id, iv, false)),
+                        Locations::from_packed_copy(packed_loc),
+                        ContextKeys::default(),
+                    )
+                }));
+                cur_k = chunk_end;
+            }
+        }
+    } else if named_id == 0 {
+        let mut cur_k = first_i64;
+        let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
+        while cur_k < last_i64 {
+            if cur_k != first_i64 && thread.stop_requested() {
+                out.truncate(from);
+                return Some(());
+            }
+            let chunk_end = (cur_k + 1024).min(last_i64);
+            out.extend((cur_k..chunk_end).map(|k| {
+                let (bn, bd) = (cur_bn, cur_bd);
+                let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
+                cur_bn = en;
+                cur_bd = ed;
+                let num = i64::from(start) + (k & mask) * dir;
+                Hap::of_whole_parts(
+                    bn,
+                    bd,
+                    en,
+                    ed,
+                    Value::F64(num as f64),
+                    Locations::from_packed_copy(packed_loc),
+                    ContextKeys::default(),
+                )
+            }));
+            cur_k = chunk_end;
+        }
+    } else {
+        let packed_key = controls::builtin_spec_by_id(named_id).map(|spec| spec.packed_key);
+        let mut cur_k = first_i64;
+        let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
+        while cur_k < last_i64 {
+            if cur_k != first_i64 && thread.stop_requested() {
+                out.truncate(from);
+                return Some(());
+            }
+            let chunk_end = (cur_k + 1024).min(last_i64);
+            out.extend((cur_k..chunk_end).map(|k| {
+                let (bn, bd) = (cur_bn, cur_bd);
+                let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
+                cur_bn = en;
+                cur_bd = ed;
+                let num = i64::from(start) + (k & mask) * dir;
+                let val = if let Ok(iv) = i8::try_from(num) {
+                    Value::Object(OrderedMap::from_static_int(named_id, iv, false))
+                } else if let Some(pk) = packed_key {
+                    Value::Object(OrderedMap::from_single_packed(pk, Value::F64(num as f64)))
+                } else {
+                    Value::F64(num as f64)
+                };
+                Hap::of_whole_parts(
+                    bn,
+                    bd,
+                    en,
+                    ed,
+                    val,
+                    Locations::from_packed_copy(packed_loc),
+                    ContextKeys::default(),
+                )
+            }));
+            cur_k = chunk_end;
+        }
+    }
+    thread.note_accumulated(total);
+    thread.note_materialised(total);
+    Some(())
+}
+
 /// Emit `Node::IntRange { start, count, loc0, loc1, named_id, step_neg }`
 /// directly in ascending time order with zero per-step metadata tables.
 #[allow(clippy::too_many_arguments)]
@@ -1730,7 +1963,7 @@ pub(crate) fn query_int_range_onto(
             && let Some(packed_loc) = base_loc.as_packed_copy()
         {
             let mask = i64::from(count - 1);
-            out.reserve_exact(total);
+            crate::hap::reserve_haps(out, total);
             if named_id != 0 && min_v >= i64::from(i8::MIN) && max_v <= i64::from(i8::MAX) {
                 let mut cur_k = first_i64;
                 let base_start = i64::from(start);
@@ -1898,7 +2131,7 @@ pub(crate) fn query_int_range_onto(
             let first_i64 = first_k as i64;
             let last_i64 = last_k as i64;
             let mask = i64::from(count - 1);
-            out.reserve_exact(total);
+            crate::hap::reserve_haps(out, total);
             if named_id != 0 && min_v >= i64::from(i8::MIN) && max_v <= i64::from(i8::MAX) {
                 let mut cur_k = first_i64;
                 let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
@@ -2015,7 +2248,7 @@ pub(crate) fn query_int_range_onto(
             let first_i64 = first_k as i64;
             let last_i64 = last_k as i64;
             let count_i64 = i64::from(count);
-            out.reserve_exact(total);
+            crate::hap::reserve_haps(out, total);
             let mut cur_k = first_i64;
             let (mut cur_bn, mut cur_bd) = reduce_i64_u32(cur_k, count);
             let mut idx = cur_k.rem_euclid(count_i64);
@@ -2058,7 +2291,7 @@ pub(crate) fn query_int_range_onto(
 
     // General exact path for arbitrary `count`, fractional edges, or wide spans.
     let base_loc = make_loc();
-    out.reserve_exact(total);
+    crate::hap::reserve_haps(out, total);
     let mut k = first_k;
     let mut step_num = 0usize;
     while k < last_k {
@@ -2181,7 +2414,7 @@ fn try_query_iter_int_range_pow2_onto(
         out.truncate(from);
         return Some(true);
     }
-    out.reserve_exact(total_haps);
+    crate::hap::reserve_haps(out, total_haps);
     let stride = count / parts_u32;
     let mask = count - 1;
     let parts_i64 = i64::from(parts_u32);
@@ -2343,7 +2576,7 @@ fn try_query_iter_int_range_scaled_onto(
         out.truncate(from);
         return Some(true);
     }
-    out.reserve_exact(total_haps);
+    crate::hap::reserve_haps(out, total_haps);
     let stride = count / parts_u32;
     let parts_i64 = i64::from(parts_u32);
     let count_i64 = i64::from(count);
@@ -2551,7 +2784,7 @@ pub(crate) fn query_segment_signal_onto(
         } else {
             0
         };
-        out.reserve_exact(total);
+        crate::hap::reserve_haps(out, total);
         if steps.is_power_of_two() && steps.trailing_zeros() < 24 {
             let shift = steps.trailing_zeros();
             let inv_count = 1.0 / f64::from(steps);
@@ -2664,7 +2897,7 @@ pub(crate) fn query_segment_signal_onto(
     }
 
     // General path: arbitrary signal body, fractional query edges, or wide spans.
-    out.reserve_exact(total);
+    crate::hap::reserve_haps(out, total);
     let mut k = first_k;
     let mut step_num = 0usize;
     while k < last_k {
@@ -2973,11 +3206,12 @@ fn meet_steps_small(
                 let live = controls::live_slot(key.as_str());
                 let k = hf.keys.get();
                 if k.slider_binding != 0 || live.is_some_and(|s| k.live_controls[s] != 0) {
-                    let edit = hf.keys.edit();
+                    let mut edit = hf.keys.edit();
                     if let Some(s) = live {
                         edit.live_controls[s] = 0;
                     }
                     edit.slider_binding = 0;
+                    drop(edit);
                     hf.keys.trim();
                 }
             }
@@ -3499,11 +3733,12 @@ impl<'a> ValueSide<'a> {
             let slot = controls::live_slot(steps.key.as_str());
             let k = template.keys.get();
             if k.slider_binding != 0 || slot.is_some_and(|s| k.live_controls[s] != 0) {
-                let edit = template.keys.edit();
+                let mut edit = template.keys.edit();
                 if let Some(slot) = slot {
                     edit.live_controls[slot] = 0;
                 }
                 edit.slider_binding = 0;
+                drop(edit);
                 template.keys.trim();
             }
         }
@@ -3675,8 +3910,23 @@ fn query_run(
     state: &State,
     out: &mut Vec<Hap>,
 ) {
+    query_run_ordered(thread, base, meetings, state, out, false);
+}
+
+fn query_run_ordered(
+    thread: &QueryThread,
+    base: &Pattern,
+    meetings: &[RunMeeting],
+    state: &State,
+    out: &mut Vec<Hap>,
+    want_sorted: bool,
+) {
     let from = out.len();
-    base.answer_child_onto(thread, state, out);
+    if want_sorted {
+        base.answer_child_sorted_onto(thread, state, out);
+    } else {
+        base.answer_child_onto(thread, state, out);
+    }
     if out.len() == from || thread.stop_requested() {
         return;
     }
@@ -3692,7 +3942,7 @@ fn query_run(
             }
             Some(part) if part.within_one_cycle() => {
                 for meeting in meetings {
-                    if Meeting::in_place_run_meeting(hf, meeting, part, None) {
+                    if Meeting::in_place_run_meeting(hf, meeting, part, None, None) {
                         continue;
                     }
                     let constant = meeting.as_hap();
@@ -3714,7 +3964,9 @@ fn query_run(
     // Fast in-place path when every hap's active intersection lies within a
     // single cycle (true for all sub-cycle windows even when `whole` spans
     // multiple cycles): zero scratch buffer, zero Hap moves.
-    let single_cycle = out[from..].iter().all(|hf| hf.part().within_one_cycle())
+    let single_cycle = out[from..]
+        .iter()
+        .all(|hf| hf.is_uncut_whole_in_one_cycle() || hf.part().within_one_cycle())
         || out[from..].iter().all(|hf| {
             let met = hf.whole_or_part();
             match hf.part().intersection(&met) {
@@ -3724,22 +3976,34 @@ fn query_run(
         });
     if single_cycle {
         let mut stopped = false;
+        let mut changed_part = false;
         if let [meeting] = meetings {
             let mut cache = value::SharedWaveCache::default();
+            let mut loc_cache = locations::LocMergeCache::new();
             retain_from(out, from, |hf| {
                 if stopped {
                     return false;
                 }
+                let cur_part = hf.part();
                 let Some(part) = (match hf.whole() {
-                    None => (hf.part().begin <= hf.part().end).then_some(hf.part()),
-                    Some(whole) if whole == hf.part() => {
-                        (hf.part().begin <= hf.part().end).then_some(hf.part())
+                    None => (cur_part.begin <= cur_part.end).then_some(cur_part),
+                    Some(whole) if whole == cur_part => {
+                        (cur_part.begin <= cur_part.end).then_some(cur_part)
                     }
-                    Some(whole) => hf.part().intersection(&whole),
+                    Some(whole) => cur_part.intersection(&whole),
                 }) else {
                     return false;
                 };
-                if !Meeting::in_place_run_meeting(hf, meeting, part, Some(&mut cache)) {
+                if part != cur_part {
+                    changed_part = true;
+                }
+                if !Meeting::in_place_run_meeting(
+                    hf,
+                    meeting,
+                    part,
+                    Some(&mut cache),
+                    Some(&mut loc_cache),
+                ) {
                     let constant = meeting.as_hap();
                     let apply = meeting.combine();
                     *hf = applied_hap(hf, &constant, hf.whole(), part, &apply, meeting.flow());
@@ -3756,26 +4020,40 @@ fn query_run(
             });
             if stopped {
                 out.truncate(from);
+            } else if want_sorted && changed_part {
+                crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
             }
             return;
         }
         if meetings.len() == 2 {
             let mut caches: [value::SharedWaveCache; 2] = Default::default();
+            let mut loc_caches: [locations::LocMergeCache; 2] =
+                [const { locations::LocMergeCache::new() }; 2];
             retain_from(out, from, |hf| {
                 if stopped {
                     return false;
                 }
+                let cur_part = hf.part();
                 let Some(part) = (match hf.whole() {
-                    None => (hf.part().begin <= hf.part().end).then_some(hf.part()),
-                    Some(whole) if whole == hf.part() => {
-                        (hf.part().begin <= hf.part().end).then_some(hf.part())
+                    None => (cur_part.begin <= cur_part.end).then_some(cur_part),
+                    Some(whole) if whole == cur_part => {
+                        (cur_part.begin <= cur_part.end).then_some(cur_part)
                     }
-                    Some(whole) => hf.part().intersection(&whole),
+                    Some(whole) => cur_part.intersection(&whole),
                 }) else {
                     return false;
                 };
+                if part != cur_part {
+                    changed_part = true;
+                }
                 for (m_idx, meeting) in meetings.iter().enumerate() {
-                    if Meeting::in_place_run_meeting(hf, meeting, part, caches.get_mut(m_idx)) {
+                    if Meeting::in_place_run_meeting(
+                        hf,
+                        meeting,
+                        part,
+                        caches.get_mut(m_idx),
+                        loc_caches.get_mut(m_idx),
+                    ) {
                         continue;
                     }
                     let constant = meeting.as_hap();
@@ -3794,25 +4072,39 @@ fn query_run(
             });
             if stopped {
                 out.truncate(from);
+            } else if want_sorted && changed_part {
+                crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
             }
             return;
         }
         let mut caches: [value::SharedWaveCache; 4] = Default::default();
+        let mut loc_caches: [locations::LocMergeCache; 4] =
+            [const { locations::LocMergeCache::new() }; 4];
         retain_from(out, from, |hf| {
             if stopped {
                 return false;
             }
+            let cur_part = hf.part();
             let Some(part) = (match hf.whole() {
-                None => (hf.part().begin <= hf.part().end).then_some(hf.part()),
-                Some(whole) if whole == hf.part() => {
-                    (hf.part().begin <= hf.part().end).then_some(hf.part())
+                None => (cur_part.begin <= cur_part.end).then_some(cur_part),
+                Some(whole) if whole == cur_part => {
+                    (cur_part.begin <= cur_part.end).then_some(cur_part)
                 }
-                Some(whole) => hf.part().intersection(&whole),
+                Some(whole) => cur_part.intersection(&whole),
             }) else {
                 return false;
             };
+            if part != cur_part {
+                changed_part = true;
+            }
             for (m_idx, meeting) in meetings.iter().enumerate() {
-                if Meeting::in_place_run_meeting(hf, meeting, part, caches.get_mut(m_idx)) {
+                if Meeting::in_place_run_meeting(
+                    hf,
+                    meeting,
+                    part,
+                    caches.get_mut(m_idx),
+                    loc_caches.get_mut(m_idx),
+                ) {
                     continue;
                 }
                 let constant = meeting.as_hap();
@@ -3831,6 +4123,8 @@ fn query_run(
         });
         if stopped {
             out.truncate(from);
+        } else if want_sorted && changed_part {
+            crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
         }
         return;
     }
@@ -3841,6 +4135,8 @@ fn query_run(
         let hf = out.pop().expect("single hap");
         if !meeting.meet(thread, hf, None, out) {
             out.truncate(from);
+        } else if want_sorted {
+            crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
         }
         return;
     }
@@ -3849,6 +4145,7 @@ fn query_run(
             haps.extend(out.drain(from..));
             out.reserve(haps.len());
             let mut cache = value::SharedWaveCache::default();
+            let mut loc_cache = locations::LocMergeCache::new();
             for mut hf in haps.drain(..) {
                 let met = hf.whole_or_part();
                 if !met.within_one_cycle() {
@@ -3860,7 +4157,13 @@ fn query_run(
                 let Some(part) = hf.part().intersection(&met) else {
                     continue;
                 };
-                if !Meeting::in_place_run_meeting(&mut hf, meeting, part, Some(&mut cache)) {
+                if !Meeting::in_place_run_meeting(
+                    &mut hf,
+                    meeting,
+                    part,
+                    Some(&mut cache),
+                    Some(&mut loc_cache),
+                ) {
                     let constant = meeting.as_hap();
                     let apply = meeting.combine();
                     hf = applied_hap(&hf, &constant, hf.whole(), part, &apply, meeting.flow());
@@ -3876,6 +4179,8 @@ fn query_run(
         });
         if answered.is_none() {
             out.truncate(from);
+        } else if want_sorted {
+            crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
         }
         return;
     }
@@ -3883,6 +4188,7 @@ fn query_run(
                               part: TimeSpan,
                               use_cache: bool,
                               caches: &mut [value::SharedWaveCache],
+                              loc_caches: &mut [locations::LocMergeCache],
                               out: &mut Vec<Hap>|
      -> bool {
         for (m_idx, meeting) in meetings.iter().enumerate() {
@@ -3891,7 +4197,12 @@ fn query_run(
             } else {
                 None
             };
-            if Meeting::in_place_run_meeting(&mut hf, meeting, part, cache) {
+            let lc = if use_cache {
+                loc_caches.get_mut(m_idx)
+            } else {
+                None
+            };
+            if Meeting::in_place_run_meeting(&mut hf, meeting, part, cache, lc) {
                 continue;
             }
             let constant = meeting.as_hap();
@@ -3909,14 +4220,21 @@ fn query_run(
         let use_cache = haps.len() > 1;
         let mut caches2: [value::SharedWaveCache; 2];
         let mut caches4: [value::SharedWaveCache; 4];
-        let caches: &mut [value::SharedWaveCache] = if !use_cache {
-            &mut []
+        let mut lcs2: [locations::LocMergeCache; 2];
+        let mut lcs4: [locations::LocMergeCache; 4];
+        let (caches, loc_caches): (
+            &mut [value::SharedWaveCache],
+            &mut [locations::LocMergeCache],
+        ) = if !use_cache {
+            (&mut [], &mut [])
         } else if meetings.len() <= 2 {
             caches2 = Default::default();
-            &mut caches2
+            lcs2 = [const { locations::LocMergeCache::new() }; 2];
+            (&mut caches2, &mut lcs2)
         } else {
             caches4 = Default::default();
-            &mut caches4
+            lcs4 = [const { locations::LocMergeCache::new() }; 4];
+            (&mut caches4, &mut lcs4)
         };
         for hf in haps.drain(..) {
             let met = hf.whole_or_part();
@@ -3953,7 +4271,7 @@ fn query_run(
                     continue;
                 }
                 if overlap.within_one_cycle() {
-                    if !apply_all_on_piece(hf, overlap, use_cache, caches, out) {
+                    if !apply_all_on_piece(hf, overlap, use_cache, caches, loc_caches, out) {
                         return None;
                     }
                     continue;
@@ -3969,7 +4287,7 @@ fn query_run(
                     } else {
                         src.as_ref().expect("hap present").clone()
                     };
-                    if !apply_all_on_piece(piece_hap, part, use_cache, caches, out) {
+                    if !apply_all_on_piece(piece_hap, part, use_cache, caches, loc_caches, out) {
                         stopped = true;
                     }
                 });
@@ -3979,7 +4297,7 @@ fn query_run(
                 continue;
             }
             if met.within_one_cycle() {
-                if !apply_all_on_piece(hf, overlap, use_cache, caches, out) {
+                if !apply_all_on_piece(hf, overlap, use_cache, caches, loc_caches, out) {
                     return None;
                 }
                 continue;
@@ -4010,6 +4328,8 @@ fn query_run(
     });
     if answered.is_none() {
         out.truncate(from);
+    } else if want_sorted {
+        crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
     }
 }
 
@@ -4217,6 +4537,16 @@ impl Pattern {
         state: &State,
         out: &mut Vec<Hap>,
     ) -> bool {
+        self.try_query_wave_chain_onto_ordered(thread, state, out, false)
+    }
+
+    pub(crate) fn try_query_wave_chain_onto_ordered(
+        &self,
+        thread: &QueryThread,
+        state: &State,
+        out: &mut Vec<Hap>,
+        want_sorted: bool,
+    ) -> bool {
         const MAX_WAVES: usize = 8;
         #[derive(Clone, Copy)]
         enum QuickWave<'a> {
@@ -4251,7 +4581,7 @@ impl Pattern {
         let mut count = 0usize;
         let mut base = self;
         loop {
-            if count > 0 && (base.has_runtime_settings() || base.is_volatile()) {
+            if count > 0 && (base.is_volatile() || !base.same_or_no_runtime(thread)) {
                 break;
             }
             match base.node_kind() {
@@ -4337,7 +4667,11 @@ impl Pattern {
             .iter()
             .any(|w| w.is_some_and(QuickWave::is_step));
         let from = out.len();
-        base.answer_child_onto(thread, state, out);
+        if want_sorted {
+            base.answer_child_sorted_onto(thread, state, out);
+        } else {
+            base.answer_child_onto(thread, state, out);
+        }
         if thread.stop_requested() {
             out.truncate(from);
             return true;
@@ -4361,13 +4695,14 @@ impl Pattern {
                     }
                 }
                 if clear_slot {
-                    let edit = hap.keys.edit();
+                    let mut edit = hap.keys.edit();
                     for w in waves {
                         if let Some(s) = controls::live_slot(w.expect("wave").key().as_str()) {
                             edit.live_controls[s] = 0;
                         }
                     }
                     edit.slider_binding = 0;
+                    drop(edit);
                     hap.keys.trim();
                 }
             }
@@ -4415,6 +4750,7 @@ impl Pattern {
             hap.set_part(part);
             return true;
         }
+        let mut changed_part = false;
         let can_apply_all = out[from..].iter_mut().all(|hap| {
             if hap.pick_lookup().is_some()
                 || !hap.part().within_one_cycle()
@@ -4423,20 +4759,24 @@ impl Pattern {
             {
                 return false;
             }
+            let cur_part = hap.part();
             let part = match hap.whole() {
-                None => (hap.part().begin <= hap.part().end).then_some(hap.part()),
-                Some(whole) if whole == hap.part() => {
-                    (hap.part().begin <= hap.part().end).then_some(hap.part())
+                None => (cur_part.begin <= cur_part.end).then_some(cur_part),
+                Some(whole) if whole == cur_part => {
+                    (cur_part.begin <= cur_part.end).then_some(cur_part)
                 }
-                Some(whole) => hap.part().intersection(&whole),
+                Some(whole) => cur_part.intersection(&whole),
             };
             let Some(part) = part else {
                 return false;
             };
-            if has_step && (hap.part().begin >= hap.part().end || part != hap.part()) {
+            if has_step && (cur_part.begin >= cur_part.end || part != cur_part) {
                 return false;
             }
-            hap.set_part(part);
+            if part != cur_part {
+                hap.set_part(part);
+                changed_part = true;
+            }
             true
         });
         if !can_apply_all {
@@ -4532,6 +4872,7 @@ impl Pattern {
         if count <= value::StepPatch::MAX_KEYS {
             let mut unique_keys: [&Key; value::StepPatch::MAX_KEYS] =
                 [first.key(); value::StepPatch::MAX_KEYS];
+            let mut unique_key_ids = [0u16; value::StepPatch::MAX_KEYS];
             let mut key_slot = [0u8; value::StepPatch::MAX_KEYS];
             let mut n_unique = 0usize;
             for i in 0..count {
@@ -4540,14 +4881,220 @@ impl Pattern {
                     key_slot[i] = pos as u8;
                 } else {
                     unique_keys[n_unique] = key;
+                    unique_key_ids[n_unique] = controls::builtin_id_of_name(key.as_str());
                     key_slot[i] = n_unique as u8;
                     n_unique += 1;
                 }
             }
+            let all_builtin_ids = unique_key_ids[..n_unique].iter().all(|&id| id != 0);
             let max_slots = value::StepPatch::MAX_VALUES / n_unique;
             if max_slots >= 2 {
                 let total = out.len() - from;
                 let mut chunk_base = 0usize;
+                // O(N) streaming fast path for homogeneous single-base runs (e.g.
+                // `Seq(L=1)` under `.lpf(sine...)`): compares only against the
+                // immediately preceding hap's spans (chords are adjacent) and
+                // builds `StepPatch`es via pre-resolved `key_ids` with zero
+                // quadratic timestamp searches or bitmask scans.
+                if all_builtin_ids
+                    && let Some((stream_base, stream_row0, stream_layer0, stream_uniform)) =
+                        (match &out[from].value {
+                            Value::Object(m) => m.step_base(),
+                            _ => None,
+                        })
+                {
+                    let mut slot_nums = [[0.0f64; value::StepPatch::MAX_KEYS]; 16];
+                    let mut hap_rows = [0u32; 64];
+                    let mut hap_layers = [0u16; 64];
+                    let mut hap_slots = [0u8; 64];
+                    let mut batch_start = 0usize;
+                    let mut n_slots = 0usize;
+                    let mut m_len = 0usize;
+                    let mut prev_met = TimeSpan::new(Fraction::ZERO, Fraction::ZERO);
+                    let mut prev_part = TimeSpan::new(Fraction::ZERO, Fraction::ZERO);
+                    let mut flush_ok = true;
+                    let flush_batch = |out: &mut [Hap],
+                                       batch_start: usize,
+                                       m_len: usize,
+                                       n_slots: usize,
+                                       base: &value::PatchedBase,
+                                       rows: &[u32],
+                                       layers: &[u16],
+                                       slots: &[u8],
+                                       slot_nums: &[[f64; value::StepPatch::MAX_KEYS]]|
+                     -> bool {
+                        if m_len == 0 {
+                            return true;
+                        }
+                        if n_slots == 1 {
+                            let Some(patched) = value::Patched::new_single_slot(
+                                base.clone(),
+                                rows[0],
+                                layers[0],
+                                &unique_keys[..n_unique],
+                                &slot_nums[0][..n_unique],
+                            ) else {
+                                return false;
+                            };
+                            for k in 0..m_len {
+                                let hap = &mut out[batch_start + k];
+                                if has_step {
+                                    for wave in &waves[..count] {
+                                        if wave.expect("wave present").is_step() {
+                                            fused::note(fused::Hit::StepOne);
+                                        }
+                                    }
+                                }
+                                clear_live_keys(hap, &waves[..count]);
+                                if let Value::Object(controls) = &mut hap.value {
+                                    controls.set_patched(&patched, rows[k], layers[k]);
+                                }
+                            }
+                            return true;
+                        }
+                        let Some(mut built) = value::StepPatch::new_for_row_ids(
+                            base.clone(),
+                            rows[0],
+                            layers[0],
+                            &unique_key_ids[..n_unique],
+                            &unique_keys[..n_unique],
+                            true,
+                            n_slots * n_unique,
+                        ) else {
+                            return false;
+                        };
+                        for (s, nums) in slot_nums[..n_slots].iter().enumerate() {
+                            built.set_slot(s, &nums[..n_unique]);
+                        }
+                        let sp = built.finish();
+                        for k in 0..m_len {
+                            let hap = &mut out[batch_start + k];
+                            if has_step {
+                                for wave in &waves[..count] {
+                                    if wave.expect("wave present").is_step() {
+                                        fused::note(fused::Hit::StepOne);
+                                    }
+                                }
+                            }
+                            clear_live_keys(hap, &waves[..count]);
+                            if let Value::Object(controls) = &mut hap.value {
+                                controls.set_step_patch(
+                                    &sp,
+                                    rows[k],
+                                    layers[k],
+                                    usize::from(slots[k]),
+                                );
+                            }
+                        }
+                        true
+                    };
+                    let mut pos = 0usize;
+                    while pos < total {
+                        let hap = &out[from + pos];
+                        let (row, layer_idx) = if pos == 0 {
+                            (stream_row0, stream_layer0)
+                        } else {
+                            let Value::Object(m) = &hap.value else {
+                                break;
+                            };
+                            let Some((r, l)) = m.matches_step_base(&stream_base) else {
+                                break;
+                            };
+                            if !stream_uniform && r != stream_row0 {
+                                break;
+                            }
+                            (r, l)
+                        };
+                        let met = hap.whole_or_part();
+                        let part = hap.part();
+                        let same_as_prev = m_len > 0 && met == prev_met && part == prev_part;
+                        if (!same_as_prev && n_slots == max_slots) || m_len == 64 {
+                            if !flush_batch(
+                                &mut out[from..],
+                                batch_start,
+                                m_len,
+                                n_slots,
+                                &stream_base,
+                                &hap_rows,
+                                &hap_layers,
+                                &hap_slots,
+                                &slot_nums,
+                            ) {
+                                flush_ok = false;
+                                break;
+                            }
+                            batch_start = pos;
+                            n_slots = 0;
+                            m_len = 0;
+                        }
+                        let s_idx = if m_len > 0 && met == prev_met && part == prev_part {
+                            n_slots - 1
+                        } else {
+                            let mut vals = [0.0f64; value::StepPatch::MAX_KEYS];
+                            for i in 0..count {
+                                let Some(num) = waves[i].expect("wave present").sample(
+                                    met,
+                                    part,
+                                    &state.controls,
+                                ) else {
+                                    out.truncate(from);
+                                    return false;
+                                };
+                                vals[usize::from(key_slot[i])] = num;
+                            }
+                            let idx = n_slots;
+                            slot_nums[idx] = vals;
+                            n_slots += 1;
+                            prev_met = met;
+                            prev_part = part;
+                            idx
+                        };
+                        hap_rows[m_len] = row;
+                        hap_layers[m_len] = layer_idx;
+                        hap_slots[m_len] = s_idx as u8;
+                        m_len += 1;
+                        pos += 1;
+                    }
+                    if flush_ok {
+                        if pos == total
+                            && flush_batch(
+                                &mut out[from..],
+                                batch_start,
+                                m_len,
+                                n_slots,
+                                &stream_base,
+                                &hap_rows,
+                                &hap_layers,
+                                &hap_slots,
+                                &slot_nums,
+                            )
+                        {
+                            if want_sorted && changed_part {
+                                crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+                            }
+                            return true;
+                        }
+                        if m_len > 0
+                            && flush_batch(
+                                &mut out[from..],
+                                batch_start,
+                                m_len,
+                                n_slots,
+                                &stream_base,
+                                &hap_rows,
+                                &hap_layers,
+                                &hap_slots,
+                                &slot_nums,
+                            )
+                        {
+                            chunk_base = pos;
+                        } else {
+                            chunk_base = batch_start;
+                        }
+                    } else {
+                        chunk_base = batch_start;
+                    }
+                }
                 while chunk_base < total {
                     let chunk_len = (total - chunk_base).min(64);
                     let full_mask = if chunk_len == 64 {
@@ -4581,6 +5128,8 @@ impl Pattern {
                         };
                         let mut n_slots = 0usize;
                         let mut m_len = 0usize;
+                        let mut last_slot_met = TimeSpan::new(Fraction::ZERO, Fraction::ZERO);
+                        let mut last_slot_part = TimeSpan::new(Fraction::ZERO, Fraction::ZERO);
                         let handled = done_mask | skip_mask;
                         for j in start..chunk_len {
                             if handled & (1u64 << j) != 0 {
@@ -4603,47 +5152,55 @@ impl Pattern {
                             };
                             let met = hap.whole_or_part();
                             let part = hap.part();
-                            let s_idx = if let Some(existing) =
-                                slot_hap[..n_slots].iter().position(|&rep| {
-                                    let rh = &out[from + chunk_base + usize::from(rep)];
-                                    rh.whole_or_part() == met && rh.part() == part
-                                }) {
-                                existing
-                            } else if n_slots < max_slots {
-                                let vals = if let Some(cached) =
-                                    shared_hap[..n_shared].iter().position(|&rep| {
+                            let s_idx =
+                                if n_slots > 0 && last_slot_met == met && last_slot_part == part {
+                                    n_slots - 1
+                                } else if let Some(existing) =
+                                    slot_hap[..n_slots].iter().position(|&rep| {
                                         let rh = &out[from + chunk_base + usize::from(rep)];
                                         rh.whole_or_part() == met && rh.part() == part
-                                    }) {
-                                    shared_nums[cached]
+                                    })
+                                {
+                                    existing
+                                } else if n_slots < max_slots {
+                                    let vals = if let Some(cached) =
+                                        shared_hap[..n_shared].iter().position(|&rep| {
+                                            let rh = &out[from + chunk_base + usize::from(rep)];
+                                            rh.whole_or_part() == met && rh.part() == part
+                                        }) {
+                                        shared_nums[cached]
+                                    } else {
+                                        let mut vals = [0.0f64; value::StepPatch::MAX_KEYS];
+                                        for i in 0..count {
+                                            let Some(num) = waves[i].expect("wave present").sample(
+                                                met,
+                                                part,
+                                                &state.controls,
+                                            ) else {
+                                                out.truncate(from);
+                                                return false;
+                                            };
+                                            vals[usize::from(key_slot[i])] = num;
+                                        }
+                                        if n_shared < 16 {
+                                            shared_hap[n_shared] = j as u8;
+                                            shared_nums[n_shared] = vals;
+                                            n_shared += 1;
+                                        }
+                                        vals
+                                    };
+                                    let idx = n_slots;
+                                    slot_hap[idx] = j as u8;
+                                    slot_nums[idx] = vals;
+                                    last_slot_met = met;
+                                    last_slot_part = part;
+                                    n_slots += 1;
+                                    idx
+                                } else if want_sorted && part.begin > last_slot_part.begin {
+                                    break;
                                 } else {
-                                    let mut vals = [0.0f64; value::StepPatch::MAX_KEYS];
-                                    for i in 0..count {
-                                        let Some(num) = waves[i].expect("wave present").sample(
-                                            met,
-                                            part,
-                                            &state.controls,
-                                        ) else {
-                                            out.truncate(from);
-                                            return false;
-                                        };
-                                        vals[usize::from(key_slot[i])] = num;
-                                    }
-                                    if n_shared < 16 {
-                                        shared_hap[n_shared] = j as u8;
-                                        shared_nums[n_shared] = vals;
-                                        n_shared += 1;
-                                    }
-                                    vals
+                                    continue;
                                 };
-                                let idx = n_slots;
-                                slot_hap[idx] = j as u8;
-                                slot_nums[idx] = vals;
-                                n_slots += 1;
-                                idx
-                            } else {
-                                continue;
-                            };
                             hap_idx[m_len] = j as u8;
                             hap_rows[m_len] = row;
                             hap_layers[m_len] = layer_idx;
@@ -4708,14 +5265,27 @@ impl Pattern {
                             }
                             continue;
                         }
-                        let Some(mut built) = value::StepPatch::new_for_row(
-                            base,
-                            first_row,
-                            first_layer,
-                            &unique_keys[..n_unique],
-                            true,
-                            n_slots * n_unique,
-                        ) else {
+                        let built_opt = if all_builtin_ids {
+                            value::StepPatch::new_for_row_ids(
+                                base,
+                                first_row,
+                                first_layer,
+                                &unique_key_ids[..n_unique],
+                                &unique_keys[..n_unique],
+                                true,
+                                n_slots * n_unique,
+                            )
+                        } else {
+                            value::StepPatch::new_for_row(
+                                base,
+                                first_row,
+                                first_layer,
+                                &unique_keys[..n_unique],
+                                true,
+                                n_slots * n_unique,
+                            )
+                        };
+                        let Some(mut built) = built_opt else {
                             for &j in &hap_idx[..m_len] {
                                 skip_mask |= 1u64 << j;
                             }
@@ -4756,12 +5326,18 @@ impl Pattern {
                     }
                     chunk_base += chunk_len;
                 }
+                if want_sorted && changed_part {
+                    crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+                }
                 return true;
             }
         }
         if !apply_fallback_slice(&mut out[from..], None) {
             out.truncate(from);
             return false;
+        }
+        if want_sorted && changed_part {
+            crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
         }
         true
     }
@@ -5008,7 +5584,7 @@ impl Pattern {
                     }
                 }
                 if clear_slot {
-                    let edit = template.keys.edit();
+                    let mut edit = template.keys.edit();
                     let mut m = wave_live_mask;
                     while m != 0 {
                         let s = m.trailing_zeros() as usize;
@@ -5016,6 +5592,7 @@ impl Pattern {
                         edit.live_controls[s] = 0;
                     }
                     edit.slider_binding = 0;
+                    drop(edit);
                     template.keys.trim();
                 }
             }
@@ -5535,11 +6112,12 @@ impl Pattern {
                             if k.slider_binding != 0
                                 || slot.is_some_and(|s| k.live_controls[s] != 0)
                             {
-                                let edit = template.keys.edit();
+                                let mut edit = template.keys.edit();
                                 if let Some(slot) = slot {
                                     edit.live_controls[slot] = 0;
                                 }
                                 edit.slider_binding = 0;
+                                drop(edit);
                                 template.keys.trim();
                             }
                         }
@@ -5865,15 +6443,15 @@ impl Pattern {
         with_list(|functions| {
             self.answer_child_onto(thread, &state.set_span(all), functions);
             let n_funcs = functions.len();
-            // Stack fast path for <= 32 function haps: zero heap allocations for
+            // Stack fast path for <= 128 function haps: zero heap allocations for
             // `by_begin`, `latest_end`, and `meeting`.
-            let mut small_by_begin = [0usize; 32];
-            let mut small_latest_end = [Fraction::ZERO; 32];
-            let mut small_meeting = [0usize; 32];
+            let mut small_by_begin = [0usize; 128];
+            let mut small_latest_end = [Fraction::ZERO; 128];
+            let mut small_meeting = [0usize; 128];
             let heap_by_begin;
             let mut heap_latest_end = Vec::new();
             let mut heap_meeting = Vec::new();
-            let (by_begin, latest_end): (&[usize], &[Fraction]) = if n_funcs <= 32 {
+            let (by_begin, latest_end): (&[usize], &[Fraction]) = if n_funcs <= 128 {
                 for (i, slot) in small_by_begin[..n_funcs].iter_mut().enumerate() {
                     *slot = i;
                 }
@@ -5903,13 +6481,21 @@ impl Pattern {
             };
             let from = out.len();
             out.reserve(values.len());
+            let is_keep_if = flow == LookupFlow::Left
+                && match apply {
+                    Combine::Composed(compose::ComposeOp::KeepIf) => true,
+                    Combine::With(closure) => compose::is_keep_if(closure),
+                    _ => false,
+                };
+            let mut loc_cache = locations::LocMergeCache::new();
+            let mut loc_cache_ctx: Option<Locations> = None;
             for hv in values {
                 let span = asked(hv);
                 let first = latest_end.partition_point(|end| *end <= span.begin);
                 let after =
                     by_begin.partition_point(|index| functions[*index].part().begin < span.end);
                 let range = by_begin.get(first..after).unwrap_or_default();
-                let met_indices: &[usize] = if range.len() <= 32 {
+                let met_indices: &[usize] = if range.len() <= 128 {
                     let mut m_len = 0usize;
                     for &index in range {
                         if functions[index].part().end > span.begin {
@@ -5930,16 +6516,44 @@ impl Pattern {
                     heap_meeting.sort_unstable();
                     &heap_meeting
                 };
+                if met_indices.is_empty() {
+                    continue;
+                }
+                if !hv.context.is_empty() && loc_cache_ctx.as_ref() != Some(&hv.context) {
+                    loc_cache.clear();
+                    loc_cache_ctx = Some(hv.context.clone());
+                }
+                let fast_keep = is_keep_if && hv.keys.is_empty() && hv.value.js_truthy();
                 for &index in met_indices {
                     let hf = &functions[index];
                     // The part of the function hap, as the query of the whole
-                    // cuts it, then where the two haps meet.
+                    // cuts it, then where the two haps meet (`span == hv.part()`).
                     let cut =
                         TimeSpan::new(hf.part().begin.max(span.begin), hf.part().end.min(span.end));
-                    let Some(part) = cut.intersection(&hv.part()) else {
+                    if cut.begin > cut.end {
                         continue;
+                    }
+                    let hap = if fast_keep {
+                        let mut context = hf.context.clone();
+                        if !hv.context.is_empty() {
+                            loc_cache.prepend_into(&hv.context, &mut context);
+                        }
+                        Hap::from_parts(hv.whole(), cut, hf.value.clone(), context, hf.keys.clone())
+                    } else {
+                        let mut context = hf.context.clone();
+                        if !hv.context.is_empty() {
+                            loc_cache.prepend_into(&hv.context, &mut context);
+                        }
+                        let met = Meeting::of(hf, hv, apply, flow);
+                        let keys = ContextKeys::merge_with(
+                            &hf.keys,
+                            &hv.keys,
+                            met.live_controls,
+                            met.slider_binding,
+                            met.pick_lookup,
+                        );
+                        Hap::from_parts(hv.whole(), cut, met.value, context, keys)
                     };
-                    let hap = applied_hap(hf, hv, hv.whole(), part, apply, flow);
                     if thread.stop_requested() || !thread.push_budgeted(out, from, hap) {
                         out.truncate(from);
                         return;
@@ -6053,7 +6667,7 @@ impl Pattern {
         state: &State,
         out: &mut Vec<Hap>,
     ) {
-        if !self.has_runtime_settings() && !self.is_volatile() {
+        if !self.is_volatile() && self.same_or_no_runtime(thread) {
             self.query_plain_child_onto(thread, state, out);
         } else {
             self.answer_child_slow_onto(thread, state, out);
@@ -6134,6 +6748,943 @@ impl Pattern {
         }
     }
 
+    /// Returns `true` when `self` does not bind a different `RuntimeSettings`
+    /// than the one already active on `thread`.
+    #[inline(always)]
+    pub(crate) fn same_or_no_runtime(&self, thread: &QueryThread) -> bool {
+        match self.runtime_settings() {
+            None => true,
+            Some(settings) => thread.current_runtime.get() == settings.ptr_id(),
+        }
+    }
+
+    /// Recursive child query requesting sorted (`Order::Sorted`) emission.
+    /// Propagates sorted fast paths through `UiVisual`, `Pick(Restart|Reset)`,
+    /// `Degrade`, `SplitQueries`, `Fast`/`FastSmall`, `Stack`, `StackPure`,
+    /// `AppWave`, `SlowCatPrime`, and `Sequence` so inner sequences use direct
+    /// sorted emission and batch refcounts.
+    #[inline(never)]
+    pub(crate) fn answer_child_sorted_onto(
+        &self,
+        thread: &QueryThread,
+        state: &State,
+        out: &mut Vec<Hap>,
+    ) {
+        if self.is_volatile() || !self.same_or_no_runtime(thread) {
+            self.answer_child_sorted_slow_onto(thread, state, out);
+            return;
+        }
+        self.query_plain_child_sorted_onto(thread, state, out);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn answer_child_sorted_slow_onto(
+        &self,
+        thread: &QueryThread,
+        state: &State,
+        out: &mut Vec<Hap>,
+    ) {
+        if self.is_volatile() {
+            note_uncacheable();
+        }
+        match self.runtime_settings() {
+            Some(settings) => {
+                if thread.current_runtime.get() == settings.ptr_id() {
+                    self.query_plain_child_sorted_onto(thread, state, out);
+                } else {
+                    note_uncacheable();
+                    let _scope = settings.bind();
+                    self.query_with_bound_runtime(
+                        thread,
+                        state,
+                        Some(settings),
+                        false,
+                        table::Order::Sorted,
+                        out,
+                    );
+                }
+            }
+            None => self.query_plain_child_sorted_onto(thread, state, out),
+        }
+    }
+}
+
+/// Shared sorted query driver for `Node::SplitQueries` and `Node::SplitQueriesBoxed`.
+/// Bypasses cycle splitting when `pat` provably preserves cycle splits, coalesces
+/// contiguous identical-child integer cycles inside `SlowCatPrime` / `SlowCatPrimePure`
+/// (such as `.every(n, ...)`), and otherwise splits cycle-by-cycle while tracking
+/// sortedness so already-ordered pieces avoid a post-sort pass.
+#[inline(never)]
+fn query_split_queries_sorted_onto(
+    thread: &QueryThread,
+    pat: &Pattern,
+    state: &State,
+    from: usize,
+    out: &mut Vec<Hap>,
+) -> bool {
+    if state.span.within_one_cycle() {
+        pat.answer_child_sorted_onto(thread, state, out);
+        return true;
+    }
+    if state.span.begin >= state.span.end {
+        return false;
+    }
+    let Some(cycles) = state.span.cycle_count() else {
+        refuse(QueryLimit::QuerySpan {
+            cycles: MAX_QUERY_SPAN_CYCLES,
+        });
+        return true;
+    };
+    if cycles > MAX_QUERY_SPAN_CYCLES {
+        refuse(QueryLimit::QuerySpan {
+            cycles: MAX_QUERY_SPAN_CYCLES,
+        });
+        return true;
+    }
+    if pat.is_pure() && pat.preserves_cycle_splits(0) {
+        pat.answer_child_sorted_onto(thread, state, out);
+        return true;
+    }
+    if pat.is_discrete() && pat.is_cacheable() && pat.span_read() == purity::SpanRead::No {
+        pat.answer_child_sorted_onto(thread, state, out);
+        if thread.stop_requested() || thread.error_pending() {
+            out.truncate(from);
+            return true;
+        }
+        if out[from..].iter().all(|h| {
+            let p = h.part();
+            p.begin < p.end && p.within_one_cycle()
+        }) {
+            return true;
+        }
+        out.truncate(from);
+    }
+    let mut cur = state.span.begin;
+    let mut prev_max_end: Option<Fraction> = None;
+    let mut globally_sorted = true;
+    match pat.node_kind() {
+        Node::SlowCatPrime(pats) if !pats.is_empty() => {
+            let n = pats.len() as i128;
+            while cur < state.span.end {
+                let idx = cur.floor().numer().rem_euclid(n) as usize;
+                let child = &pats[idx];
+                let mut next = cur.next_sam().min(state.span.end);
+                if cur.denom() == 1
+                    && next < state.span.end
+                    && child.is_pure()
+                    && child.preserves_cycle_splits(0)
+                {
+                    while next < state.span.end {
+                        let cand_end = next.next_sam();
+                        if cand_end > state.span.end {
+                            break;
+                        }
+                        let next_idx = next.floor().numer().rem_euclid(n) as usize;
+                        let other = &pats[next_idx];
+                        let same_extras = match (&child.extras, &other.extras) {
+                            (None, None) => true,
+                            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                            _ => false,
+                        };
+                        if !Arc::ptr_eq(&child.node, &other.node)
+                            || !same_extras
+                            || child.node_flags() != other.node_flags()
+                        {
+                            break;
+                        }
+                        next = cand_end;
+                    }
+                }
+                let piece = TimeSpan::new(cur, next);
+                let before = out.len();
+                child.answer_child_sorted_onto(thread, &state.set_span(piece), out);
+                let count = out.len() - from;
+                if thread.stop_requested() || !thread.charge(count) {
+                    out.truncate(from);
+                    return true;
+                }
+                thread.note_accumulated(count);
+                if globally_sorted && out.len() > before {
+                    if let Some(prev) = prev_max_end
+                        && out[before].part().begin < prev
+                    {
+                        globally_sorted = false;
+                    }
+                    let mut max_end = prev_max_end.unwrap_or(piece.begin);
+                    for h in &out[before..] {
+                        let pe = h.part().end;
+                        if pe > max_end {
+                            max_end = pe;
+                        }
+                    }
+                    prev_max_end = Some(max_end);
+                }
+                cur = next;
+            }
+        }
+        Node::SlowCatPrimePure(cells) if !cells.is_empty() => {
+            let n = cells.len() as i128;
+            while cur < state.span.end {
+                let idx = cur.floor().numer().rem_euclid(n) as usize;
+                let cell = &cells[idx];
+                let mut next = cur.next_sam().min(state.span.end);
+                if cur.denom() == 1
+                    && next < state.span.end
+                    && (matches!(cell.kind, Node::Silence) || cell_preserves_cycle_splits(cell, 0))
+                {
+                    while next < state.span.end {
+                        let cand_end = next.next_sam();
+                        if cand_end > state.span.end {
+                            break;
+                        }
+                        let next_idx = next.floor().numer().rem_euclid(n) as usize;
+                        if !Arc::ptr_eq(cell, &cells[next_idx]) {
+                            break;
+                        }
+                        next = cand_end;
+                    }
+                }
+                let piece = TimeSpan::new(cur, next);
+                if !matches!(cell.kind, Node::Silence) {
+                    let before = out.len();
+                    plain_pattern(cell, 0).answer_child_sorted_onto(
+                        thread,
+                        &state.set_span(piece),
+                        out,
+                    );
+                    let count = out.len() - from;
+                    if thread.stop_requested() || !thread.charge(count) {
+                        out.truncate(from);
+                        return true;
+                    }
+                    thread.note_accumulated(count);
+                    if globally_sorted && out.len() > before {
+                        if let Some(prev) = prev_max_end
+                            && out[before].part().begin < prev
+                        {
+                            globally_sorted = false;
+                        }
+                        let mut max_end = prev_max_end.unwrap_or(piece.begin);
+                        for h in &out[before..] {
+                            let pe = h.part().end;
+                            if pe > max_end {
+                                max_end = pe;
+                            }
+                        }
+                        prev_max_end = Some(max_end);
+                    }
+                }
+                cur = next;
+            }
+        }
+        _ => {
+            while cur < state.span.end {
+                let next = cur.next_sam().min(state.span.end);
+                let piece = TimeSpan::new(cur, next);
+                let before = out.len();
+                pat.answer_child_sorted_onto(thread, &state.set_span(piece), out);
+                let count = out.len() - from;
+                if thread.stop_requested() || !thread.charge(count) {
+                    out.truncate(from);
+                    return true;
+                }
+                thread.note_accumulated(count);
+                if globally_sorted && out.len() > before {
+                    if let Some(prev) = prev_max_end
+                        && out[before].part().begin < prev
+                    {
+                        globally_sorted = false;
+                    }
+                    let mut max_end = prev_max_end.unwrap_or(piece.begin);
+                    for h in &out[before..] {
+                        let pe = h.part().end;
+                        if pe > max_end {
+                            max_end = pe;
+                        }
+                    }
+                    prev_max_end = Some(max_end);
+                }
+                cur = next;
+            }
+        }
+    }
+    if !globally_sorted {
+        crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+    }
+    true
+}
+
+impl Pattern {
+    #[inline(never)]
+    fn query_plain_child_sorted_onto(
+        &self,
+        thread: &QueryThread,
+        state: &State,
+        out: &mut Vec<Hap>,
+    ) {
+        let from = out.len();
+        let depth = thread.depth.get().saturating_add(1);
+        if depth > MAX_PATTERN_DEPTH {
+            refuse(QueryLimit::GraphDepth {
+                depth,
+                limit: MAX_PATTERN_DEPTH,
+            });
+            return;
+        }
+        if thread.stop_requested() {
+            return;
+        }
+        if let Node::Sequence(layers) = self.node_kind() {
+            if !layers.is_empty()
+                && sequence::query_sequence_sorted_onto(thread, layers, state, out)
+            {
+                return;
+            }
+            sequence::query_sequence_onto(thread, layers, state, out);
+            let made = out.len() - from;
+            thread.note_accumulated(made);
+            if !thread.charge(made) {
+                out.truncate(from);
+                return;
+            }
+            crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+            return;
+        }
+        struct DepthGuard<'a>(&'a QueryThread);
+        impl Drop for DepthGuard<'_> {
+            fn drop(&mut self) {
+                self.0.depth.set(self.0.depth.get().saturating_sub(1));
+            }
+        }
+        thread.depth.set(depth);
+        let _guard = DepthGuard(thread);
+        if !self.query_sorted_inner_onto(thread, state, out) {
+            self.query_node_onto(thread, state, out);
+            crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+        }
+        let made = out.len() - from;
+        thread.note_accumulated(made);
+        if !thread.charge(made) {
+            out.truncate(from);
+        }
+    }
+
+    /// Direct sorted emission for nodes whose sorted path avoids unsorted
+    /// intermediate emission or global re-sorting. Returns `true` when `self`
+    /// wrote its sorted answer into `out` (or stopped/failed cleanly).
+    fn query_sorted_inner_onto(
+        &self,
+        thread: &QueryThread,
+        state: &State,
+        out: &mut Vec<Hap>,
+    ) -> bool {
+        let from = out.len();
+        match self.node_kind() {
+            Node::Silence => true,
+            Node::Sequence(layers) if !layers.is_empty() => {
+                sequence::query_sequence_sorted_onto(thread, layers, state, out)
+            }
+            Node::StackPure(cells) if !cells.is_empty() => {
+                if query_stack_pure_sorted_onto(thread, cells, state, out) {
+                    return true;
+                }
+                // Single-pass fusion for pure `sometimes_by(x, pat => pat.<const_controls>)`:
+                // `StackPure([Degrade(p, x, Rand), Constants(Degrade(p, 1-x, RandInverted), meetings)])`.
+                if let [c0, c1] = &cells[..]
+                    && let Node::Degrade(d0) = &c0.kind
+                    && d0.2 == DegradeKind::Rand
+                    && d0.0.same_or_no_runtime(thread)
+                    && let Node::Constants(const1) = &c1.kind
+                    && const1.0.same_or_no_runtime(thread)
+                    && let Node::Degrade(d1) = const1.0.node_kind()
+                    && d1.2 == DegradeKind::RandInverted
+                    && d1.0.same_or_no_runtime(thread)
+                    && Arc::ptr_eq(d0.0.node_arc(), d1.0.node_arc())
+                    && d0.0.is_pure()
+                    && const1.1.iter().all(|m| m.in_place_op().is_some())
+                {
+                    let base = &d0.0;
+                    let a0 = d0.1;
+                    let a1 = d1.1;
+                    let meetings = &const1.1;
+                    stack_child_onto(thread, out, |out| {
+                        base.answer_child_sorted_onto(thread, state, out);
+                    });
+                    if out.len() == from || thread.stop_requested() {
+                        return true;
+                    }
+                    if out[from..].iter().all(Hap::is_uncut_whole_in_one_cycle) {
+                        let random_seed = if state.controls.is_empty() {
+                            0.0
+                        } else {
+                            state
+                                .controls
+                                .get("randSeed")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0)
+                        };
+                        let mode = rng::rng_mode();
+                        let seed_i32 = if matches!(mode, rng::RngMode::Precise) {
+                            crate::compose::to_int32(random_seed)
+                        } else {
+                            0
+                        };
+                        let mut cache = value::SharedWaveCache::default();
+                        let mut loc_cache = locations::LocMergeCache::new();
+                        let mut both_extras: Vec<(usize, Hap)> = Vec::new();
+                        let mut write = from;
+                        let end = out.len();
+                        let mut ok = true;
+                        for read in from..end {
+                            let (b, _) = out[read].whole_or_part_begin_f64();
+                            let r = rng::rand_at_time_with_mode(mode, b, random_seed, seed_i32);
+                            let keep_plain =
+                                r.partial_cmp(&a0) == Some(std::cmp::Ordering::Greater);
+                            let keep_trans =
+                                (1.0 - r).partial_cmp(&a1) == Some(std::cmp::Ordering::Greater);
+                            if keep_plain && !keep_trans {
+                                if write != read {
+                                    out.swap(write, read);
+                                }
+                                write += 1;
+                            } else if !keep_plain && keep_trans {
+                                if write != read {
+                                    out.swap(write, read);
+                                }
+                                let hf = &mut out[write];
+                                let part = hf.part();
+                                for meeting in meetings.iter() {
+                                    if !Meeting::in_place_run_meeting(
+                                        hf,
+                                        meeting,
+                                        part,
+                                        Some(&mut cache),
+                                        Some(&mut loc_cache),
+                                    ) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if !ok {
+                                    break;
+                                }
+                                write += 1;
+                            } else if keep_plain && keep_trans {
+                                if write != read {
+                                    out.swap(write, read);
+                                }
+                                let mut extra = out[write].clone();
+                                let part = extra.part();
+                                for meeting in meetings.iter() {
+                                    if !Meeting::in_place_run_meeting(
+                                        &mut extra,
+                                        meeting,
+                                        part,
+                                        Some(&mut cache),
+                                        Some(&mut loc_cache),
+                                    ) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if !ok {
+                                    break;
+                                }
+                                both_extras.push((write, extra));
+                                write += 1;
+                            }
+                        }
+                        if ok {
+                            out.truncate(write);
+                            if !both_extras.is_empty() {
+                                out.reserve(both_extras.len());
+                                for (idx, extra) in both_extras.into_iter().rev() {
+                                    out.insert(idx + 1, extra);
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                    out.truncate(from);
+                }
+                let mut runs = [(0usize, 0usize); 16];
+                let mut run_count = 0usize;
+                let mut overflow = false;
+                for cell in cells.iter() {
+                    if matches!(cell.kind, Node::Silence) {
+                        continue;
+                    }
+                    let before = out.len();
+                    stack_child_onto(thread, out, |out| {
+                        plain_pattern(cell, 0).answer_child_sorted_onto(thread, state, out);
+                    });
+                    let after = out.len();
+                    if after > before {
+                        if run_count < runs.len() {
+                            runs[run_count] = (before, after);
+                            run_count += 1;
+                        } else {
+                            overflow = true;
+                        }
+                    }
+                    let held = after - from;
+                    if !thread.charge(held) {
+                        out.truncate(from);
+                        return true;
+                    }
+                    thread.note_accumulated(held);
+                }
+                if overflow {
+                    crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+                } else if run_count > 1 {
+                    merge_sorted_runs_in_place(out, from, &runs[..run_count]);
+                }
+                true
+            }
+            Node::UiVisual(node) => {
+                node.inner.answer_child_sorted_onto(thread, state, out);
+                if out.len() > from {
+                    ContextKeys::add_ui_visual_slot_to_haps(
+                        &mut out[from..],
+                        node.slot,
+                        &node.cache,
+                    );
+                }
+                true
+            }
+            Node::Pick(pick) if matches!(pick.mode, JoinMode::Restart | JoinMode::Reset) => {
+                query_pick_sorted(
+                    thread,
+                    &pick.selector,
+                    LookupRef::Compact(&pick.lookup),
+                    pick.index_mode,
+                    pick.mode,
+                    state,
+                    out,
+                );
+                true
+            }
+            Node::Degrade(boxed) => {
+                let (pattern, amount, kind) = (&boxed.0, boxed.1, boxed.2);
+                let random_seed = if state.controls.is_empty() {
+                    0.0
+                } else {
+                    state
+                        .controls
+                        .get("randSeed")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0)
+                };
+                pattern.answer_child_sorted_onto(thread, state, out);
+                if out.len() == from {
+                    return true;
+                }
+                let mode = rng::rng_mode();
+                let seed_i32 = if matches!(mode, rng::RngMode::Precise) {
+                    crate::compose::to_int32(random_seed)
+                } else {
+                    0
+                };
+                let mut changed_part = false;
+                match kind {
+                    DegradeKind::Seeded(seed) => {
+                        let offset = 0.0003 * f64::from(seed);
+                        retain_from(out, from, |hap| {
+                            let (b, _) = hap.whole_or_part_begin_f64();
+                            rng::rand_at_time_with_mode(mode, b + offset, random_seed, seed_i32)
+                                > amount
+                        });
+                    }
+                    DegradeKind::Rand | DegradeKind::RandInverted => {
+                        let inverted = kind == DegradeKind::RandInverted;
+                        retain_from(out, from, |hap| {
+                            let (b, uncut_ok) = hap.whole_or_part_begin_f64();
+                            let r = rng::rand_at_time_with_mode(mode, b, random_seed, seed_i32);
+                            let coin = if inverted { 1.0 - r } else { r };
+                            if coin.partial_cmp(&amount) != Some(std::cmp::Ordering::Greater) {
+                                return false;
+                            }
+                            if uncut_ok {
+                                return true;
+                            }
+                            let cur_part = hap.part();
+                            let part = match hap.whole() {
+                                None => (cur_part.begin <= cur_part.end).then_some(cur_part),
+                                Some(whole) if whole == cur_part => {
+                                    (cur_part.begin <= cur_part.end).then_some(cur_part)
+                                }
+                                Some(whole) => cur_part.intersection(&whole),
+                            };
+                            let Some(part) = part else {
+                                return false;
+                            };
+                            if part != cur_part {
+                                hap.set_part(part);
+                                changed_part = true;
+                            }
+                            true
+                        });
+                    }
+                }
+                if changed_part {
+                    crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+                }
+                true
+            }
+            Node::AppWave(_) => self.try_query_wave_chain_onto_ordered(thread, state, out, true),
+            Node::SlowCatPrime(pats) => {
+                if !pats.is_empty() {
+                    let n = pats.len() as i128;
+                    let index = state.span.begin.floor().numer().rem_euclid(n);
+                    pats[index as usize].answer_child_sorted_onto(thread, state, out);
+                }
+                true
+            }
+            Node::SlowCatPrimePure(cells) => {
+                if !cells.is_empty() {
+                    let n = cells.len() as i128;
+                    let index = state.span.begin.floor().numer().rem_euclid(n);
+                    let cell = &cells[index as usize];
+                    if !matches!(cell.kind, Node::Silence) {
+                        plain_pattern(cell, 0).answer_child_sorted_onto(thread, state, out);
+                    }
+                }
+                true
+            }
+            Node::SplitQueries(cell, flags) if (*flags & FLAG_VOLATILE) == 0 => {
+                let pat = plain_pattern(cell, *flags);
+                query_split_queries_sorted_onto(thread, &pat, state, from, out)
+            }
+            Node::SplitQueriesBoxed(pat)
+                if pat.same_or_no_runtime(thread) && !pat.is_volatile() =>
+            {
+                query_split_queries_sorted_onto(thread, pat, state, from, out)
+            }
+            Node::Rev(pat) => {
+                let cycle = state.span.begin.sam();
+                let next_cycle = state.span.begin.next_sam();
+                let pivot_i128 = cycle.numer().checked_mul(2).and_then(|v| v.checked_add(1));
+                let pivot = pivot_i128.map(Fraction::int);
+                let reflect = |sp: &TimeSpan| match pivot {
+                    Some(p) => TimeSpan::new(p.sub(sp.end), p.sub(sp.begin)),
+                    None => {
+                        let b = cycle.add(next_cycle.sub(sp.begin));
+                        let e = cycle.add(next_cycle.sub(sp.end));
+                        TimeSpan::new(e, b)
+                    }
+                };
+                pat.answer_child_sorted_onto(thread, &state.set_span(reflect(&state.span)), out);
+                let slice = &mut out[from..];
+                if let Some(p64) = pivot_i128.and_then(|v| i64::try_from(v).ok()) {
+                    if let Err(idx) = Hap::reflect_int_in_place(slice, p64) {
+                        for hap in &mut slice[idx..] {
+                            hap.update_span(reflect);
+                        }
+                    }
+                } else {
+                    for hap in slice.iter_mut() {
+                        hap.update_span(reflect);
+                    }
+                }
+                if slice.len() > 1 {
+                    if slice.windows(2).all(|w| {
+                        crate::hap::query_order(&w[0], &w[1]) == std::cmp::Ordering::Greater
+                    }) {
+                        slice.reverse();
+                    } else if !slice.windows(2).all(|w| {
+                        crate::hap::query_order(&w[0], &w[1]) != std::cmp::Ordering::Greater
+                    }) {
+                        crate::hap::sort_haps_for_query_in_place(slice);
+                    }
+                }
+                true
+            }
+            Node::Constants(node) => {
+                query_run_ordered(thread, &node.0, &node.1, state, out, true);
+                true
+            }
+            Node::FilterValues(boxed) => {
+                let (pat, predicate) = (&boxed.0, &boxed.1);
+                if Pattern::is_keep_defined(predicate)
+                    && pat.same_or_no_runtime(thread)
+                    && let Node::AppRight(app) = pat.node_kind()
+                    && fused::app_right_wave_onto(thread, app, state, out)
+                {
+                    crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+                    return true;
+                }
+                pat.answer_child_sorted_onto(thread, state, out);
+                retain_from(out, from, |hap| predicate(&hap.value));
+                true
+            }
+            Node::Stack(pats) if !pats.is_empty() => {
+                // Single-pass fusion for `sometimes_by(x, pat => pat.<const_controls>)`:
+                // `Stack([Degrade(p, x, Rand), Constants(Degrade(p, 1-x, RandInverted), meetings)])`
+                // queries `p` once, evaluates `rand_at_time` once per hap, and applies
+                // `meetings` in place on the transformed subset without a second query or merge.
+                if let [p0, p1] = &pats[..]
+                    && p0.same_or_no_runtime(thread)
+                    && p1.same_or_no_runtime(thread)
+                    && let Node::Degrade(d0) = p0.node_kind()
+                    && d0.2 == DegradeKind::Rand
+                    && d0.0.same_or_no_runtime(thread)
+                    && let Node::Constants(c1) = p1.node_kind()
+                    && c1.0.same_or_no_runtime(thread)
+                    && let Node::Degrade(d1) = c1.0.node_kind()
+                    && d1.2 == DegradeKind::RandInverted
+                    && d1.0.same_or_no_runtime(thread)
+                    && Arc::ptr_eq(d0.0.node_arc(), d1.0.node_arc())
+                    && d0.0.is_pure()
+                    && c1.1.iter().all(|m| m.in_place_op().is_some())
+                {
+                    let base = &d0.0;
+                    let a0 = d0.1;
+                    let a1 = d1.1;
+                    let meetings = &c1.1;
+                    stack_child_onto(thread, out, |out| {
+                        base.answer_child_sorted_onto(thread, state, out);
+                    });
+                    if out.len() == from || thread.stop_requested() {
+                        return true;
+                    }
+                    if out[from..].iter().all(Hap::is_uncut_whole_in_one_cycle) {
+                        let random_seed = if state.controls.is_empty() {
+                            0.0
+                        } else {
+                            state
+                                .controls
+                                .get("randSeed")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0)
+                        };
+                        let mode = rng::rng_mode();
+                        let seed_i32 = if matches!(mode, rng::RngMode::Precise) {
+                            crate::compose::to_int32(random_seed)
+                        } else {
+                            0
+                        };
+                        let mut cache = value::SharedWaveCache::default();
+                        let mut loc_cache = locations::LocMergeCache::new();
+                        let mut both_extras: Vec<(usize, Hap)> = Vec::new();
+                        let mut write = from;
+                        let end = out.len();
+                        let mut ok = true;
+                        for read in from..end {
+                            let (b, _) = out[read].whole_or_part_begin_f64();
+                            let r = rng::rand_at_time_with_mode(mode, b, random_seed, seed_i32);
+                            let keep_plain =
+                                r.partial_cmp(&a0) == Some(std::cmp::Ordering::Greater);
+                            let keep_trans =
+                                (1.0 - r).partial_cmp(&a1) == Some(std::cmp::Ordering::Greater);
+                            if keep_plain && !keep_trans {
+                                if write != read {
+                                    out.swap(write, read);
+                                }
+                                write += 1;
+                            } else if !keep_plain && keep_trans {
+                                if write != read {
+                                    out.swap(write, read);
+                                }
+                                let hf = &mut out[write];
+                                let part = hf.part();
+                                for meeting in meetings.iter() {
+                                    if !Meeting::in_place_run_meeting(
+                                        hf,
+                                        meeting,
+                                        part,
+                                        Some(&mut cache),
+                                        Some(&mut loc_cache),
+                                    ) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if !ok {
+                                    break;
+                                }
+                                write += 1;
+                            } else if keep_plain && keep_trans {
+                                if write != read {
+                                    out.swap(write, read);
+                                }
+                                let mut extra = out[write].clone();
+                                let part = extra.part();
+                                for meeting in meetings.iter() {
+                                    if !Meeting::in_place_run_meeting(
+                                        &mut extra,
+                                        meeting,
+                                        part,
+                                        Some(&mut cache),
+                                        Some(&mut loc_cache),
+                                    ) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if !ok {
+                                    break;
+                                }
+                                both_extras.push((write, extra));
+                                write += 1;
+                            }
+                        }
+                        if ok {
+                            out.truncate(write);
+                            if !both_extras.is_empty() {
+                                out.reserve(both_extras.len());
+                                for (idx, extra) in both_extras.into_iter().rev() {
+                                    out.insert(idx + 1, extra);
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                    out.truncate(from);
+                }
+                let mut runs = [(0usize, 0usize); 16];
+                let mut run_count = 0usize;
+                let mut overflow = false;
+                for pat in pats.iter().filter(|pat| !pat.is_rest()) {
+                    let before = out.len();
+                    stack_child_onto(thread, out, |out| {
+                        pat.answer_child_sorted_onto(thread, state, out);
+                    });
+                    let after = out.len();
+                    if after > before {
+                        if run_count < runs.len() {
+                            runs[run_count] = (before, after);
+                            run_count += 1;
+                        } else {
+                            overflow = true;
+                        }
+                    }
+                    let held = after - from;
+                    if !thread.charge(held) {
+                        out.truncate(from);
+                        return true;
+                    }
+                    thread.note_accumulated(held);
+                }
+                if overflow {
+                    crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+                } else if run_count > 1 {
+                    merge_sorted_runs_in_place(out, from, &runs[..run_count]);
+                }
+                true
+            }
+            Node::IntRange {
+                start,
+                count,
+                loc0,
+                loc1,
+                named_id,
+                step_neg,
+            } => {
+                query_int_range_onto(
+                    thread, *start, *count, *loc0, *loc1, *named_id, *step_neg, state, out,
+                );
+                true
+            }
+            Node::SegmentSignal { body, steps } => {
+                query_segment_signal_onto(thread, *body, *steps, state, out);
+                true
+            }
+            Node::Iter(node) => {
+                try_query_iter_int_range_pow2_onto(thread, node, 0, state, out).is_some()
+            }
+            Node::Fast(node)
+                if node.0.same_or_no_runtime(thread)
+                    && (node.0.node_flags() & FLAG_VOLATILE) == 0 =>
+            {
+                if let Some(sorted) =
+                    try_query_fast_pow2_iter_onto(thread, node.0.node_kind(), node.1, state, out)
+                        .or_else(|| {
+                            try_query_fast_pow2_slowcat_onto(
+                                thread,
+                                node.0.node_kind(),
+                                node.1,
+                                node.2,
+                                state,
+                                out,
+                            )
+                        })
+                {
+                    if !sorted {
+                        crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+                    }
+                    true
+                } else if node.1 > Fraction::ZERO
+                    && matches!(
+                        node.0.node_kind(),
+                        Node::Pick(_)
+                            | Node::Degrade(_)
+                            | Node::UiVisual(_)
+                            | Node::Stack(_)
+                            | Node::StackPure(_)
+                            | Node::Sequence(_)
+                    )
+                {
+                    query_faster_with_onto(
+                        thread,
+                        node.1,
+                        None,
+                        node.2,
+                        state,
+                        out,
+                        |asked, out| {
+                            node.0.answer_child_sorted_onto(thread, asked, out);
+                        },
+                    );
+                    true
+                } else {
+                    false
+                }
+            }
+            Node::FastSmall(cell, flags, numer, denom, is_slow)
+                if (*flags & FLAG_VOLATILE) == 0 =>
+            {
+                let factor = Fraction::new(i128::from(*numer), i128::from(*denom));
+                let op = if *is_slow { "slow" } else { "fast" };
+                if try_query_fast_pow2_int_range_onto(thread, &cell.kind, factor, state, out)
+                    .is_some()
+                {
+                    true
+                } else if let Some(sorted) = try_query_fast_pow2_iter_onto(
+                    thread, &cell.kind, factor, state, out,
+                )
+                .or_else(|| {
+                    try_query_fast_pow2_slowcat_onto(thread, &cell.kind, factor, op, state, out)
+                }) {
+                    if !sorted {
+                        crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+                    }
+                    true
+                } else if *numer > 0
+                    && matches!(
+                        cell.kind,
+                        Node::Pick(_)
+                            | Node::Degrade(_)
+                            | Node::UiVisual(_)
+                            | Node::Stack(_)
+                            | Node::StackPure(_)
+                            | Node::Sequence(_)
+                            | Node::IntRange { .. }
+                    )
+                {
+                    let inner = plain_pattern(cell, *flags);
+                    query_faster_with_onto(thread, factor, None, op, state, out, |asked, out| {
+                        inner.answer_child_sorted_onto(thread, asked, out);
+                    });
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// The haps of this node after those of `out`, and whether they hold
     /// data only. A query that stops writes none.
     pub(crate) fn query_with_bound_runtime(
@@ -6169,82 +7720,7 @@ impl Pattern {
         }
         let from = out.len();
         let handled = if order == table::Order::Sorted {
-            match self.node_kind() {
-                Node::Sequence(layers) if !layers.is_empty() => {
-                    sequence::query_sequence_sorted_onto(thread, layers, state, out)
-                }
-                Node::IntRange {
-                    start,
-                    count,
-                    loc0,
-                    loc1,
-                    named_id,
-                    step_neg,
-                } => {
-                    query_int_range_onto(
-                        thread, *start, *count, *loc0, *loc1, *named_id, *step_neg, state, out,
-                    );
-                    true
-                }
-                Node::SegmentSignal { body, steps } => {
-                    query_segment_signal_onto(thread, *body, *steps, state, out);
-                    true
-                }
-                Node::Iter(node) => {
-                    try_query_iter_int_range_pow2_onto(thread, node, 0, state, out).is_some()
-                }
-                Node::Fast(node)
-                    if !node.0.has_runtime_settings()
-                        && (node.0.node_flags() & FLAG_VOLATILE) == 0 =>
-                {
-                    if let Some(sorted) = try_query_fast_pow2_iter_onto(
-                        thread,
-                        node.0.node_kind(),
-                        node.1,
-                        state,
-                        out,
-                    )
-                    .or_else(|| {
-                        try_query_fast_pow2_slowcat_onto(
-                            thread,
-                            node.0.node_kind(),
-                            node.1,
-                            node.2,
-                            state,
-                            out,
-                        )
-                    }) {
-                        if !sorted {
-                            crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                }
-                Node::FastSmall(cell, flags, numer, denom, is_slow)
-                    if (*flags & FLAG_VOLATILE) == 0 =>
-                {
-                    let factor = Fraction::new(i128::from(*numer), i128::from(*denom));
-                    let op = if *is_slow { "slow" } else { "fast" };
-                    if let Some(sorted) =
-                        try_query_fast_pow2_iter_onto(thread, &cell.kind, factor, state, out)
-                            .or_else(|| {
-                                try_query_fast_pow2_slowcat_onto(
-                                    thread, &cell.kind, factor, op, state, out,
-                                )
-                            })
-                    {
-                        if !sorted {
-                            crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
-            }
+            self.query_sorted_inner_onto(thread, state, out)
         } else {
             false
         };
@@ -6254,22 +7730,72 @@ impl Pattern {
                 crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
             }
         }
-        let mut data_only = match self.node_kind() {
-            Node::IntRange { .. } | Node::SegmentSignal { .. } => true,
-            Node::Sequence(layers) => sequence::holds_data(layers),
-            Node::Iter(node) => sequence::is_data(&node.inner),
-            Node::Fast(node) => {
-                sequence::is_data(&node.0)
-                    || matches!(node.0.node_kind(), Node::Iter(it) if sequence::is_data(&it.inner))
+        fn node_holds_data(kind: &Node, depth: u8) -> bool {
+            if depth >= 8 {
+                return false;
             }
-            Node::FastSmall(cell, ..) => match &cell.kind {
-                Node::IntRange { .. } | Node::SegmentSignal { .. } => true,
+            match kind {
+                Node::Silence | Node::IntRange { .. } | Node::SegmentSignal { .. } => true,
                 Node::Sequence(layers) => sequence::holds_data(layers),
-                Node::Iter(it) => sequence::is_data(&it.inner),
+                Node::Iter(node) => sequence::is_data(&node.inner),
+                Node::Fast(node) => node_holds_data(node.0.node_kind(), depth + 1),
+                Node::Shift(node) => node_holds_data(node.0.node_kind(), depth + 1),
+                Node::FastSmall(inner, ..)
+                | Node::ShiftSmall(inner, ..)
+                | Node::SplitQueries(inner, ..) => node_holds_data(&inner.kind, depth + 1),
+                Node::SplitQueriesBoxed(p) | Node::Rev(p) => {
+                    node_holds_data(p.node_kind(), depth + 1)
+                }
+                Node::StackPure(cells)
+                | Node::SlowCatPure(cells)
+                | Node::SlowCatPrimePure(cells) => {
+                    cells.iter().all(|c| node_holds_data(&c.kind, depth + 1))
+                }
+                Node::Stack(pats) | Node::SlowCat(pats) | Node::SlowCatPrime(pats) => pats
+                    .iter()
+                    .all(|p| node_holds_data(p.node_kind(), depth + 1)),
+                Node::Constants(node) => {
+                    node_holds_data(node.0.node_kind(), depth + 1)
+                        && node.1.iter().all(|m| {
+                            m.value.is_data(0)
+                                && (m.in_place_op().is_some() || m.apply.single_key() != 0)
+                        })
+                }
+                Node::UiVisual(node) => node_holds_data(node.inner.node_kind(), depth + 1),
+                Node::Pick(node) => {
+                    node_holds_data(node.selector.node_kind(), depth + 1)
+                        && node
+                            .lookup
+                            .patterns()
+                            .all(|p| node_holds_data(p.node_kind(), depth + 1))
+                }
+                Node::AppWave(app) => node_holds_data(app.inner.node_kind(), depth + 1),
+                Node::Degrade(b) => node_holds_data(b.0.node_kind(), depth + 1),
+                Node::AddContext(b) => node_holds_data(b.0.node_kind(), depth + 1),
+                Node::RepeatCycles(b) | Node::FastGap(b) => {
+                    node_holds_data(b.0.node_kind(), depth + 1)
+                }
+                Node::WithRandSeed(b) => node_holds_data(b.0.node_kind(), depth + 1),
+                Node::FilterValues(b) => node_holds_data(b.0.node_kind(), depth + 1),
+                Node::AppLeft(app)
+                    if matches!(app.3, Combine::Composed(_) | Combine::SetMerged) =>
+                {
+                    node_holds_data(app.0.node_kind(), depth + 1)
+                        && node_holds_data(app.1.node_kind(), depth + 1)
+                }
+                Node::AppRight(app) | Node::AppBoth(app)
+                    if matches!(app.2, Combine::Composed(_) | Combine::SetMerged) =>
+                {
+                    node_holds_data(app.0.node_kind(), depth + 1)
+                        && node_holds_data(app.1.node_kind(), depth + 1)
+                }
+                Node::Pure(v) => v.is_data(0),
+                Node::PureAt(b) => b.0.is_data(0),
+                Node::NumberSignal(_) => true,
                 _ => false,
-            },
-            _ => false,
-        };
+            }
+        }
+        let mut data_only = node_holds_data(self.node_kind(), 0);
         if !data_only && (metadata_owner.is_some() || attach_current_if_needed) {
             let mut all_known_data = true;
             let mut lazy_current: Option<Option<settings::RuntimeSettings>> = None;
@@ -6556,8 +8082,10 @@ impl Pattern {
                 let factor = Fraction::new(i128::from(*numer), i128::from(*denom));
                 let op = if *is_slow { "slow" } else { "fast" };
                 if (*flags & FLAG_VOLATILE) == 0
-                    && (try_query_fast_pow2_iter_onto(thread, &cell.kind, factor, state, out)
+                    && (try_query_fast_pow2_int_range_onto(thread, &cell.kind, factor, state, out)
                         .is_some()
+                        || try_query_fast_pow2_iter_onto(thread, &cell.kind, factor, state, out)
+                            .is_some()
                         || try_query_fast_pow2_slowcat_onto(
                             thread, &cell.kind, factor, op, state, out,
                         )
@@ -6640,41 +8168,61 @@ impl Pattern {
 
             Node::Degrade(boxed) => {
                 let (pattern, amount, kind) = (&boxed.0, boxed.1, boxed.2);
-                let random_seed = state
-                    .controls
-                    .get("randSeed")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
+                let random_seed = if state.controls.is_empty() {
+                    0.0
+                } else {
+                    state
+                        .controls
+                        .get("randSeed")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0)
+                };
                 let from = out.len();
                 pattern.answer_child_onto(thread, state, out);
+                if out.len() == from {
+                    return;
+                }
+                let mode = rng::rng_mode();
+                let seed_i32 = if matches!(mode, rng::RngMode::Precise) {
+                    crate::compose::to_int32(random_seed)
+                } else {
+                    0
+                };
                 match kind {
                     DegradeKind::Seeded(seed) => {
+                        let offset = 0.0003 * f64::from(seed);
                         retain_from(out, from, |hap| {
-                            let time =
-                                hap.whole_or_part().begin.to_f64() + 0.0003 * f64::from(seed);
-                            rng::rand_at_time(time, random_seed) > amount
+                            let (b, _) = hap.whole_or_part_begin_f64();
+                            rng::rand_at_time_with_mode(mode, b + offset, random_seed, seed_i32)
+                                > amount
                         });
                     }
                     DegradeKind::Rand | DegradeKind::RandInverted => {
                         let inverted = kind == DegradeKind::RandInverted;
                         retain_from(out, from, |hap| {
-                            let met = hap.whole_or_part();
-                            let r = rng::rand_at_time(met.begin.to_f64(), random_seed);
+                            let (b, uncut_ok) = hap.whole_or_part_begin_f64();
+                            let r = rng::rand_at_time_with_mode(mode, b, random_seed, seed_i32);
                             let coin = if inverted { 1.0 - r } else { r };
                             if coin.partial_cmp(&amount) != Some(std::cmp::Ordering::Greater) {
                                 return false;
                             }
+                            if uncut_ok {
+                                return true;
+                            }
+                            let cur_part = hap.part();
                             let part = match hap.whole() {
-                                None => (hap.part().begin <= hap.part().end).then_some(hap.part()),
-                                Some(whole) if whole == hap.part() => {
-                                    (hap.part().begin <= hap.part().end).then_some(hap.part())
+                                None => (cur_part.begin <= cur_part.end).then_some(cur_part),
+                                Some(whole) if whole == cur_part => {
+                                    (cur_part.begin <= cur_part.end).then_some(cur_part)
                                 }
-                                Some(whole) => hap.part().intersection(&whole),
+                                Some(whole) => cur_part.intersection(&whole),
                             };
                             let Some(part) = part else {
                                 return false;
                             };
-                            hap.set_part(part);
+                            if part != cur_part {
+                                hap.set_part(part);
+                            }
                             true
                         });
                     }
@@ -7029,23 +8577,40 @@ impl Pattern {
                     .get("randSeed")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
-                let small;
-                let heap;
-                let pieces: &[TimeSpan] = if let Some((buf, len)) = state.span.span_cycles_small() {
-                    small = buf;
-                    &small[..len]
-                } else {
-                    heap = state.span.span_cycles();
-                    &heap
-                };
                 let from = out.len();
-                for &span in pieces {
-                    // `segment(1)` is `struct(pure(true))`, whose appRight
-                    // queries `rand` over the pure hap's whole (a full
-                    // cycle), so the signal is sampled at the cycle start.
-                    // A sample at the sub-span's begin would make the choice
-                    // vary within a cycle: `vowel("[a|e|i|o|u]")` would pick
-                    // a different vowel per event instead of per cycle.
+                if state.span.begin < state.span.end {
+                    let Some(cycles) = state.span.cycle_count() else {
+                        refuse(QueryLimit::QuerySpan {
+                            cycles: MAX_QUERY_SPAN_CYCLES,
+                        });
+                        return;
+                    };
+                    if cycles > MAX_QUERY_SPAN_CYCLES {
+                        refuse(QueryLimit::QuerySpan {
+                            cycles: MAX_QUERY_SPAN_CYCLES,
+                        });
+                        return;
+                    }
+                    let mut cur = state.span.begin;
+                    while cur < state.span.end {
+                        let next = cur.next_sam().min(state.span.end);
+                        let span = TimeSpan::new(cur, next);
+                        let sample_time = span.begin.sam().to_f64() + 0.0003 * f64::from(*seed);
+                        let random = rng::rand_at_time(sample_time, random_seed);
+                        let index = ((random * patterns.len() as f64).floor() as usize)
+                            .min(patterns.len() - 1);
+                        let cycle = state.set_span(span);
+                        patterns[index].answer_child_onto(thread, &cycle, out);
+                        let count = out.len() - from;
+                        if thread.stop_requested() || !thread.charge(count) {
+                            out.truncate(from);
+                            return;
+                        }
+                        thread.note_accumulated(count);
+                        cur = next;
+                    }
+                } else {
+                    let span = state.span;
                     let sample_time = span.begin.sam().to_f64() + 0.0003 * f64::from(*seed);
                     let random = rng::rand_at_time(sample_time, random_seed);
                     let index =
@@ -7165,6 +8730,41 @@ impl Pattern {
                         None => {
                             pat.answer_child_onto(thread, state, out);
                         }
+                    }
+                    return;
+                }
+                if !pat.is_discrete() && state.span.begin < state.span.end {
+                    let Some(cycles) = state.span.cycle_count() else {
+                        refuse(QueryLimit::QuerySpan {
+                            cycles: MAX_QUERY_SPAN_CYCLES,
+                        });
+                        return;
+                    };
+                    if cycles > MAX_QUERY_SPAN_CYCLES {
+                        refuse(QueryLimit::QuerySpan {
+                            cycles: MAX_QUERY_SPAN_CYCLES,
+                        });
+                        return;
+                    }
+                    let from = out.len();
+                    let mut cur = state.span.begin;
+                    while cur < state.span.end {
+                        let next = cur.next_sam().min(state.span.end);
+                        let cycle = state.set_span(TimeSpan::new(cur, next));
+                        match concatenated {
+                            Some(Ok(pats)) => slowcat_cycle_onto(thread, pats, &cycle, out),
+                            Some(Err(cells)) => slowcat_cycle_pure_onto(thread, cells, &cycle, out),
+                            None => {
+                                pat.answer_child_onto(thread, &cycle, out);
+                            }
+                        }
+                        let count = out.len() - from;
+                        if thread.stop_requested() || !thread.charge(count) {
+                            out.truncate(from);
+                            return;
+                        }
+                        thread.note_accumulated(count);
+                        cur = next;
                     }
                     return;
                 }
@@ -8586,12 +10186,13 @@ impl Pattern {
             time_budget,
             cancellation,
             error_free,
+            error_free,
         )
     }
 
     /// Variant of [`Self::query_native_sorted_bounded`] when the caller already
-    /// verified [`Self::is_query_settings_independent`], avoiding a second pass
-    /// over multi-layer sequences.
+    /// verified `query_static_class_for >= 2` (error-free, data-only), avoiding
+    /// a second walk over the pattern tree.
     pub fn query_native_independent_sorted_bounded(
         &self,
         state: &State,
@@ -8599,8 +10200,58 @@ impl Pattern {
         time_budget: std::time::Duration,
         cancellation: &std::sync::atomic::AtomicBool,
     ) -> Result<QueryArcOutcome, QueryLimit> {
-        debug_assert!(self.is_query_settings_independent());
-        self.query_native_sorted_bounded_inner(state, hap_budget, time_budget, cancellation, true)
+        debug_assert!(self.is_pure());
+        self.query_native_sorted_bounded_inner(
+            state,
+            hap_budget,
+            time_budget,
+            cancellation,
+            true,
+            true,
+        )
+    }
+
+    /// Variant of [`Self::query_native_sorted_bounded`] when the caller already
+    /// verified `query_static_class_for == 1` (pure, data-only, may raise a
+    /// query error): enters [`QueryErrorBoundary`] and uses fast top-level
+    /// sorted dispatch without re-walking the graph or scanning haps for JS
+    /// values.
+    pub fn query_native_data_checked_sorted_bounded(
+        &self,
+        state: &State,
+        hap_budget: u64,
+        time_budget: std::time::Duration,
+        cancellation: &std::sync::atomic::AtomicBool,
+    ) -> Result<QueryArcOutcome, QueryLimit> {
+        debug_assert!(self.is_pure());
+        self.query_native_sorted_bounded_slow(
+            state,
+            hap_budget,
+            time_budget,
+            cancellation,
+            false,
+            true,
+        )
+    }
+
+    /// Variant of [`Self::query_native_sorted_bounded`] when the caller already
+    /// knows the pattern requires general error/metadata handling (`class == 0`),
+    /// avoiding a redundant `is_query_settings_independent` walk on every query.
+    pub fn query_native_general_sorted_bounded(
+        &self,
+        state: &State,
+        hap_budget: u64,
+        time_budget: std::time::Duration,
+        cancellation: &std::sync::atomic::AtomicBool,
+    ) -> Result<QueryArcOutcome, QueryLimit> {
+        self.query_native_sorted_bounded_slow(
+            state,
+            hap_budget,
+            time_budget,
+            cancellation,
+            false,
+            false,
+        )
     }
 
     fn query_native_sorted_bounded_inner(
@@ -8610,6 +10261,7 @@ impl Pattern {
         time_budget: std::time::Duration,
         cancellation: &std::sync::atomic::AtomicBool,
         error_free: bool,
+        data_only_known: bool,
     ) -> Result<QueryArcOutcome, QueryLimit> {
         // Zero-guard direct top-level path for pure, settings-independent leaf
         // queries (dyadic `IntRange` <= 1024 haps and single-cycle fractional
@@ -8716,6 +10368,7 @@ impl Pattern {
             time_budget,
             cancellation,
             error_free,
+            data_only_known,
         )
     }
 
@@ -8727,22 +10380,23 @@ impl Pattern {
         time_budget: std::time::Duration,
         cancellation: &std::sync::atomic::AtomicBool,
         error_free: bool,
+        data_only_known: bool,
     ) -> Result<QueryArcOutcome, QueryLimit> {
         let error_boundary = (!error_free).then(QueryErrorBoundary::enter_top_level);
-        let bound_settings = if error_free {
+        let bound_settings = if data_only_known {
             None
         } else {
             self.runtime_settings()
         };
         let run = || {
             host::run_native_bounded(cancellation, time_budget, hap_budget, |thread| {
-                if error_free {
-                    if thread.error_published.get() {
+                if data_only_known {
+                    if error_free && thread.error_published.get() {
                         host::clear_published_errors_slow();
                     }
-                    // Direct top-level sorted emission for pure, settings-independent
-                    // leaf graphs: bypasses `MergeCacheGuard`, `DepthGuard`,
-                    // `answer_onto`, and `i128` window-width checks.
+                    // Direct top-level sorted emission for pure data-only graphs:
+                    // bypasses `MergeCacheGuard`, `DepthGuard`, `answer_onto`,
+                    // `node_holds_data`, and post-query JS materialisation scans.
                     if thread.depth.get() == 0 {
                         if thread.stop_requested() {
                             return Vec::new();
@@ -8794,6 +10448,20 @@ impl Pattern {
                                     if !sorted {
                                         crate::hap::sort_haps_for_query_in_place(&mut haps);
                                     }
+                                    return haps;
+                                }
+                            }
+                            Node::FastSmall(cell, flags, numer, denom, _)
+                                if (*flags & FLAG_VOLATILE) == 0
+                                    && matches!(cell.kind, Node::IntRange { .. }) =>
+                            {
+                                let factor = Fraction::new(i128::from(*numer), i128::from(*denom));
+                                let mut haps = Vec::new();
+                                if try_query_fast_pow2_int_range_onto(
+                                    thread, &cell.kind, factor, state, &mut haps,
+                                )
+                                .is_some()
+                                {
                                     return haps;
                                 }
                             }
@@ -8864,6 +10532,109 @@ impl Pattern {
                                     }
                                 }
                             }
+                            Node::StackPure(cells) if !cells.is_empty() => {
+                                let mut haps = Vec::new();
+                                if query_stack_pure_sorted_onto(thread, cells, state, &mut haps) {
+                                    return haps;
+                                }
+                                if self.query_sorted_inner_onto(thread, state, &mut haps) {
+                                    return haps;
+                                }
+                            }
+                            Node::Stack(pats) if !pats.is_empty() => {
+                                let root_ptr = Arc::as_ptr(&self.node) as usize;
+                                let span_key = root_ptr
+                                    ^ (state.span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
+                                    ^ (state.span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
+                                    ^ ((state.span.end.denom() as usize) << 16);
+                                let (hk, hcap) = thread.long_query_hint.get();
+                                let cap = if hk == span_key && hcap > 0 {
+                                    (hcap as usize).min(4096)
+                                } else {
+                                    64
+                                };
+                                let mut haps = Vec::with_capacity(cap);
+                                if self.query_sorted_inner_onto(thread, state, &mut haps) {
+                                    let next = (haps.len().clamp(16, 4096)) as u32;
+                                    if hk != span_key || next > hcap {
+                                        thread.long_query_hint.set((span_key, next));
+                                    }
+                                    return haps;
+                                }
+                            }
+                            Node::UiVisual(node) => {
+                                let root_ptr = Arc::as_ptr(&self.node) as usize;
+                                let span_key = root_ptr
+                                    ^ (state.span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
+                                    ^ (state.span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
+                                    ^ ((state.span.end.denom() as usize) << 16);
+                                let (hk, hcap) = thread.long_query_hint.get();
+                                let cap = if hk == span_key && hcap > 0 {
+                                    (hcap as usize).min(4096)
+                                } else {
+                                    64
+                                };
+                                let mut haps = Vec::with_capacity(cap);
+                                if node.inner.same_or_no_runtime(thread)
+                                    && let Node::Pick(pick) = node.inner.node_kind()
+                                    && matches!(pick.mode, JoinMode::Restart | JoinMode::Reset)
+                                {
+                                    query_pick_sorted(
+                                        thread,
+                                        &pick.selector,
+                                        LookupRef::Compact(&pick.lookup),
+                                        pick.index_mode,
+                                        pick.mode,
+                                        state,
+                                        &mut haps,
+                                    );
+                                } else {
+                                    node.inner
+                                        .answer_child_sorted_onto(thread, state, &mut haps);
+                                }
+                                if !haps.is_empty() {
+                                    ContextKeys::add_ui_visual_slot_to_haps(
+                                        &mut haps,
+                                        node.slot,
+                                        &node.cache,
+                                    );
+                                }
+                                let next = (haps.len().clamp(16, 4096)) as u32;
+                                if hk != span_key || next > hcap {
+                                    thread.long_query_hint.set((span_key, next));
+                                }
+                                return haps;
+                            }
+                            Node::Pick(pick)
+                                if matches!(pick.mode, JoinMode::Restart | JoinMode::Reset) =>
+                            {
+                                let root_ptr = Arc::as_ptr(&self.node) as usize;
+                                let span_key = root_ptr
+                                    ^ (state.span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
+                                    ^ (state.span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
+                                    ^ ((state.span.end.denom() as usize) << 16);
+                                let (hk, hcap) = thread.long_query_hint.get();
+                                let cap = if hk == span_key && hcap > 0 {
+                                    (hcap as usize).min(4096)
+                                } else {
+                                    64
+                                };
+                                let mut haps = Vec::with_capacity(cap);
+                                query_pick_sorted(
+                                    thread,
+                                    &pick.selector,
+                                    LookupRef::Compact(&pick.lookup),
+                                    pick.index_mode,
+                                    pick.mode,
+                                    state,
+                                    &mut haps,
+                                );
+                                let next = (haps.len().clamp(16, 4096)) as u32;
+                                if hk != span_key || next > hcap {
+                                    thread.long_query_hint.set((span_key, next));
+                                }
+                                return haps;
+                            }
                             _ => {}
                         }
                     }
@@ -8871,7 +10642,9 @@ impl Pattern {
                 let self_sizes_exact_always = match self.node_kind() {
                     Node::IntRange { .. } | Node::SegmentSignal { .. } | Node::Iter(_) => true,
                     Node::Fast(node) => matches!(node.0.node_kind(), Node::Iter(_)),
-                    Node::FastSmall(cell, ..) => matches!(cell.kind, Node::Iter(_)),
+                    Node::FastSmall(cell, ..) => {
+                        matches!(cell.kind, Node::Iter(_) | Node::IntRange { .. })
+                    }
                     _ => false,
                 };
                 let raw_query_attaches_metadata = thread.depth.get() == 0;
@@ -8938,7 +10711,7 @@ impl Pattern {
                             default_cap
                         }
                     } else if match self.node_kind() {
-                        Node::Sequence(_) => true,
+                        Node::Sequence(_) | Node::StackPure(_) => true,
                         Node::Fast(node) => split_slowcat_slice(node.0.node_kind()).is_some(),
                         Node::FastSmall(cell, ..) => split_slowcat_slice(&cell.kind).is_some(),
                         Node::FilterValues(boxed) => {
@@ -8949,13 +10722,32 @@ impl Pattern {
                     } {
                         0
                     } else {
-                        64
+                        let span_key = root_ptr
+                            ^ (state.span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
+                            ^ (state.span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
+                            ^ ((state.span.end.denom() as usize) << 16);
+                        let (hk, hcap) = thread.long_query_hint.get();
+                        if hk == span_key && hcap > 0 {
+                            (hcap as usize).min(4096)
+                        } else {
+                            64
+                        }
                     };
                     (is_short, default_cap, room)
                 };
                 let mut haps = Vec::with_capacity(room);
                 let data_only = self.answer_onto(thread, state, table::Order::Sorted, &mut haps);
-                if is_short && !self_sizes_exact_always {
+                if !is_short && !self_sizes_exact_always && room > 0 {
+                    let span_key = root_ptr
+                        ^ (state.span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
+                        ^ (state.span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
+                        ^ ((state.span.end.denom() as usize) << 16);
+                    let (hk, hcap) = thread.long_query_hint.get();
+                    let next = (haps.len().clamp(16, 4096)) as u32;
+                    if hk != span_key || next > hcap {
+                        thread.long_query_hint.set((span_key, next));
+                    }
+                } else if is_short && !self_sizes_exact_always {
                     let len = haps.len();
                     let base = default_cap as u16;
                     let needed = if len <= usize::from(base) {
@@ -8981,7 +10773,7 @@ impl Pattern {
                     };
                     thread.short_query_hint.set((root_ptr, next));
                 }
-                if data_only {
+                if data_only || data_only_known {
                     return haps;
                 }
                 let metadata_owner = bound_settings
@@ -9100,7 +10892,9 @@ impl Pattern {
                 let self_sizes_exact_always = match self.node_kind() {
                     Node::IntRange { .. } | Node::SegmentSignal { .. } | Node::Iter(_) => true,
                     Node::Fast(node) => matches!(node.0.node_kind(), Node::Iter(_)),
-                    Node::FastSmall(cell, ..) => matches!(cell.kind, Node::Iter(_)),
+                    Node::FastSmall(cell, ..) => {
+                        matches!(cell.kind, Node::Iter(_) | Node::IntRange { .. })
+                    }
                     _ => false,
                 };
                 let (raw_query_attaches_metadata, room) = QUERY_THREAD.with(|thread| {
@@ -9115,7 +10909,7 @@ impl Pattern {
                             default_cap
                         }
                     } else if match self.node_kind() {
-                        Node::Sequence(_) => true,
+                        Node::Sequence(_) | Node::StackPure(_) => true,
                         Node::Fast(node) => split_slowcat_slice(node.0.node_kind()).is_some(),
                         Node::FastSmall(cell, ..) => split_slowcat_slice(&cell.kind).is_some(),
                         Node::FilterValues(boxed) => {
@@ -9370,7 +11164,7 @@ fn query_faster_with_onto(
 }
 
 #[inline]
-fn query_moved_with_onto(
+pub(crate) fn query_moved_with_onto(
     thread: &QueryThread,
     by: Fraction,
     operation: &'static str,
@@ -9395,14 +11189,73 @@ fn query_moved_with_onto(
         return;
     }
     if let Some(whole) = whole_by {
-        Hap::map_times(&mut out[from..], asked.span, edges, |t| {
-            checked_time(t.checked_add_int(whole), operation)
-        });
+        if let Ok(whole_i64) = i64::try_from(whole) {
+            if let Err(idx) = Hap::shift_int_in_place(&mut out[from..], whole_i64) {
+                Hap::map_times(&mut out[from + idx..], asked.span, edges, |t| {
+                    checked_time(t.checked_add_int(whole), operation)
+                });
+            }
+        } else {
+            Hap::map_times(&mut out[from..], asked.span, edges, |t| {
+                checked_time(t.checked_add_int(whole), operation)
+            });
+        }
     } else {
         Hap::map_times(&mut out[from..], asked.span, edges, |t| {
             shift_hap_time(t, by, operation)
         });
     }
+}
+
+/// Shifted sorted emission for a `Node::Sequence`: queries `layers` over
+/// `state.span - by` via [`sequence::query_sequence_sorted_onto`] and shifts
+/// emitted hap spans forward by `+by` in place (preserving sorted order).
+pub(crate) fn query_moved_sequence_sorted_onto(
+    thread: &QueryThread,
+    layers: &sequence::SharedLayers,
+    by: Fraction,
+    operation: &'static str,
+    state: &State,
+    out: &mut Vec<Hap>,
+) -> bool {
+    if by == Fraction::ZERO {
+        return sequence::query_sequence_sorted_onto(thread, layers, state, out);
+    }
+    let whole_by = (by.denom() == 1).then(|| by.numer());
+    let asked = if let Some(neg) = whole_by.and_then(i128::checked_neg) {
+        state.with_span(|span| span.with_time(|t| checked_time(t.checked_add_int(neg), operation)))
+    } else {
+        state.with_span(|span| span.with_time(|t| shift_query_time(t, by, operation)))
+    };
+    if thread.stop_requested() {
+        return true;
+    }
+    let edges = (!thread.has_stopped_fast()).then_some((state.span.begin, state.span.end));
+    let from = out.len();
+    if !sequence::query_sequence_sorted_onto(thread, layers, &asked, out) {
+        return false;
+    }
+    if out.len() == from || thread.stop_requested() {
+        return true;
+    }
+    if let Some(whole) = whole_by {
+        if let Ok(whole_i64) = i64::try_from(whole) {
+            if let Err(idx) = Hap::shift_int_in_place(&mut out[from..], whole_i64) {
+                Hap::map_times(&mut out[from + idx..], asked.span, edges, |t| {
+                    checked_time(t.checked_add_int(whole), operation)
+                });
+            }
+        } else {
+            Hap::map_times(&mut out[from..], asked.span, edges, |t| {
+                checked_time(t.checked_add_int(whole), operation)
+            });
+        }
+    } else {
+        Hap::map_times(&mut out[from..], asked.span, edges, |t| {
+            shift_hap_time(t, by, operation)
+        });
+    }
+    true
 }
 
 #[inline(never)]

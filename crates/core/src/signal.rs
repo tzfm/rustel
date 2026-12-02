@@ -94,6 +94,52 @@ pub(crate) fn is_rand_body(body: crate::NumberSignal) -> bool {
     std::ptr::fn_addr_eq(body, rand_body as crate::NumberSignal)
 }
 
+/// Evaluate a built-in scalar signal directly at an `f64` time without
+/// constructing a reduced [`Fraction`]. Returns `None` for custom or
+/// less-common signal bodies so callers fall back to `(body)(time, controls)`.
+#[inline]
+pub(crate) fn eval_signal_f64(
+    body: crate::NumberSignal,
+    t: f64,
+    controls: &OrderedMap,
+) -> Option<f64> {
+    if std::ptr::fn_addr_eq(body, sine_body as crate::NumberSignal) {
+        Some((crate::fdlibm::sin(std::f64::consts::TAU * t) + 1.0) / 2.0)
+    } else if std::ptr::fn_addr_eq(body, saw_body as crate::NumberSignal) {
+        Some(t.rem_euclid(1.0))
+    } else if std::ptr::fn_addr_eq(body, cosine_body as crate::NumberSignal) {
+        Some((crate::fdlibm::cos(std::f64::consts::TAU * t) + 1.0) / 2.0)
+    } else if std::ptr::fn_addr_eq(body, isaw_body as crate::NumberSignal) {
+        Some(1.0 - t.rem_euclid(1.0))
+    } else if std::ptr::fn_addr_eq(body, sine2_body as crate::NumberSignal) {
+        Some(crate::fdlibm::sin(std::f64::consts::TAU * t))
+    } else if std::ptr::fn_addr_eq(body, saw2_body as crate::NumberSignal) {
+        Some(t.rem_euclid(1.0) * 2.0 - 1.0)
+    } else if std::ptr::fn_addr_eq(body, cosine2_body as crate::NumberSignal) {
+        Some(crate::fdlibm::cos(std::f64::consts::TAU * t))
+    } else if std::ptr::fn_addr_eq(body, isaw2_body as crate::NumberSignal) {
+        Some((1.0 - t.rem_euclid(1.0)) * 2.0 - 1.0)
+    } else if std::ptr::fn_addr_eq(body, square_body as crate::NumberSignal) {
+        Some((t * 2.0).rem_euclid(2.0).floor())
+    } else if std::ptr::fn_addr_eq(body, square2_body as crate::NumberSignal) {
+        Some((t * 2.0).rem_euclid(2.0).floor() * 2.0 - 1.0)
+    } else if std::ptr::fn_addr_eq(body, isquare_body as crate::NumberSignal) {
+        Some(1.0 - (t * 2.0).rem_euclid(2.0).floor())
+    } else if std::ptr::fn_addr_eq(body, isquare2_body as crate::NumberSignal) {
+        Some((1.0 - (t * 2.0).rem_euclid(2.0).floor()) * 2.0 - 1.0)
+    } else if std::ptr::fn_addr_eq(body, rand_body as crate::NumberSignal) {
+        let seed = controls
+            .get("randSeed")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        Some(rand_at_time(t, seed))
+    } else if std::ptr::fn_addr_eq(body, time_body as crate::NumberSignal) {
+        Some(t)
+    } else {
+        None
+    }
+}
+
 fn mouse_position_body(_: Fraction, _: &OrderedMap) -> f64 {
     0.0
 }

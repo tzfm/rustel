@@ -62,8 +62,8 @@ pub use mondo::{MAX_MONDO_SOURCE_BYTES, MondoExpr, mondo_locations, parse_mondo}
 pub use outline::{OutlineForm, OutlineNode, outline};
 pub use prebake_bundle::{PrebakeBundle, bundle_score_with_prebakes};
 pub use rustel_score::{
-    At, CallForm, Held, LaneStatement, Row, ScoreExpr, ScoreFunction, ScoreProgram, ScoreProperty,
-    ScoreStatement, Written,
+    At, BinaryOp, CallForm, Held, LaneStatement, Row, ScoreExpr, ScoreFunction, ScoreProgram,
+    ScoreProperty, ScoreStatement, Written,
 };
 pub use surface_writes::{SurfaceWrites, surface_writes};
 pub use tidal::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
