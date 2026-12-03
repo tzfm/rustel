@@ -2,8 +2,15 @@
 
 ## Unreleased
 
+## v0.1.13
+
+- Native `tidal` and `mondo` notation frontends with live event highlighting in Studio.
+- SuperDirt control bus modulation with `superdirt()` and `sdbus()`.
+- `websocket(url)` input with permission controls in Studio and `--allow-websocket` on the CLI.
+- Broader Strudel compatibility, including `onSchedule`/`onTrigger`/`onTriggerTime` hooks, live `.theme()` switching, held key inputs, MQTT output, SF2 soundfonts, and ESM imports.
+- Faster native score evaluation, pattern queries, and reverb rendering, with wider zero-JS native score coverage.
 - Linux: MIDI lists leave out Rustel's own connections and put `Midi Through` last. Studio keeps MIDI outputs open between Stop and Play (not on Windows), so patchbay links stay. A device's settings follow it to a new ALSA address.
-- Fixed: a full MIDI port name opens that port, not another port whose name contains it.
+- Fixed: score formatting in Studio, and full MIDI port names open the exact port instead of a partial match.
 
 ## v0.1.12
 
