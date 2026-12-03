@@ -329,6 +329,23 @@ mod tests {
                 report.query_threw
             );
         }
+
+        #[test]
+        fn a_query_report_reports_a_missing_pick_key_beside_a_healthy_lane() {
+            let session = quiet_session("$: s(\"bd*4\")\n$: pickRestart([s(\"sd\")], \"missing\")");
+            let report = session
+                .query_report(Fraction::ZERO, Fraction::ONE)
+                .expect("query");
+            assert_eq!(report.haps.len(), 4, "{:?}", report.haps);
+            assert!(
+                report
+                    .query_threw
+                    .as_deref()
+                    .is_some_and(|message| message.contains("pick lookup")),
+                "{:?}",
+                report.query_threw
+            );
+        }
     }
 
     #[test]

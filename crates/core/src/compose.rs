@@ -229,6 +229,25 @@ impl ComposeOp {
         }
     }
 
+    /// Whether [`Self::apply_scalar`] can signal a query error on non-numeral values.
+    #[inline]
+    pub(crate) const fn can_signal_query_error(self) -> bool {
+        matches!(
+            self,
+            Self::Add
+                | Self::Sub
+                | Self::Mul
+                | Self::Div
+                | Self::Mod
+                | Self::Pow
+                | Self::Band
+                | Self::Bor
+                | Self::Bxor
+                | Self::Blshift
+                | Self::Brshift
+        )
+    }
+
     /// The number that this op makes of two numbers, when it is one of
     /// arithmetic: what [`Self::apply_scalar`] gives for them.
     pub(crate) fn of_numbers(self, x: f64, y: f64) -> Option<f64> {

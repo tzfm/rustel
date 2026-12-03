@@ -25,6 +25,17 @@ pub(crate) fn holds_data(layers: &[Layer]) -> bool {
     layers.iter().all(Layer::is_data)
 }
 
+/// Whether every layer in `layers` emits plain (non-control-mapped) values that
+/// all satisfy `predicate`.
+pub(crate) fn all_plain_values(
+    layers: &[Layer],
+    mut predicate: impl FnMut(&Value) -> bool,
+) -> bool {
+    layers.iter().all(|layer| {
+        layer.named_id == 0 && !layer.maps() && layer.values.iter().all(&mut predicate)
+    })
+}
+
 /// Whether no layer in `layers` can emit `Value::Undefined` or `Value::Null`.
 pub(crate) fn has_no_undefined_or_null(layers: &[Layer]) -> bool {
     layers.iter().all(|layer| {

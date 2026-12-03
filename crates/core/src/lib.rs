@@ -8795,14 +8795,20 @@ impl Pattern {
                     if c == 0 {
                         return 0;
                     }
-                    if node.1.iter().all(|m| {
-                        m.value.is_data(0)
-                            && (m.in_place_op().is_some() || m.apply.single_key() != 0)
-                    }) {
-                        c
-                    } else {
-                        0
+                    let mut may_throw = false;
+                    for m in node.1.iter() {
+                        if !m.value.is_data(0) {
+                            return 0;
+                        }
+                        if let Some(op) = m.in_place_op() {
+                            if op.can_signal_query_error() {
+                                may_throw = true;
+                            }
+                        } else if m.apply.single_key() == 0 {
+                            return 0;
+                        }
                     }
+                    if may_throw { c.min(1) } else { c }
                 }
                 Node::UiVisual(node) => pat_class(&node.inner, depth + 1, runtime, forbidden_flags),
                 Node::Pick(node) => {
@@ -8822,7 +8828,51 @@ impl Pattern {
                             return 0;
                         }
                     }
-                    acc
+                    fn selector_is_total(
+                        kind: &Node,
+                        lookup: &CompactPickLookup,
+                        index_mode: PickIndexMode,
+                        depth: u8,
+                    ) -> bool {
+                        if depth >= 4 {
+                            return false;
+                        }
+                        match kind {
+                            Node::Sequence(layers) => sequence::all_plain_values(layers, |v| {
+                                lookup.select(v, index_mode).is_ok()
+                            }),
+                            Node::Pure(v) => lookup.select(v, index_mode).is_ok(),
+                            Node::PureAt(b) => lookup.select(&b.0, index_mode).is_ok(),
+                            Node::IntRange { .. } => {
+                                matches!(lookup, CompactPickLookup::Dense(p) if !p.is_empty())
+                            }
+                            Node::Fast(n) => {
+                                selector_is_total(n.0.node_kind(), lookup, index_mode, depth + 1)
+                            }
+                            Node::Shift(n) => {
+                                selector_is_total(n.0.node_kind(), lookup, index_mode, depth + 1)
+                            }
+                            Node::FastSmall(inner, ..)
+                            | Node::ShiftSmall(inner, ..)
+                            | Node::SplitQueries(inner, ..) => {
+                                selector_is_total(&inner.kind, lookup, index_mode, depth + 1)
+                            }
+                            Node::SplitQueriesBoxed(p) | Node::Rev(p) => {
+                                selector_is_total(p.node_kind(), lookup, index_mode, depth + 1)
+                            }
+                            _ => false,
+                        }
+                    }
+                    if selector_is_total(
+                        node.selector.node_kind(),
+                        &node.lookup,
+                        node.index_mode,
+                        0,
+                    ) {
+                        acc
+                    } else {
+                        acc.min(1)
+                    }
                 }
                 Node::AppWave(app) => {
                     let c = pat_class(&app.inner, depth + 1, runtime, forbidden_flags);
@@ -8836,24 +8886,30 @@ impl Pattern {
                     }
                 }
                 Node::AppLeft(app) => {
-                    if !matches!(app.3, Combine::Composed(_) | Combine::SetMerged) {
-                        return 0;
-                    }
+                    let may_throw = match app.3 {
+                        Combine::SetMerged => false,
+                        Combine::Composed(op) => op.can_signal_query_error(),
+                        Combine::With(_) => return 0,
+                    };
                     let c0 = pat_class(&app.0, depth + 1, runtime, forbidden_flags);
                     if c0 == 0 {
                         return 0;
                     }
-                    c0.min(pat_class(&app.1, depth + 1, runtime, forbidden_flags))
+                    let c = c0.min(pat_class(&app.1, depth + 1, runtime, forbidden_flags));
+                    if may_throw { c.min(1) } else { c }
                 }
                 Node::AppRight(app) | Node::AppBoth(app) => {
-                    if !matches!(app.2, Combine::Composed(_) | Combine::SetMerged) {
-                        return 0;
-                    }
+                    let may_throw = match app.2 {
+                        Combine::SetMerged => false,
+                        Combine::Composed(op) => op.can_signal_query_error(),
+                        Combine::With(_) => return 0,
+                    };
                     let c0 = pat_class(&app.0, depth + 1, runtime, forbidden_flags);
                     if c0 == 0 {
                         return 0;
                     }
-                    c0.min(pat_class(&app.1, depth + 1, runtime, forbidden_flags))
+                    let c = c0.min(pat_class(&app.1, depth + 1, runtime, forbidden_flags));
+                    if may_throw { c.min(1) } else { c }
                 }
                 Node::Degrade(boxed) => {
                     pat_class(&boxed.0, depth + 1, runtime, forbidden_flags).min(2)

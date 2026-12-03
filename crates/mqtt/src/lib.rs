@@ -477,11 +477,21 @@ fn deliver_publish(
     }
 }
 
+// Used only to seed the RFC 6455 WebSocket handshake nonce from OS entropy
+// while keeping this crate dependency-free, not for HashMap iteration order.
+#[allow(clippy::disallowed_types)]
+fn initial_ws_nonce() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+}
+
 fn worker_loop(rx: mpsc::Receiver<WorkerCommand>, metrics: Arc<Metrics>) {
     let mut conns: HashMap<ConnKey, LiveConn> = HashMap::new();
     let mut backoffs: HashMap<ConnKey, BackoffState> = HashMap::new();
     let mut scheduled: Vec<(Instant, MqttOutbound)> = Vec::new();
-    let mut nonce: u64 = 0x517C_C1B7_2722_0A95;
+    let mut nonce: u64 = initial_ws_nonce();
 
     loop {
         let now = Instant::now();
