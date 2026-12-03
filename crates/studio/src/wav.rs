@@ -629,10 +629,13 @@ fn riff_chunks(bytes: &[u8]) -> Result<Vec<RiffChunk>, String> {
         chunks.push(RiffChunk { id, start, end });
         // Chunks are padded to an even size; the pad byte itself carries no
         // data and sits outside the chunk's own declared size.
-        pos = start + size + (size % 2);
-        if pos <= start {
+        let Some(next) = start
+            .checked_add(size)
+            .and_then(|end| end.checked_add(size & 1))
+        else {
             break;
-        }
+        };
+        pos = next;
     }
     Ok(chunks)
 }
@@ -1839,6 +1842,17 @@ mod tests {
         assert_eq!(header.format, SampleFormat::Int8);
         assert_eq!(header.frames, 10);
         assert_eq!(header.channels, 1);
+    }
+
+    #[test]
+    fn a_zero_length_chunk_before_data_does_not_abort_parsing() {
+        let fmt16 = fmt_payload(1, 2, 48_000, 16, &[]);
+        let data = vec![0u8; 40];
+        let bytes = build_riff(&fmt16, &[(b"JUNK", &[]), (b"PAD ", &[])], &data);
+        let header = read_take_header(&bytes).expect("empty padding chunks skipped");
+        assert_eq!(header.format, SampleFormat::Int16);
+        assert_eq!(header.channels, 2);
+        assert_eq!(header.frames, 10);
     }
 
     #[test]

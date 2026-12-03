@@ -287,7 +287,7 @@ impl DecodedSample {
         if pcm.is_empty() || !pcm.len().is_multiple_of(usize::from(channels)) {
             return Err("decoded sample must contain complete non-empty frames".to_owned());
         }
-        if pcm.len() * 4 > sample_pcm_ceiling() {
+        if pcm.len().saturating_mul(std::mem::size_of::<f32>()) > sample_pcm_ceiling() {
             return Err("decoded sample exceeds the size limit".to_owned());
         }
         Ok(Self {
@@ -551,19 +551,22 @@ fn decode_pcm16_mono_wav_with_identity(
     }
 
     let data = data.ok_or_else(|| "WAV has no data chunk".to_owned())?;
-    if data.len() > sample_pcm_ceiling() {
-        return Err(format!(
-            "this sample is {}, past the {} one sound can hold",
-            format_sample_bytes(data.len()),
-            format_sample_bytes(sample_pcm_ceiling())
-        ));
-    }
     if data.is_empty() || data.len() % 2 != 0 {
         return Err("sample WAV PCM body must contain complete non-empty i16 frames".to_owned());
     }
-    let mut pcm = Vec::with_capacity(data.len() / 2);
+    let sample_count = data.len() / 2;
+    let decoded_bytes = sample_count.saturating_mul(std::mem::size_of::<f32>());
+    let ceiling = sample_pcm_ceiling();
+    if decoded_bytes > ceiling {
+        return Err(format!(
+            "this sample is {}, past the {} one sound can hold",
+            format_sample_bytes(decoded_bytes),
+            format_sample_bytes(ceiling)
+        ));
+    }
+    let mut pcm = Vec::with_capacity(sample_count);
     for bytes in data.as_chunks::<2>().0 {
-        pcm.push(f32::from(i16::from_le_bytes([bytes[0], bytes[1]])) / 32768.0);
+        pcm.push(f32::from(i16::from_le_bytes(*bytes)) / 32768.0);
     }
     Ok(DecodedSample {
         identity: identity.map_or_else(next_sample_identity, Ok)?,
@@ -577,6 +580,10 @@ fn decode_pcm16_mono_wav_with_identity(
 /// (16/24/32-bit) or float32. Preserves mono or interleaved stereo channels
 /// and the file's sample rate.
 pub fn decode_wav(bytes: &[u8]) -> Result<DecodedSample, String> {
+    decode_wav_with_ceiling(bytes, sample_pcm_ceiling())
+}
+
+fn decode_wav_with_ceiling(bytes: &[u8], pcm_ceiling: usize) -> Result<DecodedSample, String> {
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err("sample is not a RIFF/WAVE file".to_owned());
     }
@@ -665,13 +672,6 @@ pub fn decode_wav(bytes: &[u8]) -> Result<DecodedSample, String> {
         }
     };
     let mut data = data.ok_or_else(|| "WAV has no data chunk".to_owned())?;
-    if data.len() > sample_pcm_ceiling() {
-        return Err(format!(
-            "this sample is {}, past the {} one sound can hold",
-            format_sample_bytes(data.len()),
-            format_sample_bytes(sample_pcm_ceiling())
-        ));
-    }
     let frame_bytes = bytes_per * channels as usize;
     if data_clamped && frame_bytes != 0 {
         let usable = (data.len() / frame_bytes).saturating_mul(frame_bytes);
@@ -680,32 +680,43 @@ pub fn decode_wav(bytes: &[u8]) -> Result<DecodedSample, String> {
     if data.is_empty() || data.len() % frame_bytes != 0 {
         return Err("sample WAV PCM body must contain complete non-empty frames".to_owned());
     }
-    let frames = data.len() / frame_bytes;
-    // Reserve samples rather than frames: stereo stores two samples per
-    // frame, and the full capacity avoids reallocating during decoding.
-    let mut pcm = Vec::with_capacity(frames * channels as usize);
-    let read_one = |chunk: &[u8]| -> f32 {
-        match (encoding, bits) {
-            (1, 16) => f32::from(i16::from_le_bytes([chunk[0], chunk[1]])) / 32768.0,
-            (1, 24) => {
+    let total_samples = (data.len() / frame_bytes)
+        .checked_mul(usize::from(channels))
+        .ok_or_else(|| "sample WAV sample count overflowed".to_owned())?;
+    let decoded_bytes = total_samples.saturating_mul(std::mem::size_of::<f32>());
+    if decoded_bytes > pcm_ceiling {
+        return Err(format!(
+            "this sample is {}, past the {} one sound can hold",
+            format_sample_bytes(decoded_bytes),
+            format_sample_bytes(pcm_ceiling)
+        ));
+    }
+    let mut pcm = Vec::with_capacity(total_samples);
+    // `data.len()` is a multiple of `bytes_per * channels`, so iterating
+    // `bytes_per`-wide chunks preserves mono and interleaved stereo order.
+    match (encoding, bits) {
+        (1, 16) => {
+            for chunk in data.as_chunks::<2>().0 {
+                pcm.push(f32::from(i16::from_le_bytes(*chunk)) / 32768.0);
+            }
+        }
+        (1, 24) => {
+            for chunk in data.as_chunks::<3>().0 {
                 let value = i32::from_le_bytes([0, chunk[0], chunk[1], chunk[2]]) >> 8;
-                value as f32 / 8_388_608.0
+                pcm.push(value as f32 / 8_388_608.0);
             }
-            (1, 32) => {
-                i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f32
-                    / 2_147_483_648.0
+        }
+        (1, 32) => {
+            for chunk in data.as_chunks::<4>().0 {
+                pcm.push(i32::from_le_bytes(*chunk) as f32 / 2_147_483_648.0);
             }
-            (3, 32) => f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
-            _ => unreachable!("format matrix checked above"),
         }
-    };
-    for frame in data.chunks_exact(frame_bytes) {
-        if channels == 1 {
-            pcm.push(read_one(frame));
-        } else {
-            pcm.push(read_one(&frame[..bytes_per]));
-            pcm.push(read_one(&frame[bytes_per..]));
+        (3, 32) => {
+            for chunk in data.as_chunks::<4>().0 {
+                pcm.push(f32::from_le_bytes(*chunk));
+            }
         }
+        _ => unreachable!("format matrix checked above"),
     }
     Ok(DecodedSample {
         identity: next_sample_identity()?,
@@ -1024,5 +1035,18 @@ mod tests {
         assert_eq!(decoded.frames(), 100_000);
         let error = decoded.resampled_to(48_000).unwrap_err();
         assert!(error.contains("one sound can hold"), "{error}");
+    }
+
+    #[test]
+    fn decode_wav_enforces_ceiling_on_decoded_f32_bytes_not_raw_i16_bytes() {
+        // 600 bytes of 16-bit PCM = 300 samples = 1,200 decoded f32 bytes.
+        // Against a 1,000-byte ceiling, raw bytes are under the limit but
+        // decoded f32 bytes exceed it and must be refused before allocating.
+        let bytes = wav_with_chunks(48_000, 16, &vec![0u8; 600], b"");
+        let error = decode_wav_with_ceiling(&bytes, 1_000).unwrap_err();
+        assert!(error.contains("one sound can hold"), "{error}");
+
+        let ok = decode_wav_with_ceiling(&bytes, 1_200).expect("exact decoded ceiling fits");
+        assert_eq!(ok.frames(), 300);
     }
 }
