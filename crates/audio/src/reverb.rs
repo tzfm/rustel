@@ -1,24 +1,37 @@
 //! The `room` reverb: generated-impulse convolution, per orbit.
 //!
 //! - IR synthesis: stereo noise decaying `(1/1000)^(j/decayFrames)` over
-//!   `1.5 × decayTime`, a linear fade-in over `fadeInTime`, then ONE lowpass
-//!   biquad whose frequency ramps linearly from `lpFreqStart` (roomlp) to
-//!   `lpFreqEnd` (roomdim) across `decayTime` and holds - Q is 0.0001 dB,
-//!   the same coefficient formulas `crate::biquad` uses.
+//!   `1.5 × decayTime`, a linear fade-in over `fadeInTime`, then one lowpass
+//!   biquad whose frequency ramps linearly from `lpFreqStart` (`roomlp`) to
+//!   `lpFreqEnd` (`roomdim`) across `decayTime` and holds (Q is 0.0001 dB,
+//!   using the same coefficient formulas as `crate::biquad`).
 //! - One reverb per orbit, regenerated only when parameters change; the send
 //!   taps post-pan (like the delay send) scaled by `room`, and the return
-//!   joins the orbit's summing node - INSIDE the duck gain.
-//! - The convolution follows the Web Audio ConvolverNode contract for a
+//!   joins the orbit's summing node inside the duck gain.
+//! - The convolution follows the Web Audio `ConvolverNode` contract for a
 //!   stereo input with a stereo IR: each channel convolves independently.
 //!
-//! The IR noise is a fixed splitmix64 stream, so renders are deterministic;
-//! a random-seeded tail would be unreproducible even against itself. The
-//! decay/lowpass ENVELOPE is what defines the sound.
+//! ## Non-uniform partitioned convolution (Gardner schedule)
 //!
-//! Real-time shape: everything here that allocates (IR synthesis, FFT
-//! planning, partition spectra) runs at GENERATE time on a producer thread
-//! (or inline for offline renders). [`OrbitReverb::process_block`] performs
-//! only preplanned transforms into preallocated scratch.
+//! Long impulse responses are split into three overlap-save tiers so the
+//! early tail has zero extra latency while the late tail runs on large FFTs:
+//!
+//! ```text
+//!   IR frames:  0              2048              8192                 end
+//!               |---- head ----|--- mid tail ----|----- far tail ------>
+//!   block size:    128 frames       2048 frames        8192 frames
+//!   FFT size:      256 bins         4096 bins          16384 bins
+//!   schedule:   every 128-frame  every 16 hops      every 64 hops
+//!               audio quantum
+//! ```
+//!
+//! The IR noise is a fixed splitmix64 stream, so renders are deterministic;
+//! the decay and lowpass envelope define the sound.
+//!
+//! Real-time shape: everything that allocates (IR synthesis, FFT planning,
+//! partition spectra) runs during preparation on a producer thread (or inline
+//! for offline renders). [`OrbitReverb::process_block`] runs only preplanned
+//! transforms into preallocated scratch.
 
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1631,11 +1644,10 @@ struct MonoConvolver {
     acc_im: Box<[f32]>,
     scratch: Vec<Complex<f32>>,
     scratch_len: usize,
-    /// Input staging: a hop runs only on exactly REVERB_BLOCK gathered
-    /// frames. Live hosts deliver callback buffers that are NOT multiples of
-    /// 128 (pulse: 2062-frame blocks), so the caller's final sub-block is
-    /// short; treating it as a full hop corrupted the overlap-save history
-    /// and clicked at every callback boundary.
+    /// Input staging: a hop runs only on exactly `REVERB_BLOCK` gathered
+    /// frames. Live hosts can deliver callback buffers that are not multiples
+    /// of 128 (for example 2062-frame PulseAudio blocks), so a trailing
+    /// sub-block waits in `stage` until the next callback completes the hop.
     stage: [f32; REVERB_BLOCK],
     stage_fill: usize,
     /// Wet output FIFO (ring). Aligned 128-frame feeds drain it exactly each
@@ -2134,9 +2146,9 @@ impl MonoConvolver {
             let wet = self.wet[self.wet_head];
             self.wet_head = (self.wet_head + 1) % WET_CAP;
             self.wet_len -= 1;
-            // The head is time-domain and lands on THIS sample; the
-            // partitioned remainder is the response from REVERB_BLOCK on, so
-            // its one hop of delay is exactly the offset it represents.
+            // The direct head is time-domain and lands on the current sample;
+            // the partitioned remainder starts at `REVERB_BLOCK`, so its
+            // one-hop latency matches that offset.
             *slot += wet
                 + self
                     .direct
@@ -2145,7 +2157,7 @@ impl MonoConvolver {
         }
     }
 
-    /// Convolve one ≤128-frame block and ADD the wet result into `out`,
+    /// Convolve one ≤128-frame block and add the wet result into `out`,
     /// borrowing FFT workspaces from `peer` when this channel holds none.
     fn process_block_borrowing(&mut self, input: &[f32], out: &mut [f32], peer: &mut Self) {
         debug_assert!(input.len() <= REVERB_BLOCK && out.len() >= input.len());
@@ -2560,8 +2572,8 @@ pub struct OrbitReverb {
 }
 
 impl OrbitReverb {
-    /// Build from a CUSTOM impulse response (the `irspeed`/`irbegin` walk +
-    /// the ConvolverNode normalization). NOT real-time safe.
+    /// Build from a custom impulse response (`irspeed`/`irbegin` walk plus
+    /// `ConvolverNode` normalization). Allocates; call outside the audio callback.
     pub fn generate_custom(
         sample_rate: u32,
         params: ReverbParams,

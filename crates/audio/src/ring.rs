@@ -2,7 +2,18 @@
 //!
 //! Payloads must not run `Drop` on the audio thread: a deallocation there can
 //! block for as long as the allocator needs, and the callback has a deadline.
-//! Hence `Copy` POD only.
+//!
+//! ```text
+//!   Producer thread                          Audio callback thread
+//!   ---------------                          ---------------------
+//!   write buf[tail & mask]
+//!   tail.store(tail + 1, Release)  =======>  tail.load(Acquire)
+//!                                            read buf[head & mask]
+//!   head.load(Acquire)             <=======  head.store(head + 1, Release)
+//!
+//!   Frontier (callback -> producer, Acquire/Release):
+//!     [rendering_from .. rendering_until) frames at rendering_rate
+//! ```
 
 use std::cell::UnsafeCell;
 use std::mem::MaybeUninit;
@@ -143,13 +154,11 @@ impl<K> AudioEvent<K> {
 /// That design changes the realtime ownership model and needs device
 /// testing first.
 pub struct Ring {
-    /// Slots are written before they are read, never the other way round:
-    /// the consumer only reads between `head` and `tail`, and every slot in
-    /// that span was written by the push that published it. So the buffer
-    /// starts uninitialised, and each page of it becomes resident when the
-    /// producer first reaches it, not when a device opens. Opening an output
-    /// to audition one sound used to write every slot of a ring sized for
-    /// the densest score, tens of megabytes, only to free it on the stop.
+    /// Slots are written before they are read: the consumer only reads
+    /// between `head` and `tail`, and every slot in that span was written by
+    /// the push that published it. Leaving the buffer uninitialised faults in
+    /// pages lazily as the producer reaches them instead of touching tens of
+    /// megabytes on device open.
     buf: UnsafeCell<Box<[MaybeUninit<QueuedAudioEvent<CompactKabelControls>>]>>,
     mask: usize,
     head: AtomicUsize,

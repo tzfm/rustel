@@ -46,9 +46,8 @@ impl Selection {
     }
 }
 
-/// Sorted, non-overlapping editor selections.  PR1 presents one primary
-/// selection, but edit transactions already operate on every range so adding
-/// Alt-click carets does not require changing the document/history format.
+/// Sorted, non-overlapping editor selections. Edit transactions operate on
+/// every range in the set while the UI tracks a primary range index.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SelectionSet {
     ranges: Vec<Selection>,

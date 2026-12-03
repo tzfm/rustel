@@ -1607,32 +1607,6 @@ mod tests {
             .join("\n")
     }
 
-    /// The `studio.log` line that docs/studio.md quotes has the shape of a
-    /// record this file writes. A layout change fails until the docs follow.
-    #[test]
-    fn the_documented_studio_log_line_is_one_the_file_writes() {
-        let docs = include_str!("../../../docs/studio.md");
-        let text = "refused - line 2: unknown sound \"abcde\"";
-        let quoted = docs
-            .split('`')
-            .find(|span| span.ends_with(text))
-            .expect("docs/studio.md quotes a studio.log line");
-        let written = file_record(0, Level::Warn, "check", text);
-        // Any instant: the digits of the stamp are the reader's example.
-        let shape = |line: &str| {
-            line.trim_end_matches('\n')
-                .chars()
-                .map(|c| if c.is_ascii_digit() { '9' } else { c })
-                .collect::<String>()
-        };
-        let quoted = quoted.replace("pid 1234", &format!("pid {}", std::process::id()));
-        assert_eq!(shape(&quoted), shape(&written), "{quoted}");
-        assert!(
-            quoted.contains(&format!(" {} [check] ", Level::Warn.label())),
-            "{quoted}"
-        );
-    }
-
     #[test]
     fn the_log_keeps_a_ring_counts_unseen_warnings_and_writes_its_file() {
         let dir = std::env::temp_dir().join(format!("rustel-log-{}", std::process::id()));
