@@ -69,20 +69,15 @@ fn query_active(
 mod query_turn {
     use super::*;
 
-    mod and;
     mod apply;
-    mod comparisons;
     mod deadlines;
     mod expand_contract;
     mod extend_replicate;
-    mod keep;
-    mod keepif;
     mod never_always;
-    mod or;
     mod polymeter;
     mod queries;
     mod range;
-    mod set;
+    mod raw_composers;
     mod shrink_grow;
     mod shrinklist;
     mod signals;
