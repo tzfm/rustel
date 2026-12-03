@@ -1371,56 +1371,7 @@ impl<'a> Formatter<'a> {
                 inner.push(self.format_comment(comment));
             }
         } else {
-            let mut prev_end: Option<u32> = None;
-            for (idx, stmt) in stmts.iter().enumerate() {
-                let span = stmt.span();
-                let leading = self.take_comments_before(span.start);
-                let first_start = leading
-                    .first()
-                    .map_or(span.start, |comment| comment.span.start);
-                if let Some(prev) = prev_end {
-                    if has_blank_line_between(self.source, prev, first_start) {
-                        inner.push(Doc::BlankLine);
-                    } else {
-                        inner.push(Doc::HardLine);
-                    }
-                } else {
-                    inner.push(Doc::HardLine);
-                }
-                self.emit_leading_comments(&leading, span.start, &mut inner);
-                let next_start = stmts
-                    .get(idx + 1)
-                    .map_or(block.span.end, |s| s.span().start);
-                let force_asi = !self.options.semicolons
-                    && stmts
-                        .get(idx + 1)
-                        .is_some_and(|next| needs_asi_semicolon(stmt, next));
-                inner.push(self.format_statement(stmt, false, force_asi));
-                let trailing = self.take_trailing_comments(span.end, next_start);
-                self.emit_trailing_comments(&trailing, span.end, &mut inner);
-                prev_end = Some(trailing.last().map_or(span.end, |c| c.span.end));
-            }
-            let tail = self.take_comments_before(block.span.end);
-            if !tail.is_empty() {
-                if let Some(prev) = prev_end {
-                    if has_blank_line_between(self.source, prev, tail[0].span.start) {
-                        inner.push(Doc::BlankLine);
-                    } else {
-                        inner.push(Doc::HardLine);
-                    }
-                }
-                for (idx, comment) in tail.iter().enumerate() {
-                    if idx > 0 {
-                        let prev = tail[idx - 1];
-                        if has_blank_line_between(self.source, prev.span.end, comment.span.start) {
-                            inner.push(Doc::BlankLine);
-                        } else {
-                            inner.push(Doc::HardLine);
-                        }
-                    }
-                    inner.push(self.format_comment(comment));
-                }
-            }
+            self.emit_statement_list_inside(&stmts, block.span.end, None, &mut inner);
         }
         Doc::concat(vec![
             Doc::text("{"),
@@ -1428,6 +1379,62 @@ impl<'a> Formatter<'a> {
             Doc::HardLine,
             Doc::text("}"),
         ])
+    }
+
+    fn emit_statement_list_inside(
+        &mut self,
+        stmts: &[&'a Statement<'a>],
+        span_end: u32,
+        mut prev_end: Option<u32>,
+        inner: &mut Vec<Doc>,
+    ) {
+        for (idx, stmt) in stmts.iter().enumerate() {
+            let span = stmt.span();
+            let leading = self.take_comments_before(span.start);
+            let first_start = leading
+                .first()
+                .map_or(span.start, |comment| comment.span.start);
+            if let Some(prev) = prev_end {
+                if has_blank_line_between(self.source, prev, first_start) {
+                    inner.push(Doc::BlankLine);
+                } else {
+                    inner.push(Doc::HardLine);
+                }
+            } else {
+                inner.push(Doc::HardLine);
+            }
+            self.emit_leading_comments(&leading, span.start, inner);
+            let next_start = stmts.get(idx + 1).map_or(span_end, |s| s.span().start);
+            let force_asi = !self.options.semicolons
+                && stmts
+                    .get(idx + 1)
+                    .is_some_and(|next| needs_asi_semicolon(stmt, next));
+            inner.push(self.format_statement(stmt, false, force_asi));
+            let trailing = self.take_trailing_comments(span.end, next_start);
+            self.emit_trailing_comments(&trailing, span.end, inner);
+            prev_end = Some(trailing.last().map_or(span.end, |c| c.span.end));
+        }
+        let tail = self.take_comments_before(span_end);
+        if !tail.is_empty() {
+            if let Some(prev) = prev_end {
+                if has_blank_line_between(self.source, prev, tail[0].span.start) {
+                    inner.push(Doc::BlankLine);
+                } else {
+                    inner.push(Doc::HardLine);
+                }
+            }
+            for (idx, comment) in tail.iter().enumerate() {
+                if idx > 0 {
+                    let prev = tail[idx - 1];
+                    if has_blank_line_between(self.source, prev.span.end, comment.span.start) {
+                        inner.push(Doc::BlankLine);
+                    } else {
+                        inner.push(Doc::HardLine);
+                    }
+                }
+                inner.push(self.format_comment(comment));
+            }
+        }
     }
 
     fn format_function(&mut self, func: &'a Function<'a>) -> Doc {
@@ -1502,53 +1509,7 @@ impl<'a> Formatter<'a> {
                 inner.push(self.format_comment(comment));
             }
         } else {
-            for (idx, stmt) in stmts.iter().enumerate() {
-                let span = stmt.span();
-                let leading = self.take_comments_before(span.start);
-                let first_start = leading
-                    .first()
-                    .map_or(span.start, |comment| comment.span.start);
-                if let Some(prev) = prev_end {
-                    if has_blank_line_between(self.source, prev, first_start) {
-                        inner.push(Doc::BlankLine);
-                    } else {
-                        inner.push(Doc::HardLine);
-                    }
-                } else {
-                    inner.push(Doc::HardLine);
-                }
-                self.emit_leading_comments(&leading, span.start, &mut inner);
-                let next_start = stmts.get(idx + 1).map_or(body.span.end, |s| s.span().start);
-                let force_asi = !self.options.semicolons
-                    && stmts
-                        .get(idx + 1)
-                        .is_some_and(|next| needs_asi_semicolon(stmt, next));
-                inner.push(self.format_statement(stmt, false, force_asi));
-                let trailing = self.take_trailing_comments(span.end, next_start);
-                self.emit_trailing_comments(&trailing, span.end, &mut inner);
-                prev_end = Some(trailing.last().map_or(span.end, |c| c.span.end));
-            }
-            let tail = self.take_comments_before(body.span.end);
-            if !tail.is_empty() {
-                if let Some(prev) = prev_end {
-                    if has_blank_line_between(self.source, prev, tail[0].span.start) {
-                        inner.push(Doc::BlankLine);
-                    } else {
-                        inner.push(Doc::HardLine);
-                    }
-                }
-                for (idx, comment) in tail.iter().enumerate() {
-                    if idx > 0 {
-                        let prev = tail[idx - 1];
-                        if has_blank_line_between(self.source, prev.span.end, comment.span.start) {
-                            inner.push(Doc::BlankLine);
-                        } else {
-                            inner.push(Doc::HardLine);
-                        }
-                    }
-                    inner.push(self.format_comment(comment));
-                }
-            }
+            self.emit_statement_list_inside(&stmts, body.span.end, prev_end, &mut inner);
         }
 
         Doc::concat(vec![

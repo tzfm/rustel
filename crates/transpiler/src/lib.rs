@@ -1955,6 +1955,177 @@ fn record_min_offset(slot: &mut Option<usize>, offset: u32) {
     *slot = Some(slot.map_or(offset, |current| current.min(offset)));
 }
 
+pub(crate) fn static_object_keys(
+    object: &ObjectExpression<'_>,
+    max_names: usize,
+    allow_empty: bool,
+) -> Option<Vec<String>> {
+    let mut keys = Vec::new();
+    for property in &object.properties {
+        match property {
+            ObjectPropertyKind::ObjectProperty(property) if !property.computed => {
+                let name = property.key.static_name()?;
+                keys.push(name.into_owned());
+                if keys.len() > max_names {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if !allow_empty && keys.is_empty() {
+        return None;
+    }
+    Some(keys)
+}
+
+pub(crate) fn eval_static_string_expr(
+    scoping: &oxc_semantic::Scoping,
+    const_strings: &HashMap<SymbolId, Vec<String>>,
+    expr: &Expression<'_>,
+    max_names: usize,
+) -> Option<Vec<String>> {
+    match expr.get_inner_expression() {
+        Expression::StringLiteral(literal) => Some(vec![literal.value.to_string()]),
+        Expression::Identifier(identifier) => {
+            let symbol = identifier
+                .reference_id
+                .get()
+                .and_then(|id| scoping.get_reference(id).symbol_id())?;
+            const_strings.get(&symbol).cloned()
+        }
+        Expression::TemplateLiteral(template) => {
+            let mut acc = vec![template.quasis.first()?.value.cooked?.to_string()];
+            for (expr, quasi) in template
+                .expressions
+                .iter()
+                .zip(template.quasis.iter().skip(1))
+            {
+                let parts = eval_static_string_expr(scoping, const_strings, expr, max_names)?;
+                let suffix = quasi.value.cooked?;
+                let mut next = Vec::new();
+                for prefix in &acc {
+                    for part in &parts {
+                        if next.len() >= max_names {
+                            return None;
+                        }
+                        let mut combined =
+                            String::with_capacity(prefix.len() + part.len() + suffix.len());
+                        combined.push_str(prefix);
+                        combined.push_str(part);
+                        combined.push_str(suffix.as_str());
+                        next.push(combined);
+                    }
+                }
+                acc = next;
+            }
+            Some(acc)
+        }
+        Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::Addition => {
+            let left = eval_static_string_expr(scoping, const_strings, &binary.left, max_names)?;
+            let right = eval_static_string_expr(scoping, const_strings, &binary.right, max_names)?;
+            let mut out = Vec::new();
+            for l in &left {
+                for r in &right {
+                    if out.len() >= max_names {
+                        return None;
+                    }
+                    let mut combined = String::with_capacity(l.len() + r.len());
+                    combined.push_str(l);
+                    combined.push_str(r);
+                    out.push(combined);
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// Evaluate a static list of strings or object keys, flagging whether each
+/// item is a `[key, value]` pair (`Object.entries`).
+pub(crate) fn eval_static_iterable_keys(
+    scoping: &oxc_semantic::Scoping,
+    const_strings: &HashMap<SymbolId, Vec<String>>,
+    const_lists: &HashMap<SymbolId, Vec<String>>,
+    const_object_keys: &HashMap<SymbolId, Vec<String>>,
+    expr: &Expression<'_>,
+    max_names: usize,
+    allow_empty_object: bool,
+) -> Option<(Vec<String>, bool)> {
+    match expr.get_inner_expression() {
+        Expression::ArrayExpression(array) => {
+            let mut out = Vec::new();
+            for element in &array.elements {
+                let expr = element.as_expression()?;
+                let values = eval_static_string_expr(scoping, const_strings, expr, max_names)?;
+                if out.len() + values.len() > max_names {
+                    return None;
+                }
+                out.extend(values);
+            }
+            Some((out, false))
+        }
+        Expression::Identifier(identifier) => {
+            let symbol = identifier
+                .reference_id
+                .get()
+                .and_then(|id| scoping.get_reference(id).symbol_id())?;
+            const_lists.get(&symbol).cloned().map(|list| (list, false))
+        }
+        Expression::CallExpression(call) => {
+            let entries = if call.callee.is_specific_member_access("Object", "keys") {
+                false
+            } else if call.callee.is_specific_member_access("Object", "entries") {
+                true
+            } else {
+                return None;
+            };
+            let target = call
+                .arguments
+                .first()?
+                .as_expression()?
+                .get_inner_expression();
+            let keys = match target {
+                Expression::ObjectExpression(object) => {
+                    static_object_keys(object, max_names, allow_empty_object)?
+                }
+                Expression::Identifier(identifier) => {
+                    let symbol = identifier
+                        .reference_id
+                        .get()
+                        .and_then(|id| scoping.get_reference(id).symbol_id())?;
+                    const_object_keys.get(&symbol)?.clone()
+                }
+                _ => return None,
+            };
+            Some((keys, entries))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn binding_key_symbol(
+    pattern: &BindingPattern<'_>,
+    is_entries: bool,
+) -> Option<SymbolId> {
+    if is_entries {
+        let BindingPattern::ArrayPattern(array) = pattern else {
+            return None;
+        };
+        let first = array.elements.first()?.as_ref()?;
+        let BindingPattern::BindingIdentifier(identifier) = first else {
+            return None;
+        };
+        identifier.symbol_id.get()
+    } else {
+        let BindingPattern::BindingIdentifier(identifier) = pattern else {
+            return None;
+        };
+        identifier.symbol_id.get()
+    }
+}
+
 /// Read what a setup file defines, without executing it.
 ///
 /// This parses the original text, not the rewritten text. A caller reports
@@ -2118,143 +2289,32 @@ impl<'s> SetupCollector<'s> {
     }
 
     fn static_object_keys(object: &ObjectExpression<'_>) -> Option<Vec<String>> {
-        let mut keys = Vec::new();
-        for property in &object.properties {
-            match property {
-                ObjectPropertyKind::ObjectProperty(property) if !property.computed => {
-                    let name = property.key.static_name()?;
-                    keys.push(name.into_owned());
-                    if keys.len() > MAX_STATIC_SETUP_NAMES {
-                        return None;
-                    }
-                }
-                _ => return None,
-            }
-        }
-        Some(keys)
+        crate::static_object_keys(object, MAX_STATIC_SETUP_NAMES, true)
     }
 
     fn eval_string_expr(&self, expr: &Expression<'_>) -> Option<Vec<String>> {
-        match expr.get_inner_expression() {
-            Expression::StringLiteral(literal) => Some(vec![literal.value.to_string()]),
-            Expression::Identifier(identifier) => {
-                let symbol = self.resolved_symbol(identifier)?;
-                self.const_strings.get(&symbol).cloned()
-            }
-            Expression::TemplateLiteral(template) => {
-                let mut acc = vec![template.quasis.first()?.value.cooked?.to_string()];
-                for (expr, quasi) in template
-                    .expressions
-                    .iter()
-                    .zip(template.quasis.iter().skip(1))
-                {
-                    let parts = self.eval_string_expr(expr)?;
-                    let suffix = quasi.value.cooked?;
-                    let mut next = Vec::new();
-                    for prefix in &acc {
-                        for part in &parts {
-                            if next.len() >= MAX_STATIC_SETUP_NAMES {
-                                return None;
-                            }
-                            let mut combined =
-                                String::with_capacity(prefix.len() + part.len() + suffix.len());
-                            combined.push_str(prefix);
-                            combined.push_str(part);
-                            combined.push_str(suffix.as_str());
-                            next.push(combined);
-                        }
-                    }
-                    acc = next;
-                }
-                Some(acc)
-            }
-            Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::Addition => {
-                let left = self.eval_string_expr(&binary.left)?;
-                let right = self.eval_string_expr(&binary.right)?;
-                let mut out = Vec::new();
-                for l in &left {
-                    for r in &right {
-                        if out.len() >= MAX_STATIC_SETUP_NAMES {
-                            return None;
-                        }
-                        let mut combined = String::with_capacity(l.len() + r.len());
-                        combined.push_str(l);
-                        combined.push_str(r);
-                        out.push(combined);
-                    }
-                }
-                Some(out)
-            }
-            _ => None,
-        }
+        crate::eval_static_string_expr(
+            self.scoping,
+            &self.const_strings,
+            expr,
+            MAX_STATIC_SETUP_NAMES,
+        )
     }
 
-    /// Evaluate a static list of strings or object keys, flagging whether each
-    /// item is a `[key, value]` pair (`Object.entries`).
     fn eval_iterable_keys(&self, expr: &Expression<'_>) -> Option<(Vec<String>, bool)> {
-        match expr.get_inner_expression() {
-            Expression::ArrayExpression(array) => {
-                let mut out = Vec::new();
-                for element in &array.elements {
-                    let expr = element.as_expression()?;
-                    let values = self.eval_string_expr(expr)?;
-                    if out.len() + values.len() > MAX_STATIC_SETUP_NAMES {
-                        return None;
-                    }
-                    out.extend(values);
-                }
-                Some((out, false))
-            }
-            Expression::Identifier(identifier) => {
-                let symbol = self.resolved_symbol(identifier)?;
-                self.const_lists
-                    .get(&symbol)
-                    .cloned()
-                    .map(|list| (list, false))
-            }
-            Expression::CallExpression(call) => {
-                let entries = if call.callee.is_specific_member_access("Object", "keys") {
-                    false
-                } else if call.callee.is_specific_member_access("Object", "entries") {
-                    true
-                } else {
-                    return None;
-                };
-                let target = call
-                    .arguments
-                    .first()?
-                    .as_expression()?
-                    .get_inner_expression();
-                let keys = match target {
-                    Expression::ObjectExpression(object) => Self::static_object_keys(object)?,
-                    Expression::Identifier(identifier) => {
-                        let symbol = self.resolved_symbol(identifier)?;
-                        self.const_object_keys.get(&symbol)?.clone()
-                    }
-                    _ => return None,
-                };
-                Some((keys, entries))
-            }
-            _ => None,
-        }
+        crate::eval_static_iterable_keys(
+            self.scoping,
+            &self.const_strings,
+            &self.const_lists,
+            &self.const_object_keys,
+            expr,
+            MAX_STATIC_SETUP_NAMES,
+            true,
+        )
     }
 
     fn binding_key_symbol(pattern: &BindingPattern<'_>, is_entries: bool) -> Option<SymbolId> {
-        if is_entries {
-            let BindingPattern::ArrayPattern(array) = pattern else {
-                return None;
-            };
-            let first = array.elements.first()?.as_ref()?;
-            let BindingPattern::BindingIdentifier(identifier) = first else {
-                return None;
-            };
-            identifier.symbol_id.get()
-        } else {
-            let BindingPattern::BindingIdentifier(identifier) = pattern else {
-                return None;
-            };
-            identifier.symbol_id.get()
-        }
+        crate::binding_key_symbol(pattern, is_entries)
     }
 
     /// The keys of an object being merged onto `globalThis` or `Pattern.prototype`.
