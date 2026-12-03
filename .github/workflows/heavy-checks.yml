@@ -263,8 +263,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # Staged after `corpus` (still running if `corpus` fails) so Heavy CI requests
+  # only one hosted `macos-15` arm64 runner at a time instead of saturating the
+  # public pool and triggering 15-minute acquisition cancellations.
   studio:
     name: Studio (${{ matrix.name }})
+    needs: corpus
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:

@@ -2,9 +2,14 @@ name: Heavy CI
 
 # This workflow definition is taken from main. A maintainer dispatch selects a
 # PR number and exact full head SHA; a read-only preflight checks both before any
-# PR code is checked out. Main pushes and the cache-warming schedule also run.
+# PR code is checked out. Main runs follow CI via `workflow_run` (rather than
+# firing simultaneously on `push`) so main merges do not compete with CI for
+# GitHub's hosted `macos-15` arm64 runner pool; the cache-warming schedule also
+# runs here.
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -26,6 +31,11 @@ permissions:
 jobs:
   validate:
     name: Validate heavy target
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.conclusion != 'cancelled')
     runs-on: ubuntu-24.04
     outputs:
       ref: ${{ steps.target.outputs.ref }}
@@ -66,7 +76,7 @@ jobs:
   main:
     name: Main heavy checks
     needs: validate
-    if: inputs.pr_number == ''
+    if: needs.validate.result == 'success' && inputs.pr_number == ''
     cache-mode: write
     uses: ./.github/workflows/heavy-checks.yml
     with:
@@ -77,7 +87,7 @@ jobs:
   pull-request:
     name: PR heavy checks
     needs: validate
-    if: inputs.pr_number != ''
+    if: needs.validate.result == 'success' && inputs.pr_number != ''
     cache-mode: read
     uses: ./.github/workflows/heavy-checks.yml
     with:
