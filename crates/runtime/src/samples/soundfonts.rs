@@ -345,7 +345,6 @@ impl super::SampleLibrary {
     ) -> Result<rustel_jsruntime::LoadedSoundfont, String> {
         use std::io::Read;
         use std::sync::Arc;
-        use std::sync::atomic::AtomicBool;
         use std::time::{Duration, Instant};
 
         enum Sf2Source {
@@ -435,7 +434,7 @@ impl super::SampleLibrary {
             Sf2Source::Remote { url, sources } => {
                 let budget = sample_fetch::FetchBudget::until(
                     Instant::now() + Duration::from_secs(15),
-                    Arc::new(AtomicBool::new(false)),
+                    self.shared.publication.cancellation(),
                 );
                 sample_fetch::fetch_soundfont_with_budget(
                     &url,
@@ -468,7 +467,16 @@ impl super::SampleLibrary {
             }
         };
 
-        let decoded_presets = super::sf2::parse_sf2(&bytes)?;
+        let decoded_presets = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::sf2::parse_sf2(&bytes)
+        }))
+        .map_err(|_| "soundfont parser panicked".to_owned())??;
+        let total_zones: usize = decoded_presets
+            .iter()
+            .map(|preset| preset.zones.len())
+            .sum();
+        let all_ids = reserve_sample_ids(&self.shared, total_zones)?;
+
         let font_num = self
             .shared
             .next_custom_sf2_id
@@ -479,23 +487,33 @@ impl super::SampleLibrary {
         let mut preset_infos = Vec::with_capacity(decoded_presets.len());
         let mut installed_entries: Vec<(Arc<str>, Arc<Vec<FontZone>>)> =
             Vec::with_capacity(decoded_presets.len());
+        let mut id_iter = all_ids.into_iter();
 
-        for (idx, preset) in decoded_presets.into_iter().enumerate() {
-            let zones = install_font(
-                DecodedFont {
-                    zones: preset.zones,
-                    skipped: Vec::new(),
-                },
-                &self.shared,
-            )?;
-            let key: Arc<str> = Arc::from(format!("{sf_id}:{idx}"));
-            preset_keys.push(Arc::clone(&key));
-            installed_entries.push((key, Arc::new(zones)));
-            preset_infos.push(rustel_jsruntime::SoundfontPresetInfo {
-                name: preset.name,
-                preset: preset.preset,
-                bank: preset.bank,
-            });
+        {
+            let mut ready = self.shared.ready.lock().expect("ready samples");
+            for (idx, preset) in decoded_presets.into_iter().enumerate() {
+                let mut zones = Vec::with_capacity(preset.zones.len());
+                for zone in preset.zones {
+                    let id = id_iter.next().expect("pre-reserved sample id");
+                    ready.push((id, zone.decoded));
+                    zones.push(FontZone {
+                        key_lo: zone.key_lo,
+                        key_hi: zone.key_hi,
+                        base_detune: zone.base_detune,
+                        id,
+                        duration_secs: zone.duration_secs,
+                        loop_secs: zone.loop_secs,
+                    });
+                }
+                let key: Arc<str> = Arc::from(format!("{sf_id}:{idx}"));
+                preset_keys.push(Arc::clone(&key));
+                installed_entries.push((key, Arc::new(zones)));
+                preset_infos.push(rustel_jsruntime::SoundfontPresetInfo {
+                    name: preset.name,
+                    preset: preset.preset,
+                    bank: preset.bank,
+                });
+            }
         }
 
         {
@@ -678,5 +696,37 @@ mod decode_guard_tests {
         assert!(failures[0].message.contains("decoder panicked"));
         assert!(!cache_path(cache.path(), &format!("{base}/first.js")).exists());
         assert!(cache_path(cache.path(), &format!("{base}/following.js")).exists());
+    }
+
+    #[test]
+    fn oversized_multi_preset_sf2_leaks_no_slots_or_pcm() {
+        let dir = tempfile::tempdir().expect("sf2 dir");
+        let sf2_path = dir.path().join("two.sf2");
+        let bytes = super::super::sf2::build_test_sf2(&[("One", 261.63, 60), ("Two", 523.25, 72)]);
+        std::fs::write(&sf2_path, &bytes).expect("write sf2");
+
+        let library = super::super::SampleLibrary::empty();
+        // Leave only 1 slot free in the sample bank so preset 0 would fit
+        // alone, while the 2-preset soundfont as a whole cannot.
+        let keep_free = 1usize;
+        let capacity = rustel_audio::SAMPLE_BANK_CAPACITY - 1;
+        let reserved = reserve_sample_ids(&library.shared, capacity - keep_free).expect("reserve");
+        assert_eq!(reserved.len(), capacity - keep_free);
+        let ready_before = library.shared.ready.lock().expect("ready").samples.len();
+
+        let mut access = super::super::ScoreSampleAccess::denied();
+        access.permit_local_root(dir.path()).expect("local access");
+        let err = library
+            .load_custom_soundfont("two.sf2", &access)
+            .expect_err("2-preset sf2 must fail when only 1 slot remains");
+        assert!(!err.is_empty());
+
+        // The single remaining slot must still be reservable, and no PCM was queued.
+        assert_eq!(
+            library.shared.ready.lock().expect("ready").samples.len(),
+            ready_before
+        );
+        let last = reserve_sample_ids(&library.shared, 1).expect("remaining slot not leaked");
+        assert_eq!(last.len(), 1);
     }
 }

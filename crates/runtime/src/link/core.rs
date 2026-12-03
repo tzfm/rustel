@@ -116,7 +116,7 @@ impl Session {
 
     /// A ghost time for a host time.
     pub fn ghost_at(&self, host: i64) -> i64 {
-        host + self.host_offset
+        host.saturating_add(self.host_offset)
     }
 }
 

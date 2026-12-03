@@ -18,6 +18,10 @@ const MAX_SF2_ZONES_PER_PRESET: usize = 256;
 const MAX_SF2_DECODED_PCM_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum samples in one decoded zone (16M samples ≈ 5.5 min at 48 kHz).
 const MAX_SF2_ZONE_SAMPLES: usize = 16 * 1024 * 1024;
+/// Maximum total preset/instrument bag visits across one `.sf2` parse.
+const MAX_SF2_BAG_VISITS: usize = 65_536;
+/// Maximum total generator reads across one `.sf2` parse.
+const MAX_SF2_GEN_VISITS: usize = 524_288;
 
 // SoundFont 2.01 generator opcodes we interpret.
 const GEN_START_ADDRS_OFFSET: u16 = 0;
@@ -96,16 +100,38 @@ impl ZoneMods {
     fn apply_gen(&mut self, g: Gen) {
         let signed = i32::from(g.amount as i16);
         match g.oper {
-            GEN_START_ADDRS_OFFSET => self.start_offset += i64::from(signed),
-            GEN_END_ADDRS_OFFSET => self.end_offset += i64::from(signed),
-            GEN_STARTLOOP_ADDRS_OFFSET => self.start_loop_offset += i64::from(signed),
-            GEN_ENDLOOP_ADDRS_OFFSET => self.end_loop_offset += i64::from(signed),
-            GEN_START_ADDRS_COARSE_OFFSET => self.start_offset += i64::from(signed) * 32768,
-            GEN_END_ADDRS_COARSE_OFFSET => self.end_offset += i64::from(signed) * 32768,
-            GEN_STARTLOOP_ADDRS_COARSE_OFFSET => {
-                self.start_loop_offset += i64::from(signed) * 32768
+            GEN_START_ADDRS_OFFSET => {
+                self.start_offset = self.start_offset.saturating_add(i64::from(signed))
             }
-            GEN_ENDLOOP_ADDRS_COARSE_OFFSET => self.end_loop_offset += i64::from(signed) * 32768,
+            GEN_END_ADDRS_OFFSET => {
+                self.end_offset = self.end_offset.saturating_add(i64::from(signed))
+            }
+            GEN_STARTLOOP_ADDRS_OFFSET => {
+                self.start_loop_offset = self.start_loop_offset.saturating_add(i64::from(signed))
+            }
+            GEN_ENDLOOP_ADDRS_OFFSET => {
+                self.end_loop_offset = self.end_loop_offset.saturating_add(i64::from(signed))
+            }
+            GEN_START_ADDRS_COARSE_OFFSET => {
+                self.start_offset = self
+                    .start_offset
+                    .saturating_add(i64::from(signed).saturating_mul(32768))
+            }
+            GEN_END_ADDRS_COARSE_OFFSET => {
+                self.end_offset = self
+                    .end_offset
+                    .saturating_add(i64::from(signed).saturating_mul(32768))
+            }
+            GEN_STARTLOOP_ADDRS_COARSE_OFFSET => {
+                self.start_loop_offset = self
+                    .start_loop_offset
+                    .saturating_add(i64::from(signed).saturating_mul(32768))
+            }
+            GEN_ENDLOOP_ADDRS_COARSE_OFFSET => {
+                self.end_loop_offset = self
+                    .end_loop_offset
+                    .saturating_add(i64::from(signed).saturating_mul(32768))
+            }
             GEN_INSTRUMENT => self.instrument = Some(usize::from(g.amount)),
             GEN_KEY_RANGE => {
                 let lo = (g.amount & 0xFF) as u8;
@@ -113,8 +139,8 @@ impl ZoneMods {
                 self.key_lo = Some(lo.min(127));
                 self.key_hi = Some(hi.min(127));
             }
-            GEN_COARSE_TUNE => self.coarse_tune += signed,
-            GEN_FINE_TUNE => self.fine_tune += signed,
+            GEN_COARSE_TUNE => self.coarse_tune = self.coarse_tune.saturating_add(signed),
+            GEN_FINE_TUNE => self.fine_tune = self.fine_tune.saturating_add(signed),
             GEN_SAMPLE_ID => self.sample_id = Some(usize::from(g.amount)),
             GEN_SAMPLE_MODES => self.sample_modes = Some(g.amount),
             GEN_OVERRIDING_ROOT_KEY if g.amount <= 127 => {
@@ -277,20 +303,33 @@ fn parse_shdrs(chunk: &[u8]) -> Result<Vec<Shdr>, String> {
     Ok(out)
 }
 
-fn bag_zone_mods(bags: &[Bag], gens: &[Gen], bag_idx: usize) -> Option<ZoneMods> {
-    let start = bags.get(bag_idx)?.gen_ndx;
+fn bag_zone_mods(
+    bags: &[Bag],
+    gens: &[Gen],
+    bag_idx: usize,
+    gen_visits: &mut usize,
+) -> Result<Option<ZoneMods>, String> {
+    let Some(bag) = bags.get(bag_idx) else {
+        return Ok(None);
+    };
+    let start = bag.gen_ndx;
     let end = bags
         .get(bag_idx + 1)
         .map_or(gens.len(), |next| next.gen_ndx)
         .min(gens.len());
     if start > end {
-        return None;
+        return Ok(None);
+    }
+    let count = end - start;
+    *gen_visits = gen_visits.saturating_add(count);
+    if *gen_visits > MAX_SF2_GEN_VISITS {
+        return Err("sf2 generator count exceeds parser budget".into());
     }
     let mut mods = ZoneMods::default();
     for &g in &gens[start..end] {
         mods.apply_gen(g);
     }
-    Some(mods)
+    Ok(Some(mods))
 }
 
 /// Parse a SoundFont 2 (`.sf2`) binary into decoded presets ready for bank
@@ -307,7 +346,9 @@ pub(super) fn parse_sf2(bytes: &[u8]) -> Result<Vec<DecodedSf2Preset>, String> {
     }
     let riff_size = read_u32_le(bytes, 4).unwrap_or(0) as usize;
     let riff_end = (8usize.saturating_add(riff_size)).min(bytes.len());
-    let body = &bytes[12..riff_end];
+    let body = bytes
+        .get(12..riff_end)
+        .ok_or("truncated sf2 RIFF payload")?;
 
     let mut smpl: Option<&[u8]> = None;
     let mut phdr: Option<&[u8]> = None;
@@ -369,6 +410,8 @@ pub(super) fn parse_sf2(bytes: &[u8]) -> Result<Vec<DecodedSf2Preset>, String> {
 
     let mut presets = Vec::with_capacity(preset_count);
     let mut pcm_bytes_used = 0usize;
+    let mut bag_visits = 0usize;
+    let mut gen_visits = 0usize;
 
     for p_idx in 0..preset_count {
         let p = &phdrs[p_idx];
@@ -379,7 +422,7 @@ pub(super) fn parse_sf2(bytes: &[u8]) -> Result<Vec<DecodedSf2Preset>, String> {
         }
         let mut p_global = ZoneMods::default();
         let mut first_local_pbag = p_bag_start;
-        if let Some(first) = bag_zone_mods(&pbags, &pgens, p_bag_start)
+        if let Some(first) = bag_zone_mods(&pbags, &pgens, p_bag_start, &mut gen_visits)?
             && first.instrument.is_none()
         {
             p_global = first;
@@ -388,7 +431,11 @@ pub(super) fn parse_sf2(bytes: &[u8]) -> Result<Vec<DecodedSf2Preset>, String> {
 
         let mut zones = Vec::new();
         'preset_bags: for pbag_idx in first_local_pbag..p_bag_end {
-            let Some(local_p) = bag_zone_mods(&pbags, &pgens, pbag_idx) else {
+            bag_visits += 1;
+            if bag_visits > MAX_SF2_BAG_VISITS {
+                return Err("sf2 bag count exceeds parser budget".into());
+            }
+            let Some(local_p) = bag_zone_mods(&pbags, &pgens, pbag_idx, &mut gen_visits)? else {
                 continue;
             };
             let p_mods = ZoneMods::merge_over_global(p_global, local_p);
@@ -405,7 +452,7 @@ pub(super) fn parse_sf2(bytes: &[u8]) -> Result<Vec<DecodedSf2Preset>, String> {
             }
             let mut i_global = ZoneMods::default();
             let mut first_local_ibag = i_bag_start;
-            if let Some(first) = bag_zone_mods(&ibags, &igens, i_bag_start)
+            if let Some(first) = bag_zone_mods(&ibags, &igens, i_bag_start, &mut gen_visits)?
                 && first.sample_id.is_none()
             {
                 i_global = first;
@@ -416,7 +463,12 @@ pub(super) fn parse_sf2(bytes: &[u8]) -> Result<Vec<DecodedSf2Preset>, String> {
                 if zones.len() >= MAX_SF2_ZONES_PER_PRESET {
                     break 'preset_bags;
                 }
-                let Some(local_i) = bag_zone_mods(&ibags, &igens, ibag_idx) else {
+                bag_visits += 1;
+                if bag_visits > MAX_SF2_BAG_VISITS {
+                    return Err("sf2 bag count exceeds parser budget".into());
+                }
+                let Some(local_i) = bag_zone_mods(&ibags, &igens, ibag_idx, &mut gen_visits)?
+                else {
                     continue;
                 };
                 let i_mods = ZoneMods::merge_over_global(i_global, local_i);
@@ -445,8 +497,8 @@ pub(super) fn parse_sf2(bytes: &[u8]) -> Result<Vec<DecodedSf2Preset>, String> {
                     continue;
                 }
 
-                let start_i64 = i64::from(sh.start) + i_mods.start_offset;
-                let end_i64 = i64::from(sh.end) + i_mods.end_offset;
+                let start_i64 = i64::from(sh.start).saturating_add(i_mods.start_offset);
+                let end_i64 = i64::from(sh.end).saturating_add(i_mods.end_offset);
                 if start_i64 < 0 || end_i64 <= start_i64 {
                     continue;
                 }
@@ -493,8 +545,12 @@ pub(super) fn parse_sf2(bytes: &[u8]) -> Result<Vec<DecodedSf2Preset>, String> {
 
                 let loop_mode = i_mods.sample_modes.or(p_mods.sample_modes).unwrap_or(0);
                 let loop_secs = if (loop_mode & 1) != 0 {
-                    let ls = i64::from(sh.start_loop) + i_mods.start_loop_offset - start_i64;
-                    let le = i64::from(sh.end_loop) + i_mods.end_loop_offset - start_i64;
+                    let ls = i64::from(sh.start_loop)
+                        .saturating_add(i_mods.start_loop_offset)
+                        .saturating_sub(start_i64);
+                    let le = i64::from(sh.end_loop)
+                        .saturating_add(i_mods.end_loop_offset)
+                        .saturating_sub(start_i64);
                     if ls >= 0 && le > ls && (le as usize) <= frame_count {
                         Some((ls as f64 / f64::from(rate), le as f64 / f64::from(rate)))
                     } else {
@@ -689,5 +745,81 @@ mod tests {
     fn rejects_non_sf2_bytes() {
         assert!(parse_sf2(b"not a riff file").is_err());
         assert!(parse_sf2(b"RIFF\x04\x00\x00\x00WAVE").is_err());
+        // RIFF payload size smaller than the 4-byte `sfbk` form tag must error, not panic.
+        assert!(parse_sf2(b"RIFF\x00\x00\x00\x00sfbk").is_err());
+        assert!(parse_sf2(b"RIFF\x03\x00\x00\x00sfbk").is_err());
+    }
+
+    #[test]
+    fn saturates_repeated_tune_generators_and_caps_bag_work() {
+        let mut mods = ZoneMods::default();
+        let max_tune = Gen {
+            oper: GEN_COARSE_TUNE,
+            amount: i16::MAX as u16,
+        };
+        for _ in 0..70_000 {
+            mods.apply_gen(max_tune);
+        }
+        assert_eq!(mods.coarse_tune, i32::MAX);
+
+        // Overlapping non-monotonic bags referencing an instrument with many
+        // skipped ibags must hit the work budget cleanly instead of spinning.
+        fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(8 + body.len() + (body.len() & 1));
+            out.extend_from_slice(id);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(body);
+            if body.len() % 2 == 1 {
+                out.push(0);
+            }
+            out
+        }
+        fn list(kind: &[u8; 4], inner: &[u8]) -> Vec<u8> {
+            let mut payload = Vec::with_capacity(4 + inner.len());
+            payload.extend_from_slice(kind);
+            payload.extend_from_slice(inner);
+            chunk(b"LIST", &payload)
+        }
+
+        // 1 preset -> 300 pbags, each referencing inst 0 -> 300 empty ibags = 90,000 bag visits.
+        let mut phdr = vec![0u8; 38 * 2];
+        phdr[38 + 24..38 + 26].copy_from_slice(&300u16.to_le_bytes());
+        let mut pbag = Vec::new();
+        let mut pgen = Vec::new();
+        for i in 0..300u16 {
+            pbag.extend_from_slice(&i.to_le_bytes());
+            pbag.extend_from_slice(&0u16.to_le_bytes());
+            pgen.extend_from_slice(&GEN_INSTRUMENT.to_le_bytes());
+            pgen.extend_from_slice(&0u16.to_le_bytes());
+        }
+        pbag.extend_from_slice(&300u16.to_le_bytes());
+        pbag.extend_from_slice(&0u16.to_le_bytes());
+        pgen.extend_from_slice(&[0u8; 4]);
+
+        let mut inst = vec![0u8; 22 * 2];
+        inst[22 + 20..22 + 22].copy_from_slice(&300u16.to_le_bytes());
+        let mut ibag = Vec::new();
+        for _ in 0..301u16 {
+            ibag.extend_from_slice(&0u16.to_le_bytes());
+            ibag.extend_from_slice(&0u16.to_le_bytes());
+        }
+        let igen = vec![0u8; 4];
+        let shdr = vec![0u8; 46 * 2];
+
+        let sdta = list(b"sdta", &chunk(b"smpl", &[0u8; 4]));
+        let mut pdta_inner = Vec::new();
+        pdta_inner.extend_from_slice(&chunk(b"phdr", &phdr));
+        pdta_inner.extend_from_slice(&chunk(b"pbag", &pbag));
+        pdta_inner.extend_from_slice(&chunk(b"pgen", &pgen));
+        pdta_inner.extend_from_slice(&chunk(b"inst", &inst));
+        pdta_inner.extend_from_slice(&chunk(b"ibag", &ibag));
+        pdta_inner.extend_from_slice(&chunk(b"igen", &igen));
+        pdta_inner.extend_from_slice(&chunk(b"shdr", &shdr));
+        let mut body = Vec::from(&b"sfbk"[..]);
+        body.extend_from_slice(&sdta);
+        body.extend_from_slice(&list(b"pdta", &pdta_inner));
+        let sf2 = chunk(b"RIFF", &body);
+        let err = parse_sf2(&sf2).err().expect("bag budget refusal");
+        assert!(err.contains("budget"), "{err}");
     }
 }

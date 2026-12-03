@@ -59,6 +59,32 @@ const SILENT_RETRY_AFTER: Duration = Duration::from_secs(1);
 /// How long a pacer may sleep between wake-ups. Every deadline in the
 /// actor is far longer than this, so no deadline waits for another.
 const WAKE: Duration = Duration::from_millis(100);
+/// Upper bound on tracked peers and foreign session state maps so spoofed
+/// multicast traffic on the local network cannot grow memory unboundedly.
+const MAX_TRACKED_ENTRIES: usize = 256;
+
+/// Insert into a bounded map, pruning stale entries and evicting the oldest
+/// key first when at capacity.
+fn insert_bounded<V>(
+    map: &mut HashMap<[u8; 8], V>,
+    key: [u8; 8],
+    value: V,
+    is_live: impl Fn(&V) -> bool,
+    timestamp: impl Fn(&V) -> Instant,
+) -> Option<V> {
+    if !map.contains_key(&key) && map.len() >= MAX_TRACKED_ENTRIES {
+        map.retain(|_, entry| is_live(entry));
+        if map.len() >= MAX_TRACKED_ENTRIES
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, entry)| timestamp(entry))
+                .map(|(id, _)| *id)
+        {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, value)
+}
 
 /// What the session says, as the poller reads it. `cycle` is where the
 /// four-beat grid stands at the moment of the read.
@@ -151,7 +177,7 @@ impl Link {
             .shared
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let ghost = host_micros(Instant::now()) + shared.host_offset;
+        let ghost = host_micros(Instant::now()).saturating_add(shared.host_offset);
         LinkStatus {
             peers: shared.peers,
             bpm: wire::bpm(shared.timeline.micros_per_beat),
@@ -368,20 +394,21 @@ impl Actor {
             self.publish();
             return;
         }
-        let changed = self
-            .peers
-            .insert(
-                state.node_id,
-                Peer {
-                    addr: from,
-                    session_id: state.session_id,
-                    timeline: state.timeline,
-                    start_stop: state.start_stop,
-                    measure_v4: state.measure_v4,
-                    last_seen: at,
-                },
-            )
-            .is_none();
+        let changed = insert_bounded(
+            &mut self.peers,
+            state.node_id,
+            Peer {
+                addr: from,
+                session_id: state.session_id,
+                timeline: state.timeline,
+                start_stop: state.start_stop,
+                measure_v4: state.measure_v4,
+                last_seen: at,
+            },
+            |peer| at.saturating_duration_since(peer.last_seen) < PEER_LIFETIME,
+            |peer| peer.last_seen,
+        )
+        .is_none();
         let adopted = state.session_id == self.session.id
             && (state
                 .timeline
@@ -539,7 +566,13 @@ impl Actor {
                 self.founder_seen = Some(at);
                 self.announce_now = true;
             } else {
-                self.measured_elsewhere.insert(target_session, at);
+                insert_bounded(
+                    &mut self.measured_elsewhere,
+                    target_session,
+                    at,
+                    |measured| at.saturating_duration_since(*measured) < REMEASURE_AFTER,
+                    |measured| *measured,
+                );
             }
         }
         self.measure = None;
@@ -550,7 +583,10 @@ impl Actor {
     fn maintain(&mut self, now: Instant) {
         self.refound_without_a_founder(now);
         self.peers
-            .retain(|_, peer| now.duration_since(peer.last_seen) < PEER_LIFETIME);
+            .retain(|_, peer| now.saturating_duration_since(peer.last_seen) < PEER_LIFETIME);
+        self.measured_elsewhere
+            .retain(|_, measured| now.saturating_duration_since(*measured) < REMEASURE_AFTER);
+        self.silent_until.retain(|_, until| now < *until);
         self.maintain_measurement(now);
         if self.announce_now || (now >= self.next_alive && self.quiet_long_enough(now)) {
             self.send_discovery(self.group, wire::DiscoveryKind::Alive);
@@ -599,8 +635,13 @@ impl Actor {
         let (endpoint, session_id, retries) =
             (measure.endpoint, measure.session_id, measure.retries);
         if retries >= MEASURE_RETRIES {
-            self.silent_until
-                .insert(session_id, now + SILENT_RETRY_AFTER);
+            insert_bounded(
+                &mut self.silent_until,
+                session_id,
+                now + SILENT_RETRY_AFTER,
+                |until| now < *until,
+                |until| *until,
+            );
             self.measure = None;
             return;
         }
@@ -1159,18 +1200,61 @@ mod tests {
             .as_ref()
             .expect("the founder is measured")
             .endpoint;
-        actor.hear_pong(
-            wire::StateMessage {
-                kind: wire::StateKind::Pong,
-                session_id: Some(founder),
-                ghost_time: Some(i64::MAX),
-                host_time: Some(i64::MIN),
-                prev_ghost_time: Some(i64::MAX),
-            },
-            endpoint,
-            now,
+        for _ in 0..MEASURE_SAMPLES {
+            actor.hear_pong(
+                wire::StateMessage {
+                    kind: wire::StateKind::Pong,
+                    session_id: Some(founder),
+                    ghost_time: Some(i64::MAX),
+                    host_time: Some(i64::MIN),
+                    prev_ghost_time: Some(i64::MAX),
+                },
+                endpoint,
+                now,
+            );
+        }
+        assert!(
+            actor.measure.is_none(),
+            "extreme offset measurement finishes"
         );
-        assert!(actor.measure.is_some(), "the measurement continues");
+        assert_eq!(actor.session.host_offset, i64::MAX);
+        // Computing ghost time with an extreme peer offset saturates instead of
+        // overflowing `i64`.
+        assert_eq!(actor.ghost_now(), i64::MAX);
+    }
+
+    #[test]
+    fn tracked_peer_and_session_maps_prune_and_stay_bounded() {
+        let mut actor = actor();
+        let now = Instant::now();
+        let from = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 20808).into();
+        for i in 0..(MAX_TRACKED_ENTRIES + 32) {
+            let mut id = [0u8; 8];
+            id[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            actor.hear_discovery(
+                wire::Discovery {
+                    kind: wire::DiscoveryKind::Alive,
+                    ttl: 1,
+                    state: wire::PeerState {
+                        node_id: id,
+                        session_id: id,
+                        timeline: None,
+                        start_stop: None,
+                        measure_v4: None,
+                    },
+                },
+                from,
+                now,
+            );
+            actor.measured_elsewhere.insert(id, now);
+            actor.silent_until.insert(id, now + SILENT_RETRY_AFTER);
+        }
+        assert_eq!(actor.peers.len(), MAX_TRACKED_ENTRIES);
+
+        actor.maintain(now + REMEASURE_AFTER + PEER_LIFETIME);
+        assert!(actor.peers.is_empty());
+        assert!(actor.measured_elsewhere.is_empty());
+        assert!(actor.silent_until.is_empty());
     }
 
     /// Two participants that joined each other's sessions stand without
