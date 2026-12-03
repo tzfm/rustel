@@ -158,6 +158,12 @@ pub fn parse_mqtt_endpoint(raw: &str) -> Result<MqttEndpoint, String> {
         IpAddr::V6(_) => format!("[{ip}]:{port}"),
         IpAddr::V4(_) => format!("{host_str}:{port}"),
     };
+    if path.bytes().any(|b| b <= 0x20 || b >= 0x7F) {
+        return Err(
+            "MQTT WebSocket path contains invalid whitespace, control, or non-ASCII characters"
+                .into(),
+        );
+    }
     let path = if path.is_empty() {
         "/".to_owned()
     } else {
@@ -395,6 +401,32 @@ struct BackoffState {
 }
 
 const MAX_SCHEDULE_AHEAD: Duration = Duration::from_secs(2);
+const MAX_BACKOFF_ENTRIES: usize = 256;
+
+fn record_backoff(
+    backoffs: &mut HashMap<ConnKey, BackoffState>,
+    key: ConnKey,
+    now: Instant,
+    delay: Duration,
+) {
+    backoffs.retain(|_, state| state.next_retry > now);
+    if !backoffs.contains_key(&key)
+        && backoffs.len() >= MAX_BACKOFF_ENTRIES
+        && let Some(oldest_key) = backoffs
+            .iter()
+            .min_by_key(|(_, state)| state.next_retry)
+            .map(|(k, _)| k.clone())
+    {
+        backoffs.remove(&oldest_key);
+    }
+    backoffs.insert(
+        key,
+        BackoffState {
+            next_retry: now + delay,
+            delay,
+        },
+    );
+}
 
 fn deliver_publish(
     msg: MqttOutbound,
@@ -440,13 +472,7 @@ fn deliver_publish(
                 let delay = backoffs
                     .get(&key)
                     .map_or(INITIAL_BACKOFF, |b| (b.delay * 2).min(MAX_BACKOFF));
-                backoffs.insert(
-                    key,
-                    BackoffState {
-                        next_retry: now + delay,
-                        delay,
-                    },
-                );
+                record_backoff(backoffs, key, now, delay);
                 metrics.failed.fetch_add(1, Ordering::Relaxed);
                 return;
             }
@@ -464,13 +490,7 @@ fn deliver_publish(
                 conns.insert(key, fresh);
                 metrics.sent.fetch_add(1, Ordering::Relaxed);
             } else {
-                backoffs.insert(
-                    key,
-                    BackoffState {
-                        next_retry: now + INITIAL_BACKOFF,
-                        delay: INITIAL_BACKOFF,
-                    },
-                );
+                record_backoff(backoffs, key, now, INITIAL_BACKOFF);
                 metrics.failed.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -517,6 +537,7 @@ fn worker_loop(rx: mpsc::Receiver<WorkerCommand>, metrics: Arc<Metrics>) {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if scheduled.is_empty() {
                     let now = Instant::now();
+                    backoffs.retain(|_, state| state.next_retry > now);
                     let ping_after = Duration::from_secs(u64::from(KEEP_ALIVE_SECS) / 2);
                     conns.retain(|_, conn| {
                         if now.duration_since(conn.last_activity) >= ping_after {
@@ -583,6 +604,111 @@ mod tests {
         assert!(parse_mqtt_endpoint("mqtt://example.com:1883").is_err());
         assert!(parse_mqtt_endpoint("wss://127.0.0.1:8883/").is_err());
         assert!(parse_mqtt_endpoint("mqtt://user:pass@127.0.0.1:1883").is_err());
+        assert!(
+            parse_mqtt_endpoint("ws://127.0.0.1:9001/mqtt HTTP/1.1\r\nX-Inject: 1\r\n\r\n")
+                .is_err()
+        );
+        assert!(parse_mqtt_endpoint("ws://127.0.0.1:9001/mqtt\nEvil: 1").is_err());
+        assert!(parse_mqtt_endpoint("ws://127.0.0.1:9001/mqtt with spaces").is_err());
+    }
+
+    #[test]
+    fn ws_handshake_preserves_coalesced_frame_and_rejects_oversized_response() {
+        use std::io::Cursor;
+
+        struct MockStream {
+            read: Cursor<Vec<u8>>,
+            written: Vec<u8>,
+        }
+        impl io::Read for MockStream {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.read.read(buf)
+            }
+        }
+        impl io::Write for MockStream {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.written.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let nonce = initial_ws_nonce();
+        let accept = ws::websocket_accept(&ws::websocket_key(nonce));
+
+        // Coalesce a server binary CONNACK frame into the same buffer right after 101 headers.
+        let mut wire = format!(
+            "HTTP/1.1 101 Switching Protocols\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        )
+        .into_bytes();
+        ws::write_server_binary_frame(&mut wire, &[0x20, 0x02, 0x00, 0x00]).expect("frame");
+
+        let mut mock = MockStream {
+            read: Cursor::new(wire),
+            written: Vec::new(),
+        };
+        ws::client_handshake(&mut mock, "127.0.0.1:9001", "/mqtt", nonce).expect("handshake");
+        let (opcode, payload) = ws::read_frame(&mut mock).expect("coalesced frame");
+        assert_eq!(opcode, 0x02);
+        assert_eq!(payload, vec![0x20, 0x02, 0x00, 0x00]);
+
+        // Unterminated oversized header stream is rejected without reading past the cap.
+        let mut flooded = MockStream {
+            read: Cursor::new(vec![b'A'; 32 * 1024]),
+            written: Vec::new(),
+        };
+        assert!(
+            ws::client_handshake(&mut flooded, "127.0.0.1:9001", "/mqtt", initial_ws_nonce())
+                .is_err()
+        );
+
+        // CRLF path injection is refused even if client_handshake is called directly.
+        let mut injected = MockStream {
+            read: Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        assert!(
+            ws::client_handshake(
+                &mut injected,
+                "127.0.0.1:9001",
+                "/a\r\nHost: evil",
+                initial_ws_nonce(),
+            )
+            .is_err()
+        );
+        assert!(injected.written.is_empty());
+    }
+
+    #[test]
+    fn backoff_map_stays_bounded_and_prunes_expired() {
+        let ep = parse_mqtt_endpoint("mqtt://127.0.0.1:1883").expect("ep");
+        let now = Instant::now();
+        let mut backoffs = HashMap::new();
+        for i in 0..(MAX_BACKOFF_ENTRIES + 32) {
+            let key = ConnKey {
+                endpoint: ep.clone(),
+                client_id: format!("c-{i}"),
+                username: None,
+                password: None,
+            };
+            record_backoff(&mut backoffs, key, now, Duration::from_secs(10));
+        }
+        assert_eq!(backoffs.len(), MAX_BACKOFF_ENTRIES);
+
+        let later = now + Duration::from_secs(20);
+        let key = ConnKey {
+            endpoint: ep,
+            client_id: "fresh".into(),
+            username: None,
+            password: None,
+        };
+        record_backoff(&mut backoffs, key, later, Duration::from_secs(10));
+        assert_eq!(backoffs.len(), 1);
     }
 
     #[test]
