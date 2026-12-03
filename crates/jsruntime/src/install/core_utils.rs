@@ -1,8 +1,7 @@
 use super::*;
 use rquickjs::{
     IntoJs,
-    class::{JsCell, JsClass, Readable},
-    function::{Args, Params, Rest, This},
+    function::{Args, Rest, This},
     object::Property,
 };
 
@@ -11,43 +10,24 @@ struct NativePipeline<'js> {
     functions: Vec<Function<'js>>,
 }
 
-impl<'js> JsClass<'js> for NativePipeline<'js> {
-    const NAME: &'static str = "NativePipeline";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
+impl_callable_js_class!(NativePipeline<'js>, "NativePipeline", |this, params| {
+    let functions = this.borrow().functions.clone();
+    let Some((last, rest)) = functions.split_last() else {
+        return Ok(params
+            .arg(0)
+            .unwrap_or_else(|| rquickjs::Value::new_undefined(params.ctx().clone())));
+    };
+    let values = (0..params.len()).filter_map(|index| params.arg(index));
+    let mut result = call_values(
+        last,
+        rquickjs::Value::new_undefined(params.ctx().clone()),
+        values,
+    )?;
+    for function in rest.iter().rev() {
+        result = function.call((result,))?;
     }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let functions = this.borrow().functions.clone();
-        let Some((last, rest)) = functions.split_last() else {
-            return Ok(params
-                .arg(0)
-                .unwrap_or_else(|| rquickjs::Value::new_undefined(params.ctx().clone())));
-        };
-        let values = (0..params.len()).filter_map(|index| params.arg(index));
-        let mut result = call_values(
-            last,
-            rquickjs::Value::new_undefined(params.ctx().clone()),
-            values,
-        )?;
-        for function in rest.iter().rev() {
-            result = function.call((result,))?;
-        }
-        Ok(result)
-    }
-}
+    Ok(result)
+});
 
 #[derive(Trace, JsLifetime)]
 struct NativeMappedArgs<'js> {
@@ -55,48 +35,29 @@ struct NativeMappedArgs<'js> {
     mapper: Function<'js>,
 }
 
-impl<'js> JsClass<'js> for NativeMappedArgs<'js> {
-    const NAME: &'static str = "NativeMappedArgs";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
+impl_callable_js_class!(NativeMappedArgs<'js>, "NativeMappedArgs", |this, params| {
+    let (function, mapper) = {
+        let state = this.borrow();
+        (state.function.clone(), state.mapper.clone())
+    };
+    let input = array(
+        params.ctx(),
+        (0..params.len()).filter_map(|index| params.arg(index)),
+    )?;
+    // Walk the count this host wrote, never `input.len()`: the copy is
+    // host-filled, but its length is still a claim (see `js_array_len`).
+    let count = params.len();
+    let mut mapped = Vec::with_capacity(count);
+    for index in 0..count {
+        let value: rquickjs::Value = input.get(index)?;
+        mapped.push(mapper.call((value, index, input.clone()))?);
     }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let (function, mapper) = {
-            let state = this.borrow();
-            (state.function.clone(), state.mapper.clone())
-        };
-        let input = array(
-            params.ctx(),
-            (0..params.len()).filter_map(|index| params.arg(index)),
-        )?;
-        // Walk the count this host wrote, never `input.len()`: the copy is
-        // host-filled, but its length is still a claim (see `js_array_len`).
-        let count = params.len();
-        let mut mapped = Vec::with_capacity(count);
-        for index in 0..count {
-            let value: rquickjs::Value = input.get(index)?;
-            mapped.push(mapper.call((value, index, input.clone()))?);
-        }
-        call_values(
-            &function,
-            rquickjs::Value::new_undefined(params.ctx().clone()),
-            mapped,
-        )
-    }
-}
+    call_values(
+        &function,
+        rquickjs::Value::new_undefined(params.ctx().clone()),
+        mapped,
+    )
+});
 
 #[derive(Trace, JsLifetime)]
 struct NativeCoreCurry<'js> {
@@ -107,41 +68,22 @@ struct NativeCoreCurry<'js> {
     arity: usize,
 }
 
-impl<'js> JsClass<'js> for NativeCoreCurry<'js> {
-    const NAME: &'static str = "NativeCoreCurry";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
+impl_callable_js_class!(NativeCoreCurry<'js>, "NativeCoreCurry", |this, params| {
+    let (function, overload, arity, mut collected) = {
+        let state = this.borrow();
+        (
+            state.function.clone(),
+            state.overload.clone(),
+            state.arity,
+            state.collected.clone(),
+        )
+    };
+    collected.extend((0..params.len()).filter_map(|index| params.arg(index)));
+    if collected.len() < arity {
+        return build_curry(params.ctx(), function, overload, arity, collected);
     }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let (function, overload, arity, mut collected) = {
-            let state = this.borrow();
-            (
-                state.function.clone(),
-                state.overload.clone(),
-                state.arity,
-                state.collected.clone(),
-            )
-        };
-        collected.extend((0..params.len()).filter_map(|index| params.arg(index)));
-        if collected.len() < arity {
-            return build_curry(params.ctx(), function, overload, arity, collected);
-        }
-        call_values(&function, params.this(), collected)
-    }
-}
+    call_values(&function, params.this(), collected)
+});
 
 fn build_curry<'js>(
     ctx: &Ctx<'js>,

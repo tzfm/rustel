@@ -1,8 +1,7 @@
 use super::{bindings::*, *};
 use rquickjs::{
     FromJs,
-    class::{JsCell, JsClass, Readable},
-    function::{Args, Params, Rest, This},
+    function::{Args, Rest, This},
 };
 use rustel_core::{
     ops::PatOps,
@@ -624,80 +623,61 @@ fn default_log_value<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquick
     Ok(parts.join(" "))
 }
 
-impl<'js> JsClass<'js> for NativeLogMapper<'js> {
-    const NAME: &'static str = "NativeLogMapper";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
+impl_callable_js_class!(NativeLogMapper<'js>, "NativeLogMapper", |this, params| {
+    let (formatter, values_only) = {
+        let state = this.borrow();
+        (state.formatter.clone(), state.values_only)
+    };
+    let hap = params
+        .arg(0)
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(params.ctx().clone()));
+    let hap_object = hap
+        .as_object()
+        .ok_or_else(|| rquickjs::Exception::throw_type(params.ctx(), "hap is not an object"))?;
+    let value: rquickjs::Value = hap_object.get("value")?;
+    // An update of `groupmod` is no note, as for `print()`.
+    if let Some(controls) = value.as_object()
+        && controls
+            .get::<_, Option<rquickjs::Coerced<String>>>("dough")?
+            .is_some_and(|kind| kind.0 == "update_group")
+    {
+        return Ok(hap);
     }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let (formatter, values_only) = {
-            let state = this.borrow();
-            (state.formatter.clone(), state.values_only)
-        };
-        let hap = params
-            .arg(0)
-            .unwrap_or_else(|| rquickjs::Value::new_undefined(params.ctx().clone()));
-        let hap_object = hap
-            .as_object()
-            .ok_or_else(|| rquickjs::Exception::throw_type(params.ctx(), "hap is not an object"))?;
-        let value: rquickjs::Value = hap_object.get("value")?;
-        // An update of `groupmod` is no note, as for `print()`.
-        if let Some(controls) = value.as_object()
-            && controls
-                .get::<_, Option<rquickjs::Coerced<String>>>("dough")?
-                .is_some_and(|kind| kind.0 == "update_group")
-        {
-            return Ok(hap);
+    let line = match formatter {
+        Some(formatter) => {
+            let formatter = formatter.into_function().ok_or_else(|| {
+                rquickjs::Exception::throw_type(params.ctx(), "func is not a function")
+            })?;
+            let input = if values_only { value } else { hap.clone() };
+            let output: rquickjs::Value = formatter.call((input,))?;
+            rquickjs::Coerced::<String>::from_js(params.ctx(), output)?.0
         }
-        let line = match formatter {
-            Some(formatter) => {
-                let formatter = formatter.into_function().ok_or_else(|| {
-                    rquickjs::Exception::throw_type(params.ctx(), "func is not a function")
-                })?;
-                let input = if values_only { value } else { hap.clone() };
-                let output: rquickjs::Value = formatter.call((input,))?;
-                rquickjs::Coerced::<String>::from_js(params.ctx(), output)?.0
-            }
-            None if values_only => {
-                format!("[hap] {}", default_log_value(params.ctx(), value)?)
-            }
-            None => {
-                let shown = call_method(
-                    params.ctx(),
-                    hap.clone(),
-                    "showWhole",
-                    [rquickjs::Value::new_bool(params.ctx().clone(), true)],
-                )?;
-                format!(
-                    "[hap] {}",
-                    rquickjs::Coerced::<String>::from_js(params.ctx(), shown)?.0
-                )
-            }
-        };
-
-        let context: rquickjs::Object = hap_object.get("context")?;
-        let next = rquickjs::Object::new(params.ctx().clone())?;
-        for property in context.props::<String, rquickjs::Value>() {
-            let (key, value) = property?;
-            next.set(key, value)?;
+        None if values_only => {
+            format!("[hap] {}", default_log_value(params.ctx(), value)?)
         }
-        next.set("logLine", line)?;
-        call_method(params.ctx(), hap, "setContext", [next.into_value()])
+        None => {
+            let shown = call_method(
+                params.ctx(),
+                hap.clone(),
+                "showWhole",
+                [rquickjs::Value::new_bool(params.ctx().clone(), true)],
+            )?;
+            format!(
+                "[hap] {}",
+                rquickjs::Coerced::<String>::from_js(params.ctx(), shown)?.0
+            )
+        }
+    };
+
+    let context: rquickjs::Object = hap_object.get("context")?;
+    let next = rquickjs::Object::new(params.ctx().clone())?;
+    for property in context.props::<String, rquickjs::Value>() {
+        let (key, value) = property?;
+        next.set(key, value)?;
     }
-}
+    next.set("logLine", line)?;
+    call_method(params.ctx(), hap, "setContext", [next.into_value()])
+});
 
 fn log_pattern<'js>(
     ctx: Ctx<'js>,
@@ -803,28 +783,11 @@ struct ConstantContextMapper<'js> {
     context: rquickjs::Value<'js>,
 }
 
-impl<'js> JsClass<'js> for ConstantContextMapper<'js> {
-    const NAME: &'static str = "ConstantContextMapper";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        _params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        Ok(this.borrow().context.clone())
-    }
-}
+impl_callable_js_class!(
+    ConstantContextMapper<'js>,
+    "ConstantContextMapper",
+    |this, _params| { Ok(this.borrow().context.clone()) }
+);
 
 fn set_context_method<'js>(
     ctx: Ctx<'js>,

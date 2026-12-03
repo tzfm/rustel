@@ -418,26 +418,20 @@ pub(super) fn install<'js>(ctx: Ctx<'js>, surface: &SemanticSurface<'js>) -> Res
     // supported syntax.
     for op in rustel_core::compose::ComposeOp::ALL {
         let op = *op;
-        if op == rustel_core::compose::ComposeOp::Set {
-            install_raw_set(&ctx, &proto)?;
-        }
-        if op == rustel_core::compose::ComposeOp::Keep {
-            install_raw_keep(&ctx, &proto)?;
-        }
-        if op == rustel_core::compose::ComposeOp::KeepIf {
-            install_raw_keepif(&ctx, &proto)?;
-        }
-        if op == rustel_core::compose::ComposeOp::Eqt {
-            install_raw_eqt(&ctx, &proto)?;
-        }
-        if op == rustel_core::compose::ComposeOp::Net {
-            install_raw_net(&ctx, &proto)?;
-        }
-        if op == rustel_core::compose::ComposeOp::And {
-            install_raw_and(&ctx, &proto)?;
-        }
-        if op == rustel_core::compose::ComposeOp::Or {
-            install_raw_or(&ctx, &proto)?;
+        let raw_composer = match op {
+            rustel_core::compose::ComposeOp::Set => Some(("_set", "(a, b) => b")),
+            rustel_core::compose::ComposeOp::Keep => Some(("_keep", "(a) => a")),
+            rustel_core::compose::ComposeOp::KeepIf => {
+                Some(("_keepif", "(a, b) => (b ? a : undefined)"))
+            }
+            rustel_core::compose::ComposeOp::Eqt => Some(("_eqt", "(a, b) => a === b")),
+            rustel_core::compose::ComposeOp::Net => Some(("_net", "(a, b) => a !== b")),
+            rustel_core::compose::ComposeOp::And => Some(("_and", "(a, b) => a && b")),
+            rustel_core::compose::ComposeOp::Or => Some(("_or", "(a, b) => a || b")),
+            _ => None,
+        };
+        if let Some((name, op_expr)) = raw_composer {
+            install_raw_composer(&ctx, &proto, name, op_expr)?;
         }
         let wrapper = rquickjs::Object::new(ctx.clone()).map_err(|e| e.to_string())?;
         for how in rustel_core::compose::Alignment::ALL {

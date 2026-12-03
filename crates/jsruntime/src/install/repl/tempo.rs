@@ -1,8 +1,4 @@
 use super::*;
-use rquickjs::{
-    class::{JsCell, JsClass, Readable},
-    function::Params,
-};
 
 #[derive(Clone, Copy)]
 enum TempoUnit {
@@ -52,25 +48,10 @@ impl<'js> NativeTempoSetter<'js> {
     }
 }
 
-impl<'js> JsClass<'js> for NativeTempoSetter<'js> {
-    const NAME: &'static str = "NativeTempoSetter";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
+impl_callable_js_class!(
+    NativeTempoSetter<'js>,
+    "NativeTempoSetter",
+    |this, params| {
         let argument = params
             .arg(0)
             .unwrap_or_else(|| common::undefined(params.ctx()));
@@ -114,7 +95,7 @@ impl<'js> JsClass<'js> for NativeTempoSetter<'js> {
         )?;
         Ok(state.silence.clone())
     }
-}
+);
 
 /// The free `cps(pattern)` form: a lane of `{cps: value}` haps. The
 /// scheduler changes the tempo at the onset of each.

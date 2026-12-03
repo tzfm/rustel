@@ -286,183 +286,32 @@ pub(super) fn compose_call<'js>(
     derive_wrapper(ctx, pattern, &sidecars)
 }
 
-/// Install the direct `_set` composer before the public `set` getter.
+/// Install one direct raw composer (`_set`, `_keep`, `_keepif`, `_eqt`, `_net`,
+/// `_and`, `_or`) before its public getter.
 ///
-/// Unlike registered raw combinators, this method closes over the composer
-/// operation and maps the strict receiver directly.  Keeping the factory in
-/// JavaScript preserves the anonymous, length-one, constructible function and
-/// the lexical arrow callback exposed to a replaced `fmap`.
-pub(super) fn install_raw_set<'js>(
+/// Each composer gets its own JavaScript IIFE so ECMAScript identity,
+/// truthiness, and reflection shape (`function (value) { return this.fmap(...); }`)
+/// stay inside a dedicated lexical closure without routing through native
+/// value coercion.
+pub(super) fn install_raw_composer<'js>(
     ctx: &Ctx<'js>,
     proto: &rquickjs::Object<'js>,
+    name: &str,
+    op_expr: &str,
 ) -> Result<(), String> {
-    let raw_set: rquickjs::Function = ctx
-        .eval(
-            r#"(function () {
-                 "use strict";
-                 const op = (a, b) => b;
-                 return function (value) {
-                   return this.fmap((x) => op(x, value));
-                 };
-               })()"#,
-        )
+    let source = format!(
+        "(function () {{\n\
+           \"use strict\";\n\
+           const op = {op_expr};\n\
+           return function (value) {{\n\
+             return this.fmap((x) => op(x, value));\n\
+           }};\n\
+         }})()"
+    );
+    let func: rquickjs::Function = ctx
+        .eval(source)
         .map_err(|error| describe_js_error(ctx, error))?;
-    proto
-        .set("_set", raw_set)
-        .map_err(|error| error.to_string())
-}
-
-/// Install the direct `_keep` composer before the public `keep` getter.
-///
-/// This intentionally remains a separate factory from `_set`: each composer
-/// keeps its own lexical operation while exposing the same strict,
-/// anonymous, length-one mapping function on the prototype.
-pub(super) fn install_raw_keep<'js>(
-    ctx: &Ctx<'js>,
-    proto: &rquickjs::Object<'js>,
-) -> Result<(), String> {
-    let raw_keep: rquickjs::Function = ctx
-        .eval(
-            r#"(function () {
-                 "use strict";
-                 const op = (a) => a;
-                 return function (value) {
-                   return this.fmap((x) => op(x, value));
-                 };
-               })()"#,
-        )
-        .map_err(|error| describe_js_error(ctx, error))?;
-    proto
-        .set("_keep", raw_keep)
-        .map_err(|error| error.to_string())
-}
-
-/// Install the direct `_keepif` composer before the public `keepif`
-/// getter.
-///
-/// Its lexical operation is deliberately kept separate from `_set` and
-/// `_keep`: JavaScript ToBoolean selects the exact mapper input or one
-/// `undefined` value without turning that hap into silence.
-pub(super) fn install_raw_keepif<'js>(
-    ctx: &Ctx<'js>,
-    proto: &rquickjs::Object<'js>,
-) -> Result<(), String> {
-    let raw_keepif: rquickjs::Function = ctx
-        .eval(
-            r#"(function () {
-                 "use strict";
-                 const op = (a, b) => (b ? a : undefined);
-                 return function (value) {
-                   return this.fmap((x) => op(x, value));
-                 };
-               })()"#,
-        )
-        .map_err(|error| describe_js_error(ctx, error))?;
-    proto
-        .set("_keepif", raw_keepif)
-        .map_err(|error| error.to_string())
-}
-
-/// Install the direct strict-equality `_eqt` composer before the
-/// public `eqt` getter.
-///
-/// The comparison must execute inside the lexical JavaScript mapper.  Routing
-/// it through the native public composer would structurally compare or
-/// materialise values that must compare by exact JavaScript identity.
-pub(super) fn install_raw_eqt<'js>(
-    ctx: &Ctx<'js>,
-    proto: &rquickjs::Object<'js>,
-) -> Result<(), String> {
-    let raw_eqt: rquickjs::Function = ctx
-        .eval(
-            r#"(function () {
-                 "use strict";
-                 const op = (a, b) => a === b;
-                 return function (value) {
-                   return this.fmap((x) => op(x, value));
-                 };
-               })()"#,
-        )
-        .map_err(|error| describe_js_error(ctx, error))?;
-    proto
-        .set("_eqt", raw_eqt)
-        .map_err(|error| error.to_string())
-}
-
-/// Install the direct strict-inequality `_net` composer before the
-/// public `net` getter.
-///
-/// Keep this as a separate JavaScript factory: the lexical `!==` comparison
-/// must observe exact JavaScript identity without native materialisation or a
-/// shared callback changing the raw function's closure and reflection shape.
-pub(super) fn install_raw_net<'js>(
-    ctx: &Ctx<'js>,
-    proto: &rquickjs::Object<'js>,
-) -> Result<(), String> {
-    let raw_net: rquickjs::Function = ctx
-        .eval(
-            r#"(function () {
-                 "use strict";
-                 const op = (a, b) => a !== b;
-                 return function (value) {
-                   return this.fmap((x) => op(x, value));
-                 };
-               })()"#,
-        )
-        .map_err(|error| describe_js_error(ctx, error))?;
-    proto
-        .set("_net", raw_net)
-        .map_err(|error| error.to_string())
-}
-
-/// Install the direct logical-AND `_and` composer before the public
-/// `and` getter.
-///
-/// Keep this operation in its own JavaScript factory so ECMAScript truthiness
-/// and exact operand selection happen inside the fresh lexical mapper before
-/// bridge materialisation, without routing through native public coercion.
-pub(super) fn install_raw_and<'js>(
-    ctx: &Ctx<'js>,
-    proto: &rquickjs::Object<'js>,
-) -> Result<(), String> {
-    let raw_and: rquickjs::Function = ctx
-        .eval(
-            r#"(function () {
-                 "use strict";
-                 const op = (a, b) => a && b;
-                 return function (value) {
-                   return this.fmap((x) => op(x, value));
-                 };
-               })()"#,
-        )
-        .map_err(|error| describe_js_error(ctx, error))?;
-    proto
-        .set("_and", raw_and)
-        .map_err(|error| error.to_string())
-}
-
-/// Install the direct logical-OR `_or` composer before the public
-/// `or` getter.
-///
-/// Keep operand selection inside its own JavaScript mapper so truthiness is
-/// applied before bridge materialisation, without routing selection through
-/// the native public composer.
-pub(super) fn install_raw_or<'js>(
-    ctx: &Ctx<'js>,
-    proto: &rquickjs::Object<'js>,
-) -> Result<(), String> {
-    let raw_or: rquickjs::Function = ctx
-        .eval(
-            r#"(function () {
-                 "use strict";
-                 const op = (a, b) => a || b;
-                 return function (value) {
-                   return this.fmap((x) => op(x, value));
-                 };
-               })()"#,
-        )
-        .map_err(|error| describe_js_error(ctx, error))?;
-    proto.set("_or", raw_or).map_err(|error| error.to_string())
+    proto.set(name, func).map_err(|error| error.to_string())
 }
 
 /// Install one composer as a prototype **getter** returning a callable object.

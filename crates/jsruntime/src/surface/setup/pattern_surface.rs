@@ -1,8 +1,5 @@
 use super::*;
-use rquickjs::{
-    class::{JsCell, JsClass, Readable},
-    function::{Opt, Params, Rest, This},
-};
+use rquickjs::function::{Opt, Rest, This};
 
 const CONSTRUCT_IMPL: &str = "__rustel_construct_pattern";
 const CONSTRUCT_IMPL_C: &[u8] = b"__rustel_construct_pattern\0";
@@ -42,25 +39,10 @@ struct NativePatternDispatch<'js> {
     target: rquickjs::Class<'js, NativePatternWrapper<'js>>,
 }
 
-impl<'js> JsClass<'js> for NativePatternDispatch<'js> {
-    const NAME: &'static str = "NativePatternDispatch";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
+impl_callable_js_class!(
+    NativePatternDispatch<'js>,
+    "NativePatternDispatch",
+    |this, params| {
         let target = this.borrow().target.clone().into_value();
         let query = common::method(params.ctx(), &target, "query")?;
         common::call(
@@ -69,7 +51,7 @@ impl<'js> JsClass<'js> for NativePatternDispatch<'js> {
             (0..params.len()).filter_map(|index| params.arg(index)),
         )
     }
-}
+);
 
 fn normalized_steps<'js>(
     ctx: &Ctx<'js>,
@@ -256,66 +238,47 @@ struct NativeWithSteps<'js> {
     constructor: Function<'js>,
 }
 
-impl<'js> JsClass<'js> for NativeWithSteps<'js> {
-    const NAME: &'static str = "NativeWithSteps";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let constructor = this.borrow().constructor.clone();
-        let target = params.this();
-        let query = common::get(params.ctx(), target.clone(), "query")?;
+impl_callable_js_class!(NativeWithSteps<'js>, "NativeWithSteps", |this, params| {
+    let constructor = this.borrow().constructor.clone();
+    let target = params.this();
+    let query = common::get(params.ctx(), target.clone(), "query")?;
+    let current = common::get(params.ctx(), target.clone(), "_steps")?;
+    let steps = if current.is_undefined() {
+        current
+    } else {
         let current = common::get(params.ctx(), target.clone(), "_steps")?;
-        let steps = if current.is_undefined() {
-            current
-        } else {
-            let current = common::get(params.ctx(), target.clone(), "_steps")?;
-            let callback = params
-                .arg(0)
-                .and_then(rquickjs::Value::into_function)
-                .ok_or_else(|| throw_type_error(params.ctx(), "func is not a function"))?;
-            callback.call((current,))?
-        };
-        let Some(source) = native_query_source(params.ctx(), &target, &query)? else {
-            return construct(&constructor, query, steps);
-        };
-        let (native_steps, normalized) = normalized_steps(params.ctx(), steps)?;
-        let (pattern, sidecar, native_query) = {
-            let borrowed = source.borrow();
-            (
-                borrowed
-                    .pattern
-                    .with_query_span(|span| *span)
-                    .with_steps(native_steps),
-                Sidecar::of(&borrowed),
-                borrowed.native_query.clone(),
-            )
-        };
-        let result = derive_wrapper(params.ctx().clone(), pattern, &[sidecar])?;
-        result.borrow_mut().native_query = native_query;
-        let object = result
-            .clone()
-            .into_value()
-            .into_object()
-            .expect("Pattern object");
-        object.set("query", query)?;
-        object.set("__steps", normalized)?;
-        Ok(result.into_value())
-    }
-}
+        let callback = params
+            .arg(0)
+            .and_then(rquickjs::Value::into_function)
+            .ok_or_else(|| throw_type_error(params.ctx(), "func is not a function"))?;
+        callback.call((current,))?
+    };
+    let Some(source) = native_query_source(params.ctx(), &target, &query)? else {
+        return construct(&constructor, query, steps);
+    };
+    let (native_steps, normalized) = normalized_steps(params.ctx(), steps)?;
+    let (pattern, sidecar, native_query) = {
+        let borrowed = source.borrow();
+        (
+            borrowed
+                .pattern
+                .with_query_span(|span| *span)
+                .with_steps(native_steps),
+            Sidecar::of(&borrowed),
+            borrowed.native_query.clone(),
+        )
+    };
+    let result = derive_wrapper(params.ctx().clone(), pattern, &[sidecar])?;
+    result.borrow_mut().native_query = native_query;
+    let object = result
+        .clone()
+        .into_value()
+        .into_object()
+        .expect("Pattern object");
+    object.set("query", query)?;
+    object.set("__steps", normalized)?;
+    Ok(result.into_value())
+});
 
 pub(super) fn copy_steps<'js>(
     ctx: &Ctx<'js>,
@@ -393,25 +356,10 @@ struct NativeWithHapsQuery<'js> {
     callback: rquickjs::Value<'js>,
 }
 
-impl<'js> JsClass<'js> for NativeWithHapsQuery<'js> {
-    const NAME: &'static str = "NativeWithHapsQuery";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
+impl_callable_js_class!(
+    NativeWithHapsQuery<'js>,
+    "NativeWithHapsQuery",
+    |this, params| {
         let (pattern, callback) = {
             let state = this.borrow();
             (state.pattern.clone(), state.callback.clone())
@@ -426,81 +374,43 @@ impl<'js> JsClass<'js> for NativeWithHapsQuery<'js> {
             .ok_or_else(|| throw_type_error(params.ctx(), "func is not a function"))?;
         callback.call((haps, state))
     }
-}
+);
 
-impl<'js> JsClass<'js> for NativeWithHaps<'js> {
-    const NAME: &'static str = "NativeWithHaps";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let constructor = this.borrow().constructor.clone();
-        let Some(callback) = params.arg(0) else {
-            return Err(refuse_empty_call(params.ctx(), ".withHaps", 1));
-        };
-        let query = rquickjs::Class::instance(
-            params.ctx().clone(),
-            NativeWithHapsQuery {
-                pattern: params.this(),
-                callback,
-            },
-        )?
-        .into_value()
-        .into_function()
-        .expect("a callable class is a function");
-        common::configure(&query, "", 1, true)?;
-        construct(
-            &constructor,
-            query.into_value(),
-            common::undefined(params.ctx()),
-        )
-    }
-}
+impl_callable_js_class!(NativeWithHaps<'js>, "NativeWithHaps", |this, params| {
+    let constructor = this.borrow().constructor.clone();
+    let Some(callback) = params.arg(0) else {
+        return Err(refuse_empty_call(params.ctx(), ".withHaps", 1));
+    };
+    let query = rquickjs::Class::instance(
+        params.ctx().clone(),
+        NativeWithHapsQuery {
+            pattern: params.this(),
+            callback,
+        },
+    )?
+    .into_value()
+    .into_function()
+    .expect("a callable class is a function");
+    common::configure(&query, "", 1, true)?;
+    construct(
+        &constructor,
+        query.into_value(),
+        common::undefined(params.ctx()),
+    )
+});
 
 #[derive(Trace, JsLifetime)]
 struct NativeHapMapper<'js> {
     callback: rquickjs::Value<'js>,
 }
 
-impl<'js> JsClass<'js> for NativeHapMapper<'js> {
-    const NAME: &'static str = "NativeHapMapper";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let callback = this.borrow().callback.clone();
-        let haps = params
-            .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx()));
-        common::call_method(params.ctx(), haps, "map", [callback])
-    }
-}
+impl_callable_js_class!(NativeHapMapper<'js>, "NativeHapMapper", |this, params| {
+    let callback = this.borrow().callback.clone();
+    let haps = params
+        .arg(0)
+        .unwrap_or_else(|| common::undefined(params.ctx()));
+    common::call_method(params.ctx(), haps, "map", [callback])
+});
 
 fn with_hap<'js>(
     ctx: Ctx<'js>,

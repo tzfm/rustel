@@ -1,8 +1,5 @@
 use super::*;
-use rquickjs::{
-    class::{JsCell, JsClass, Readable},
-    function::{Args, Params},
-};
+use rquickjs::function::Args;
 
 #[derive(Clone, Copy)]
 struct CurryShape {
@@ -21,45 +18,26 @@ pub(super) struct NativeCurry<'js> {
     shape: Option<CurryShape>,
 }
 
-impl<'js> JsClass<'js> for NativeCurry<'js> {
-    const NAME: &'static str = "NativeCurry";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
+impl_callable_js_class!(NativeCurry<'js>, "NativeCurry", |this, params| {
+    let (raw, arity, shape, mut collected) = {
+        let current = this.borrow();
+        (
+            current.raw.clone(),
+            current.arity,
+            current.shape,
+            current.collected.clone(),
+        )
+    };
+    collected.extend((0..params.len()).filter_map(|index| params.arg(index)));
+    if collected.len() < arity {
+        return Ok(
+            native_curry_inner(params.ctx(), raw, arity, collected, shape, true)?.into_value(),
+        );
     }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let (raw, arity, shape, mut collected) = {
-            let current = this.borrow();
-            (
-                current.raw.clone(),
-                current.arity,
-                current.shape,
-                current.collected.clone(),
-            )
-        };
-        collected.extend((0..params.len()).filter_map(|index| params.arg(index)));
-        if collected.len() < arity {
-            return Ok(
-                native_curry_inner(params.ctx(), raw, arity, collected, shape, true)?.into_value(),
-            );
-        }
-        let mut args = Args::new(params.ctx().clone(), collected.len());
-        args.push_args(collected)?;
-        args.apply(&raw)
-    }
-}
+    let mut args = Args::new(params.ctx().clone(), collected.len());
+    args.push_args(collected)?;
+    args.apply(&raw)
+});
 
 fn native_curry_inner<'js>(
     ctx: &Ctx<'js>,

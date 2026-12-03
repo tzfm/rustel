@@ -44,6 +44,48 @@ pub(crate) use hydra::{HydraChains, restore_surface as restore_hydra_surface};
 
 pub(crate) use repl::{lane_tagged, visual_slot};
 
+/// Extract a notation source string and optional byte offset from either a
+/// tagged template call (`tag\`...\``) or a direct function call (`tag(str, off)`).
+fn extract_tagged_source_and_offset<'js>(
+    ctx: &Ctx<'js>,
+    args: &[rquickjs::Value<'js>],
+    label: &str,
+    max_bytes: usize,
+) -> rquickjs::Result<(String, Option<usize>)> {
+    let Some(first) = args.first() else {
+        return Ok((String::new(), None));
+    };
+    if let Some(array) = first.as_array()
+        && array.as_object().contains_key("raw")?
+    {
+        let mut source = String::new();
+        for idx in 0..array.len() {
+            let part: rquickjs::Value = array.get(idx)?;
+            if !part.is_null() && !part.is_undefined() {
+                source.push_str(&rquickjs::Coerced::<String>::from_js(ctx, part)?.0);
+            }
+            if let Some(expr) = args.get(idx + 1) {
+                source.push_str(&rquickjs::Coerced::<String>::from_js(ctx, expr.clone())?.0);
+            }
+            if source.len() > max_bytes {
+                return Err(rquickjs::Exception::throw_range(
+                    ctx,
+                    &format!("{label}: source exceeds {max_bytes} bytes"),
+                ));
+            }
+        }
+        return Ok((source, None));
+    }
+
+    let source = rquickjs::Coerced::<String>::from_js(ctx, first.clone())?.0;
+    let offset = args
+        .get(1)
+        .and_then(rquickjs::Value::as_number)
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| n.floor() as usize);
+    Ok((source, offset))
+}
+
 pub fn reference_entries() -> impl Iterator<Item = &'static rustel_core::reference::ReferenceEntry>
 {
     unsupported::REFERENCE_ENTRIES

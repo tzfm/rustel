@@ -1,8 +1,4 @@
 use super::*;
-use rquickjs::{
-    class::{JsCell, JsClass, Readable},
-    function::Params,
-};
 
 #[derive(Trace, JsLifetime)]
 struct NativeMidimaps<'js> {
@@ -11,84 +7,50 @@ struct NativeMidimaps<'js> {
     resolve: Function<'js>,
 }
 
-impl<'js> JsClass<'js> for NativeMidimaps<'js> {
-    const NAME: &'static str = "NativeMidimaps";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let (stringify, promise, resolve) = {
-            let state = this.borrow();
-            (
-                state.stringify.clone(),
-                state.promise.clone(),
-                state.resolve.clone(),
-            )
-        };
-        let mut map = params
-            .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx()));
-        if map.is_string() {
-            return Err(rquickjs::Exception::throw_message(
-                params.ctx(),
-                "midimaps('github:...') needs the network, which score evaluation does not have - inline the map object instead",
-            ));
-        }
-        if map.is_null() || map.is_undefined() {
-            map = rquickjs::Object::new(params.ctx().clone())?.into_value();
-        }
-        let json = stringify
-            .call::<_, rquickjs::Value>((map,))?
-            .into_string()
-            .ok_or_else(|| throw_type_error(params.ctx(), "MIDI maps must be JSON values"))?
-            .to_cstring()?;
-        rustel_core::midimap::register_midi_maps_json(json.as_str())
-            .map_err(|message| throw_type_error(params.ctx(), &message))?;
-        common::call(
-            &resolve,
-            promise.into_value(),
-            [common::undefined(params.ctx())],
+impl_callable_js_class!(NativeMidimaps<'js>, "NativeMidimaps", |this, params| {
+    let (stringify, promise, resolve) = {
+        let state = this.borrow();
+        (
+            state.stringify.clone(),
+            state.promise.clone(),
+            state.resolve.clone(),
         )
+    };
+    let mut map = params
+        .arg(0)
+        .unwrap_or_else(|| common::undefined(params.ctx()));
+    if map.is_string() {
+        return Err(rquickjs::Exception::throw_message(
+            params.ctx(),
+            "midimaps('github:...') needs the network, which score evaluation does not have - inline the map object instead",
+        ));
     }
-}
+    if map.is_null() || map.is_undefined() {
+        map = rquickjs::Object::new(params.ctx().clone())?.into_value();
+    }
+    let json = stringify
+        .call::<_, rquickjs::Value>((map,))?
+        .into_string()
+        .ok_or_else(|| throw_type_error(params.ctx(), "MIDI maps must be JSON values"))?
+        .to_cstring()?;
+    rustel_core::midimap::register_midi_maps_json(json.as_str())
+        .map_err(|message| throw_type_error(params.ctx(), &message))?;
+    common::call(
+        &resolve,
+        promise.into_value(),
+        [common::undefined(params.ctx())],
+    )
+});
 
 #[derive(Trace, JsLifetime)]
 struct NativeDefaultMidimap<'js> {
     stringify: Function<'js>,
 }
 
-impl<'js> JsClass<'js> for NativeDefaultMidimap<'js> {
-    const NAME: &'static str = "NativeDefaultMidimap";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
+impl_callable_js_class!(
+    NativeDefaultMidimap<'js>,
+    "NativeDefaultMidimap",
+    |this, params| {
         let stringify = this.borrow().stringify.clone();
         let mapping = params
             .arg(0)
@@ -102,7 +64,7 @@ impl<'js> JsClass<'js> for NativeDefaultMidimap<'js> {
             .map_err(|message| throw_type_error(params.ctx(), &message))?;
         Ok(common::undefined(params.ctx()))
     }
-}
+);
 
 pub(super) fn install<'js>(ctx: &Ctx<'js>) -> Result<(), String> {
     let globals = ctx.globals();

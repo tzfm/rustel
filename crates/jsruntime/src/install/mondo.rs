@@ -14,10 +14,7 @@ later version.
 
 use std::sync::Arc;
 
-use rquickjs::{
-    class::{JsCell, JsClass, Readable},
-    function::{Args, Params, Rest, This},
-};
+use rquickjs::function::{Args, Rest, This};
 use rustel_core::{Pattern, Value};
 use rustel_transpiler::{MAX_MONDO_SOURCE_BYTES, MondoExpr, parse_mondo};
 
@@ -115,44 +112,25 @@ struct MondoClosure<'js> {
     env: rquickjs::Object<'js>,
 }
 
-impl<'js> JsClass<'js> for MondoClosure<'js> {
-    const NAME: &'static str = "MondoClosure";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
+impl_callable_js_class!(MondoClosure<'js>, "MondoClosure", |this, params| {
+    let ctx = params.ctx();
+    let (param_names, body, env) = {
+        let current = this.borrow();
+        (
+            Arc::clone(&current.params),
+            Arc::clone(&current.body),
+            current.env.clone(),
+        )
+    };
+    let child_env = clone_scope(ctx, &env)?;
+    for (idx, name) in param_names.iter().enumerate() {
+        let value = params
+            .arg(idx)
+            .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+        child_env.set(name.as_str(), value)?;
     }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let ctx = params.ctx();
-        let (param_names, body, env) = {
-            let current = this.borrow();
-            (
-                Arc::clone(&current.params),
-                Arc::clone(&current.body),
-                current.env.clone(),
-            )
-        };
-        let child_env = clone_scope(ctx, &env)?;
-        for (idx, name) in param_names.iter().enumerate() {
-            let value = params
-                .arg(idx)
-                .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-            child_env.set(name.as_str(), value)?;
-        }
-        eval_body(ctx, &body, &child_env, 0)
-    }
-}
+    eval_body(ctx, &body, &child_env, 0)
+});
 
 /// Applies captured arguments to each function yielded by a pattern of functions.
 #[derive(Trace, JsLifetime)]
@@ -160,44 +138,25 @@ struct MondoCallMapper<'js> {
     args: Vec<rquickjs::Value<'js>>,
 }
 
-impl<'js> JsClass<'js> for MondoCallMapper<'js> {
-    const NAME: &'static str = "MondoCallMapper";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let ctx = params.ctx();
-        let fn_val = params
-            .arg(0)
-            .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-        let Some(func) = fn_val.as_function().cloned() else {
-            let text = rquickjs::Coerced::<String>::from_js(ctx, fn_val)
-                .map(|c| c.0)
-                .unwrap_or_default();
-            return Err(throw_type_error(
-                ctx,
-                &format!("mondo: expected function, got {text}"),
-            ));
-        };
-        let captured = this.borrow().args.clone();
-        let mut call_args = Args::new(ctx.clone(), captured.len());
-        call_args.push_args(captured)?;
-        call_args.apply(&func)
-    }
-}
+impl_callable_js_class!(MondoCallMapper<'js>, "MondoCallMapper", |this, params| {
+    let ctx = params.ctx();
+    let fn_val = params
+        .arg(0)
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let Some(func) = fn_val.as_function().cloned() else {
+        let text = rquickjs::Coerced::<String>::from_js(ctx, fn_val)
+            .map(|c| c.0)
+            .unwrap_or_default();
+        return Err(throw_type_error(
+            ctx,
+            &format!("mondo: expected function, got {text}"),
+        ));
+    };
+    let captured = this.borrow().args.clone();
+    let mut call_args = Args::new(ctx.clone(), captured.len());
+    call_args.push_args(captured)?;
+    call_args.apply(&func)
+});
 
 fn new_scope<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {
     let scope = rquickjs::Object::new(ctx.clone())?;
@@ -624,50 +583,13 @@ fn eval_expr<'js>(
     }
 }
 
-fn extract_source_and_offset<'js>(
-    ctx: &Ctx<'js>,
-    args: &[rquickjs::Value<'js>],
-) -> rquickjs::Result<(String, Option<usize>)> {
-    let Some(first) = args.first() else {
-        return Ok((String::new(), None));
-    };
-    if let Some(array) = first.as_array()
-        && array.as_object().contains_key("raw")?
-    {
-        let mut source = String::new();
-        for idx in 0..array.len() {
-            let part: rquickjs::Value = array.get(idx)?;
-            if !part.is_null() && !part.is_undefined() {
-                source.push_str(&rquickjs::Coerced::<String>::from_js(ctx, part)?.0);
-            }
-            if let Some(expr) = args.get(idx + 1) {
-                source.push_str(&rquickjs::Coerced::<String>::from_js(ctx, expr.clone())?.0);
-            }
-            if source.len() > MAX_MONDO_SOURCE_BYTES {
-                return Err(rquickjs::Exception::throw_range(
-                    ctx,
-                    &format!("mondo: source exceeds {MAX_MONDO_SOURCE_BYTES} bytes"),
-                ));
-            }
-        }
-        return Ok((source, None));
-    }
-
-    let source = rquickjs::Coerced::<String>::from_js(ctx, first.clone())?.0;
-    let offset = args
-        .get(1)
-        .and_then(rquickjs::Value::as_number)
-        .filter(|n| n.is_finite() && *n >= 0.0)
-        .map(|n| n.floor() as usize);
-    Ok((source, offset))
-}
-
 fn run_mondo<'js>(
     ctx: &Ctx<'js>,
     args: &[rquickjs::Value<'js>],
     wrap_square: bool,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let (source, offset) = extract_source_and_offset(ctx, args)?;
+    let (source, offset) =
+        super::extract_tagged_source_and_offset(ctx, args, "mondo", MAX_MONDO_SOURCE_BYTES)?;
     let root = parse_mondo(&source, offset, wrap_square)
         .map_err(|msg| rquickjs::Exception::throw_syntax(ctx, &msg))?;
     let scope = new_scope(ctx)?;

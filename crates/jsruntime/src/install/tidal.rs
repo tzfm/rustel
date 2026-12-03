@@ -14,10 +14,7 @@ later version.
 
 use std::sync::Arc;
 
-use rquickjs::{
-    class::{JsCell, JsClass, Readable},
-    function::{Args, Params, Rest, This},
-};
+use rquickjs::function::{Args, Rest, This};
 use rustel_transpiler::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
 
 use super::*;
@@ -95,65 +92,46 @@ struct TidalLambda<'js> {
     collected: Vec<rquickjs::Value<'js>>,
 }
 
-impl<'js> JsClass<'js> for TidalLambda<'js> {
-    const NAME: &'static str = "TidalLambda";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
+impl_callable_js_class!(TidalLambda<'js>, "TidalLambda", |this, params| {
+    let ctx = params.ctx();
+    let (param_names, body, env, base_offset, mut collected) = {
+        let current = this.borrow();
+        (
+            Arc::clone(&current.params),
+            Arc::clone(&current.body),
+            current.env.clone(),
+            current.base_offset,
+            current.collected.clone(),
+        )
+    };
+    for idx in 0..params.len() {
+        if let Some(arg) = params.arg(idx) {
+            collected.push(arg);
+        }
     }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
+    if collected.len() < param_names.len() {
+        return Ok(rquickjs::Class::instance(
+            ctx.clone(),
+            TidalLambda {
+                params: param_names,
+                body,
+                env,
+                base_offset,
+                collected,
+            },
+        )?
+        .into_value());
     }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let ctx = params.ctx();
-        let (param_names, body, env, base_offset, mut collected) = {
-            let current = this.borrow();
-            (
-                Arc::clone(&current.params),
-                Arc::clone(&current.body),
-                current.env.clone(),
-                current.base_offset,
-                current.collected.clone(),
-            )
-        };
-        for idx in 0..params.len() {
-            if let Some(arg) = params.arg(idx) {
-                collected.push(arg);
-            }
-        }
-        if collected.len() < param_names.len() {
-            return Ok(rquickjs::Class::instance(
-                ctx.clone(),
-                TidalLambda {
-                    params: param_names,
-                    body,
-                    env,
-                    base_offset,
-                    collected,
-                },
-            )?
-            .into_value());
-        }
-        let child_env = clone_scope(ctx, &env)?;
-        for (name, value) in param_names.iter().zip(collected.iter()) {
-            child_env.set(name.as_str(), value.clone())?;
-        }
-        let mut result = eval_expr(ctx, &body, &child_env, base_offset, 0)?;
-        for extra in collected.into_iter().skip(param_names.len()) {
-            result = eval_app(ctx, result, extra)?;
-        }
-        Ok(result)
+    let child_env = clone_scope(ctx, &env)?;
+    for (name, value) in param_names.iter().zip(collected.iter()) {
+        child_env.set(name.as_str(), value.clone())?;
     }
-}
+    let mut result = eval_expr(ctx, &body, &child_env, base_offset, 0)?;
+    for extra in collected.into_iter().skip(param_names.len()) {
+        result = eval_app(ctx, result, extra)?;
+    }
+    Ok(result)
+});
 
 /// Native function composition (`f . g`) callable.
 #[derive(Trace, JsLifetime)]
@@ -162,37 +140,18 @@ struct TidalCompose<'js> {
     right: rquickjs::Value<'js>,
 }
 
-impl<'js> JsClass<'js> for TidalCompose<'js> {
-    const NAME: &'static str = "TidalCompose";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let ctx = params.ctx();
-        let (left, right) = {
-            let current = this.borrow();
-            (current.left.clone(), current.right.clone())
-        };
-        let arg = params
-            .arg(0)
-            .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-        let inner = eval_app(ctx, right, arg)?;
-        eval_app(ctx, left, inner)
-    }
-}
+impl_callable_js_class!(TidalCompose<'js>, "TidalCompose", |this, params| {
+    let ctx = params.ctx();
+    let (left, right) = {
+        let current = this.borrow();
+        (current.left.clone(), current.right.clone())
+    };
+    let arg = params
+        .arg(0)
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let inner = eval_app(ctx, right, arg)?;
+    eval_app(ctx, left, inner)
+});
 
 /// Native curried binary operator `(op)` or partial section `(l op)` / `(op r)`.
 #[derive(Trace, JsLifetime)]
@@ -203,59 +162,40 @@ struct TidalOpFn<'js> {
     right: Option<rquickjs::Value<'js>>,
 }
 
-impl<'js> JsClass<'js> for TidalOpFn<'js> {
-    const NAME: &'static str = "TidalOpFn";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let ctx = params.ctx();
-        let (op, left, right) = {
-            let current = this.borrow();
-            (
-                current.op.clone(),
-                current.left.clone(),
-                current.right.clone(),
-            )
-        };
-        let arg0 = params
-            .arg(0)
-            .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-        match (left, right) {
-            (Some(l), None) => eval_op(ctx, &op, l, arg0),
-            (None, Some(r)) => eval_op(ctx, &op, arg0, r),
-            (None, None) => {
-                if let Some(arg1) = params.arg(1) {
-                    eval_op(ctx, &op, arg0, arg1)
-                } else {
-                    Ok(rquickjs::Class::instance(
-                        ctx.clone(),
-                        TidalOpFn {
-                            op,
-                            left: Some(arg0),
-                            right: None,
-                        },
-                    )?
-                    .into_value())
-                }
+impl_callable_js_class!(TidalOpFn<'js>, "TidalOpFn", |this, params| {
+    let ctx = params.ctx();
+    let (op, left, right) = {
+        let current = this.borrow();
+        (
+            current.op.clone(),
+            current.left.clone(),
+            current.right.clone(),
+        )
+    };
+    let arg0 = params
+        .arg(0)
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    match (left, right) {
+        (Some(l), None) => eval_op(ctx, &op, l, arg0),
+        (None, Some(r)) => eval_op(ctx, &op, arg0, r),
+        (None, None) => {
+            if let Some(arg1) = params.arg(1) {
+                eval_op(ctx, &op, arg0, arg1)
+            } else {
+                Ok(rquickjs::Class::instance(
+                    ctx.clone(),
+                    TidalOpFn {
+                        op,
+                        left: Some(arg0),
+                        right: None,
+                    },
+                )?
+                .into_value())
             }
-            (Some(l), Some(r)) => eval_op(ctx, &op, l, r),
         }
+        (Some(l), Some(r)) => eval_op(ctx, &op, l, r),
     }
-}
+});
 
 /// Adapts variadic Strudel list combinators (`stack`, `cat`, ...) to Haskell's
 /// single list-argument convention (`stack [a, b]`).
@@ -264,44 +204,25 @@ struct TidalListAdapter<'js> {
     target: Function<'js>,
 }
 
-impl<'js> JsClass<'js> for TidalListAdapter<'js> {
-    const NAME: &'static str = "TidalListAdapter";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let ctx = params.ctx();
-        let target = this.borrow().target.clone();
-        let arg = params
-            .arg(0)
-            .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-        if let Some(array) = arg.as_array() {
-            let mut args = Args::new(ctx.clone(), array.len());
-            for idx in 0..array.len() {
-                let item: rquickjs::Value = array.get(idx)?;
-                args.push_arg(item)?;
-            }
-            args.apply(&target)
-        } else {
-            let mut args = Args::new(ctx.clone(), 1);
-            args.push_arg(arg)?;
-            args.apply(&target)
+impl_callable_js_class!(TidalListAdapter<'js>, "TidalListAdapter", |this, params| {
+    let ctx = params.ctx();
+    let target = this.borrow().target.clone();
+    let arg = params
+        .arg(0)
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    if let Some(array) = arg.as_array() {
+        let mut args = Args::new(ctx.clone(), array.len());
+        for idx in 0..array.len() {
+            let item: rquickjs::Value = array.get(idx)?;
+            args.push_arg(item)?;
         }
+        args.apply(&target)
+    } else {
+        let mut args = Args::new(ctx.clone(), 1);
+        args.push_arg(arg)?;
+        args.apply(&target)
     }
-}
+});
 
 /// Tidal lane helper (`d1`..`d9`) tagging a pattern via `.p("dN")`.
 #[derive(Trace, JsLifetime)]
@@ -310,37 +231,18 @@ struct TidalLane {
     name: &'static str,
 }
 
-impl<'js> JsClass<'js> for TidalLane {
-    const NAME: &'static str = "TidalLane";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let ctx = params.ctx();
-        let name = this.borrow().name;
-        let pat = params
-            .arg(0)
-            .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-        let obj = pat
-            .into_object()
-            .ok_or_else(|| throw_type_error(ctx, &format!("tidal: {name} expects a pattern")))?;
-        let p_method: Function = obj.get("p")?;
-        p_method.call((This(obj), name))
-    }
-}
+impl_callable_js_class!(TidalLane, "TidalLane", |this, params| {
+    let ctx = params.ctx();
+    let name = this.borrow().name;
+    let pat = params
+        .arg(0)
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let obj = pat
+        .into_object()
+        .ok_or_else(|| throw_type_error(ctx, &format!("tidal: {name} expects a pattern")))?;
+    let p_method: Function = obj.get("p")?;
+    p_method.call((This(obj), name))
+});
 
 fn new_scope<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {
     let scope = rquickjs::Object::new(ctx.clone())?;
@@ -740,51 +642,18 @@ fn eval_program<'js>(
     Ok(result)
 }
 
-fn extract_source_and_offset<'js>(
-    ctx: &Ctx<'js>,
-    args: &[rquickjs::Value<'js>],
-) -> rquickjs::Result<(String, Option<usize>)> {
-    let Some(first) = args.first() else {
-        return Ok((String::new(), None));
-    };
-    if let Some(array) = first.as_array()
-        && array.as_object().contains_key("raw")?
-    {
-        let mut source = String::new();
-        for idx in 0..array.len() {
-            let part: rquickjs::Value = array.get(idx)?;
-            if !part.is_null() && !part.is_undefined() {
-                source.push_str(&rquickjs::Coerced::<String>::from_js(ctx, part)?.0);
-            }
-            if let Some(expr) = args.get(idx + 1) {
-                source.push_str(&rquickjs::Coerced::<String>::from_js(ctx, expr.clone())?.0);
-            }
-            if source.len() > MAX_TIDAL_SOURCE_BYTES {
-                return Err(rquickjs::Exception::throw_range(
-                    ctx,
-                    &format!("tidal: source exceeds {MAX_TIDAL_SOURCE_BYTES} bytes"),
-                ));
-            }
-        }
-        return Ok((source, None));
-    }
-
-    let source = rquickjs::Coerced::<String>::from_js(ctx, first.clone())?.0;
-    let offset = args
-        .get(1)
-        .and_then(rquickjs::Value::as_number)
-        .filter(|n| n.is_finite() && *n >= 0.0)
-        .map(|n| n.floor() as usize);
-    Ok((source, offset))
-}
-
 pub(super) fn install<'js>(ctx: &Ctx<'js>, globals: &rquickjs::Object<'js>) -> Result<(), String> {
     let tidal_fn = Function::new(
         ctx.clone(),
         |ctx: Ctx<'js>,
          args: Rest<rquickjs::Value<'js>>|
          -> rquickjs::Result<rquickjs::Value<'js>> {
-            let (source, offset) = extract_source_and_offset(&ctx, &args.0)?;
+            let (source, offset) = super::extract_tagged_source_and_offset(
+                &ctx,
+                &args.0,
+                "tidal",
+                MAX_TIDAL_SOURCE_BYTES,
+            )?;
             let program = parse_tidal(&source)
                 .map_err(|msg| rquickjs::Exception::throw_syntax(&ctx, &msg))?;
             eval_program(&ctx, &program, offset)

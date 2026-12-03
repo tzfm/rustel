@@ -1,9 +1,5 @@
 use super::*;
-use rquickjs::{
-    Coerced, FromJs,
-    class::{JsCell, JsClass, Readable},
-    function::{Params, Rest},
-};
+use rquickjs::{Coerced, FromJs, function::Rest};
 
 fn note_to_midi<'js>(ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>) -> rquickjs::Result<f64> {
     let note = common::argument(&ctx, &args.0, 0);
@@ -81,46 +77,27 @@ struct NativeArpPicker<'js> {
     length: f64,
 }
 
-impl<'js> JsClass<'js> for NativeArpPicker<'js> {
-    const NAME: &'static str = "NativeArpPicker";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
-        let (haps, length) = {
-            let picker = this.borrow();
-            (picker.haps.clone(), picker.length)
-        };
-        let index = Coerced::<f64>::from_js(
-            params.ctx(),
-            params
-                .arg(0)
-                .unwrap_or_else(|| common::undefined(params.ctx())),
-        )?
-        .0;
-        let key = ((index % length) + length) % length;
-        let reflect: rquickjs::Object = params.ctx().globals().get("Reflect")?;
-        let get: Function = reflect.get("get")?;
-        common::call(
-            &get,
-            reflect.into_value(),
-            [haps, rquickjs::Value::new_number(params.ctx().clone(), key)],
-        )
-    }
-}
+impl_callable_js_class!(NativeArpPicker<'js>, "NativeArpPicker", |this, params| {
+    let (haps, length) = {
+        let picker = this.borrow();
+        (picker.haps.clone(), picker.length)
+    };
+    let index = Coerced::<f64>::from_js(
+        params.ctx(),
+        params
+            .arg(0)
+            .unwrap_or_else(|| common::undefined(params.ctx())),
+    )?
+    .0;
+    let key = ((index % length) + length) % length;
+    let reflect: rquickjs::Object = params.ctx().globals().get("Reflect")?;
+    let get: Function = reflect.get("get")?;
+    common::call(
+        &get,
+        reflect.into_value(),
+        [haps, rquickjs::Value::new_number(params.ctx().clone(), key)],
+    )
+});
 
 #[derive(Trace, JsLifetime)]
 struct NativeArpSelector<'js> {
@@ -128,25 +105,10 @@ struct NativeArpSelector<'js> {
     indices: rquickjs::Value<'js>,
 }
 
-impl<'js> JsClass<'js> for NativeArpSelector<'js> {
-    const NAME: &'static str = "NativeArpSelector";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
+impl_callable_js_class!(
+    NativeArpSelector<'js>,
+    "NativeArpSelector",
+    |this, params| {
         let (reify, indices) = {
             let selector = this.borrow();
             (selector.reify.clone(), selector.indices.clone())
@@ -168,32 +130,17 @@ impl<'js> JsClass<'js> for NativeArpSelector<'js> {
         let pattern: rquickjs::Value = reify.call((indices,))?;
         common::call_method(params.ctx(), pattern, "fmap", [picker.into_value()])
     }
-}
+);
 
 #[derive(Trace, JsLifetime)]
 struct NativeRawArpSelector<'js> {
     reify: Function<'js>,
 }
 
-impl<'js> JsClass<'js> for NativeRawArpSelector<'js> {
-    const NAME: &'static str = "NativeRawArpSelector";
-    const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
-    type Mutable = Readable;
-
-    fn prototype(ctx: &Ctx<'js>) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
-        Ok(Some(Function::prototype(ctx.clone())))
-    }
-
-    fn constructor(
-        _ctx: &Ctx<'js>,
-    ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
-        Ok(None)
-    }
-
-    fn call<'a>(
-        this: &JsCell<'js, Self>,
-        params: Params<'a, 'js>,
-    ) -> rquickjs::Result<rquickjs::Value<'js>> {
+impl_callable_js_class!(
+    NativeRawArpSelector<'js>,
+    "NativeRawArpSelector",
+    |this, params| {
         let reify = this.borrow().reify.clone();
         let selector = rquickjs::Class::instance(
             params.ctx().clone(),
@@ -210,7 +157,7 @@ impl<'js> JsClass<'js> for NativeRawArpSelector<'js> {
         common::configure(&selector, "", 1, false)?;
         Ok(selector.into_value())
     }
-}
+);
 
 pub(super) struct Surface<'js> {
     pub(super) note_to_midi: Function<'js>,

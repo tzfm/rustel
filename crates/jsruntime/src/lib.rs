@@ -44,6 +44,37 @@ use std::rc::Rc;
 /// cycle or a long chain before the walk exhausts the Rust stack.
 const MAX_JS_VALUE_DEPTH: usize = 64;
 
+/// Implement `rquickjs::class::JsClass` for a read-only callable JS host class
+/// inheriting from `Function.prototype` with no constructor.
+macro_rules! impl_callable_js_class {
+    ($ty:ty, $name:literal, |$this:ident, $params:ident| $body:block) => {
+        impl<'js> rquickjs::class::JsClass<'js> for $ty {
+            const NAME: &'static str = $name;
+            const KIND: rquickjs::class::ClassKind = rquickjs::class::ClassKind::Callable;
+            type Mutable = rquickjs::class::Readable;
+
+            fn prototype(
+                ctx: &rquickjs::Ctx<'js>,
+            ) -> rquickjs::Result<Option<rquickjs::Object<'js>>> {
+                Ok(Some(rquickjs::Function::prototype(ctx.clone())))
+            }
+
+            fn constructor(
+                _ctx: &rquickjs::Ctx<'js>,
+            ) -> rquickjs::Result<Option<rquickjs::function::Constructor<'js>>> {
+                Ok(None)
+            }
+
+            fn call<'a>(
+                $this: &rquickjs::class::JsCell<'js, Self>,
+                $params: rquickjs::function::Params<'a, 'js>,
+            ) -> rquickjs::Result<rquickjs::Value<'js>> {
+                $body
+            }
+        }
+    };
+}
+
 mod alloc;
 mod bridge;
 mod constants;
