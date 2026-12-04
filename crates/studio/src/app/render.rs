@@ -270,6 +270,9 @@ impl App {
         terminal.set_cursor_color(self.theme.caret())?;
         self.sync_editor_keybindings();
         terminal.set_cursor_shape(self.editor_cursor_shape())?;
+        if let Some(text) = self.clipboard.take_terminal_copy() {
+            terminal.copy_to_clipboard(text)?;
+        }
         terminal.begin_frame();
         // The paint callback always runs - `draw` renders the buffer, then
         // flushes - so its verdict comes back through the cell, and a compose

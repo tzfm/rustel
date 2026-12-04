@@ -1969,6 +1969,14 @@ pub struct TerminalSession {
     input_cell_pixels: std::cell::Cell<Option<(u16, u16)>>,
 }
 
+/// OSC 52: the terminal puts `text` on its own clipboard.
+fn clipboard_escape(text: &str) -> String {
+    format!(
+        "\u{1b}]52;c;{}\u{1b}\\",
+        crate::graphics::base64(text.as_bytes())
+    )
+}
+
 fn cursor_color_escape(color: Color) -> Option<String> {
     match color {
         Color::Rgb(red, green, blue) => {
@@ -2124,6 +2132,14 @@ impl TerminalSession {
             Some(sequence) => backend.write_all(sequence.as_bytes())?,
             None => backend.write_all(b"\x1b]112\x1b\\")?,
         }
+        backend.flush()
+    }
+
+    /// Hand a copy to the terminal's clipboard. A terminal without OSC 52
+    /// ignores it.
+    pub fn copy_to_clipboard(&mut self, text: &str) -> io::Result<()> {
+        let backend = self.terminal.backend_mut();
+        backend.write_all(clipboard_escape(text).as_bytes())?;
         backend.flush()
     }
 
@@ -2733,6 +2749,11 @@ mod tests {
                 "shade {shade}, caret {caret:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_terminal_copy_is_osc_52_with_base64_text() {
+        assert_eq!(clipboard_escape("hi"), "\u{1b}]52;c;aGk=\u{1b}\\");
     }
 
     #[test]

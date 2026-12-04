@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio copies reach your computer's clipboard over SSH and in the browser VM, through OSC 52 in terminals that support it.
+
 ## v0.1.13
 
 - Native `tidal` and `mondo` notation frontends with live event highlighting in Studio.

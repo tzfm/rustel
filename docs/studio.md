@@ -193,6 +193,10 @@ Select all use your configured shortcuts.
 The selected field shows its Copy shortcut. A terminal's native Copy command
 uses the terminal's own selection.
 
+Without a desktop clipboard, such as over SSH or in a browser VM, a copy also
+goes to the terminal as OSC 52. A terminal that supports OSC 52 puts the text
+on your computer's clipboard.
+
 ### The set panel
 
 Press Ctrl+B. Use the arrows to select a score or session, then Enter to open

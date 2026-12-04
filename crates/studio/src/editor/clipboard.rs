@@ -17,6 +17,11 @@ impl std::error::Error for ClipboardError {}
 pub trait Clipboard {
     fn get_text(&mut self) -> Result<String, ClipboardError>;
     fn set_text(&mut self, text: String) -> Result<(), ClipboardError>;
+    /// The copy the terminal should take, once: a copy made where no desktop
+    /// clipboard exists, such as over SSH or in a browser VM.
+    fn take_terminal_copy(&mut self) -> Option<&str> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -56,6 +61,7 @@ impl Clipboard for MemoryClipboard {
 pub struct PlatformClipboard {
     system: Option<arboard::Clipboard>,
     fallback: MemoryClipboard,
+    terminal_copy_pending: bool,
 }
 
 impl fmt::Debug for PlatformClipboard {
@@ -79,6 +85,7 @@ impl PlatformClipboard {
         Self {
             system: arboard::Clipboard::new().ok(),
             fallback: MemoryClipboard::default(),
+            terminal_copy_pending: false,
         }
     }
 
@@ -127,6 +134,10 @@ impl Clipboard for PlatformClipboard {
     }
 
     fn set_text(&mut self, text: String) -> Result<(), ClipboardError> {
+        if self.system.is_none() {
+            self.terminal_copy_pending = true;
+            return self.fallback.set_text(text);
+        }
         // The in-process copy always lands: the ordinary editor operation
         // remains useful in a headless terminal even when the desktop
         // clipboard is unavailable or temporarily busy.
@@ -162,5 +173,31 @@ impl Clipboard for PlatformClipboard {
             }
         }
         Ok(())
+    }
+
+    fn take_terminal_copy(&mut self) -> Option<&str> {
+        if !std::mem::take(&mut self.terminal_copy_pending) {
+            return None;
+        }
+        self.fallback.contents()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_without_a_desktop_clipboard_goes_to_the_terminal_once() {
+        let mut clipboard = PlatformClipboard {
+            system: None,
+            fallback: MemoryClipboard::default(),
+            terminal_copy_pending: false,
+        };
+        assert_eq!(clipboard.take_terminal_copy(), None);
+        clipboard.set_text("note(\"c3\")".into()).unwrap();
+        assert_eq!(clipboard.take_terminal_copy(), Some("note(\"c3\")"));
+        assert_eq!(clipboard.take_terminal_copy(), None);
+        assert_eq!(clipboard.get_text().unwrap(), "note(\"c3\")");
     }
 }
