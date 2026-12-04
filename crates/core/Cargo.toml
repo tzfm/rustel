@@ -22,7 +22,6 @@ callback-census = []
 rustel-fraction = { path = "../fraction" }
 dragonbox_ecma = "0.1.12"
 flate2 = { version = "1", optional = true }
-serde = { version = "1", features = ["derive"] }
 # `midimaps` resolves aliases of one control in document order, as a
 # JavaScript object iterates, in every dependency graph.
 serde_json = { version = "1", features = ["preserve_order"] }

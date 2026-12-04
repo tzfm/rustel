@@ -21,7 +21,6 @@ later version.
 //! feature holds the table. Without the feature the table is empty and a
 //! named scale is unknown.
 
-use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -194,13 +193,6 @@ impl ScaleSpec {
 
 fn is_array_of_numbers(freqs: &[f64]) -> bool {
     !freqs.is_empty() && freqs.iter().all(|value| value.is_finite())
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-#[allow(dead_code)]
-enum Unused {
-    Numbers(Vec<f64>),
 }
 
 #[cfg(test)]

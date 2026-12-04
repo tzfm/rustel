@@ -4,6 +4,58 @@
 //! scheduler, and audio renderer. It supports deterministic offline rendering
 //! and optional CPAL playback with file-watched live reloads.
 
+/// Forward selected [`rustel_voice::SampleLookup`] methods to `self.$field`.
+macro_rules! delegate_sample_lookup_methods {
+    ($field:tt; $($method:ident),+ $(,)?) => {
+        $(crate::delegate_sample_lookup_methods!(@one $field, $method);)+
+    };
+    (@one $field:tt, resolve) => {
+        fn resolve(&self, s: &str, n: f64, midi: f64) -> rustel_voice::SampleResolution {
+            self.$field.resolve(s, n, midi)
+        }
+    };
+    (@one $field:tt, note_range) => {
+        fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
+            self.$field.note_range(s, n)
+        }
+    };
+    (@one $field:tt, bus_names) => {
+        fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
+            self.$field.bus_names()
+        }
+    };
+    (@one $field:tt, insert) => {
+        fn insert(
+            &self,
+            request: &rustel_voice::PluginRequest<'_>,
+        ) -> Result<Option<rustel_audio::InsertControls>, String> {
+            self.$field.insert(request)
+        }
+    };
+    (@one $field:tt, insert_param) => {
+        fn insert_param(&self, name: &str, instrument: bool, param: &str) -> Option<(u32, f64)> {
+            self.$field.insert_param(name, instrument, param)
+        }
+    };
+    (@one $field:tt, insert_speech) => {
+        fn insert_speech(
+            &self,
+            request: &rustel_voice::SpeechRequest<'_>,
+        ) -> Result<rustel_voice::SampleResolution, String> {
+            self.$field.insert_speech(request)
+        }
+    };
+    (@one $field:tt, csound) => {
+        fn csound(
+            &self,
+            request: &rustel_voice::CsoundRequest<'_>,
+        ) -> Result<rustel_audio::InsertControls, String> {
+            self.$field.csound(request)
+        }
+    };
+}
+pub(crate) use delegate_sample_lookup_methods;
+
 /// Replacing a file's contents in one rename.
 mod atomic_file;
 pub use atomic_file::replace_file_bytes;

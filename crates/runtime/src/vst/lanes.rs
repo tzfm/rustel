@@ -419,87 +419,44 @@ impl LaneTable {
             ));
             return Vec::new();
         }
-        let adopted = std::mem::take(&mut self.adopted);
-        let statements = lanes_in.as_slice();
-        let reading = self.reading;
-        let none: &[Lane] = &[];
-        let (playing, away) = if reading == self.document {
-            (self.playing.lanes.as_slice(), &self.away[..])
-        } else {
-            let rest = self.rest.get(&reading);
-            rest.map_or((none, none), |rest| (&rest.lanes[..], &rest.away[..]))
-        };
-        let tried = self.candidate.as_ref();
-        let tried = tried.filter(|(document, ..)| *document == reading);
-        let tried = tried.map_or(none, |(.., read)| read.lanes.as_slice());
-        let (tried, moved) = if adopted {
-            (none, tried)
-        } else {
-            (tried, none)
-        };
-        let (own, other) = match &self.audible {
-            Audible::Earlier { document, lanes } if *document == reading => (&lanes[..], none),
-            Audible::Earlier { lanes, .. } => (none, &lanes[..]),
-            Audible::InPlay => (none, none),
-        };
-        let mut stack_paired = [None; 8];
-        let mut heap_paired;
-        let paired: &mut [Option<u64>] = if statements.len() <= stack_paired.len() {
-            &mut stack_paired[..statements.len()]
-        } else {
-            heap_paired = vec![None; statements.len()];
-            &mut heap_paired
-        };
-        pair(statements, source, paired, playing, tried, away, own);
-        if adopted {
-            pair(statements, source, paired, none, moved, none, none);
-        }
-        if reading != self.document {
-            let (playing, away) = (self.playing.lanes.as_slice(), &self.away);
-            pair(statements, source, paired, playing, none, away, other);
-        }
-        let mut make_lane = |statement: rustel_score::ReadLane, number: Option<u64>| {
-            let number = number.unwrap_or_else(|| {
-                self.next += 1;
-                self.next - 1
-            });
-            let plugins = body_plugin_names(statement.body_str(source)).into_boxed_slice();
-            let label = rustel_core::value::SharedStr::from(statement.label_str(source));
-            let body = match statement.body {
-                rustel_score::LaneBodySource::Slice(s, e) => {
-                    LaneBody::Slice(std::sync::Arc::clone(source), s, e)
+        self.pair_and_store_candidate(
+            source,
+            lanes_in,
+            rustel_score::ReadLanes::as_slice,
+            |lanes_in, next, paired| {
+                let mut make_lane = |statement: rustel_score::ReadLane, number: Option<u64>| {
+                    let number = number.unwrap_or_else(|| {
+                        *next += 1;
+                        *next - 1
+                    });
+                    let plugins = body_plugin_names(statement.body_str(source)).into_boxed_slice();
+                    let label = rustel_core::value::SharedStr::from(statement.label_str(source));
+                    let body = match statement.body {
+                        rustel_score::LaneBodySource::Slice(s, e) => {
+                            LaneBody::Slice(std::sync::Arc::clone(source), s, e)
+                        }
+                        rustel_score::LaneBodySource::Owned(owned) => LaneBody::Owned(owned),
+                    };
+                    Lane {
+                        number,
+                        plugins,
+                        label,
+                        body,
+                        line: u32::try_from(statement.line).unwrap_or(u32::MAX),
+                    }
+                };
+                match lanes_in {
+                    rustel_score::ReadLanes::Empty => LaneList::Empty,
+                    rustel_score::ReadLanes::One(stmt) => LaneList::One(make_lane(stmt, paired[0])),
+                    rustel_score::ReadLanes::Many(stmts) => LaneList::from_iter_exact(
+                        stmts
+                            .into_iter()
+                            .zip(paired.iter().copied())
+                            .map(|(s, n)| make_lane(s, n)),
+                    ),
                 }
-                rustel_score::LaneBodySource::Owned(owned) => LaneBody::Owned(owned),
-            };
-            Lane {
-                number,
-                plugins,
-                label,
-                body,
-                line: u32::try_from(statement.line).unwrap_or(u32::MAX),
-            }
-        };
-        let lanes = match lanes_in {
-            rustel_score::ReadLanes::Empty => LaneList::Empty,
-            rustel_score::ReadLanes::One(stmt) => LaneList::One(make_lane(stmt, paired[0])),
-            rustel_score::ReadLanes::Many(stmts) => LaneList::from_iter_exact(
-                stmts
-                    .into_iter()
-                    .zip(paired.iter().copied())
-                    .map(|(s, n)| make_lane(s, n)),
-            ),
-        };
-        let labeled = lanes
-            .as_slice()
-            .iter()
-            .filter(|lane| !lane.label.is_empty());
-        let numbers = labeled.map(|lane| lane.number).collect();
-        let read = ScoreLanes {
-            lanes,
-            places: false,
-        };
-        self.candidate = Some((reading, std::sync::Arc::clone(source), read));
-        numbers
+            },
+        )
     }
 
     /// [`Self::read_statements`] reusing a caller-owned shared `Arc<str>` for
@@ -509,12 +466,43 @@ impl LaneTable {
         source: &std::sync::Arc<str>,
         statements: Option<Vec<LaneStatement>>,
     ) -> Vec<u64> {
-        // The read takes the place of the candidate, with its mark.
-        let adopted = std::mem::take(&mut self.adopted);
         let Some(statements) = statements else {
+            self.adopted = false;
             self.candidate = None;
             return Vec::new();
         };
+        self.pair_and_store_candidate(
+            source,
+            statements,
+            Vec::as_slice,
+            |statements, next, paired| {
+                let lane = |(statement, number): (LaneStatement, Option<u64>)| Lane {
+                    number: number.unwrap_or_else(|| {
+                        *next += 1;
+                        *next - 1
+                    }),
+                    plugins: body_plugin_names(&statement.body).into_boxed_slice(),
+                    label: rustel_core::value::SharedStr::from(statement.label),
+                    body: LaneBody::Owned(statement.body),
+                    line: u32::try_from(statement.line).unwrap_or(u32::MAX),
+                };
+                LaneList::from_iter_exact(
+                    statements.into_iter().zip(paired.iter().copied()).map(lane),
+                )
+            },
+        )
+    }
+
+    fn pair_and_store_candidate<I, S: LaneInput>(
+        &mut self,
+        source: &std::sync::Arc<str>,
+        inputs: I,
+        as_slice: fn(&I) -> &[S],
+        build_lanes: impl FnOnce(I, &mut u64, &[Option<u64>]) -> LaneList,
+    ) -> Vec<u64> {
+        let statements = as_slice(&inputs);
+        // The read takes the place of the candidate, with its mark.
+        let adopted = std::mem::take(&mut self.adopted);
         let reading = self.reading;
         let none: &[Lane] = &[];
         // The lanes of the document of the read come first.
@@ -547,34 +535,23 @@ impl LaneTable {
             heap_paired = vec![None; statements.len()];
             &mut heap_paired
         };
-        pair(&statements, source, paired, playing, tried, away, own);
+        pair(statements, source, paired, playing, tried, away, own);
         if adopted {
-            pair(&statements, source, paired, none, moved, none, none);
+            pair(statements, source, paired, none, moved, none, none);
         }
-        // A document that is not in play shares the lanes of the score in
-        // play.
+        // A document that is not in play shares the lanes of the score in play.
         if reading != self.document {
             let (playing, away) = (self.playing.lanes.as_slice(), &self.away);
-            pair(&statements, source, paired, playing, none, away, other);
+            pair(statements, source, paired, playing, none, away, other);
         }
-        let lane = |(statement, number): (LaneStatement, Option<u64>)| Lane {
-            number: number.unwrap_or_else(|| {
-                self.next += 1;
-                self.next - 1
-            }),
-            plugins: body_plugin_names(&statement.body).into_boxed_slice(),
-            label: rustel_core::value::SharedStr::from(statement.label),
-            body: LaneBody::Owned(statement.body),
-            line: u32::try_from(statement.line).unwrap_or(u32::MAX),
-        };
-        let lanes =
-            LaneList::from_iter_exact(statements.into_iter().zip(paired.iter().copied()).map(lane));
+        let lanes = build_lanes(inputs, &mut self.next, paired);
         // A score with no label has no statement that carries a number.
-        let labeled = lanes
+        let numbers = lanes
             .as_slice()
             .iter()
-            .filter(|lane| !lane.label.is_empty());
-        let numbers = labeled.map(|lane| lane.number).collect();
+            .filter(|lane| !lane.label.is_empty())
+            .map(|lane| lane.number)
+            .collect();
         let read = ScoreLanes {
             lanes,
             places: false,

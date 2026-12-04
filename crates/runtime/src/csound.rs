@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use rustel_audio::{InsertControls, InsertKey, InsertProvider};
 use rustel_csound::{Event, Instrument, Program};
 use rustel_jsruntime::CsoundSource;
-use rustel_voice::{CsoundRequest, SampleLookup, SampleResolution, SpeechRequest};
+use rustel_voice::{CsoundRequest, SampleLookup};
+#[cfg(test)]
+use rustel_voice::{SampleResolution, SpeechRequest};
 use serde_json::{Map, Value};
 
 use crate::score_import::{ImportRefusal, ScoreImportAccess};
@@ -621,32 +623,15 @@ pub(crate) struct Lookup<'a> {
 }
 
 impl SampleLookup for Lookup<'_> {
-    fn resolve(&self, s: &str, n: f64, midi: f64) -> SampleResolution {
-        self.samples.resolve(s, n, midi)
-    }
-
-    fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
-        self.samples.note_range(s, n)
-    }
-
-    fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
-        self.samples.bus_names()
-    }
-
-    fn insert(
-        &self,
-        request: &rustel_voice::PluginRequest<'_>,
-    ) -> Result<Option<InsertControls>, String> {
-        self.samples.insert(request)
-    }
-
-    fn insert_param(&self, name: &str, instrument: bool, param: &str) -> Option<(u32, f64)> {
-        self.samples.insert_param(name, instrument, param)
-    }
-
-    fn insert_speech(&self, request: &SpeechRequest<'_>) -> Result<SampleResolution, String> {
-        self.samples.insert_speech(request)
-    }
+    crate::delegate_sample_lookup_methods!(
+        samples;
+        resolve,
+        note_range,
+        bus_names,
+        insert,
+        insert_param,
+        insert_speech,
+    );
 
     fn csound(&self, request: &CsoundRequest<'_>) -> Result<InsertControls, String> {
         let program = self.state.program_at(request.target_time)?;
@@ -669,32 +654,15 @@ impl SampleLookup for Lookup<'_> {
 pub(crate) struct ValidationLookup<'a>(pub(crate) &'a dyn SampleLookup);
 
 impl SampleLookup for ValidationLookup<'_> {
-    fn resolve(&self, s: &str, n: f64, midi: f64) -> SampleResolution {
-        self.0.resolve(s, n, midi)
-    }
-
-    fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
-        self.0.note_range(s, n)
-    }
-
-    fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
-        self.0.bus_names()
-    }
-
-    fn insert(
-        &self,
-        request: &rustel_voice::PluginRequest<'_>,
-    ) -> Result<Option<InsertControls>, String> {
-        self.0.insert(request)
-    }
-
-    fn insert_param(&self, name: &str, instrument: bool, param: &str) -> Option<(u32, f64)> {
-        self.0.insert_param(name, instrument, param)
-    }
-
-    fn insert_speech(&self, request: &SpeechRequest<'_>) -> Result<SampleResolution, String> {
-        self.0.insert_speech(request)
-    }
+    crate::delegate_sample_lookup_methods!(
+        0;
+        resolve,
+        note_range,
+        bus_names,
+        insert,
+        insert_param,
+        insert_speech,
+    );
 
     fn csound(&self, request: &CsoundRequest<'_>) -> Result<InsertControls, String> {
         score_event(request)?.validate()?;

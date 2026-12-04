@@ -597,34 +597,20 @@ struct ConvertedLookup<'a> {
 
 #[cfg(feature = "vst")]
 impl rustel_voice::SampleLookup for ConvertedLookup<'_> {
-    fn resolve(&self, s: &str, n: f64, midi: f64) -> rustel_voice::SampleResolution {
-        self.samples.resolve(s, n, midi)
-    }
-
-    fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
-        self.samples.note_range(s, n)
-    }
-
-    fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
-        self.samples.bus_names()
-    }
+    crate::delegate_sample_lookup_methods!(
+        samples;
+        resolve,
+        note_range,
+        bus_names,
+        insert_param,
+        insert_speech,
+    );
 
     fn insert(
         &self,
         request: &rustel_voice::PluginRequest<'_>,
     ) -> Result<Option<rustel_audio::InsertControls>, String> {
         Ok(self.controls.instrument.filter(|_| request.instrument))
-    }
-
-    fn insert_param(&self, name: &str, instrument: bool, param: &str) -> Option<(u32, f64)> {
-        self.samples.insert_param(name, instrument, param)
-    }
-
-    fn insert_speech(
-        &self,
-        request: &rustel_voice::SpeechRequest<'_>,
-    ) -> Result<rustel_voice::SampleResolution, String> {
-        self.samples.insert_speech(request)
     }
 
     fn csound(
@@ -650,17 +636,14 @@ struct PlannedLookup<'a> {
 
 #[cfg(feature = "vst")]
 impl rustel_voice::SampleLookup for PlannedLookup<'_> {
-    fn resolve(&self, s: &str, n: f64, midi: f64) -> rustel_voice::SampleResolution {
-        self.samples.resolve(s, n, midi)
-    }
-
-    fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
-        self.samples.note_range(s, n)
-    }
-
-    fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
-        self.samples.bus_names()
-    }
+    crate::delegate_sample_lookup_methods!(
+        samples;
+        resolve,
+        note_range,
+        bus_names,
+        insert_speech,
+        csound,
+    );
 
     fn insert(
         &self,
@@ -680,20 +663,6 @@ impl rustel_voice::SampleLookup for PlannedLookup<'_> {
         self.plan
             .insert_param(name, instrument, param)
             .or_else(|| self.samples.insert_param(name, instrument, param))
-    }
-
-    fn insert_speech(
-        &self,
-        request: &rustel_voice::SpeechRequest<'_>,
-    ) -> Result<rustel_voice::SampleResolution, String> {
-        self.samples.insert_speech(request)
-    }
-
-    fn csound(
-        &self,
-        request: &rustel_voice::CsoundRequest<'_>,
-    ) -> Result<rustel_audio::InsertControls, String> {
-        self.samples.csound(request)
     }
 }
 
@@ -1457,24 +1426,11 @@ impl<'a> ProbeLookup<'a> {
 }
 
 impl rustel_voice::SampleLookup for ProbeLookup<'_> {
+    crate::delegate_sample_lookup_methods!(inner; bus_names, insert, insert_param, csound);
+
     fn resolve(&self, s: &str, n: f64, midi: f64) -> rustel_voice::SampleResolution {
         self.touched.set(true);
         self.inner.resolve(s, n, midi)
-    }
-
-    fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
-        self.inner.bus_names()
-    }
-
-    fn insert(
-        &self,
-        request: &rustel_voice::PluginRequest<'_>,
-    ) -> Result<Option<rustel_audio::InsertControls>, String> {
-        self.inner.insert(request)
-    }
-
-    fn insert_param(&self, name: &str, instrument: bool, param: &str) -> Option<(u32, f64)> {
-        self.inner.insert_param(name, instrument, param)
     }
 
     fn insert_speech(
@@ -1483,13 +1439,6 @@ impl rustel_voice::SampleLookup for ProbeLookup<'_> {
     ) -> Result<rustel_voice::SampleResolution, String> {
         self.touched.set(true);
         self.inner.insert_speech(request)
-    }
-
-    fn csound(
-        &self,
-        request: &rustel_voice::CsoundRequest<'_>,
-    ) -> Result<rustel_audio::InsertControls, String> {
-        self.inner.csound(request)
     }
 
     fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {

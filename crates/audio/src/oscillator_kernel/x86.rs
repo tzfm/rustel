@@ -8,25 +8,25 @@
 
 #[cfg(target_arch = "x86")]
 use std::arch::x86::{
-    __m128, __m128i, _CMP_GE_OQ, _CMP_LT_OQ, _MM_FROUND_NO_EXC, _MM_FROUND_TO_ZERO, _mm_add_ps,
-    _mm_and_si128, _mm_castsi128_ps, _mm_cvtsi128_si32, _mm_cvtss_f32, _mm_extract_epi32,
-    _mm_loadl_epi64, _mm_loadu_ps, _mm_movehl_ps, _mm_movelh_ps, _mm_mul_ps, _mm_set1_epi32,
-    _mm_set1_ps, _mm_shuffle_ps, _mm_storeu_ps, _mm_sub_ps, _mm_unpackhi_ps, _mm_unpacklo_epi64,
-    _mm_unpacklo_ps, _mm256_add_pd, _mm256_and_pd, _mm256_cmp_pd, _mm256_cvtepi32_pd,
-    _mm256_cvtpd_ps, _mm256_cvtps_pd, _mm256_cvttpd_epi32, _mm256_floor_pd, _mm256_loadu_pd,
-    _mm256_movemask_pd, _mm256_mul_pd, _mm256_round_pd, _mm256_set1_pd, _mm256_setr_pd,
-    _mm256_storeu_pd, _mm256_sub_pd,
+    __m128, __m128i, __m256d, _CMP_GE_OQ, _CMP_LT_OQ, _MM_FROUND_NO_EXC, _MM_FROUND_TO_ZERO,
+    _mm_add_ps, _mm_and_si128, _mm_castsi128_ps, _mm_cvtsi128_si32, _mm_cvtss_f32,
+    _mm_extract_epi32, _mm_loadl_epi64, _mm_loadu_ps, _mm_movehl_ps, _mm_movelh_ps, _mm_mul_ps,
+    _mm_set1_epi32, _mm_set1_ps, _mm_shuffle_ps, _mm_storeu_ps, _mm_sub_ps, _mm_unpackhi_ps,
+    _mm_unpacklo_epi64, _mm_unpacklo_ps, _mm256_add_pd, _mm256_and_pd, _mm256_cmp_pd,
+    _mm256_cvtepi32_pd, _mm256_cvtpd_ps, _mm256_cvtps_pd, _mm256_cvttpd_epi32, _mm256_floor_pd,
+    _mm256_loadu_pd, _mm256_movemask_pd, _mm256_mul_pd, _mm256_round_pd, _mm256_set1_pd,
+    _mm256_setr_pd, _mm256_storeu_pd, _mm256_sub_pd,
 };
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{
-    __m128, __m128i, _CMP_GE_OQ, _CMP_LT_OQ, _MM_FROUND_NO_EXC, _MM_FROUND_TO_ZERO, _mm_add_ps,
-    _mm_and_si128, _mm_castsi128_ps, _mm_cvtsi128_si64, _mm_cvtss_f32, _mm_extract_epi64,
-    _mm_loadl_epi64, _mm_loadu_ps, _mm_movehl_ps, _mm_movelh_ps, _mm_mul_ps, _mm_set1_epi32,
-    _mm_set1_ps, _mm_shuffle_ps, _mm_storeu_ps, _mm_sub_ps, _mm_unpackhi_ps, _mm_unpacklo_epi64,
-    _mm_unpacklo_ps, _mm256_add_pd, _mm256_and_pd, _mm256_cmp_pd, _mm256_cvtepi32_pd,
-    _mm256_cvtpd_ps, _mm256_cvtps_pd, _mm256_cvttpd_epi32, _mm256_floor_pd, _mm256_loadu_pd,
-    _mm256_movemask_pd, _mm256_mul_pd, _mm256_round_pd, _mm256_set1_pd, _mm256_setr_pd,
-    _mm256_storeu_pd, _mm256_sub_pd,
+    __m128, __m128i, __m256d, _CMP_GE_OQ, _CMP_LT_OQ, _MM_FROUND_NO_EXC, _MM_FROUND_TO_ZERO,
+    _mm_add_ps, _mm_and_si128, _mm_castsi128_ps, _mm_cvtsi128_si64, _mm_cvtss_f32,
+    _mm_extract_epi64, _mm_loadl_epi64, _mm_loadu_ps, _mm_movehl_ps, _mm_movelh_ps, _mm_mul_ps,
+    _mm_set1_epi32, _mm_set1_ps, _mm_shuffle_ps, _mm_storeu_ps, _mm_sub_ps, _mm_unpackhi_ps,
+    _mm_unpacklo_epi64, _mm_unpacklo_ps, _mm256_add_pd, _mm256_and_pd, _mm256_cmp_pd,
+    _mm256_cvtepi32_pd, _mm256_cvtpd_ps, _mm256_cvtps_pd, _mm256_cvttpd_epi32, _mm256_floor_pd,
+    _mm256_loadu_pd, _mm256_movemask_pd, _mm256_mul_pd, _mm256_round_pd, _mm256_set1_pd,
+    _mm256_setr_pd, _mm256_storeu_pd, _mm256_sub_pd,
 };
 
 use super::OscillatorKernel;
@@ -520,148 +520,346 @@ unsafe fn avx2_render_sine_fm_x4(
 
     // SAFETY: AVX2 enabled and all bounds verified by caller.
     unsafe {
+        let mut fm = FmX4State::new(
+            base,
+            mod_phases,
+            mod_steps,
+            car_phases,
+            car_freqs,
+            amounts,
+            op_bases,
+            env_scales,
+            size,
+            inv_size,
+            inv_sr_size,
+            mask,
+        );
+        let mut k = 0usize;
+        while k + 4 <= frames {
+            let (s0, s1, s2, s3) = fm.step_4();
+            transpose_store_4x4(out_ptrs, k, s0, s1, s2, s3);
+            k += 4;
+        }
+        while k < frames {
+            let s = fm.step_1();
+            let [v0, v1, v2, v3] = extract_f32x4(s);
+            *out_ptrs[0].add(k) = v0;
+            *out_ptrs[1].add(k) = v1;
+            *out_ptrs[2].add(k) = v2;
+            *out_ptrs[3].add(k) = v3;
+            k += 1;
+        }
+        fm.finish(mod_phases, car_phases);
+    }
+}
+
+/// Shared AVX2 register state for the four-voice 2-op sine FM renderers.
+struct FmX4State {
+    base: *const f32,
+    size_v: __m256d,
+    inv_size_v: __m256d,
+    inv_sr_size_v: __m256d,
+    mask_v: __m128i,
+    mod_vi: __m256d,
+    mod_step: __m256d,
+    safe_mod_hi: __m256d,
+    car_vi: __m256d,
+    min_nonneg_v: __m256d,
+    freq_v: __m128,
+    amount_v: __m128,
+    op_base_v: __m128,
+    env_v: __m128,
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn extract_f32x4(s: __m128) -> [f32; 4] {
+    [
+        _mm_cvtss_f32(s),
+        _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(s, s)),
+        _mm_cvtss_f32(_mm_movehl_ps(s, s)),
+        _mm_cvtss_f32(_mm_shuffle_ps::<0xFF>(s, s)),
+    ]
+}
+
+impl FmX4State {
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn new(
+        base: *const f32,
+        mod_phases: &[f64; 4],
+        mod_steps: [f64; 4],
+        car_phases: &[f64; 4],
+        car_freqs: [f32; 4],
+        amounts: [f32; 4],
+        op_bases: [f32; 4],
+        env_scales: [f32; 4],
+        size: f64,
+        inv_size: f64,
+        inv_sr_size: f64,
+        mask: usize,
+    ) -> Self {
         let size_v = _mm256_set1_pd(size);
         let inv_size_v = _mm256_set1_pd(inv_size);
         let inv_sr_size_v = _mm256_set1_pd(inv_sr_size);
         let mask_v = _mm_set1_epi32(mask as i32);
 
-        let mut mod_vi = _mm256_mul_pd(_mm256_loadu_pd(mod_phases.as_ptr()), size_v);
-        let mod_step = _mm256_mul_pd(_mm256_loadu_pd(mod_steps.as_ptr()), size_v);
-        let safe_mod_hi = _mm256_sub_pd(
-            size_v,
-            _mm256_add_pd(
-                _mm256_mul_pd(_mm256_set1_pd(4.0), mod_step),
-                _mm256_set1_pd(1.0e-6),
-            ),
+        // SAFETY: AVX2 enabled; all inputs are fixed-size 4-element arrays.
+        unsafe {
+            let mod_vi = _mm256_mul_pd(_mm256_loadu_pd(mod_phases.as_ptr()), size_v);
+            let mod_step = _mm256_mul_pd(_mm256_loadu_pd(mod_steps.as_ptr()), size_v);
+            let safe_mod_hi = _mm256_sub_pd(
+                size_v,
+                _mm256_add_pd(
+                    _mm256_mul_pd(_mm256_set1_pd(4.0), mod_step),
+                    _mm256_set1_pd(1.0e-6),
+                ),
+            );
+            let car_vi = _mm256_mul_pd(_mm256_loadu_pd(car_phases.as_ptr()), size_v);
+            let mut min_nonneg = [0.0f64; 4];
+            for i in 0..4 {
+                let max_step = (f64::from(car_freqs[i].abs())
+                    + f64::from((amounts[i] * op_bases[i]).abs()))
+                    * inv_sr_size
+                    + 1.0;
+                min_nonneg[i] = 4.0 * max_step;
+            }
+            let min_nonneg_v = _mm256_loadu_pd(min_nonneg.as_ptr());
+            Self {
+                base,
+                size_v,
+                inv_size_v,
+                inv_sr_size_v,
+                mask_v,
+                mod_vi,
+                mod_step,
+                safe_mod_hi,
+                car_vi,
+                min_nonneg_v,
+                freq_v: _mm_loadu_ps(car_freqs.as_ptr()),
+                amount_v: _mm_loadu_ps(amounts.as_ptr()),
+                op_base_v: _mm_loadu_ps(op_bases.as_ptr()),
+                env_v: _mm_loadu_ps(env_scales.as_ptr()),
+            }
+        }
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn eval_mod_delta(&self, mvi: __m256d) -> __m256d {
+        let midx_raw = _mm256_cvttpd_epi32(mvi);
+        let midx = _mm_and_si128(midx_raw, self.mask_v);
+        let mtrunc = _mm256_round_pd::<{ _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC }>(mvi);
+        let mfrac = _mm256_cvtpd_ps(_mm256_sub_pd(mvi, mtrunc));
+        let (m0, m1) = unsafe { load_pair_same_4(self.base, midx) };
+        let mod_out = _mm_add_ps(m0, _mm_mul_ps(mfrac, _mm_sub_ps(m1, m0)));
+        let fm_offset = _mm_mul_ps(_mm_mul_ps(mod_out, self.amount_v), self.op_base_v);
+        let car_freq = _mm_add_ps(self.freq_v, fm_offset);
+        _mm256_mul_pd(_mm256_cvtps_pd(car_freq), self.inv_sr_size_v)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn eval_car_out<const NONNEG: bool>(&self, cvi: __m256d) -> __m128 {
+        let base_i = if NONNEG {
+            _mm256_round_pd::<{ _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC }>(cvi)
+        } else {
+            _mm256_floor_pd(cvi)
+        };
+        let cidx = _mm_and_si128(
+            _mm256_cvttpd_epi32(if NONNEG { cvi } else { base_i }),
+            self.mask_v,
         );
-        let mut car_vi = _mm256_mul_pd(_mm256_loadu_pd(car_phases.as_ptr()), size_v);
-        let mut min_nonneg = [0.0f64; 4];
-        for i in 0..4 {
-            let max_step = (f64::from(car_freqs[i].abs())
-                + f64::from((amounts[i] * op_bases[i]).abs()))
-                * inv_sr_size
-                + 1.0;
-            min_nonneg[i] = 4.0 * max_step;
-        }
-        let min_nonneg_v = _mm256_loadu_pd(min_nonneg.as_ptr());
+        let cfrac = _mm256_cvtpd_ps(_mm256_sub_pd(cvi, base_i));
+        let (c0, c1) = unsafe { load_pair_same_4(self.base, cidx) };
+        let car_out = _mm_add_ps(c0, _mm_mul_ps(cfrac, _mm_sub_ps(c1, c0)));
+        _mm_mul_ps(car_out, self.env_v)
+    }
 
-        let freq_v = _mm_loadu_ps(car_freqs.as_ptr());
-        let amount_v = _mm_loadu_ps(amounts.as_ptr());
-        let op_base_v = _mm_loadu_ps(op_bases.as_ptr());
-        let env_v = _mm_loadu_ps(env_scales.as_ptr());
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn adv_mod_wrap(&mut self) -> __m256d {
+        let cur = self.mod_vi;
+        let next = _mm256_add_pd(cur, self.mod_step);
+        let wrap = _mm256_cmp_pd::<_CMP_GE_OQ>(next, self.size_v);
+        self.mod_vi = _mm256_sub_pd(next, _mm256_and_pd(wrap, self.size_v));
+        cur
+    }
 
-        macro_rules! eval_mod_delta {
-            ($mvi:expr) => {{
-                let midx_raw = _mm256_cvttpd_epi32($mvi);
-                let midx = _mm_and_si128(midx_raw, mask_v);
-                let mtrunc = _mm256_round_pd::<{ _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC }>($mvi);
-                let mfrac = _mm256_cvtpd_ps(_mm256_sub_pd($mvi, mtrunc));
-                let (m0, m1) = load_pair_same_4(base, midx);
-                let mod_out = _mm_add_ps(m0, _mm_mul_ps(mfrac, _mm_sub_ps(m1, m0)));
-                let fm_offset = _mm_mul_ps(_mm_mul_ps(mod_out, amount_v), op_base_v);
-                let car_freq = _mm_add_ps(freq_v, fm_offset);
-                _mm256_mul_pd(_mm256_cvtps_pd(car_freq), inv_sr_size_v)
-            }};
-        }
-
-        macro_rules! eval_car_out_nonneg {
-            ($cvi:expr) => {{
-                let cidx_raw = _mm256_cvttpd_epi32($cvi);
-                let cidx = _mm_and_si128(cidx_raw, mask_v);
-                let ctrunc = _mm256_round_pd::<{ _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC }>($cvi);
-                let cfrac = _mm256_cvtpd_ps(_mm256_sub_pd($cvi, ctrunc));
-                let (c0, c1) = load_pair_same_4(base, cidx);
-                let car_out = _mm_add_ps(c0, _mm_mul_ps(cfrac, _mm_sub_ps(c1, c0)));
-                _mm_mul_ps(car_out, env_v)
-            }};
-        }
-
-        macro_rules! eval_car_out {
-            ($cvi:expr) => {{
-                let car_fl = _mm256_floor_pd($cvi);
-                let cidx = _mm_and_si128(_mm256_cvttpd_epi32(car_fl), mask_v);
-                let cfrac = _mm256_cvtpd_ps(_mm256_sub_pd($cvi, car_fl));
-                let (c0, c1) = load_pair_same_4(base, cidx);
-                let car_out = _mm_add_ps(c0, _mm_mul_ps(cfrac, _mm_sub_ps(c1, c0)));
-                _mm_mul_ps(car_out, env_v)
-            }};
-        }
-
-        macro_rules! adv_mod_wrap {
-            () => {{
-                let cur = mod_vi;
-                let next = _mm256_add_pd(cur, mod_step);
-                let wrap = _mm256_cmp_pd::<_CMP_GE_OQ>(next, size_v);
-                mod_vi = _mm256_sub_pd(next, _mm256_and_pd(wrap, size_v));
-                cur
-            }};
-        }
-
-        let mut k = 0usize;
-        while k + 4 <= frames {
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn step_4(&mut self) -> (__m128, __m128, __m128, __m128) {
+        // SAFETY: AVX2 enabled; caller established table bounds.
+        unsafe {
             let (mv0, mv1, mv2, mv3) =
-                if _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LT_OQ>(mod_vi, safe_mod_hi)) == 0b1111 {
-                    let v0 = mod_vi;
-                    let v1 = _mm256_add_pd(v0, mod_step);
-                    let v2 = _mm256_add_pd(v1, mod_step);
-                    let v3 = _mm256_add_pd(v2, mod_step);
-                    mod_vi = _mm256_add_pd(v3, mod_step);
+                if _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LT_OQ>(self.mod_vi, self.safe_mod_hi))
+                    == 0b1111
+                {
+                    let v0 = self.mod_vi;
+                    let v1 = _mm256_add_pd(v0, self.mod_step);
+                    let v2 = _mm256_add_pd(v1, self.mod_step);
+                    let v3 = _mm256_add_pd(v2, self.mod_step);
+                    self.mod_vi = _mm256_add_pd(v3, self.mod_step);
                     (v0, v1, v2, v3)
                 } else {
                     (
-                        adv_mod_wrap!(),
-                        adv_mod_wrap!(),
-                        adv_mod_wrap!(),
-                        adv_mod_wrap!(),
+                        self.adv_mod_wrap(),
+                        self.adv_mod_wrap(),
+                        self.adv_mod_wrap(),
+                        self.adv_mod_wrap(),
                     )
                 };
-            let cd0 = eval_mod_delta!(mv0);
-            let cd1 = eval_mod_delta!(mv1);
-            let cd2 = eval_mod_delta!(mv2);
-            let cd3 = eval_mod_delta!(mv3);
+            let cd0 = self.eval_mod_delta(mv0);
+            let cd1 = self.eval_mod_delta(mv1);
+            let cd2 = self.eval_mod_delta(mv2);
+            let cd3 = self.eval_mod_delta(mv3);
 
             let nonneg =
-                _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_GE_OQ>(car_vi, min_nonneg_v)) == 0b1111;
-            let cv0 = car_vi;
+                _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_GE_OQ>(self.car_vi, self.min_nonneg_v))
+                    == 0b1111;
+            let cv0 = self.car_vi;
             let cv1 = _mm256_add_pd(cv0, cd0);
             let cv2 = _mm256_add_pd(cv1, cd1);
             let cv3 = _mm256_add_pd(cv2, cd2);
-            car_vi = _mm256_add_pd(cv3, cd3);
+            self.car_vi = _mm256_add_pd(cv3, cd3);
 
-            let (s0, s1, s2, s3) = if nonneg {
+            if nonneg {
                 (
-                    eval_car_out_nonneg!(cv0),
-                    eval_car_out_nonneg!(cv1),
-                    eval_car_out_nonneg!(cv2),
-                    eval_car_out_nonneg!(cv3),
+                    self.eval_car_out::<true>(cv0),
+                    self.eval_car_out::<true>(cv1),
+                    self.eval_car_out::<true>(cv2),
+                    self.eval_car_out::<true>(cv3),
                 )
             } else {
                 (
-                    eval_car_out!(cv0),
-                    eval_car_out!(cv1),
-                    eval_car_out!(cv2),
-                    eval_car_out!(cv3),
+                    self.eval_car_out::<false>(cv0),
+                    self.eval_car_out::<false>(cv1),
+                    self.eval_car_out::<false>(cv2),
+                    self.eval_car_out::<false>(cv3),
                 )
-            };
-            transpose_store_4x4(out_ptrs, k, s0, s1, s2, s3);
+            }
+        }
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn step_1(&mut self) -> __m128 {
+        // SAFETY: AVX2 enabled; caller established table bounds.
+        unsafe {
+            let mv = self.adv_mod_wrap();
+            let cd = self.eval_mod_delta(mv);
+            let s = self.eval_car_out::<false>(self.car_vi);
+            self.car_vi = _mm256_add_pd(self.car_vi, cd);
+            s
+        }
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn finish(&self, mod_phases: &mut [f64; 4], car_phases: &mut [f64; 4]) {
+        // SAFETY: AVX2 enabled; phase arrays have 4 f64 elements.
+        unsafe {
+            _mm256_storeu_pd(
+                mod_phases.as_mut_ptr(),
+                _mm256_mul_pd(self.mod_vi, self.inv_size_v),
+            );
+            let end_car = _mm256_mul_pd(self.car_vi, self.inv_size_v);
+            let wrapped_car = _mm256_sub_pd(end_car, _mm256_floor_pd(end_car));
+            _mm256_storeu_pd(car_phases.as_mut_ptr(), wrapped_car);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn avx2_fm_x4_mix_loop<const WITH_REVERB: bool>(
+    fm: &mut FmX4State,
+    pan_v: __m128,
+    all_pan_one: bool,
+    ml_ptr: *mut f32,
+    mr_ptr: *mut f32,
+    rl_ptr: *mut f32,
+    rr_ptr: *mut f32,
+    rev_wets: [f32; 4],
+    frames: usize,
+) {
+    // SAFETY: AVX2 enabled and caller verified slice lengths >= frames.
+    unsafe {
+        let rw0 = _mm_set1_ps(rev_wets[0]);
+        let rw1 = _mm_set1_ps(rev_wets[1]);
+        let rw2 = _mm_set1_ps(rev_wets[2]);
+        let rw3 = _mm_set1_ps(rev_wets[3]);
+        let mut k = 0usize;
+        while k + 4 <= frames {
+            let (mut s0, mut s1, mut s2, mut s3) = fm.step_4();
+            if !all_pan_one {
+                s0 = _mm_mul_ps(s0, pan_v);
+                s1 = _mm_mul_ps(s1, pan_v);
+                s2 = _mm_mul_ps(s2, pan_v);
+                s3 = _mm_mul_ps(s3, pan_v);
+            }
+            let u0 = _mm_unpacklo_ps(s0, s1);
+            let u1 = _mm_unpacklo_ps(s2, s3);
+            let u2 = _mm_unpackhi_ps(s0, s1);
+            let u3 = _mm_unpackhi_ps(s2, s3);
+            let r0 = _mm_movelh_ps(u0, u1);
+            let r1 = _mm_movehl_ps(u1, u0);
+            let r2 = _mm_movelh_ps(u2, u3);
+            let r3 = _mm_movehl_ps(u3, u2);
+
+            let ml = _mm_loadu_ps(ml_ptr.add(k));
+            let mr = _mm_loadu_ps(mr_ptr.add(k));
+            let ml = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_add_ps(ml, r0), r1), r2), r3);
+            let mr = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_add_ps(mr, r0), r1), r2), r3);
+            _mm_storeu_ps(ml_ptr.add(k), ml);
+            _mm_storeu_ps(mr_ptr.add(k), mr);
+
+            if WITH_REVERB {
+                let rv0 = _mm_mul_ps(r0, rw0);
+                let rv1 = _mm_mul_ps(r1, rw1);
+                let rv2 = _mm_mul_ps(r2, rw2);
+                let rv3 = _mm_mul_ps(r3, rw3);
+                let rl = _mm_loadu_ps(rl_ptr.add(k));
+                let rr = _mm_loadu_ps(rr_ptr.add(k));
+                let rl = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_add_ps(rl, rv0), rv1), rv2), rv3);
+                let rr = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_add_ps(rr, rv0), rv1), rv2), rv3);
+                _mm_storeu_ps(rl_ptr.add(k), rl);
+                _mm_storeu_ps(rr_ptr.add(k), rr);
+            }
             k += 4;
         }
         while k < frames {
-            let mv = adv_mod_wrap!();
-            let cd = eval_mod_delta!(mv);
-            let s = eval_car_out!(car_vi);
-            car_vi = _mm256_add_pd(car_vi, cd);
-            *out_ptrs[0].add(k) = _mm_cvtss_f32(s);
-            *out_ptrs[1].add(k) = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(s, s));
-            *out_ptrs[2].add(k) = _mm_cvtss_f32(_mm_movehl_ps(s, s));
-            *out_ptrs[3].add(k) = _mm_cvtss_f32(_mm_shuffle_ps::<0xFF>(s, s));
+            let mut s = fm.step_1();
+            if !all_pan_one {
+                s = _mm_mul_ps(s, pan_v);
+            }
+            let vals = extract_f32x4(s);
+            let mut ml = *ml_ptr.add(k);
+            let mut mr = *mr_ptr.add(k);
+            if WITH_REVERB {
+                let mut rl = *rl_ptr.add(k);
+                let mut rr = *rr_ptr.add(k);
+                for (val, rw) in vals.into_iter().zip(rev_wets) {
+                    let rs = val * rw;
+                    ml += val;
+                    mr += val;
+                    rl += rs;
+                    rr += rs;
+                }
+                *rl_ptr.add(k) = rl;
+                *rr_ptr.add(k) = rr;
+            } else {
+                for val in vals {
+                    ml += val;
+                    mr += val;
+                }
+            }
+            *ml_ptr.add(k) = ml;
+            *mr_ptr.add(k) = mr;
             k += 1;
         }
-
-        _mm256_storeu_pd(mod_phases.as_mut_ptr(), _mm256_mul_pd(mod_vi, inv_size_v));
-        let end_car = _mm256_mul_pd(car_vi, inv_size_v);
-        let wrapped_car = _mm256_sub_pd(end_car, _mm256_floor_pd(end_car));
-        _mm256_storeu_pd(car_phases.as_mut_ptr(), wrapped_car);
     }
 }
 
@@ -698,255 +896,53 @@ unsafe fn avx2_render_sine_fm_x4_mix(
     if frames == 0 {
         return;
     }
-    let base = sine_padded.as_ptr();
     let ml_ptr = mix_l.as_mut_ptr();
     let mr_ptr = mix_r.as_mut_ptr();
     let all_pan_one = pan_gains == [1.0; 4];
 
     // SAFETY: AVX2 enabled and all bounds verified by caller.
     unsafe {
-        let size_v = _mm256_set1_pd(size);
-        let inv_size_v = _mm256_set1_pd(inv_size);
-        let inv_sr_size_v = _mm256_set1_pd(inv_sr_size);
-        let mask_v = _mm_set1_epi32(mask as i32);
-
-        let mut mod_vi = _mm256_mul_pd(_mm256_loadu_pd(mod_phases.as_ptr()), size_v);
-        let mod_step = _mm256_mul_pd(_mm256_loadu_pd(mod_steps.as_ptr()), size_v);
-        let safe_mod_hi = _mm256_sub_pd(
-            size_v,
-            _mm256_add_pd(
-                _mm256_mul_pd(_mm256_set1_pd(4.0), mod_step),
-                _mm256_set1_pd(1.0e-6),
-            ),
+        let mut fm = FmX4State::new(
+            sine_padded.as_ptr(),
+            mod_phases,
+            mod_steps,
+            car_phases,
+            car_freqs,
+            amounts,
+            op_bases,
+            env_scales,
+            size,
+            inv_size,
+            inv_sr_size,
+            mask,
         );
-        let mut car_vi = _mm256_mul_pd(_mm256_loadu_pd(car_phases.as_ptr()), size_v);
-        let mut min_nonneg = [0.0f64; 4];
-        for i in 0..4 {
-            let max_step = (f64::from(car_freqs[i].abs())
-                + f64::from((amounts[i] * op_bases[i]).abs()))
-                * inv_sr_size
-                + 1.0;
-            min_nonneg[i] = 4.0 * max_step;
-        }
-        let min_nonneg_v = _mm256_loadu_pd(min_nonneg.as_ptr());
-
-        let freq_v = _mm_loadu_ps(car_freqs.as_ptr());
-        let amount_v = _mm_loadu_ps(amounts.as_ptr());
-        let op_base_v = _mm_loadu_ps(op_bases.as_ptr());
-        let env_v = _mm_loadu_ps(env_scales.as_ptr());
         let pan_v = _mm_loadu_ps(pan_gains.as_ptr());
-
-        macro_rules! eval_mod_delta {
-            ($mvi:expr) => {{
-                let midx_raw = _mm256_cvttpd_epi32($mvi);
-                let midx = _mm_and_si128(midx_raw, mask_v);
-                let mtrunc = _mm256_round_pd::<{ _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC }>($mvi);
-                let mfrac = _mm256_cvtpd_ps(_mm256_sub_pd($mvi, mtrunc));
-                let (m0, m1) = load_pair_same_4(base, midx);
-                let mod_out = _mm_add_ps(m0, _mm_mul_ps(mfrac, _mm_sub_ps(m1, m0)));
-                let fm_offset = _mm_mul_ps(_mm_mul_ps(mod_out, amount_v), op_base_v);
-                let car_freq = _mm_add_ps(freq_v, fm_offset);
-                _mm256_mul_pd(_mm256_cvtps_pd(car_freq), inv_sr_size_v)
-            }};
-        }
-
-        macro_rules! eval_car_out_nonneg {
-            ($cvi:expr) => {{
-                let cidx_raw = _mm256_cvttpd_epi32($cvi);
-                let cidx = _mm_and_si128(cidx_raw, mask_v);
-                let ctrunc = _mm256_round_pd::<{ _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC }>($cvi);
-                let cfrac = _mm256_cvtpd_ps(_mm256_sub_pd($cvi, ctrunc));
-                let (c0, c1) = load_pair_same_4(base, cidx);
-                let car_out = _mm_add_ps(c0, _mm_mul_ps(cfrac, _mm_sub_ps(c1, c0)));
-                _mm_mul_ps(car_out, env_v)
-            }};
-        }
-
-        macro_rules! eval_car_out {
-            ($cvi:expr) => {{
-                let car_fl = _mm256_floor_pd($cvi);
-                let cidx = _mm_and_si128(_mm256_cvttpd_epi32(car_fl), mask_v);
-                let cfrac = _mm256_cvtpd_ps(_mm256_sub_pd($cvi, car_fl));
-                let (c0, c1) = load_pair_same_4(base, cidx);
-                let car_out = _mm_add_ps(c0, _mm_mul_ps(cfrac, _mm_sub_ps(c1, c0)));
-                _mm_mul_ps(car_out, env_v)
-            }};
-        }
-
-        macro_rules! adv_mod_wrap {
-            () => {{
-                let cur = mod_vi;
-                let next = _mm256_add_pd(cur, mod_step);
-                let wrap = _mm256_cmp_pd::<_CMP_GE_OQ>(next, size_v);
-                mod_vi = _mm256_sub_pd(next, _mm256_and_pd(wrap, size_v));
-                cur
-            }};
-        }
-
-        macro_rules! step_4_samples {
-            () => {{
-                let (mv0, mv1, mv2, mv3) =
-                    if _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LT_OQ>(mod_vi, safe_mod_hi))
-                        == 0b1111
-                    {
-                        let v0 = mod_vi;
-                        let v1 = _mm256_add_pd(v0, mod_step);
-                        let v2 = _mm256_add_pd(v1, mod_step);
-                        let v3 = _mm256_add_pd(v2, mod_step);
-                        mod_vi = _mm256_add_pd(v3, mod_step);
-                        (v0, v1, v2, v3)
-                    } else {
-                        (
-                            adv_mod_wrap!(),
-                            adv_mod_wrap!(),
-                            adv_mod_wrap!(),
-                            adv_mod_wrap!(),
-                        )
-                    };
-                let cd0 = eval_mod_delta!(mv0);
-                let cd1 = eval_mod_delta!(mv1);
-                let cd2 = eval_mod_delta!(mv2);
-                let cd3 = eval_mod_delta!(mv3);
-
-                let nonneg =
-                    _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_GE_OQ>(car_vi, min_nonneg_v)) == 0b1111;
-                let cv0 = car_vi;
-                let cv1 = _mm256_add_pd(cv0, cd0);
-                let cv2 = _mm256_add_pd(cv1, cd1);
-                let cv3 = _mm256_add_pd(cv2, cd2);
-                car_vi = _mm256_add_pd(cv3, cd3);
-
-                let (mut s0, mut s1, mut s2, mut s3) = if nonneg {
-                    (
-                        eval_car_out_nonneg!(cv0),
-                        eval_car_out_nonneg!(cv1),
-                        eval_car_out_nonneg!(cv2),
-                        eval_car_out_nonneg!(cv3),
-                    )
-                } else {
-                    (
-                        eval_car_out!(cv0),
-                        eval_car_out!(cv1),
-                        eval_car_out!(cv2),
-                        eval_car_out!(cv3),
-                    )
-                };
-                if !all_pan_one {
-                    s0 = _mm_mul_ps(s0, pan_v);
-                    s1 = _mm_mul_ps(s1, pan_v);
-                    s2 = _mm_mul_ps(s2, pan_v);
-                    s3 = _mm_mul_ps(s3, pan_v);
-                }
-                let u0 = _mm_unpacklo_ps(s0, s1);
-                let u1 = _mm_unpacklo_ps(s2, s3);
-                let u2 = _mm_unpackhi_ps(s0, s1);
-                let u3 = _mm_unpackhi_ps(s2, s3);
-                (
-                    _mm_movelh_ps(u0, u1),
-                    _mm_movehl_ps(u1, u0),
-                    _mm_movelh_ps(u2, u3),
-                    _mm_movehl_ps(u3, u2),
-                )
-            }};
-        }
-
-        let mut k = 0usize;
         if let Some((rev_l, rev_r, rev_wets)) = rev_out {
-            let rl_ptr = rev_l.as_mut_ptr();
-            let rr_ptr = rev_r.as_mut_ptr();
-            let rw0 = _mm_set1_ps(rev_wets[0]);
-            let rw1 = _mm_set1_ps(rev_wets[1]);
-            let rw2 = _mm_set1_ps(rev_wets[2]);
-            let rw3 = _mm_set1_ps(rev_wets[3]);
-            while k + 4 <= frames {
-                let (r0, r1, r2, r3) = step_4_samples!();
-                let ml = _mm_loadu_ps(ml_ptr.add(k));
-                let mr = _mm_loadu_ps(mr_ptr.add(k));
-                let ml = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_add_ps(ml, r0), r1), r2), r3);
-                let mr = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_add_ps(mr, r0), r1), r2), r3);
-                _mm_storeu_ps(ml_ptr.add(k), ml);
-                _mm_storeu_ps(mr_ptr.add(k), mr);
-
-                let rv0 = _mm_mul_ps(r0, rw0);
-                let rv1 = _mm_mul_ps(r1, rw1);
-                let rv2 = _mm_mul_ps(r2, rw2);
-                let rv3 = _mm_mul_ps(r3, rw3);
-                let rl = _mm_loadu_ps(rl_ptr.add(k));
-                let rr = _mm_loadu_ps(rr_ptr.add(k));
-                let rl = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_add_ps(rl, rv0), rv1), rv2), rv3);
-                let rr = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_add_ps(rr, rv0), rv1), rv2), rv3);
-                _mm_storeu_ps(rl_ptr.add(k), rl);
-                _mm_storeu_ps(rr_ptr.add(k), rr);
-                k += 4;
-            }
-            while k < frames {
-                let mv = adv_mod_wrap!();
-                let cd = eval_mod_delta!(mv);
-                let mut s = eval_car_out!(car_vi);
-                if !all_pan_one {
-                    s = _mm_mul_ps(s, pan_v);
-                }
-                car_vi = _mm256_add_pd(car_vi, cd);
-                let v0 = _mm_cvtss_f32(s);
-                let v1 = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(s, s));
-                let v2 = _mm_cvtss_f32(_mm_movehl_ps(s, s));
-                let v3 = _mm_cvtss_f32(_mm_shuffle_ps::<0xFF>(s, s));
-                let mut ml = *ml_ptr.add(k);
-                let mut mr = *mr_ptr.add(k);
-                let mut rl = *rl_ptr.add(k);
-                let mut rr = *rr_ptr.add(k);
-                for (val, rw) in [v0, v1, v2, v3].into_iter().zip(rev_wets) {
-                    let rs = val * rw;
-                    ml += val;
-                    mr += val;
-                    rl += rs;
-                    rr += rs;
-                }
-                *ml_ptr.add(k) = ml;
-                *mr_ptr.add(k) = mr;
-                *rl_ptr.add(k) = rl;
-                *rr_ptr.add(k) = rr;
-                k += 1;
-            }
+            avx2_fm_x4_mix_loop::<true>(
+                &mut fm,
+                pan_v,
+                all_pan_one,
+                ml_ptr,
+                mr_ptr,
+                rev_l.as_mut_ptr(),
+                rev_r.as_mut_ptr(),
+                rev_wets,
+                frames,
+            );
         } else {
-            while k + 4 <= frames {
-                let (r0, r1, r2, r3) = step_4_samples!();
-                let ml = _mm_loadu_ps(ml_ptr.add(k));
-                let mr = _mm_loadu_ps(mr_ptr.add(k));
-                let ml = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_add_ps(ml, r0), r1), r2), r3);
-                let mr = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_add_ps(mr, r0), r1), r2), r3);
-                _mm_storeu_ps(ml_ptr.add(k), ml);
-                _mm_storeu_ps(mr_ptr.add(k), mr);
-                k += 4;
-            }
-            while k < frames {
-                let mv = adv_mod_wrap!();
-                let cd = eval_mod_delta!(mv);
-                let mut s = eval_car_out!(car_vi);
-                if !all_pan_one {
-                    s = _mm_mul_ps(s, pan_v);
-                }
-                car_vi = _mm256_add_pd(car_vi, cd);
-                let v0 = _mm_cvtss_f32(s);
-                let v1 = _mm_cvtss_f32(_mm_shuffle_ps::<0x55>(s, s));
-                let v2 = _mm_cvtss_f32(_mm_movehl_ps(s, s));
-                let v3 = _mm_cvtss_f32(_mm_shuffle_ps::<0xFF>(s, s));
-                let mut ml = *ml_ptr.add(k);
-                let mut mr = *mr_ptr.add(k);
-                for val in [v0, v1, v2, v3] {
-                    ml += val;
-                    mr += val;
-                }
-                *ml_ptr.add(k) = ml;
-                *mr_ptr.add(k) = mr;
-                k += 1;
-            }
+            avx2_fm_x4_mix_loop::<false>(
+                &mut fm,
+                pan_v,
+                all_pan_one,
+                ml_ptr,
+                mr_ptr,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                [0.0; 4],
+                frames,
+            );
         }
-
-        _mm256_storeu_pd(mod_phases.as_mut_ptr(), _mm256_mul_pd(mod_vi, inv_size_v));
-        let end_car = _mm256_mul_pd(car_vi, inv_size_v);
-        let wrapped_car = _mm256_sub_pd(end_car, _mm256_floor_pd(end_car));
-        _mm256_storeu_pd(car_phases.as_mut_ptr(), wrapped_car);
+        fm.finish(mod_phases, car_phases);
     }
 }
 

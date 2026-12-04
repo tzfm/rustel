@@ -4382,7 +4382,6 @@ dependencies = [
  "dragonbox_ecma",
  "flate2",
  "rustel-fraction",
- "serde",
  "serde_json",
 ]
 
