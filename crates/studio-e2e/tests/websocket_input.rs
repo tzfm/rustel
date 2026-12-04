@@ -170,42 +170,11 @@ mod pty {
 
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
     use rustel_studio_e2e::printable;
-
-    fn rustel_binary() -> std::path::PathBuf {
-        let exe = if cfg!(windows) {
-            "rustel.exe"
-        } else {
-            "rustel"
-        };
-        if let Ok(test) = std::env::current_exe()
-            && let Some(deps) = test.parent()
-            && deps.file_name().is_some_and(|name| name == "deps")
-            && let Some(profile) = deps.parent()
-        {
-            let binary = profile.join(exe);
-            if binary.is_file() {
-                return binary;
-            }
-        }
-        let profile = if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        };
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .join(profile)
-            .join(exe)
-    }
+    use rustel_studio_e2e::pty::rustel_binary;
 
     #[test]
     fn studio_pty_connects_with_allow_websocket_flag_and_cli_rejects_bad_url() {
-        let binary = rustel_binary();
-        assert!(
-            binary.is_file(),
-            "rustel binary missing at {}",
-            binary.display()
-        );
+        let binary = rustel_binary().expect("build `cargo build -p rustel` before pty tests");
 
         // CLI rejects non-ws:// URL cleanly.
         let bad = std::process::Command::new(&binary)

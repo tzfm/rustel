@@ -66,6 +66,73 @@ fn query_active(
     )
 }
 
+fn assert_stepwise_zero(source: &str, label: &str) -> JsRuntime {
+    rustel_core::reset_stepwise_entries_materialised();
+    let runtime = semantic_runtime(source);
+    assert_eq!(
+        rustel_core::stepwise_entries_materialised(),
+        0,
+        "{label}: construction charged stepwise work"
+    );
+    query_active(&runtime, Fraction::ZERO, Fraction::ONE)
+        .unwrap_or_else(|error| panic!("{label}: query failed: {error:?}"));
+    assert_eq!(
+        rustel_core::stepwise_entries_materialised(),
+        0,
+        "{label}: query charged stepwise work"
+    );
+    assert_clean(&runtime, label);
+    runtime.clear_active();
+    runtime
+}
+
+fn assert_stepwise_exact(source: &str, expected: u64, label: &str) -> JsRuntime {
+    rustel_core::reset_stepwise_entries_materialised();
+    let runtime = semantic_runtime(source);
+    assert_eq!(
+        rustel_core::stepwise_entries_materialised(),
+        0,
+        "{label}: construction charged stepwise work"
+    );
+    query_active(&runtime, Fraction::ZERO, Fraction::ONE)
+        .unwrap_or_else(|error| panic!("{label}: query failed: {error:?}"));
+    assert_eq!(
+        rustel_core::stepwise_entries_materialised(),
+        expected,
+        "{label}: unexpected stepwise accounting"
+    );
+    assert_clean(&runtime, label);
+    runtime.clear_active();
+    runtime
+}
+
+fn assert_stepwise_shrink_refused(source: &str, expected_min: u64, label: &str) -> JsRuntime {
+    let limit = rustel_core::MAX_STEPWISE_ENTRIES;
+    rustel_core::reset_stepwise_entries_materialised();
+    let runtime = semantic_runtime(source);
+    assert_eq!(
+        rustel_core::stepwise_entries_materialised(),
+        0,
+        "{label}: construction charged stepwise work"
+    );
+    assert!(matches!(
+        query_active(&runtime, Fraction::ZERO, Fraction::ONE),
+        Err(QueryError::Limit(QueryLimit::StepwiseExpansion {
+            operation: "shrink/grow",
+            minimum_entries,
+            limit: actual,
+        })) if minimum_entries == expected_min && actual == limit
+    ));
+    assert_eq!(
+        rustel_core::stepwise_entries_materialised(),
+        0,
+        "{label}: refusal partially materialised"
+    );
+    assert_clean(&runtime, label);
+    runtime.clear_active();
+    runtime
+}
+
 mod query_turn {
     use super::*;
 

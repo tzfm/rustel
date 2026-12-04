@@ -222,47 +222,29 @@ fn raw_extend_replicate_are_eager_and_preserve_returned_ownership() {
 
 #[test]
 fn raw_extend_replicate_are_neutral_to_the_shared_stepwise_pool() {
-    rustel_core::reset_stepwise_entries_materialised();
-    let direct = semantic_runtime(
+    assert_stepwise_zero(
         r#"stack(
              sequence('a', 'b')._extend(2),
              slowcat(pure('c'), pure('d')).setSteps(2)._replicate(2)
            )"#,
+        "raw extend/replicate pool-neutral direct paths",
     );
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw extend/replicate charged construction-time stepwise work"
-    );
-    query_active(&direct, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw extend/replicate charged query-time stepwise work"
-    );
-    assert_clean(&direct, "raw extend/replicate pool-neutral direct paths");
-    direct.clear_active();
 
     let limit = rustel_core::MAX_STEPWISE_ENTRIES;
-    let shared = semantic_runtime(&format!(
-        r#"fastcat(pure(0), pure(1), pure(2)).polyBind(value => {{
-             if (value === 0) {{
-               return sequence('a', 'b')._extend(2);
-             }}
-             if (value === 1) {{
-               return slowcat(pure('c'), pure('d'))
-                 .setSteps(2)._replicate(2);
-             }}
-             return gap({limit}).shrink(0);
-           }})"#
-    ));
-    rustel_core::reset_stepwise_entries_materialised();
-    query_active(&shared, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
+    assert_stepwise_exact(
+        &format!(
+            r#"fastcat(pure(0), pure(1), pure(2)).polyBind(value => {{
+                 if (value === 0) {{
+                   return sequence('a', 'b')._extend(2);
+                 }}
+                 if (value === 1) {{
+                   return slowcat(pure('c'), pure('d'))
+                     .setSteps(2)._replicate(2);
+                 }}
+                 return gap({limit}).shrink(0);
+               }})"#
+        ),
         limit,
-        "raw extend/replicate consumed any shared stepwise allowance"
+        "raw extend/replicate shared-pool neutrality",
     );
-    assert_clean(&shared, "raw extend/replicate shared-pool neutrality");
-    shared.clear_active();
 }

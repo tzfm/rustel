@@ -316,46 +316,28 @@ fn raw_range_pair_are_eager_and_preserve_only_returned_ownership() {
 
 #[test]
 fn raw_range_pair_are_neutral_to_the_shared_stepwise_pool() {
-    rustel_core::reset_stepwise_entries_materialised();
-    let direct = semantic_runtime(
+    assert_stepwise_zero(
         r#"stack(
              fastcat(pure(0), pure(.5), pure(1)).setSteps(3)._range(2, 6),
              fastcat(pure(-1), pure(0), pure(1)).setSteps(3)._range2(2, 6)
            )"#,
+        "raw range pair pool-neutral direct paths",
     );
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw range pair charged construction-time stepwise work"
-    );
-    query_active(&direct, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw range pair charged query-time stepwise work"
-    );
-    assert_clean(&direct, "raw range pair pool-neutral direct paths");
-    direct.clear_active();
 
     let limit = rustel_core::MAX_STEPWISE_ENTRIES;
-    let shared = semantic_runtime(&format!(
-        r#"fastcat(pure(0), pure(1), pure(2)).polyBind(value => {{
-             if (value === 0) {{
-               return pure(.5)._range(2, 6);
-             }}
-             if (value === 1) {{
-               return pure(0)._range2(2, 6);
-             }}
-             return gap({limit}).shrink(0);
-           }})"#
-    ));
-    rustel_core::reset_stepwise_entries_materialised();
-    query_active(&shared, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
+    assert_stepwise_exact(
+        &format!(
+            r#"fastcat(pure(0), pure(1), pure(2)).polyBind(value => {{
+                 if (value === 0) {{
+                   return pure(.5)._range(2, 6);
+                 }}
+                 if (value === 1) {{
+                   return pure(0)._range2(2, 6);
+                 }}
+                 return gap({limit}).shrink(0);
+               }})"#
+        ),
         limit,
-        "raw range pair consumed any shared stepwise allowance"
+        "raw range pair shared-pool neutrality",
     );
-    assert_clean(&shared, "raw range pair shared-pool neutrality");
-    shared.clear_active();
 }

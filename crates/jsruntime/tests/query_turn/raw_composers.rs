@@ -356,54 +356,21 @@ fn raw_composers_retain_operands_prune_transients_and_respect_stepwise_budget() 
     // Stepwise materialization neutrality, exact limit, and +1 atomic refusal.
     let limit = rustel_core::MAX_STEPWISE_ENTRIES;
     for method in ["_set", "_keep", "_keepif", "_eqt", "_net", "_and", "_or"] {
-        rustel_core::reset_stepwise_entries_materialised();
-        let direct = semantic_runtime(&format!("pure(0).fast(4).setSteps(5).{method}(1)"));
-        assert_eq!(
-            rustel_core::stepwise_entries_materialised(),
-            0,
-            "{method}: construction charged stepwise"
-        );
-        query_active(&direct, Fraction::ZERO, Fraction::ONE).unwrap();
-        assert_eq!(
-            rustel_core::stepwise_entries_materialised(),
-            0,
-            "{method}: query charged stepwise"
-        );
-        assert_clean(&direct, method);
-        direct.clear_active();
-
-        let exact = semantic_runtime(&format!(
-            r#"fastcat(pure(0), pure(1)).polyBind(v => v === 0 ? pure(0).{method}(1) : gap({limit}).shrink(0))"#
-        ));
-        rustel_core::reset_stepwise_entries_materialised();
-        query_active(&exact, Fraction::ZERO, Fraction::ONE).unwrap();
-        assert_eq!(
-            rustel_core::stepwise_entries_materialised(),
+        assert_stepwise_zero(&format!("pure(0).fast(4).setSteps(5).{method}(1)"), method);
+        assert_stepwise_exact(
+            &format!(
+                r#"fastcat(pure(0), pure(1)).polyBind(v => v === 0 ? pure(0).{method}(1) : gap({limit}).shrink(0))"#
+            ),
             limit,
-            "{method}: nested exact stepwise"
+            method,
         );
-        assert_clean(&exact, method);
-        exact.clear_active();
-
-        let over = semantic_runtime(&format!(
-            r#"fastcat(pure(0), pure(1)).polyBind(v => v === 0 ? pure(0).{method}(1) : gap({}).shrink(0))"#,
-            limit + 1
-        ));
-        rustel_core::reset_stepwise_entries_materialised();
-        assert!(matches!(
-            query_active(&over, Fraction::ZERO, Fraction::ONE),
-            Err(QueryError::Limit(QueryLimit::StepwiseExpansion {
-                operation: "shrink/grow",
-                minimum_entries,
-                limit: actual,
-            })) if minimum_entries == limit + 1 && actual == limit
-        ));
-        assert_eq!(
-            rustel_core::stepwise_entries_materialised(),
-            0,
-            "{method}: +1 refusal partially materialised"
+        assert_stepwise_shrink_refused(
+            &format!(
+                r#"fastcat(pure(0), pure(1)).polyBind(v => v === 0 ? pure(0).{method}(1) : gap({}).shrink(0))"#,
+                limit + 1
+            ),
+            limit + 1,
+            method,
         );
-        assert_clean(&over, method);
-        over.clear_active();
     }
 }

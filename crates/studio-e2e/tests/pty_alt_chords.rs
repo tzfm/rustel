@@ -16,38 +16,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use rustel_studio_e2e::printable;
-
-/// Locate the `rustel` binary in the running test's Cargo profile directory.
-/// For a relocated test, fall back to the configured or workspace target root.
-fn rustel_binary() -> Option<std::path::PathBuf> {
-    let exe = if cfg!(windows) {
-        "rustel.exe"
-    } else {
-        "rustel"
-    };
-    if let Ok(test) = std::env::current_exe()
-        && let Some(deps) = test.parent()
-        && deps.file_name().is_some_and(|name| name == "deps")
-        && let Some(profile) = deps.parent()
-    {
-        let binary = profile.join(exe);
-        return binary.is_file().then_some(binary);
-    }
-    let profile = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
-    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
-    let roots = match std::env::var_os("CARGO_TARGET_DIR") {
-        Some(dir) => vec![std::path::PathBuf::from(dir), workspace],
-        None => vec![workspace],
-    };
-    roots
-        .into_iter()
-        .map(|root| root.join(profile).join(exe))
-        .find(|path| path.is_file())
-}
+use rustel_studio_e2e::pty::rustel_binary;
 
 struct Terminal {
     buffer: Arc<Mutex<Vec<u8>>>,

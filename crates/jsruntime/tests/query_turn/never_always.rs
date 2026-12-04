@@ -316,8 +316,7 @@ fn raw_never_always_are_eager_host_free_and_preserve_only_returned_ownership() {
 
 #[test]
 fn raw_never_always_are_pool_neutral_and_preserve_nested_accounting() {
-    rustel_core::reset_stepwise_entries_materialised();
-    let never_direct = semantic_runtime(
+    let never_direct = assert_stepwise_zero(
         r#"(() => {
              globalThis.rawNeverDirectHits = 0;
              return pure('raw-never-direct')._never(() => {
@@ -325,132 +324,75 @@ fn raw_never_always_are_pool_neutral_and_preserve_nested_accounting() {
                return gap(20000).shrink(0);
              });
            })()"#,
+        "raw never direct pool neutrality",
     );
     assert_eq!(never_direct.get_number("rawNeverDirectHits"), Some(0.0));
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw never charged or entered its ignored callback"
-    );
-    query_active(&never_direct, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(never_direct.get_number("rawNeverDirectHits"), Some(0.0));
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw never charged shared work during query"
-    );
-    assert_clean(&never_direct, "raw never direct pool neutrality");
-    never_direct.clear_active();
 
-    rustel_core::reset_stepwise_entries_materialised();
-    let always_direct = semantic_runtime("pure('raw-always-direct')._always(pat => pat)");
-    assert_eq!(rustel_core::stepwise_entries_materialised(), 0);
-    query_active(&always_direct, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw always identity charged shared work"
+    assert_stepwise_zero(
+        "pure('raw-always-direct')._always(pat => pat)",
+        "raw always direct pool neutrality",
     );
-    assert_clean(&always_direct, "raw always direct pool neutrality");
-    always_direct.clear_active();
 
     let limit = rustel_core::MAX_STEPWISE_ENTRIES;
-    rustel_core::reset_stepwise_entries_materialised();
-    let suppressed = semantic_runtime(&format!(
-        r#"(() => {{
-             globalThis.rawNeverSuppressedHits = 0;
-             return pure(0).polyBind(() =>
-               pure('x')._never(() => {{
-                 rawNeverSuppressedHits++;
-                 return gap({}).shrink(0);
-               }})
-             );
-           }})()"#,
-        limit + 1
-    ));
-    assert_eq!(suppressed.get_number("rawNeverSuppressedHits"), Some(0.0));
-    assert_eq!(rustel_core::stepwise_entries_materialised(), 0);
-    query_active(&suppressed, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(suppressed.get_number("rawNeverSuppressedHits"), Some(0.0));
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw never entered or charged nested +1 callback work"
+    let suppressed = assert_stepwise_zero(
+        &format!(
+            r#"(() => {{
+                 globalThis.rawNeverSuppressedHits = 0;
+                 return pure(0).polyBind(() =>
+                   pure('x')._never(() => {{
+                     rawNeverSuppressedHits++;
+                     return gap({}).shrink(0);
+                   }})
+                 );
+               }})()"#,
+            limit + 1
+        ),
+        "raw never nested suppression",
     );
-    assert_clean(&suppressed, "raw never nested suppression");
-    suppressed.clear_active();
+    assert_eq!(suppressed.get_number("rawNeverSuppressedHits"), Some(0.0));
 
-    rustel_core::reset_stepwise_entries_materialised();
-    let exact = semantic_runtime(&format!(
-        r#"(() => {{
-             globalThis.rawAlwaysExactHits = 0;
-             return pure(0).polyBind(() =>
-               pure('x')._always(() => {{
-                 rawAlwaysExactHits++;
-                 return gap({limit}).shrink(0);
-               }})
-             );
-           }})()"#
-    ));
-    assert_eq!(exact.get_number("rawAlwaysExactHits"), Some(0.0));
-    assert_eq!(rustel_core::stepwise_entries_materialised(), 0);
-    query_active(&exact, Fraction::ZERO, Fraction::ONE).unwrap();
+    let exact = assert_stepwise_exact(
+        &format!(
+            r#"(() => {{
+                 globalThis.rawAlwaysExactHits = 0;
+                 return pure(0).polyBind(() =>
+                   pure('x')._always(() => {{
+                     rawAlwaysExactHits++;
+                     return gap({limit}).shrink(0);
+                   }})
+                 );
+               }})()"#
+        ),
+        limit,
+        "raw always nested exact accounting",
+    );
     assert_eq!(exact.get_number("rawAlwaysExactHits"), Some(1.0));
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        limit,
-        "raw always hid or duplicated exact nested accounting"
-    );
-    assert_clean(&exact, "raw always nested exact accounting");
-    exact.clear_active();
 
-    rustel_core::reset_stepwise_entries_materialised();
-    let over = semantic_runtime(&format!(
-        r#"(() => {{
-             globalThis.rawAlwaysOverHits = 0;
-             return pure(0).polyBind(() =>
-               pure('x')._always(() => {{
-                 rawAlwaysOverHits++;
-                 return gap({}).shrink(0);
-               }})
-             );
-           }})()"#,
-        limit + 1
-    ));
-    assert_eq!(over.get_number("rawAlwaysOverHits"), Some(0.0));
-    assert_eq!(rustel_core::stepwise_entries_materialised(), 0);
-    assert!(matches!(
-        query_active(&over, Fraction::ZERO, Fraction::ONE),
-        Err(QueryError::Limit(QueryLimit::StepwiseExpansion {
-            operation: "shrink/grow",
-            minimum_entries,
-            limit: actual,
-        })) if minimum_entries == limit + 1 && actual == limit
-    ));
+    let over = assert_stepwise_shrink_refused(
+        &format!(
+            r#"(() => {{
+                 globalThis.rawAlwaysOverHits = 0;
+                 return pure(0).polyBind(() =>
+                   pure('x')._always(() => {{
+                     rawAlwaysOverHits++;
+                     return gap({}).shrink(0);
+                   }})
+                 );
+               }})()"#,
+            limit + 1
+        ),
+        limit + 1,
+        "raw always nested +1 refusal",
+    );
     assert_eq!(over.get_number("rawAlwaysOverHits"), Some(1.0));
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw always nested +1 refusal partially materialised"
-    );
-    assert_clean(&over, "raw always nested +1 refusal");
-    over.clear_active();
 
-    rustel_core::reset_stepwise_entries_materialised();
-    let recovery = semantic_runtime(&format!(
-        r#"pure(0).polyBind(() =>
-             pure('x')._always(() => gap({limit}).shrink(0))
-           )"#
-    ));
-    query_active(&recovery, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
+    assert_stepwise_exact(
+        &format!(
+            r#"pure(0).polyBind(() =>
+                 pure('x')._always(() => gap({limit}).shrink(0))
+               )"#
+        ),
         limit,
-        "raw always nested accounting did not recover after refusal"
+        "raw always nested recovery",
     );
-    assert_clean(&recovery, "raw always nested recovery");
-    recovery.clear_active();
-
-    // Callback-created arbitrary graphs remain governed by their own
-    // operation-specific limits; the two raw slots add no new policy.
 }

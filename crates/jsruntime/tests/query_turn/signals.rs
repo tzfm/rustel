@@ -256,47 +256,23 @@ fn raw_signal_quartet_preserves_owners_prunes_transients_and_keeps_nested_accoun
     assert_clean(&terminal, "raw signal custom-terminal ownership");
     terminal.clear_active();
 
-    rustel_core::reset_stepwise_entries_materialised();
-    let direct = semantic_runtime("pure('neutral')._almostAlways(rev)");
-    assert_eq!(rustel_core::stepwise_entries_materialised(), 0);
-    query_active(&direct, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw signal quartet charged stepwise work"
+    assert_stepwise_zero(
+        "pure('neutral')._almostAlways(rev)",
+        "raw signal direct pool neutrality",
     );
-    assert_clean(&direct, "raw signal direct pool neutrality");
-    direct.clear_active();
 
     let limit = rustel_core::MAX_STEPWISE_ENTRIES;
-    let exact = semantic_runtime(&format!(
-        "pure('nested')._often(() => gap({limit}).shrink(0))"
-    ));
-    rustel_core::reset_stepwise_entries_materialised();
-    query_active(&exact, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
+    assert_stepwise_exact(
+        &format!("pure('nested')._often(() => gap({limit}).shrink(0))"),
         limit,
-        "nested shrink accounting was not preserved"
+        "raw signal nested exact accounting",
     );
-    assert_clean(&exact, "raw signal nested exact accounting");
-    exact.clear_active();
 
-    let over = semantic_runtime(&format!(
-        "pure('nested')._often(() => gap({}).shrink(0))",
-        limit + 1
-    ));
-    rustel_core::reset_stepwise_entries_materialised();
-    assert!(matches!(
-        query_active(&over, Fraction::ZERO, Fraction::ONE),
-        Err(QueryError::Limit(QueryLimit::StepwiseExpansion {
-            operation: "shrink/grow",
-            minimum_entries,
-            limit: actual,
-        })) if minimum_entries == limit + 1 && actual == limit
-    ));
-    assert_eq!(rustel_core::stepwise_entries_materialised(), 0);
-    assert_clean(&over, "raw signal nested refusal attribution");
+    let over = assert_stepwise_shrink_refused(
+        &format!("pure('nested')._often(() => gap({}).shrink(0))", limit + 1),
+        limit + 1,
+        "raw signal nested refusal attribution",
+    );
     over.evaluate_score("pure('recovered')", &TranspileOptions::default())
         .unwrap();
     assert_eq!(
@@ -307,9 +283,4 @@ fn raw_signal_quartet_preserves_owners_prunes_transients_and_keeps_nested_accoun
     );
     assert_clean(&over, "raw signal nested refusal recovery");
     over.clear_active();
-
-    // Parser-produced/function-Pattern routing, invalid/non-callable and
-    // callable exotica, native own/custom-query replacement, aggregate opaque
-    // lineage, exact V8 stacks/toString/absolute order, arbitrary callback
-    // graphs/allocation/resources and asynchronous terminals remain residual.
 }

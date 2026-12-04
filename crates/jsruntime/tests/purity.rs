@@ -683,15 +683,39 @@ fn js_owned_shrink_grow_amounts_survive_gc_and_keep_step_join_windows() {
     assert_eq!(rt.get_number("growFactorCalls"), Some(4.0));
 }
 
+fn assert_js_owned_survives_gc(
+    label: &str,
+    setup_source: &str,
+    mut check_after_gc: impl FnMut(&JsRuntime),
+) {
+    let rt = JsRuntime::new().expect("runtime");
+    rt.install_semantic_bindings().expect("bindings");
+    rt.evaluate_score(
+        setup_source,
+        &rustel_transpiler::TranspileOptions::default(),
+    )
+    .unwrap_or_else(|error| panic!("construct JS-owned {label}: {error}"));
+    let active = rt.active_pattern().expect("active JS-owned pattern");
+    assert!(!active.is_pure(), "JS-owned {label} was classified pure");
+    assert!(
+        !active.reachable_callbacks().is_empty() || active.purity().opaque,
+        "JS-owned {label} did not retain an ownership root"
+    );
+
+    for _ in 0..3 {
+        rt.run_gc();
+        check_after_gc(&rt);
+    }
+}
+
 /// JavaScript functions and objects used as tour values are expanded into
 /// several branches. Every copy must share the rooted JS identity and remain
 /// usable after collection; retaining only the first occurrence would leave
 /// later branches dangling.
 #[test]
 fn tour_keeps_js_owned_values_alive_across_gc() {
-    let rt = JsRuntime::new().expect("runtime");
-    rt.install_semantic_bindings().expect("bindings");
-    rt.evaluate_score(
+    assert_js_owned_survives_gc(
+        "tour",
         r#"
           (() => {
             globalThis.tourOwnedFunction = value => `${value}!`;
@@ -702,50 +726,40 @@ fn tour_keeps_js_owned_values_alive_across_gc() {
             return tourOwnedPattern;
           })()
         "#,
-        &rustel_transpiler::TranspileOptions::default(),
-    )
-    .expect("construct JS-owned tour");
-    let active = rt.active_pattern().expect("active JS-owned tour");
-    assert!(!active.is_pure(), "JS-owned tour was classified pure");
-    assert!(
-        !active.reachable_callbacks().is_empty() || active.purity().opaque,
-        "JS-owned tour did not retain an ownership root"
+        |rt| {
+            rt.evaluate_score(
+                r#"
+                  (() => {
+                    const state = { span: { begin: 0, end: 1 }, controls: {} };
+                    const values = tourOwnedPattern.query(state).map(hap => hap.value);
+                    if (values.length !== 9
+                        || values[0] !== tourOwnedFunction
+                        || values[1] !== tourOwnedObject
+                        || values[2] !== 'x'
+                        || values[3] !== tourOwnedFunction
+                        || values[4] !== 'x'
+                        || values[5] !== tourOwnedObject
+                        || values[6] !== 'x'
+                        || values[7] !== tourOwnedFunction
+                        || values[8] !== tourOwnedObject
+                        || values[7]('kept') !== 'kept!'
+                        || values[8].marker !== 17) {
+                      throw new Error('tour JS ownership or order changed');
+                    }
+                    return tourOwnedPattern;
+                  })();
+                "#,
+                &rustel_transpiler::TranspileOptions::default(),
+            )
+            .expect("inspect JS-owned tour after GC");
+            assert_eq!(
+                rt.query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
+                    .expect("query JS-owned tour after GC")
+                    .len(),
+                9
+            );
+        },
     );
-
-    for _ in 0..3 {
-        rt.run_gc();
-        rt.evaluate_score(
-            r#"
-              (() => {
-                const state = { span: { begin: 0, end: 1 }, controls: {} };
-                const values = tourOwnedPattern.query(state).map(hap => hap.value);
-                if (values.length !== 9
-                    || values[0] !== tourOwnedFunction
-                    || values[1] !== tourOwnedObject
-                    || values[2] !== 'x'
-                    || values[3] !== tourOwnedFunction
-                    || values[4] !== 'x'
-                    || values[5] !== tourOwnedObject
-                    || values[6] !== 'x'
-                    || values[7] !== tourOwnedFunction
-                    || values[8] !== tourOwnedObject
-                    || values[7]('kept') !== 'kept!'
-                    || values[8].marker !== 17) {
-                  throw new Error('tour JS ownership or order changed');
-                }
-                return tourOwnedPattern;
-              })();
-            "#,
-            &rustel_transpiler::TranspileOptions::default(),
-        )
-        .expect("inspect JS-owned tour after GC");
-        assert_eq!(
-            rt.query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
-                .expect("query JS-owned tour after GC")
-                .len(),
-            9
-        );
-    }
 }
 
 /// Repeated occurrences share their original JavaScript-owned values. The
@@ -753,9 +767,8 @@ fn tour_keeps_js_owned_values_alive_across_gc() {
 /// cloning function/object identity or dropping a later expanded occurrence.
 #[test]
 fn stepalt_keeps_js_owned_values_alive_across_gc() {
-    let rt = JsRuntime::new().expect("runtime");
-    rt.install_semantic_bindings().expect("bindings");
-    rt.evaluate_score(
+    assert_js_owned_survives_gc(
+        "stepalt",
         r#"
           (() => {
             globalThis.stepaltOwnedFunction = value => `${value}!`;
@@ -767,53 +780,43 @@ fn stepalt_keeps_js_owned_values_alive_across_gc() {
             return stepaltOwnedPattern;
           })()
         "#,
-        &rustel_transpiler::TranspileOptions::default(),
-    )
-    .expect("construct JS-owned stepalt");
-    let active = rt.active_pattern().expect("active JS-owned stepalt");
-    assert!(!active.is_pure(), "JS-owned stepalt was classified pure");
-    assert!(
-        !active.reachable_callbacks().is_empty() || active.purity().opaque,
-        "JS-owned stepalt did not retain an ownership root"
+        |rt| {
+            rt.evaluate_score(
+                r#"
+                  (() => {
+                    const state = { span: { begin: 0, end: 1 }, controls: {} };
+                    const values = stepaltOwnedPattern.query(state).map(hap => hap.value);
+                    if (values.length !== 12
+                        || values[0] !== stepaltOwnedFunction
+                        || values[1] !== stepaltOwnedObject
+                        || values[2] !== 'a'
+                        || values[3] !== 'b'
+                        || values[4] !== stepaltOwnedFunction
+                        || values[5] !== 'c'
+                        || values[6] !== 'a'
+                        || values[7] !== stepaltOwnedObject
+                        || values[8] !== stepaltOwnedFunction
+                        || values[9] !== 'b'
+                        || values[10] !== 'a'
+                        || values[11] !== 'c'
+                        || values[8]('kept') !== 'kept!'
+                        || values[7].marker !== 47) {
+                      throw new Error('stepalt JS ownership or order changed');
+                    }
+                    return stepaltOwnedPattern;
+                  })();
+                "#,
+                &rustel_transpiler::TranspileOptions::default(),
+            )
+            .expect("inspect JS-owned stepalt after GC");
+            assert_eq!(
+                rt.query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
+                    .expect("query JS-owned stepalt after GC")
+                    .len(),
+                12
+            );
+        },
     );
-
-    for _ in 0..3 {
-        rt.run_gc();
-        rt.evaluate_score(
-            r#"
-              (() => {
-                const state = { span: { begin: 0, end: 1 }, controls: {} };
-                const values = stepaltOwnedPattern.query(state).map(hap => hap.value);
-                if (values.length !== 12
-                    || values[0] !== stepaltOwnedFunction
-                    || values[1] !== stepaltOwnedObject
-                    || values[2] !== 'a'
-                    || values[3] !== 'b'
-                    || values[4] !== stepaltOwnedFunction
-                    || values[5] !== 'c'
-                    || values[6] !== 'a'
-                    || values[7] !== stepaltOwnedObject
-                    || values[8] !== stepaltOwnedFunction
-                    || values[9] !== 'b'
-                    || values[10] !== 'a'
-                    || values[11] !== 'c'
-                    || values[8]('kept') !== 'kept!'
-                    || values[7].marker !== 47) {
-                  throw new Error('stepalt JS ownership or order changed');
-                }
-                return stepaltOwnedPattern;
-              })();
-            "#,
-            &rustel_transpiler::TranspileOptions::default(),
-        )
-        .expect("inspect JS-owned stepalt after GC");
-        assert_eq!(
-            rt.query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
-                .expect("query JS-owned stepalt after GC")
-                .len(),
-            12
-        );
-    }
 }
 
 /// A polymeter graph that carries JavaScript values or a lane-local callback
@@ -850,38 +853,24 @@ fn polymeter_keeps_js_owned_values_and_callbacks_alive_across_gc() {
             4,
         ),
     ] {
-        let rt = JsRuntime::new().expect("runtime");
-        rt.install_semantic_bindings().expect("bindings");
-        rt.evaluate_score(
-            &format!(
-                r#"
-                  (() => {{
-                    globalThis.polymeterOwnedFunction = value => `${{value}}!`;
-                    globalThis.polymeterOwnedObject = {{ marker: 53 }};
-                    globalThis.polymeterOwnedCallbackCalls = 0;
-                    globalThis.polymeterOwnedMap = value => {{
-                      polymeterOwnedCallbackCalls++;
-                      if (value === polymeterOwnedFunction) return 'F';
-                      if (value === polymeterOwnedObject) return 'O';
-                      return value;
-                    }};
-                    globalThis.polymeterOwnedPattern = {expression};
-                    return polymeterOwnedPattern;
-                  }})()
-                "#
-            ),
-            &rustel_transpiler::TranspileOptions::default(),
-        )
-        .unwrap_or_else(|error| panic!("construct JS-owned {label} polymeter: {error}"));
-        let active = rt.active_pattern().expect("active JS-owned polymeter");
-        assert!(!active.is_pure(), "JS-owned {label} polymeter was pure");
-        assert!(
-            !active.reachable_callbacks().is_empty() || active.purity().opaque,
-            "JS-owned {label} polymeter retained no ownership root"
+        let setup = format!(
+            r#"
+              (() => {{
+                globalThis.polymeterOwnedFunction = value => `${{value}}!`;
+                globalThis.polymeterOwnedObject = {{ marker: 53 }};
+                globalThis.polymeterOwnedCallbackCalls = 0;
+                globalThis.polymeterOwnedMap = value => {{
+                  polymeterOwnedCallbackCalls++;
+                  if (value === polymeterOwnedFunction) return 'F';
+                  if (value === polymeterOwnedObject) return 'O';
+                  return value;
+                }};
+                globalThis.polymeterOwnedPattern = {expression};
+                return polymeterOwnedPattern;
+              }})()
+            "#
         );
-
-        for _ in 0..3 {
-            rt.run_gc();
+        assert_js_owned_survives_gc(&format!("{label} polymeter"), &setup, |rt| {
             rt.eval(
                 "polymeterOwnedCallbackCalls = 0; \
                  globalThis.polymeterOwnedIdentityProof = Number(\
@@ -908,7 +897,7 @@ fn polymeter_keeps_js_owned_values_and_callbacks_alive_across_gc() {
                 Some(f64::from(callback_calls)),
                 "{label} polymeter lost or duplicated its retained callback"
             );
-        }
+        });
     }
 }
 
@@ -918,9 +907,8 @@ fn polymeter_keeps_js_owned_values_and_callbacks_alive_across_gc() {
 /// collection without introducing a new query callback family.
 #[test]
 fn zip_keeps_js_owned_values_alive_across_gc() {
-    let rt = JsRuntime::new().expect("runtime");
-    rt.install_semantic_bindings().expect("bindings");
-    rt.evaluate_score(
+    assert_js_owned_survives_gc(
+        "zip",
         r#"
           (() => {
             globalThis.zipOwnedFunction = value => `${value}!`;
@@ -932,47 +920,37 @@ fn zip_keeps_js_owned_values_alive_across_gc() {
             return zipOwnedPattern;
           })()
         "#,
-        &rustel_transpiler::TranspileOptions::default(),
-    )
-    .expect("construct JS-owned zip");
-    let active = rt.active_pattern().expect("active JS-owned zip");
-    assert!(!active.is_pure(), "JS-owned zip was classified pure");
-    assert!(
-        !active.reachable_callbacks().is_empty() || active.purity().opaque,
-        "JS-owned zip did not retain an ownership root"
+        |rt| {
+            rt.evaluate_score(
+                r#"
+                  (() => {
+                    const state = { span: { begin: 0, end: 1 }, controls: {} };
+                    const values = zipOwnedPattern.query(state).map(hap => hap.value);
+                    if (values.length !== 6
+                        || values[0] !== zipOwnedFunction
+                        || values[1] !== zipOwnedObject
+                        || values[2] !== 'a'
+                        || values[3] !== 'b'
+                        || values[4] !== zipOwnedFunction
+                        || values[5] !== 'c'
+                        || values[4]('kept') !== 'kept!'
+                        || values[1].marker !== 31) {
+                      throw new Error('zip JS ownership or order changed');
+                    }
+                    return zipOwnedPattern;
+                  })();
+                "#,
+                &rustel_transpiler::TranspileOptions::default(),
+            )
+            .expect("inspect JS-owned zip after GC");
+            assert_eq!(
+                rt.query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
+                    .expect("query JS-owned zip after GC")
+                    .len(),
+                6
+            );
+        },
     );
-
-    for _ in 0..3 {
-        rt.run_gc();
-        rt.evaluate_score(
-            r#"
-              (() => {
-                const state = { span: { begin: 0, end: 1 }, controls: {} };
-                const values = zipOwnedPattern.query(state).map(hap => hap.value);
-                if (values.length !== 6
-                    || values[0] !== zipOwnedFunction
-                    || values[1] !== zipOwnedObject
-                    || values[2] !== 'a'
-                    || values[3] !== 'b'
-                    || values[4] !== zipOwnedFunction
-                    || values[5] !== 'c'
-                    || values[4]('kept') !== 'kept!'
-                    || values[1].marker !== 31) {
-                  throw new Error('zip JS ownership or order changed');
-                }
-                return zipOwnedPattern;
-              })();
-            "#,
-            &rustel_transpiler::TranspileOptions::default(),
-        )
-        .expect("inspect JS-owned zip after GC");
-        assert_eq!(
-            rt.query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
-                .expect("query JS-owned zip after GC")
-                .len(),
-            6
-        );
-    }
 }
 
 /// Distinct repeated zoom wrappers must all preserve the same JavaScript-owned
@@ -1014,29 +992,15 @@ fn shrinklist_entries_keep_js_owned_values_alive_across_gc() {
             "composed-zero",
         ),
     ] {
-        let rt = JsRuntime::new().expect("runtime");
-        rt.install_semantic_bindings().expect("bindings");
-        rt.evaluate_score(
-            &format!(
-                r#"
-                  (() => {{
-                    globalThis.shrinklistOwnedPattern = {expression};
-                    return shrinklistOwnedPattern;
-                  }})()
-                "#
-            ),
-            &rustel_transpiler::TranspileOptions::default(),
-        )
-        .unwrap_or_else(|error| panic!("construct JS-owned {label} shrinklist: {error}"));
-        let active = rt.active_pattern().expect("active JS-owned list graph");
-        assert!(!active.is_pure(), "JS-owned {label} list graph was pure");
-        assert!(
-            !active.reachable_callbacks().is_empty() || active.purity().opaque,
-            "JS-owned {label} list graph retained no ownership root"
+        let setup = format!(
+            r#"
+              (() => {{
+                globalThis.shrinklistOwnedPattern = {expression};
+                return shrinklistOwnedPattern;
+              }})()
+            "#
         );
-
-        for _ in 0..3 {
-            rt.run_gc();
+        assert_js_owned_survives_gc(&format!("{label} shrinklist"), &setup, |rt| {
             rt.evaluate_score(
                 r#"
                   (() => {
@@ -1074,6 +1038,6 @@ fn shrinklist_entries_keep_js_owned_values_alive_across_gc() {
                 Some(expected),
                 "{label}: JS-owned list values changed after GC"
             );
-        }
+        });
     }
 }

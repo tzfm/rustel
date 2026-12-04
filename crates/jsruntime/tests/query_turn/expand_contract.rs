@@ -244,38 +244,24 @@ fn raw_expand_contract_keep_timing_purity_ownership_and_pool_neutrality() {
     assert_clean(&pruned, "raw expand unrelated-owner pruning");
     pruned.clear_active();
 
-    rustel_core::reset_stepwise_entries_materialised();
-    let direct = semantic_runtime(
+    assert_stepwise_zero(
         r#"stack(
              sequence('a', 'b')._expand(2),
              sequence('c', 'd')._contract(2)
            )"#,
+        "raw expand/contract direct pool neutrality",
     );
-    assert_eq!(rustel_core::stepwise_entries_materialised(), 0);
-    query_active(&direct, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw expand/contract charged stepwise work"
-    );
-    assert_clean(&direct, "raw expand/contract direct pool neutrality");
-    direct.clear_active();
 
     let limit = rustel_core::MAX_STEPWISE_ENTRIES;
-    let shared = semantic_runtime(&format!(
-        r#"fastcat(pure(0), pure(1), pure(2)).polyBind(value => {{
-             if (value === 0) return sequence('a', 'b')._expand(2);
-             if (value === 1) return sequence('c', 'd')._contract(2);
-             return gap({limit}).shrink(0);
-           }})"#
-    ));
-    rustel_core::reset_stepwise_entries_materialised();
-    query_active(&shared, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
+    assert_stepwise_exact(
+        &format!(
+            r#"fastcat(pure(0), pure(1), pure(2)).polyBind(value => {{
+                 if (value === 0) return sequence('a', 'b')._expand(2);
+                 if (value === 1) return sequence('c', 'd')._contract(2);
+                 return gap({limit}).shrink(0);
+               }})"#
+        ),
         limit,
-        "raw expand/contract consumed shared stepwise allowance"
+        "raw expand/contract shared-pool neutrality",
     );
-    assert_clean(&shared, "raw expand/contract shared-pool neutrality");
-    shared.clear_active();
 }

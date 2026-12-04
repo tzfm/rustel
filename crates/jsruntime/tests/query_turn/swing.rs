@@ -193,64 +193,31 @@ fn raw_swing_preserves_selected_ownership_and_existing_resource_accounting() {
     assert_clean(&owned, "raw swing selected ownership");
     owned.clear_active();
 
-    rustel_core::reset_stepwise_entries_materialised();
-    let direct = semantic_runtime("pure(0).setSteps(8)._swing(4)");
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw swing charged construction-time stepwise work"
+    assert_stepwise_zero(
+        "pure(0).setSteps(8)._swing(4)",
+        "raw swing pool-neutral direct path",
     );
-    query_active(&direct, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw swing charged query-time stepwise work"
-    );
-    assert_clean(&direct, "raw swing pool-neutral direct path");
-    direct.clear_active();
 
     let limit = rustel_core::MAX_STEPWISE_ENTRIES;
-    let shared = semantic_runtime(&format!(
-        r#"fastcat(pure(0), pure(1)).polyBind(value => {{
-             if (value === 0) return pure(0)._swing(4);
-             return gap({limit}).shrink(0);
-           }})"#
-    ));
-    rustel_core::reset_stepwise_entries_materialised();
-    query_active(&shared, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
+    assert_stepwise_exact(
+        &format!(
+            r#"fastcat(pure(0), pure(1)).polyBind(value => {{
+                 if (value === 0) return pure(0)._swing(4);
+                 return gap({limit}).shrink(0);
+               }})"#
+        ),
         limit,
-        "raw swing consumed any shared stepwise allowance"
+        "raw swing shared-pool neutrality",
     );
-    assert_clean(&shared, "raw swing shared-pool neutrality");
-    shared.clear_active();
-
-    let over = semantic_runtime(&format!(
-        r#"fastcat(pure(0), pure(1)).polyBind(value => {{
-             if (value === 0) return pure(0)._swing(4);
-             return gap({}).shrink(0);
-           }})"#,
-        limit + 1
-    ));
-    rustel_core::reset_stepwise_entries_materialised();
-    assert!(matches!(
-        query_active(&over, Fraction::ZERO, Fraction::ONE),
-        Err(QueryError::Limit(QueryLimit::StepwiseExpansion {
-            operation: "shrink/grow",
-            minimum_entries,
-            limit: actual,
-        })) if minimum_entries == limit + 1 && actual == limit
-    ));
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "nested +1 refusal partially materialised"
+    assert_stepwise_shrink_refused(
+        &format!(
+            r#"fastcat(pure(0), pure(1)).polyBind(value => {{
+                 if (value === 0) return pure(0)._swing(4);
+                 return gap({}).shrink(0);
+               }})"#,
+            limit + 1
+        ),
+        limit + 1,
+        "raw swing nested +1 refusal",
     );
-    assert_clean(&over, "raw swing nested +1 refusal");
-    over.clear_active();
-
-    // Canonical own-query replacement, mutable `inside`, patterned/extreme
-    // fractions, and general graph/allocation bounds remain explicit
-    // residuals; this raw dispatch adds no resource operation of its own.
 }

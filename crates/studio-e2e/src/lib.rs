@@ -7,6 +7,9 @@
 //! What a test then asserts is what the studio itself did, not where it ran.
 #![allow(clippy::print_stderr, reason = "golden updates report on stderr")]
 
+#[cfg(feature = "pty")]
+pub mod pty;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};

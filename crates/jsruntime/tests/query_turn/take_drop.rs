@@ -198,46 +198,28 @@ fn raw_take_drop_are_eager_and_preserve_only_returned_ownership() {
 
 #[test]
 fn raw_take_drop_are_neutral_to_the_shared_stepwise_pool() {
-    rustel_core::reset_stepwise_entries_materialised();
-    let direct = semantic_runtime(
+    assert_stepwise_zero(
         r#"stack(
              sequence('a', 'b', 'c', 'd')._take([1, 2]),
              sequence('a', 'b', 'c', 'd')._drop([1, 2])
            )"#,
+        "raw take/drop pool-neutral direct paths",
     );
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw take/drop charged construction-time stepwise work"
-    );
-    query_active(&direct, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw take/drop charged query-time stepwise work"
-    );
-    assert_clean(&direct, "raw take/drop pool-neutral direct paths");
-    direct.clear_active();
 
     let limit = rustel_core::MAX_STEPWISE_ENTRIES;
-    let shared = semantic_runtime(&format!(
-        r#"fastcat(pure(0), pure(1), pure(2)).polyBind(value => {{
-             if (value === 0) {{
-               return sequence('a', 'b', 'c', 'd')._take([1, 2]);
-             }}
-             if (value === 1) {{
-               return sequence('a', 'b', 'c', 'd')._drop([1, 2]);
-             }}
-             return gap({limit}).shrink(0);
-           }})"#
-    ));
-    rustel_core::reset_stepwise_entries_materialised();
-    query_active(&shared, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
+    assert_stepwise_exact(
+        &format!(
+            r#"fastcat(pure(0), pure(1), pure(2)).polyBind(value => {{
+                 if (value === 0) {{
+                   return sequence('a', 'b', 'c', 'd')._take([1, 2]);
+                 }}
+                 if (value === 1) {{
+                   return sequence('a', 'b', 'c', 'd')._drop([1, 2]);
+                 }}
+                 return gap({limit}).shrink(0);
+               }})"#
+        ),
         limit,
-        "raw take/drop consumed any of the shared stepwise allowance"
+        "raw take/drop shared-pool neutrality",
     );
-    assert_clean(&shared, "raw take/drop shared-pool neutrality");
-    shared.clear_active();
 }

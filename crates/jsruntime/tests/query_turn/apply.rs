@@ -145,63 +145,23 @@ fn raw_apply_is_eager_host_free_and_preserves_only_returned_ownership() {
 
 #[test]
 fn raw_apply_is_pool_neutral_while_nested_work_keeps_its_accounting() {
-    rustel_core::reset_stepwise_entries_materialised();
-    let direct = semantic_runtime("pure('raw-apply')._apply(pat => pat)");
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw apply charged construction-time stepwise work"
+    assert_stepwise_zero(
+        "pure('raw-apply')._apply(pat => pat)",
+        "raw apply pool-neutral direct return",
     );
-    query_active(&direct, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "raw apply charged query-time stepwise work"
-    );
-    assert_clean(&direct, "raw apply pool-neutral direct return");
-    direct.clear_active();
 
     let limit = rustel_core::MAX_STEPWISE_ENTRIES;
-    rustel_core::reset_stepwise_entries_materialised();
-    let exact = semantic_runtime(&format!(
-        "pure(0).polyBind(() => pure('x')._apply(() => gap({limit}).shrink(0)))"
-    ));
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "nested raw apply callback ran before query"
-    );
-    query_active(&exact, Fraction::ZERO, Fraction::ONE).unwrap();
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
+    assert_stepwise_exact(
+        &format!("pure(0).polyBind(() => pure('x')._apply(() => gap({limit}).shrink(0)))"),
         limit,
-        "raw apply hid or duplicated nested shrink accounting"
+        "raw apply nested exact accounting",
     );
-    assert_clean(&exact, "raw apply nested exact accounting");
-    exact.clear_active();
-
-    rustel_core::reset_stepwise_entries_materialised();
-    let over = semantic_runtime(&format!(
-        "pure(0).polyBind(() => pure('x')._apply(() => gap({}).shrink(0)))",
-        limit + 1
-    ));
-    assert_eq!(rustel_core::stepwise_entries_materialised(), 0);
-    assert!(matches!(
-        query_active(&over, Fraction::ZERO, Fraction::ONE),
-        Err(QueryError::Limit(QueryLimit::StepwiseExpansion {
-            operation: "shrink/grow",
-            minimum_entries,
-            limit: actual,
-        })) if minimum_entries == limit + 1 && actual == limit
-    ));
-    assert_eq!(
-        rustel_core::stepwise_entries_materialised(),
-        0,
-        "nested +1 refusal partially materialised"
+    assert_stepwise_shrink_refused(
+        &format!(
+            "pure(0).polyBind(() => pure('x')._apply(() => gap({}).shrink(0)))",
+            limit + 1
+        ),
+        limit + 1,
+        "raw apply nested +1 refusal",
     );
-    assert_clean(&over, "raw apply nested +1 refusal");
-    over.clear_active();
-
-    // Callback-created arbitrary graphs remain governed by their own
-    // operation-specific limits; this bounded raw slot adds no policy.
 }
