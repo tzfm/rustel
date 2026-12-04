@@ -8227,66 +8227,76 @@ fn flat_alt_of_groups(src: &str, offset: usize) -> Option<Pattern> {
     Some(builder.finish()?.with_steps(Some(Fraction::ONE)))
 }
 
-/// [`mini_in`] for callers that have already checked [`word_constant`] /
-/// [`word_constant_parts`], avoiding a redundant single-word scan.
-pub fn mini_non_word_in(room: &mut Room, src: &str, offset: usize) -> Result<Pattern, ParseError> {
-    if reads_whole_parts() {
-        let mask = classify_mini_bytes(src.as_bytes());
-        if (mask & CLS_FORBIDDEN) == 0 {
-            if (mask & (CLS_COMMA | CLS_PAREN | CLS_BRACKET | CLS_MODIFIER | CLS_PLUS)) == 0
-                && let Some(pattern) = try_plain_flat_into(src, offset, None)
+/// Fast-path mini-notation parser for literals that never require a [`Room`].
+///
+/// Callers with thread-local memo/room overhead can try this before borrowing
+/// either TLS cell, avoiding both memo probes and end-of-eval `Room::rest()`
+/// resets on simple flat sequences, ranges, euclidean patterns, and stacks.
+pub fn try_fast_mini_no_room(src: &str, offset: usize) -> Option<Pattern> {
+    if !reads_whole_parts() {
+        return None;
+    }
+    let mask = classify_mini_bytes(src.as_bytes());
+    if (mask & CLS_FORBIDDEN) != 0 {
+        return None;
+    }
+    if (mask & (CLS_COMMA | CLS_PAREN | CLS_BRACKET | CLS_MODIFIER | CLS_PLUS)) == 0 {
+        if (mask & CLS_DOT) != 0
+            && let Some(pattern) = flat_range(src, offset)
+        {
+            return Some(pattern);
+        }
+        if let Some(pattern) = try_plain_flat_into(src, offset, None) {
+            return Some(pattern);
+        }
+    }
+    if (mask & CLS_COMMA) != 0 {
+        if (mask & CLS_PLUS) == 0 {
+            if (mask & CLS_PAREN) != 0
+                && let Some(pattern) = flat_euclid(src, offset)
             {
-                return Ok(pattern);
+                return Some(pattern);
             }
-            if (mask & CLS_COMMA) != 0 {
-                if (mask & CLS_PLUS) == 0 {
-                    if (mask & CLS_PAREN) != 0
-                        && let Some(pattern) = flat_euclid(src, offset)
-                    {
-                        return Ok(pattern);
-                    }
-                    if let Some(stacked) = try_flat_stack(src, offset) {
-                        if let Some(pattern) = stacked {
-                            return Ok(pattern);
-                        }
-                    } else if (mask & CLS_PAREN) == 0 {
-                        if let Some(pattern) = flat_sequence(src, offset) {
-                            return Ok(pattern);
-                        }
-                        if (mask & (CLS_BRACKET | CLS_MODIFIER)) == 0
-                            && let Some(pattern) = flat_stacked_alts(src, offset)
-                        {
-                            return Ok(pattern);
-                        }
-                        if (mask & CLS_BRACKET) != 0
-                            && let Some(pattern) = flat_alt_of_groups(src, offset)
-                        {
-                            return Ok(pattern);
-                        }
-                    }
+            if let Some(stacked) = try_flat_stack(src, offset) {
+                if let Some(pattern) = stacked {
+                    return Some(pattern);
                 }
-            } else {
-                if (mask & (CLS_PAREN | CLS_PLUS)) == 0 {
-                    if let Some(pattern) = flat_sequence(src, offset) {
-                        return Ok(pattern);
-                    }
-                    if (mask & CLS_BRACKET) != 0
-                        && let Some(pattern) = flat_alt_of_groups(src, offset)
-                    {
-                        return Ok(pattern);
-                    }
+            } else if (mask & CLS_PAREN) == 0 {
+                if let Some(pattern) = flat_sequence(src, offset) {
+                    return Some(pattern);
                 }
-                if (mask & CLS_DOT) != 0
-                    && (mask & (CLS_PAREN | CLS_BRACKET | CLS_MODIFIER | CLS_PLUS)) == 0
-                    && let Some(pattern) = flat_range(src, offset)
+                if (mask & (CLS_BRACKET | CLS_MODIFIER)) == 0
+                    && let Some(pattern) = flat_stacked_alts(src, offset)
                 {
-                    return Ok(pattern);
+                    return Some(pattern);
+                }
+                if (mask & CLS_BRACKET) != 0
+                    && let Some(pattern) = flat_alt_of_groups(src, offset)
+                {
+                    return Some(pattern);
                 }
             }
         }
-        if let Some(pattern) = Planned::read(src, offset, room)?.and_then(Planned::pattern) {
-            return Ok(pattern);
+    } else if (mask & (CLS_PAREN | CLS_PLUS)) == 0 {
+        if let Some(pattern) = flat_sequence(src, offset) {
+            return Some(pattern);
         }
+        if (mask & CLS_BRACKET) != 0
+            && let Some(pattern) = flat_alt_of_groups(src, offset)
+        {
+            return Some(pattern);
+        }
+    }
+    None
+}
+
+/// Slow path of [`mini_non_word_in`] after [`try_fast_mini_no_room`] already
+/// returned `None`, avoiding a duplicate fast-path scan.
+pub fn mini_slow_in(room: &mut Room, src: &str, offset: usize) -> Result<Pattern, ParseError> {
+    if reads_whole_parts()
+        && let Some(pattern) = Planned::read(src, offset, room)?.and_then(Planned::pattern)
+    {
+        return Ok(pattern);
     }
     let ast = parse(src)?;
     validate_construct(src, &ast)?;
@@ -8299,6 +8309,15 @@ pub fn mini_non_word_in(room: &mut Room, src: &str, offset: usize) -> Result<Pat
         phase: ErrorPhase::NativeLimit,
     })?;
     Ok(pattern.with_steps(Some(metadata.steps)))
+}
+
+/// [`mini_in`] for callers that have already checked [`word_constant`] /
+/// [`word_constant_parts`], avoiding a redundant single-word scan.
+pub fn mini_non_word_in(room: &mut Room, src: &str, offset: usize) -> Result<Pattern, ParseError> {
+    if let Some(pattern) = try_fast_mini_no_room(src, offset) {
+        return Ok(pattern);
+    }
+    mini_slow_in(room, src, offset)
 }
 
 /// [`mini_at`] in `room`. A reader of many texts keeps one room, and a

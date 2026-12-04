@@ -9816,6 +9816,9 @@ pub(crate) fn query_sequence_onto(
                     } else {
                         layer.count().saturating_mul(cycles.div_ceil(pn))
                     }
+                } else if p.numer() == 1 && p.denom() > 1 {
+                    let pd = usize::try_from(p.denom()).unwrap_or(1);
+                    layer.count().saturating_mul(cycles).saturating_mul(pd)
                 } else {
                     layer.count().saturating_mul(cycles)
                 }
@@ -10057,6 +10060,9 @@ pub(crate) fn query_sequence_sorted_runs_onto(
                     } else {
                         layer.count().saturating_mul(cycles.div_ceil(pn))
                     }
+                } else if p.numer() == 1 && p.denom() > 1 {
+                    let pd = usize::try_from(p.denom()).unwrap_or(1);
+                    layer.count().saturating_mul(cycles).saturating_mul(pd)
                 } else {
                     layer.count().saturating_mul(cycles)
                 }

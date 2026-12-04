@@ -3522,7 +3522,17 @@ impl PlanLayer {
             sink.mark_sorted();
             return Some(true);
         }
-        sink.reserve(total_atoms);
+        let mut reserve = total_atoms;
+        if table.has_crossing_cuts && sink.cut_cycles() {
+            for bar in slice {
+                let span = (bar.end_cycle - bar.start_cycle) as usize;
+                if span > 1 {
+                    let count = (bar.atom_end - bar.atom_start) as usize;
+                    reserve = reserve.saturating_add(count.saturating_mul(span - 1));
+                }
+            }
+        }
+        sink.reserve(reserve);
         let first_clips = i128::from(slice[0].start_cycle) * i128::from(bd) < i128::from(bn);
         let last_clips =
             i128::from(slice[slice.len() - 1].end_cycle) * i128::from(ed) > i128::from(en);

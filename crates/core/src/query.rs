@@ -10555,7 +10555,12 @@ impl Pattern {
                                 };
                                 let mut haps = Vec::with_capacity(cap);
                                 if self.query_sorted_inner_onto(thread, state, &mut haps) {
-                                    let next = (haps.len().clamp(16, 4096)) as u32;
+                                    let peak = if haps.capacity() > cap {
+                                        haps.capacity()
+                                    } else {
+                                        haps.len()
+                                    };
+                                    let next = (peak.clamp(16, 4096)) as u32;
                                     if hk != span_key || next > hcap {
                                         thread.long_query_hint.set((span_key, next));
                                     }
@@ -10599,7 +10604,12 @@ impl Pattern {
                                         &node.cache,
                                     );
                                 }
-                                let next = (haps.len().clamp(16, 4096)) as u32;
+                                let peak = if haps.capacity() > cap {
+                                    haps.capacity()
+                                } else {
+                                    haps.len()
+                                };
+                                let next = (peak.clamp(16, 4096)) as u32;
                                 if hk != span_key || next > hcap {
                                     thread.long_query_hint.set((span_key, next));
                                 }
@@ -10629,7 +10639,12 @@ impl Pattern {
                                     state,
                                     &mut haps,
                                 );
-                                let next = (haps.len().clamp(16, 4096)) as u32;
+                                let peak = if haps.capacity() > cap {
+                                    haps.capacity()
+                                } else {
+                                    haps.len()
+                                };
+                                let next = (peak.clamp(16, 4096)) as u32;
                                 if hk != span_key || next > hcap {
                                     thread.long_query_hint.set((span_key, next));
                                 }

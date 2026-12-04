@@ -3450,7 +3450,7 @@ struct MultiSortedScratch {
     base_fast_vals: [MultiFastVal; MULTI_MAX_STEPS],
     base_val_slot: [u16; MULTI_MAX_STEPS],
     base_packed_locs: [PackedLocations; MULTI_MAX_STEPS],
-    base_loc_spill: [u8; MULTI_MAX_STEPS],
+    base_loc_spill: [u16; MULTI_MAX_STEPS],
     template: [(TimeSpan, u16, u8); MULTI_MAX_SUPER_HAPS],
     template_wholes: [(TimeSpan, bool); MULTI_MAX_SUPER_HAPS],
     fast_tmpl: [(
@@ -3480,7 +3480,7 @@ impl MultiSortedScratch {
             base_fast_vals: [MultiFastVal::StaticInt(0, 0); MULTI_MAX_STEPS],
             base_val_slot: [0; MULTI_MAX_STEPS],
             base_packed_locs: [empty_packed; MULTI_MAX_STEPS],
-            base_loc_spill: [u8::MAX; MULTI_MAX_STEPS],
+            base_loc_spill: [u16::MAX; MULTI_MAX_STEPS],
             template: [(zero_ts, 0, 0); MULTI_MAX_SUPER_HAPS],
             template_wholes: [(zero_ts, false); MULTI_MAX_SUPER_HAPS],
             fast_tmpl: [(
@@ -4860,9 +4860,12 @@ fn query_multi_sorted_with_scratch(
     let mut all_fast_vals = true;
     let mut all_seq_layer = true;
     let mut all_direct_fast = true;
-    const SPILL_PACKED: u8 = u8::MAX;
-    const SPILL_HEAP: u8 = u8::MAX - 1;
-    let mut extra_locs: Option<Vec<Locations>> = None;
+    const SPILL_PACKED: u16 = u16::MAX;
+    const INLINE_SPILL_CAP: usize = 64;
+    let mut inline_locs: [Locations; INLINE_SPILL_CAP] =
+        [const { Locations::new() }; INLINE_SPILL_CAP];
+    let mut inline_loc_len = 0usize;
+    let mut extra_locs: Vec<Locations> = Vec::new();
     let mut all_locs_packed = true;
     let mut max_ticks = 0u32;
     let mut layer_keys: [Option<&ContextKeys>; MAX_K] = [None; MAX_K];
@@ -5162,10 +5165,6 @@ fn query_multi_sorted_with_scratch(
                         base_loc_spill[dst] = tag;
                         if tag == SPILL_PACKED {
                             base_packed_locs[dst] = base_packed_locs[prev_dst];
-                        } else if tag == SPILL_HEAP
-                            && let Some(vec) = &mut extra_locs
-                        {
-                            vec[dst] = vec[prev_dst].clone();
                         }
                     } else {
                         let fast_packed = if maker.contexts.is_none()
@@ -5207,10 +5206,16 @@ fn query_multi_sorted_with_scratch(
                                 base_loc_spill[dst] = SPILL_PACKED;
                             } else {
                                 all_locs_packed = false;
-                                let vec = extra_locs
-                                    .get_or_insert_with(|| vec![Locations::new(); MAX_STEPS]);
-                                vec[dst] = loc;
-                                base_loc_spill[dst] = SPILL_HEAP;
+                                if inline_loc_len < INLINE_SPILL_CAP {
+                                    let idx = inline_loc_len;
+                                    inline_locs[idx] = loc;
+                                    inline_loc_len += 1;
+                                    base_loc_spill[dst] = idx as u16;
+                                } else {
+                                    let idx = INLINE_SPILL_CAP + extra_locs.len();
+                                    extra_locs.push(loc);
+                                    base_loc_spill[dst] = idx as u16;
+                                }
                             }
                         }
                         if maker.contexts.is_none() && loc_dedup_len < loc_dedup.len() {
@@ -5235,11 +5240,6 @@ fn query_multi_sorted_with_scratch(
                         base_val_slot[dst] = src as u16;
                         base_packed_locs[dst] = base_packed_locs[src];
                         base_loc_spill[dst] = base_loc_spill[src];
-                        if base_loc_spill[src] == SPILL_HEAP
-                            && let Some(vec) = &mut extra_locs
-                        {
-                            vec[dst] = vec[src].clone();
-                        }
                     }
                 }
                 Some((
@@ -5376,9 +5376,16 @@ fn query_multi_sorted_with_scratch(
         if all_locs_packed {
             return Locations::from_packed_copy(base_packed_locs[slot_i]);
         }
-        match base_loc_spill[slot_i] {
-            SPILL_PACKED => Locations::from_packed_copy(base_packed_locs[slot_i]),
-            _ => extra_locs.as_deref().expect("extra_locs populated")[slot_i].clone(),
+        let tag = base_loc_spill[slot_i];
+        if tag == SPILL_PACKED {
+            Locations::from_packed_copy(base_packed_locs[slot_i])
+        } else {
+            let idx = usize::from(tag);
+            if idx < INLINE_SPILL_CAP {
+                inline_locs[idx].clone()
+            } else {
+                extra_locs[idx - INLINE_SPILL_CAP].clone()
+            }
         }
     };
     let keys_of = |layer_idx: u8| -> ContextKeys {

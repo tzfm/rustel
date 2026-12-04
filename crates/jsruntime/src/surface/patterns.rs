@@ -183,8 +183,18 @@ pub(crate) fn rest_mini_room() {
 }
 
 /// Parse a mini-notation literal known not to be a single-word constant,
-/// sharing one `MINI_MEMO` borrow across memo lookup, room parse, and insert.
+/// trying fast non-`Room` parsers before touching `MINI_MEMO` or `MINI_ROOM`.
 pub(crate) fn parse_mini_non_word_in_room(source: &str, offset: i64) -> Result<Pattern, String> {
+    let at = usize::try_from(offset).unwrap_or(0);
+    if let Some(pattern) = rustel_mini::try_fast_mini_no_room(source, at) {
+        return Ok(if offset < 0 {
+            pattern
+                .map_haps_native(|hap| Some(hap.clone().with_context(Vec::new())))
+                .with_steps(pattern.steps())
+        } else {
+            pattern
+        });
+    }
     MINI_MEMO.with(|cell| {
         let mut memo = cell.borrow_mut();
         if let Some(pattern) = memo
@@ -195,9 +205,8 @@ pub(crate) fn parse_mini_non_word_in_room(source: &str, offset: i64) -> Result<P
             return Ok(pattern);
         }
         MINI_ROOM_USED.with(|used| used.set(true));
-        let at = usize::try_from(offset).unwrap_or(0);
         let pattern = MINI_ROOM
-            .with(|room| rustel_mini::mini_non_word_in(&mut room.borrow_mut(), source, at))
+            .with(|room| rustel_mini::mini_slow_in(&mut room.borrow_mut(), source, at))
             .map_err(|error| error.to_string())?;
         let pattern = if offset < 0 {
             pattern

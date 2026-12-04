@@ -117,8 +117,9 @@ impl SharedLocCacheGuard<'_> {
         for &w in &spans[from..n] {
             h = h.wrapping_mul(SHARED_LOC_HASH_MUL) ^ u64::from(w);
         }
-        h ^= h >> 33;
-        let set_idx = ((h ^ (h >> 16)) as usize) & SHARED_LOC_SET_MASK;
+        h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h ^= h >> 31;
+        let set_idx = (h as usize) & SHARED_LOC_SET_MASK;
         let SharedLocCache { sets, next_way } = self.cache;
         let set = &mut sets[set_idx];
         for way in 0..4 {
@@ -187,8 +188,9 @@ fn shared_packed_arc(len: u8, spans: [u32; SHARED_PACKED]) -> Arc<SharedLocs> {
     for &w in &spans[..n] {
         h = h.wrapping_mul(SHARED_LOC_HASH_MUL) ^ u64::from(w);
     }
-    h ^= h >> 33;
-    let set_idx = ((h ^ (h >> 16)) as usize) & SHARED_LOC_SET_MASK;
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 31;
+    let set_idx = (h as usize) & SHARED_LOC_SET_MASK;
     SHARED_LOC_CACHE.with(|cache| {
         if let Ok(mut guard) = cache.try_borrow_mut() {
             let SharedLocCache { sets, next_way } = &mut *guard;
