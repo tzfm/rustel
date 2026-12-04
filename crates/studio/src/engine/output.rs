@@ -199,18 +199,41 @@ impl StudioEngine {
         // The frame domain the ports' timelines lived in went with the old
         // stream: silence them before the session's generation moves on.
         self.external_outputs().forget();
+        let observed_at = {
+            let live = self.live.as_mut().expect("recycled playback");
+            live.device.set_master_gain(self.master.gain());
+            live.device.set_limiter(self.master.limiter());
+            live.device.set_limiter_makeup(self.master.limiter_makeup());
+            for (orbit, gain) in self.orbit_gains.iter().enumerate() {
+                live.device.set_orbit_gain(orbit, *gain);
+            }
+            live.device.set_input_gain(self.input_gain);
+            live.started_at.elapsed()
+        };
+        // Say what opened, as the first open does: a buffer or device
+        // change is exactly when the player wants to read what the host
+        // granted. A log note, never the status line.
+        let facts = self
+            .live
+            .as_ref()
+            .expect("recycled playback")
+            .device
+            .audio_facts()
+            .output()
+            .describe_one_line();
+        self.finish_recycle_rearm(observed_at, StudioDiagnostic::note("audio", facts))
+    }
+
+    fn finish_recycle_rearm(
+        &mut self,
+        observed_at: Duration,
+        diagnostic: StudioDiagnostic,
+    ) -> Result<(), RuntimeError> {
         let waits = self.waits_for_sounds();
-        let live = self.live.as_mut().expect("recycled playback");
-        live.device.set_master_gain(self.master.gain());
-        live.device.set_limiter(self.master.limiter());
-        live.device.set_limiter_makeup(self.master.limiter_makeup());
-        for (orbit, gain) in self.orbit_gains.iter().enumerate() {
-            live.device.set_orbit_gain(orbit, *gain);
-        }
-        live.device.set_input_gain(self.input_gain);
+        let live = self.live.as_mut().expect("checked playback");
         live.progress_clock = live.device.clock_nanos();
-        live.progress_at = live.started_at.elapsed();
-        live.last_recycle_at = Some(live.progress_at);
+        live.progress_at = observed_at;
+        live.last_recycle_at = Some(observed_at);
         self.session
             .set_schedule_lead(live.device.schedule_lead_seconds());
         self.session
@@ -222,19 +245,40 @@ impl StudioEngine {
             live.device.sample_rate(),
             waits,
         )?;
-        // Say what opened, as the first open does: a buffer or device
-        // change is exactly when the player wants to read what the host
-        // granted. A log note, never the status line.
-        let facts = live.device.audio_facts().output().describe_one_line();
-        queue_diagnostic(
-            &mut self.pending_diagnostics,
-            StudioDiagnostic::note("audio", facts),
-        );
+        queue_diagnostic(&mut self.pending_diagnostics, diagnostic);
         // The replacement was seeded before callbacks activated. The old
         // bank and queued events are gone; forgotten ids were excluded from
         // that snapshot, so every retiring id can now return to the library.
         self.release_every_retiring_sample();
         Ok(())
+    }
+
+    fn recycle_and_rearm(
+        &mut self,
+        observed_at: Duration,
+        clear_piano: bool,
+        diagnostic: StudioDiagnostic,
+    ) -> Result<(), RuntimeError> {
+        self.session.consume_audio_confirmations();
+        let samples = self.collect_recycle_samples();
+        let transport = self.session.transport();
+        let live = self.live.as_mut().expect("checked playback");
+        let recycled = live
+            .device
+            .recycle_output_to_with_samples(None, &samples, || transport.is_stopped());
+        self.session.consume_audio_confirmations();
+        if let Err(error) = recycled {
+            self.requeue_recycle_samples(samples);
+            return Err(runtime_device_error(error));
+        }
+        if transport.is_stopped() {
+            return Err(RuntimeError::Cancelled);
+        }
+        self.external_outputs().forget();
+        if clear_piano {
+            self.piano = [None; PIANO_KEYS];
+        }
+        self.finish_recycle_rearm(observed_at, diagnostic)
     }
 
     /// Open the output again after its stream reported an error, keeping
@@ -257,47 +301,14 @@ impl StudioEngine {
             return Ok(false);
         }
         let name = live.device.name().to_owned();
-        self.session.consume_audio_confirmations();
-        let samples = self.collect_recycle_samples();
-        let transport = self.session.transport();
-        let live = self.live.as_mut().expect("checked playback");
-        let recycled = live
-            .device
-            .recycle_output_to_with_samples(None, &samples, || transport.is_stopped());
-        self.session.consume_audio_confirmations();
-        if let Err(error) = recycled {
-            self.requeue_recycle_samples(samples);
-            return Err(runtime_device_error(error));
-        }
-        if transport.is_stopped() {
-            return Err(RuntimeError::Cancelled);
-        }
-        self.external_outputs().forget();
-        self.piano = [None; PIANO_KEYS];
-        let waits = self.waits_for_sounds();
-        let live = self.live.as_mut().expect("checked playback");
-        live.last_recycle_at = Some(observed_at);
-        live.progress_at = observed_at;
-        live.progress_clock = live.device.clock_nanos();
-        self.session
-            .set_schedule_lead(live.device.schedule_lead_seconds());
-        self.session
-            .set_continuity_margin(live.device.continuity_margin_seconds());
-        arm_output_recovery_after_recycle(
-            &mut self.session,
-            &mut live.producer,
-            live.device.clock_seconds(),
-            live.device.sample_rate(),
-            waits,
-        )?;
-        queue_diagnostic(
-            &mut self.pending_diagnostics,
+        self.recycle_and_rearm(
+            observed_at,
+            true,
             StudioDiagnostic::info(
                 "audio-recycled",
                 format!("audio output {name} stopped and was opened again"),
             ),
-        );
-        self.release_every_retiring_sample();
+        )?;
         Ok(true)
     }
 
@@ -319,53 +330,15 @@ impl StudioEngine {
         {
             return Ok(());
         }
-
-        self.session.consume_audio_confirmations();
-        let samples = self.collect_recycle_samples();
-        let transport = self.session.transport();
-        let live = self.live.as_mut().expect("checked playback");
-        let recycled = live
-            .device
-            .recycle_output_to_with_samples(None, &samples, || transport.is_stopped());
-        self.session.consume_audio_confirmations();
-        if let Err(error) = recycled {
-            self.requeue_recycle_samples(samples);
-            return Err(runtime_device_error(error));
-        }
-        if transport.is_stopped() {
-            return Err(RuntimeError::Cancelled);
-        }
-        self.external_outputs().forget();
-        let waits = self.waits_for_sounds();
-        let live = self.live.as_mut().expect("checked playback");
-        live.last_recycle_at = Some(observed_at);
-        live.progress_at = observed_at;
-        live.progress_clock = live.device.clock_nanos();
-        self.session
-            .set_schedule_lead(live.device.schedule_lead_seconds());
-        self.session
-            .set_continuity_margin(live.device.continuity_margin_seconds());
-        arm_output_recovery_after_recycle(
-            &mut self.session,
-            &mut live.producer,
-            live.device.clock_seconds(),
-            live.device.sample_rate(),
-            waits,
-        )?;
-        queue_diagnostic(
-            &mut self.pending_diagnostics,
+        let name = live.device.name().to_owned();
+        self.recycle_and_rearm(
+            observed_at,
+            false,
             StudioDiagnostic::info(
                 "audio-recycled",
-                format!(
-                    "audio device {} was reopened after its clock stopped advancing",
-                    live.device.name()
-                ),
+                format!("audio device {name} was reopened after its clock stopped advancing"),
             ),
-        );
-        // As on an explicit output change, the seeded replacement and its
-        // new producer backlog cannot refer to the old retiring ids.
-        self.release_every_retiring_sample();
-        Ok(())
+        )
     }
 }
 

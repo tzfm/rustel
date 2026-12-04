@@ -581,21 +581,8 @@ impl App {
             .as_ref()
             .and(self.reference_anchor.as_ref())
             .map(|anchor| anchor.word.clone());
-        {
-            let catalogue = self.worker.catalogue();
-            // Rank the applied bank's sounds first and insert them without
-            // its prefix.
-            let bank = self.banks_around_caret();
-            panel.set_sounds_prefixed(
-                with_input_channels(catalogue.sounds.clone(), self.input_channels()),
-                bank,
-            );
-            panel.set_imports(browser_imports(
-                &self.scenes.current().editor.source(),
-                &catalogue,
-            ));
-        }
-        self.catalogue_refreshed_at = Instant::now();
+        // Rank the applied bank's sounds first and insert them without its prefix.
+        self.sync_reference_panel_sounds(&mut panel);
         panel.snippets_last = !self.caret_on_blank_line();
         panel.refresh(&self.reference);
         let current_choice_selected = current_choice
@@ -820,23 +807,21 @@ impl App {
         Some(panel)
     }
 
-    /// Argument choices for an explicit browser shortcut at an empty slot.
-    pub(super) fn open_call_completion(&mut self) -> bool {
-        let Some(mut panel) = self.call_completion_panel() else {
-            return false;
-        };
-        {
-            let catalogue = self.worker.catalogue();
-            panel.set_sounds_prefixed(
-                with_input_channels(catalogue.sounds.clone(), self.input_channels()),
-                self.banks_around_caret(),
-            );
-            panel.set_imports(browser_imports(
-                &self.scenes.current().editor.source(),
-                &catalogue,
-            ));
-        }
+    fn sync_reference_panel_sounds(&mut self, panel: &mut ReferencePanel) {
+        let catalogue = self.worker.catalogue();
+        panel.set_sounds_prefixed(
+            with_input_channels(catalogue.sounds.clone(), self.input_channels()),
+            self.banks_around_caret(),
+        );
+        panel.set_imports(browser_imports(
+            &self.scenes.current().editor.source(),
+            &catalogue,
+        ));
         self.catalogue_refreshed_at = Instant::now();
+    }
+
+    fn activate_completion_panel(&mut self, mut panel: ReferencePanel) {
+        self.sync_reference_panel_sounds(&mut panel);
         self.set_reference_panel(Some(panel));
         self.status = "completion - Enter puts the chosen name in place".into();
         self.focus_panel(PanelKind::Reference);
@@ -844,6 +829,14 @@ impl App {
         self.sync_settings_webcam_preview();
         self.invalidate_maps();
         self.dirty_frame = true;
+    }
+
+    /// Argument choices for an explicit browser shortcut at an empty slot.
+    pub(super) fn open_call_completion(&mut self) -> bool {
+        let Some(panel) = self.call_completion_panel() else {
+            return false;
+        };
+        self.activate_completion_panel(panel);
         true
     }
 
@@ -870,27 +863,9 @@ impl App {
         // Inside a string the chord always means "complete this" - with the
         // panel open on something else, it re-targets rather than closing.
         if self.string_completion_at_caret().is_some()
-            && let Some(mut panel) = self.string_completion_panel()
+            && let Some(panel) = self.string_completion_panel()
         {
-            {
-                let catalogue = self.worker.catalogue();
-                panel.set_sounds_prefixed(
-                    with_input_channels(catalogue.sounds.clone(), self.input_channels()),
-                    self.banks_around_caret(),
-                );
-                panel.set_imports(browser_imports(
-                    &self.scenes.current().editor.source(),
-                    &catalogue,
-                ));
-            }
-            self.catalogue_refreshed_at = Instant::now();
-            self.set_reference_panel(Some(panel));
-            self.status = "completion - Enter puts the chosen name in place".into();
-            self.focus_panel(PanelKind::Reference);
-            #[cfg(feature = "hydra")]
-            self.sync_settings_webcam_preview();
-            self.invalidate_maps();
-            self.dirty_frame = true;
+            self.activate_completion_panel(panel);
             return;
         }
         #[cfg(feature = "vst")]
@@ -1025,18 +1000,7 @@ impl App {
                 };
                 // Tab inside the column reaches the samples browser, which
                 // reads the library the moment the column opens.
-                {
-                    let catalogue = self.worker.catalogue();
-                    panel.set_sounds_prefixed(
-                        with_input_channels(catalogue.sounds.clone(), self.input_channels()),
-                        self.banks_around_caret(),
-                    );
-                    panel.set_imports(browser_imports(
-                        &self.scenes.current().editor.source(),
-                        &catalogue,
-                    ));
-                }
-                self.catalogue_refreshed_at = Instant::now();
+                self.sync_reference_panel_sounds(&mut panel);
                 Some(panel)
             }
         };

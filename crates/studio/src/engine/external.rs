@@ -350,18 +350,7 @@ impl StudioEngine {
             return;
         }
         self.midi_keys_seen = pressed;
-        let Some(live) = self.live.as_mut() else {
-            return;
-        };
-        // A start's first query reads the keys as they stand.
-        if live.initial_start_generation.is_some() {
-            return;
-        }
-        let now = live.device.clock_seconds();
-        if let Ok(Some((before, after))) = self.session.requery_active_at(now) {
-            let live = self.live.as_mut().expect("checked");
-            live.producer.arm_control_requery(before, after);
-        }
+        self.requery_live_controls_now();
     }
 
     /// Re-query the playing score as soon as a host keyboard key changes so
@@ -375,17 +364,7 @@ impl StudioEngine {
             return;
         }
         self.held_keys_seen = changes;
-        let Some(live) = self.live.as_mut() else {
-            return;
-        };
-        if live.initial_start_generation.is_some() {
-            return;
-        }
-        let now = live.device.clock_seconds();
-        if let Ok(Some((before, after))) = self.session.requery_active_at(now) {
-            let live = self.live.as_mut().expect("checked");
-            live.producer.arm_control_requery(before, after);
-        }
+        self.requery_live_controls_now();
     }
 
     /// Re-query the active score promptly when a WebSocket message updates a
@@ -405,9 +384,14 @@ impl StudioEngine {
         }
         self.websocket_changes_seen = seen;
         self.websocket_requeried_at = Some(now_instant);
+        self.requery_live_controls_now();
+    }
+
+    fn requery_live_controls_now(&mut self) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
+        // A start's first query reads live inputs as they stand.
         if live.initial_start_generation.is_some() {
             return;
         }

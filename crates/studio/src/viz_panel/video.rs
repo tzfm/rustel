@@ -4,11 +4,11 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::widgets::Widget;
 
 use super::super::theme::Theme;
-use super::super::visuals::{Canvas, VideoEntry, VisualState};
+use super::super::visuals::{VideoEntry, VisualState, paint_video_frame};
 
 /// The video widget: the chosen clip's frame, drawn like the painter
 /// draws it - small, on the dock's own tier - with the feed named in the
@@ -69,34 +69,14 @@ impl Widget for VideoView<'_> {
             self.say(buffer, area, &format!("{feed} decoded to no frames"));
             return;
         };
-        let mut canvas = Canvas::bars(area);
-        let (canvas_width, canvas_height) = (canvas.width(), canvas.height());
-        let (frame_width, frame_height) = (strip.width() as usize, strip.height() as usize);
-        // The frame keeps its shape inside the canvas points and sits
-        // centred, however much larger or smaller it is than the slot.
-        let scale = (canvas_width as f64 / frame_width.max(1) as f64)
-            .min(canvas_height as f64 / frame_height.max(1) as f64);
-        let fit = |frame_side: usize, canvas_side: usize| {
-            (((frame_side as f64 * scale).round().max(1.0)) as usize).min(canvas_side)
-        };
-        let (draw_width, draw_height) = (
-            fit(frame_width, canvas_width),
-            fit(frame_height, canvas_height),
+        paint_video_frame(
+            frame,
+            strip.width() as usize,
+            strip.height() as usize,
+            area,
+            self.theme.background,
+            buffer,
         );
-        let (x0, y0) = (
-            (canvas_width - draw_width) / 2,
-            (canvas_height - draw_height) / 2,
-        );
-        for y in 0..draw_height {
-            let source_row = (y * frame_height / draw_height) * frame_width;
-            for x in 0..draw_width {
-                let at = (source_row + x * frame_width / draw_width) * 4;
-                if let [red, green, blue, ..] = frame.get(at..at + 3).unwrap_or_default() {
-                    canvas.set(x0 + x, y0 + y, Color::Rgb(*red, *green, *blue));
-                }
-            }
-        }
-        canvas.paint(buffer, self.theme.background);
     }
 }
 

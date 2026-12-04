@@ -817,24 +817,8 @@ impl LiveFileProducer {
             });
         }
         if self.pending_score_report.is_some() || self.pending_prebake_report.is_some() {
-            let mut pushed = 0usize;
-            let mut backpressured = false;
-            if !self.pending.is_empty() {
-                let ring_started = Instant::now();
-                while let Some(event) = self.pending.front().cloned() {
-                    if !push(event) {
-                        backpressured = true;
-                        break;
-                    }
-                    let admitted = self.pending.pop_front().expect("pending front exists");
-                    self.record_admitted(session, &admitted.event, sample_rate, &mut schedule_now);
-                    if self.pending.is_empty() {
-                        self.pending_publication = None;
-                    }
-                    pushed += 1;
-                }
-                session.record_producer_ring_push(ring_started.elapsed(), pushed, backpressured);
-            }
+            let (pushed, backpressured) =
+                self.drain_pending_ring(session, sample_rate, &mut schedule_now, &mut push);
             return Ok(LiveProducerStep {
                 watch: self
                     .pending_score_report
@@ -1146,6 +1130,35 @@ impl LiveFileProducer {
             }
         }
         self.pending.clear();
+    }
+
+    fn drain_pending_ring(
+        &mut self,
+        session: &mut Session,
+        sample_rate: u32,
+        schedule_now: &mut impl FnMut() -> f64,
+        push: &mut impl FnMut(QueuedAudioEvent) -> bool,
+    ) -> (usize, bool) {
+        if self.pending.is_empty() {
+            return (0, false);
+        }
+        let started = Instant::now();
+        let mut pushed = 0usize;
+        let mut backpressured = false;
+        while let Some(event) = self.pending.front().cloned() {
+            if !push(event) {
+                backpressured = true;
+                break;
+            }
+            let admitted = self.pending.pop_front().expect("pending front exists");
+            self.record_admitted(session, &admitted.event, sample_rate, &mut *schedule_now);
+            if self.pending.is_empty() {
+                self.pending_publication = None;
+            }
+            pushed += 1;
+        }
+        session.record_producer_ring_push(started.elapsed(), pushed, backpressured);
+        (pushed, backpressured)
     }
 
     fn record_admitted(
@@ -1592,26 +1605,11 @@ impl LiveFileProducer {
         if self.generation_needs_prefill || self.pending_generation.is_some() {
             return Ok(false);
         }
-        let mut first_pushed = 0usize;
-        if !self.pending.is_empty() {
-            let first_push_started = Instant::now();
-            while let Some(event) = self.pending.front().cloned() {
-                if !push(event) {
-                    session.record_producer_ring_push(
-                        first_push_started.elapsed(),
-                        first_pushed,
-                        true,
-                    );
-                    return Ok(false);
-                }
-                let admitted = self.pending.pop_front().expect("pending front exists");
-                self.record_admitted(session, &admitted.event, sample_rate, &mut schedule_now);
-                if self.pending.is_empty() {
-                    self.pending_publication = None;
-                }
-                first_pushed += 1;
-            }
-            session.record_producer_ring_push(first_push_started.elapsed(), first_pushed, false);
+        if self
+            .drain_pending_ring(session, sample_rate, &mut schedule_now, &mut push)
+            .1
+        {
+            return Ok(false);
         }
 
         let now = schedule_now();
@@ -1685,28 +1683,7 @@ impl LiveFileProducer {
         if !self.pending.is_empty() {
             self.pending_publication = Some(publication);
         }
-        let mut second_pushed = 0usize;
-        let mut second_saturated = false;
-        if !self.pending.is_empty() {
-            let second_push_started = Instant::now();
-            while let Some(event) = self.pending.front().cloned() {
-                if !push(event) {
-                    second_saturated = true;
-                    break;
-                }
-                let admitted = self.pending.pop_front().expect("pending front exists");
-                self.record_admitted(session, &admitted.event, sample_rate, &mut schedule_now);
-                if self.pending.is_empty() {
-                    self.pending_publication = None;
-                }
-                second_pushed += 1;
-            }
-            session.record_producer_ring_push(
-                second_push_started.elapsed(),
-                second_pushed,
-                second_saturated,
-            );
-        }
+        let _ = self.drain_pending_ring(session, sample_rate, &mut schedule_now, &mut push);
         self.enforce_backlog_cap(session);
         self.query_tail_window.record(tail_started.elapsed());
         Ok(true)
@@ -1999,24 +1976,8 @@ impl LiveFileProducer {
             });
         }
 
-        let mut pushed = 0usize;
-        let mut backpressured = false;
-        if !self.pending.is_empty() {
-            let first_push_started = Instant::now();
-            while let Some(event) = self.pending.front().cloned() {
-                if !push(event) {
-                    backpressured = true;
-                    break;
-                }
-                let admitted = self.pending.pop_front().expect("pending front exists");
-                self.record_admitted(session, &admitted.event, sample_rate, &mut schedule_now);
-                if self.pending.is_empty() {
-                    self.pending_publication = None;
-                }
-                pushed += 1;
-            }
-            session.record_producer_ring_push(first_push_started.elapsed(), pushed, backpressured);
-        }
+        let (mut pushed, mut backpressured) =
+            self.drain_pending_ring(session, sample_rate, &mut schedule_now, &mut push);
 
         let mut scheduled = 0usize;
         let mut reported_cutover = false;
@@ -2817,27 +2778,10 @@ impl LiveFileProducer {
             if confirmation.is_some() {
                 self.report_backlog_drop(session, scheduled.saturating_sub(room));
             }
-            let pushed_before = pushed;
-            if !self.pending.is_empty() {
-                let second_push_started = Instant::now();
-                while let Some(event) = self.pending.front().cloned() {
-                    if !push(event) {
-                        backpressured = true;
-                        break;
-                    }
-                    let admitted = self.pending.pop_front().expect("pending front exists");
-                    self.record_admitted(session, &admitted.event, sample_rate, &mut schedule_now);
-                    if self.pending.is_empty() {
-                        self.pending_publication = None;
-                    }
-                    pushed += 1;
-                }
-                session.record_producer_ring_push(
-                    second_push_started.elapsed(),
-                    pushed.saturating_sub(pushed_before),
-                    backpressured,
-                );
-            }
+            let (second_pushed, second_backpressured) =
+                self.drain_pending_ring(session, sample_rate, &mut schedule_now, &mut push);
+            pushed += second_pushed;
+            backpressured |= second_backpressured;
             if confirmation.is_none() {
                 self.enforce_backlog_cap(session);
             }

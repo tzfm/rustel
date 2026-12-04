@@ -257,6 +257,403 @@ fn chain_reverb_of<'a>(
     room.reverb.is_some().then_some(&mut room.reverb_send)
 }
 
+/// Arm every pending duck whose 10 ms hold point `arm_through` reaches, in
+/// arm-frame order and (within one frame) admission order so the last trigger
+/// armed owns the orbit's dip.
+#[inline]
+fn arm_pending_ducks(
+    pending_ducks: &mut Vec<PendingDuck>,
+    ducks: &mut [OrbitDuck],
+    sub_first: u64,
+    arm_through: u64,
+    sample_rate: u32,
+) {
+    if pending_ducks.is_empty() {
+        return;
+    }
+    loop {
+        let mut next: Option<usize> = None;
+        for (index, pending) in pending_ducks.iter().enumerate() {
+            if pending.arm_frame < arm_through
+                && next.is_none_or(|best| pending.arm_frame < pending_ducks[best].arm_frame)
+            {
+                next = Some(index);
+            }
+        }
+        let Some(index) = next else { break };
+        // An order-preserving remove keeps the queue in admission order; it
+        // shifts within capacity and never allocates.
+        let pending = pending_ducks.remove(index);
+        for target in pending.controls.targets.iter().flatten() {
+            let orbit = usize::from(target.orbit);
+            if orbit < MAX_ORBITS {
+                ducks[orbit].trigger(pending.onset_frame, sub_first, sample_rate, *target);
+            }
+        }
+    }
+}
+
+/// Zero active orbit audio blocks and reverb send slices for `sub_len` frames.
+#[inline]
+fn clear_orbit_slices(
+    blocks: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
+    sends: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
+    active_blocks: u16,
+    active_sends: u16,
+    sub_len: usize,
+) {
+    let mut mask = active_blocks;
+    while mask != 0 {
+        let orbit = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        blocks[orbit][0][..sub_len].fill(0.0);
+        blocks[orbit][1][..sub_len].fill(0.0);
+    }
+    let mut smask = active_sends;
+    while smask != 0 {
+        let orbit = smask.trailing_zeros() as usize;
+        smask &= smask - 1;
+        sends[orbit][0][..sub_len].fill(0.0);
+        sends[orbit][1][..sub_len].fill(0.0);
+    }
+}
+
+/// Process active orbit delay and reverb returns into `blocks` in orbit order.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn run_orbit_delay_reverb(
+    blocks: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
+    sends: &[[[f32; crate::reverb::REVERB_BLOCK]; 2]],
+    orbit_delays: &mut [OrbitDelay],
+    reverbs: &mut [Option<Box<crate::reverb::OrbitReverb>>],
+    active_delay_mask: u16,
+    active_reverb_mask: u16,
+    sub_len: usize,
+    sample_rate: u32,
+) {
+    let mut dmask = active_delay_mask;
+    while dmask != 0 {
+        let orbit = dmask.trailing_zeros() as usize;
+        dmask &= dmask - 1;
+        let bus = &mut orbit_delays[orbit];
+        if !bus.active {
+            continue;
+        }
+        let (left, right) = blocks[orbit].split_at_mut(1);
+        bus.run_block(
+            &mut left[0][..sub_len],
+            &mut right[0][..sub_len],
+            sample_rate,
+        );
+    }
+    let mut rmask = active_reverb_mask;
+    while rmask != 0 {
+        let orbit = rmask.trailing_zeros() as usize;
+        rmask &= rmask - 1;
+        if let Some(reverb) = &mut reverbs[orbit] {
+            let (send, block) = (&sends[orbit], &mut blocks[orbit]);
+            let (left, right) = block.split_at_mut(1);
+            reverb.process_block(
+                &send[0][..sub_len],
+                &send[1][..sub_len],
+                &mut left[0][..sub_len],
+                &mut right[0][..sub_len],
+            );
+        }
+    }
+}
+
+/// Apply per-orbit DJF, channel routing, ducking, orbit gain, peak tracking,
+/// stems tapping, multi-pair routing, and interleave into `out`.
+///
+/// Preserves bit-identical IEEE-754 rounding and `-0.0` normalization for both
+/// the plain fast path and the general path.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn mix_orbits_to_output(
+    blocks: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
+    djfs: &mut [DjfState],
+    ducks: &[OrbitDuck],
+    orbit_channels: &[Option<[u8; 2]>],
+    orbit_pairs: [u8; MAX_ORBITS],
+    orbit_gains: [f32; MAX_ORBITS],
+    orbit_peaks: &mut [f32; MAX_ORBITS],
+    orbit_mix: &mut [f32],
+    mut stems: Option<&mut Stems>,
+    seed: Option<&[[f32; crate::reverb::REVERB_BLOCK]; 2]>,
+    active_blocks: u16,
+    routing: bool,
+    allow_single_orbit_fast: bool,
+    skip_silent_orbits: bool,
+    sub_first: u64,
+    block_offset: usize,
+    sub_start: usize,
+    sub_len: usize,
+    sr: f64,
+    out: &mut [f32],
+) {
+    if allow_single_orbit_fast && seed.is_none() {
+        if active_blocks == 0 {
+            out[sub_start * 2..(sub_start + sub_len) * 2].fill(0.0);
+            return;
+        }
+        if active_blocks.count_ones() == 1 && !routing && stems.is_none() {
+            let orbit = active_blocks.trailing_zeros() as usize;
+            let block = &mut blocks[orbit];
+            let djf = &mut djfs[orbit];
+            if djf.active {
+                for i in 0..sub_len {
+                    block[0][i] = djf.process(0, block[0][i], sr);
+                    block[1][i] = djf.process(1, block[1][i], sr);
+                }
+            }
+            let bl_slice = &block[0][..sub_len];
+            let br_slice = &block[1][..sub_len];
+            let ch_map = orbit_channels[orbit];
+            let orbit_gain = orbit_gains[orbit];
+            let mut peak = orbit_peaks[orbit];
+            if ch_map.is_none_or(|ch| ch == [1, 2]) && !ducks[orbit].is_active() {
+                interleave_orbit_unity(
+                    bl_slice,
+                    br_slice,
+                    orbit_gain,
+                    &mut out[sub_start * 2..(sub_start + sub_len) * 2],
+                    &mut peak,
+                );
+            } else {
+                let mut duck_buf = [1.0f32; crate::reverb::REVERB_BLOCK];
+                let duck_unity = ducks[orbit].fill_gains(sub_first, &mut duck_buf[..sub_len]);
+                if ch_map.is_none_or(|ch| ch == [1, 2]) && duck_unity {
+                    interleave_orbit_unity(
+                        bl_slice,
+                        br_slice,
+                        orbit_gain,
+                        &mut out[sub_start * 2..(sub_start + sub_len) * 2],
+                        &mut peak,
+                    );
+                } else {
+                    for i in 0..sub_len {
+                        let (bl, br) =
+                            ScalarBackend::route_channels(ch_map, bl_slice[i], br_slice[i]);
+                        let gain = if duck_unity {
+                            orbit_gain
+                        } else {
+                            duck_buf[i] * orbit_gain
+                        };
+                        let raw_l = bl * gain;
+                        let raw_r = br * gain;
+                        let ol = if raw_l.is_finite() { raw_l + 0.0 } else { 0.0 };
+                        let or = if raw_r.is_finite() { raw_r + 0.0 } else { 0.0 };
+                        peak = peak.max(ol.abs().max(or.abs()));
+                        let frame = sub_start + i;
+                        out[frame * 2] = ol;
+                        out[frame * 2 + 1] = or;
+                    }
+                }
+            }
+            orbit_peaks[orbit] = peak;
+            return;
+        }
+    }
+
+    let mut out_l = [0.0f32; crate::reverb::REVERB_BLOCK];
+    let mut out_r = [0.0f32; crate::reverb::REVERB_BLOCK];
+    if let Some(seed) = seed {
+        out_l[..sub_len].copy_from_slice(&seed[0][..sub_len]);
+        out_r[..sub_len].copy_from_slice(&seed[1][..sub_len]);
+    }
+    let mut duck_buf = [1.0f32; crate::reverb::REVERB_BLOCK];
+    let mut mix_mask = active_blocks;
+    while mix_mask != 0 {
+        let orbit = mix_mask.trailing_zeros() as usize;
+        mix_mask &= mix_mask - 1;
+        let block = &mut blocks[orbit];
+        let djf = &mut djfs[orbit];
+        if djf.active {
+            // The filter keeps processing zeros, so its state rings out - run
+            // it even on silent frames.
+            for i in 0..sub_len {
+                block[0][i] = djf.process(0, block[0][i], sr);
+                block[1][i] = djf.process(1, block[1][i], sr);
+            }
+        }
+        let bl_slice = &block[0][..sub_len];
+        let br_slice = &block[1][..sub_len];
+        if skip_silent_orbits
+            && !bl_slice
+                .iter()
+                .zip(br_slice.iter())
+                .any(|(&l, &r)| l != 0.0 || r != 0.0)
+        {
+            continue;
+        }
+        // The whole orbit - dry and sends alike - lands on the outputs its
+        // FIRST voice keyed; see `orbit_channels`.
+        let ch_map = orbit_channels[orbit];
+        let orbit_gain = orbit_gains[orbit];
+        let duck_unity = ducks[orbit].fill_gains(sub_first, &mut duck_buf[..sub_len]);
+        let routed_away = routing && orbit_pairs[orbit] != 0;
+        let mut peak = orbit_peaks[orbit];
+        if ch_map.is_none_or(|ch| ch == [1, 2]) && duck_unity && stems.is_none() && !routed_away {
+            for i in 0..sub_len {
+                let raw_l = bl_slice[i] * orbit_gain;
+                let raw_r = br_slice[i] * orbit_gain;
+                let ol = if raw_l.is_finite() { raw_l } else { 0.0 };
+                let or = if raw_r.is_finite() { raw_r } else { 0.0 };
+                peak = peak.max(ol.abs().max(or.abs()));
+                out_l[i] += ol;
+                out_r[i] += or;
+            }
+        } else {
+            for i in 0..sub_len {
+                let (bl, br) = (bl_slice[i], br_slice[i]);
+                if bl == 0.0 && br == 0.0 {
+                    continue;
+                }
+                let (bl, br) = ScalarBackend::route_channels(ch_map, bl, br);
+                let gain = if duck_unity {
+                    orbit_gain
+                } else {
+                    duck_buf[i] * orbit_gain
+                };
+                // A voice pushed past the `f32` range is silence on both sides
+                // of the mix, not a `NaN` on one channel and full scale on the
+                // other.
+                let raw_l = bl * gain;
+                let raw_r = br * gain;
+                let ol = if raw_l.is_finite() { raw_l } else { 0.0 };
+                let or = if raw_r.is_finite() { raw_r } else { 0.0 };
+                peak = peak.max(ol.abs().max(or.abs()));
+                if let Some(stems) = stems.as_deref_mut() {
+                    stems.tap(orbit, block_offset + sub_start + i, ol, or);
+                }
+                if routed_away {
+                    let capture_frame = block_offset + sub_start + i;
+                    if capture_frame < ORBIT_MIX_FRAMES {
+                        let at = (orbit * ORBIT_MIX_FRAMES + capture_frame) * 2;
+                        orbit_mix[at] = ol;
+                        orbit_mix[at + 1] = or;
+                    }
+                    continue;
+                }
+                out_l[i] += ol;
+                out_r[i] += or;
+            }
+        }
+        orbit_peaks[orbit] = peak;
+    }
+    for i in 0..sub_len {
+        let frame = sub_start + i;
+        out[frame * 2] = out_l[i];
+        out[frame * 2 + 1] = out_r[i];
+    }
+}
+
+/// Route one voice's post-limiter stereo/panned frame (`raw` before `send_gain`,
+/// `send_sig` after `send_gain`) into delay/reverb sends, bus tap, dry mix, and
+/// visual capture slots with bit-exact left-to-right float parenthesization.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn route_voice_frame(
+    v: &Voice,
+    mod_adds: &ModAdds,
+    raw: (f32, f32),
+    send_sig: (f32, f32),
+    send_gain: f32,
+    i: usize,
+    send_frame: u64,
+    block_offset: usize,
+    sub_start: usize,
+    visual_capture_generation_floor: u64,
+    visual_capture_mask: u64,
+    chain_rooms: &mut [Option<Box<ChainRoom>>],
+    mut lines: Option<&mut SendLines>,
+    orbit_delays: &mut [OrbitDelay],
+    sends: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
+    bus_now: &mut [[f32; 2]],
+    piano_mix: &mut [[f32; crate::reverb::REVERB_BLOCK]; 2],
+    insert_blocks: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
+    blocks: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
+    visual_blocks: &mut [[f32; UI_VISUAL_MIX_FRAMES * 2]],
+) {
+    let delay_wet = (v.delay_wet + mod_adds.delay_send).max(0.0);
+    if delay_wet > 0.0 && v.delay_wet > 0.0 {
+        // The room of the chain takes the send in front of the effects, with no
+        // post gain: the chain applies it after them.
+        if let Some(line) = chain_delay_of(chain_rooms, v) {
+            line.block.input[0][i] += raw.0 * delay_wet;
+            line.block.input[1][i] += raw.1 * delay_wet;
+        } else {
+            let send = [send_sig.0 * delay_wet, send_sig.1 * delay_wet];
+            match lines.as_deref_mut() {
+                Some(lines) => {
+                    lines.add(v.orbit, DELAY_SEND, send_frame, send);
+                }
+                None => {
+                    let bus = &mut orbit_delays[v.orbit];
+                    if bus.active {
+                        bus.block.input[0][i] += send[0];
+                        bus.block.input[1][i] += send[1];
+                    }
+                }
+            }
+        }
+    }
+    let reverb_wet = (v.reverb_wet + mod_adds.room_send).max(0.0);
+    if reverb_wet > 0.0 && v.reverb_wet > 0.0 {
+        if let Some(room) = chain_reverb_of(chain_rooms, v) {
+            room[0][i] += raw.0 * reverb_wet;
+            room[1][i] += raw.1 * reverb_wet;
+        } else {
+            let send = [send_sig.0 * reverb_wet, send_sig.1 * reverb_wet];
+            match lines {
+                Some(lines) => {
+                    lines.add(v.orbit, REVERB_SEND, send_frame, send);
+                }
+                None => {
+                    sends[v.orbit][0][i] += send[0];
+                    sends[v.orbit][1][i] += send[1];
+                }
+            }
+        }
+    }
+    // `effectSend(post, busNode, busgain)` taps the voice BEFORE its dry gain,
+    // so a `.dry(0)` sender is still heard by whatever modulates off its bus.
+    if let Some(bus) = v.controls.bus {
+        let send = v.controls.busgain;
+        let slot = &mut bus_now[usize::from(bus)];
+        slot[0] += send_sig.0 * send;
+        slot[1] += send_sig.1 * send;
+    }
+    let dry = v.dry_gain + mod_adds.dry;
+    let (left, right) = (raw.0 * dry, raw.1 * dry);
+    let mix = if v.piano {
+        piano_mix
+    } else if let Some(bus) = v.route.through_bus() {
+        &mut insert_blocks[bus]
+    } else {
+        &mut blocks[v.orbit]
+    };
+    mix[0][i] += left;
+    mix[1][i] += right;
+    let mut slots = if v.generation >= visual_capture_generation_floor {
+        v.ui_visuals & visual_capture_mask
+    } else {
+        0
+    };
+    while slots != 0 {
+        let slot = slots.trailing_zeros() as usize;
+        let at = (block_offset + sub_start + i) * 2;
+        if let Some(block) = visual_blocks.get_mut(slot)
+            && at + 1 < block.len()
+        {
+            block[at] += left * send_gain;
+            block[at + 1] += right * send_gain;
+        }
+        slots &= slots - 1;
+    }
+}
+
 /// Runs the room of the chain on `bus` for the sub-block of `frames`, once,
 /// when the chain has an output, and adds the room to `block`, the input of
 /// its effects: see [`ChainRoom::run`]. `run` marks each chain whose room
@@ -4645,55 +5042,20 @@ impl ScalarBackend {
             let mut sub_start = 0usize;
             while sub_start < frames {
                 let sub_len = (frames - sub_start).min(crate::reverb::REVERB_BLOCK);
-                let mut mask = active_blocks;
-                while mask != 0 {
-                    let orbit = mask.trailing_zeros() as usize;
-                    mask &= mask - 1;
-                    blocks[orbit][0][..sub_len].fill(0.0);
-                    blocks[orbit][1][..sub_len].fill(0.0);
-                }
-                let mut smask = active_sends;
-                while smask != 0 {
-                    let orbit = smask.trailing_zeros() as usize;
-                    smask &= smask - 1;
-                    sends[orbit][0][..sub_len].fill(0.0);
-                    sends[orbit][1][..sub_len].fill(0.0);
-                }
+                clear_orbit_slices(blocks, sends, active_blocks, active_sends, sub_len);
                 let mut dmask = active_delay_mask;
                 while dmask != 0 {
                     let orbit = dmask.trailing_zeros() as usize;
                     dmask &= dmask - 1;
-                    let bus = &mut orbit_delays[orbit];
-                    bus.block.clear(sub_len);
+                    orbit_delays[orbit].block.clear(sub_len);
                 }
-                if !pending_ducks.is_empty() {
-                    let arm_through = start + (sub_start + sub_len) as u64;
-                    loop {
-                        let mut next: Option<usize> = None;
-                        for (index, pending) in pending_ducks.iter().enumerate() {
-                            if pending.arm_frame < arm_through
-                                && next.is_none_or(|best| {
-                                    pending.arm_frame < pending_ducks[best].arm_frame
-                                })
-                            {
-                                next = Some(index);
-                            }
-                        }
-                        let Some(index) = next else { break };
-                        let pending = pending_ducks.remove(index);
-                        for target in pending.controls.targets.iter().flatten() {
-                            let orbit = usize::from(target.orbit);
-                            if orbit < MAX_ORBITS {
-                                ducks[orbit].trigger(
-                                    pending.onset_frame,
-                                    start + sub_start as u64,
-                                    sample_rate,
-                                    *target,
-                                );
-                            }
-                        }
-                    }
-                }
+                arm_pending_ducks(
+                    pending_ducks,
+                    ducks,
+                    start + sub_start as u64,
+                    start + (sub_start + sub_len) as u64,
+                    sample_rate,
+                );
                 render_plain_voice_slice(
                     &mut self.voices,
                     bank,
@@ -4721,170 +5083,38 @@ impl ScalarBackend {
                         }
                     }
                 }
-                let mut dmask = active_delay_mask;
-                while dmask != 0 {
-                    let orbit = dmask.trailing_zeros() as usize;
-                    dmask &= dmask - 1;
-                    let (left, right) = blocks[orbit].split_at_mut(1);
-                    orbit_delays[orbit].run_block(
-                        &mut left[0][..sub_len],
-                        &mut right[0][..sub_len],
-                        self.sample_rate,
-                    );
-                }
-                let mut rmask = active_reverb_mask;
-                while rmask != 0 {
-                    let orbit = rmask.trailing_zeros() as usize;
-                    rmask &= rmask - 1;
-                    if let Some(reverb) = &mut reverbs[orbit] {
-                        let (send, block) = (&sends[orbit], &mut blocks[orbit]);
-                        let (left, right) = block.split_at_mut(1);
-                        reverb.process_block(
-                            &send[0][..sub_len],
-                            &send[1][..sub_len],
-                            &mut left[0][..sub_len],
-                            &mut right[0][..sub_len],
-                        );
-                    }
-                }
-                let sub_first = start + sub_start as u64;
-                if active_blocks == 0 {
-                    out[sub_start * 2..(sub_start + sub_len) * 2].fill(0.0);
-                } else if active_blocks.count_ones() == 1 && !routing && stems.is_none() {
-                    let orbit = active_blocks.trailing_zeros() as usize;
-                    let block = &mut blocks[orbit];
-                    let djf = &mut djfs[orbit];
-                    if djf.active {
-                        for i in 0..sub_len {
-                            block[0][i] = djf.process(0, block[0][i], sr);
-                            block[1][i] = djf.process(1, block[1][i], sr);
-                        }
-                    }
-                    let bl_slice = &block[0][..sub_len];
-                    let br_slice = &block[1][..sub_len];
-                    let ch_map = self.orbit_channels[orbit];
-                    let orbit_gain = orbit_gains[orbit];
-                    let mut peak = orbit_peaks[orbit];
-                    if ch_map.is_none_or(|ch| ch == [1, 2]) && !ducks[orbit].is_active() {
-                        interleave_orbit_unity(
-                            bl_slice,
-                            br_slice,
-                            orbit_gain,
-                            &mut out[sub_start * 2..(sub_start + sub_len) * 2],
-                            &mut peak,
-                        );
-                    } else {
-                        let mut duck_buf = [1.0f32; crate::reverb::REVERB_BLOCK];
-                        let duck_unity =
-                            ducks[orbit].fill_gains(sub_first, &mut duck_buf[..sub_len]);
-                        if ch_map.is_none_or(|ch| ch == [1, 2]) && duck_unity {
-                            interleave_orbit_unity(
-                                bl_slice,
-                                br_slice,
-                                orbit_gain,
-                                &mut out[sub_start * 2..(sub_start + sub_len) * 2],
-                                &mut peak,
-                            );
-                        } else {
-                            for i in 0..sub_len {
-                                let (bl, br) =
-                                    Self::route_channels(ch_map, bl_slice[i], br_slice[i]);
-                                let gain = if duck_unity {
-                                    orbit_gain
-                                } else {
-                                    duck_buf[i] * orbit_gain
-                                };
-                                let raw_l = bl * gain;
-                                let raw_r = br * gain;
-                                let ol = if raw_l.is_finite() { raw_l + 0.0 } else { 0.0 };
-                                let or = if raw_r.is_finite() { raw_r + 0.0 } else { 0.0 };
-                                peak = peak.max(ol.abs().max(or.abs()));
-                                let frame = sub_start + i;
-                                out[frame * 2] = ol;
-                                out[frame * 2 + 1] = or;
-                            }
-                        }
-                    }
-                    orbit_peaks[orbit] = peak;
-                } else {
-                    let mut out_l = [0.0f32; crate::reverb::REVERB_BLOCK];
-                    let mut out_r = [0.0f32; crate::reverb::REVERB_BLOCK];
-                    let mut duck_buf = [1.0f32; crate::reverb::REVERB_BLOCK];
-                    let mut mix_mask = active_blocks;
-                    while mix_mask != 0 {
-                        let orbit = mix_mask.trailing_zeros() as usize;
-                        mix_mask &= mix_mask - 1;
-                        let block = &mut blocks[orbit];
-                        let djf = &mut djfs[orbit];
-                        if djf.active {
-                            for i in 0..sub_len {
-                                block[0][i] = djf.process(0, block[0][i], sr);
-                                block[1][i] = djf.process(1, block[1][i], sr);
-                            }
-                        }
-                        let bl_slice = &block[0][..sub_len];
-                        let br_slice = &block[1][..sub_len];
-                        let ch_map = self.orbit_channels[orbit];
-                        let orbit_gain = orbit_gains[orbit];
-                        let duck_unity =
-                            ducks[orbit].fill_gains(sub_first, &mut duck_buf[..sub_len]);
-                        let routed_away = routing && orbit_pairs[orbit] != 0;
-                        let mut peak = orbit_peaks[orbit];
-                        if ch_map.is_none_or(|ch| ch == [1, 2])
-                            && duck_unity
-                            && stems.is_none()
-                            && !routed_away
-                        {
-                            for i in 0..sub_len {
-                                let raw_l = bl_slice[i] * orbit_gain;
-                                let raw_r = br_slice[i] * orbit_gain;
-                                let ol = if raw_l.is_finite() { raw_l } else { 0.0 };
-                                let or = if raw_r.is_finite() { raw_r } else { 0.0 };
-                                peak = peak.max(ol.abs().max(or.abs()));
-                                out_l[i] += ol;
-                                out_r[i] += or;
-                            }
-                        } else {
-                            for i in 0..sub_len {
-                                let (bl, br) = (bl_slice[i], br_slice[i]);
-                                if bl == 0.0 && br == 0.0 {
-                                    continue;
-                                }
-                                let (bl, br) = Self::route_channels(ch_map, bl, br);
-                                let gain = if duck_unity {
-                                    orbit_gain
-                                } else {
-                                    duck_buf[i] * orbit_gain
-                                };
-                                let raw_l = bl * gain;
-                                let raw_r = br * gain;
-                                let ol = if raw_l.is_finite() { raw_l } else { 0.0 };
-                                let or = if raw_r.is_finite() { raw_r } else { 0.0 };
-                                peak = peak.max(ol.abs().max(or.abs()));
-                                if let Some(stems) = stems.as_deref_mut() {
-                                    stems.tap(orbit, block_offset + sub_start + i, ol, or);
-                                }
-                                if routed_away {
-                                    let capture_frame = block_offset + sub_start + i;
-                                    if capture_frame < ORBIT_MIX_FRAMES {
-                                        let at = (orbit * ORBIT_MIX_FRAMES + capture_frame) * 2;
-                                        orbit_mix[at] = ol;
-                                        orbit_mix[at + 1] = or;
-                                    }
-                                    continue;
-                                }
-                                out_l[i] += ol;
-                                out_r[i] += or;
-                            }
-                        }
-                        orbit_peaks[orbit] = peak;
-                    }
-                    for i in 0..sub_len {
-                        let frame = sub_start + i;
-                        out[frame * 2] = out_l[i];
-                        out[frame * 2 + 1] = out_r[i];
-                    }
-                }
+                run_orbit_delay_reverb(
+                    blocks,
+                    sends,
+                    orbit_delays,
+                    reverbs,
+                    active_delay_mask,
+                    active_reverb_mask,
+                    sub_len,
+                    self.sample_rate,
+                );
+                mix_orbits_to_output(
+                    blocks,
+                    djfs,
+                    ducks,
+                    &self.orbit_channels,
+                    orbit_pairs,
+                    orbit_gains,
+                    orbit_peaks,
+                    orbit_mix,
+                    stems.as_deref_mut(),
+                    None,
+                    active_blocks,
+                    routing,
+                    true,
+                    false,
+                    start + sub_start as u64,
+                    block_offset,
+                    sub_start,
+                    sub_len,
+                    sr,
+                    out,
+                );
                 sub_start += sub_len;
             }
         } else {
@@ -4903,20 +5133,7 @@ impl ScalarBackend {
                 // not a score orbit. Score faders, ducking, DJF and routing must
                 // neither silence it nor redirect it to another output pair.
                 let mut piano_mix = [[0.0f32; crate::reverb::REVERB_BLOCK]; 2];
-                let mut mask = active_blocks;
-                while mask != 0 {
-                    let orbit = mask.trailing_zeros() as usize;
-                    mask &= mask - 1;
-                    blocks[orbit][0][..sub_len].fill(0.0);
-                    blocks[orbit][1][..sub_len].fill(0.0);
-                }
-                let mut smask = active_sends;
-                while smask != 0 {
-                    let orbit = smask.trailing_zeros() as usize;
-                    smask &= smask - 1;
-                    sends[orbit][0][..sub_len].fill(0.0);
-                    sends[orbit][1][..sub_len].fill(0.0);
-                }
+                clear_orbit_slices(blocks, sends, active_blocks, active_sends, sub_len);
                 for bus in orbit_delays.iter_mut() {
                     if bus.active {
                         bus.block.clear(sub_len);
@@ -4949,37 +5166,13 @@ impl ScalarBackend {
                     let (left, right) = prepared_block.split_at_mut(1);
                     insert.collect(&mut left[0][..sub_len], &mut right[0][..sub_len]);
                 }
-                // Arm every duck whose 10 ms hold point this sub-block reaches,
-                // in arm order and, within one arm frame, in admission order:
-                // the last trigger armed owns the orbit's dip.
-                let arm_through = start + (sub_start + sub_len) as u64;
-                loop {
-                    let mut next: Option<usize> = None;
-                    for (index, pending) in pending_ducks.iter().enumerate() {
-                        if pending.arm_frame < arm_through
-                            && next.is_none_or(|best| {
-                                pending.arm_frame < pending_ducks[best].arm_frame
-                            })
-                        {
-                            next = Some(index);
-                        }
-                    }
-                    let Some(index) = next else { break };
-                    // An order-preserving remove keeps the queue in admission
-                    // order; it shifts within capacity and never allocates.
-                    let pending = pending_ducks.remove(index);
-                    for target in pending.controls.targets.iter().flatten() {
-                        let orbit = usize::from(target.orbit);
-                        if orbit < MAX_ORBITS {
-                            ducks[orbit].trigger(
-                                pending.onset_frame,
-                                start + sub_start as u64,
-                                sample_rate,
-                                *target,
-                            );
-                        }
-                    }
-                }
+                arm_pending_ducks(
+                    pending_ducks,
+                    ducks,
+                    start + sub_start as u64,
+                    start + (sub_start + sub_len) as u64,
+                    sample_rate,
+                );
                 let insert_idle_limit = sample_rate.saturating_mul(INSERT_IDLE_SECONDS);
                 let effect_slots = crate::insert::EFFECT_CHAIN * crate::insert::MAX_INSERT_BUSES;
                 let (effects, instruments) = inserts.split_at_mut(effect_slots);
@@ -6474,7 +6667,7 @@ impl ScalarBackend {
                                 // A voice through effects with latency sends on the frame
                                 // of its output: its sends wait in the send lines for its
                                 // output lead. Else they go at once.
-                                let mut lines = send_lines
+                                let lines = send_lines
                                     .as_deref_mut()
                                     .filter(|lines| v.lead > 0 && v.lead <= lines.reach());
                                 let send_frame = abs + u64::from(v.lead);
@@ -6584,95 +6777,29 @@ impl ScalarBackend {
                                         right = r;
                                     }
                                     let send_gain = if post_insert { post_gain } else { 1.0 };
-                                    let (send_left, send_right) =
-                                        (left * send_gain, right * send_gain);
-                                    let delay_wet = (v.delay_wet + mod_adds.delay_send).max(0.0);
-                                    if delay_wet > 0.0 && v.delay_wet > 0.0 {
-                                        // The room of the chain takes the send in
-                                        // front of the effects, with no post gain:
-                                        // the chain applies it after them.
-                                        if let Some(line) = chain_delay_of(chain_rooms, v) {
-                                            line.block.input[0][i] += left * delay_wet;
-                                            line.block.input[1][i] += right * delay_wet;
-                                        } else {
-                                            let send =
-                                                [send_left * delay_wet, send_right * delay_wet];
-                                            match lines.as_deref_mut() {
-                                                Some(lines) => {
-                                                    lines
-                                                        .add(v.orbit, DELAY_SEND, send_frame, send);
-                                                }
-                                                None => {
-                                                    let bus = &mut orbit_delays[v.orbit];
-                                                    if bus.active {
-                                                        bus.block.input[0][i] += send[0];
-                                                        bus.block.input[1][i] += send[1];
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    let reverb_wet = (v.reverb_wet + mod_adds.room_send).max(0.0);
-                                    if reverb_wet > 0.0 && v.reverb_wet > 0.0 {
-                                        if let Some(room) = chain_reverb_of(chain_rooms, v) {
-                                            room[0][i] += left * reverb_wet;
-                                            room[1][i] += right * reverb_wet;
-                                        } else {
-                                            let send =
-                                                [send_left * reverb_wet, send_right * reverb_wet];
-                                            match lines {
-                                                Some(lines) => {
-                                                    lines.add(
-                                                        v.orbit,
-                                                        REVERB_SEND,
-                                                        send_frame,
-                                                        send,
-                                                    );
-                                                }
-                                                None => {
-                                                    sends[v.orbit][0][i] += send[0];
-                                                    sends[v.orbit][1][i] += send[1];
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // `effectSend(post, busNode, busgain)` taps the voice
-                                    // BEFORE its dry gain, so a `.dry(0)` sender is still
-                                    // heard by whatever modulates off its bus.
-                                    if let Some(bus) = v.controls.bus {
-                                        let send = v.controls.busgain;
-                                        let slot = &mut bus_now[usize::from(bus)];
-                                        slot[0] += send_left * send;
-                                        slot[1] += send_right * send;
-                                    }
-                                    let dry = v.dry_gain + mod_adds.dry;
-                                    let (left, right) = (left * dry, right * dry);
-                                    let mix = if v.piano {
-                                        &mut piano_mix
-                                    } else if let Some(bus) = v.route.through_bus() {
-                                        &mut insert_blocks[bus]
-                                    } else {
-                                        &mut blocks[v.orbit]
-                                    };
-                                    mix[0][i] += left;
-                                    mix[1][i] += right;
-                                    let mut slots =
-                                        if v.generation >= visual_capture_generation_floor {
-                                            v.ui_visuals & visual_capture_mask
-                                        } else {
-                                            0
-                                        };
-                                    while slots != 0 {
-                                        let slot = slots.trailing_zeros() as usize;
-                                        let at = (block_offset + sub_start + i) * 2;
-                                        if let Some(block) = visual_blocks.get_mut(slot)
-                                            && at + 1 < block.len()
-                                        {
-                                            block[at] += left * send_gain;
-                                            block[at + 1] += right * send_gain;
-                                        }
-                                        slots &= slots - 1;
-                                    }
+                                    let send_sig = (left * send_gain, right * send_gain);
+                                    route_voice_frame(
+                                        v,
+                                        mod_adds,
+                                        (left, right),
+                                        send_sig,
+                                        send_gain,
+                                        i,
+                                        send_frame,
+                                        block_offset,
+                                        sub_start,
+                                        visual_capture_generation_floor,
+                                        visual_capture_mask,
+                                        chain_rooms,
+                                        lines,
+                                        orbit_delays,
+                                        sends,
+                                        bus_now,
+                                        &mut piano_mix,
+                                        insert_blocks,
+                                        blocks,
+                                        visual_blocks,
+                                    );
                                 } else {
                                     let mut sample = if v.has_filters {
                                         v.filters.process_modulated(
@@ -6748,99 +6875,30 @@ impl ScalarBackend {
                                     }
                                     let send_gain = if post_insert { post_gain } else { 1.0 };
                                     let send_sample = sample * send_gain;
-                                    // The delay send taps after the chain's panner and
+                                    // The sends tap after the chain's panner and
                                     // post-gain, so echoes keep the voice's stereo image.
-                                    let delay_wet = (v.delay_wet + mod_adds.delay_send).max(0.0);
-                                    if delay_wet > 0.0 && v.delay_wet > 0.0 {
-                                        // As in the stereo branch, the room of the
-                                        // chain takes the send with no post gain.
-                                        if let Some(line) = chain_delay_of(chain_rooms, v) {
-                                            line.block.input[0][i] += sample * lg * delay_wet;
-                                            line.block.input[1][i] += sample * rg * delay_wet;
-                                        } else {
-                                            let send = [
-                                                send_sample * lg * delay_wet,
-                                                send_sample * rg * delay_wet,
-                                            ];
-                                            match lines.as_deref_mut() {
-                                                Some(lines) => {
-                                                    lines
-                                                        .add(v.orbit, DELAY_SEND, send_frame, send);
-                                                }
-                                                None => {
-                                                    let bus = &mut orbit_delays[v.orbit];
-                                                    if bus.active {
-                                                        bus.block.input[0][i] += send[0];
-                                                        bus.block.input[1][i] += send[1];
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    let reverb_wet = (v.reverb_wet + mod_adds.room_send).max(0.0);
-                                    if reverb_wet > 0.0 && v.reverb_wet > 0.0 {
-                                        if let Some(room) = chain_reverb_of(chain_rooms, v) {
-                                            room[0][i] += sample * lg * reverb_wet;
-                                            room[1][i] += sample * rg * reverb_wet;
-                                        } else {
-                                            let send = [
-                                                send_sample * lg * reverb_wet,
-                                                send_sample * rg * reverb_wet,
-                                            ];
-                                            match lines {
-                                                Some(lines) => {
-                                                    lines.add(
-                                                        v.orbit,
-                                                        REVERB_SEND,
-                                                        send_frame,
-                                                        send,
-                                                    );
-                                                }
-                                                None => {
-                                                    sends[v.orbit][0][i] += send[0];
-                                                    sends[v.orbit][1][i] += send[1];
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // The same send as the stereo branch above. A mono
-                                    // voice is the ordinary case for `s("sine")`, so
-                                    // sending only on the stereo path left every bus empty
-                                    // while every part looked wired.
-                                    if let Some(bus) = v.controls.bus {
-                                        let send = v.controls.busgain;
-                                        let slot = &mut bus_now[usize::from(bus)];
-                                        slot[0] += send_sample * lg * send;
-                                        slot[1] += send_sample * rg * send;
-                                    }
-                                    let dry = v.dry_gain + mod_adds.dry;
-                                    let (left, right) = (sample * lg * dry, sample * rg * dry);
-                                    let mix = if v.piano {
-                                        &mut piano_mix
-                                    } else if let Some(bus) = v.route.through_bus() {
-                                        &mut insert_blocks[bus]
-                                    } else {
-                                        &mut blocks[v.orbit]
-                                    };
-                                    mix[0][i] += left;
-                                    mix[1][i] += right;
-                                    let mut slots =
-                                        if v.generation >= visual_capture_generation_floor {
-                                            v.ui_visuals & visual_capture_mask
-                                        } else {
-                                            0
-                                        };
-                                    while slots != 0 {
-                                        let slot = slots.trailing_zeros() as usize;
-                                        let at = (block_offset + sub_start + i) * 2;
-                                        if let Some(block) = visual_blocks.get_mut(slot)
-                                            && at + 1 < block.len()
-                                        {
-                                            block[at] += left * send_gain;
-                                            block[at + 1] += right * send_gain;
-                                        }
-                                        slots &= slots - 1;
-                                    }
+                                    route_voice_frame(
+                                        v,
+                                        mod_adds,
+                                        (sample * lg, sample * rg),
+                                        (send_sample * lg, send_sample * rg),
+                                        send_gain,
+                                        i,
+                                        send_frame,
+                                        block_offset,
+                                        sub_start,
+                                        visual_capture_generation_floor,
+                                        visual_capture_mask,
+                                        chain_rooms,
+                                        lines,
+                                        orbit_delays,
+                                        sends,
+                                        bus_now,
+                                        &mut piano_mix,
+                                        insert_blocks,
+                                        blocks,
+                                        visual_blocks,
+                                    );
                                 }
                                 if v.has_param_modulators && lfo_live {
                                     if abs & 127 == 0 {
@@ -7527,29 +7585,16 @@ impl ScalarBackend {
                     }
                 }
                 // Instrument sends join native sends before their returns are mixed.
-                for (bus, block) in orbit_delays.iter_mut().zip(blocks.iter_mut()) {
-                    if !bus.active {
-                        continue;
-                    }
-                    let (left, right) = block.split_at_mut(1);
-                    bus.run_block(
-                        &mut left[0][..sub_len],
-                        &mut right[0][..sub_len],
-                        self.sample_rate,
-                    );
-                }
-                for (orbit, slot) in reverbs.iter_mut().enumerate() {
-                    if let Some(reverb) = slot {
-                        let (send, block) = (&sends[orbit], &mut blocks[orbit]);
-                        let (left, right) = block.split_at_mut(1);
-                        reverb.process_block(
-                            &send[0][..sub_len],
-                            &send[1][..sub_len],
-                            &mut left[0][..sub_len],
-                            &mut right[0][..sub_len],
-                        );
-                    }
-                }
+                run_orbit_delay_reverb(
+                    blocks,
+                    sends,
+                    orbit_delays,
+                    reverbs,
+                    u16::MAX,
+                    u16::MAX,
+                    sub_len,
+                    self.sample_rate,
+                );
                 if !wait_for_dry {
                     collect_effect_chains(
                         effects,
@@ -7648,120 +7693,28 @@ impl ScalarBackend {
                     }
                     add_insert_output(&mut blocks[insert_outputs[bus]], left, right);
                 }
-                let orbit_pairs = self.orbit_pairs;
-                let orbit_gains = self.orbit_gains.0;
-                let orbit_peaks = &mut self.orbit_peaks;
-                let orbit_mix = &mut self.orbit_mix;
-                let mut stems = self.stems.as_mut();
-                let mut out_l = [0.0f32; crate::reverb::REVERB_BLOCK];
-                let mut out_r = [0.0f32; crate::reverb::REVERB_BLOCK];
-                if any_piano || has_inserts_or_lines {
-                    out_l[..sub_len].copy_from_slice(&piano_mix[0][..sub_len]);
-                    out_r[..sub_len].copy_from_slice(&piano_mix[1][..sub_len]);
-                }
-                let mut duck_buf = [1.0f32; crate::reverb::REVERB_BLOCK];
-                let sub_first = start + sub_start as u64;
-                let mut mix_mask = active_blocks;
-                while mix_mask != 0 {
-                    let orbit = mix_mask.trailing_zeros() as usize;
-                    mix_mask &= mix_mask - 1;
-                    let block = &mut blocks[orbit];
-                    let djf = &mut djfs[orbit];
-                    if djf.active {
-                        // The filter keeps processing zeros, so its state
-                        // rings out - run it even on silent frames.
-                        for i in 0..sub_len {
-                            block[0][i] = djf.process(0, block[0][i], sr);
-                            block[1][i] = djf.process(1, block[1][i], sr);
-                        }
-                    }
-                    let bl_slice = &block[0][..sub_len];
-                    let br_slice = &block[1][..sub_len];
-                    let mut nonzero = false;
-                    for (&l, &r) in bl_slice.iter().zip(br_slice.iter()) {
-                        if l != 0.0 || r != 0.0 {
-                            nonzero = true;
-                            break;
-                        }
-                    }
-                    if !nonzero {
-                        continue;
-                    }
-                    // The whole orbit - dry and sends alike - lands on the
-                    // outputs its FIRST voice keyed; see `orbit_channels`.
-                    let ch_map = self.orbit_channels[orbit];
-                    let orbit_gain = orbit_gains[orbit];
-                    let duck_unity = ducks[orbit].fill_gains(sub_first, &mut duck_buf[..sub_len]);
-                    let routed_away = routing && orbit_pairs[orbit] != 0;
-                    let mut peak = orbit_peaks[orbit];
-                    if ch_map.is_none_or(|ch| ch == [1, 2])
-                        && duck_unity
-                        && stems.is_none()
-                        && !routed_away
-                    {
-                        for i in 0..sub_len {
-                            let raw_l = bl_slice[i] * orbit_gain;
-                            let raw_r = br_slice[i] * orbit_gain;
-                            let ol = if raw_l.is_finite() { raw_l } else { 0.0 };
-                            let or = if raw_r.is_finite() { raw_r } else { 0.0 };
-                            peak = peak.max(ol.abs().max(or.abs()));
-                            out_l[i] += ol;
-                            out_r[i] += or;
-                        }
-                    } else {
-                        for i in 0..sub_len {
-                            let (bl, br) = (bl_slice[i], br_slice[i]);
-                            if bl == 0.0 && br == 0.0 {
-                                continue;
-                            }
-                            let (bl, br) = Self::route_channels(ch_map, bl, br);
-                            let gain = if duck_unity {
-                                orbit_gain
-                            } else {
-                                duck_buf[i] * orbit_gain
-                            };
-                            // A voice pushed past the `f32` range is silence on both
-                            // sides of the mix, not a `NaN` on one channel and
-                            // full scale on the other.
-                            let silent_unless_finite =
-                                |sample: f32| if sample.is_finite() { sample } else { 0.0 };
-                            let (ol, or) = (
-                                silent_unless_finite(bl * gain),
-                                silent_unless_finite(br * gain),
-                            );
-                            peak = peak.max(ol.abs().max(or.abs()));
-                            // A stems render taps every orbit here: after its delay,
-                            // reverb, DJF, channel map, duck and fader, before the
-                            // pair it is routed to decides where it goes. Offline
-                            // renders route nothing away, so the taps sum to the
-                            // pre-limiter main mix - the only voice the main pair
-                            // seeds beyond them is the live keyboard's, which no
-                            // score can reach.
-                            if let Some(stems) = stems.as_deref_mut() {
-                                stems.tap(orbit, block_offset + sub_start + i, ol, or);
-                            }
-                            // An orbit routed to another pair is kept apart for the
-                            // device to place; the main pair sums the rest.
-                            if routed_away {
-                                let capture_frame = block_offset + sub_start + i;
-                                if capture_frame < ORBIT_MIX_FRAMES {
-                                    let at = (orbit * ORBIT_MIX_FRAMES + capture_frame) * 2;
-                                    orbit_mix[at] = ol;
-                                    orbit_mix[at + 1] = or;
-                                }
-                                continue;
-                            }
-                            out_l[i] += ol;
-                            out_r[i] += or;
-                        }
-                    }
-                    orbit_peaks[orbit] = peak;
-                }
-                for i in 0..sub_len {
-                    let frame = sub_start + i;
-                    out[frame * 2] = out_l[i];
-                    out[frame * 2 + 1] = out_r[i];
-                }
+                mix_orbits_to_output(
+                    blocks,
+                    djfs,
+                    ducks,
+                    &self.orbit_channels,
+                    self.orbit_pairs,
+                    self.orbit_gains.0,
+                    &mut self.orbit_peaks,
+                    &mut self.orbit_mix,
+                    self.stems.as_mut(),
+                    (any_piano || has_inserts_or_lines).then_some(&piano_mix),
+                    active_blocks,
+                    routing,
+                    false,
+                    true,
+                    start + sub_start as u64,
+                    block_offset,
+                    sub_start,
+                    sub_len,
+                    sr,
+                    out,
+                );
                 sub_start += sub_len;
             }
         }

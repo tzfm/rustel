@@ -1277,30 +1277,36 @@ impl App {
         }
     }
 
-    /// Carry out what a key on the column asked for, and repaint.
-    fn apply_panel_action(&mut self, action: PanelAction) -> Result<(), RuntimeError> {
-        // A Hydra snippet off the shelf can be a theme's sketch; a score
-        // line can only be copied.
-        #[cfg(feature = "hydra")]
-        let from_hydra_shelf = self.reference_panel.as_ref().is_some_and(|panel| {
-            panel.tab.is_snippets()
-                && panel.selected_snippet_kind() == Some(super::super::examples::Kind::Hydra)
-        });
+    #[cfg(feature = "hydra")]
+    fn apply_theme_hydra_snippet(&mut self, code: String) {
+        if let Some(editor) = self.theme_editor.as_mut() {
+            // A dirty code tab parses first so its other edits survive the
+            // take; a half-typed entry is let go.
+            editor.entry = None;
+            if editor.code_dirty_at.take().is_some() {
+                editor.parse_code();
+            }
+            editor.draft.set_hydra_code(code);
+            editor.rebuild_code();
+            let draft = editor.draft.clone();
+            self.apply_theme_draft(&draft);
+        }
+        self.set_reference_panel(None);
+        self.reference_anchor = None;
+        self.invalidate_maps();
+        self.focus_panel(PanelKind::ThemeEditor);
+        self.toast("the snippet is the theme's sketch now");
+        self.dirty_frame = true;
+    }
+
+    /// Dispatch panel actions shared identically between keyboard and click
+    /// handlers; returns `Some(action)` when the caller owns its own handling.
+    fn apply_common_panel_action(
+        &mut self,
+        action: PanelAction,
+    ) -> Result<Option<PanelAction>, RuntimeError> {
         match action {
-            PanelAction::Nothing => {}
-            PanelAction::Close => {
-                self.stop_preview();
-                self.set_reference_panel(None);
-                self.status = "reference closed".into();
-                // The column was holding the keyboard; without this the
-                // focus stays claimed by a panel that is no longer open
-                // until some other path settles it.
-                self.settle_focus();
-                self.invalidate_maps();
-            }
-            PanelAction::Insert(name) => {
-                self.confirm_reference_name(name)?;
-            }
+            PanelAction::Insert(name) => self.confirm_reference_name(name)?,
             PanelAction::Paste(code) => self.paste_snippet(code)?,
             PanelAction::Preview(sound) => self.preview_sound(&sound),
             #[cfg(feature = "hydra")]
@@ -1310,112 +1316,123 @@ impl App {
             PanelAction::PreviewChord(chord) => self.preview_chord(&chord),
             PanelAction::PreviewScale(scale) => self.preview_scale(&scale),
             PanelAction::PreviewTuning(tuning) => self.preview_tuning(&tuning),
-            PanelAction::Reveal { name, variant, url } => {
-                self.reveal_sound(&name, variant, &url);
-            }
-            PanelAction::Copy(text) => {
-                // With the theme editor open, taking a snippet off the shelf
-                // means "this is the theme's sketch" - that is what the shelf
-                // was opened for, and it needs no initHydra dressing.
-                #[cfg(feature = "hydra")]
-                if from_hydra_shelf && self.theme_editor.is_some() {
-                    if let Some(editor) = self.theme_editor.as_mut() {
-                        // A dirty code tab parses first so its other edits
-                        // survive the take; a half-typed entry is let go.
-                        editor.entry = None;
-                        if editor.code_dirty_at.take().is_some() {
-                            editor.parse_code();
-                        }
-                        editor.draft.set_hydra_code(text);
-                        editor.rebuild_code();
-                        let draft = editor.draft.clone();
-                        self.apply_theme_draft(&draft);
-                    }
+            PanelAction::Reveal { name, variant, url } => self.reveal_sound(&name, variant, &url),
+            other => return Ok(Some(other)),
+        }
+        Ok(None)
+    }
+
+    /// Carry out what a key on the column asked for, and repaint.
+    fn apply_panel_action(&mut self, action: PanelAction) -> Result<(), RuntimeError> {
+        // A Hydra snippet off the shelf can be a theme's sketch; a score
+        // line can only be copied.
+        #[cfg(feature = "hydra")]
+        let from_hydra_shelf = self.reference_panel.as_ref().is_some_and(|panel| {
+            panel.tab.is_snippets()
+                && panel.selected_snippet_kind() == Some(super::super::examples::Kind::Hydra)
+        });
+        if let Some(action) = self.apply_common_panel_action(action)? {
+            match action {
+                PanelAction::Nothing => {}
+                PanelAction::Close => {
+                    self.stop_preview();
                     self.set_reference_panel(None);
-                    self.reference_anchor = None;
+                    self.status = "reference closed".into();
+                    // The column was holding the keyboard; without this the
+                    // focus stays claimed by a panel that is no longer open
+                    // until some other path settles it.
+                    self.settle_focus();
                     self.invalidate_maps();
-                    self.focus_panel(PanelKind::ThemeEditor);
-                    self.toast("the snippet is the theme's sketch now");
-                    self.dirty_frame = true;
-                    return Ok(());
                 }
-                // A snippet is a block of code, so say "copied" rather than
-                // quoting five lines of it back. The shelf stays open: one
-                // take is rarely the end of it - the next press regenerates,
-                // or takes the drums to go with the bassline.
-                let block = text.contains('\n');
-                match self.clipboard.set_text(text.clone()) {
-                    Ok(()) => {
-                        // A sound's name is short enough to say back.
-                        if block {
-                            self.toast("copied");
-                        } else {
-                            self.toast(format!("copied {text}"));
-                        }
+                PanelAction::Copy(text) => {
+                    // With the theme editor open, taking a snippet off the shelf
+                    // means "this is the theme's sketch" - that is what the shelf
+                    // was opened for, and it needs no initHydra dressing.
+                    #[cfg(feature = "hydra")]
+                    if from_hydra_shelf && self.theme_editor.is_some() {
+                        self.apply_theme_hydra_snippet(text);
+                        return Ok(());
                     }
-                    Err(error) => self.status = format!("cannot copy: {error}"),
-                }
-            }
-            PanelAction::RenameSample { name, variant } => {
-                if let Some(library) = self.worker.library() {
-                    match library.local_sample_path(&name, variant) {
-                        Ok(path) => {
-                            let stem = path
-                                .file_stem()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
-                            self.renaming_sample = Some((name, variant, path));
-                            self.open_set_prompt(SetPrompt::RenameSample);
-                            if let Some((_, picker)) = self.set_prompt.as_mut() {
-                                picker.offer(&stem);
+                    // A snippet is a block of code, so say "copied" rather than
+                    // quoting five lines of it back. The shelf stays open: one
+                    // take is rarely the end of it - the next press regenerates,
+                    // or takes the drums to go with the bassline.
+                    let block = text.contains('\n');
+                    match self.clipboard.set_text(text.clone()) {
+                        Ok(()) => {
+                            // A sound's name is short enough to say back.
+                            if block {
+                                self.toast("copied");
+                            } else {
+                                self.toast(format!("copied {text}"));
                             }
                         }
-                        Err(error) => self.status = error,
+                        Err(error) => self.status = format!("cannot copy: {error}"),
                     }
                 }
-            }
-            PanelAction::RenameBank { name, origin } => {
-                // Only the imported layers answer to a rename - the set's
-                // own folder and a Settings source - the same rule
-                // `rename_bank` itself was written under. A pinned bank is
-                // shared vocabulary the studio ships with; aliasing it here
-                // would set an overlay `rebuild_global` never reads for a
-                // name it does not carry, which is a silent no-op dressed
-                // up as success. Say so instead of doing nothing quietly.
-                use rustel_runtime::samples::SoundOrigin;
-                match origin {
-                    SoundOrigin::Global | SoundOrigin::Set => {
-                        let scoped = (origin == SoundOrigin::Global)
-                            .then(|| {
-                                let library = self.worker.library()?;
-                                let source = library
-                                    .catalogue()
-                                    .into_iter()
-                                    .find(|entry| entry.name == name)?
-                                    .import?;
-                                let original = library.original_for_import_alias(&source, &name)?;
-                                Some((source, original))
-                            })
-                            .flatten();
-                        if let Some((source, original)) = scoped {
-                            self.renaming_bank_source = Some(source);
-                            self.renaming_bank = Some(original);
-                        } else {
-                            self.renaming_bank_source = None;
-                            self.renaming_bank = Some(name.clone());
+                PanelAction::RenameSample { name, variant } => {
+                    if let Some(library) = self.worker.library() {
+                        match library.local_sample_path(&name, variant) {
+                            Ok(path) => {
+                                let stem = path
+                                    .file_stem()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                self.renaming_sample = Some((name, variant, path));
+                                self.open_set_prompt(SetPrompt::RenameSample);
+                                if let Some((_, picker)) = self.set_prompt.as_mut() {
+                                    picker.offer(&stem);
+                                }
+                            }
+                            Err(error) => self.status = error,
                         }
-                        self.open_set_prompt(SetPrompt::RenameBank);
-                        if let Some((_, picker)) = self.set_prompt.as_mut() {
-                            picker.offer(&name);
-                        }
-                    }
-                    _ => {
-                        self.status = format!(
-                            "{name} ships with the studio - only an imported bank can be aliased"
-                        );
                     }
                 }
+                PanelAction::RenameBank { name, origin } => {
+                    // Only the imported layers answer to a rename - the set's
+                    // own folder and a Settings source - the same rule
+                    // `rename_bank` itself was written under. A pinned bank is
+                    // shared vocabulary the studio ships with; aliasing it here
+                    // would set an overlay `rebuild_global` never reads for a
+                    // name it does not carry, which is a silent no-op dressed
+                    // up as success. Say so instead of doing nothing quietly.
+                    use rustel_runtime::samples::SoundOrigin;
+                    match origin {
+                        SoundOrigin::Global | SoundOrigin::Set => {
+                            let scoped = (origin == SoundOrigin::Global)
+                                .then(|| {
+                                    let library = self.worker.library()?;
+                                    let source = library
+                                        .catalogue()
+                                        .into_iter()
+                                        .find(|entry| entry.name == name)?
+                                        .import?;
+                                    let original =
+                                        library.original_for_import_alias(&source, &name)?;
+                                    Some((source, original))
+                                })
+                                .flatten();
+                            if let Some((source, original)) = scoped {
+                                self.renaming_bank_source = Some(source);
+                                self.renaming_bank = Some(original);
+                            } else {
+                                self.renaming_bank_source = None;
+                                self.renaming_bank = Some(name.clone());
+                            }
+                            self.open_set_prompt(SetPrompt::RenameBank);
+                            if let Some((_, picker)) = self.set_prompt.as_mut() {
+                                picker.offer(&name);
+                            }
+                        }
+                        _ => {
+                            self.status = format!(
+                                "{name} ships with the studio - only an imported bank can be aliased"
+                            );
+                        }
+                    }
+                }
+                _ => unreachable!("handled by apply_common_panel_action"),
             }
         }
         self.dirty_frame = true;
@@ -1611,63 +1628,37 @@ impl App {
             (Some(panel), Some(geometry)) => panel.click(&self.reference, geometry, y),
             _ => PanelAction::Nothing,
         };
-        match action {
-            PanelAction::Preview(sound) => self.preview_sound(&sound),
-            #[cfg(feature = "hydra")]
-            PanelAction::PreviewScore(code) => self.preview_snippet_score(&code),
-            #[cfg(feature = "hydra")]
-            PanelAction::GeneratorChanged => self.queue_generator_preview(),
-            PanelAction::PreviewChord(chord) => self.preview_chord(&chord),
-            PanelAction::PreviewScale(scale) => self.preview_scale(&scale),
-            PanelAction::PreviewTuning(tuning) => self.preview_tuning(&tuning),
-            PanelAction::Insert(name) => {
-                self.confirm_reference_name(name)?;
-            }
-            PanelAction::Paste(code) => self.paste_snippet(code)?,
-            PanelAction::Close => {
-                self.stop_preview();
-                self.set_reference_panel(None);
-            }
-            PanelAction::Reveal { name, variant, url } => {
-                self.reveal_sound(&name, variant, &url);
-            }
-            PanelAction::Copy(sound) => {
-                // Same gesture as Enter on the shelf: with the
-                // theme editor open, a taken snippet is the
-                // theme's sketch, not a clipboard entry.
-                #[cfg(feature = "hydra")]
-                if sound.contains('\n')
-                    && self.theme_editor.is_some()
-                    && self.reference_panel.as_ref().is_some_and(|panel| {
-                        panel.selected_snippet_kind() == Some(super::super::examples::Kind::Hydra)
-                    })
-                {
-                    if let Some(editor) = self.theme_editor.as_mut() {
-                        editor.entry = None;
-                        if editor.code_dirty_at.take().is_some() {
-                            editor.parse_code();
-                        }
-                        editor.draft.set_hydra_code(sound);
-                        editor.rebuild_code();
-                        let draft = editor.draft.clone();
-                        self.apply_theme_draft(&draft);
-                    }
+        if let Some(action) = self.apply_common_panel_action(action)? {
+            match action {
+                PanelAction::Close => {
+                    self.stop_preview();
                     self.set_reference_panel(None);
-                    self.reference_anchor = None;
-                    self.invalidate_maps();
-                    self.focus_panel(PanelKind::ThemeEditor);
-                    self.toast("the snippet is the theme's sketch now");
-                    self.dirty_frame = true;
-                    return Ok(());
                 }
-                let _ = self.clipboard.set_text(sound.clone());
-                self.status = format!("copied {sound}");
+                PanelAction::Copy(sound) => {
+                    // Same gesture as Enter on the shelf: with the theme editor
+                    // open, a taken snippet is the theme's sketch, not a
+                    // clipboard entry.
+                    #[cfg(feature = "hydra")]
+                    if sound.contains('\n')
+                        && self.theme_editor.is_some()
+                        && self.reference_panel.as_ref().is_some_and(|panel| {
+                            panel.selected_snippet_kind()
+                                == Some(super::super::examples::Kind::Hydra)
+                        })
+                    {
+                        self.apply_theme_hydra_snippet(sound);
+                        return Ok(());
+                    }
+                    let _ = self.clipboard.set_text(sound.clone());
+                    self.status = format!("copied {sound}");
+                }
+                // A click never asks to rename a bank - Alt+R is a keyboard
+                // chord with nothing for the pointer to land on.
+                PanelAction::RenameBank { .. }
+                | PanelAction::RenameSample { .. }
+                | PanelAction::Nothing => {}
+                _ => unreachable!("handled by apply_common_panel_action"),
             }
-            // A click never asks to rename a bank - Alt+R is a keyboard
-            // chord with nothing for the pointer to land on - but the
-            // match still has to answer for every variant.
-            PanelAction::RenameBank { .. } | PanelAction::RenameSample { .. } => {}
-            PanelAction::Nothing => {}
         }
         #[cfg(feature = "vst")]
         self.sync_plugins();
