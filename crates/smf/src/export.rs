@@ -153,8 +153,9 @@ impl Timeline {
         })?);
         let mut smf = Smf::new(Header::new(Format::Parallel, timing));
         smf.tracks.push(self.tempo_track()?);
+        let mut emitted = 0usize;
         for track in &self.tracks {
-            smf.tracks.push(track.to_events()?);
+            smf.tracks.push(track.to_events(&mut emitted)?);
         }
         let mut bytes = Vec::new();
         smf.write_std(&mut bytes)
@@ -196,7 +197,7 @@ impl Timeline {
 }
 
 impl Track {
-    fn to_events(&self) -> Result<Vec<TrackEvent<'_>>, SmfError> {
+    fn to_events(&self, emitted: &mut usize) -> Result<Vec<TrackEvent<'_>>, SmfError> {
         if !(1..=16).contains(&self.channel) {
             return Err(SmfError::InvalidOptions(format!(
                 "channel must be 1 to 16, got {}",
@@ -223,11 +224,13 @@ impl Track {
             })?;
             previous = message.tick;
             let split = delta.saturating_sub(1) / MAX_DELTA;
-            if split > MAX_MESSAGES as u64 {
+            let remaining = MAX_MESSAGES.saturating_sub(*emitted) as u64;
+            if split.saturating_add(1) > remaining {
                 return Err(SmfError::TooManyMessages {
                     limit: MAX_MESSAGES,
                 });
             }
+            *emitted += (split as usize) + 1;
             for _ in 0..split {
                 events.push(TrackEvent {
                     delta: u28::from(MAX_DELTA as u32),
@@ -391,13 +394,28 @@ mod tests {
 
     #[test]
     fn a_gap_that_needs_too_many_split_events_is_refused() {
-        let timeline = timeline(Track {
+        let single = timeline(Track {
             name: "late".to_owned(),
             channel: 1,
             messages: vec![message(u64::MAX, MessageKind::NoteOff { note: 0 })],
         });
         assert!(matches!(
-            timeline.to_bytes(),
+            single.to_bytes(),
+            Err(SmfError::TooManyMessages { .. })
+        ));
+
+        // Multiple gaps individually below MAX_MESSAGES whose cumulative splits exceed it.
+        let half = ((MAX_MESSAGES as u64) / 2 + 10) * MAX_DELTA;
+        let cumulative = timeline(Track {
+            name: "cumulative".to_owned(),
+            channel: 1,
+            messages: vec![
+                message(half, MessageKind::NoteOff { note: 0 }),
+                message(half * 2, MessageKind::NoteOff { note: 0 }),
+            ],
+        });
+        assert!(matches!(
+            cumulative.to_bytes(),
             Err(SmfError::TooManyMessages { .. })
         ));
     }

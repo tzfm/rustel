@@ -15,9 +15,10 @@ later version.
 //! so overlapping notes of the same pitch stay distinct. Channel 10 is drums.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::io::Read;
 use std::path::Path;
 
-use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
+use midly::{Format, MetaMessage, MidiMessage, Timing, TrackEvent, TrackEventKind};
 
 use crate::SmfError;
 use crate::meter::Meter;
@@ -155,13 +156,18 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn track(&mut self, track_index: usize, track: &[TrackEvent<'_>]) -> Result<(), SmfError> {
+    fn track<'b>(
+        &mut self,
+        track_index: usize,
+        events: impl Iterator<Item = midly::Result<TrackEvent<'b>>>,
+    ) -> Result<(), SmfError> {
         let mut tick = 0u64;
         let mut name: Option<String> = None;
         let mut active: HashMap<(u8, u8), VecDeque<u64>> = HashMap::new();
         let mut notes: BTreeMap<u8, Vec<RawNote>> = BTreeMap::new();
         let mut programs: BTreeMap<u8, u8> = BTreeMap::new();
-        for event in track {
+        for event in events {
+            let event = event.map_err(|error| SmfError::Parse(error.to_string()))?;
             self.events += 1;
             if self.events > self.options.max_events {
                 return Err(SmfError::TooManyEvents {
@@ -416,19 +422,24 @@ fn lane_labels(lanes: &BTreeMap<(usize, u8), RawLane>) -> BTreeMap<(usize, u8), 
         let multiple = keys.len() > 1;
         for key in keys {
             let channel = key.1;
-            let name = lanes[key].name.as_deref();
-            let base = match (name, multiple) {
-                (Some(name), false) => sanitize_label(name),
-                (Some(name), true) => format!("{}_ch{channel}", sanitize_label(name)),
-                (None, _) => format!("ch{channel}"),
-            };
-            let base = if base.is_empty() || base == "$" {
+            let clean = lanes[key]
+                .name
+                .as_deref()
+                .map(sanitize_label)
+                .unwrap_or_default();
+            let base = if clean.is_empty() || clean == "$" {
                 format!("ch{channel}")
+            } else if multiple {
+                format!("{clean}_ch{channel}")
             } else {
-                base
+                clean
             };
-            // An S prefix solos a score lane, including after a uniqueness suffix.
-            let base = if base.as_bytes()[0].is_ascii_digit() || base.starts_with('S') {
+            // An S prefix solos a score lane, digits cannot start a JS label,
+            // and JS reserved words are invalid labeled statements.
+            let base = if base.as_bytes()[0].is_ascii_digit()
+                || base.starts_with('S')
+                || is_js_reserved_word(&base)
+            {
                 format!("midi_{base}")
             } else {
                 base
@@ -444,6 +455,58 @@ fn lane_labels(lanes: &BTreeMap<(usize, u8), RawLane>) -> BTreeMap<(usize, u8), 
         }
     }
     labels
+}
+
+fn is_js_reserved_word(ident: &str) -> bool {
+    matches!(
+        ident,
+        "await"
+            | "break"
+            | "case"
+            | "catch"
+            | "class"
+            | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "enum"
+            | "export"
+            | "extends"
+            | "false"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "implements"
+            | "import"
+            | "in"
+            | "instanceof"
+            | "interface"
+            | "let"
+            | "new"
+            | "null"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "return"
+            | "static"
+            | "super"
+            | "switch"
+            | "this"
+            | "throw"
+            | "true"
+            | "try"
+            | "typeof"
+            | "var"
+            | "void"
+            | "while"
+            | "with"
+            | "yield"
+    )
 }
 
 fn sanitize_label(name: &str) -> String {
@@ -469,13 +532,14 @@ pub fn import_smf(bytes: &[u8], options: &ImportOptions) -> Result<Imported, Smf
     if bytes.is_empty() {
         return Err(SmfError::Parse("the file is empty".to_owned()));
     }
-    let smf = Smf::parse(bytes).map_err(|error| SmfError::Parse(error.to_string()))?;
-    let format = match smf.header.format {
+    let (header, tracks) =
+        midly::parse(bytes).map_err(|error| SmfError::Parse(error.to_string()))?;
+    let format = match header.format {
         Format::SingleTrack => 0,
         Format::Parallel => 1,
         Format::Sequential => return Err(SmfError::UnsupportedFormat(2)),
     };
-    let ppq = match smf.header.timing {
+    let ppq = match header.timing {
         Timing::Metrical(ppq) => ppq.as_int(),
         Timing::Timecode(..) => return Err(SmfError::TimecodeTiming),
     };
@@ -485,23 +549,25 @@ pub fn import_smf(bytes: &[u8], options: &ImportOptions) -> Result<Imported, Smf
         ));
     }
     let mut collector = Collector::new(options, format, ppq);
-    for (track_index, track) in smf.tracks.iter().enumerate() {
-        collector.track(track_index, track)?;
+    for (track_index, track) in tracks.enumerate() {
+        let events = track.map_err(|error| SmfError::Parse(error.to_string()))?;
+        collector.track(track_index, events)?;
     }
     collector.finish()
 }
 
 /// Read a Standard MIDI File from disk.
 pub fn import_smf_file(path: &Path, options: &ImportOptions) -> Result<Imported, SmfError> {
-    let size = std::fs::metadata(path)?.len();
-    let size = usize::try_from(size).unwrap_or(usize::MAX);
-    if size > options.max_bytes {
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    let limit = (options.max_bytes as u64).saturating_add(1);
+    file.take(limit).read_to_end(&mut bytes)?;
+    if bytes.len() > options.max_bytes {
         return Err(SmfError::TooLarge {
             limit: options.max_bytes,
-            size,
+            size: bytes.len(),
         });
     }
-    let bytes = std::fs::read(path)?;
     import_smf(&bytes, options)
 }
 
@@ -509,6 +575,7 @@ pub fn import_smf_file(path: &Path, options: &ImportOptions) -> Result<Imported,
 mod tests {
     use super::*;
     use crate::export::{Message, MessageKind, Timeline, Track, tempo_micros_per_quarter};
+    use midly::Smf;
 
     fn file(track: Track) -> Vec<u8> {
         Timeline {
@@ -685,6 +752,48 @@ mod tests {
         assert_eq!(labels[&(0, 1)], "Bass_Line");
         assert_eq!(labels[&(1, 1)], "Bass_Line_2");
         assert_eq!(labels[&(2, 1)], "midi_2_fast");
+
+        // Multi-channel tracks with non-ASCII/empty names must not start with `_`
+        // (which mutes a score lane), and JS keywords must be prefixed.
+        let special = BTreeMap::from([
+            (
+                (0, 1),
+                RawLane {
+                    name: Some("ピアノ".to_owned()),
+                    program: None,
+                    notes: Vec::new(),
+                },
+            ),
+            (
+                (0, 2),
+                RawLane {
+                    name: Some("---".to_owned()),
+                    program: None,
+                    notes: Vec::new(),
+                },
+            ),
+            (
+                (1, 1),
+                RawLane {
+                    name: Some("return".to_owned()),
+                    program: None,
+                    notes: Vec::new(),
+                },
+            ),
+            (
+                (2, 1),
+                RawLane {
+                    name: Some("default".to_owned()),
+                    program: None,
+                    notes: Vec::new(),
+                },
+            ),
+        ]);
+        let special_labels = lane_labels(&special);
+        assert_eq!(special_labels[&(0, 1)], "ch1");
+        assert_eq!(special_labels[&(0, 2)], "ch2");
+        assert_eq!(special_labels[&(1, 1)], "midi_return");
+        assert_eq!(special_labels[&(2, 1)], "midi_default");
     }
 
     #[test]
