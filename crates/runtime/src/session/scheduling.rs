@@ -1,3 +1,32 @@
+//! Live scheduling turns: budget selection, horizon fill, audio conversion,
+//! and VST handover accounting.
+//!
+//! Each live producer turn refills the audio ring up to its target cover while
+//! protecting whatever audio is already buffered on the device:
+//!
+//! ```text
+//!  clock(now) + mode ──► live_query_budget_at()
+//!                          ├─ InitialPrefill:     fixed startup ceiling
+//!                          ├─ ReplacementPrefill: cycle-share ceiling
+//!                          └─ Steady:             horizon_remaining - reserve
+//!                                   │
+//!                                   ▼
+//!                        scheduler.tick() (JS / native query)
+//!                                   │
+//!                    ┌──────────────┴──────────────┐
+//!                    ▼                             ▼
+//!          convert onsets -> AudioEvents     external routes (MIDI/OSC/Serial)
+//!          + VST chain/lead handover ledger
+//!                    │
+//!                    ▼
+//!          WindowDispositions ──► publish batch | retry | await samples
+//! ```
+//!
+//! In `Steady` mode, fixed per-cycle query refusals advance past the broken
+//! cycle so the rest of the set keeps playing; in `ReplacementPrefill`, any
+//! refusal rejects the whole unpublished candidate so the outgoing score stays
+//! audible.
+
 use super::*;
 
 /// Why a hap that `.midi()` sends plays nothing: it has no MIDI message to

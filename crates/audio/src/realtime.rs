@@ -1,4 +1,26 @@
 //! Bounded callback-load measurement and lock-free publication.
+//!
+//! The audio callback updates a private [`RealtimeLoadMeter`] with zero
+//! allocations or locks and publishes every `REALTIME_LOAD_PUBLISH_INTERVAL`
+//! callbacks into a wait-free seqlock ([`RealtimeLoadPublisher`]):
+//!
+//! ```text
+//!  Audio callback (single writer)          Producer / UI (reader)
+//!  ──────────────────────────────          ──────────────────────
+//!  sequence = stable + 1 (odd: writing)
+//!  fence(Release)                          loop (up to 3 attempts):
+//!  store 20 atomic fields (Relaxed)          s1 = sequence.load(Acquire)
+//!  sequence = stable + 2 (Release, even)     if s1 == 0 || odd: retry
+//!                                            read 20 fields (Acquire)
+//!                                            s2 = sequence.load(Acquire)
+//!  next observe():                           if s1 == s2:
+//!    if acknowledged changed ◄───────────────── acknowledged.fetch_max(s1)
+//!      peak_load_basis_points = 0              return Some(snapshot)
+//! ```
+//!
+//! The `acknowledged` feedback counter ensures transient load peaks stay
+//! visible until a reader has actually observed a consistent snapshot, then
+//! reset cleanly for the next interval without racing the writer.
 
 use std::sync::atomic::{AtomicU64, Ordering, fence};
 

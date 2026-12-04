@@ -1,4 +1,29 @@
 //! The plugin list, the plugin thread, and the names a score uses.
+//!
+//! VST3 plugins are stateful native DLLs whose lifecycle (loading, preset
+//! restores, tail flushes, teardown) must stay off the audio callback thread
+//! and can crash or hang. `Host` isolates that work behind two mechanisms:
+//!
+//! ```text
+//!  Score / Audio engine              Host (Mutex<State>)
+//!  ────────────────────              ───────────────────
+//!  scan() ────────────────────────►  child-process scanner (`WorkerProgram`)
+//!                                    (crash in one bundle kills only child)
+//!
+//!  prepare/take(key, rate, slot) ──► plugin worker thread (serialized COM)
+//!         │                                │
+//!         │  Lent { copy, host }           │ builds / restores preset
+//!         ▼                                ▼
+//!  audio callback runs copy         parked pool (<= MAX_PARKED = INSERT_SLOTS)
+//!         │                                ▲
+//!         └──── Drop(Lent) ────────────────┘
+//!               └─ flush_tail() on worker, then park or evict
+//! ```
+//!
+//! When the parked pool reaches [`MAX_PARKED`], [`State::make_room`] evicts in
+//! rank order: failed builds first, then unreferenced chains, then idle copies
+//! (never evicting active render chains). A copy that faults during audio
+//! rendering is dropped on return and scheduled for renewal on the next try.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;

@@ -18,6 +18,24 @@
 //!
 //! The clock is injected, so tests drive it deterministically. The offline
 //! renderer uses the same virtual-clock path.
+//!
+//! ```text
+//!  clock(now) ──► TempoMap (piecewise linear cycle <-> wall-clock)
+//!                     │
+//!                     ▼
+//!  fill() ──────► query pattern in <= 4-cycle chunks (millicycle grid)
+//!                     │
+//!                     ▼
+//!  accept loop ─► EmittedKey dedup + MAX_QUEUED_EVENTS cap
+//!                     ├─ active OverlapWindow? (live reload seam)
+//!                     │    1. exact match -> suppressed (device holds old copy)
+//!                     │    2. moved / changed -> old copy stands in
+//!                     │    3. added -> emitted for takeover
+//!                     └─ queue Event (carrying shared value_show) + optional trace
+//!                     │
+//!                     ▼
+//!  drain_through() ─► filter by current generation & stale expiry -> consumer
+//! ```
 
 use rustel_core::{Hap, Pattern, QueryLimit, State, TimeSpan, Value};
 use rustel_fraction::Fraction;

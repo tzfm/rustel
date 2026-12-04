@@ -1,5 +1,25 @@
 //! The plain values of a mini-notation pattern, at places that are known
 //! when the pattern is built.
+//!
+//! Rather than building a deep tree of `fastcat`/`slowcat`/`stack` pattern
+//! nodes for static mini-notation, this module flattens constant-speed
+//! subexpressions into the cheapest representation tier that fits:
+//!
+//! ```text
+//!  mini AST ──► Rhythm / Plan
+//!                 │
+//!                 ├─ 1 plain atom ───────────────► pure(value)
+//!                 ├─ integer tick grid ──────────► sequence_of_ticks / cut_ticks
+//!                 ├─ <= MAX_STEPS (256) / layer ─► SequenceLayer (listed steps)
+//!                 └─ > MAX_STEPS or large cycle ─► PlanLayer (lazy query walk)
+//!                                                     └─ OnceLock<FlatBarTable>
+//!                                                        (built on multi-cycle
+//!                                                         queries only)
+//! ```
+//!
+//! Every tier produces the exact same haps, source locations, order, and step
+//! count as the equivalent pattern graph, while avoiding per-node closures and
+//! rational overhead during queries.
 
 use crate::{Build, ParseError, Postfix, Span};
 use rustel_core::{
