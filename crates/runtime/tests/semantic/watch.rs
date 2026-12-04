@@ -64,6 +64,151 @@ fn rejected(poll: WatchPoll) {
     assert!(event.error_kind.is_some(), "rejection has no error kind");
 }
 
+#[cfg(feature = "device-audio")]
+struct WatchRig {
+    _temp: TempDir,
+    score: PathBuf,
+    prebake: Option<PathBuf>,
+    session: Session,
+    producer: rustel_runtime::LiveFileProducer,
+    generation: u64,
+}
+
+#[cfg(feature = "device-audio")]
+impl WatchRig {
+    fn new(
+        name: &str,
+        initial_score: &str,
+        initial_prebake: Option<&str>,
+        debounce: Duration,
+        prebake_floor: Option<Duration>,
+    ) -> Self {
+        let temp = TempDir::new();
+        let score = temp.join(&format!("{name}.strudel"));
+        write(&score, initial_score);
+        let mut session = Session::new().expect("session");
+        let prebake_spec = initial_prebake.map(|source| {
+            let path = temp.join(&format!("{name}.js"));
+            write(&path, source);
+            session.evaluate_prebake(source).expect("initial setup");
+            (path, source.to_string())
+        });
+        session.evaluate(initial_score).expect("initial score");
+        let generation = session.generation();
+        let prebake = prebake_spec.as_ref().map(|(path, _)| path.clone());
+        let producer = match prebake_floor {
+            Some(floor) => {
+                rustel_runtime::LiveFileProducer::from_loaded_sources_with_prebake_floor(
+                    &score,
+                    WatchLanguage::JavaScript,
+                    initial_score,
+                    prebake_spec,
+                    debounce,
+                    Duration::from_millis(1),
+                    floor,
+                )
+            }
+            None => rustel_runtime::LiveFileProducer::from_loaded_sources(
+                &score,
+                WatchLanguage::JavaScript,
+                initial_score,
+                prebake_spec,
+                debounce,
+                Duration::from_millis(1),
+            ),
+        }
+        .expect("producer");
+        Self {
+            _temp: temp,
+            score,
+            prebake,
+            session,
+            producer,
+            generation,
+        }
+    }
+
+    fn write_score(&self, source: &str) {
+        write(&self.score, source);
+    }
+
+    fn write_prebake(&self, source: &str) {
+        write(self.prebake.as_ref().expect("prebake path"), source);
+    }
+
+    fn baseline(&mut self) {
+        self.producer
+            .step(
+                &mut self.session,
+                Duration::ZERO,
+                0.0,
+                48_000,
+                |_, _, _| {},
+                |_| true,
+            )
+            .expect("baseline step");
+    }
+
+    fn step_ms(&mut self, ms: u64, label: &str) -> rustel_runtime::LiveProducerStep {
+        self.step_no_publish(ms, ms as f64 / 1_000.0, label)
+    }
+
+    fn step_no_publish(
+        &mut self,
+        ms: u64,
+        clock_secs: f64,
+        label: &str,
+    ) -> rustel_runtime::LiveProducerStep {
+        self.producer
+            .step(
+                &mut self.session,
+                Duration::from_millis(ms),
+                clock_secs,
+                48_000,
+                |_, _, _| panic!("{label}"),
+                |_| true,
+            )
+            .expect(label)
+    }
+
+    fn step_collect(
+        &mut self,
+        ms: u64,
+        clock_secs: f64,
+    ) -> (rustel_runtime::LiveProducerStep, Vec<u64>) {
+        let mut published = Vec::new();
+        let step = self
+            .producer
+            .step(
+                &mut self.session,
+                Duration::from_millis(ms),
+                clock_secs,
+                48_000,
+                |next, _, _| published.push(next),
+                |_| true,
+            )
+            .expect("watch rig publish step");
+        (step, published)
+    }
+
+    fn query_shows(&self) -> Vec<String> {
+        self.session
+            .query(Fraction::ZERO, Fraction::ONE)
+            .expect("query active watch graph")
+            .into_iter()
+            .map(|hap| hap.value.show())
+            .collect()
+    }
+}
+
+#[cfg(feature = "device-audio")]
+fn assert_poll_status(poll: &WatchPoll, status: ReloadStatus, label: &str) {
+    assert!(
+        matches!(poll, WatchPoll::Event(event) if event.status == status),
+        "{label}: {poll:?}"
+    );
+}
+
 #[test]
 fn loaded_source_baseline_does_not_swallow_a_save_before_watcher_construction() {
     const DEBOUNCE: Duration = Duration::from_millis(20);
@@ -1002,113 +1147,47 @@ fn coordinated_live_watch_runs_prebake_first_without_false_cutovers() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn a_staggered_score_save_waits_for_its_pending_prebake() {
-    use rustel_runtime::LiveFileProducer;
-
-    const DEBOUNCE: Duration = Duration::from_millis(20);
-    let temp = TempDir::new();
-    let score = temp.join("staggered.strudel");
-    let prebake = temp.join("staggered-prebake.js");
-    let initial_prebake = "globalThis.oldHelper = () => note('c4').fast(8);";
-    let initial_score = "oldHelper()";
-    write(&prebake, initial_prebake);
-    write(&score, initial_score);
-    let mut session = Session::new().expect("session");
-    session
-        .evaluate_prebake(initial_prebake)
-        .expect("initial setup");
-    session.evaluate(initial_score).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources(
-        &score,
-        WatchLanguage::JavaScript,
-        initial_score,
-        Some((prebake.clone(), initial_prebake.to_string())),
-        DEBOUNCE,
-        Duration::from_millis(1),
-    )
-    .expect("staggered producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("baseline step");
+    let mut rig = WatchRig::new(
+        "staggered",
+        "oldHelper()",
+        Some("globalThis.oldHelper = () => note('c4').fast(8);"),
+        Duration::from_millis(20),
+        None,
+    );
+    rig.baseline();
 
     // The score starts debouncing first and refers to a helper that does not
     // exist yet. Once the setup edit is Pending, the score may continue to be
     // observed but must not be delivered/rejected against the old heap.
-    write(&score, "newHelper()");
-    let score_pending = producer
-        .step(
-            &mut session,
-            Duration::from_millis(1),
-            0.001,
-            48_000,
-            |_, _, _| panic!("pending score changed generation"),
-            |_| true,
-        )
-        .expect("observe score first");
-    assert_eq!(score_pending.watch, WatchPoll::Pending);
-    write(&prebake, "globalThis.newHelper = () => note('e4').fast(8);");
-    let both_pending = producer
-        .step(
-            &mut session,
-            Duration::from_millis(10),
-            0.010,
-            48_000,
-            |_, _, _| panic!("pending setup changed generation"),
-            |_| true,
-        )
-        .expect("observe setup second");
+    rig.write_score("newHelper()");
+    assert_eq!(
+        rig.step_ms(1, "pending score changed generation").watch,
+        WatchPoll::Pending
+    );
+    rig.write_prebake("globalThis.newHelper = () => note('e4').fast(8);");
+    let both_pending = rig.step_ms(10, "pending setup changed generation");
     assert_eq!(both_pending.prebake_watch, WatchPoll::Pending);
     assert_eq!(both_pending.watch, WatchPoll::Pending);
 
     // The score is now stable past its own debounce, while the later setup is
     // not. Delivering here reproduces the old false rejection/stranding bug.
-    let score_ready_setup_pending = producer
-        .step(
-            &mut session,
-            Duration::from_millis(25),
-            0.025,
-            48_000,
-            |_, _, _| panic!("score installed before its setup"),
-            |_| true,
-        )
-        .expect("defer ready score");
+    let score_ready_setup_pending = rig.step_ms(25, "score installed before its setup");
     assert_eq!(score_ready_setup_pending.prebake_watch, WatchPoll::Pending);
     assert_eq!(score_ready_setup_pending.watch, WatchPoll::Pending);
-    assert_eq!(session.generation(), generation);
+    assert_eq!(rig.session.generation(), rig.generation);
 
-    let mut published = Vec::new();
-    let installed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(30),
-            0.030,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("install setup then deferred score");
-    let WatchPoll::Event(ref setup_event) = installed.prebake_watch else {
-        panic!("staggered setup did not install: {installed:?}");
-    };
-    let WatchPoll::Event(ref score_event) = installed.watch else {
-        panic!("deferred score did not install: {installed:?}");
-    };
-    assert_eq!(setup_event.status, ReloadStatus::Installed);
-    assert_eq!(score_event.status, ReloadStatus::Installed);
-    assert_eq!(published, [generation + 1]);
-    let current = session
-        .query(Fraction::ZERO, Fraction::ONE)
-        .expect("query staggered replacement");
+    let (installed, published) = rig.step_collect(30, 0.030);
+    assert_poll_status(
+        &installed.prebake_watch,
+        ReloadStatus::Installed,
+        "staggered setup",
+    );
+    assert_poll_status(&installed.watch, ReloadStatus::Installed, "deferred score");
+    assert_eq!(published, [rig.generation + 1]);
+    let current = rig.query_shows();
     assert!(!current.is_empty(), "staggered replacement became silence");
     assert!(
-        current.iter().all(|hap| hap.value.show().contains("e4")),
+        current.iter().all(|show| show.contains("e4")),
         "score was stranded before its setup: {current:?}"
     );
 }
@@ -1116,36 +1195,19 @@ fn a_staggered_score_save_waits_for_its_pending_prebake() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn failed_prebake_keeps_a_pending_score_retryable_until_setup_recovers() {
-    use rustel_runtime::LiveFileProducer;
-
-    const DEBOUNCE: Duration = Duration::from_millis(20);
-    let temp = TempDir::new();
-    let score = temp.join("failed-setup-score.strudel");
-    let prebake = temp.join("failed-setup.js");
-    let initial_prebake = "globalThis.recovered = () => note('c4').fast(8);";
-    let initial_score = "recovered()";
-    write(&prebake, initial_prebake);
-    write(&score, initial_score);
-    let mut session = Session::new().expect("session");
-    session
-        .evaluate_prebake(initial_prebake)
-        .expect("initial setup");
-    session.evaluate(initial_score).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources(
-        &score,
-        WatchLanguage::JavaScript,
-        initial_score,
-        Some((prebake.clone(), initial_prebake.to_string())),
-        DEBOUNCE,
-        Duration::from_millis(1),
-    )
-    .expect("coordinated producer");
+    let mut rig = WatchRig::new(
+        "failed-setup",
+        "recovered()",
+        Some("globalThis.recovered = () => note('c4').fast(8);"),
+        Duration::from_millis(20),
+        None,
+    );
 
     let mut old_front = None;
-    let baseline = producer
+    let baseline = rig
+        .producer
         .step(
-            &mut session,
+            &mut rig.session,
             Duration::ZERO,
             0.0,
             48_000,
@@ -1159,10 +1221,11 @@ fn failed_prebake_keeps_a_pending_score_retryable_until_setup_recovers() {
     assert!(baseline.pending > 0, "backpressure fixture queued nothing");
     let old_front = old_front.expect("backpressure fixture exposed no event");
 
-    write(&score, "stack(recovered(), pure(partialMarker))");
-    let score_pending = producer
+    rig.write_score("stack(recovered(), pure(partialMarker))");
+    let score_pending = rig
+        .producer
         .step(
-            &mut session,
+            &mut rig.session,
             Duration::from_millis(1),
             0.001,
             48_000,
@@ -1178,8 +1241,7 @@ fn failed_prebake_keeps_a_pending_score_retryable_until_setup_recovers() {
     // This setup completes useful side effects before throwing. If the score
     // is delivered on the Rejected event, it can therefore install against a
     // half-applied setup and become permanently marked as delivered.
-    write(
-        &prebake,
+    rig.write_prebake(
         "globalThis.partialMarker = (globalThis.partialMarker || 0) + 1; \
          globalThis.recovered = () => note('e4').fast(8); \
          throw new Error('setup broke');",
@@ -1188,9 +1250,10 @@ fn failed_prebake_keeps_a_pending_score_retryable_until_setup_recovers() {
         (Duration::from_millis(10), 0.010, "both pending"),
         (Duration::from_millis(25), 0.025, "score ready first"),
     ] {
-        let step = producer
+        let step = rig
+            .producer
             .step(
-                &mut session,
+                &mut rig.session,
                 observed_at,
                 schedule_now,
                 48_000,
@@ -1208,56 +1271,31 @@ fn failed_prebake_keeps_a_pending_score_retryable_until_setup_recovers() {
     // Setup may not run while old queried events are still producer-owned.
     // Flush that backlog first; the stable identity remains Pending and is
     // attempted on the next poll.
-    let flushed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(30),
-            0.030,
-            48_000,
-            |_, _, _| panic!("backlog flush changed generation"),
-            |_| true,
-        )
-        .expect("flush before setup evaluation");
+    let flushed = rig.step_ms(30, "backlog flush changed generation");
     assert_eq!(flushed.prebake_watch, WatchPoll::Pending);
     assert_eq!(flushed.watch, WatchPoll::Pending);
     assert_eq!(flushed.pending, 0);
 
-    let rejected_step = producer
-        .step(
-            &mut session,
-            Duration::from_millis(31),
-            0.031,
-            48_000,
-            |_, _, _| panic!("rejected setup changed generation"),
-            |_| true,
-        )
-        .expect("reject setup without delivering score");
-    let WatchPoll::Event(ref rejected_setup) = rejected_step.prebake_watch else {
-        panic!("setup failure was not delivered: {rejected_step:?}");
-    };
-    assert_eq!(rejected_setup.status, ReloadStatus::Rejected);
+    let rejected_step = rig.step_ms(31, "rejected setup changed generation");
+    assert_poll_status(
+        &rejected_step.prebake_watch,
+        ReloadStatus::Rejected,
+        "setup failure",
+    );
     assert_eq!(rejected_step.watch, WatchPoll::Pending);
-    assert_eq!(session.generation(), generation);
+    assert_eq!(rig.session.generation(), rig.generation);
 
     // The rejection latch is sticky. Deferring only on the rejection event is
     // insufficient: the next Unchanged poll would still strand the score.
-    let sticky = producer
-        .step(
-            &mut session,
-            Duration::from_millis(32),
-            0.032,
-            48_000,
-            |_, _, _| panic!("unchanged failed setup changed generation"),
-            |_| true,
-        )
-        .expect("retain rejected setup latch");
+    let sticky = rig.step_ms(32, "unchanged failed setup changed generation");
     assert_eq!(sticky.prebake_watch, WatchPoll::Unchanged);
     assert_eq!(sticky.watch, WatchPoll::Pending);
 
-    write(&prebake, "globalThis.recovered = () => note('g4').fast(8);");
-    let correction_pending = producer
+    rig.write_prebake("globalThis.recovered = () => note('g4').fast(8);");
+    let correction_pending = rig
+        .producer
         .step(
-            &mut session,
+            &mut rig.session,
             Duration::from_millis(40),
             0.040,
             48_000,
@@ -1271,48 +1309,25 @@ fn failed_prebake_keeps_a_pending_score_retryable_until_setup_recovers() {
     assert_eq!(correction_pending.prebake_watch, WatchPoll::Pending);
     assert_eq!(correction_pending.watch, WatchPoll::Pending);
 
-    let mut published = Vec::new();
-    let recovered = producer
-        .step(
-            &mut session,
-            Duration::from_millis(60),
-            0.060,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("install corrected setup then retained score");
-    let WatchPoll::Event(ref setup_event) = recovered.prebake_watch else {
-        panic!("corrected setup did not install: {recovered:?}");
-    };
-    let WatchPoll::Event(ref score_event) = recovered.watch else {
-        panic!("retained score did not install: {recovered:?}");
-    };
-    assert_eq!(setup_event.status, ReloadStatus::Installed);
-    assert_eq!(score_event.status, ReloadStatus::Installed);
-    assert_eq!(published, [generation + 1]);
-    let current = session
-        .query(Fraction::ZERO, Fraction::ONE)
-        .expect("query recovered score");
+    let (recovered, published) = rig.step_collect(60, 0.060);
+    assert_poll_status(
+        &recovered.prebake_watch,
+        ReloadStatus::Installed,
+        "corrected setup",
+    );
+    assert_poll_status(&recovered.watch, ReloadStatus::Installed, "retained score");
+    assert_eq!(published, [rig.generation + 1]);
+    let current = rig.query_shows();
     assert!(
-        current.iter().any(|hap| hap.value.show().contains("g4")),
+        current.iter().any(|show| show.contains("g4")),
         "score did not use the corrected setup: {current:?}"
     );
     assert!(
-        current.iter().any(|hap| hap.value.show() == "1"),
+        current.iter().any(|show| show == "1"),
         "completed side effects from the failed setup were lost or replayed: {current:?}"
     );
 
-    let unchanged = producer
-        .step(
-            &mut session,
-            Duration::from_millis(61),
-            0.061,
-            48_000,
-            |_, _, _| panic!("recovered identity published twice"),
-            |_| true,
-        )
-        .expect("settled recovery identity");
+    let unchanged = rig.step_ms(61, "recovered identity published twice");
     assert_eq!(unchanged.prebake_watch, WatchPoll::Unchanged);
     assert_eq!(unchanged.watch, WatchPoll::Unchanged);
 }
@@ -1320,181 +1335,74 @@ fn failed_prebake_keeps_a_pending_score_retryable_until_setup_recovers() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn retained_score_survives_an_insufficient_successful_setup_correction() {
-    use rustel_runtime::LiveFileProducer;
+    let mut rig = WatchRig::new(
+        "multi-setup-recovery",
+        "initial()",
+        Some("globalThis.initial = () => note('c4').fast(8);"),
+        Duration::from_millis(20),
+        None,
+    );
+    rig.baseline();
 
-    const DEBOUNCE: Duration = Duration::from_millis(20);
-    let temp = TempDir::new();
-    let score = temp.join("multi-setup-recovery-score.strudel");
-    let prebake = temp.join("multi-setup-recovery.js");
-    let initial_prebake = "globalThis.initial = () => note('c4').fast(8);";
-    let initial_score = "initial()";
-    write(&prebake, initial_prebake);
-    write(&score, initial_score);
-    let mut session = Session::new().expect("session");
-    session
-        .evaluate_prebake(initial_prebake)
-        .expect("initial setup");
-    session.evaluate(initial_score).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources(
-        &score,
-        WatchLanguage::JavaScript,
-        initial_score,
-        Some((prebake.clone(), initial_prebake.to_string())),
-        DEBOUNCE,
-        Duration::from_millis(1),
-    )
-    .expect("coordinated producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("baseline step");
-
-    write(&score, "stack(wanted(), pure(partialMarker))");
+    rig.write_score("stack(wanted(), pure(partialMarker))");
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(1),
-                0.001,
-                48_000,
-                |_, _, _| panic!("pending score published"),
-                |_| true,
-            )
-            .expect("observe dependent score")
-            .watch,
+        rig.step_ms(1, "pending score published").watch,
         WatchPoll::Pending
     );
-    write(
-        &prebake,
+    rig.write_prebake(
         "globalThis.partialMarker = (globalThis.partialMarker || 0) + 1; \
          throw new Error('first setup failed');",
     );
-    producer
-        .step(
-            &mut session,
-            Duration::from_millis(10),
-            0.010,
-            48_000,
-            |_, _, _| panic!("pending setup published"),
-            |_| true,
-        )
-        .expect("observe failing setup");
-    let failed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(30),
-            0.030,
-            48_000,
-            |_, _, _| panic!("failed setup published"),
-            |_| true,
-        )
-        .expect("reject first setup");
-    assert!(matches!(
-        failed.prebake_watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Rejected
-    ));
+    rig.step_ms(10, "pending setup published");
+    let failed = rig.step_ms(30, "failed setup published");
+    assert_poll_status(&failed.prebake_watch, ReloadStatus::Rejected, "first setup");
     assert_eq!(failed.watch, WatchPoll::Pending);
-    assert_eq!(session.generation(), generation);
+    assert_eq!(rig.session.generation(), rig.generation);
 
     // A successful setup identity is not necessarily sufficient for the
     // retained score. Its rejection must not commit the score identity.
-    write(&prebake, "globalThis.wrong = () => note('e4').fast(8);");
-    let first_correction_pending = producer
-        .step(
-            &mut session,
-            Duration::from_millis(40),
-            0.040,
-            48_000,
-            |_, _, _| panic!("pending first correction published"),
-            |_| true,
-        )
-        .expect("observe insufficient correction");
+    rig.write_prebake("globalThis.wrong = () => note('e4').fast(8);");
+    let first_correction_pending = rig.step_ms(40, "pending first correction published");
     assert_eq!(first_correction_pending.prebake_watch, WatchPoll::Pending);
     assert_eq!(first_correction_pending.watch, WatchPoll::Pending);
-    let first_correction = producer
-        .step(
-            &mut session,
-            Duration::from_millis(60),
-            0.060,
-            48_000,
-            |_, _, _| panic!("insufficient correction published"),
-            |_| true,
-        )
-        .expect("apply insufficient correction");
-    assert!(matches!(
-        first_correction.prebake_watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert!(matches!(
-        first_correction.watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Rejected
-    ));
-    assert_eq!(session.generation(), generation);
+    let first_correction = rig.step_ms(60, "insufficient correction published");
+    assert_poll_status(
+        &first_correction.prebake_watch,
+        ReloadStatus::Installed,
+        "first correction",
+    );
+    assert_poll_status(
+        &first_correction.watch,
+        ReloadStatus::Rejected,
+        "insufficient correction",
+    );
+    assert_eq!(rig.session.generation(), rig.generation);
 
     // The failed retry is attempted once, not flooded on every poll.
-    let sticky = producer
-        .step(
-            &mut session,
-            Duration::from_millis(61),
-            0.061,
-            48_000,
-            |_, _, _| panic!("sticky retry published"),
-            |_| true,
-        )
-        .expect("retain score for another setup identity");
+    let sticky = rig.step_ms(61, "sticky retry published");
     assert_eq!(sticky.prebake_watch, WatchPoll::Unchanged);
     assert_eq!(sticky.watch, WatchPoll::Pending);
 
-    write(&prebake, "globalThis.wanted = () => note('g4').fast(8);");
-    let final_pending = producer
-        .step(
-            &mut session,
-            Duration::from_millis(70),
-            0.070,
-            48_000,
-            |_, _, _| panic!("pending final correction published"),
-            |_| true,
-        )
-        .expect("observe sufficient correction");
+    rig.write_prebake("globalThis.wanted = () => note('g4').fast(8);");
+    let final_pending = rig.step_ms(70, "pending final correction published");
     assert_eq!(final_pending.prebake_watch, WatchPoll::Pending);
     assert_eq!(final_pending.watch, WatchPoll::Pending);
 
-    let mut published = Vec::new();
-    let recovered = producer
-        .step(
-            &mut session,
-            Duration::from_millis(90),
-            0.090,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("install sufficient correction and retained score");
-    assert!(matches!(
-        recovered.prebake_watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert!(matches!(
-        recovered.watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert_eq!(published, [generation + 1]);
-    let current = session
-        .query(Fraction::ZERO, Fraction::ONE)
-        .expect("query multiply recovered score");
+    let (recovered, published) = rig.step_collect(90, 0.090);
+    assert_poll_status(
+        &recovered.prebake_watch,
+        ReloadStatus::Installed,
+        "sufficient correction",
+    );
+    assert_poll_status(&recovered.watch, ReloadStatus::Installed, "retained score");
+    assert_eq!(published, [rig.generation + 1]);
+    let current = rig.query_shows();
     assert!(
-        current.iter().any(|hap| hap.value.show().contains("g4")),
+        current.iter().any(|show| show.contains("g4")),
         "second correction did not revive the retained score: {current:?}"
     );
     assert!(
-        current.iter().any(|hap| hap.value.show() == "1"),
+        current.iter().any(|show| show == "1"),
         "failed setup side effect was rolled back or replayed: {current:?}"
     );
 }
@@ -1502,150 +1410,57 @@ fn retained_score_survives_an_insufficient_successful_setup_correction() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn a_new_score_can_recover_after_a_retained_score_retry_rejects() {
-    use rustel_runtime::LiveFileProducer;
+    let mut rig = WatchRig::new(
+        "new-score-after-retry",
+        "initial()",
+        Some("globalThis.initial = () => note('c4').fast(8);"),
+        Duration::from_millis(20),
+        None,
+    );
+    rig.baseline();
 
-    const DEBOUNCE: Duration = Duration::from_millis(20);
-    let temp = TempDir::new();
-    let score = temp.join("new-score-after-retry.strudel");
-    let prebake = temp.join("new-score-after-retry.js");
-    let initial_prebake = "globalThis.initial = () => note('c4').fast(8);";
-    let initial_score = "initial()";
-    write(&prebake, initial_prebake);
-    write(&score, initial_score);
-    let mut session = Session::new().expect("session");
-    session
-        .evaluate_prebake(initial_prebake)
-        .expect("initial setup");
-    session.evaluate(initial_score).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources(
-        &score,
-        WatchLanguage::JavaScript,
-        initial_score,
-        Some((prebake.clone(), initial_prebake.to_string())),
-        DEBOUNCE,
-        Duration::from_millis(1),
-    )
-    .expect("coordinated producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("baseline step");
-
-    write(&score, "missingAfterSetup()");
-    producer
-        .step(
-            &mut session,
-            Duration::from_millis(1),
-            0.001,
-            48_000,
-            |_, _, _| panic!("dependent score published early"),
-            |_| true,
-        )
-        .expect("observe dependent score");
-    write(&prebake, "throw new Error('setup failed');");
-    producer
-        .step(
-            &mut session,
-            Duration::from_millis(10),
-            0.010,
-            48_000,
-            |_, _, _| panic!("pending setup published"),
-            |_| true,
-        )
-        .expect("observe failed setup");
-    let failed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(30),
-            0.030,
-            48_000,
-            |_, _, _| panic!("failed setup published"),
-            |_| true,
-        )
-        .expect("reject setup");
-    assert!(matches!(
-        failed.prebake_watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Rejected
-    ));
+    rig.write_score("missingAfterSetup()");
+    rig.step_ms(1, "dependent score published early");
+    rig.write_prebake("throw new Error('setup failed');");
+    rig.step_ms(10, "pending setup published");
+    let failed = rig.step_ms(30, "failed setup published");
+    assert_poll_status(
+        &failed.prebake_watch,
+        ReloadStatus::Rejected,
+        "reject setup",
+    );
     assert_eq!(failed.watch, WatchPoll::Pending);
 
-    write(&prebake, "globalThis.unrelatedSetupValue = 1;");
-    producer
-        .step(
-            &mut session,
-            Duration::from_millis(40),
-            0.040,
-            48_000,
-            |_, _, _| panic!("pending setup correction published"),
-            |_| true,
-        )
-        .expect("observe successful setup correction");
-    let retry = producer
-        .step(
-            &mut session,
-            Duration::from_millis(60),
-            0.060,
-            48_000,
-            |_, _, _| panic!("rejected retained score published"),
-            |_| true,
-        )
-        .expect("retry retained score once");
-    assert!(matches!(
-        retry.prebake_watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert!(matches!(
-        retry.watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Rejected
-    ));
-    assert_eq!(session.generation(), generation);
+    rig.write_prebake("globalThis.unrelatedSetupValue = 1;");
+    rig.step_ms(40, "pending setup correction published");
+    let retry = rig.step_ms(60, "rejected retained score published");
+    assert_poll_status(
+        &retry.prebake_watch,
+        ReloadStatus::Installed,
+        "setup correction",
+    );
+    assert_poll_status(&retry.watch, ReloadStatus::Rejected, "retained score retry");
+    assert_eq!(rig.session.generation(), rig.generation);
 
     // A new score identity is independent input. It must not remain
     // behind the suppression for the previous rejected identity merely
     // because the setup file is now unchanged.
-    write(&score, "note('a4').fast(8)");
-    let new_score_pending = producer
-        .step(
-            &mut session,
-            Duration::from_millis(70),
-            0.070,
-            48_000,
-            |_, _, _| panic!("new score skipped debounce"),
-            |_| true,
-        )
-        .expect("observe independent score");
+    rig.write_score("note('a4').fast(8)");
+    let new_score_pending = rig.step_ms(70, "new score skipped debounce");
     assert_eq!(new_score_pending.prebake_watch, WatchPoll::Unchanged);
     assert_eq!(new_score_pending.watch, WatchPoll::Pending);
 
-    let mut published = Vec::new();
-    let installed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(90),
-            0.090,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("install independent score");
+    let (installed, published) = rig.step_collect(90, 0.090);
     assert_eq!(installed.prebake_watch, WatchPoll::Unchanged);
-    assert!(matches!(
-        installed.watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert_eq!(published, [generation + 1]);
-    let current = session
-        .query(Fraction::ZERO, Fraction::ONE)
-        .expect("query independent recovery score");
+    assert_poll_status(
+        &installed.watch,
+        ReloadStatus::Installed,
+        "independent score",
+    );
+    assert_eq!(published, [rig.generation + 1]);
+    let current = rig.query_shows();
     assert!(
-        !current.is_empty() && current.iter().all(|hap| hap.value.show().contains("a4")),
+        !current.is_empty() && current.iter().all(|show| show.contains("a4")),
         "new score stayed blocked after setup recovery: {current:?}"
     );
 }
@@ -1653,85 +1468,37 @@ fn a_new_score_can_recover_after_a_retained_score_retry_rejects() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn async_prebake_runs_before_the_retained_score_and_recovers_after_rejection() {
-    use rustel_runtime::LiveFileProducer;
+    let mut rig = WatchRig::new(
+        "async-setup",
+        "liveHelper()",
+        Some("globalThis.liveHelper = () => note('c4').fast(8);"),
+        Duration::from_millis(20),
+        None,
+    );
+    rig.baseline();
 
-    const DEBOUNCE: Duration = Duration::from_millis(20);
-    let temp = TempDir::new();
-    let score = temp.join("async-setup-score.strudel");
-    let prebake = temp.join("async-setup.js");
-    let initial_prebake = "globalThis.liveHelper = () => note('c4').fast(8);";
-    let initial_score = "liveHelper()";
-    write(&prebake, initial_prebake);
-    write(&score, initial_score);
-    let mut session = Session::new().expect("session");
-    session
-        .evaluate_prebake(initial_prebake)
-        .expect("initial setup");
-    session.evaluate(initial_score).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources(
-        &score,
-        WatchLanguage::JavaScript,
-        initial_score,
-        Some((prebake.clone(), initial_prebake.to_string())),
-        DEBOUNCE,
-        Duration::from_millis(1),
-    )
-    .expect("coordinated producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("baseline step");
-
-    write(
-        &prebake,
+    rig.write_prebake(
         "globalThis.asyncPrefix = 1; \
          await Promise.resolve(); \
          globalThis.liveHelper = () => note('g4').fast(8); \
          queueMicrotask(() => { globalThis.pendingRan = 'ran'; });",
     );
-    write(
-        &score,
-        "stack(liveHelper(), pure(asyncPrefix), pure(pendingRan))",
+    rig.write_score("stack(liveHelper(), pure(asyncPrefix), pure(pendingRan))");
+    assert_eq!(
+        rig.step_ms(1, "pending async setup changed generation")
+            .prebake_watch,
+        WatchPoll::Pending
     );
-    let pending = producer
-        .step(
-            &mut session,
-            Duration::from_millis(1),
-            0.001,
-            48_000,
-            |_, _, _| panic!("pending async setup changed generation"),
-            |_| true,
-        )
-        .expect("observe async setup");
-    assert_eq!(pending.prebake_watch, WatchPoll::Pending);
-    let mut published = Vec::new();
-    let installed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(21),
-            0.021,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("install async setup and retained score");
-    let WatchPoll::Event(ref async_event) = installed.prebake_watch else {
-        panic!("async setup was not installed: {installed:?}");
-    };
-    assert_eq!(async_event.status, ReloadStatus::Installed);
-    assert!(matches!(
-        installed.watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert_eq!(published, [generation + 1]);
-    let current = session
+    let (installed, published) = rig.step_collect(21, 0.021);
+    assert_poll_status(
+        &installed.prebake_watch,
+        ReloadStatus::Installed,
+        "async setup",
+    );
+    assert_poll_status(&installed.watch, ReloadStatus::Installed, "retained score");
+    assert_eq!(published, [rig.generation + 1]);
+    let current = rig
+        .session
         .query(Fraction::ZERO, Fraction::ONE)
         .expect("query score built after async setup");
     assert!(
@@ -1748,35 +1515,16 @@ fn async_prebake_runs_before_the_retained_score_and_recovers_after_rejection() {
     );
 
     let active_before_rejection = current.iter().map(|hap| hap.show()).collect::<Vec<_>>();
-    write(
-        &prebake,
+    rig.write_prebake(
         "globalThis.rejectedPrefix = 1; await Promise.resolve(); \
          throw new Error('queued setup broke');",
     );
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(30),
-                0.030,
-                48_000,
-                |_, _, _| panic!("pending rejection changed generation"),
-                |_| true,
-            )
-            .expect("observe rejecting setup")
+        rig.step_ms(30, "pending rejection changed generation")
             .prebake_watch,
         WatchPoll::Pending
     );
-    let rejected = producer
-        .step(
-            &mut session,
-            Duration::from_millis(50),
-            0.050,
-            48_000,
-            |_, _, _| panic!("rejected async setup changed generation"),
-            |_| true,
-        )
-        .expect("report rejecting async setup");
+    let rejected = rig.step_ms(50, "rejected async setup changed generation");
     let WatchPoll::Event(ref rejected_event) = rejected.prebake_watch else {
         panic!("async rejection was not reported: {rejected:?}");
     };
@@ -1788,9 +1536,9 @@ fn async_prebake_runs_before_the_retained_score_and_recovers_after_rejection() {
             .is_some_and(|message| message.contains("queued setup broke")),
         "wrong async rejection: {rejected_event:?}"
     );
-    assert_eq!(session.generation(), generation + 1);
+    assert_eq!(rig.session.generation(), rig.generation + 1);
     assert_eq!(
-        session
+        rig.session
             .query(Fraction::ZERO, Fraction::ONE)
             .expect("query last-good graph after async rejection")
             .iter()
@@ -1800,167 +1548,70 @@ fn async_prebake_runs_before_the_retained_score_and_recovers_after_rejection() {
         "async rejection replaced the last-good graph"
     );
 
-    write(
-        &prebake,
-        "await Promise.resolve(); globalThis.correctedPrefix = rejectedPrefix + 1;",
-    );
+    rig.write_prebake("await Promise.resolve(); globalThis.correctedPrefix = rejectedPrefix + 1;");
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(60),
-                0.060,
-                48_000,
-                |_, _, _| panic!("pending recovery changed generation"),
-                |_| true,
-            )
-            .expect("observe corrected setup")
+        rig.step_ms(60, "pending recovery changed generation")
             .prebake_watch,
         WatchPoll::Pending
     );
-    let corrected = producer
-        .step(
-            &mut session,
-            Duration::from_millis(80),
-            0.080,
-            48_000,
-            |_, _, _| panic!("setup-only recovery changed generation"),
-            |_| true,
-        )
-        .expect("install corrected async setup");
-    let WatchPoll::Event(ref corrected_event) = corrected.prebake_watch else {
-        panic!("corrected setup did not install: {corrected:?}");
-    };
-    assert_eq!(corrected_event.status, ReloadStatus::Installed);
-    assert_eq!(session.generation(), generation + 1);
-    session
+    let corrected = rig.step_ms(80, "setup-only recovery changed generation");
+    assert_poll_status(
+        &corrected.prebake_watch,
+        ReloadStatus::Installed,
+        "corrected setup",
+    );
+    assert_eq!(rig.session.generation(), rig.generation + 1);
+    rig.session
         .reload_at("pure(correctedPrefix)", false, 0.081)
         .expect("score observes same-heap async recovery state");
-    let recovered = session
-        .query(Fraction::ZERO, Fraction::ONE)
-        .expect("query recovery state");
-    assert_eq!(recovered.len(), 1);
-    assert_eq!(recovered[0].value.show(), "2");
+    assert_eq!(rig.query_shows(), ["2"]);
 }
 
 #[test]
 #[cfg(feature = "device-audio")]
 fn watched_setup_defers_without_consuming_the_identity_then_retries_once() {
-    use rustel_runtime::LiveFileProducer;
+    let mut rig = WatchRig::new(
+        "deferred-setup",
+        "deferredHelper()",
+        Some("globalThis.deferredHelper = () => note('c4').fast(8);"),
+        Duration::from_millis(10),
+        Some(Duration::from_millis(10)),
+    );
+    rig.baseline();
 
-    const DEBOUNCE: Duration = Duration::from_millis(10);
-    const POLL: Duration = Duration::from_millis(1);
-    const RESERVE: Duration = Duration::from_millis(10);
-    let temp = TempDir::new();
-    let score = temp.join("deferred-setup-score.strudel");
-    let prebake = temp.join("deferred-setup.js");
-    let initial_setup = "globalThis.deferredHelper = () => note('c4').fast(8);";
-    let initial_score = "deferredHelper()";
-    write(&prebake, initial_setup);
-    write(&score, initial_score);
-
-    let mut session = Session::new().expect("session");
-    session
-        .evaluate_prebake(initial_setup)
-        .expect("initial setup");
-    session.evaluate(initial_score).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
-        &score,
-        WatchLanguage::JavaScript,
-        initial_score,
-        Some((prebake.clone(), initial_setup.to_string())),
-        DEBOUNCE,
-        POLL,
-        RESERVE,
-    )
-    .expect("producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("fill initial horizon");
-
-    write(
-        &prebake,
+    rig.write_prebake(
         "globalThis.deferredRuns = (globalThis.deferredRuns ?? 0) + 1; \
          globalThis.deferredHelper = () => note('g4').fast(8);",
     );
-    write(&score, "stack(deferredHelper(), pure(deferredRuns))");
-    let pending = producer
-        .step(
-            &mut session,
-            Duration::from_millis(100),
-            0.6,
-            48_000,
-            |_, _, _| panic!("pending identities published a generation"),
-            |_| true,
-        )
-        .expect("observe both edits");
+    rig.write_score("stack(deferredHelper(), pure(deferredRuns))");
+    let pending = rig.step_no_publish(100, 0.6, "pending identities published a generation");
     assert_eq!(pending.prebake_watch, WatchPoll::Pending);
     assert_eq!(pending.watch, WatchPoll::Pending);
 
     // The preceding step filled through 1.1s. At exactly 1.1 no horizon is
     // left, so setup must remain wholly unapplied while this same step refills
     // the old score for the retry.
-    let deferred = producer
-        .step(
-            &mut session,
-            Duration::from_millis(120),
-            1.1,
-            48_000,
-            |_, _, _| panic!("a deferred setup published a generation"),
-            |_| true,
-        )
-        .expect("defer without audio cover");
+    let deferred = rig.step_no_publish(120, 1.1, "a deferred setup published a generation");
     assert_eq!(deferred.prebake_watch, WatchPoll::Pending);
     assert_eq!(deferred.watch, WatchPoll::Pending);
-    assert_eq!(session.generation(), generation);
+    assert_eq!(rig.session.generation(), rig.generation);
 
-    let mut published = Vec::new();
-    let installed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(121),
-            1.101,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("retry deferred identity after refill");
-    assert!(matches!(
-        installed.prebake_watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert!(matches!(
-        installed.watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert_eq!(published, [generation + 1]);
-    let current = session
-        .query(Fraction::ZERO, Fraction::ONE)
-        .expect("query retained score after deferred setup");
-    assert!(current.iter().any(|hap| hap.value.show().contains("g4")));
+    let (installed, published) = rig.step_collect(121, 1.101);
+    assert_poll_status(
+        &installed.prebake_watch,
+        ReloadStatus::Installed,
+        "deferred setup",
+    );
+    assert_poll_status(&installed.watch, ReloadStatus::Installed, "retained score");
+    assert_eq!(published, [rig.generation + 1]);
+    let current = rig.query_shows();
+    assert!(current.iter().any(|show| show.contains("g4")));
     assert!(
-        current.iter().any(|hap| hap.value.show() == "1"),
+        current.iter().any(|show| show == "1"),
         "deferred setup ran zero or multiple times: {current:?}"
     );
 
-    let unchanged = producer
-        .step(
-            &mut session,
-            Duration::from_millis(122),
-            1.102,
-            48_000,
-            |_, _, _| panic!("deferred identity installed twice"),
-            |_| true,
-        )
-        .expect("settled deferred identity");
+    let unchanged = rig.step_no_publish(122, 1.102, "deferred identity installed twice");
     assert_eq!(unchanged.prebake_watch, WatchPoll::Unchanged);
     assert_eq!(unchanged.watch, WatchPoll::Unchanged);
 }
@@ -1968,43 +1619,25 @@ fn watched_setup_defers_without_consuming_the_identity_then_retries_once() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn first_ready_setup_waits_for_one_real_continuation_sample() {
-    use rustel_runtime::LiveFileProducer;
-
-    let temp = TempDir::new();
-    let score = temp.join("setup-warmup-score.strudel");
-    let prebake = temp.join("setup-warmup.js");
-    let initial_setup = "globalThis.warmHelper = () => note('c4').fast(8);";
-    let initial_score = "warmHelper()";
-    write(&prebake, initial_setup);
-    write(&score, initial_score);
-    let mut session = Session::new().expect("session");
-    session
-        .evaluate_prebake(initial_setup)
-        .expect("initial setup");
-    session.evaluate(initial_score).expect("initial score");
-    let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
-        &score,
-        WatchLanguage::JavaScript,
-        initial_score,
-        Some((prebake.clone(), initial_setup.to_string())),
+    let mut rig = WatchRig::new(
+        "setup-warmup",
+        "warmHelper()",
+        Some("globalThis.warmHelper = () => note('c4').fast(8);"),
         Duration::ZERO,
-        Duration::from_millis(1),
-        Duration::from_millis(2),
-    )
-    .expect("producer");
+        Some(Duration::from_millis(2)),
+    );
 
     // Change the setup before the producer has completed even one normal
     // scheduling continuation. The changed observation is not itself a timing
     // sample, and the first ready poll must be retained for one warmup step.
-    write(
-        &prebake,
+    rig.write_prebake(
         "globalThis.warmRuns = (globalThis.warmRuns ?? 0) + 1; \
          globalThis.warmHelper = () => note('g4').fast(8);",
     );
     assert_eq!(
-        producer
+        rig.producer
             .step(
-                &mut session,
+                &mut rig.session,
                 Duration::ZERO,
                 0.0,
                 48_000,
@@ -2016,138 +1649,63 @@ fn first_ready_setup_waits_for_one_real_continuation_sample() {
         WatchPoll::Pending
     );
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(1),
-                0.001,
-                48_000,
-                |_, _, _| panic!("warmup published a generation"),
-                |_| true,
-            )
-            .expect("measure normal continuation before setup")
+        rig.step_ms(1, "warmup published a generation")
             .prebake_watch,
         WatchPoll::Pending,
         "the first ready identity ran without a measured continuation"
     );
-    let applied = producer
-        .step(
-            &mut session,
-            Duration::from_millis(2),
-            0.002,
-            48_000,
-            |_, _, _| panic!("setup-only warmup edit cut generations"),
-            |_| true,
-        )
-        .expect("apply after continuation warmup");
-    assert!(matches!(
-        applied.prebake_watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    session
+    let applied = rig.step_ms(2, "setup-only warmup edit cut generations");
+    assert_poll_status(
+        &applied.prebake_watch,
+        ReloadStatus::Installed,
+        "warmed setup",
+    );
+    rig.session
         .reload_at("stack(warmHelper(), pure(warmRuns))", false, 0.003)
         .expect("score using warmed setup");
-    let current = session
-        .query(Fraction::ZERO, Fraction::ONE)
-        .expect("query warmed setup");
-    assert!(current.iter().any(|hap| hap.value.show().contains("g4")));
-    assert!(current.iter().any(|hap| hap.value.show() == "1"));
+    let current = rig.query_shows();
+    assert!(current.iter().any(|show| show.contains("g4")));
+    assert!(current.iter().any(|show| show == "1"));
 }
 
 #[test]
 #[cfg(feature = "device-audio")]
 fn first_ready_score_waits_for_one_real_continuation_sample() {
-    use rustel_runtime::LiveFileProducer;
-
-    let temp = TempDir::new();
-    let score = temp.join("score-warmup.strudel");
-    let initial = "note('c4')";
-    write(&score, initial);
-    let mut session = Session::new().expect("session");
-    session.evaluate(initial).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
-        &score,
-        WatchLanguage::JavaScript,
-        initial,
+    let mut rig = WatchRig::new(
+        "score-warmup",
+        "note('c4')",
         None,
         Duration::ZERO,
-        Duration::from_millis(1),
-        Duration::from_millis(1),
-    )
-    .expect("producer");
+        Some(Duration::from_millis(1)),
+    );
 
     // Change the score before the producer has measured even one normal
     // post-evaluation scheduling/ring continuation.
-    write(
-        &score,
+    rig.write_score(
         "globalThis.scoreWarmRuns = (globalThis.scoreWarmRuns ?? 0) + 1; \
          stack(note('g4'), pure(scoreWarmRuns))",
     );
-    let changed = producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| panic!("changed observation installed score"),
-            |_| true,
-        )
-        .expect("observe pre-warmup score edit");
+    let changed = rig.step_ms(0, "changed observation installed score");
     assert_eq!(changed.watch, WatchPoll::Pending);
-    assert_eq!(session.generation(), generation);
-    assert!(shown(&session).contains("c4"));
+    assert_eq!(rig.session.generation(), rig.generation);
+    assert!(shown(&rig.session).contains("c4"));
 
-    let ready = producer
-        .step(
-            &mut session,
-            Duration::from_millis(1),
-            0.001,
-            48_000,
-            |_, _, _| panic!("first ready score ran without measured continuation"),
-            |_| true,
-        )
-        .expect("measure one normal continuation");
+    let ready = rig.step_ms(1, "first ready score ran without measured continuation");
     assert_eq!(ready.watch, WatchPoll::Pending);
-    assert_eq!(session.generation(), generation);
-    assert!(shown(&session).contains("c4"));
+    assert_eq!(rig.session.generation(), rig.generation);
+    assert!(shown(&rig.session).contains("c4"));
 
-    let mut published = Vec::new();
-    let applied = producer
-        .step(
-            &mut session,
-            Duration::from_millis(2),
-            0.002,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("apply after score continuation warmup");
-    assert!(matches!(
-        applied.watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert_eq!(published, [generation + 1]);
-    let current = session
-        .query(Fraction::ZERO, Fraction::ONE)
-        .expect("query warmed score");
-    assert!(current.iter().any(|hap| hap.value.show().contains("g4")));
+    let (applied, published) = rig.step_collect(2, 0.002);
+    assert_poll_status(&applied.watch, ReloadStatus::Installed, "warmed score");
+    assert_eq!(published, [rig.generation + 1]);
+    let current = rig.query_shows();
+    assert!(current.iter().any(|show| show.contains("g4")));
     assert!(
-        current.iter().any(|hap| hap.value.show() == "1"),
+        current.iter().any(|show| show == "1"),
         "changed/ready observation executed score early or more than once: {current:?}"
     );
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(3),
-                0.003,
-                48_000,
-                |_, _, _| panic!("warmed score installed twice"),
-                |_| true,
-            )
-            .expect("poll warmed identity")
-            .watch,
+        rig.step_ms(3, "warmed score installed twice").watch,
         WatchPoll::Unchanged
     );
 }
@@ -2300,94 +1858,32 @@ fn watched_setup_budget_includes_observed_product_continuation_high_water() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn watched_score_deferral_retains_the_exact_identity_until_cover_is_refilled() {
-    use rustel_runtime::LiveFileProducer;
-
-    const DEBOUNCE: Duration = Duration::from_millis(10);
-    let temp = TempDir::new();
-    let score = temp.join("deferred-score.strudel");
-    let initial = "note('c4')";
-    write(&score, initial);
-    let mut session = Session::new().expect("session");
-    session.evaluate(initial).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
-        &score,
-        WatchLanguage::JavaScript,
-        initial,
+    let mut rig = WatchRig::new(
+        "deferred-score",
+        "note('c4')",
         None,
-        DEBOUNCE,
-        Duration::from_millis(1),
-        Duration::from_millis(1),
-    )
-    .expect("producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("fill initial horizon and measure continuation");
+        Duration::from_millis(10),
+        Some(Duration::from_millis(1)),
+    );
+    rig.baseline();
 
-    write(&score, "note('g4')");
+    rig.write_score("note('g4')");
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(10),
-                0.0,
-                48_000,
-                |_, _, _| panic!("an unsettled score cut generations"),
-                |_| true,
-            )
-            .expect("observe changed score")
+        rig.step_no_publish(10, 0.0, "an unsettled score cut generations")
             .watch,
         WatchPoll::Pending
     );
-    let deferred = producer
-        .step(
-            &mut session,
-            Duration::from_millis(20),
-            0.49,
-            48_000,
-            |_, _, _| panic!("a sub-floor score budget cut generations"),
-            |_| true,
-        )
-        .expect("defer score against exhausted cover");
+    let deferred = rig.step_no_publish(20, 0.49, "a sub-floor score budget cut generations");
     assert_eq!(deferred.watch, WatchPoll::Pending);
-    assert_eq!(session.generation(), generation);
-    assert!(shown(&session).contains("c4"));
+    assert_eq!(rig.session.generation(), rig.generation);
+    assert!(shown(&rig.session).contains("c4"));
 
-    let mut published = Vec::new();
-    let installed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(21),
-            0.491,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("retry the same score bytes after refill");
-    assert!(matches!(
-        installed.watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert_eq!(published, [generation + 1]);
-    assert!(shown(&session).contains("g4"));
+    let (installed, published) = rig.step_collect(21, 0.491);
+    assert_poll_status(&installed.watch, ReloadStatus::Installed, "retried score");
+    assert_eq!(published, [rig.generation + 1]);
+    assert!(shown(&rig.session).contains("g4"));
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(22),
-                0.492,
-                48_000,
-                |_, _, _| panic!("the retained identity installed twice"),
-                |_| true,
-            )
-            .expect("poll installed identity")
+        rig.step_no_publish(22, 0.492, "the retained identity installed twice")
             .watch,
         WatchPoll::Unchanged
     );
@@ -2396,66 +1892,23 @@ fn watched_score_deferral_retains_the_exact_identity_until_cover_is_refilled() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn watched_score_cpu_refusal_keeps_the_old_generation_and_same_heap_recovers() {
-    use rustel_runtime::LiveFileProducer;
-
-    const DEBOUNCE: Duration = Duration::from_millis(10);
-    let temp = TempDir::new();
-    let score = temp.join("bounded-score.strudel");
-    let initial = "note('c4')";
-    write(&score, initial);
-    let mut session = Session::new().expect("session");
-    session.evaluate(initial).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
-        &score,
-        WatchLanguage::JavaScript,
-        initial,
+    let mut rig = WatchRig::new(
+        "bounded-score",
+        "note('c4')",
         None,
-        DEBOUNCE,
-        Duration::from_millis(1),
-        Duration::from_millis(1),
-    )
-    .expect("producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("fill initial horizon and measure continuation");
-
-    write(
-        &score,
-        "globalThis.scoreDeadlinePrefix = 1; while (true) {}",
+        Duration::from_millis(10),
+        Some(Duration::from_millis(1)),
     );
+    rig.baseline();
+
+    rig.write_score("globalThis.scoreDeadlinePrefix = 1; while (true) {}");
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(10),
-                0.0,
-                48_000,
-                |_, _, _| panic!("an unsettled score cut generations"),
-                |_| true,
-            )
-            .expect("observe runaway score")
+        rig.step_no_publish(10, 0.0, "an unsettled score cut generations")
             .watch,
         WatchPoll::Pending
     );
     let started = std::time::Instant::now();
-    let refused = producer
-        .step(
-            &mut session,
-            Duration::from_millis(20),
-            0.40,
-            48_000,
-            |_, _, _| panic!("a refused score cut generations"),
-            |_| true,
-        )
-        .expect("bound runaway score");
+    let refused = rig.step_no_publish(20, 0.40, "a refused score cut generations");
     assert!(
         started.elapsed() < Duration::from_millis(500),
         "watched score ignored its remaining-horizon budget: {:?}",
@@ -2474,48 +1927,28 @@ fn watched_score_cpu_refusal_keeps_the_old_generation_and_same_heap_recovers() {
             .unwrap_or_default()
             .contains("CPU deadline")
     );
-    assert_eq!(event.generation_before, generation);
-    assert_eq!(event.generation_after, generation);
-    assert_eq!(session.generation(), generation);
-    assert!(shown(&session).contains("c4"));
+    assert_eq!(event.generation_before, rig.generation);
+    assert_eq!(event.generation_after, rig.generation);
+    assert_eq!(rig.session.generation(), rig.generation);
+    assert!(shown(&rig.session).contains("c4"));
 
-    write(&score, "stack(note('g4'), pure(scoreDeadlinePrefix))");
+    rig.write_score("stack(note('g4'), pure(scoreDeadlinePrefix))");
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(30),
-                0.401,
-                48_000,
-                |_, _, _| panic!("an unsettled correction cut generations"),
-                |_| true,
-            )
-            .expect("observe corrected score")
+        rig.step_no_publish(30, 0.401, "an unsettled correction cut generations")
             .watch,
         WatchPoll::Pending
     );
-    let mut published = Vec::new();
-    let corrected = producer
-        .step(
-            &mut session,
-            Duration::from_millis(40),
-            0.402,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("install same-heap correction");
-    assert!(matches!(
-        corrected.watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert_eq!(published, [generation + 1]);
-    let current = session
-        .query(Fraction::ZERO, Fraction::ONE)
-        .expect("query corrected score");
-    assert!(current.iter().any(|hap| hap.value.show().contains("g4")));
+    let (corrected, published) = rig.step_collect(40, 0.402);
+    assert_poll_status(
+        &corrected.watch,
+        ReloadStatus::Installed,
+        "same-heap correction",
+    );
+    assert_eq!(published, [rig.generation + 1]);
+    let current = rig.query_shows();
+    assert!(current.iter().any(|show| show.contains("g4")));
     assert!(
-        current.iter().any(|hap| hap.value.show() == "1"),
+        current.iter().any(|show| show == "1"),
         "completed score side effects did not survive refusal: {current:?}"
     );
 }
@@ -2525,107 +1958,46 @@ fn watched_score_cpu_refusal_keeps_the_old_generation_and_same_heap_recovers() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn watched_score_deadline_inside_a_squeezed_slice_retries_the_same_bytes() {
-    use rustel_runtime::LiveFileProducer;
-
-    const DEBOUNCE: Duration = Duration::from_millis(10);
-    let temp = TempDir::new();
-    let score = temp.join("squeezed-score.strudel");
-    let initial = "note('c4')";
-    write(&score, initial);
-    let mut session = Session::new().expect("session");
-    session.evaluate(initial).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
-        &score,
-        WatchLanguage::JavaScript,
-        initial,
+    let mut rig = WatchRig::new(
+        "squeezed-score",
+        "note('c4')",
         None,
-        DEBOUNCE,
-        Duration::from_millis(1),
-        Duration::from_millis(1),
-    )
-    .expect("producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("fill initial horizon and measure continuation");
+        Duration::from_millis(10),
+        Some(Duration::from_millis(1)),
+    );
+    rig.baseline();
 
     // Construction needs more than the ~0.1 s slice left at 0.4 s of a 0.5 s
     // horizon and less than the ~0.5 s a refilled horizon grants.
-    write(
-        &score,
-        "const until = Date.now() + 300; while (Date.now() < until) {}; note('g4')",
-    );
+    rig.write_score("const until = Date.now() + 300; while (Date.now() < until) {}; note('g4')");
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(10),
-                0.0,
-                48_000,
-                |_, _, _| panic!("an unsettled score cut generations"),
-                |_| true,
-            )
-            .expect("observe heavy save")
+        rig.step_no_publish(10, 0.0, "an unsettled score cut generations")
             .watch,
         WatchPoll::Pending
     );
-    let refused = producer
-        .step(
-            &mut session,
-            Duration::from_millis(20),
-            0.40,
-            48_000,
-            |_, _, _| panic!("a capacity-refused score cut generations"),
-            |_| true,
-        )
-        .expect("attempt heavy save against the drained horizon");
+    let refused = rig.step_no_publish(20, 0.40, "a capacity-refused score cut generations");
     let event = match refused.watch {
         WatchPoll::Event(event) => event,
         other => panic!("a squeezed slice did not report its deadline: {other:?}"),
     };
     assert_eq!(event.status, ReloadStatus::Rejected);
     assert_eq!(event.error_kind.as_deref(), Some("resource-limit"));
-    assert_eq!(event.generation_before, generation);
-    assert_eq!(event.generation_after, generation);
-    assert_eq!(session.generation(), generation);
-    assert!(shown(&session).contains("c4"));
+    assert_eq!(event.generation_before, rig.generation);
+    assert_eq!(event.generation_after, rig.generation);
+    assert_eq!(rig.session.generation(), rig.generation);
+    assert!(shown(&rig.session).contains("c4"));
 
     // The same bytes install under the horizon the refused step refilled.
-    let mut published = Vec::new();
-    let installed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(21),
-            0.401,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("retry the same bytes under the refilled horizon");
-    assert!(matches!(
-        installed.watch,
-        WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-    ));
-    assert_eq!(published, [generation + 1]);
-    assert!(shown(&session).contains("g4"));
+    let (installed, published) = rig.step_collect(21, 0.401);
+    assert_poll_status(
+        &installed.watch,
+        ReloadStatus::Installed,
+        "retried squeezed score",
+    );
+    assert_eq!(published, [rig.generation + 1]);
+    assert!(shown(&rig.session).contains("g4"));
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(22),
-                0.402,
-                48_000,
-                |_, _, _| panic!("the retried identity installed twice"),
-                |_| true,
-            )
-            .expect("poll installed identity")
+        rig.step_no_publish(22, 0.402, "the retried identity installed twice")
             .watch,
         WatchPoll::Unchanged
     );
@@ -2636,66 +2008,23 @@ fn watched_score_deadline_inside_a_squeezed_slice_retries_the_same_bytes() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn watched_score_capacity_refusal_settles_after_one_transient_retry() {
-    use rustel_runtime::LiveFileProducer;
-
-    const DEBOUNCE: Duration = Duration::from_millis(10);
-    let temp = TempDir::new();
-    let score = temp.join("settling-score.strudel");
-    let initial = "note('c4')";
-    write(&score, initial);
-    let mut session = Session::new().expect("session");
-    session.evaluate(initial).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
-        &score,
-        WatchLanguage::JavaScript,
-        initial,
+    let mut rig = WatchRig::new(
+        "settling-score",
+        "note('c4')",
         None,
-        DEBOUNCE,
-        Duration::from_millis(1),
-        Duration::from_millis(1),
-    )
-    .expect("producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("fill initial horizon and measure continuation");
+        Duration::from_millis(10),
+        Some(Duration::from_millis(1)),
+    );
+    rig.baseline();
 
-    write(&score, "while (true) {}");
+    rig.write_score("while (true) {}");
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(10),
-                0.0,
-                48_000,
-                |_, _, _| panic!("an unsettled score cut generations"),
-                |_| true,
-            )
-            .expect("observe runaway save")
+        rig.step_no_publish(10, 0.0, "an unsettled score cut generations")
             .watch,
         WatchPoll::Pending
     );
-    for (observed_at, clock, label) in [
-        (Duration::from_millis(20), 0.40, "transient"),
-        (Duration::from_millis(21), 0.401, "final"),
-    ] {
-        let refused = producer
-            .step(
-                &mut session,
-                observed_at,
-                clock,
-                48_000,
-                |_, _, _| panic!("a refused score cut generations"),
-                |_| true,
-            )
-            .expect("attempt runaway save");
+    for (ms, clock, label) in [(20, 0.40, "transient"), (21, 0.401, "final")] {
+        let refused = rig.step_no_publish(ms, clock, "a refused score cut generations");
         let event = match refused.watch {
             WatchPoll::Event(event) => event,
             other => panic!("the {label} refusal was not reported: {other:?}"),
@@ -2706,24 +2035,15 @@ fn watched_score_capacity_refusal_settles_after_one_transient_retry() {
             Some("resource-limit"),
             "{label}"
         );
-        assert_eq!(session.generation(), generation, "{label}");
+        assert_eq!(rig.session.generation(), rig.generation, "{label}");
     }
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(22),
-                0.402,
-                48_000,
-                |_, _, _| panic!("a retired identity cut generations"),
-                |_| true,
-            )
-            .expect("poll after the final refusal")
+        rig.step_no_publish(22, 0.402, "a retired identity cut generations")
             .watch,
         WatchPoll::Unchanged,
         "a score too heavy for a full slice was re-evaluated a third time"
     );
-    assert!(shown(&session).contains("c4"));
+    assert!(shown(&rig.session).contains("c4"));
 }
 
 /// A live setup save refused for a CPU deadline inside a squeezed slice keeps
@@ -2731,74 +2051,27 @@ fn watched_score_capacity_refusal_settles_after_one_transient_retry() {
 #[test]
 #[cfg(feature = "device-audio")]
 fn watched_setup_deadline_inside_a_squeezed_slice_retries_the_same_bytes() {
-    use rustel_runtime::LiveFileProducer;
-
-    const DEBOUNCE: Duration = Duration::from_millis(10);
-    let temp = TempDir::new();
-    let score = temp.join("squeezed-setup-score.strudel");
-    let prebake = temp.join("squeezed-setup.js");
-    let initial_score = "note('c4')";
-    let initial_setup = "globalThis.squeezedSetup = 0;";
-    write(&score, initial_score);
-    write(&prebake, initial_setup);
-    let mut session = Session::new().expect("session");
-    session
-        .evaluate_prebake(initial_setup)
-        .expect("initial setup");
-    session.evaluate(initial_score).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
-        &score,
-        WatchLanguage::JavaScript,
-        initial_score,
-        Some((prebake.clone(), initial_setup.to_string())),
-        DEBOUNCE,
-        Duration::from_millis(1),
-        Duration::from_millis(1),
-    )
-    .expect("producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("fill initial horizon and measure continuation");
+    let mut rig = WatchRig::new(
+        "squeezed-setup",
+        "note('c4')",
+        Some("globalThis.squeezedSetup = 0;"),
+        Duration::from_millis(10),
+        Some(Duration::from_millis(1)),
+    );
+    rig.baseline();
 
     // Setup needs more than the ~0.1 s slice left at 0.4 s of a 0.5 s horizon
     // and less than the ~0.5 s a refilled horizon grants.
-    write(
-        &prebake,
+    rig.write_prebake(
         "(() => { const until = Date.now() + 300; while (Date.now() < until) {} })(); \
          globalThis.squeezedSetup = 1;",
     );
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(10),
-                0.0,
-                48_000,
-                |_, _, _| panic!("an unsettled setup cut generations"),
-                |_| true,
-            )
-            .expect("observe heavy setup")
+        rig.step_no_publish(10, 0.0, "an unsettled setup cut generations")
             .prebake_watch,
         WatchPoll::Pending
     );
-    let refused = producer
-        .step(
-            &mut session,
-            Duration::from_millis(20),
-            0.40,
-            48_000,
-            |_, _, _| panic!("a capacity-refused setup cut generations"),
-            |_| true,
-        )
-        .expect("attempt heavy setup against the drained horizon");
+    let refused = rig.step_no_publish(20, 0.40, "a capacity-refused setup cut generations");
     let event = match refused.prebake_watch {
         WatchPoll::Event(event) => event,
         other => panic!("a squeezed slice did not report its deadline: {other:?}"),
@@ -2808,36 +2081,15 @@ fn watched_setup_deadline_inside_a_squeezed_slice_retries_the_same_bytes() {
     assert_eq!(event.error_kind.as_deref(), Some("resource-limit"));
 
     // The same bytes install under the horizon the refused step refilled.
-    let installed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(21),
-            0.401,
-            48_000,
-            |_, _, _| panic!("a setup install cut generations"),
-            |_| true,
-        )
-        .expect("retry the same setup under the refilled horizon");
-    assert!(
-        matches!(
-            installed.prebake_watch,
-            WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-        ),
-        "the refused setup was not retried: {:?}",
-        installed.prebake_watch
+    let installed = rig.step_no_publish(21, 0.401, "a setup install cut generations");
+    assert_poll_status(
+        &installed.prebake_watch,
+        ReloadStatus::Installed,
+        "the refused setup was not retried",
     );
-    assert_eq!(session.generation(), generation);
+    assert_eq!(rig.session.generation(), rig.generation);
     assert_eq!(
-        producer
-            .step(
-                &mut session,
-                Duration::from_millis(22),
-                0.402,
-                48_000,
-                |_, _, _| panic!("the retried setup cut generations"),
-                |_| true,
-            )
-            .expect("poll installed setup")
+        rig.step_no_publish(22, 0.402, "the retried setup cut generations")
             .prebake_watch,
         WatchPoll::Unchanged
     );
@@ -2850,75 +2102,25 @@ fn watched_setup_deadline_inside_a_squeezed_slice_retries_the_same_bytes() {
 fn watched_score_refused_after_a_retried_setup_retries_the_same_bytes() {
     use std::cell::Cell;
 
-    use rustel_runtime::LiveFileProducer;
-
-    const DEBOUNCE: Duration = Duration::from_millis(10);
-    let temp = TempDir::new();
-    let score = temp.join("setup-retry-score.strudel");
-    let prebake = temp.join("setup-retry.js");
-    let initial_score = "note('c4')";
-    let initial_setup = "globalThis.setupRetry = 0;";
-    write(&score, initial_score);
-    write(&prebake, initial_setup);
-    let mut session = Session::new().expect("session");
-    session
-        .evaluate_prebake(initial_setup)
-        .expect("initial setup");
-    session.evaluate(initial_score).expect("initial score");
-    let generation = session.generation();
-    let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
-        &score,
-        WatchLanguage::JavaScript,
-        initial_score,
-        Some((prebake.clone(), initial_setup.to_string())),
-        DEBOUNCE,
-        Duration::from_millis(1),
-        Duration::from_millis(1),
-    )
-    .expect("producer");
-    producer
-        .step(
-            &mut session,
-            Duration::ZERO,
-            0.0,
-            48_000,
-            |_, _, _| {},
-            |_| true,
-        )
-        .expect("fill initial horizon and measure continuation");
+    let mut rig = WatchRig::new(
+        "setup-retry",
+        "note('c4')",
+        Some("globalThis.setupRetry = 0;"),
+        Duration::from_millis(10),
+        Some(Duration::from_millis(1)),
+    );
+    rig.baseline();
 
     // Setup (~300 ms) and score (~250 ms) each fit a refilled ~0.5 s horizon;
     // neither fits the ~0.1 s left at 0.4 s, and the score does not fit the
     // ~0.2 s the setup leaves.
-    write(
-        &prebake,
+    rig.write_prebake(
         "(() => { const until = Date.now() + 300; while (Date.now() < until) {} })(); \
          globalThis.setupRetry = 1;",
     );
-    write(
-        &score,
-        "const until = Date.now() + 250; while (Date.now() < until) {}; note('g4')",
-    );
-    producer
-        .step(
-            &mut session,
-            Duration::from_millis(10),
-            0.0,
-            48_000,
-            |_, _, _| panic!("unsettled saves cut generations"),
-            |_| true,
-        )
-        .expect("observe both saves");
-    let refused = producer
-        .step(
-            &mut session,
-            Duration::from_millis(20),
-            0.40,
-            48_000,
-            |_, _, _| panic!("a capacity-refused setup cut generations"),
-            |_| true,
-        )
-        .expect("attempt heavy setup against the drained horizon");
+    rig.write_score("const until = Date.now() + 250; while (Date.now() < until) {}; note('g4')");
+    rig.step_no_publish(10, 0.0, "unsettled saves cut generations");
+    let refused = rig.step_no_publish(20, 0.40, "a capacity-refused setup cut generations");
     assert!(
         matches!(
             refused.prebake_watch,
@@ -2931,9 +2133,10 @@ fn watched_score_refused_after_a_retried_setup_retries_the_same_bytes() {
     // The setup retry installs from 0.401 and leaves the score the clock at
     // 0.70, where the score is refused for capacity in turn.
     let clock_calls = Cell::new(0usize);
-    let squeezed = producer
+    let squeezed = rig
+        .producer
         .step_with_clock(
-            &mut session,
+            &mut rig.session,
             Duration::from_millis(21),
             || {
                 let call = clock_calls.get();
@@ -2945,13 +2148,10 @@ fn watched_score_refused_after_a_retried_setup_retries_the_same_bytes() {
             |_| true,
         )
         .expect("retry setup and attempt score in the slice it leaves");
-    assert!(
-        matches!(
-            squeezed.prebake_watch,
-            WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-        ),
-        "the refused setup was not retried: {:?}",
-        squeezed.prebake_watch
+    assert_poll_status(
+        &squeezed.prebake_watch,
+        ReloadStatus::Installed,
+        "the refused setup was not retried",
     );
     let event = match squeezed.watch {
         WatchPoll::Event(event) => event,
@@ -2959,31 +2159,18 @@ fn watched_score_refused_after_a_retried_setup_retries_the_same_bytes() {
     };
     assert_eq!(event.status, ReloadStatus::Rejected);
     assert_eq!(event.error_kind.as_deref(), Some("resource-limit"));
-    assert_eq!(session.generation(), generation);
+    assert_eq!(rig.session.generation(), rig.generation);
 
     // The same score bytes install under the horizon the refused step
     // refilled, with no further edit.
-    let mut published = Vec::new();
-    let installed = producer
-        .step(
-            &mut session,
-            Duration::from_millis(22),
-            0.701,
-            48_000,
-            |next, _, _| published.push(next),
-            |_| true,
-        )
-        .expect("retry the same score under the refilled horizon");
-    assert!(
-        matches!(
-            installed.watch,
-            WatchPoll::Event(ref event) if event.status == ReloadStatus::Installed
-        ),
-        "the capacity-refused score was not retried: {:?}",
-        installed.watch
+    let (installed, published) = rig.step_collect(22, 0.701);
+    assert_poll_status(
+        &installed.watch,
+        ReloadStatus::Installed,
+        "the capacity-refused score was not retried",
     );
-    assert_eq!(published, [generation + 1]);
-    assert!(shown(&session).contains("g4"));
+    assert_eq!(published, [rig.generation + 1]);
+    assert!(shown(&rig.session).contains("g4"));
 }
 
 #[test]

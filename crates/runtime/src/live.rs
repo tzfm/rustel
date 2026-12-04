@@ -2916,6 +2916,96 @@ impl Drop for LiveFileProducer {
 mod tests {
     use super::*;
 
+    struct UnwatchedRig {
+        session: Session,
+        producer: LiveFileProducer,
+    }
+
+    impl UnwatchedRig {
+        fn new(score: &str) -> Self {
+            let mut session = Session::new().expect("session");
+            session.evaluate(score).expect("score");
+            let producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
+            Self { session, producer }
+        }
+
+        fn with_zero_margin(score: &str, mark_audible: bool) -> Self {
+            let mut session = Session::new().expect("session");
+            session.set_continuity_margin(0.0);
+            session.evaluate(score).expect("score");
+            if mark_audible {
+                session
+                    .mark_audible_generation(session.generation())
+                    .expect("injected replay-policy target");
+            }
+            let producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
+            Self { session, producer }
+        }
+
+        fn prefill(&mut self) -> LiveProducerStep {
+            self.producer
+                .step_unwatched_with_clock_and_cutover(
+                    &mut self.session,
+                    || 0.0,
+                    48_000,
+                    |_, _, _| panic!("initial generation must not cut over"),
+                    |_| true,
+                )
+                .expect("initial prefill")
+        }
+
+        fn shield(&mut self, clock: f64) -> Vec<rustel_audio::QueuedAudioEvent> {
+            let mut events = Vec::new();
+            self.producer
+                .shield_reload_with_clock(
+                    &mut self.session,
+                    || clock,
+                    48_000,
+                    |event| {
+                        events.push(event);
+                        true
+                    },
+                )
+                .expect("reload shield");
+            events
+        }
+
+        fn arm_reload(&mut self, score: &str, clocks: [f64; 2]) -> u64 {
+            let before = self.session.generation();
+            let transport = self.session.transport();
+            let mut clocks = clocks.into_iter();
+            let after = self
+                .session
+                .reload_with_clock_cancellable(score, false, transport.stopped_flag(), || {
+                    clocks.next().expect("two reload clocks")
+                })
+                .expect("reload candidate");
+            self.producer.arm_replacement(before, after);
+            after
+        }
+
+        fn step_collect(
+            &mut self,
+            clock: f64,
+        ) -> (Option<(u64, u64)>, Vec<rustel_audio::QueuedAudioEvent>) {
+            let mut published = None;
+            let mut events = Vec::new();
+            self.producer
+                .step_unwatched_with_clock_and_cutover(
+                    &mut self.session,
+                    || clock,
+                    48_000,
+                    |generation, frame, _cut| published = Some((generation, frame)),
+                    |event| {
+                        events.push(event);
+                        true
+                    },
+                )
+                .expect("collect prefill");
+            (published, events)
+        }
+    }
+
     fn preparation_stop_score() -> String {
         let score = "K(sine(sFreq).out()).note('c4').fast(8)".to_owned();
         #[cfg(feature = "midi")]
@@ -3297,18 +3387,16 @@ mod tests {
 
     #[test]
     fn producer_snapshot_distinguishes_a_host_gap_from_compute_pressure() {
-        let mut session = Session::new().expect("session");
-        session.evaluate("s('sine').fast(4)").expect("score");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
-            .step_unwatched_with_clock(&mut session, || 0.0, 48_000, |_| true)
+        let mut rig = UnwatchedRig::new("s('sine').fast(4)");
+        rig.producer
+            .step_unwatched_with_clock(&mut rig.session, || 0.0, 48_000, |_| true)
             .expect("initial fill");
-        let _ = producer.producer_load_snapshot();
+        let _ = rig.producer.producer_load_snapshot();
 
-        producer
-            .step_unwatched_with_clock(&mut session, || 2.0, 48_000, |_| true)
+        rig.producer
+            .step_unwatched_with_clock(&mut rig.session, || 2.0, 48_000, |_| true)
             .expect("gap recovery");
-        let recovered = producer.producer_load_snapshot();
+        let recovered = rig.producer.producer_load_snapshot();
         assert_eq!(recovered.gap_resync_count, 1);
         assert_eq!(recovered.atomic_refusals, 0);
         assert_eq!(recovered.committed_refusals, 0);
@@ -3317,35 +3405,14 @@ mod tests {
 
     #[test]
     fn producer_snapshot_keeps_committed_refusal_distinct() {
-        let mut session = Session::new().expect("session");
-        session.evaluate("s('sine')").expect("audible score");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.0,
-                48_000,
-                |_, _, _| panic!("initial generation must not cut over"),
-                |_| true,
-            )
-            .expect("initial fill");
-        let _ = producer.producer_load_snapshot();
+        let mut rig = UnwatchedRig::new("s('sine')");
+        rig.prefill();
+        let _ = rig.producer.producer_load_snapshot();
 
-        let before = session.generation();
-        let transport = session.transport();
-        let mut clocks = [0.0, 0.0].into_iter();
-        let after = session
-            .reload_with_clock_cancellable(
-                "pure('not-an-audio-note').fast(16)",
-                false,
-                transport.stopped_flag(),
-                || clocks.next().expect("two replacement clocks"),
-            )
-            .expect("queryable candidate");
-        producer.arm_replacement(before, after);
-        producer
+        rig.arm_reload("pure('not-an-audio-note').fast(16)", [0.0, 0.0]);
+        rig.producer
             .step_unwatched_with_clock_and_cutover(
-                &mut session,
+                &mut rig.session,
                 || 0.0,
                 48_000,
                 |_, _, _| panic!("unrenderable candidate must not cut over"),
@@ -3353,7 +3420,7 @@ mod tests {
             )
             .expect_err("conversion must refuse after scheduler commit");
 
-        let refused = producer.producer_load_snapshot();
+        let refused = rig.producer.producer_load_snapshot();
         assert_eq!(refused.last_outcome, ProducerTurnOutcome::CommittedRefusal);
         assert_eq!(refused.atomic_refusals, 0);
         assert_eq!(refused.committed_refusals, 1);
@@ -3364,26 +3431,14 @@ mod tests {
 
     #[test]
     fn reload_shield_prepares_once_and_keeps_its_reservation_across_backpressure() {
-        let mut session = Session::new().expect("session");
-        session
-            .evaluate("K(sine(sFreq).out()).note('c4').fast(4)")
-            .expect("score");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.0,
-                48_000,
-                |_, _, _| panic!("initial generation must not cut over"),
-                |_| true,
-            )
-            .expect("initial prefill");
+        let mut rig = UnwatchedRig::new("K(sine(sFreq).out()).note('c4').fast(4)");
+        rig.prefill();
 
         let mut prepared = 0;
         assert!(
-            producer
+            rig.producer
                 .shield_reload_with_clock_and_preparation(
-                    &mut session,
+                    &mut rig.session,
                     || 0.0,
                     48_000,
                     |events| {
@@ -3398,13 +3453,13 @@ mod tests {
                 .expect("prepare shield")
         );
         assert_eq!(prepared, 1);
-        let pending = producer.pending.len();
+        let pending = rig.producer.pending.len();
         assert!(pending > 0);
-        assert!(producer.pending_publication.is_some());
+        assert!(rig.producer.pending_publication.is_some());
         assert!(
-            !producer
+            !rig.producer
                 .shield_reload_with_clock_and_preparation(
-                    &mut session,
+                    &mut rig.session,
                     || 0.0,
                     48_000,
                     |_| panic!("a blocked window must not prepare its resources again"),
@@ -3413,12 +3468,13 @@ mod tests {
                 )
                 .expect("blocked shield retry")
         );
-        assert_eq!(producer.pending.len(), pending);
-        assert!(producer.pending_publication.is_some());
+        assert_eq!(rig.producer.pending.len(), pending);
+        assert!(rig.producer.pending_publication.is_some());
 
-        let drained = producer
+        let drained = rig
+            .producer
             .step_unwatched_with_clock_and_cutover_and_preparation(
-                &mut session,
+                &mut rig.session,
                 || 0.0,
                 48_000,
                 |events| {
@@ -3439,28 +3495,19 @@ mod tests {
             )
             .expect("drain shield");
         assert_eq!(drained.pushed, pending);
-        assert!(producer.pending.is_empty());
-        assert!(producer.pending_publication.is_none());
+        assert!(rig.producer.pending.is_empty());
+        assert!(rig.producer.pending_publication.is_none());
     }
 
     #[test]
     fn reload_shield_preparation_refusal_publishes_no_events() {
-        let mut session = Session::new().expect("session");
-        session.evaluate("note('c4').fast(4)").expect("score");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.0,
-                48_000,
-                |_, _, _| panic!("initial generation must not cut over"),
-                |_| true,
-            )
-            .expect("initial prefill");
-        let generation = session.generation();
-        let error = producer
+        let mut rig = UnwatchedRig::new("note('c4').fast(4)");
+        rig.prefill();
+        let generation = rig.session.generation();
+        let error = rig
+            .producer
             .shield_reload_with_clock_and_preparation(
-                &mut session,
+                &mut rig.session,
                 || 0.0,
                 48_000,
                 |_| {
@@ -3473,30 +3520,29 @@ mod tests {
             )
             .expect_err("refused preparation");
         assert!(error.to_string().contains("processor budget exhausted"));
-        assert_eq!(session.generation(), generation);
-        assert!(producer.pending.is_empty());
-        assert!(producer.pending_publication.is_none());
+        assert_eq!(rig.session.generation(), generation);
+        assert!(rig.producer.pending.is_empty());
+        assert!(rig.producer.pending_publication.is_none());
     }
 
     #[test]
     fn stop_during_reload_shield_preparation_discards_the_window() {
-        let mut session = Session::new().expect("session");
-        session.evaluate(&preparation_stop_score()).expect("score");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
-            .step_unwatched_with_clock(&mut session, || 0.0, 48_000, |_| true)
+        let mut rig = UnwatchedRig::new(&preparation_stop_score());
+        rig.producer
+            .step_unwatched_with_clock(&mut rig.session, || 0.0, 48_000, |_| true)
             .expect("initial prefill");
         #[cfg(feature = "midi")]
-        assert!(!session.take_pending_midi().is_empty());
+        assert!(!rig.session.take_pending_midi().is_empty());
         #[cfg(feature = "osc")]
-        assert!(!session.take_pending_osc().is_empty());
+        assert!(!rig.session.take_pending_osc().is_empty());
         #[cfg(feature = "serial")]
-        assert!(!session.take_pending_serial().is_empty());
-        let generation = session.generation();
-        let transport = session.transport();
-        let error = producer
+        assert!(!rig.session.take_pending_serial().is_empty());
+        let generation = rig.session.generation();
+        let transport = rig.session.transport();
+        let error = rig
+            .producer
             .shield_reload_with_clock_and_preparation(
-                &mut session,
+                &mut rig.session,
                 || 0.0,
                 48_000,
                 |events| {
@@ -3509,47 +3555,25 @@ mod tests {
             )
             .expect_err("Stop cancels prepared shield publication");
         assert!(matches!(error, RuntimeError::Cancelled));
-        assert_eq!(session.generation(), generation);
-        assert!(producer.pending.is_empty());
-        assert!(producer.pending_publication.is_none());
+        assert_eq!(rig.session.generation(), generation);
+        assert!(rig.producer.pending.is_empty());
+        assert!(rig.producer.pending_publication.is_none());
         #[cfg(feature = "midi")]
-        assert!(session.take_pending_midi().is_empty());
+        assert!(rig.session.take_pending_midi().is_empty());
         #[cfg(feature = "osc")]
-        assert!(session.take_pending_osc().is_empty());
+        assert!(rig.session.take_pending_osc().is_empty());
         #[cfg(feature = "serial")]
-        assert!(session.take_pending_serial().is_empty());
+        assert!(rig.session.take_pending_serial().is_empty());
     }
 
     #[test]
     fn slow_direct_reload_keeps_old_cover_and_anchors_the_new_generation_at_completion() {
         let old = "note('c4').fast(16).fmap(value => value)";
         let new = "note('d4').fast(16).fmap(value => value)";
-        let mut session = Session::new().expect("session");
-        session.evaluate(old).expect("old score");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.0,
-                48_000,
-                |_, _, _| panic!("initial generation must not cut over"),
-                |_| true,
-            )
-            .expect("initial prefill");
+        let mut rig = UnwatchedRig::new(old);
+        rig.prefill();
 
-        let before = session.generation();
-        let mut old_cover = Vec::new();
-        producer
-            .shield_reload_with_clock(
-                &mut session,
-                || 0.1,
-                48_000,
-                |event| {
-                    old_cover.push(event);
-                    true
-                },
-            )
-            .expect("reload shield");
+        let old_cover = rig.shield(0.1);
         assert!(
             old_cover
                 .iter()
@@ -3557,33 +3581,12 @@ mod tests {
             "old generation did not cover the simulated reload"
         );
 
-        let stopped = session.transport();
-        let mut clocks = [0.1, 0.97].into_iter();
-        let after = session
-            .reload_with_clock_cancellable(new, false, stopped.stopped_flag(), || {
-                clocks.next().expect("two reload clocks")
-            })
-            .expect("replacement");
-        producer.arm_replacement(before, after);
-
-        let mut published = None;
-        let mut replacement = Vec::new();
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.97,
-                48_000,
-                |generation, frame, _cut| published = Some((generation, frame)),
-                |event| {
-                    replacement.push(event);
-                    true
-                },
-            )
-            .expect("replacement prefill");
+        let after = rig.arm_reload(new, [0.1, 0.97]);
+        let (published, replacement) = rig.step_collect(0.97);
         assert_eq!(published, Some((after, (1.05 * 48_000.0) as u64)));
         assert!(!replacement.is_empty(), "replacement scheduled no audio");
         assert!(
-            session
+            rig.session
                 .take_diagnostics()
                 .iter()
                 .all(|diagnostic| diagnostic.kind != "live-recovered"),
@@ -3826,40 +3829,15 @@ mod tests {
         })
       })()
     "#;
-        let mut session = Session::new().expect("session");
-        session.set_continuity_margin(0.0);
-        session.evaluate(old).expect("old score");
-        // Inject replay policy, not consumer-copy evidence.
-        session
-            .mark_audible_generation(session.generation())
-            .expect("injected replay-policy target");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.0,
-                48_000,
-                |_, _, _| panic!("initial generation must not cut over"),
-                |_| true,
-            )
-            .expect("initial prefill");
-        producer
-            .shield_reload_with_clock(&mut session, || 0.0, 48_000, |_| true)
-            .expect("reload shield");
+        let mut rig = UnwatchedRig::with_zero_margin(old, true);
+        rig.prefill();
+        rig.shield(0.0);
 
-        let audible = session.generation();
-        let transport = session.transport();
-        let mut clocks = [0.0, 0.0].into_iter();
-        let candidate_generation = session
-            .reload_with_clock_cancellable(candidate, false, transport.stopped_flag(), || {
-                clocks.next().expect("two candidate clocks")
-            })
-            .expect("the cheap first probe should stage the candidate");
-        producer.arm_replacement(audible, candidate_generation);
-
-        let error = producer
+        let candidate_generation = rig.arm_reload(candidate, [0.0, 0.0]);
+        let error = rig
+            .producer
             .step_unwatched_with_clock_and_cutover(
-                &mut session,
+                &mut rig.session,
                 || 0.0,
                 48_000,
                 |_, _, _| panic!("failed candidate reached device cutover"),
@@ -3867,24 +3845,11 @@ mod tests {
             )
             .expect_err("the candidate's second query must hit its deadline");
         assert!(error.to_string().contains("CPU deadline"));
-        let rollback_generation = session.generation();
+        let rollback_generation = rig.session.generation();
         assert_eq!(rollback_generation, candidate_generation + 1);
-        assert_eq!(producer.pending_generation, Some(rollback_generation));
+        assert_eq!(rig.producer.pending_generation, Some(rollback_generation));
 
-        let mut published = None;
-        let mut restored = Vec::new();
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.0,
-                48_000,
-                |generation, frame, _cut| published = Some((generation, frame)),
-                |event| {
-                    restored.push(event);
-                    true
-                },
-            )
-            .expect("rollback prefill");
+        let (published, restored) = rig.step_collect(0.0);
         assert_eq!(published, Some((rollback_generation, 3_840)));
         assert!(
             restored
@@ -3901,37 +3866,15 @@ mod tests {
         // window holds onsets on both sides of the switch.
         let old = "setCps(10); note('c4').fast(64)";
         let candidate = "setCps(10); s(\"sdb\").seg(64)";
-        let mut session = Session::new().expect("session");
-        session.set_continuity_margin(0.0);
-        session.evaluate(old).expect("old score");
-        // Inject replay policy, not consumer-copy evidence.
-        session
-            .mark_audible_generation(session.generation())
-            .expect("injected replay-policy target");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.0,
-                48_000,
-                |_, _, _| panic!("initial generation must not cut over"),
-                |_| true,
-            )
-            .expect("initial prefill");
-        producer
-            .shield_reload_with_clock(&mut session, || 0.0, 48_000, |_| true)
-            .expect("reload shield");
+        let mut rig = UnwatchedRig::with_zero_margin(old, true);
+        rig.prefill();
+        rig.shield(0.0);
 
-        let audible = session.generation();
-        let transport = session.transport();
-        let candidate_generation = session
-            .reload_with_clock_cancellable(candidate, false, transport.stopped_flag(), || 0.0)
-            .expect("an unknown sound is not a JavaScript error");
-        producer.arm_replacement(audible, candidate_generation);
-
-        let error = producer
+        let candidate_generation = rig.arm_reload(candidate, [0.0, 0.0]);
+        let error = rig
+            .producer
             .step_unwatched_with_clock_and_cutover_and_preparation(
-                &mut session,
+                &mut rig.session,
                 || 0.0,
                 48_000,
                 |_| panic!("a refused candidate prepared its window"),
@@ -3944,31 +3887,18 @@ mod tests {
             error.to_string().contains("keeps playing"),
             "the error says what happened: {error}"
         );
-        assert!(!producer.prefill_candidate_committed, "no latch");
-        let rollback_generation = session.generation();
+        assert!(!rig.producer.prefill_candidate_committed, "no latch");
+        let rollback_generation = rig.session.generation();
         assert_eq!(rollback_generation, candidate_generation + 1);
-        assert_eq!(producer.pending_generation, Some(rollback_generation));
+        assert_eq!(rig.producer.pending_generation, Some(rollback_generation));
         assert_eq!(
-            producer.take_abandoned_generation(),
+            rig.producer.take_abandoned_generation(),
             Some(candidate_generation),
             "the refused candidate is named once"
         );
-        assert_eq!(producer.take_abandoned_generation(), None);
+        assert_eq!(rig.producer.take_abandoned_generation(), None);
 
-        let mut published = None;
-        let mut restored = Vec::new();
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.0,
-                48_000,
-                |generation, frame, _cut| published = Some((generation, frame)),
-                |event| {
-                    restored.push(event);
-                    true
-                },
-            )
-            .expect("the rollback prefill plays");
+        let (published, restored) = rig.step_collect(0.0);
         assert_eq!(
             published.map(|(generation, _)| generation),
             Some(rollback_generation)
@@ -3990,35 +3920,22 @@ mod tests {
         // Inject this unplayable replay-policy target to test loop prevention
         // without claiming consumer-copy evidence.
         let bad = "setCps(10); s('definitely_missing')";
-        let mut session = Session::new().expect("session");
-        session.set_continuity_margin(0.0);
-        session.evaluate(bad).expect("evaluates");
-        session
-            .mark_audible_generation(session.generation())
-            .expect("injected replay-policy target");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
+        let mut rig = UnwatchedRig::with_zero_margin(bad, true);
+        rig.producer
             .step_unwatched_with_clock_and_cutover(
-                &mut session,
+                &mut rig.session,
                 || 0.0,
                 48_000,
                 |_, _, _| {},
                 |_| true,
             )
             .expect("initial prefill");
-        producer
-            .shield_reload_with_clock(&mut session, || 0.0, 48_000, |_| true)
-            .expect("reload shield");
-        let audible = session.generation();
-        let transport = session.transport();
-        let candidate = session
-            .reload_with_clock_cancellable(bad, false, transport.stopped_flag(), || 0.0)
-            .expect("still evaluates");
-        producer.arm_replacement(audible, candidate);
+        rig.shield(0.0);
+        let candidate = rig.arm_reload(bad, [0.0, 0.0]);
         let mut errors = Vec::new();
         for _ in 0..6 {
-            if let Err(error) = producer.step_unwatched_with_clock_and_cutover(
-                &mut session,
+            if let Err(error) = rig.producer.step_unwatched_with_clock_and_cutover(
+                &mut rig.session,
                 || 0.0,
                 48_000,
                 |_, _, _| {},
@@ -4028,9 +3945,9 @@ mod tests {
             }
         }
         assert!(
-            session.generation() <= candidate + 1,
+            rig.session.generation() <= candidate + 1,
             "one rollback, then the latch: generation {} after candidate {candidate}",
-            session.generation()
+            rig.session.generation()
         );
         assert!(
             errors
@@ -4039,8 +3956,8 @@ mod tests {
             "{errors:?}"
         );
         assert_eq!(
-            producer.take_abandoned_generation(),
-            Some(session.generation()),
+            rig.producer.take_abandoned_generation(),
+            Some(rig.session.generation()),
             "the latched rollback never publishes either"
         );
     }
@@ -4051,65 +3968,46 @@ mod tests {
     #[test]
     fn a_rollback_that_lands_late_tries_again_with_more_time() {
         const OLD: &str = "setcps(1); note('c4')";
-        let mut session = Session::new().expect("session");
-        session.set_direct_diagnostic_logging(false);
-        session.set_continuity_margin(0.0);
-        session.evaluate(OLD).expect("initial score");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.0,
-                48_000,
-                |_, _, _| panic!("initial generation must not cut over"),
-                |_| true,
-            )
-            .expect("initial prefill");
-        let audible = session.generation();
-        session
+        let mut rig = UnwatchedRig::with_zero_margin(OLD, false);
+        rig.session.set_direct_diagnostic_logging(false);
+        rig.prefill();
+        let audible = rig.session.generation();
+        rig.session
             .mark_audible_generation(audible)
             .expect("injected replay-policy target");
-        let transport = session.transport();
-        let edit = session
-            .reload_with_clock_cancellable(
-                "setcps(1); note('d4')",
-                false,
-                transport.stopped_flag(),
-                || 1.0,
-            )
-            .expect("replacement");
-        producer.arm_replacement(audible, edit);
+        let edit = rig.arm_reload("setcps(1); note('d4')", [1.0, 1.0]);
 
         // Each turn queries at its first clock and finishes at the second.
         let clock = std::cell::Cell::new((0.0, 0.0));
         let mut published = Vec::new();
-        let mut turn = |session: &mut Session, query: f64, done: f64| {
+        let mut turn = |rig: &mut UnwatchedRig, query: f64, done: f64| {
             clock.set((query, done));
-            producer.step_unwatched_with_clock_and_cutover_and_preparation(
-                session,
-                || {
-                    let (now, later) = clock.get();
-                    clock.set((later, later));
-                    now
-                },
-                48_000,
-                |_| Ok(rustel_audio::KabelPublication::default()),
-                |_| {},
-                |generation, frame, _cut| published.push((generation, frame)),
-                |_| true,
-            )
+            rig.producer
+                .step_unwatched_with_clock_and_cutover_and_preparation(
+                    &mut rig.session,
+                    || {
+                        let (now, later) = clock.get();
+                        clock.set((later, later));
+                        now
+                    },
+                    48_000,
+                    |_| Ok(rustel_audio::KabelPublication::default()),
+                    |_| {},
+                    |generation, frame, _cut| published.push((generation, frame)),
+                    |_| true,
+                )
         };
 
-        turn(&mut session, 1.6, 1.7).expect_err("the edit is late");
-        assert_eq!(session.generation(), edit + 1, "the old score is back");
-        let error = turn(&mut session, 1.7, 2.5).expect_err("the rollback is late too");
+        turn(&mut rig, 1.6, 1.7).expect_err("the edit is late");
+        assert_eq!(rig.session.generation(), edit + 1, "the old score is back");
+        let error = turn(&mut rig, 1.7, 2.5).expect_err("the rollback is late too");
         assert!(error.to_string().contains("trying again"), "{error}");
         assert_eq!(
-            session.generation(),
+            rig.session.generation(),
             edit + 2,
             "the old score goes back again"
         );
-        turn(&mut session, 2.6, 2.6).expect("a calm turn plays it");
+        turn(&mut rig, 2.6, 2.6).expect("a calm turn plays it");
 
         let needed = 2.5 - 1.7;
         assert!(
@@ -4118,7 +4016,7 @@ mod tests {
                     && frame >= ((2.5 + needed) * 48_000.0) as u64),
             "the retry waits as long as the late try needed: {published:?}"
         );
-        assert_eq!(session.active_source(), Some(OLD));
+        assert_eq!(rig.session.active_source(), Some(OLD));
     }
 
     /// With no audible score to go back to, the refused candidate still
@@ -4126,40 +4024,16 @@ mod tests {
     /// give its line cut back like any other.
     #[test]
     fn a_refused_replacement_with_nothing_to_roll_back_to_is_abandoned() {
-        let mut session = Session::new().expect("session");
-        session.set_continuity_margin(0.0);
-        session
-            .evaluate("setCps(10); note('c4').fast(64)")
-            .expect("old score");
-        let mut producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
-        producer
-            .step_unwatched_with_clock_and_cutover(
-                &mut session,
-                || 0.0,
-                48_000,
-                |_, _, _| panic!("initial generation must not cut over"),
-                |_| true,
-            )
-            .expect("initial prefill");
-        producer
-            .shield_reload_with_clock(&mut session, || 0.0, 48_000, |_| true)
-            .expect("reload shield");
-        let audible = session.generation();
-        let transport = session.transport();
-        let candidate = session
-            .reload_with_clock_cancellable(
-                "setCps(10); s(\"sdb\").seg(64)",
-                false,
-                transport.stopped_flag(),
-                || 0.0,
-            )
-            .expect("an unknown sound is not a JavaScript error");
-        producer.arm_replacement(audible, candidate);
-        assert_eq!(producer.take_abandoned_generation(), None);
+        let mut rig = UnwatchedRig::with_zero_margin("setCps(10); note('c4').fast(64)", false);
+        rig.prefill();
+        rig.shield(0.0);
+        let candidate = rig.arm_reload("setCps(10); s(\"sdb\").seg(64)", [0.0, 0.0]);
+        assert_eq!(rig.producer.take_abandoned_generation(), None);
 
-        let error = producer
+        let error = rig
+            .producer
             .step_unwatched_with_clock_and_cutover(
-                &mut session,
+                &mut rig.session,
                 || 0.0,
                 48_000,
                 |_, _, _| panic!("a refused candidate reached device cutover"),
@@ -4170,7 +4044,7 @@ mod tests {
             error.to_string().contains("no earlier audible score"),
             "{error}"
         );
-        assert_eq!(producer.take_abandoned_generation(), Some(candidate));
+        assert_eq!(rig.producer.take_abandoned_generation(), Some(candidate));
     }
 
     fn queued_at(target_frame: u64) -> QueuedAudioEvent {

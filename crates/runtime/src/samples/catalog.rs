@@ -3349,17 +3349,15 @@ mod tests {
         }
     }
 
-    /// A source turned off takes its banks with it, and the grant of each
-    /// of their files. The source still allowed keeps its bank, and a pack
-    /// imported in Settings keeps loading.
-    #[test]
-    fn a_withdrawn_source_takes_its_banks_and_leaves_the_rest() {
+    fn serve_once_json(
+        body_for_origin: impl FnOnce(&str) -> String,
+    ) -> (String, std::thread::JoinHandle<()>) {
         use crate::samples::manifest_worker_tests::drain_request;
         use std::io::Write;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
         let origin = format!("http://{}", listener.local_addr().expect("address"));
-        let body = format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#);
+        let body = body_for_origin(&origin);
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
             let mut stream = drain_request(stream);
@@ -3370,6 +3368,24 @@ mod tests {
             )
             .expect("write response");
         });
+        (origin, server)
+    }
+
+    fn access_allowing(origins: &[&str]) -> ScoreSampleAccess {
+        let mut access = ScoreSampleAccess::denied();
+        for origin in origins {
+            access.permit_source(origin).expect("permit test origin");
+        }
+        access
+    }
+
+    /// A source turned off takes its banks with it, and the grant of each
+    /// of their files. The source still allowed keeps its bank, and a pack
+    /// imported in Settings keeps loading.
+    #[test]
+    fn a_withdrawn_source_takes_its_banks_and_leaves_the_rest() {
+        let (origin, server) =
+            serve_once_json(|origin| format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#));
         let library = SampleLibrary::empty();
         let reports = library.adopt_global_sources_settled(&[GlobalSource {
             spec: format!("{origin}/withdraw-{}.json", std::process::id()),
@@ -3378,9 +3394,7 @@ mod tests {
         server.join().expect("server");
         assert!(library.knows("pack"), "{reports:?}");
 
-        let mut before = ScoreSampleAccess::denied();
-        before.permit_source("http://kit.invalid").unwrap();
-        before.permit_source("http://kept.invalid").unwrap();
+        let before = access_allowing(&["http://kit.invalid", "http://kept.invalid"]);
         for (map, base) in [
             (r#"{"kit":"a.wav"}"#, "http://kit.invalid/"),
             (r#"{"kept":"b.wav"}"#, "http://kept.invalid/"),
@@ -3389,8 +3403,7 @@ mod tests {
                 .register_score_custom(map, Some(base), &before)
                 .expect("an allowed bank");
         }
-        let mut after = ScoreSampleAccess::denied();
-        after.permit_source("http://kept.invalid").unwrap();
+        let after = access_allowing(&["http://kept.invalid"]);
         library.withdraw_sources(&after);
 
         assert!(!library.knows("kit"), "the bank of the source turned off");
@@ -3413,22 +3426,8 @@ mod tests {
     /// still loads and keeps its count.
     #[test]
     fn one_bad_source_fails_only_its_own_row() {
-        use crate::samples::manifest_worker_tests::drain_request;
-        use std::io::Write;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
-        let origin = format!("http://{}", listener.local_addr().expect("address"));
-        let body = format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#);
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut stream = drain_request(stream);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("write response");
-        });
+        let (origin, server) =
+            serve_once_json(|origin| format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#));
         let library = SampleLibrary::empty();
         let good = format!("{origin}/one-bad-{}.json", std::process::id());
         let reports = library.adopt_global_sources_settled(&[
@@ -3491,14 +3490,11 @@ mod tests {
         ] {
             library.note_samples_source_for_tests(spec);
         }
-        let mut both = ScoreSampleAccess::denied();
-        both.permit_source("http://kit.invalid").unwrap();
-        both.permit_source("http://kept.invalid").unwrap();
+        let both = access_allowing(&["http://kit.invalid", "http://kept.invalid"]);
         library
             .register_score_custom(r#"{"kit":"a.wav"}"#, Some("http://kit.invalid/"), &both)
             .expect("an allowed bank");
-        let mut kept = ScoreSampleAccess::denied();
-        kept.permit_source("http://kept.invalid").unwrap();
+        let kept = access_allowing(&["http://kept.invalid"]);
         let standing = |spec: &str| library.samples_source_state(spec);
 
         library.withdraw_sources(&kept);
@@ -3560,22 +3556,8 @@ mod tests {
     /// Settings that it names keeps the grant of the pack.
     #[test]
     fn a_registration_armed_before_a_withdrawal_publishes_under_the_new_policy() {
-        use crate::samples::manifest_worker_tests::drain_request;
-        use std::io::Write;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
-        let origin = format!("http://{}", listener.local_addr().expect("address"));
-        let body = format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#);
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut stream = drain_request(stream);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("write response");
-        });
+        let (origin, server) =
+            serve_once_json(|origin| format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#));
         let library = SampleLibrary::empty();
         let reports = library.adopt_global_sources_settled(&[GlobalSource {
             spec: format!("{origin}/late-{}.json", std::process::id()),
@@ -3584,12 +3566,8 @@ mod tests {
         server.join().expect("server");
         assert!(library.knows("pack"), "{reports:?}");
 
-        let mut before = ScoreSampleAccess::denied();
-        before.permit_source("http://kit.invalid").unwrap();
-        before.permit_source("http://kept.invalid").unwrap();
-        before.permit_source(&origin).unwrap();
-        let mut after = ScoreSampleAccess::denied();
-        after.permit_source("http://kept.invalid").unwrap();
+        let before = access_allowing(&["http://kit.invalid", "http://kept.invalid", &origin]);
+        let after = access_allowing(&["http://kept.invalid"]);
         library.withdraw_sources(&after);
 
         let pack_map = r#"{"also":"p.wav"}"#;
@@ -3622,25 +3600,9 @@ mod tests {
     /// gives the score's bank back under its import.
     #[test]
     fn a_set_bank_over_an_imported_name_is_not_filed_under_the_import() {
-        use crate::samples::manifest_worker_tests::drain_request;
-        use std::io::Write;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
-        let origin = format!("http://{}", listener.local_addr().expect("address"));
-        let body = r#"{"bd":"bd.wav"}"#;
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut stream = drain_request(stream);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("write response");
-        });
+        let (origin, server) = serve_once_json(|_| r#"{"bd":"bd.wav"}"#.to_owned());
         let library = SampleLibrary::empty();
-        let mut access = ScoreSampleAccess::denied();
-        access.permit_source(&origin).expect("the server's origin");
+        let access = access_allowing(&[&origin]);
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -3716,25 +3678,9 @@ mod tests {
     /// back. The next set does not file the name under the import.
     #[test]
     fn a_withdrawn_import_under_a_set_bank_files_nothing_once_the_set_closes() {
-        use crate::samples::manifest_worker_tests::drain_request;
-        use std::io::Write;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
-        let origin = format!("http://{}", listener.local_addr().expect("address"));
-        let body = r#"{"bd":"bd.wav"}"#;
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut stream = drain_request(stream);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("write response");
-        });
+        let (origin, server) = serve_once_json(|_| r#"{"bd":"bd.wav"}"#.to_owned());
         let library = SampleLibrary::empty();
-        let mut access = ScoreSampleAccess::denied();
-        access.permit_source(&origin).expect("the server's origin");
+        let access = access_allowing(&[&origin]);
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()

@@ -1149,8 +1149,6 @@ fn sbd_replays_the_cached_noise_attack_for_each_hit() {
 
 #[test]
 fn live_sbd_carries_the_waveshaper_prehistory_into_its_attack() {
-    use std::sync::atomic::{AtomicBool, AtomicU64};
-
     const SAMPLE_RATE: u32 = 48_000;
     const GAIN: f32 = 0.8;
     const ONSET: usize = 9_600;
@@ -1162,49 +1160,25 @@ fn live_sbd_carries_the_waveshaper_prehistory_into_its_attack() {
         penv_semitones: 36.0,
         stop_secs: 0.51,
     };
-    let ring = rustel_audio::Ring::new(4);
-    assert!(ring.push(rustel_audio::AudioEvent {
-        onset_id: 1,
-        generation: 1,
-        ui_visuals: 0,
-        target_frame: ONSET as u64,
-        onset_lead: 0.0,
-        freq_hz: 43.653_53,
-        gain: GAIN,
-        duration_secs: 2.0,
-        controls: OscillatorControls::default(),
-        sample: None,
-        wavetable: None,
-        synth: Some(synth),
-        cut: None,
-    }));
-    let generation = AtomicU64::new(1);
-    let takeover = AtomicU64::new(0);
-    let line_arm = AtomicU64::new(0);
-    let line_fired = AtomicU64::new(0);
-    let stopped = AtomicBool::new(false);
-    let mut backend = rustel_audio::LiveScalarBackend::new(SAMPLE_RATE, 4).expect("live backend");
-    let frames = ONSET + ATTACK_FRAMES;
-    let mut live = vec![0.0f32; frames * 2];
-    let mut offset = 0;
-    while offset < frames {
-        let count = (frames - offset).min(128);
-        backend.process_block_with(
-            &mut live[offset * 2..(offset + count) * 2],
-            count,
-            offset as u64,
-            &ring,
-            LiveFlipAtomics {
-                generation: &generation,
-                takeover_frame: &takeover,
-                takeover_cut: &AtomicU64::new(0),
-                line_arm: &line_arm,
-                line_fired: &line_fired,
-            },
-            &stopped,
-        );
-        offset += count;
-    }
+    let mut event = audio_event(
+        1,
+        1,
+        ONSET as u64,
+        43.653_53,
+        GAIN,
+        2.0,
+        OscillatorControls::default(),
+    );
+    event.synth = Some(synth);
+    let live = render_live_with_config(
+        SAMPLE_RATE,
+        4,
+        4,
+        ONSET + ATTACK_FRAMES,
+        |rig, _| assert!(rig.ring.push(event)),
+        |_, _, _| {},
+        |_, _| {},
+    );
     let left: Vec<f32> = live.into_iter().step_by(2).collect();
 
     assert!(left[..GRAPH_START].iter().all(|&sample| sample == 0.0));
@@ -1343,126 +1317,43 @@ fn late_duck_trigger_ramps_from_now_instead_of_stepping() {
 /// musical onset all the same.
 #[test]
 fn live_consumer_arms_the_duck_a_full_hold_ramp_early() {
-    use std::sync::atomic::{AtomicBool, AtomicU64};
     let sr = 48_000u32;
-    let event = |onset_id: u64,
-                 target_frame: u64,
-                 freq: f32,
-                 gain: f32,
-                 dur: f32,
-                 ctl: OscillatorControls| {
-        rustel_audio::AudioEvent {
-            onset_id,
-            generation: 1,
-            target_frame,
-            onset_lead: 0.0,
-            freq_hz: freq,
-            gain,
-            duration_secs: dur,
-            ui_visuals: 0,
-            controls: ctl,
-            sample: None,
-            synth: None,
-            wavetable: None,
-            cut: None,
-        }
-    };
     // The trigger goes through a plugin chain with `lead` frames of latency.
     let render = |lead: u32| {
-        let ring = rustel_audio::Ring::new(16);
-        let generation = AtomicU64::new(1);
-        let takeover = AtomicU64::new(0);
-        let line_arm = AtomicU64::new(0);
-        let line_fired = AtomicU64::new(0);
-        let stopped = AtomicBool::new(false);
         // Steady tone on orbit 2, and a near-silent duck trigger at frame
         // 24_000, pushed a full lead ahead like the producer does.
-        assert!(ring.push(event(
-            0,
-            0,
-            220.0,
-            1.0,
-            1.0,
-            OscillatorControls {
-                limit: None,
-                noise: 0.0,
-                bus_mods: [None; rustel_audio::MAX_VOICE_MODS],
-                bus: None,
-                busgain: 1.0,
-                channels: None,
-                orbit: 2,
-                lfos: [None; rustel_audio::MAX_VOICE_MODS],
-                envs: [None; rustel_audio::MAX_VOICE_MODS],
-                phaser: None,
-                tremolo: None,
-                vibrato: None,
-                pitch_env: None,
-                djf: None,
-                compressor: None,
-                partials: None,
-                transient: None,
-                fx_stages: [const { None }; rustel_audio::MAX_FX_STAGES],
-                vowel: None,
-                coarse: None,
-                crush: None,
-                shape: None,
-                ..controls(Waveform::Sine, None)
-            }
-        )));
-        let trigger = event(
-            1,
-            24_000,
-            220.0,
-            0.0,
-            0.01,
-            OscillatorControls {
-                limit: None,
-                noise: 0.0,
-                bus_mods: [None; rustel_audio::MAX_VOICE_MODS],
-                bus: None,
-                busgain: 1.0,
-                channels: None,
-                duck: Some(rustel_audio::DuckControls {
-                    targets: [
-                        Some(rustel_audio::DuckTarget {
-                            orbit: 2,
-                            onset_secs: 0.0,
-                            attack_secs: 0.1,
-                            depth: 1.0,
-                        }),
-                        None,
-                        None,
-                        None,
-                    ],
+        let mut tone_controls = controls(Waveform::Sine, None);
+        tone_controls.orbit = 2;
+        let mut duck_controls = controls(Waveform::Sine, None);
+        duck_controls.duck = Some(rustel_audio::DuckControls {
+            targets: [
+                Some(rustel_audio::DuckTarget {
+                    orbit: 2,
+                    onset_secs: 0.0,
+                    attack_secs: 0.1,
+                    depth: 1.0,
                 }),
-                ..controls(Waveform::Sine, None)
+                None,
+                None,
+                None,
+            ],
+        });
+        let trigger = audio_event(1, 1, 24_000, 220.0, 0.0, 0.01, duck_controls);
+        render_live_with_config(
+            sr,
+            16,
+            16,
+            34_000,
+            |rig, _| {
+                assert!(
+                    rig.ring
+                        .push(audio_event(0, 1, 0, 220.0, 1.0, 1.0, tone_controls))
+                );
+                assert!(rig.ring.push(with_lead(trigger, lead)));
             },
-        );
-        assert!(ring.push(with_lead(trigger, lead)));
-
-        let mut backend = rustel_audio::LiveScalarBackend::new(sr, 16).expect("live backend");
-        let total = 34_000usize;
-        let mut pcm = vec![0.0f32; total * 2];
-        let mut cursor = 0usize;
-        while cursor < total {
-            let n = (total - cursor).min(128);
-            backend.process_block_with(
-                &mut pcm[cursor * 2..(cursor + n) * 2],
-                n,
-                cursor as u64,
-                &ring,
-                LiveFlipAtomics {
-                    generation: &generation,
-                    takeover_frame: &takeover,
-                    takeover_cut: &AtomicU64::new(0),
-                    line_arm: &line_arm,
-                    line_fired: &line_fired,
-                },
-                &stopped,
-            );
-            cursor += n;
-        }
-        pcm
+            |_, _, _| {},
+            |_, _| {},
+        )
     };
     let pcm = render(0);
     assert!(
@@ -2027,8 +1918,6 @@ fn a_sub_sample_onset_shifts_the_source_by_a_fraction_of_a_frame() {
 
 #[test]
 fn live_consumer_preserves_fractional_onset_lead() {
-    use std::sync::atomic::{AtomicBool, AtomicU64};
-
     const SAMPLE_RATE: u32 = 48_000;
     const FRAMES: usize = 2_048;
     let mut oscillator = controls(Waveform::Sine, None);
@@ -2050,51 +1939,29 @@ fn live_consumer_preserves_fractional_onset_lead() {
     )
     .expect("offline render");
 
-    let ring = rustel_audio::Ring::new(4);
-    assert!(ring.push(rustel_audio::AudioEvent {
-        onset_id: 1,
-        generation: 1,
-        ui_visuals: 0,
-        target_frame: onset.onset_frame,
-        onset_lead: onset.onset_lead,
-        freq_hz: onset.freq_hz,
-        gain: onset.gain,
-        duration_secs: onset.duration_secs,
-        controls: onset.controls.clone(),
-        sample: onset.sample,
-        wavetable: onset.wavetable,
-        synth: onset.synth,
-        cut: None,
-    }));
-    let generation = AtomicU64::new(1);
-    let takeover = AtomicU64::new(0);
-    let line_arm = AtomicU64::new(0);
-    let line_fired = AtomicU64::new(0);
-    let stopped = AtomicBool::new(false);
-    let mut backend = rustel_audio::LiveScalarBackend::new(SAMPLE_RATE, 4).expect("live backend");
-    let mut live = vec![0.0f32; FRAMES * 2];
-    let mut offset = 0;
+    let mut event = audio_event(
+        1,
+        1,
+        onset.onset_frame,
+        onset.freq_hz,
+        onset.gain,
+        onset.duration_secs,
+        onset.controls.clone(),
+    );
+    event.onset_lead = onset.onset_lead;
+    event.sample = onset.sample;
+    event.wavetable = onset.wavetable;
+    event.synth = onset.synth;
     let mut accepted = 0;
-    while offset < FRAMES {
-        let frames = (FRAMES - offset).min(128);
-        accepted += backend
-            .process_block_with(
-                &mut live[offset * 2..(offset + frames) * 2],
-                frames,
-                offset as u64,
-                &ring,
-                LiveFlipAtomics {
-                    generation: &generation,
-                    takeover_frame: &takeover,
-                    takeover_cut: &AtomicU64::new(0),
-                    line_arm: &line_arm,
-                    line_fired: &line_fired,
-                },
-                &stopped,
-            )
-            .accepted;
-        offset += frames;
-    }
+    let live = render_live_with_config(
+        SAMPLE_RATE,
+        4,
+        4,
+        FRAMES,
+        |rig, _| assert!(rig.ring.push(event)),
+        |_, _, _| {},
+        |_, report| accepted += report.accepted,
+    );
 
     assert_eq!(accepted, 1);
     assert_eq!(live, offline);
@@ -3157,119 +3024,43 @@ fn an_event_level_cut_chokes_the_previous_voice_in_the_group() {
 #[test]
 fn a_takeover_cut_spans_the_flip_to_takeover_gap() {
     use rustel_audio::TakeoverCut;
-    use std::sync::atomic::{AtomicBool, AtomicU64};
 
-    const SR: u32 = 48_000;
     // ~0.2 s, on a block and near the saw's peak (not its zero crossing).
     const FLIP: usize = 9_344;
     const TAKEOVER: usize = FLIP + 12_000; // + 0.25 s: the real margin
     let render = |intent: TakeoverCut| {
-        let ring = rustel_audio::Ring::new(8);
-        // The outgoing pad, sounding long before the flip.
-        assert!(ring.push(rustel_audio::AudioEvent {
-            onset_id: 1,
-            generation: 1,
-            ui_visuals: 0,
-            target_frame: 0,
-            onset_lead: 0.0,
-            freq_hz: 110.0,
-            gain: 0.8,
-            duration_secs: 4.0,
-            controls: {
-                let mut c = controls(Waveform::Sawtooth, None);
-                c.envelope = rustel_audio::Envelope {
-                    attack_secs: 0.001,
-                    decay_secs: 0.001,
-                    sustain: 1.0,
-                    release_secs: 4.0,
-                };
-                c
+        render_live(
+            TAKEOVER + 12_000,
+            |cursor, rig| {
+                if cursor == 0 {
+                    // The outgoing pad, sounding long before the flip.
+                    assert!(rig.ring.push(takeover_pad(1, 1, 0)));
+                    // The ghost: an old-generation onset the old score had
+                    // already scheduled into the ghost window - the doubled
+                    // first beat when it sounds.
+                    let mut ghost = takeover_pad(3, 1, (FLIP + 4_800) as u64);
+                    ghost.duration_secs = 0.5;
+                    ghost.controls.envelope.release_secs = 0.5;
+                    assert!(rig.ring.push(ghost));
+                }
+                if cursor == FLIP {
+                    // The producer's order: takeover and cut BEFORE the
+                    // generation flip. The new loop's downbeat lands ON the
+                    // takeover frame.
+                    rig.flip(2, TAKEOVER as u64, intent);
+                    assert!(rig.ring.push(audio_event(
+                        2,
+                        2,
+                        TAKEOVER as u64,
+                        220.0,
+                        0.8,
+                        0.5,
+                        controls(Waveform::Sine, None),
+                    )));
+                }
             },
-            sample: None,
-            wavetable: None,
-            synth: None,
-            cut: None,
-        }));
-        // The ghost: an old-generation onset the old score had already
-        // scheduled into the ghost window - the doubled first beat when
-        // it sounds.
-        assert!(ring.push(rustel_audio::AudioEvent {
-            onset_id: 3,
-            generation: 1,
-            ui_visuals: 0,
-            target_frame: (FLIP + 4_800) as u64, // mid-gap
-            onset_lead: 0.0,
-            freq_hz: 110.0,
-            gain: 0.8,
-            duration_secs: 0.5,
-            controls: {
-                let mut c = controls(Waveform::Sawtooth, None);
-                c.envelope = rustel_audio::Envelope {
-                    attack_secs: 0.001,
-                    decay_secs: 0.001,
-                    sustain: 1.0,
-                    release_secs: 0.5,
-                };
-                c
-            },
-            sample: None,
-            wavetable: None,
-            synth: None,
-            cut: None,
-        }));
-
-        let generation = AtomicU64::new(1);
-        let takeover = AtomicU64::new(0);
-        let line_arm = AtomicU64::new(0);
-        let line_fired = AtomicU64::new(0);
-        let cut_flag = AtomicU64::new(0);
-        let stopped = AtomicBool::new(false);
-        let mut backend = rustel_audio::LiveScalarBackend::new(SR, 8).expect("live backend");
-        let total = TAKEOVER + 12_000;
-        let mut pcm = vec![0.0f32; total * 2];
-        let mut cursor = 0usize;
-        while cursor < total {
-            let n = (total - cursor).min(128);
-            if cursor == FLIP {
-                // The producer's order: takeover and cut BEFORE the
-                // generation flip. The new loop's downbeat lands ON the
-                // takeover frame.
-                takeover.store(TAKEOVER as u64, std::sync::atomic::Ordering::Release);
-                cut_flag.store(intent as u64, std::sync::atomic::Ordering::Release);
-                generation.store(2, std::sync::atomic::Ordering::Release);
-                assert!(ring.push(rustel_audio::AudioEvent {
-                    onset_id: 2,
-                    generation: 2,
-                    ui_visuals: 0,
-                    target_frame: TAKEOVER as u64,
-                    onset_lead: 0.0,
-                    freq_hz: 220.0,
-                    gain: 0.8,
-                    duration_secs: 0.5,
-                    controls: controls(Waveform::Sine, None),
-                    sample: None,
-                    wavetable: None,
-                    synth: None,
-                    cut: None,
-                }));
-            }
-            backend.process_block_with(
-                &mut pcm[cursor * 2..(cursor + n) * 2],
-                n,
-                cursor as u64,
-                &ring,
-                LiveFlipAtomics {
-                    generation: &generation,
-                    takeover_frame: &takeover,
-                    takeover_cut: &cut_flag,
-                    line_arm: &line_arm,
-                    line_fired: &line_fired,
-                },
-                &stopped,
-            );
-            cursor += n;
-        }
-        pcm
+            |_, _| {},
+        )
     };
     let peak = |pcm: &[f32], from: usize, to: usize| {
         pcm[from * 2..to * 2]
@@ -3364,7 +3155,6 @@ fn a_quantised_takeover_cut_lands_at_the_line_not_the_flip() {
     use rustel_audio::{
         AudioBackend, InsertControls, InsertKey, InsertNote, OrbitInsert, TakeoverCut,
     };
-    use std::sync::atomic::{AtomicBool, AtomicU64};
     use std::sync::{Arc, Mutex};
 
     const SR: u32 = 48_000;
@@ -3382,127 +3172,55 @@ fn a_quantised_takeover_cut_lands_at_the_line_not_the_flip() {
     // the downbeat go through a plugin chain with that latency: see
     // `with_lead`. Returns the pcm and the stale count.
     let render = |intent: TakeoverCut, downbeat: bool, horizon: bool, lead: u32| {
-        let ring = rustel_audio::Ring::new(8);
-        // The outgoing pad - the countdown's drone.
-        assert!(ring.push(rustel_audio::AudioEvent {
-            onset_id: 1,
-            generation: 1,
-            ui_visuals: 0,
-            target_frame: 0,
-            onset_lead: 0.0,
-            freq_hz: 110.0,
-            gain: 0.8,
-            duration_secs: 4.0,
-            controls: {
-                let mut c = controls(Waveform::Sawtooth, None);
-                c.envelope = rustel_audio::Envelope {
-                    attack_secs: 0.001,
-                    decay_secs: 0.001,
-                    sustain: 1.0,
-                    release_secs: 4.0,
-                };
-                c
-            },
-            sample: None,
-            wavetable: None,
-            synth: None,
-            cut: None,
-        }));
-        // A countdown beat INSIDE the window (mid-countdown): for a
-        // quantised rewind this is the old score playing its last bar and
-        // it must SOUND - it is not a ghost, it is the countdown.
-        assert!(ring.push(rustel_audio::AudioEvent {
-            onset_id: 3,
-            generation: 1,
-            ui_visuals: 0,
-            target_frame: (FLIP + 4_800) as u64,
-            onset_lead: 0.0,
-            freq_hz: 110.0,
-            gain: 0.8,
-            duration_secs: 0.5,
-            controls: {
-                let mut c = controls(Waveform::Sawtooth, None);
-                c.envelope = rustel_audio::Envelope {
-                    attack_secs: 0.001,
-                    decay_secs: 0.001,
-                    sustain: 1.0,
-                    release_secs: 0.5,
-                };
-                c
-            },
-            sample: None,
-            wavetable: None,
-            synth: None,
-            cut: None,
-        }));
-        // The outgoing score's own note on the line. It waits in the queue
-        // at the flip, and the rewind takes it.
-        let mut on_line = takeover_pad(6, 1, TAKEOVER as u64);
-        on_line.freq_hz = 440.0;
-        on_line.duration_secs = 0.5;
-        assert!(ring.push(with_lead(on_line, lead)));
-
-        let generation = AtomicU64::new(1);
-        let takeover = AtomicU64::new(0);
-        let line_arm = AtomicU64::new(0);
-        let line_fired = AtomicU64::new(0);
-        let cut_flag = AtomicU64::new(0);
-        let stopped = AtomicBool::new(false);
-        let mut backend = rustel_audio::LiveScalarBackend::new(SR, 8).expect("live backend");
-        let total = TAKEOVER + 12_000;
-        let mut pcm = vec![0.0f32; total * 2];
         let mut stale = 0usize;
-        let mut cursor = 0usize;
-        while cursor < total {
-            let n = (total - cursor).min(128);
-            if cursor == FLIP {
-                takeover.store(TAKEOVER as u64, std::sync::atomic::Ordering::Release);
-                cut_flag.store(intent as u64, std::sync::atomic::Ordering::Release);
-                generation.store(2, std::sync::atomic::Ordering::Release);
-                if downbeat {
-                    let event = rustel_audio::AudioEvent {
-                        onset_id: 2,
-                        generation: 2,
-                        ui_visuals: 0,
-                        target_frame: TAKEOVER as u64,
-                        onset_lead: 0.0,
-                        freq_hz: 220.0,
-                        gain: 0.8,
-                        duration_secs: 0.5,
-                        controls: controls(Waveform::Sine, None),
-                        sample: None,
-                        wavetable: None,
-                        synth: None,
-                        cut: None,
-                    };
-                    assert!(ring.push(with_lead(event, lead)));
+        let pcm = render_live(
+            TAKEOVER + 12_000,
+            |cursor, rig| {
+                if cursor == 0 {
+                    // The outgoing pad - the countdown's drone.
+                    assert!(rig.ring.push(takeover_pad(1, 1, 0)));
+                    // A countdown beat INSIDE the window (mid-countdown): for a
+                    // quantised rewind this is the old score playing its last
+                    // bar and it must SOUND - it is not a ghost, it is the
+                    // countdown.
+                    let mut countdown = takeover_pad(3, 1, (FLIP + 4_800) as u64);
+                    countdown.duration_secs = 0.5;
+                    countdown.controls.envelope.release_secs = 0.5;
+                    assert!(rig.ring.push(countdown));
+                    // The outgoing score's own note on the line. It waits in
+                    // the queue at the flip, and the rewind takes it.
+                    let mut on_line = takeover_pad(6, 1, TAKEOVER as u64);
+                    on_line.freq_hz = 440.0;
+                    on_line.duration_secs = 0.5;
+                    assert!(rig.ring.push(with_lead(on_line, lead)));
                 }
-                if horizon {
-                    for (onset_id, target_frame) in [(4, TAKEOVER + 100), (5, TAKEOVER - 2_000)] {
-                        let mut event = takeover_pad(onset_id, 1, target_frame as u64);
-                        event.freq_hz = 330.0;
-                        event.duration_secs = 0.5;
-                        assert!(ring.push(with_lead(event, lead)));
+                if cursor == FLIP {
+                    rig.flip(2, TAKEOVER as u64, intent);
+                    if downbeat {
+                        let event = audio_event(
+                            2,
+                            2,
+                            TAKEOVER as u64,
+                            220.0,
+                            0.8,
+                            0.5,
+                            controls(Waveform::Sine, None),
+                        );
+                        assert!(rig.ring.push(with_lead(event, lead)));
+                    }
+                    if horizon {
+                        for (onset_id, target_frame) in [(4, TAKEOVER + 100), (5, TAKEOVER - 2_000)]
+                        {
+                            let mut event = takeover_pad(onset_id, 1, target_frame as u64);
+                            event.freq_hz = 330.0;
+                            event.duration_secs = 0.5;
+                            assert!(rig.ring.push(with_lead(event, lead)));
+                        }
                     }
                 }
-            }
-            let report = backend.process_block_with(
-                &mut pcm[cursor * 2..(cursor + n) * 2],
-                n,
-                cursor as u64,
-                &ring,
-                LiveFlipAtomics {
-                    generation: &generation,
-                    takeover_frame: &takeover,
-                    takeover_cut: &cut_flag,
-                    line_arm: &line_arm,
-                    line_fired: &line_fired,
-                },
-                &stopped,
-            );
-            stale += report.stale;
-            cursor += n;
-        }
+            },
+            |_, report| stale += report.stale,
+        );
         (pcm, stale)
     };
     let peak = |pcm: &[f32], from: usize, to: usize| {
@@ -3834,112 +3552,64 @@ fn takeover_removed(a: &[f32], b: &[f32], from: usize, to: usize) -> f32 {
 #[test]
 fn a_pre_armed_line_cut_fires_at_the_line_before_any_flip() {
     use rustel_audio::TakeoverCut;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-    const SR: u32 = 48_000;
     // Block-aligned (128 frames) so the flip below lands on a cursor.
     const LINE: usize = 24_064; // ~0.5 s
     const GHOST: usize = LINE + 2_400; // the old score's beat past the line
     const LATE_FLIP: usize = LINE + 9_600; // the evaluation lands 0.2 s late
     const RAMP: usize = 480; // 10 ms
     let render = |armed: bool| {
-        let ring = rustel_audio::Ring::new(8);
-        assert!(ring.push(takeover_pad(1, 1, 0)));
-        // The countdown's last beat, before the line: it must sound.
-        assert!(ring.push(rustel_audio::AudioEvent {
-            onset_id: 3,
-            generation: 1,
-            ui_visuals: 0,
-            target_frame: (LINE - 4_800) as u64,
-            onset_lead: 0.0,
-            freq_hz: 220.0,
-            gain: 0.8,
-            duration_secs: 0.05,
-            controls: controls(Waveform::Sine, None),
-            sample: None,
-            wavetable: None,
-            synth: None,
-            cut: None,
-        }));
-        let generation = AtomicU64::new(1);
-        let takeover = AtomicU64::new(0);
-        let line_arm = AtomicU64::new(if armed {
-            ((LINE as u64) << 2) | 0b11
-        } else {
-            0
-        });
-        let line_fired = AtomicU64::new(0);
-        let cut_flag = AtomicU64::new(0);
-        let stopped = AtomicBool::new(false);
-        let mut backend = rustel_audio::LiveScalarBackend::new(SR, 8).expect("live backend");
-        let total = LATE_FLIP + 12_000;
-        let mut pcm = vec![0.0f32; total * 2];
-        let mut cursor = 0usize;
-        while cursor < total {
-            let n = (total - cursor).min(128);
-            if cursor == LINE + 128 {
-                // The old score's beat AFTER the line - the ghost a restart
-                // replaces - scheduled by its producer once the arm has
-                // fired, so only the arm's drop horizon can refuse it.
-                assert!(ring.push(rustel_audio::AudioEvent {
-                    onset_id: 4,
-                    generation: 1,
-                    ui_visuals: 0,
-                    target_frame: GHOST as u64,
-                    onset_lead: 0.0,
-                    freq_hz: 330.0,
-                    gain: 0.8,
-                    duration_secs: 0.5,
-                    controls: controls(Waveform::Sine, None),
-                    sample: None,
-                    wavetable: None,
-                    synth: None,
-                    cut: None,
-                }));
-            }
-            if armed && cursor == LATE_FLIP {
-                // The late evaluation publishes the line EXACTLY, even though
-                // it is behind the clock, and the restarted loop's downbeat
-                // aimed at the line activates past due at the flip.
-                takeover.store(LINE as u64, Ordering::Release);
-                cut_flag.store(TakeoverCut::AtTakeover as u64, Ordering::Release);
-                // The device clears the arm as it publishes (`set_generation`):
-                // the flip's own intent carries the handoff from here.
-                line_arm.store(0, Ordering::Release);
-                generation.store(2, Ordering::Release);
-                assert!(ring.push(rustel_audio::AudioEvent {
-                    onset_id: 2,
-                    generation: 2,
-                    ui_visuals: 0,
-                    target_frame: LINE as u64,
-                    onset_lead: 0.0,
-                    freq_hz: 440.0,
-                    gain: 0.8,
-                    duration_secs: 1.0,
-                    controls: controls(Waveform::Sine, None),
-                    sample: None,
-                    wavetable: None,
-                    synth: None,
-                    cut: None,
-                }));
-            }
-            backend.process_block_with(
-                &mut pcm[cursor * 2..(cursor + n) * 2],
-                n,
-                cursor as u64,
-                &ring,
-                LiveFlipAtomics {
-                    generation: &generation,
-                    takeover_frame: &takeover,
-                    takeover_cut: &cut_flag,
-                    line_arm: &line_arm,
-                    line_fired: &line_fired,
-                },
-                &stopped,
-            );
-            cursor += n;
-        }
-        pcm
+        render_live(
+            LATE_FLIP + 12_000,
+            |cursor, rig| {
+                if cursor == 0 {
+                    assert!(rig.ring.push(takeover_pad(1, 1, 0)));
+                    // The countdown's last beat, before the line: it must sound.
+                    assert!(rig.ring.push(audio_event(
+                        3,
+                        1,
+                        (LINE - 4_800) as u64,
+                        220.0,
+                        0.8,
+                        0.05,
+                        controls(Waveform::Sine, None),
+                    )));
+                    if armed {
+                        rig.arm_line(LINE);
+                    }
+                }
+                if cursor == LINE + 128 {
+                    // The old score's beat AFTER the line - the ghost a restart
+                    // replaces - scheduled by its producer once the arm has
+                    // fired, so only the arm's drop horizon can refuse it.
+                    assert!(rig.ring.push(audio_event(
+                        4,
+                        1,
+                        GHOST as u64,
+                        330.0,
+                        0.8,
+                        0.5,
+                        controls(Waveform::Sine, None),
+                    )));
+                }
+                if armed && cursor == LATE_FLIP {
+                    // The late evaluation publishes the line EXACTLY, even
+                    // though it is behind the clock, and the restarted loop's
+                    // downbeat aimed at the line activates past due at the flip.
+                    rig.flip(2, LINE as u64, TakeoverCut::AtTakeover);
+                    assert!(rig.ring.push(audio_event(
+                        2,
+                        2,
+                        LINE as u64,
+                        440.0,
+                        0.8,
+                        1.0,
+                        controls(Waveform::Sine, None),
+                    )));
+                }
+            },
+            |_, _| {},
+        )
     };
 
     let armed_pcm = render(true);
@@ -3995,64 +3665,33 @@ fn a_pre_armed_line_cut_fires_at_the_line_before_any_flip() {
 /// belongs to the outgoing generation and must fade at the line.
 #[test]
 fn an_onset_activating_in_the_arm_block_is_cut_at_the_line() {
-    use std::sync::atomic::{AtomicBool, AtomicU64};
-
-    const SR: u32 = 48_000;
     const LINE: usize = 24_000;
     const RAMP: usize = 480;
     let render = |armed: bool| {
-        let ring = rustel_audio::Ring::new(8);
-        // The consumer runs 128-frame blocks from 0, so the block that
-        // reaches the line is [23_936, 24_064): the arm fires at its start
-        // and this onset activates inside it, after the arm.
-        assert!(ring.push(rustel_audio::AudioEvent {
-            onset_id: 5,
-            generation: 1,
-            ui_visuals: 0,
-            target_frame: (LINE - 64) as u64,
-            onset_lead: 0.0,
-            freq_hz: 330.0,
-            gain: 0.8,
-            duration_secs: 1.0,
-            controls: controls(Waveform::Sine, None),
-            sample: None,
-            wavetable: None,
-            synth: None,
-            cut: None,
-        }));
-        let generation = AtomicU64::new(1);
-        let takeover = AtomicU64::new(0);
-        let line_arm = AtomicU64::new(if armed {
-            ((LINE as u64) << 2) | 0b11
-        } else {
-            0
-        });
-        let line_fired = AtomicU64::new(0);
-        let cut_flag = AtomicU64::new(0);
-        let stopped = AtomicBool::new(false);
-        let mut backend = rustel_audio::LiveScalarBackend::new(SR, 8).expect("live backend");
-        let total = LINE + 24_000;
-        let mut pcm = vec![0.0f32; total * 2];
-        let mut cursor = 0usize;
-        while cursor < total {
-            let n = (total - cursor).min(128);
-            backend.process_block_with(
-                &mut pcm[cursor * 2..(cursor + n) * 2],
-                n,
-                cursor as u64,
-                &ring,
-                LiveFlipAtomics {
-                    generation: &generation,
-                    takeover_frame: &takeover,
-                    takeover_cut: &cut_flag,
-                    line_arm: &line_arm,
-                    line_fired: &line_fired,
-                },
-                &stopped,
-            );
-            cursor += n;
-        }
-        pcm
+        render_live(
+            LINE + 24_000,
+            |cursor, rig| {
+                if cursor == 0 {
+                    // The consumer runs 128-frame blocks from 0, so the block
+                    // that reaches the line is [23_936, 24_064): the arm fires
+                    // at its start and this onset activates inside it, after
+                    // the arm.
+                    assert!(rig.ring.push(audio_event(
+                        5,
+                        1,
+                        (LINE - 64) as u64,
+                        330.0,
+                        0.8,
+                        1.0,
+                        controls(Waveform::Sine, None),
+                    )));
+                    if armed {
+                        rig.arm_line(LINE);
+                    }
+                }
+            },
+            |_, _| {},
+        )
     };
 
     let armed_pcm = render(true);
@@ -4079,49 +3718,23 @@ fn an_onset_activating_in_the_arm_block_is_cut_at_the_line() {
 #[test]
 fn a_late_quantised_flip_fades_from_the_flip_not_a_step() {
     use rustel_audio::TakeoverCut;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-    const SR: u32 = 48_000;
     const FLIP: usize = 24_064; // block-aligned so the flip lands on a cursor
     const PAST_LINE: usize = FLIP - 4_800; // the line the flip missed
     const RAMP: usize = 480;
     let render = |intent: TakeoverCut| {
-        let ring = rustel_audio::Ring::new(8);
-        assert!(ring.push(takeover_pad(1, 1, 0)));
-        let generation = AtomicU64::new(1);
-        let takeover = AtomicU64::new(0);
-        let line_arm = AtomicU64::new(0);
-        let line_fired = AtomicU64::new(0);
-        let cut_flag = AtomicU64::new(0);
-        let stopped = AtomicBool::new(false);
-        let mut backend = rustel_audio::LiveScalarBackend::new(SR, 8).expect("live backend");
-        let total = FLIP + 12_000;
-        let mut pcm = vec![0.0f32; total * 2];
-        let mut cursor = 0usize;
-        while cursor < total {
-            let n = (total - cursor).min(128);
-            if cursor == FLIP {
-                takeover.store(PAST_LINE as u64, Ordering::Release);
-                cut_flag.store(intent as u64, Ordering::Release);
-                generation.store(2, Ordering::Release);
-            }
-            backend.process_block_with(
-                &mut pcm[cursor * 2..(cursor + n) * 2],
-                n,
-                cursor as u64,
-                &ring,
-                LiveFlipAtomics {
-                    generation: &generation,
-                    takeover_frame: &takeover,
-                    takeover_cut: &cut_flag,
-                    line_arm: &line_arm,
-                    line_fired: &line_fired,
-                },
-                &stopped,
-            );
-            cursor += n;
-        }
-        pcm
+        render_live(
+            FLIP + 12_000,
+            |cursor, rig| {
+                if cursor == 0 {
+                    assert!(rig.ring.push(takeover_pad(1, 1, 0)));
+                }
+                if cursor == FLIP {
+                    rig.flip(2, PAST_LINE as u64, intent);
+                }
+            },
+            |_, _| {},
+        )
     };
 
     let late_pcm = render(TakeoverCut::AtTakeover);
@@ -4151,9 +3764,6 @@ fn a_late_quantised_flip_fades_from_the_flip_not_a_step() {
 /// left the second rewind's countdown playing through its line.
 #[test]
 fn a_withdrawn_arm_lets_the_room_resume_and_the_next_arm_fire() {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-    const SR: u32 = 48_000;
     // The stores below land on 128-frame block cursors.
     const LINE: usize = 24_064;
     const WITHDRAWN_AT: usize = LINE + 2_432; // the failed launch is withdrawn
@@ -4162,50 +3772,29 @@ fn a_withdrawn_arm_lets_the_room_resume_and_the_next_arm_fire() {
     const LINE2: usize = LINE + 14_400; // the second launch's line
     const RAMP: usize = 480;
     let render = |withdraw_then_rearm: bool| {
-        let ring = rustel_audio::Ring::new(8);
-        assert!(ring.push(takeover_pad(1, 1, 0)));
-        let generation = AtomicU64::new(1);
-        let takeover = AtomicU64::new(0);
-        let line_arm = AtomicU64::new(((LINE as u64) << 2) | 0b11);
-        let line_fired = AtomicU64::new(0);
-        let cut_flag = AtomicU64::new(0);
-        let stopped = AtomicBool::new(false);
-        let mut backend = rustel_audio::LiveScalarBackend::new(SR, 8).expect("live backend");
-        let total = LINE2 + 9_600;
-        let mut pcm = vec![0.0f32; total * 2];
-        let mut cursor = 0usize;
-        while cursor < total {
-            let n = (total - cursor).min(128);
-            if withdraw_then_rearm && cursor == WITHDRAWN_AT {
-                line_arm.store(rustel_audio::LINE_ARM_WITHDRAWN, Ordering::Release);
-            }
-            if cursor == PUSH_AT {
-                // The outgoing generation is still the room: its producer
-                // keeps scheduling it past the line. (What it had scheduled
-                // BEFORE the line was retired by the arm, as it should be.)
-                assert!(ring.push(takeover_pad(2, 1, RESUME as u64)));
-            }
-            if withdraw_then_rearm && cursor == RESUME {
-                // The second quantised rewind arms its own line.
-                line_arm.store(((LINE2 as u64) << 2) | 0b11, Ordering::Release);
-            }
-            backend.process_block_with(
-                &mut pcm[cursor * 2..(cursor + n) * 2],
-                n,
-                cursor as u64,
-                &ring,
-                LiveFlipAtomics {
-                    generation: &generation,
-                    takeover_frame: &takeover,
-                    takeover_cut: &cut_flag,
-                    line_arm: &line_arm,
-                    line_fired: &line_fired,
-                },
-                &stopped,
-            );
-            cursor += n;
-        }
-        pcm
+        render_live(
+            LINE2 + 9_600,
+            |cursor, rig| {
+                if cursor == 0 {
+                    assert!(rig.ring.push(takeover_pad(1, 1, 0)));
+                    rig.arm_line(LINE);
+                }
+                if withdraw_then_rearm && cursor == WITHDRAWN_AT {
+                    rig.withdraw_line();
+                }
+                if cursor == PUSH_AT {
+                    // The outgoing generation is still the room: its producer
+                    // keeps scheduling it past the line. (What it had scheduled
+                    // BEFORE the line was retired by the arm, as it should be.)
+                    assert!(rig.ring.push(takeover_pad(2, 1, RESUME as u64)));
+                }
+                if withdraw_then_rearm && cursor == RESUME {
+                    // The second quantised rewind arms its own line.
+                    rig.arm_line(LINE2);
+                }
+            },
+            |_, _| {},
+        )
     };
 
     let pcm = render(true);
@@ -4244,51 +3833,25 @@ fn a_withdrawn_arm_lets_the_room_resume_and_the_next_arm_fire() {
 #[test]
 fn a_quantised_cut_after_a_skipped_generation_still_fades_the_countdown() {
     use rustel_audio::TakeoverCut;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-    const SR: u32 = 48_000;
     const FLIP: usize = 9_600;
     const LATE_ONSET: usize = FLIP + 4_800; // activates after the flip
     const TAKEOVER: usize = FLIP + 24_000; // the line
     const RAMP: usize = 480;
     let render = |intent: TakeoverCut| {
-        let ring = rustel_audio::Ring::new(8);
-        assert!(ring.push(takeover_pad(1, 1, LATE_ONSET as u64)));
-        let generation = AtomicU64::new(1);
-        let takeover = AtomicU64::new(0);
-        let line_arm = AtomicU64::new(0);
-        let line_fired = AtomicU64::new(0);
-        let cut_flag = AtomicU64::new(0);
-        let stopped = AtomicBool::new(false);
-        let mut backend = rustel_audio::LiveScalarBackend::new(SR, 8).expect("live backend");
-        let total = TAKEOVER + 12_000;
-        let mut pcm = vec![0.0f32; total * 2];
-        let mut cursor = 0usize;
-        while cursor < total {
-            let n = (total - cursor).min(128);
-            if cursor == FLIP {
-                takeover.store(TAKEOVER as u64, Ordering::Release);
-                cut_flag.store(intent as u64, Ordering::Release);
-                // 1 -> 3: generation 2 never published.
-                generation.store(3, Ordering::Release);
-            }
-            backend.process_block_with(
-                &mut pcm[cursor * 2..(cursor + n) * 2],
-                n,
-                cursor as u64,
-                &ring,
-                LiveFlipAtomics {
-                    generation: &generation,
-                    takeover_frame: &takeover,
-                    takeover_cut: &cut_flag,
-                    line_arm: &line_arm,
-                    line_fired: &line_fired,
-                },
-                &stopped,
-            );
-            cursor += n;
-        }
-        pcm
+        render_live(
+            TAKEOVER + 12_000,
+            |cursor, rig| {
+                if cursor == 0 {
+                    assert!(rig.ring.push(takeover_pad(1, 1, LATE_ONSET as u64)));
+                }
+                if cursor == FLIP {
+                    // 1 -> 3: generation 2 never published.
+                    rig.flip(3, TAKEOVER as u64, intent);
+                }
+            },
+            |_, _| {},
+        )
     };
 
     let cut_pcm = render(TakeoverCut::AtTakeover);
@@ -4314,72 +3877,30 @@ fn a_quantised_cut_after_a_skipped_generation_still_fades_the_countdown() {
 /// chain with `lead` frames of latency: see `with_lead`.
 fn render_restart(downbeat: u64, duration_secs: f32, restart_lead: u32, lead: u32) -> Vec<f32> {
     use rustel_audio::TakeoverCut;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-    const SR: u32 = 48_000;
     const FLIP: usize = 24_064;
-    let ring = rustel_audio::Ring::new(8);
-    assert!(ring.push(takeover_pad(1, 1, 0)));
-    let generation = AtomicU64::new(1);
-    let takeover = AtomicU64::new(0);
-    let line_arm = AtomicU64::new(0);
-    let line_fired = AtomicU64::new(0);
-    let cut_flag = AtomicU64::new(0);
-    let stopped = AtomicBool::new(false);
-    let mut backend = rustel_audio::LiveScalarBackend::new(SR, 8).expect("live backend");
-    let total = FLIP + 12_000;
-    let mut pcm = vec![0.0f32; total * 2];
-    let mut cursor = 0usize;
-    while cursor < total {
-        let n = (total - cursor).min(128);
-        if cursor == FLIP {
-            takeover.store(downbeat, Ordering::Release);
-            let cut = TakeoverCut::AtFlip as u64 | (u64::from(restart_lead) << 2);
-            cut_flag.store(cut, Ordering::Release);
-            generation.store(2, Ordering::Release);
-            let event = rustel_audio::AudioEvent {
-                onset_id: 2,
-                generation: 2,
-                ui_visuals: 0,
-                target_frame: downbeat,
-                onset_lead: 0.0,
-                freq_hz: 440.0,
-                gain: 0.8,
-                duration_secs,
-                controls: {
-                    let mut c = controls(Waveform::Sine, None);
-                    c.envelope = rustel_audio::Envelope {
-                        attack_secs: 0.001,
-                        decay_secs: 0.001,
-                        sustain: 1.0,
-                        release_secs: 0.001,
-                    };
-                    c
-                },
-                sample: None,
-                wavetable: None,
-                synth: None,
-                cut: None,
-            };
-            assert!(ring.push(with_lead(event, lead)));
-        }
-        backend.process_block_with(
-            &mut pcm[cursor * 2..(cursor + n) * 2],
-            n,
-            cursor as u64,
-            &ring,
-            LiveFlipAtomics {
-                generation: &generation,
-                takeover_frame: &takeover,
-                takeover_cut: &cut_flag,
-                line_arm: &line_arm,
-                line_fired: &line_fired,
-            },
-            &stopped,
-        );
-        cursor += n;
-    }
-    pcm
+    render_live(
+        FLIP + 12_000,
+        |cursor, rig| {
+            if cursor == 0 {
+                assert!(rig.ring.push(takeover_pad(1, 1, 0)));
+            }
+            if cursor == FLIP {
+                let cut = TakeoverCut::AtFlip as u64 | (u64::from(restart_lead) << 2);
+                rig.flip_raw(2, downbeat, cut);
+                let mut c = controls(Waveform::Sine, None);
+                c.envelope = rustel_audio::Envelope {
+                    attack_secs: 0.001,
+                    decay_secs: 0.001,
+                    sustain: 1.0,
+                    release_secs: 0.001,
+                };
+                let event = audio_event(2, 2, downbeat, 440.0, 0.8, duration_secs, c);
+                assert!(rig.ring.push(with_lead(event, lead)));
+            }
+        },
+        |_, _| {},
+    )
 }
 
 /// A restart's downbeat reaches the consumer behind the flip. The consumer
@@ -4446,9 +3967,9 @@ struct LiveRig {
 }
 
 impl LiveRig {
-    fn new() -> Self {
+    fn with_capacity(ring_capacity: usize) -> Self {
         Self {
-            ring: rustel_audio::Ring::new(16),
+            ring: rustel_audio::Ring::new(ring_capacity),
             generation: std::sync::atomic::AtomicU64::new(1),
             takeover: std::sync::atomic::AtomicU64::new(0),
             cut: std::sync::atomic::AtomicU64::new(0),
@@ -4461,11 +3982,55 @@ impl LiveRig {
     /// Publish a flip in the producer's order: takeover and cut before the
     /// generation.
     fn flip(&self, generation: u64, takeover: u64, cut: rustel_audio::TakeoverCut) {
+        self.flip_raw(generation, takeover, cut as u64);
+    }
+
+    fn flip_raw(&self, generation: u64, takeover: u64, cut_word: u64) {
         use std::sync::atomic::Ordering;
         self.takeover.store(takeover, Ordering::Release);
-        self.cut.store(cut as u64, Ordering::Release);
+        self.cut.store(cut_word, Ordering::Release);
         self.line_arm.store(0, Ordering::Release);
         self.generation.store(generation, Ordering::Release);
+    }
+
+    fn arm_line(&self, line: usize) {
+        self.line_arm.store(
+            ((line as u64) << 2) | 0b11,
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    fn withdraw_line(&self) {
+        self.line_arm.store(
+            rustel_audio::LINE_ARM_WITHDRAWN,
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+}
+
+fn audio_event(
+    onset_id: u64,
+    generation: u64,
+    target_frame: u64,
+    freq_hz: f32,
+    gain: f32,
+    duration_secs: f32,
+    controls: OscillatorControls,
+) -> rustel_audio::AudioEvent {
+    rustel_audio::AudioEvent {
+        onset_id,
+        generation,
+        ui_visuals: 0,
+        target_frame,
+        onset_lead: 0.0,
+        freq_hz,
+        gain,
+        duration_secs,
+        controls,
+        sample: None,
+        wavetable: None,
+        synth: None,
+        cut: None,
     }
 }
 
@@ -4486,16 +4051,37 @@ fn render_live_with(
     total: usize,
     prepare: impl FnOnce(&mut rustel_audio::LiveScalarBackend),
     mut at_block: impl FnMut(usize, &LiveRig),
+    on_report: impl FnMut(usize, rustel_audio::LiveBlockReport),
+) -> Vec<f32> {
+    render_live_with_config(
+        48_000,
+        8,
+        16,
+        total,
+        |_, backend| prepare(backend),
+        |cursor, rig, _| at_block(cursor, rig),
+        on_report,
+    )
+}
+
+fn render_live_with_config(
+    sample_rate: u32,
+    polyphony: usize,
+    ring_capacity: usize,
+    total: usize,
+    prepare: impl FnOnce(&LiveRig, &mut rustel_audio::LiveScalarBackend),
+    mut at_block: impl FnMut(usize, &LiveRig, &mut rustel_audio::LiveScalarBackend),
     mut on_report: impl FnMut(usize, rustel_audio::LiveBlockReport),
 ) -> Vec<f32> {
-    let rig = LiveRig::new();
-    let mut backend = rustel_audio::LiveScalarBackend::new(48_000, 8).expect("live backend");
-    prepare(&mut backend);
+    let rig = LiveRig::with_capacity(ring_capacity);
+    let mut backend =
+        rustel_audio::LiveScalarBackend::new(sample_rate, polyphony).expect("live backend");
+    prepare(&rig, &mut backend);
     let mut pcm = vec![0.0f32; total * 2];
     let mut cursor = 0usize;
     while cursor < total {
         let n = (total - cursor).min(128);
-        at_block(cursor, &rig);
+        at_block(cursor, &rig, &mut backend);
         let report = backend.process_block_with(
             &mut pcm[cursor * 2..(cursor + n) * 2],
             n,
@@ -5201,66 +4787,41 @@ fn a_live_fm_slider_bends_the_sounding_input_voice_without_a_new_hap() {
         })
         .collect();
     let render = |update: Option<(u64, f32)>| -> Vec<f32> {
-        let rig = LiveRig::new();
         let ring = std::sync::Arc::new(InputRing::new());
         ring.set_channels(1);
         ring.set_sample_rate(48_000);
-        let mut backend = rustel_audio::LiveScalarBackend::new(48_000, 8).expect("live backend");
-        backend.set_input(Some(std::sync::Arc::clone(&ring)));
-        let mut pcm = vec![0.0f32; total * 2];
-        let mut cursor = 0usize;
-        while cursor < total {
-            let count = (total - cursor).min(128);
-            if cursor == 0 {
-                ring.write(&signal[0..lag + 128], 1);
-                let mut c = controls(Waveform::Sine, None);
-                c.fm = Some(fm_chain(&[Some((2.0, 1.0))]));
-                c.live_controls = [0, 0, 0, 44];
-                assert!(rig.ring.push(rustel_audio::AudioEvent {
-                    onset_id: 1,
-                    generation: 1,
-                    ui_visuals: 0,
-                    target_frame: 0,
-                    onset_lead: 0.0,
-                    freq_hz: 440.0,
-                    gain: 0.8,
-                    duration_secs: 2.0,
-                    controls: c,
-                    sample: None,
-                    wavetable: None,
-                    synth: Some(rustel_audio::SynthSource::Input { channel: 0 }),
-                    cut: None,
-                }));
-            } else {
-                ring.write(&signal[cursor + lag..cursor + lag + 128], 1);
-            }
-            // 188 whole blocks in, past the first half second: an aligned
-            // frame, because the loop steps 128 at a time.
-            if cursor == 188 * 128
-                && let Some((binding, value)) = update
-            {
-                backend.set_live_control(LiveControlUpdate {
-                    binding,
-                    value,
-                    smooth: false,
-                });
-            }
-            backend.process_block_with(
-                &mut pcm[cursor * 2..(cursor + count) * 2],
-                count,
-                cursor as u64,
-                &rig.ring,
-                LiveFlipAtomics {
-                    generation: &rig.generation,
-                    takeover_frame: &rig.takeover,
-                    takeover_cut: &rig.cut,
-                    line_arm: &rig.line_arm,
-                    line_fired: &rig.line_fired,
-                },
-                &rig.stopped,
-            );
-            cursor += count;
-        }
+        let pcm = render_live_with_config(
+            48_000,
+            8,
+            16,
+            total,
+            |_, backend| backend.set_input(Some(std::sync::Arc::clone(&ring))),
+            |cursor, rig, backend| {
+                if cursor == 0 {
+                    ring.write(&signal[0..lag + 128], 1);
+                    let mut c = controls(Waveform::Sine, None);
+                    c.fm = Some(fm_chain(&[Some((2.0, 1.0))]));
+                    c.live_controls = [0, 0, 0, 44];
+                    let mut event = audio_event(1, 1, 0, 440.0, 0.8, 2.0, c);
+                    event.synth = Some(rustel_audio::SynthSource::Input { channel: 0 });
+                    assert!(rig.ring.push(event));
+                } else {
+                    ring.write(&signal[cursor + lag..cursor + lag + 128], 1);
+                }
+                // 188 whole blocks in, past the first half second: an aligned
+                // frame, because the loop steps 128 at a time.
+                if cursor == 188 * 128
+                    && let Some((binding, value)) = update
+                {
+                    backend.set_live_control(LiveControlUpdate {
+                        binding,
+                        value,
+                        smooth: false,
+                    });
+                }
+            },
+            |_, _| {},
+        );
         pcm.chunks(2)
             .map(|frame| frame[0])
             .skip(RATE)

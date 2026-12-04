@@ -1760,6 +1760,59 @@ mod tests {
             );
         }
 
+        #[cfg(feature = "hydra")]
+        struct WebcamFixture {
+            _directory: tempfile::TempDir,
+            _host: rustel_hydra::HydraHost,
+            _inputs: rustel_runtime::test_support::HydraInputs,
+            app: App,
+            policy: rustel_runtime::hydra::HydraInputPolicy,
+            webcam_row: usize,
+        }
+
+        #[cfg(feature = "hydra")]
+        impl WebcamFixture {
+            fn new(allowed: bool, height: u16) -> Self {
+                let directory = tempfile::tempdir().expect("temp dir");
+                let mut app = app_over(directory.path());
+                let host = rustel_hydra::HydraHost::new();
+                let inputs = rustel_runtime::test_support::HydraInputs::new(host.input_sink());
+                let policy = inputs.policy();
+                if allowed {
+                    policy.set_webcam_allowed(true);
+                    app.ui_settings.hydra_webcam = true;
+                }
+                app.hydra_input_policy = Some(policy.clone());
+                app.frame = Rect::new(0, 0, 120, height);
+                app.regions = view::regions(app.frame, false, 1, false, true, None, None);
+                let webcam_row = (0..64)
+                    .find(|selected| {
+                        let mut sheet = SettingsSheet::default();
+                        sheet.show_page(crate::settings::SettingsPage::Appearance);
+                        sheet.selected = *selected;
+                        sheet.webcam_row_selected()
+                    })
+                    .expect("webcam row");
+                Self {
+                    _directory: directory,
+                    _host: host,
+                    _inputs: inputs,
+                    app,
+                    policy,
+                    webcam_row,
+                }
+            }
+
+            fn open_appearance_at(&mut self, row: usize) -> SettingsSheet {
+                let mut sheet = SettingsSheet::default();
+                sheet.show_page(crate::settings::SettingsPage::Appearance);
+                sheet.selected = row;
+                self.app.settings_sheet = Some(sheet);
+                self.app.focus = Focus::Panel(PanelKind::Settings);
+                sheet
+            }
+        }
+
         /// The natively drawn camera theme opens a camera on the same terms
         /// its Hydra siblings do: the switch is the consent, the theme has to
         /// be kept or on the picker, a draft being typed never acquires, and a
@@ -1767,15 +1820,9 @@ mod tests {
         #[cfg(all(feature = "hydra", feature = "themes"))]
         #[test]
         fn the_native_camera_theme_requests_capture_only_while_its_picture_is_visible() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let host = rustel_hydra::HydraHost::new();
-            let inputs = rustel_runtime::test_support::HydraInputs::new(host.input_sink());
-            let policy = inputs.policy();
-            policy.set_webcam_allowed(true);
-            app.hydra_input_policy = Some(policy.clone());
-            app.frame = Rect::new(0, 0, 120, 40);
-            app.regions = view::regions(app.frame, false, 1, false, true, None, None);
+            let mut fixture = WebcamFixture::new(true, 40);
+            let app = &mut fixture.app;
+            let policy = &fixture.policy;
             app.theme = crate::theme::Theme::built_in("webcam-braille").expect("theme");
 
             // The switch is the consent, and it is off.
@@ -1826,30 +1873,11 @@ mod tests {
         #[cfg(feature = "hydra")]
         #[test]
         fn webcam_thumbnail_request_follows_only_the_visible_selected_settings_row() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let host = rustel_hydra::HydraHost::new();
-            let inputs = rustel_runtime::test_support::HydraInputs::new(host.input_sink());
-            let policy = inputs.policy();
-            policy.set_webcam_allowed(true);
-            app.hydra_input_policy = Some(policy.clone());
-            app.ui_settings.hydra_webcam = true;
-            app.frame = Rect::new(0, 0, 120, 40);
-            app.regions = view::regions(app.frame, false, 1, false, true, None, None);
-
-            let webcam_row = (0..64)
-                .find(|selected| {
-                    let mut sheet = SettingsSheet::default();
-                    sheet.show_page(crate::settings::SettingsPage::Appearance);
-                    sheet.selected = *selected;
-                    sheet.webcam_row_selected()
-                })
-                .expect("webcam row");
-            let mut sheet = SettingsSheet::default();
-            sheet.show_page(crate::settings::SettingsPage::Appearance);
-            sheet.selected = webcam_row;
-            app.settings_sheet = Some(sheet);
-            app.focus = Focus::Panel(PanelKind::Settings);
+            let mut fixture = WebcamFixture::new(true, 40);
+            let webcam_row = fixture.webcam_row;
+            fixture.open_appearance_at(webcam_row);
+            let app = &mut fixture.app;
+            let policy = &fixture.policy;
             app.sync_settings_webcam_preview();
             assert!(
                 !policy.webcam_status().requested,
@@ -1876,7 +1904,7 @@ mod tests {
             // only because Enter had opened the preview on that row again.
             app.toggle_help();
             assert!(!policy.webcam_status().requested);
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            press(app, KeyCode::Esc, KeyModifiers::NONE);
             assert!(policy.webcam_status().requested);
 
             // Mouse page navigation releases just like the keyboard tab.
@@ -1925,30 +1953,13 @@ mod tests {
         #[cfg(feature = "hydra")]
         #[test]
         fn esc_on_an_unconfirmed_webcam_preview_returns_to_the_sheet_with_the_camera_still_off() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let host = rustel_hydra::HydraHost::new();
-            let inputs = rustel_runtime::test_support::HydraInputs::new(host.input_sink());
-            let policy = inputs.policy();
-            app.hydra_input_policy = Some(policy.clone());
+            let mut fixture = WebcamFixture::new(false, 40);
             // The switch starts off, and stays off until a second Enter agrees.
-            assert!(!app.ui_settings.hydra_webcam);
-            app.frame = Rect::new(0, 0, 120, 40);
-            app.regions = view::regions(app.frame, false, 1, false, true, None, None);
-
-            let webcam_row = (0..64)
-                .find(|selected| {
-                    let mut sheet = SettingsSheet::default();
-                    sheet.show_page(crate::settings::SettingsPage::Appearance);
-                    sheet.selected = *selected;
-                    sheet.webcam_row_selected()
-                })
-                .expect("webcam row");
-            let mut sheet = SettingsSheet::default();
-            sheet.show_page(crate::settings::SettingsPage::Appearance);
-            sheet.selected = webcam_row;
-            app.settings_sheet = Some(sheet);
-            app.focus = Focus::Panel(PanelKind::Settings);
+            assert!(!fixture.app.ui_settings.hydra_webcam);
+            let webcam_row = fixture.webcam_row;
+            fixture.open_appearance_at(webcam_row);
+            let app = &mut fixture.app;
+            let policy = &fixture.policy;
             app.sync_settings_webcam_preview();
             assert!(
                 !policy.webcam_allowed(),
@@ -1998,28 +2009,11 @@ mod tests {
         #[cfg(feature = "hydra")]
         #[test]
         fn the_arrows_turn_the_webcam_on_and_enter_only_ever_shows_the_picture() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let host = rustel_hydra::HydraHost::new();
-            let inputs = rustel_runtime::test_support::HydraInputs::new(host.input_sink());
-            let policy = inputs.policy();
-            app.hydra_input_policy = Some(policy.clone());
-            app.frame = Rect::new(0, 0, 120, 40);
-            app.regions = view::regions(app.frame, false, 1, false, true, None, None);
-
-            let webcam_row = (0..64)
-                .find(|selected| {
-                    let mut sheet = SettingsSheet::default();
-                    sheet.show_page(crate::settings::SettingsPage::Appearance);
-                    sheet.selected = *selected;
-                    sheet.webcam_row_selected()
-                })
-                .expect("webcam row");
-            let mut sheet = SettingsSheet::default();
-            sheet.show_page(crate::settings::SettingsPage::Appearance);
-            sheet.selected = webcam_row;
-            app.settings_sheet = Some(sheet);
-            app.focus = Focus::Panel(PanelKind::Settings);
+            let mut fixture = WebcamFixture::new(false, 40);
+            let webcam_row = fixture.webcam_row;
+            fixture.open_appearance_at(webcam_row);
+            let app = &mut fixture.app;
+            let policy = &fixture.policy;
 
             // Enter raises the picture and keeps nothing.
             assert!(app.handle_settings_key(KeyCode::Enter, false, false));
@@ -2064,35 +2058,16 @@ mod tests {
         #[cfg(feature = "hydra")]
         #[test]
         fn clicking_a_scrolled_webcam_row_selects_its_absolute_row() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let host = rustel_hydra::HydraHost::new();
-            let inputs = rustel_runtime::test_support::HydraInputs::new(host.input_sink());
-            let policy = inputs.policy();
-            policy.set_webcam_allowed(true);
-            app.hydra_input_policy = Some(policy.clone());
-            app.ui_settings.hydra_webcam = true;
-
             // Four rows fit. Selecting two rows below webcam scrolls it to the
             // second painted row, where the old viewport-relative hit test
             // mistook it for absolute row 1.
             // Short enough that the sheet scrolls, tall enough that the two rows
             // and the group border under the webcam rows fit above the selection.
-            app.frame = Rect::new(0, 0, 120, 17);
-            app.regions = view::regions(app.frame, false, 1, false, true, None, None);
-            let webcam_row = (0..64)
-                .find(|selected| {
-                    let mut sheet = SettingsSheet::default();
-                    sheet.show_page(crate::settings::SettingsPage::Appearance);
-                    sheet.selected = *selected;
-                    sheet.webcam_row_selected()
-                })
-                .expect("webcam row");
-            let mut sheet = SettingsSheet::default();
-            sheet.show_page(crate::settings::SettingsPage::Appearance);
-            sheet.selected = webcam_row + 2;
-            app.settings_sheet = Some(sheet);
-            app.focus = Focus::Panel(PanelKind::Settings);
+            let mut fixture = WebcamFixture::new(true, 17);
+            let webcam_row = fixture.webcam_row;
+            let sheet = fixture.open_appearance_at(webcam_row + 2);
+            let app = &mut fixture.app;
+            let policy = &fixture.policy;
             app.sync_settings_webcam_preview();
             assert!(!policy.webcam_status().requested);
 

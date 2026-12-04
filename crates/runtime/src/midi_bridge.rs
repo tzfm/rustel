@@ -3200,28 +3200,82 @@ mod tests {
         assert!(outputs.open.is_empty());
     }
 
+    struct GatedOpener {
+        capture: rustel_midi::CapturePort,
+        calls: Arc<Mutex<Vec<String>>>,
+        entered_rx: std::sync::mpsc::Receiver<String>,
+        release_tx: std::sync::mpsc::SyncSender<()>,
+    }
+
+    impl GatedOpener {
+        fn new(
+            shared_capture: bool,
+            should_block: impl Fn(&str, usize) -> bool + Send + Sync + 'static,
+        ) -> (Self, MidiOutputs) {
+            let capture = rustel_midi::CapturePort::new();
+            let opened_capture = capture.clone();
+            let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+            let opener_calls = Arc::clone(&calls);
+            let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+            let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+            let release_rx = Arc::new(Mutex::new(release_rx));
+            let attempt = std::sync::atomic::AtomicUsize::new(0);
+            let outputs = MidiOutputs::with_opener(Arc::new(move |name| {
+                let index = attempt.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                opener_calls
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(name.to_string());
+                if should_block(name, index) {
+                    entered_tx
+                        .send(name.to_string())
+                        .map_err(|_| "open observer disappeared".to_string())?;
+                    release_rx
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .recv_timeout(Duration::from_secs(2))
+                        .map_err(|_| "test opener was not released".to_string())?;
+                }
+                let port = if shared_capture {
+                    opened_capture.clone()
+                } else {
+                    rustel_midi::CapturePort::new()
+                };
+                Ok(MidiSender::with_port(Box::new(port), name.to_string()))
+            }));
+            (
+                Self {
+                    capture,
+                    calls,
+                    entered_rx,
+                    release_tx,
+                },
+                outputs,
+            )
+        }
+
+        fn wait_entered(&self, message: &str) -> String {
+            self.entered_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect(message)
+        }
+
+        fn release(&self, message: &str) {
+            self.release_tx.send(()).expect(message);
+        }
+
+        fn payloads(&self) -> Vec<Vec<u8>> {
+            self.capture
+                .messages()
+                .into_iter()
+                .map(|(_, payload)| payload)
+                .collect()
+        }
+    }
+
     #[test]
     fn asynchronous_open_never_blocks_admission_and_flushes_first_batches_in_order() {
-        let capture = rustel_midi::CapturePort::new();
-        let opened_capture = capture.clone();
-        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
-        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
-        let release_rx = Arc::new(Mutex::new(release_rx));
-        let opener_release = Arc::clone(&release_rx);
-        let mut outputs = MidiOutputs::with_opener(Arc::new(move |name| {
-            entered_tx
-                .send(name.to_string())
-                .map_err(|_| "open observer disappeared".to_string())?;
-            opener_release
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .recv_timeout(Duration::from_secs(2))
-                .map_err(|_| "test opener was not released".to_string())?;
-            Ok(MidiSender::with_port(
-                Box::new(opened_capture.clone()),
-                name.to_string(),
-            ))
-        }));
+        let (gate, mut outputs) = GatedOpener::new(true, |_, _| true);
         let due = Instant::now() + Duration::from_millis(40);
         let started = Instant::now();
         assert!(
@@ -3248,50 +3302,21 @@ mod tests {
                 )
                 .expect("second admission")
         );
-        assert_eq!(
-            entered_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("opener never started"),
-            "slow-open"
-        );
-        release_tx.send(()).expect("opener abandoned its request");
+        assert_eq!(gate.wait_entered("opener never started"), "slow-open");
+        gate.release("opener abandoned its request");
         poll_until(&mut outputs, |outputs| {
             outputs
                 .open
                 .iter()
                 .any(|entry| entry.name == "slow-open" && entry.sender.is_some())
         });
-        wait_for_capture(&capture, 2);
-        let payloads = capture
-            .messages()
-            .into_iter()
-            .map(|(_, payload)| payload)
-            .collect::<Vec<_>>();
-        assert_eq!(payloads, vec![vec![0xfa], vec![0xfb]]);
+        wait_for_capture(&gate.capture, 2);
+        assert_eq!(gate.payloads(), vec![vec![0xfa], vec![0xfb]]);
     }
 
     #[test]
     fn delayed_reused_open_prunes_old_pending_at_the_exact_takeover_before_flush() {
-        let capture = rustel_midi::CapturePort::new();
-        let opened_capture = capture.clone();
-        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
-        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
-        let release_rx = Arc::new(Mutex::new(release_rx));
-        let opener_release = Arc::clone(&release_rx);
-        let mut outputs = MidiOutputs::with_opener(Arc::new(move |name| {
-            entered_tx
-                .send(())
-                .map_err(|_| "open observer disappeared".to_string())?;
-            opener_release
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .recv_timeout(Duration::from_secs(2))
-                .map_err(|_| "test opener was not released".to_string())?;
-            Ok(MidiSender::with_port(
-                Box::new(opened_capture.clone()),
-                name.to_string(),
-            ))
-        }));
+        let (gate, mut outputs) = GatedOpener::new(true, |_, _| true);
         let due = Instant::now() + Duration::from_millis(80);
         assert!(
             outputs
@@ -3303,9 +3328,7 @@ mod tests {
                 )
                 .expect("old admission")
         );
-        entered_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("opener never blocked");
+        gate.wait_entered("opener never blocked");
         outputs.begin_generation_transition(1, 2, 100);
         assert!(
             outputs
@@ -3318,7 +3341,7 @@ mod tests {
                 .expect("replacement admission")
         );
         assert!(outputs.poll_at(2, 2, 99).is_empty());
-        release_tx.send(()).expect("opener abandoned its request");
+        gate.release("opener abandoned its request");
 
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -3336,38 +3359,14 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
-        wait_for_capture(&capture, 1);
+        wait_for_capture(&gate.capture, 1);
         std::thread::sleep(Duration::from_millis(20));
-        let payloads = capture
-            .messages()
-            .into_iter()
-            .map(|(_, payload)| payload)
-            .collect::<Vec<_>>();
-        assert_eq!(payloads, vec![vec![0xfb]]);
+        assert_eq!(gate.payloads(), vec![vec![0xfb]]);
     }
 
     #[test]
     fn a_later_transition_cannot_flush_an_earlier_expired_open_result() {
-        let capture = rustel_midi::CapturePort::new();
-        let opened_capture = capture.clone();
-        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
-        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
-        let release_rx = Arc::new(Mutex::new(release_rx));
-        let opener_release = Arc::clone(&release_rx);
-        let mut outputs = MidiOutputs::with_opener(Arc::new(move |name| {
-            entered_tx
-                .send(())
-                .map_err(|_| "open observer disappeared".to_string())?;
-            opener_release
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .recv_timeout(Duration::from_secs(2))
-                .map_err(|_| "test opener was not released".to_string())?;
-            Ok(MidiSender::with_port(
-                Box::new(opened_capture.clone()),
-                name.to_string(),
-            ))
-        }));
+        let (gate, mut outputs) = GatedOpener::new(true, |_, _| true);
         let due = Instant::now() + Duration::from_millis(80);
         assert!(
             outputs
@@ -3379,9 +3378,7 @@ mod tests {
                 )
                 .expect("generation A admission")
         );
-        entered_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("opener never blocked");
+        gate.wait_entered("opener never blocked");
         outputs.begin_generation_transition(1, 2, 100);
         assert!(
             outputs
@@ -3394,7 +3391,7 @@ mod tests {
                 .expect("generation B admission")
         );
         assert!(outputs.poll_at(2, 2, 99).is_empty());
-        release_tx.send(()).expect("opener abandoned its request");
+        gate.release("opener abandoned its request");
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             if !outputs
@@ -3415,45 +3412,15 @@ mod tests {
         // leave result installation to the immediately-following poll.
         outputs.begin_generation_transition(2, 3, 200);
         assert!(outputs.open[0].sender.is_none());
-        assert!(capture.messages().is_empty());
+        assert!(gate.capture.messages().is_empty());
         assert!(outputs.poll_at(3, 3, 101).is_empty());
-        wait_for_capture(&capture, 1);
-        let payloads = capture
-            .messages()
-            .into_iter()
-            .map(|(_, payload)| payload)
-            .collect::<Vec<_>>();
-        assert_eq!(payloads, vec![vec![0xfb]]);
+        wait_for_capture(&gate.capture, 1);
+        assert_eq!(gate.payloads(), vec![vec![0xfb]]);
     }
 
     #[test]
     fn canceled_queued_opens_do_not_delay_or_saturate_the_latest_score() {
-        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
-        let opener_calls = Arc::clone(&calls);
-        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
-        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
-        let release_rx = Arc::new(Mutex::new(release_rx));
-        let opener_release = Arc::clone(&release_rx);
-        let mut outputs = MidiOutputs::with_opener(Arc::new(move |name| {
-            opener_calls
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push(name.to_string());
-            if name == "blocked" {
-                entered_tx
-                    .send(())
-                    .map_err(|_| "open observer disappeared".to_string())?;
-                opener_release
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .recv_timeout(Duration::from_secs(2))
-                    .map_err(|_| "test opener was not released".to_string())?;
-            }
-            Ok(MidiSender::with_port(
-                Box::new(rustel_midi::CapturePort::new()),
-                name.to_string(),
-            ))
-        }));
+        let (gate, mut outputs) = GatedOpener::new(false, |name, _| name == "blocked");
         let due = Instant::now() + Duration::from_secs(1);
         assert!(
             outputs
@@ -3465,9 +3432,7 @@ mod tests {
                 )
                 .expect("blocked admission")
         );
-        entered_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("first open never blocked");
+        gate.wait_entered("first open never blocked");
         for index in 0..(MAX_MIDI_OUTPUT_PORTS - 1) {
             assert!(
                 outputs
@@ -3492,7 +3457,7 @@ mod tests {
                 )
                 .expect("latest admission was falsely saturated")
         );
-        release_tx.send(()).expect("blocked opener disappeared");
+        gate.release("blocked opener disappeared");
         poll_until(&mut outputs, |outputs| {
             outputs
                 .open
@@ -3500,35 +3465,14 @@ mod tests {
                 .any(|entry| entry.name == "latest" && entry.sender.is_some())
         });
         assert_eq!(
-            *calls.lock().unwrap_or_else(|error| error.into_inner()),
+            *gate.calls.lock().unwrap_or_else(|error| error.into_inner()),
             vec!["blocked".to_string(), "latest".to_string()]
         );
     }
 
     #[test]
     fn pending_open_caps_refuse_whole_batches_in_constant_accounting() {
-        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
-        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
-        let release_rx = Arc::new(Mutex::new(release_rx));
-        let opener_release = Arc::clone(&release_rx);
-        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let opener_first = Arc::clone(&first);
-        let mut outputs = MidiOutputs::with_opener(Arc::new(move |name| {
-            if opener_first.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                entered_tx
-                    .send(())
-                    .map_err(|_| "open observer disappeared".to_string())?;
-                opener_release
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .recv_timeout(Duration::from_secs(2))
-                    .map_err(|_| "test opener was not released".to_string())?;
-            }
-            Ok(MidiSender::with_port(
-                Box::new(rustel_midi::CapturePort::new()),
-                name.to_string(),
-            ))
-        }));
+        let (gate, mut outputs) = GatedOpener::new(false, |_, attempt| attempt == 0);
         outputs.pending_per_port_limit = 2;
         outputs.pending_global_limit = 3;
         let due = Instant::now() + Duration::from_secs(1);
@@ -3545,9 +3489,7 @@ mod tests {
                 )
                 .expect("first complete batch")
         );
-        entered_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("opener never blocked");
+        gate.wait_entered("opener never blocked");
         assert!(
             !outputs
                 .submit_batch_for_generation_at(
@@ -3581,7 +3523,7 @@ mod tests {
         assert_eq!(outputs.pending_messages, 3);
         assert_eq!(outputs.pending_by_port.get("a"), Some(&2));
         assert_eq!(outputs.report().refused_full, 2);
-        release_tx.send(()).expect("opener disappeared");
+        gate.release("opener disappeared");
     }
 
     #[test]
@@ -3670,24 +3612,7 @@ mod tests {
 
     #[test]
     fn shutdown_does_not_wait_for_an_open_that_never_received_score_data() {
-        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
-        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
-        let release_rx = Arc::new(Mutex::new(release_rx));
-        let opener_release = Arc::clone(&release_rx);
-        let mut outputs = MidiOutputs::with_opener(Arc::new(move |name| {
-            entered_tx
-                .send(())
-                .map_err(|_| "open observer disappeared".to_string())?;
-            opener_release
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .recv_timeout(Duration::from_secs(2))
-                .map_err(|_| "test opener was not released".to_string())?;
-            Ok(MidiSender::with_port(
-                Box::new(rustel_midi::CapturePort::new()),
-                name.to_string(),
-            ))
-        }));
+        let (gate, mut outputs) = GatedOpener::new(false, |_, _| true);
         assert!(
             outputs
                 .submit_batch_for_generation_at(
@@ -3701,13 +3626,11 @@ mod tests {
                 )
                 .expect("pending open admission")
         );
-        entered_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("opener never blocked");
+        gate.wait_entered("opener never blocked");
         let started = Instant::now();
         assert!(outputs.shutdown(Duration::from_millis(20)));
         assert!(started.elapsed() < Duration::from_millis(100));
-        release_tx.send(()).expect("opener disappeared");
+        gate.release("opener disappeared");
     }
 
     #[test]

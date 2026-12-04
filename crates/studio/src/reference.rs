@@ -931,6 +931,37 @@ pub fn engine_knows() -> impl Fn(&str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{SoundCategory, SoundEntry, SoundOrigin};
+
+    fn sound_entry(
+        name: &str,
+        variants: usize,
+        origin: SoundOrigin,
+        category: SoundCategory,
+    ) -> SoundEntry {
+        SoundEntry {
+            name: name.into(),
+            variants,
+            variant_names: Vec::new(),
+            origin,
+            category,
+            location: None,
+            import: None,
+        }
+    }
+
+    fn sound_entry_with_import(
+        name: &str,
+        variants: usize,
+        origin: SoundOrigin,
+        category: SoundCategory,
+        import: Option<&str>,
+    ) -> SoundEntry {
+        let mut entry = sound_entry(name, variants, origin, category);
+        entry.import = import.map(str::to_owned);
+        entry
+    }
+
     mod catalogue {
         use super::super::*;
 
@@ -3204,6 +3235,7 @@ mod tests {
     }
     mod sample_sources {
         use super::super::*;
+        use super::{sound_entry, sound_entry_with_import};
 
         /// An import the score names is listed as soon as it is named, with
         /// a word about where it stands - on its way, or refused - until its
@@ -3211,14 +3243,8 @@ mod tests {
         #[test]
         fn an_import_still_loading_is_listed_with_a_word_about_it() {
             let reference = Reference::load_all();
-            let bank = |name: &str, category: SoundCategory, import: Option<&str>| SoundEntry {
-                name: name.into(),
-                variants: 2,
-                variant_names: Vec::new(),
-                origin: SoundOrigin::Default,
-                category,
-                location: None,
-                import: import.map(str::to_owned),
+            let bank = |name: &str, category: SoundCategory, import: Option<&str>| {
+                sound_entry_with_import(name, 2, SoundOrigin::Default, category, import)
             };
             let mut panel =
                 ReferencePanel::samples(&reference, vec![bank("bd", SoundCategory::Drums, None)]);
@@ -3276,14 +3302,14 @@ mod tests {
             let reference = Reference::load_all();
             let recordings = folder(&["Users", "me", ".rustel", "recordings"]);
             let pads = folder(&["Users", "me", "pads"]);
-            let entry = |name: &str, import: &str, variants: usize| SoundEntry {
-                name: name.into(),
-                variants,
-                variant_names: Vec::new(),
-                origin: SoundOrigin::Score,
-                category: SoundCategory::Score,
-                location: None,
-                import: Some(import.to_owned()),
+            let entry = |name: &str, import: &str, variants: usize| {
+                sound_entry_with_import(
+                    name,
+                    variants,
+                    SoundOrigin::Score,
+                    SoundCategory::Score,
+                    Some(import),
+                )
             };
             let sounds = vec![entry("recordings", &recordings, 4), entry("warm", &pads, 3)];
             let mut panel = ReferencePanel::samples(&reference, sounds);
@@ -3319,14 +3345,14 @@ mod tests {
         #[test]
         fn two_imports_of_one_pack_each_keep_their_own_rows() {
             let reference = Reference::load_all();
-            let entry = |name: &str, import: &str| SoundEntry {
-                name: name.into(),
-                variants: 4,
-                variant_names: Vec::new(),
-                origin: SoundOrigin::Global,
-                category: SoundCategory::Mine,
-                location: None,
-                import: Some(import.into()),
+            let entry = |name: &str, import: &str| {
+                sound_entry_with_import(
+                    name,
+                    4,
+                    SoundOrigin::Global,
+                    SoundCategory::Mine,
+                    Some(import),
+                )
             };
             let first_import = "/packs/Sounds of KSHMR/KSHMR_Drum_Enhancers";
             let second_import = "/packs/Sounds of KSHMR/percussions";
@@ -3481,15 +3507,8 @@ mod tests {
         #[test]
         fn banks_sharing_a_machine_name_group_into_one_family_row() {
             let reference = Reference::load_all();
-            let entry = |name: &str, variants: usize| SoundEntry {
-                name: name.into(),
-                variants,
-                variant_names: Vec::new(),
-                origin: SoundOrigin::Default,
-
-                category: SoundCategory::Other,
-                location: None,
-                import: None,
+            let entry = |name: &str, variants: usize| {
+                sound_entry(name, variants, SoundOrigin::Default, SoundCategory::Other)
             };
             let sounds = vec![
                 entry("AkaiLinn", 12),
@@ -3550,26 +3569,11 @@ mod tests {
         fn the_samples_tab_knows_where_a_bank_came_from() {
             let reference = Reference::load_all();
             let mut panel = ReferencePanel::browse(&reference);
+            let mut bd = sound_entry("bd", 2, SoundOrigin::Default, SoundCategory::Other);
+            bd.location = Some("https://strudel.b-cdn.net/Dirt-Samples/bd/BT0A0A7.wav".into());
             panel.set_sounds(vec![
-                SoundEntry {
-                    name: "bd".into(),
-                    variants: 2,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Default,
-
-                    category: SoundCategory::Other,
-                    location: Some("https://strudel.b-cdn.net/Dirt-Samples/bd/BT0A0A7.wav".into()),
-                    import: None,
-                },
-                SoundEntry {
-                    name: "gm_piano".into(),
-                    variants: 1,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Font,
-                    category: SoundCategory::Other,
-                    location: None,
-                    import: None,
-                },
+                bd,
+                sound_entry("gm_piano", 1, SoundOrigin::Font, SoundCategory::Other),
             ]);
             assert_eq!(
                 panel.location(),
@@ -3624,43 +3628,32 @@ mod tests {
 
             let mut panel = ReferencePanel::samples(
                 &reference,
-                vec![SoundEntry {
-                    name: "remote".into(),
-                    variants: 1,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Score,
-                    category: SoundCategory::Other,
-                    location: None,
-                    import: Some("github:algorave-dave/samples".into()),
-                }],
+                vec![sound_entry_with_import(
+                    "remote",
+                    1,
+                    SoundOrigin::Score,
+                    SoundCategory::Other,
+                    Some("github:algorave-dave/samples"),
+                )],
             );
             assert_eq!(
                 panel.selected_sample_source().as_deref(),
                 Some("github:algorave-dave/samples")
             );
 
-            panel.set_sounds(vec![SoundEntry {
-                name: "take".into(),
-                variants: 1,
-                variant_names: Vec::new(),
-                origin: SoundOrigin::Global,
-                category: SoundCategory::Other,
-                location: None,
-                import: Some(folder(&["Users", "player", "Music", "sessions"])),
-            }]);
+            let sessions = folder(&["Users", "player", "Music", "sessions"]);
+            panel.set_sounds(vec![sound_entry_with_import(
+                "take",
+                1,
+                SoundOrigin::Global,
+                SoundCategory::Other,
+                Some(&sessions),
+            )]);
             assert_eq!(panel.selected_sample_source().as_deref(), Some("sessions"));
         }
 
         fn scored(name: &str, variants: usize) -> SoundEntry {
-            SoundEntry {
-                name: name.into(),
-                variants,
-                variant_names: Vec::new(),
-                origin: SoundOrigin::Score,
-                category: SoundCategory::Other,
-                location: None,
-                import: None,
-            }
+            sound_entry(name, variants, SoundOrigin::Score, SoundCategory::Other)
         }
 
         fn read(url: &str, facts: rustel_runtime::samples::SampleFacts) -> Option<SampleDetails> {
@@ -3799,6 +3792,7 @@ mod tests {
     }
     mod samples {
         use super::super::*;
+        use super::sound_entry;
 
         #[test]
         fn an_empty_bank_filter_explains_backspace_and_updates_compatibility() {
@@ -4030,29 +4024,11 @@ mod tests {
         #[test]
         fn the_samples_tab_lists_the_synths_under_their_own_heading_and_finds_them() {
             let reference = Reference::load_all();
-            let synth = |name: &str| SoundEntry {
-                name: name.into(),
-                variants: 1,
-                variant_names: Vec::new(),
-                origin: SoundOrigin::Synth,
-
-                category: SoundCategory::Synth,
-                location: None,
-                import: None,
-            };
+            let synth = |name: &str| sound_entry(name, 1, SoundOrigin::Synth, SoundCategory::Synth);
             let sounds = vec![
                 synth("sbd"),
                 synth("supersaw"),
-                SoundEntry {
-                    name: "bd".into(),
-                    variants: 3,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Default,
-
-                    category: SoundCategory::Other,
-                    location: None,
-                    import: None,
-                },
+                sound_entry("bd", 3, SoundOrigin::Default, SoundCategory::Other),
             ];
             let mut panel = ReferencePanel::samples(&reference, sounds);
             assert_eq!(
@@ -4117,14 +4093,8 @@ mod tests {
         #[test]
         fn opening_a_bank_leaves_the_reader_on_the_bank_they_opened() {
             let reference = Reference::load_all();
-            let bank = |name: &str, variants: usize| SoundEntry {
-                name: name.into(),
-                variants,
-                variant_names: Vec::new(),
-                origin: SoundOrigin::Font,
-                category: SoundCategory::Font,
-                location: None,
-                import: None,
+            let bank = |name: &str, variants: usize| {
+                sound_entry(name, variants, SoundOrigin::Font, SoundCategory::Font)
             };
             let mut panel = ReferencePanel::samples(
                 &reference,
@@ -4171,36 +4141,11 @@ mod tests {
         fn the_samples_tab_lists_banks_expands_variants_and_previews() {
             let reference = Reference::load_all();
             let sounds = vec![
-                SoundEntry {
-                    name: "bd".into(),
-                    variants: 3,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Default,
-
-                    category: SoundCategory::Other,
-                    location: None,
-                    import: None,
-                },
-                SoundEntry {
-                    name: "mine".into(),
-                    variants: 2,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Score,
-                    // One category throughout: this test is about banks and
-                    // variants, not the headings.
-                    category: SoundCategory::Other,
-                    location: None,
-                    import: None,
-                },
-                SoundEntry {
-                    name: "gm_piano".into(),
-                    variants: 1,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Font,
-                    category: SoundCategory::Other,
-                    location: None,
-                    import: None,
-                },
+                sound_entry("bd", 3, SoundOrigin::Default, SoundCategory::Other),
+                // One category throughout: this test is about banks and
+                // variants, not the headings.
+                sound_entry("mine", 2, SoundOrigin::Score, SoundCategory::Other),
+                sound_entry("gm_piano", 1, SoundOrigin::Font, SoundCategory::Other),
             ];
             let mut panel = ReferencePanel::samples(&reference, sounds.clone());
             assert_eq!(panel.tab, Tab::Samples);
@@ -4236,16 +4181,7 @@ mod tests {
             let mut more = sounds.clone();
             more.insert(
                 0,
-                SoundEntry {
-                    name: "aa".into(),
-                    variants: 1,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Default,
-
-                    category: SoundCategory::Other,
-                    location: None,
-                    import: None,
-                },
+                sound_entry("aa", 1, SoundOrigin::Default, SoundCategory::Other),
             );
             assert!(panel.set_sounds(more));
             assert_eq!(panel.sound_rows()[panel.sound_selected], SoundRow::Bank(3));
@@ -4300,15 +4236,12 @@ mod tests {
         fn the_samples_tab_open_marker_falls_back_without_the_capability() {
             let _forced = super::super::super::terminal::ForceSymbolsForTest::set(false);
             let reference = Reference::load_all();
-            let sounds = vec![SoundEntry {
-                name: "bd".into(),
-                variants: 3,
-                variant_names: Vec::new(),
-                origin: SoundOrigin::Default,
-                category: SoundCategory::Other,
-                location: None,
-                import: None,
-            }];
+            let sounds = vec![sound_entry(
+                "bd",
+                3,
+                SoundOrigin::Default,
+                SoundCategory::Other,
+            )];
             let mut drawn = ReferencePanel::samples(&reference, sounds);
             drawn.expand();
             let theme = Theme::built_in_default();
@@ -4383,26 +4316,13 @@ mod tests {
         fn alt_r_names_the_bank_under_the_cursor_and_nothing_else() {
             let reference = Reference::load_all();
             let mut panel = ReferencePanel::browse(&reference);
-            panel.set_sounds(vec![
-                SoundEntry {
-                    name: "bd".into(),
-                    variants: 2,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Global,
-                    category: SoundCategory::Drums,
-                    location: None,
-                    import: None,
-                },
-                SoundEntry {
-                    name: "shaker".into(),
-                    variants: 1,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Default,
-                    category: SoundCategory::Percussion,
-                    location: None,
-                    import: None,
-                },
-            ]);
+            let rename_sounds = |bank: &str| {
+                vec![
+                    sound_entry(bank, 2, SoundOrigin::Global, SoundCategory::Drums),
+                    sound_entry("shaker", 1, SoundOrigin::Default, SoundCategory::Percussion),
+                ]
+            };
+            panel.set_sounds(rename_sounds("bd"));
             assert_eq!(
                 panel.rename(),
                 PanelAction::Nothing,
@@ -4437,26 +4357,7 @@ mod tests {
             );
 
             panel.prepare_sound_rename("bd", "vox1");
-            panel.set_sounds(vec![
-                SoundEntry {
-                    name: "vox1".into(),
-                    variants: 2,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Global,
-                    category: SoundCategory::Drums,
-                    location: None,
-                    import: None,
-                },
-                SoundEntry {
-                    name: "shaker".into(),
-                    variants: 1,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Default,
-                    category: SoundCategory::Percussion,
-                    location: None,
-                    import: None,
-                },
-            ]);
+            panel.set_sounds(rename_sounds("vox1"));
             assert_eq!(
                 panel.selected_bank().map(|(name, _)| name),
                 Some("vox1".to_owned())
@@ -4464,26 +4365,7 @@ mod tests {
             assert!(panel.expanded.is_some(), "the renamed bank stays expanded");
 
             panel.prepare_sound_rename("vox1", "vox2");
-            panel.set_sounds(vec![
-                SoundEntry {
-                    name: "vox2".into(),
-                    variants: 2,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Global,
-                    category: SoundCategory::Drums,
-                    location: None,
-                    import: None,
-                },
-                SoundEntry {
-                    name: "shaker".into(),
-                    variants: 1,
-                    variant_names: Vec::new(),
-                    origin: SoundOrigin::Default,
-                    category: SoundCategory::Percussion,
-                    location: None,
-                    import: None,
-                },
-            ]);
+            panel.set_sounds(rename_sounds("vox2"));
             assert_eq!(
                 panel.selected_bank().map(|(name, _)| name),
                 Some("vox2".to_owned())
