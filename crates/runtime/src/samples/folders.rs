@@ -147,14 +147,23 @@ pub fn is_sample_audio(path: &Path) -> bool {
 }
 
 pub(crate) fn sample_audio_kind(path: &Path) -> Option<SampleAudioKind> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "wav" => Some(SampleAudioKind::Wav),
-        "mp3" => Some(SampleAudioKind::Mp3),
-        "ogg" | "oga" => Some(SampleAudioKind::Ogg),
+    let ext = path.extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("wav") {
+        Some(SampleAudioKind::Wav)
+    } else if ext.eq_ignore_ascii_case("mp3") {
+        Some(SampleAudioKind::Mp3)
+    } else if ext.eq_ignore_ascii_case("ogg") || ext.eq_ignore_ascii_case("oga") {
+        Some(SampleAudioKind::Ogg)
+    } else if ext.eq_ignore_ascii_case("mp4")
+        || ext.eq_ignore_ascii_case("m4v")
+        || ext.eq_ignore_ascii_case("mov")
+    {
         // Video files in a sample folder are sounds as well as pictures.
-        "mp4" | "m4v" | "mov" => Some(SampleAudioKind::Mp4),
-        "mkv" | "webm" => Some(SampleAudioKind::Matroska),
-        _ => None,
+        Some(SampleAudioKind::Mp4)
+    } else if ext.eq_ignore_ascii_case("mkv") || ext.eq_ignore_ascii_case("webm") {
+        Some(SampleAudioKind::Matroska)
+    } else {
+        None
     }
 }
 

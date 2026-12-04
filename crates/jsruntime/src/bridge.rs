@@ -144,7 +144,7 @@ pub struct NativePatternWrapper<'js> {
     /// wrapper. Retaining every version of a growing lineage can still consume
     /// aggregate Rust memory; that runtime-total bound is outside this slice.
     #[qjs(skip_trace)]
-    pub(super) excluded_frame_ids: Rc<HashSet<CallbackId>>,
+    pub(super) excluded_frame_ids: Option<Rc<HashSet<CallbackId>>>,
     /// The lanes of a score that do not play: its muted lanes and the lanes
     /// a solo drops. Each note has the lane tag and the plugin bindings it
     /// has when it plays. Only a wrapper an evaluation stages has it, and
@@ -243,6 +243,28 @@ pub(super) fn ownership_refusal_wrapper<'js>(
     )
 }
 
+pub(super) fn excluded_len(set: &Option<Rc<HashSet<CallbackId>>>) -> usize {
+    set.as_deref().map_or(0, HashSet::len)
+}
+
+pub(super) fn excluded_contains(set: &Option<Rc<HashSet<CallbackId>>>, id: &CallbackId) -> bool {
+    set.as_deref().is_some_and(|ids| ids.contains(id))
+}
+
+pub(super) fn excluded_iter(
+    set: &Option<Rc<HashSet<CallbackId>>>,
+) -> impl Iterator<Item = &CallbackId> {
+    set.as_deref().into_iter().flat_map(|ids| ids.iter())
+}
+
+pub(super) fn wrap_exclusions(set: HashSet<CallbackId>) -> Option<Rc<HashSet<CallbackId>>> {
+    if set.is_empty() {
+        None
+    } else {
+        Some(Rc::new(set))
+    }
+}
+
 impl<'js> NativePatternWrapper<'js> {
     pub(super) fn plain(pattern: Pattern) -> Self {
         Self {
@@ -251,7 +273,7 @@ impl<'js> NativePatternWrapper<'js> {
             ids: Vec::new(),
             cells: Vec::new(),
             explicit_ownership_complete: false,
-            excluded_frame_ids: Rc::new(HashSet::new()),
+            excluded_frame_ids: None,
             shadow: None,
             slider: None,
         }
@@ -353,29 +375,45 @@ pub(super) fn derive_wrapper_with_policy<'js>(
     // is a use-after-free rather than a leak.
     let opaque = pattern.purity().opaque;
     let reachable = pattern.reachable_callbacks();
+    let owned_capacity = sources.iter().fold(0_usize, |total, source| {
+        total.saturating_add(source.ids.len())
+    });
+    let excluded_hint = sources
+        .iter()
+        .fold(0_usize, |total, source| {
+            total.saturating_add(excluded_len(&source.excluded_frame_ids))
+        })
+        .saturating_add(filtered_sources.iter().fold(0_usize, |total, source| {
+            total
+                .saturating_add(source.ids.len())
+                .saturating_add(excluded_len(&source.excluded_frame_ids))
+        }));
+    let frame_suppressed_empty =
+        with_bridge_frame(|frame: &BridgeFrame<'js>| frame.suppressed.borrow().is_empty())
+            .unwrap_or(true);
+    // Pure patterns with no owned or excluded ids need zero HashSet or Rc allocations.
+    if !opaque
+        && reachable.is_empty()
+        && owned_capacity == 0
+        && excluded_hint == 0
+        && frame_suppressed_empty
+    {
+        let mut wrapper = NativePatternWrapper::plain(pattern);
+        wrapper.explicit_ownership_complete =
+            matches!(frame_policy, FrameHarvestPolicy::ExplicitSourcesComplete);
+        return new_wrapper(&ctx, wrapper);
+    }
+
     let mut reachable_ids = HashSet::new();
     reachable_ids
         .try_reserve(reachable.len())
         .map_err(|_| rquickjs::Error::Allocation)?;
     reachable_ids.extend(reachable.iter().copied());
-    let owned_capacity = sources.iter().fold(0_usize, |total, source| {
-        total.saturating_add(source.ids.len())
-    });
     let mut explicitly_owned = HashSet::new();
     explicitly_owned
         .try_reserve(owned_capacity)
         .map_err(|_| rquickjs::Error::Allocation)?;
     explicitly_owned.extend(sources.iter().flat_map(|source| source.ids.iter().copied()));
-    let excluded_hint = sources
-        .iter()
-        .fold(0_usize, |total, source| {
-            total.saturating_add(source.excluded_frame_ids.len())
-        })
-        .saturating_add(filtered_sources.iter().fold(0_usize, |total, source| {
-            total
-                .saturating_add(source.ids.len())
-                .saturating_add(source.excluded_frame_ids.len())
-        }));
     let mut protected = HashSet::new();
     protected
         .try_reserve(reachable_ids.len().saturating_add(explicitly_owned.len()))
@@ -387,7 +425,7 @@ pub(super) fn derive_wrapper_with_policy<'js>(
         OwnershipSetError::Limit(_) => unreachable!("an empty exclusion builder cannot exceed cap"),
     })?;
     for source in sources {
-        for id in source.excluded_frame_ids.iter().copied() {
+        for id in excluded_iter(&source.excluded_frame_ids).copied() {
             if let Err(error) = exclusions.insert(id, &protected) {
                 return match error {
                     OwnershipSetError::Limit(limit) => ownership_refusal_wrapper(&ctx, limit),
@@ -408,7 +446,7 @@ pub(super) fn derive_wrapper_with_policy<'js>(
                 };
             }
         }
-        for id in source.excluded_frame_ids.iter().copied() {
+        for id in excluded_iter(&source.excluded_frame_ids).copied() {
             if let Err(error) = exclusions.insert(id, &protected) {
                 return match error {
                     OwnershipSetError::Limit(limit) => ownership_refusal_wrapper(&ctx, limit),
@@ -433,8 +471,10 @@ pub(super) fn derive_wrapper_with_policy<'js>(
     let excluded_frame_ids = exclusions.finish();
     let reconciled = if matches!(frame_policy, FrameHarvestPolicy::ExplicitSourcesComplete) {
         reconcile_all_bridge_frames(&explicitly_owned, &excluded_frame_ids)
-    } else {
+    } else if !explicitly_owned.is_empty() {
         reconcile_all_bridge_frames(&explicitly_owned, &HashSet::new())
+    } else {
+        Ok(())
     };
     if let Err(error) = reconciled {
         return match error {
@@ -484,7 +524,7 @@ pub(super) fn derive_wrapper_with_policy<'js>(
                 frame_policy,
                 FrameHarvestPolicy::ExplicitSourcesComplete
             ),
-            excluded_frame_ids: Rc::new(excluded_frame_ids),
+            excluded_frame_ids: wrap_exclusions(excluded_frame_ids),
             shadow: None,
             slider: None,
         },
@@ -497,10 +537,14 @@ pub(super) fn derive_wrapper_with_policy<'js>(
 pub(super) struct Sidecar<'js> {
     pub(super) ids: Vec<CallbackId>,
     pub(super) cells: Vec<rquickjs::Class<'js, CallbackCell<'js>>>,
-    pub(super) excluded_frame_ids: Rc<HashSet<CallbackId>>,
+    pub(super) excluded_frame_ids: Option<Rc<HashSet<CallbackId>>>,
 }
 
 impl<'js> Sidecar<'js> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.ids.is_empty() && excluded_len(&self.excluded_frame_ids) == 0
+    }
+
     pub(super) fn of(wrapper: &NativePatternWrapper<'js>) -> Self {
         Self {
             ids: wrapper.ids.clone(),
@@ -513,7 +557,7 @@ impl<'js> Sidecar<'js> {
         Self {
             ids: vec![id],
             cells: vec![cell],
-            excluded_frame_ids: Rc::new(HashSet::new()),
+            excluded_frame_ids: None,
         }
     }
 
@@ -521,12 +565,30 @@ impl<'js> Sidecar<'js> {
         sidecars: impl IntoIterator<Item = Self>,
     ) -> Result<Self, OwnershipSetError> {
         let iterator = sidecars.into_iter();
-        let reserve_hint = iterator.size_hint().1.unwrap_or(iterator.size_hint().0);
-        let mut sidecars = Vec::new();
-        sidecars
-            .try_reserve(reserve_hint)
-            .map_err(|_| OwnershipSetError::Allocation)?;
-        sidecars.extend(iterator);
+        let mut first: Option<Self> = None;
+        let mut collected: Option<Vec<Self>> = None;
+        for sidecar in iterator {
+            if sidecar.is_empty() {
+                continue;
+            }
+            if let Some(list) = &mut collected {
+                list.try_reserve(1)
+                    .map_err(|_| OwnershipSetError::Allocation)?;
+                list.push(sidecar);
+            } else if let Some(prev) = first.take() {
+                let mut list = Vec::new();
+                list.try_reserve(2)
+                    .map_err(|_| OwnershipSetError::Allocation)?;
+                list.push(prev);
+                list.push(sidecar);
+                collected = Some(list);
+            } else {
+                first = Some(sidecar);
+            }
+        }
+        let Some(sidecars) = collected else {
+            return Ok(first.unwrap_or_default());
+        };
 
         let owner_hint = sidecars.iter().fold(0_usize, |total, sidecar| {
             total.saturating_add(sidecar.ids.len())
@@ -541,14 +603,19 @@ impl<'js> Sidecar<'js> {
                 .flat_map(|sidecar| sidecar.ids.iter().copied()),
         );
         let exclusion_hint = sidecars.iter().fold(0_usize, |total, sidecar| {
-            total.saturating_add(sidecar.excluded_frame_ids.len())
+            total.saturating_add(excluded_len(&sidecar.excluded_frame_ids))
         });
-        let mut exclusions = CappedExclusions::new(exclusion_hint)?;
-        for sidecar in &sidecars {
-            for id in sidecar.excluded_frame_ids.iter().copied() {
-                exclusions.insert(id, &owned)?;
+        let excluded_frame_ids = if exclusion_hint == 0 {
+            None
+        } else {
+            let mut exclusions = CappedExclusions::new(exclusion_hint)?;
+            for sidecar in &sidecars {
+                for id in excluded_iter(&sidecar.excluded_frame_ids).copied() {
+                    exclusions.insert(id, &owned)?;
+                }
             }
-        }
+            wrap_exclusions(exclusions.finish())
+        };
 
         let mut ids = Vec::new();
         let mut cells = Vec::new();
@@ -573,11 +640,18 @@ impl<'js> Sidecar<'js> {
         Ok(Self {
             ids,
             cells,
-            excluded_frame_ids: Rc::new(exclusions.finish()),
+            excluded_frame_ids,
         })
     }
 
     pub(super) fn absorb(&mut self, other: Self) -> Result<(), OwnershipSetError> {
+        if other.is_empty() {
+            return Ok(());
+        }
+        if self.is_empty() {
+            *self = other;
+            return Ok(());
+        }
         let merged = Self::merge_all([std::mem::take(self), other])?;
         *self = merged;
         Ok(())
@@ -809,6 +883,9 @@ pub(super) fn harvest<'js>(
 /// what lets a nested query return before an outer eager combinator derives
 /// its durable wrapper.
 pub(super) fn harvest_sidecar<'js>(sidecar: Sidecar<'js>) -> rquickjs::Result<()> {
+    if sidecar.is_empty() {
+        return Ok(());
+    }
     let mut owned = HashSet::new();
     owned
         .try_reserve(sidecar.ids.len())
@@ -825,8 +902,11 @@ pub(super) fn harvest_sidecar<'js>(sidecar: Sidecar<'js>) -> rquickjs::Result<()
     if !harvested_reserved {
         return Err(rquickjs::Error::Allocation);
     }
-    reconcile_all_bridge_frames(&owned, sidecar.excluded_frame_ids.as_ref())
-        .map_err(ownership_set_error_to_js)?;
+    if let Some(excluded) = sidecar.excluded_frame_ids.as_deref() {
+        reconcile_all_bridge_frames(&owned, excluded).map_err(ownership_set_error_to_js)?;
+    } else if !owned.is_empty() {
+        reconcile_all_bridge_frames(&owned, &HashSet::new()).map_err(ownership_set_error_to_js)?;
+    }
     harvest(sidecar.ids, sidecar.cells);
     Ok(())
 }
@@ -854,6 +934,9 @@ pub(super) fn harvest_sidecars<'js>(
 /// under the same reachability filter. Nothing new is retained - these are the
 /// exact cells the derived wrapper imports from its sidecars anyway.
 pub(super) fn publish_owner_cells(sidecars: &[Sidecar<'_>]) -> rquickjs::Result<()> {
+    if sidecars.iter().all(Sidecar::is_empty) {
+        return Ok(());
+    }
     harvest_sidecars(sidecars.iter().cloned())
 }
 

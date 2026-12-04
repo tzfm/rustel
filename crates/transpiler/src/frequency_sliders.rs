@@ -2,11 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oxc_allocator::Allocator;
 use oxc_ast::ast::{Argument, BindingIdentifier, CallExpression, Expression};
 use oxc_ast_visit::{Visit, walk};
-use oxc_parser::Parser;
-use oxc_span::SourceType;
+use oxc_parser::ParserReturn;
 
 use super::WidgetRecord;
 
@@ -31,12 +29,15 @@ pub fn is_frequency_control(name: &str) -> bool {
 /// frequency slider called `lpf`. A slider that is nobody's first
 /// argument - a bare `slider(0.5)` in a variable - has no label, and the
 /// mixer numbers it instead.
-pub(super) fn annotate(source: &str, widgets: &mut [WidgetRecord], block_offset: usize) {
+pub(super) fn annotate_with<'a>(
+    parse_source: &impl Fn() -> &'a ParserReturn<'a>,
+    widgets: &mut [WidgetRecord],
+    block_offset: usize,
+) {
     if !widgets.iter().any(|widget| widget.widget_type == "slider") {
         return;
     }
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+    let parsed = parse_source();
     // A recovered program still has exact spans for intact calls. An error
     // elsewhere must not change a slider's travel under the pointer.
     if parsed.panicked {
@@ -159,6 +160,9 @@ impl<'a> Visit<'a> for FrequencyCalls<'_> {
 mod tests {
     use super::*;
     use crate::{TranspileOptions, transpile};
+    use oxc_allocator::Allocator;
+    use oxc_parser::Parser;
+    use oxc_span::SourceType;
 
     fn sliders(source: &str) -> Vec<WidgetRecord> {
         transpile(source, &TranspileOptions::default())

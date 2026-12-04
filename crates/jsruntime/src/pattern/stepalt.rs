@@ -197,7 +197,7 @@ pub(crate) fn native_stepalt<'js>(
                 for id in sidecar
                     .ids
                     .iter()
-                    .chain(sidecar.excluded_frame_ids.iter())
+                    .chain(excluded_iter(&sidecar.excluded_frame_ids))
                     .copied()
                 {
                     if let Err(error) = filtered_ids.insert(id, &protected) {

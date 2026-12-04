@@ -201,7 +201,7 @@ pub(super) fn unwrap_pattern<'js>(value: &rquickjs::Value<'js>) -> Option<(Patte
             Sidecar {
                 ids: b.ids.clone(),
                 cells: b.cells.clone(),
-                excluded_frame_ids: Rc::new(HashSet::new()),
+                excluded_frame_ids: None,
             },
         ));
     }
@@ -482,14 +482,14 @@ pub(super) fn callback_argument<'js>(
 ) -> rquickjs::Result<rquickjs::Class<'js, NativePatternWrapper<'js>>> {
     let opaque = pattern.purity().opaque;
     let reachable_slice = pattern.reachable_callbacks();
+    if !opaque && reachable_slice.is_empty() {
+        return new_wrapper(ctx, NativePatternWrapper::plain(pattern));
+    }
     let mut reachable = HashSet::new();
     reachable
         .try_reserve(reachable_slice.len())
         .map_err(|_| rquickjs::Error::Allocation)?;
     reachable.extend(reachable_slice.iter().copied());
-    if !opaque && reachable.is_empty() {
-        return new_wrapper(ctx, NativePatternWrapper::plain(pattern));
-    }
 
     let mut ids: Vec<CallbackId> = Vec::new();
     let mut cells: Vec<rquickjs::Class<'js, CallbackCell<'js>>> = Vec::new();
@@ -511,7 +511,7 @@ pub(super) fn callback_argument<'js>(
         }
     }
     let wanted = |id: &CallbackId| opaque || reachable.contains(id);
-    let mut querying_exclusions = Rc::new(HashSet::new());
+    let mut querying_exclusions: Option<Rc<HashSet<CallbackId>>> = None;
 
     // The wrapper being queried owns the cells of the graph this argument was
     // carved out of. `with_callback` reads the same slot, so anything resolvable
@@ -575,7 +575,7 @@ pub(super) fn callback_argument<'js>(
         // SAFETY: pushed by `BridgeScope`, which outlives this call.
         let frame = unsafe { &*ptr.cast::<BridgeFrame<'js>>() };
         for (id, cell) in frame.harvested.borrow().iter() {
-            let excluded = querying_exclusions.contains(id)
+            let excluded = excluded_contains(&querying_exclusions, id)
                 || frames[index..].iter().any(|ptr| {
                     // SAFETY: every pointer remains live while its scope is stacked.
                     let frame = unsafe { &*ptr.cast::<BridgeFrame<'js>>() };
@@ -599,7 +599,7 @@ pub(super) fn callback_argument<'js>(
             .borrow()
             .iter()
             .filter(|(id, _, _)| {
-                let excluded = querying_exclusions.contains(id)
+                let excluded = excluded_contains(&querying_exclusions, id)
                     || frames[index..].iter().any(|ptr| {
                         // SAFETY: every pointer remains live while its scope is stacked.
                         let frame = unsafe { &*ptr.cast::<BridgeFrame<'js>>() };
@@ -617,32 +617,29 @@ pub(super) fn callback_argument<'js>(
             take(&mut ids, &mut cells, &mut seen_ids, true, id, cell);
         }
     }
-    let mut protected = reachable;
-    protected
-        .try_reserve(seen_ids.len())
-        .map_err(|_| rquickjs::Error::Allocation)?;
-    protected.extend(seen_ids.iter().copied());
-    let exclusion_hint = frames.iter().fold(querying_exclusions.len(), |total, ptr| {
-        // SAFETY: every pointer remains live while its scope is stacked.
-        let frame = unsafe { &*ptr.cast::<BridgeFrame<'js>>() };
-        total.saturating_add(frame.suppressed.borrow().len())
-    });
-    let mut exclusions = CappedExclusions::new(exclusion_hint).map_err(|error| match error {
-        OwnershipSetError::Allocation => rquickjs::Error::Allocation,
-        OwnershipSetError::Limit(_) => unreachable!("an empty exclusion builder cannot exceed cap"),
-    })?;
-    for id in querying_exclusions.iter().copied() {
-        if let Err(error) = exclusions.insert(id, &protected) {
-            return match error {
-                OwnershipSetError::Limit(limit) => ownership_refusal_wrapper(ctx, limit),
-                OwnershipSetError::Allocation => Err(rquickjs::Error::Allocation),
-            };
-        }
-    }
-    for ptr in &frames {
-        // SAFETY: every pointer remains live while its scope is stacked.
-        let frame = unsafe { &*ptr.cast::<BridgeFrame<'js>>() };
-        for id in frame.suppressed.borrow().iter().copied() {
+    let exclusion_hint = frames
+        .iter()
+        .fold(excluded_len(&querying_exclusions), |total, ptr| {
+            // SAFETY: every pointer remains live while its scope is stacked.
+            let frame = unsafe { &*ptr.cast::<BridgeFrame<'js>>() };
+            total.saturating_add(frame.suppressed.borrow().len())
+        });
+    let excluded_frame_ids = if exclusion_hint == 0 {
+        None
+    } else {
+        let mut protected = reachable;
+        protected
+            .try_reserve(seen_ids.len())
+            .map_err(|_| rquickjs::Error::Allocation)?;
+        protected.extend(seen_ids.iter().copied());
+        let mut exclusions =
+            CappedExclusions::new(exclusion_hint).map_err(|error| match error {
+                OwnershipSetError::Allocation => rquickjs::Error::Allocation,
+                OwnershipSetError::Limit(_) => {
+                    unreachable!("an empty exclusion builder cannot exceed cap")
+                }
+            })?;
+        for id in excluded_iter(&querying_exclusions).copied() {
             if let Err(error) = exclusions.insert(id, &protected) {
                 return match error {
                     OwnershipSetError::Limit(limit) => ownership_refusal_wrapper(ctx, limit),
@@ -650,7 +647,20 @@ pub(super) fn callback_argument<'js>(
                 };
             }
         }
-    }
+        for ptr in &frames {
+            // SAFETY: every pointer remains live while its scope is stacked.
+            let frame = unsafe { &*ptr.cast::<BridgeFrame<'js>>() };
+            for id in frame.suppressed.borrow().iter().copied() {
+                if let Err(error) = exclusions.insert(id, &protected) {
+                    return match error {
+                        OwnershipSetError::Limit(limit) => ownership_refusal_wrapper(ctx, limit),
+                        OwnershipSetError::Allocation => Err(rquickjs::Error::Allocation),
+                    };
+                }
+            }
+        }
+        wrap_exclusions(exclusions.finish())
+    };
 
     new_wrapper(
         ctx,
@@ -660,7 +670,7 @@ pub(super) fn callback_argument<'js>(
             ids,
             cells,
             explicit_ownership_complete: false,
-            excluded_frame_ids: Rc::new(exclusions.finish()),
+            excluded_frame_ids,
             shadow: None,
             slider: None,
         },

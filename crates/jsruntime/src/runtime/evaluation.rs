@@ -956,7 +956,7 @@ impl JsRuntime {
                         let known_reachable = reachable.contains(&id);
                         if (opaque || known_reachable)
                             && (known_reachable
-                                || (!borrowed.excluded_frame_ids.contains(&id)
+                                || (!excluded_contains(&borrowed.excluded_frame_ids, &id)
                                     && !suppressed.contains(&id)))
                             && owned_ids.insert(id)
                         {

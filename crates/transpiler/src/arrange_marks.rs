@@ -1,10 +1,9 @@
 //! Source spans of `arrange` sections, for the editor's play marks.
 
-use oxc_allocator::Allocator;
 use oxc_ast::ast::{BindingIdentifier, CallExpression, Expression};
 use oxc_ast_visit::{Visit, walk};
-use oxc_parser::Parser;
-use oxc_span::{GetSpan, SourceType};
+use oxc_parser::ParserReturn;
+use oxc_span::GetSpan;
 
 use super::Splice;
 
@@ -17,12 +16,15 @@ use super::Splice;
 /// the section while the section sounds.
 ///
 /// A score with its own `arrange` binding gets no splice.
-pub(super) fn splices(source: &str, block_offset: usize) -> Vec<Splice> {
+pub(super) fn splices_with<'a>(
+    source: &str,
+    parse_source: &impl Fn() -> &'a ParserReturn<'a>,
+    block_offset: usize,
+) -> Vec<Splice> {
     if !source.contains("arrange") {
         return Vec::new();
     }
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+    let parsed = parse_source();
     if parsed.panicked {
         return Vec::new();
     }

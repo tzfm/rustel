@@ -951,34 +951,63 @@ pub fn scale_step(step: f64, scale: &str) -> Result<String, String> {
 }
 
 /// Walks `offset` degrees through the scale from `note`, bumping the octave
-/// at every C crossing.
-pub fn scale_offset(scale: &str, offset: f64, note: &str) -> Result<String, String> {
-    let resolved = get_scale(scale)?;
-    let notes: Vec<String> = resolved
-        .notes
-        .iter()
-        .map(|n| note_get(n).map(|p| p.pc).unwrap_or_default())
-        .collect();
-    if notes.is_empty() {
+/// at every C crossing, formatting directly into an inline [`SharedStr`].
+pub(crate) fn scale_offset_shared(
+    scale: &str,
+    offset: f64,
+    note: &str,
+) -> Result<SharedStr, String> {
+    let (tonic_parts, dict_index) = lookup_scale_colon(scale)?;
+    let Some(tonic) = tonic_parts else {
+        return Err(format!("scale \"{scale}\" has no notes"));
+    };
+    let intervals_raw = SCALE_DICTIONARY[dict_index].2;
+    if intervals_raw.is_empty() {
         return Err(format!("scale \"{scale}\" has no notes"));
     }
+    let Some((tonic_f, _)) = coordinates(tonic.step, tonic.alt, None, 1) else {
+        return Err(format!("scale \"{scale}\" has no notes"));
+    };
+
+    // Most scales have <= 12 degrees; keep their pitch classes on the stack.
+    let mut inline_pcs = [(0usize, 0i64); 12];
+    let mut heap_pcs: Vec<(usize, i64)> = Vec::new();
+    let pcs: &[(usize, i64)] = if intervals_raw.len() <= inline_pcs.len() {
+        for (slot, &iv) in inline_pcs.iter_mut().zip(intervals_raw.iter()) {
+            let pc = parse_interval_coord(iv)
+                .and_then(|(if_, _, _, _)| tonic_f.checked_add(if_))
+                .and_then(|nf| pitch_from_coord(nf, None))
+                .map(|(step, alt, _)| (step, alt));
+            // `usize::MAX` marks an unparsable note so it never matches a real pitch class.
+            *slot = pc.unwrap_or((usize::MAX, 0));
+        }
+        &inline_pcs[..intervals_raw.len()]
+    } else {
+        heap_pcs.reserve(intervals_raw.len());
+        for &iv in intervals_raw {
+            let pc = parse_interval_coord(iv)
+                .and_then(|(if_, _, _, _)| tonic_f.checked_add(if_))
+                .and_then(|nf| pitch_from_coord(nf, None))
+                .map(|(step, alt, _)| (step, alt));
+            heap_pcs.push(pc.unwrap_or((usize::MAX, 0)));
+        }
+        &heap_pcs
+    };
+
     if offset.is_nan() {
         return Err(format!("scale offset \"{offset}\" not a number"));
     }
     if crate::cancellation_requested() || crate::query_deadline_expired() {
         return Err("scale offset interrupted".into());
     }
-    // An unparsable note gets pc "" - never in any scale - so it falls
-    // into the not-in-scale error below.
-    let (from_pc, oct) = match note_get(note) {
-        Some(from) => (from.pc, from.oct.unwrap_or(3)),
-        None => (String::new(), 3),
+    let (from_pc, oct) = match parse_note_coord(note) {
+        Some(from) => ((from.step, from.alt), from.oct.unwrap_or(3)),
+        None => ((usize::MAX, 0), 3),
     };
-    let note_index = notes
-        .iter()
-        .position(|n| *n == from_pc)
-        .ok_or_else(|| format!("note \"{note}\" is not in scale \"{scale}\""))?
-        as i64;
+    let note_index =
+        pcs.iter()
+            .position(|&pc| pc == from_pc)
+            .ok_or_else(|| format!("note \"{note}\" is not in scale \"{scale}\""))? as i64;
     // A fractional offset takes ceil(abs(offset)) whole steps. The final
     // index and C-crossing count are closed-form: an O(|offset|) step loop
     // here ran without a deadline poll, and huge offsets froze the producer.
@@ -998,13 +1027,17 @@ pub fn scale_offset(scale: &str, offset: f64, note: &str) -> Result<String, Stri
         0
     };
     if steps == 0 || direction == 0 {
-        return Ok(format!("{from_pc}{oct}"));
+        return Ok(if from_pc.0 == usize::MAX {
+            SharedStr::from(format!("{oct}"))
+        } else {
+            note_pitch_shared(from_pc.0, from_pc.1, Some(oct))
+        });
     }
 
-    let len = i64::try_from(notes.len()).map_err(|_| "scale has too many notes")?;
+    let len = i64::try_from(pcs.len()).map_err(|_| "scale has too many notes")?;
     let complete_cycles = steps / len;
     let remainder = steps % len;
-    let c_notes = i64::try_from(notes.iter().filter(|note| note.starts_with('C')).count())
+    let c_notes = i64::try_from(pcs.iter().filter(|&&(step, _)| step == 0).count())
         .map_err(|_| "scale has too many notes")?;
     let mut crossings = complete_cycles
         .checked_mul(c_notes)
@@ -1012,7 +1045,7 @@ pub fn scale_offset(scale: &str, offset: f64, note: &str) -> Result<String, Stri
     for step in 0..remainder {
         let relative = if direction > 0 { step + 1 } else { -step };
         let index = (note_index + relative).rem_euclid(len) as usize;
-        if notes[index].starts_with('C') {
+        if pcs[index].0 == 0 {
             crossings = crossings
                 .checked_add(1)
                 .ok_or_else(|| format!("scale offset \"{offset}\" exceeds the native range"))?;
@@ -1025,7 +1058,18 @@ pub fn scale_offset(scale: &str, offset: f64, note: &str) -> Result<String, Stri
         .checked_add(octave_delta)
         .ok_or_else(|| format!("scale offset \"{offset}\" exceeds the native range"))?;
     let final_index = (note_index + direction * remainder).rem_euclid(len) as usize;
-    Ok(format!("{}{octave}", notes[final_index]))
+    let (final_step, final_alt) = pcs[final_index];
+    Ok(if final_step == usize::MAX {
+        SharedStr::from(format!("{octave}"))
+    } else {
+        note_pitch_shared(final_step, final_alt, Some(octave))
+    })
+}
+
+/// Walks `offset` degrees through the scale from `note`, bumping the octave
+/// at every C crossing.
+pub fn scale_offset(scale: &str, offset: f64, note: &str) -> Result<String, String> {
+    scale_offset_shared(scale, offset, note).map(|s| s.as_str().to_owned())
 }
 
 #[cfg(test)]

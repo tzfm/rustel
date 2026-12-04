@@ -337,8 +337,22 @@ impl RegexLiteralRanges {
         }
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+        Self::from_program(&parsed.program)
+    }
+
+    fn parse_with<'a>(
+        source: &str,
+        parse_source: &impl Fn() -> &'a oxc_parser::ParserReturn<'a>,
+    ) -> Self {
+        if !has_code_slash(source) {
+            return Self::default();
+        }
+        Self::from_program(&parse_source().program)
+    }
+
+    fn from_program(program: &Program<'_>) -> Self {
         let mut collector = RegexLiteralCollector::default();
-        collector.visit_program(&parsed.program);
+        collector.visit_program(program);
         collector.ranges.sort_unstable_by_key(|range| range.0);
         Self(collector.ranges)
     }
@@ -391,7 +405,19 @@ impl<'a> Visit<'a> for RegexLiteralCollector {
 struct OrdinaryStringLiteralRanges(Vec<(usize, usize)>);
 
 impl OrdinaryStringLiteralRanges {
+    #[cfg(test)]
     fn parse(source: &str) -> Self {
+        let allocator = Allocator::default();
+        let parsed: std::cell::OnceCell<oxc_parser::ParserReturn<'_>> = std::cell::OnceCell::new();
+        Self::parse_with(source, &|| {
+            parsed.get_or_init(|| Parser::new(&allocator, source, SourceType::mjs()).parse())
+        })
+    }
+
+    fn parse_with<'a>(
+        source: &str,
+        parse_source: &impl Fn() -> &'a oxc_parser::ParserReturn<'a>,
+    ) -> Self {
         // Most scores name no device, load no image, and construct no
         // built-in error. Skip the parse unless one of the exempted names
         // is even present as text.
@@ -404,10 +430,8 @@ impl OrdinaryStringLiteralRanges {
         {
             return Self::default();
         }
-        let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
         let mut collector = HydraImageStringCollector::default();
-        collector.visit_program(&parsed.program);
+        collector.visit_program(&parse_source().program);
         collector.ranges.sort_unstable_by_key(|range| range.0);
         Self(collector.ranges)
     }
@@ -3259,8 +3283,18 @@ pub fn transpile(source: &str, options: &TranspileOptions) -> TranspileOutput {
 
 /// The body of `transpile`, always called on a parse stack.
 fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
-    let regexes = RegexLiteralRanges::parse(source);
-    let ordinary_strings = OrdinaryStringLiteralRanges::parse(source);
+    // Share one lazy OXC parse of unmodified `source` across the up to four
+    // read-only passes (`RegexLiteralRanges`, `OrdinaryStringLiteralRanges`,
+    // `frequency_sliders`, `arrange_marks`) so guarded scores parse at most once.
+    let source_allocator = Allocator::default();
+    let source_parsed: std::cell::OnceCell<oxc_parser::ParserReturn<'_>> =
+        std::cell::OnceCell::new();
+    let parse_source = || {
+        source_parsed
+            .get_or_init(|| Parser::new(&source_allocator, source, SourceType::mjs()).parse())
+    };
+    let regexes = RegexLiteralRanges::parse_with(source, &parse_source);
+    let ordinary_strings = OrdinaryStringLiteralRanges::parse_with(source, &parse_source);
     // These transforms may move or consume a regex, but none can create one.
     // Reuse a proven-empty result so ordinary division does not trigger an
     // extra full parse at every stage; real regexes refresh their moved spans.
@@ -3270,7 +3304,7 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
         collect_widgets(source, options, &regexes, &kabelsalat)
             .into_iter()
             .unzip();
-    frequency_sliders::annotate(source, &mut widgets, options.block_offset);
+    frequency_sliders::annotate_with(&parse_source, &mut widgets, options.block_offset);
     let mut visual_slot = 0usize;
     for widget in &mut widgets {
         if !widget.widget_type.starts_with(ALL_VISUAL_WIDGET_PREFIX)
@@ -3323,7 +3357,11 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
     // `rewrite_kabelsalat` moves them.
     let mut splices = widget_splices(&mini, &mini_map, &widgets, &sites);
     if options.emit_mini_locations {
-        splices.extend(arrange_marks::splices(source, options.block_offset));
+        splices.extend(arrange_marks::splices_with(
+            source,
+            &parse_source,
+            options.block_offset,
+        ));
     }
     // Stable: two splices at one place keep the order they were made in.
     splices.sort_by_key(|&(at, _)| at);
@@ -3353,7 +3391,7 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
     let mut output = normalize_leading_decimals(&parsed.code, regexes_are_present);
     diagnostics.extend(parsed.diagnostics);
     if diagnostics.is_empty() && !parsed.panicked && options.add_return {
-        output = add_final_return(&output);
+        output = add_final_return_here(&output, false);
     }
     if options.wrap_async {
         output = format!("(async ()=>{{{output}}})()");

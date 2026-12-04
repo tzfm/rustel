@@ -39,7 +39,7 @@ pub(crate) fn suppress_polymeter_sidecars<'js>(
         for id in sidecar
             .ids
             .iter()
-            .chain(sidecar.excluded_frame_ids.iter())
+            .chain(excluded_iter(&sidecar.excluded_frame_ids))
             .copied()
         {
             if let Err(error) = discarded.insert(id, &protected) {

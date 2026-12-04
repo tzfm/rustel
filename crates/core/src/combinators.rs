@@ -2313,9 +2313,9 @@ fn slots(value: &Value, n: usize) -> Vec<Value> {
     } else {
         value
     };
-    let items: Vec<Value> = match value {
-        Value::List(items) => items.to_vec(),
-        other => vec![other.clone()],
+    let items: &[Value] = match value {
+        Value::List(items) => items,
+        other => std::slice::from_ref(other),
     };
     (0..n)
         .map(|i| items.get(i).cloned().unwrap_or(Value::Undefined))
@@ -2480,33 +2480,34 @@ pub fn transpose<P: PatOps>(pat: &P, amount: Value) -> P {
 pub fn scale_transpose<P: PatOps>(pat: &P, offset: Value) -> P {
     pat.map_pitch_haps_native(move |hap| {
         let hap = &*materialized_hap(hap);
-        let Some(scale) = hap.scale_context().map(str::to_owned) else {
+        let Some(scale) = hap.scale_context() else {
             crate::signal_query_error(|| "can only use scaleTranspose after .scale".into());
             return None;
         };
         let offset_number = tonal_js_number(&offset).unwrap_or(f64::NAN);
-        let (note_value, _is_object) = match &hap.value {
-            Value::Object(map) => (map.get("note").cloned().unwrap_or(Value::Undefined), true),
-            Value::Str(s) => (Value::Str(s.clone()), false),
-            _ => {
-                crate::signal_query_error(|| "can only use scaleTranspose with notes".into());
-                return None;
-            }
+        let note_value: Option<&Value> = match &hap.value {
+            Value::Object(map) => Some(map.get("note").unwrap_or(&Value::Undefined)),
+            Value::Str(_) => Some(&hap.value),
+            _ => None,
+        };
+        let Some(note_value) = note_value else {
+            crate::signal_query_error(|| "can only use scaleTranspose with notes".into());
+            return None;
         };
         // A non-string note is never in any scale; scale_offset raises the
         // same not-in-scale error for it.
-        let note_str = match &note_value {
-            Value::Str(s) => s.to_string(),
-            other => other.show(),
+        let note_str: std::borrow::Cow<'_, str> = match note_value {
+            Value::Str(s) => std::borrow::Cow::Borrowed(s.as_str()),
+            other => std::borrow::Cow::Owned(other.show()),
         };
-        match crate::tonaljs::scale_offset(&scale, offset_number, &note_str) {
+        match crate::tonaljs::scale_offset_shared(scale, offset_number, &note_str) {
             Ok(transposed) => Some(hap.with_value(|value| match value {
                 Value::Object(map) => {
                     let mut map = map.clone();
-                    map.insert("note".into(), Value::Str(transposed.as_str().into()));
+                    map.insert("note".into(), Value::Str(transposed.clone()));
                     Value::Object(map)
                 }
-                _ => Value::Str(transposed.as_str().into()),
+                _ => Value::Str(transposed.clone()),
             })),
             Err(error) => {
                 crate::signal_query_error(move || error.clone());

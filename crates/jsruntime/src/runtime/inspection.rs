@@ -369,7 +369,7 @@ impl JsRuntime {
             let Ok(wrapper) = rquickjs::Class::<NativePatternWrapper>::from_value(&value) else {
                 return 0;
             };
-            wrapper.borrow().excluded_frame_ids.len()
+            excluded_len(&wrapper.borrow().excluded_frame_ids)
         })
     }
 
@@ -385,7 +385,7 @@ impl JsRuntime {
             let Ok(wrapper) = rquickjs::Class::<NativePatternWrapper>::from_value(&value) else {
                 return 0;
             };
-            wrapper.borrow().excluded_frame_ids.len()
+            excluded_len(&wrapper.borrow().excluded_frame_ids)
         })
     }
 

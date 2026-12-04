@@ -568,6 +568,13 @@ fn same_remote_owners(sources: &[GlobalSource]) -> Vec<(usize, usize)> {
 }
 
 /// The distinct file URLs a bank names.
+pub(super) fn cmp_ascii_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+        .then_with(|| a.cmp(b))
+}
+
 pub(super) fn bank_file_urls(bank: &Bank) -> Vec<&Arc<str>> {
     match bank {
         Bank::Array(urls) => urls.iter().collect(),
@@ -862,28 +869,36 @@ impl SampleLibrary {
     }
 
     pub fn alias_for_import(&self, spec: &str, original: &str) -> String {
+        {
+            let source_renames = self
+                .shared
+                .source_renames
+                .read()
+                .expect("source bank renames");
+            if !source_renames.is_empty()
+                && let Some(alias) = source_renames.get(&(spec.to_owned(), original.to_owned()))
+            {
+                return alias.clone();
+            }
+        }
+        {
+            let auto_aliases = self
+                .shared
+                .auto_aliases
+                .read()
+                .expect("automatic bank aliases");
+            if !auto_aliases.is_empty()
+                && let Some(alias) = auto_aliases.get(&(spec.to_owned(), original.to_owned()))
+            {
+                return alias.clone();
+            }
+        }
         self.shared
-            .source_renames
+            .renames
             .read()
-            .expect("source bank renames")
-            .get(&(spec.to_owned(), original.to_owned()))
+            .expect("bank renames")
+            .get(original)
             .cloned()
-            .or_else(|| {
-                self.shared
-                    .auto_aliases
-                    .read()
-                    .expect("automatic bank aliases")
-                    .get(&(spec.to_owned(), original.to_owned()))
-                    .cloned()
-            })
-            .or_else(|| {
-                self.shared
-                    .renames
-                    .read()
-                    .expect("bank renames")
-                    .get(original)
-                    .cloned()
-            })
             .unwrap_or_else(|| original.to_owned())
     }
 
@@ -2320,10 +2335,9 @@ impl SampleLibrary {
         }
         for (name, bank) in banks.iter() {
             let urls = bank_file_urls(bank);
-            let lowercase_lookup_copy = name == &name.to_lowercase()
-                && lookup_copies
-                    .get(name)
-                    .is_some_and(|copies| copies.contains(&urls));
+            let lowercase_lookup_copy = lookup_copies.get(name).is_some_and(|copies| {
+                !name.chars().any(char::is_uppercase) && copies.contains(&urls)
+            });
             if !lowercase_lookup_copy {
                 sounds += 1;
             }
@@ -2544,12 +2558,7 @@ impl SampleLibrary {
             drop(custom);
 
             for (pack_name, mut entries) in grouped {
-                entries.sort_by(|a, b| {
-                    a.name
-                        .to_ascii_lowercase()
-                        .cmp(&b.name.to_ascii_lowercase())
-                        .then_with(|| a.name.cmp(&b.name))
-                });
+                entries.sort_by(|a, b| cmp_ascii_case_insensitive(&a.name, &b.name));
                 let first_category = entries[0].category;
                 let import_spec = entries[0].import_spec.clone();
                 let source = import_spec.clone().unwrap_or_else(|| pack_name.clone());
@@ -2680,11 +2689,7 @@ impl SampleLibrary {
                 let shortcut = source_shortcut(&pack.url);
                 if self.is_font_source(pack) {
                     let mut gm_entries: Vec<(&String, &Vec<Arc<str>>)> = self.gm.iter().collect();
-                    gm_entries.sort_by(|a, b| {
-                        a.0.to_ascii_lowercase()
-                            .cmp(&b.0.to_ascii_lowercase())
-                            .then_with(|| a.0.cmp(b.0))
-                    });
+                    gm_entries.sort_by(|a, b| cmp_ascii_case_insensitive(a.0, b.0));
                     let mut pack_urls: HashSet<Arc<str>> = HashSet::new();
                     for (name, fonts) in &gm_entries {
                         let distinct_urls: HashSet<Arc<str>> = fonts
@@ -2761,18 +2766,13 @@ impl SampleLibrary {
                 let mut visible: Vec<&(String, Bank)> = pack_banks
                     .iter()
                     .filter(|(name, bank)| {
-                        let urls = bank_file_urls(bank);
-                        !(name == &name.to_lowercase()
-                            && lookup_copies
-                                .get(name)
-                                .is_some_and(|copies| copies.contains(&urls)))
+                        !lookup_copies.get(name).is_some_and(|copies| {
+                            !name.chars().any(char::is_uppercase)
+                                && copies.contains(&bank_file_urls(bank))
+                        })
                     })
                     .collect();
-                visible.sort_by(|a, b| {
-                    a.0.to_ascii_lowercase()
-                        .cmp(&b.0.to_ascii_lowercase())
-                        .then_with(|| a.0.cmp(&b.0))
-                });
+                visible.sort_by(|a, b| cmp_ascii_case_insensitive(&a.0, &b.0));
 
                 let mut pack_urls: HashSet<Arc<str>> = HashSet::new();
                 for (name, bank) in &visible {

@@ -202,14 +202,14 @@ mod ownership_cap_tests {
             Sidecar {
                 ids: Vec::new(),
                 cells: Vec::new(),
-                excluded_frame_ids: Rc::new(ids),
+                excluded_frame_ids: wrap_exclusions(ids),
             }
         }
         fn owner(id: CallbackId) -> Sidecar<'static> {
             Sidecar {
                 ids: vec![id],
                 cells: Vec::new(),
-                excluded_frame_ids: Rc::new(HashSet::new()),
+                excluded_frame_ids: None,
             }
         }
 
@@ -224,13 +224,15 @@ mod ownership_cap_tests {
             };
             let merged = Sidecar::merge_all(batch)
                 .expect("the complete batch owner set must override before the cap check");
-            assert_eq!(merged.excluded_frame_ids.len(), MAX_OWNERSHIP_EXCLUSIONS);
-            assert!(!merged.excluded_frame_ids.contains(&0));
-            assert!(
-                merged
-                    .excluded_frame_ids
-                    .contains(&MAX_OWNERSHIP_EXCLUSIONS)
+            assert_eq!(
+                excluded_len(&merged.excluded_frame_ids),
+                MAX_OWNERSHIP_EXCLUSIONS
             );
+            assert!(!excluded_contains(&merged.excluded_frame_ids, &0));
+            assert!(excluded_contains(
+                &merged.excluded_frame_ids,
+                &MAX_OWNERSHIP_EXCLUSIONS
+            ));
         }
     }
 
