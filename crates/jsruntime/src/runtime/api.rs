@@ -1,6 +1,29 @@
 use super::*;
 use std::sync::Arc;
 
+struct QueryTurnGuard<'runtime, 'flag> {
+    rt: &'runtime JsRuntime,
+    previous_depth: usize,
+    previous_millis: Option<u64>,
+    previous_cancel: Option<*const std::sync::atomic::AtomicBool>,
+    print_calls: u32,
+    _cancellation: &'flag std::sync::atomic::AtomicBool,
+}
+
+impl Drop for QueryTurnGuard<'_, '_> {
+    fn drop(&mut self) {
+        // Cleanup never executes jobs or JavaScript and is therefore
+        // safe after a deadline/cancellation interrupt and on unwind.
+        self.rt.discard_jobs();
+        self.rt.bridge().cancel_flag.set(self.previous_cancel);
+        self.rt.query_limit_millis.set(self.previous_millis);
+        self.rt.query_turn_depth.set(self.previous_depth);
+        // A callback numbers its `print()` calls after those of the
+        // score, and each query numbers them the same.
+        self.rt.bridge().print_calls.set(self.print_calls);
+    }
+}
+
 impl JsRuntime {
     /// A runtime with its script engine started.
     pub fn new() -> rquickjs::Result<Self> {
@@ -1100,6 +1123,16 @@ impl JsRuntime {
         &self,
         after_voicing: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
+        let mut after_voicing = Some(after_voicing);
+        self.commit_score_candidates_with_hook_inner(&mut || {
+            after_voicing.take().map_or(Ok(()), |hook| hook())
+        })
+    }
+
+    fn commit_score_candidates_with_hook_inner(
+        &self,
+        after_voicing: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
         with_ctx(self, |ctx| -> Result<(), String> {
             let slider_sets = host_slider_sets(&ctx).map_err(|error| error.to_string())?;
             let old_sliders: rquickjs::Value = slider_sets
@@ -1625,6 +1658,97 @@ impl JsRuntime {
     /// clear the outer heap flag, replace its cancellation pointer, reset its
     /// deadline, or discard a job the outer callback just queued. Only depth
     /// zero performs preflight and cleanup.
+    fn begin_bounded_query_turn<'flag>(
+        &self,
+        budget: std::time::Duration,
+        cancellation: &'flag std::sync::atomic::AtomicBool,
+    ) -> Result<(u64, QueryTurnGuard<'_, 'flag>), QueryError> {
+        // A stale job has no attributable query owner. Always discard it, but
+        // preserve caller cancellation as the dominant public reason.
+        let stale_jobs = self.discard_jobs();
+        if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(QueryError::Limit(rustel_core::QueryLimit::Cancelled));
+        }
+        let millis = budget.as_millis().min(u128::from(u64::MAX)) as u64;
+        if budget.is_zero() {
+            return Err(QueryError::Limit(rustel_core::QueryLimit::JsCpuDeadline {
+                millis,
+            }));
+        }
+        if stale_jobs > 0 {
+            return Err(QueryError::Limit(rustel_core::QueryLimit::JsPendingJobs));
+        }
+        let bridge = self.bridge();
+        let previous_depth = self.query_turn_depth.replace(1);
+        let previous_millis = self.query_limit_millis.replace(Some(millis));
+        let previous_cancel = bridge
+            .cancel_flag
+            .replace(Some(cancellation as *const std::sync::atomic::AtomicBool));
+        bridge.cancelled.set(false);
+        let print_calls = bridge.print_calls.get();
+        // Clear once for the whole turn. Heap classification happens in
+        // `finish_bounded_query_turn`, after cancellation/deadline latches are
+        // known; otherwise the generic heap wrapper can overwrite a scheduler's
+        // structurally published Cancelled/JsCpuDeadline refusal with HostMemory.
+        let _ = alloc::take_heap_exhausted();
+        Ok((
+            millis,
+            QueryTurnGuard {
+                rt: self,
+                previous_depth,
+                previous_millis,
+                previous_cancel,
+                print_calls,
+                _cancellation: cancellation,
+            },
+        ))
+    }
+
+    fn finish_bounded_query_turn(
+        &self,
+        millis: u64,
+        translate_latched: bool,
+        effect_policy: Option<String>,
+    ) -> Option<QueryError> {
+        let heap_exhausted = alloc::take_heap_exhausted();
+        // Every JS host entry publishes these reasons structurally before the
+        // core query returns. These outer checks translate the same LATCHED
+        // reason for direct callers; they deliberately do not inspect the
+        // current clock or cancellation flag after `f`, which could
+        // retroactively reject an already-committed scheduler tick.
+        let jobs = self.discard_jobs();
+        let bridge = self.bridge();
+        if !translate_latched {
+            // Scheduler ticks carry the structural refusal in `TickStatus` and
+            // retain their typed reason. Let Session distinguish Stop's
+            // established partial-success semantics from resource failure.
+            // Direct queries have no such status value and translate below.
+            if bridge.cancelled.get() || self.was_interrupted() {
+                return None;
+            }
+            if heap_exhausted {
+                return Some(QueryError::Limit(rustel_core::QueryLimit::HostMemory));
+            }
+            if effect_policy.is_some() && jobs > 0 {
+                return Some(QueryError::Limit(rustel_core::QueryLimit::JsPendingJobs));
+            }
+            return effect_policy.map(QueryError::Policy);
+        }
+        if bridge.cancelled.get() {
+            Some(QueryError::Limit(rustel_core::QueryLimit::Cancelled))
+        } else if self.was_interrupted() {
+            Some(QueryError::Limit(rustel_core::QueryLimit::JsCpuDeadline {
+                millis,
+            }))
+        } else if heap_exhausted {
+            Some(QueryError::Limit(rustel_core::QueryLimit::HostMemory))
+        } else if jobs > 0 {
+            Some(QueryError::Limit(rustel_core::QueryLimit::JsPendingJobs))
+        } else {
+            effect_policy.map(QueryError::Policy)
+        }
+    }
+
     pub(super) fn with_bounded_query_turn<R>(
         &self,
         budget: std::time::Duration,
@@ -1643,105 +1767,14 @@ impl JsRuntime {
         let _effect_policy = EffectPolicyScope::enter(self, EffectPolicy::NONE);
         let _effect_query = EffectQueryScope::enter(self);
 
-        // A stale job has no attributable query owner. Always discard it, but
-        // preserve caller cancellation as the dominant public reason.
-        let stale_jobs = self.discard_jobs();
-        if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(QueryError::Limit(rustel_core::QueryLimit::Cancelled));
-        }
-        let millis = budget.as_millis().min(u128::from(u64::MAX)) as u64;
-        if budget.is_zero() {
-            return Err(QueryError::Limit(rustel_core::QueryLimit::JsCpuDeadline {
-                millis,
-            }));
-        }
-        if stale_jobs > 0 {
-            return Err(QueryError::Limit(rustel_core::QueryLimit::JsPendingJobs));
-        }
+        let (millis, _turn) = self.begin_bounded_query_turn(budget, cancellation)?;
 
-        struct QueryTurnGuard<'runtime, 'flag> {
-            rt: &'runtime JsRuntime,
-            previous_depth: usize,
-            previous_millis: Option<u64>,
-            previous_cancel: Option<*const std::sync::atomic::AtomicBool>,
-            print_calls: u32,
-            _cancellation: &'flag std::sync::atomic::AtomicBool,
-        }
-        impl Drop for QueryTurnGuard<'_, '_> {
-            fn drop(&mut self) {
-                // Cleanup never executes jobs or JavaScript and is therefore
-                // safe after a deadline/cancellation interrupt and on unwind.
-                self.rt.discard_jobs();
-                self.rt.bridge().cancel_flag.set(self.previous_cancel);
-                self.rt.query_limit_millis.set(self.previous_millis);
-                self.rt.query_turn_depth.set(self.previous_depth);
-                // A callback numbers its `print()` calls after those of the
-                // score, and each query numbers them the same.
-                self.rt.bridge().print_calls.set(self.print_calls);
-            }
-        }
-
-        let bridge = self.bridge();
-        let previous_depth = self.query_turn_depth.replace(1);
-        let previous_millis = self.query_limit_millis.replace(Some(millis));
-        let previous_cancel = bridge
-            .cancel_flag
-            .replace(Some(cancellation as *const std::sync::atomic::AtomicBool));
-        bridge.cancelled.set(false);
-        let _turn = QueryTurnGuard {
-            rt: self,
-            previous_depth,
-            previous_millis,
-            previous_cancel,
-            print_calls: bridge.print_calls.get(),
-            _cancellation: cancellation,
-        };
-
-        // Clear once for the whole turn. Heap classification happens below,
-        // after cancellation/deadline latches are known; otherwise the generic
-        // heap wrapper can overwrite a scheduler's structurally published
-        // Cancelled/JsCpuDeadline refusal with HostMemory.
-        let _ = alloc::take_heap_exhausted();
         let out = self.with_deadline(budget, || rustel_core::with_cancellation(cancellation, f));
-        let heap_exhausted = alloc::take_heap_exhausted();
-        // Every JS host entry publishes these reasons structurally before the
-        // core query returns. These outer checks translate the same LATCHED
-        // reason for direct callers; they deliberately do not inspect the
-        // current clock or cancellation flag after `f`, which could
-        // retroactively reject an already-committed scheduler tick.
-        let jobs = self.discard_jobs();
         let effect_policy = effect_policy_owner.newly_raised_policy();
-        if !translate_latched {
-            // Scheduler ticks carry the structural refusal in `TickStatus` and
-            // retain their typed reason. Let Session distinguish Stop's
-            // established partial-success semantics from resource failure.
-            // Direct queries have no such status value and translate below.
-            if bridge.cancelled.get() || self.was_interrupted() {
-                return out;
-            }
-            if heap_exhausted {
-                return Err(QueryError::Limit(rustel_core::QueryLimit::HostMemory));
-            }
-            if effect_policy.is_some() && jobs > 0 {
-                return Err(QueryError::Limit(rustel_core::QueryLimit::JsPendingJobs));
-            }
-            if let Some(policy) = effect_policy {
-                return Err(QueryError::Policy(policy));
-            }
-            return out;
-        }
-        if bridge.cancelled.get() {
-            Err(QueryError::Limit(rustel_core::QueryLimit::Cancelled))
-        } else if self.was_interrupted() {
-            Err(QueryError::Limit(rustel_core::QueryLimit::JsCpuDeadline {
-                millis,
-            }))
-        } else if heap_exhausted {
-            Err(QueryError::Limit(rustel_core::QueryLimit::HostMemory))
-        } else if jobs > 0 {
-            Err(QueryError::Limit(rustel_core::QueryLimit::JsPendingJobs))
-        } else if let Some(policy) = effect_policy {
-            Err(QueryError::Policy(policy))
+        if let Some(error) =
+            self.finish_bounded_query_turn(millis, translate_latched, effect_policy)
+        {
+            Err(error)
         } else {
             out
         }

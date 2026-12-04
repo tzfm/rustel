@@ -208,7 +208,7 @@ pub(crate) fn listen(address: SocketAddr, explicit_token: Option<&str>) -> io::R
         .name("studio-remote".into())
         .spawn(move || {
             serve(
-                || listener.accept(),
+                &mut || listener.accept(),
                 tx,
                 thread_stop,
                 thread_clients,
@@ -260,7 +260,7 @@ impl ClientEnd {
 }
 
 fn serve(
-    mut accept: impl FnMut() -> io::Result<(TcpStream, SocketAddr)>,
+    accept: &mut dyn FnMut() -> io::Result<(TcpStream, SocketAddr)>,
     tx: SyncSender<RemoteEvent>,
     stop: Arc<AtomicBool>,
     active_clients: ActiveClients,
@@ -894,7 +894,7 @@ mod tests {
             ]
             .into_iter();
             serve(
-                || match errors.next() {
+                &mut || match errors.next() {
                     Some(error) => Err(error.into()),
                     None => listener.accept(),
                 },

@@ -448,13 +448,12 @@ impl JsRuntime {
         None
     }
 
-    pub(crate) fn with_js_value<'js, R>(
+    fn resolve_js_value<'js>(
         ctx: &Ctx<'js>,
         id: CallbackId,
-        f: impl FnOnce(rquickjs::Value<'js>) -> Result<R, String>,
-    ) -> Result<R, String> {
+    ) -> Result<rquickjs::Value<'js>, String> {
         if let Some(value) = Self::pending_js_value(id) {
-            return f(value);
+            return Ok(value);
         }
         let stack = host_stack(ctx).map_err(|e| e.to_string())?;
         if stack.is_empty() {
@@ -465,7 +464,7 @@ impl JsRuntime {
             .map_err(|error| error.to_string())?;
         let missing = || format!("JavaScript value {id} is not owned by the querying wrapper");
         let object = top.as_object().ok_or_else(missing)?;
-        let value = if let Some(wrapper) = rquickjs::Class::<PatternWrapper>::from_object(object) {
+        if let Some(wrapper) = rquickjs::Class::<PatternWrapper>::from_object(object) {
             wrapper
                 .borrow()
                 .cell(id)
@@ -473,7 +472,7 @@ impl JsRuntime {
                 .borrow()
                 .as_value()
                 .cloned()
-                .ok_or_else(missing)?
+                .ok_or_else(missing)
         } else if let Some(wrapper) = rquickjs::Class::<NativePatternWrapper>::from_object(object) {
             wrapper
                 .borrow()
@@ -482,30 +481,30 @@ impl JsRuntime {
                 .borrow()
                 .as_value()
                 .cloned()
-                .ok_or_else(missing)?
+                .ok_or_else(missing)
         } else {
-            return Err(missing());
-        };
+            Err(missing())
+        }
+    }
+
+    pub(crate) fn with_js_value<'js, R>(
+        ctx: &Ctx<'js>,
+        id: CallbackId,
+        f: impl FnOnce(rquickjs::Value<'js>) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let value = Self::resolve_js_value(ctx, id)?;
         f(value)
     }
 
-    /// Run `f` with callback `id`, taken from a live bridge frame or from the
-    /// wrapper on top of the query stack.
-    ///
-    /// The lookup is by global id, not by position: a composed graph holds
-    /// cells for ids created by several evaluations, and a positional lookup
-    /// would invoke the wrong one.
-    pub(crate) fn with_callback<'js, R>(
+    fn resolve_callback<'js>(
         ctx: &Ctx<'js>,
         id: CallbackId,
-        f: impl FnOnce(Function<'js>) -> Result<R, String>,
-    ) -> Result<R, String> {
+    ) -> Result<(Function<'js>, Option<String>), String> {
         // Check the evaluation scratch FIRST: during construction there is no
         // wrapper on the query stack yet, and `register()`'s fast path calls
         // combinator bodies eagerly.
-        if let Some((func, scope)) = Self::pending_callback(id) {
-            return with_bridge_frame(|frame| frame.with_plugin_scope(scope, || f(func)))
-                .ok_or_else(|| format!("callback {id} has no bridge frame"))?;
+        if let Some(found) = Self::pending_callback(id) {
+            return Ok(found);
         }
         let stack = host_stack(ctx).map_err(|e| e.to_string())?;
         let n = stack.len();
@@ -534,14 +533,25 @@ impl JsRuntime {
         } else {
             return Err(missing());
         };
+        let cell = cell.borrow();
+        Ok((
+            cell.as_function().cloned().ok_or_else(missing)?,
+            cell.plugin_scope.clone(),
+        ))
+    }
 
-        let (func, scope) = {
-            let cell = cell.borrow();
-            (
-                cell.as_function().cloned().ok_or_else(missing)?,
-                cell.plugin_scope.clone(),
-            )
-        };
+    /// Run `f` with callback `id`, taken from a live bridge frame or from the
+    /// wrapper on top of the query stack.
+    ///
+    /// The lookup is by global id, not by position: a composed graph holds
+    /// cells for ids created by several evaluations, and a positional lookup
+    /// would invoke the wrong one.
+    pub(crate) fn with_callback<'js, R>(
+        ctx: &Ctx<'js>,
+        id: CallbackId,
+        f: impl FnOnce(Function<'js>) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let (func, scope) = Self::resolve_callback(ctx, id)?;
         with_bridge_frame(|frame| frame.with_plugin_scope(scope, || f(func)))
             .ok_or_else(|| format!("callback {id} has no bridge frame"))?
     }
@@ -558,27 +568,34 @@ impl JsRuntime {
         &self,
         out: Result<R, String>,
     ) -> Result<R, String> {
+        if let Some(override_err) = self.finish_bounded_query_host_call_check(out.as_ref().err()) {
+            return Err(override_err);
+        }
+        out
+    }
+
+    fn finish_bounded_query_host_call_check(&self, err: Option<&String>) -> Option<String> {
         if self.query_turn_depth.get() == 0 {
             if self.effect_query_depth.get() > 0 && self.effect_policy_pending() {
                 rustel_core::refuse_js_pending_jobs();
-                return Err(self.effect_policy_message());
+                return Some(self.effect_policy_message());
             }
-            return out;
+            return None;
         }
         if self.bounded_evaluation_interrupted() {
             if self.bridge.get().is_some_and(|b| b.cancelled.get()) {
                 // The identical AtomicBool is installed in core's
                 // `with_cancellation`, so the core boundary returns its typed
                 // Cancelled variant before considering any ordinary error.
-                return Err("bounded JavaScript query was cancelled".into());
+                return Some("bounded JavaScript query was cancelled".into());
             }
             let millis = self.query_limit_millis.get().unwrap_or_default();
             rustel_core::refuse_js_cpu_deadline(millis);
-            return Err("bounded JavaScript query exceeded its CPU deadline".into());
+            return Some("bounded JavaScript query exceeded its CPU deadline".into());
         }
         if alloc::heap_exhausted() {
             rustel_core::refuse_host_memory();
-            return Err("bounded JavaScript query exhausted the host heap".into());
+            return Some("bounded JavaScript query exhausted the host heap".into());
         }
         let jobs_pending = with_ctx(self, |ctx| {
             // SAFETY: this live Ctx owns the locked runtime. Query jobs are
@@ -589,7 +606,7 @@ impl JsRuntime {
         });
         if jobs_pending {
             rustel_core::refuse_js_pending_jobs();
-            return Err("bounded synchronous query left runnable JavaScript jobs".into());
+            return Some("bounded synchronous query left runnable JavaScript jobs".into());
         }
         if self.effect_policy_pending() {
             // Reuse the structural refusal carrier only inside the core query
@@ -597,16 +614,16 @@ impl JsRuntime {
             // owning outer jsruntime boundary replaces this sentinel with the
             // precise `QueryError::Policy` before returning to its caller.
             rustel_core::refuse_js_pending_jobs();
-            return Err(self.effect_policy_message());
+            return Some(self.effect_policy_message());
         }
-        if let Err(message) = &out {
+        if let Some(message) = err {
             // JavaScript `queryArc` reports ordinary query exceptions through
             // `logger` before returning silence. Native active graphs bypass
             // that JavaScript wrapper, so preserve the same visible contract
             // here instead of making a malformed callback look successful.
             self.record_query_error(message);
         }
-        out
+        None
     }
 
     pub(super) fn record_query_error(&self, message: &str) {

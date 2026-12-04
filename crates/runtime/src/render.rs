@@ -857,6 +857,11 @@ pub(crate) fn write_scalar_mp3_with_dispatch(
 /// Returns an unsupported-format error without the `mp3-export` feature.
 #[cfg(feature = "mp3-export")]
 pub fn encode_mp3(path: impl AsRef<Path>, sample_rate: u32, pcm: &[f32]) -> io::Result<usize> {
+    encode_mp3_inner(path.as_ref(), sample_rate, pcm)
+}
+
+#[cfg(feature = "mp3-export")]
+fn encode_mp3_inner(path: &Path, sample_rate: u32, pcm: &[f32]) -> io::Result<usize> {
     use mp3lame_encoder::{Builder, FlushNoGap, InterleavedPcm};
 
     let mut builder =
@@ -895,7 +900,7 @@ pub fn encode_mp3(path: impl AsRef<Path>, sample_rate: u32, pcm: &[f32]) -> io::
         .map_err(|error| io::Error::other(format!("mp3 flush: {error}")))?;
     // SAFETY: as above, within the same reservation.
     unsafe { mp3.set_len(mp3.len() + flushed) };
-    std::fs::write(&path, &mp3).map_err(|error| cannot_write(path.as_ref(), error))?;
+    std::fs::write(path, &mp3).map_err(|error| cannot_write(path, error))?;
     Ok(quantised.len() / 2)
 }
 
@@ -1498,12 +1503,47 @@ pub(crate) fn onsets_need_sample_library(
 /// stop in the sample rounds, in the plan or before the writer gives the
 /// error of [`RenderStop::check`], and the render writes no file.
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn write_scalar_wav_controlled_with_dispatch(
+    path: impl AsRef<Path>,
+    sample_rate: u32,
+    duration_secs: f64,
+    onsets: &[OnsetEventJson],
+    cps: f64,
+    library: Option<&crate::samples::SampleLibrary>,
+    report: bool,
+    control: rustel_audio::RenderControl<'_, '_>,
+    format: rustel_audio::WavSampleFormat,
+    dispatch: DspDispatch,
+    max_polyphony: usize,
+    csound: Option<&crate::csound::State>,
+    stems: bool,
+    stop: &RenderStop,
+) -> io::Result<(usize, Vec<String>, Vec<String>)> {
+    write_scalar_wav_controlled_with_dispatch_inner(
+        path.as_ref(),
+        sample_rate,
+        duration_secs,
+        onsets,
+        cps,
+        library,
+        report,
+        control,
+        format,
+        dispatch,
+        max_polyphony,
+        csound,
+        stems,
+        stop,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 #[allow(
     clippy::print_stderr,
     reason = "refusal records are the direct diagnostic channel"
 )]
-pub(crate) fn write_scalar_wav_controlled_with_dispatch(
-    path: impl AsRef<Path>,
+fn write_scalar_wav_controlled_with_dispatch_inner(
+    path: &Path,
     sample_rate: u32,
     duration_secs: f64,
     onsets: &[OnsetEventJson],
@@ -1588,7 +1628,7 @@ pub(crate) fn write_scalar_wav_controlled_with_dispatch(
     }
     // A folder the stems door refuses builds no plugin copy.
     if stems {
-        rustel_audio::check_stems_folder(path.as_ref()).map_err(io::Error::other)?;
+        rustel_audio::check_stems_folder(path).map_err(io::Error::other)?;
     }
     // The plan comes before the choice of the door, so both doors play the
     // copies, the leads and the refusals of one plan.
@@ -1764,6 +1804,15 @@ pub fn write_silent_wav(
     channels: u16,
     duration_secs: f64,
 ) -> io::Result<usize> {
+    write_silent_wav_inner(path.as_ref(), sample_rate, channels, duration_secs)
+}
+
+fn write_silent_wav_inner(
+    path: &Path,
+    sample_rate: u32,
+    channels: u16,
+    duration_secs: f64,
+) -> io::Result<usize> {
     // Every one of these values derives from caller input. Refuse a value
     // that cannot be encoded: a saturating multiply would hide the overflow
     // and write a plausible header for a file nobody asked for.
@@ -1823,7 +1872,7 @@ pub fn write_silent_wav(
         ));
     }
     let data_bytes = data_bytes as u32;
-    let mut file = File::create(&path).map_err(|error| cannot_write(path.as_ref(), error))?;
+    let mut file = File::create(path).map_err(|error| cannot_write(path, error))?;
 
     // RIFF header
     file.write_all(b"RIFF")?;
@@ -1868,6 +1917,14 @@ pub(crate) fn write_onset_dump_until(
     onsets: &[OnsetEventJson],
     stop: &RenderStop,
 ) -> io::Result<()> {
+    write_onset_dump_until_inner(path.as_ref(), onsets, stop)
+}
+
+fn write_onset_dump_until_inner(
+    path: &Path,
+    onsets: &[OnsetEventJson],
+    stop: &RenderStop,
+) -> io::Result<()> {
     /// A file that takes no write after a cancel.
     struct Cancellable<'a> {
         file: File,
@@ -1889,7 +1946,6 @@ pub(crate) fn write_onset_dump_until(
     if stop.cancelled() {
         return Err(cancelled());
     }
-    let path = path.as_ref();
     // The dump of a long render is large: each write of the encoder goes
     // to the file in blocks.
     let mut dump = io::BufWriter::new(Cancellable {

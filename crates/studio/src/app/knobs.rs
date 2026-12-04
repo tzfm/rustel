@@ -22,9 +22,11 @@ use super::list_keys::page_selection;
 use super::slider::{SliderTrack, Travel, pointer_value, rail_stepped, snap_value};
 use super::smart_action::guess_range;
 use super::*;
+#[cfg(any(test, feature = "vst"))]
+use crate::knobs_panel::KnobPresets;
 use crate::knobs_panel::{
-    AddList, CallAt, Fader, HeldOff, HeldText, Knob, KnobEdit, KnobPlace, KnobPresets, KnobState,
-    KnobsPanel, add_row_at, add_sheet, add_shown, knob_at, knob_row, parts, presets_rows, shown,
+    AddList, CallAt, Fader, HeldOff, HeldText, Knob, KnobEdit, KnobPlace, KnobState, KnobsPanel,
+    add_row_at, add_sheet, add_shown, knob_at, knob_row, parts, presets_rows, shown,
 };
 use crate::number_form::{Field, SliderForm, format_value, short_number};
 use crate::prefs::KnobRange;

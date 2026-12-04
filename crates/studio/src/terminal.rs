@@ -376,7 +376,7 @@ fn identity_from_env(get: impl Fn(&str) -> Option<String>, on_windows: bool) -> 
 }
 
 fn outer_identity(
-    get: &impl Fn(&str) -> Option<String>,
+    get: &dyn Fn(&str) -> Option<String>,
     term: &str,
     program: &str,
     on_windows: bool,

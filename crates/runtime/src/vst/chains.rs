@@ -2287,6 +2287,15 @@ pub(crate) fn plan_render(
     stop: &crate::render::RenderStop,
     mut progress: impl FnMut(usize, usize),
 ) -> std::io::Result<RenderPlan> {
+    plan_render_inner(ordered, sample_rate, stop, &mut progress)
+}
+
+fn plan_render_inner(
+    ordered: &[&crate::OnsetEventJson],
+    sample_rate: u32,
+    stop: &crate::render::RenderStop,
+    progress: &mut dyn FnMut(usize, usize),
+) -> std::io::Result<RenderPlan> {
     let mut plan = RenderPlan::of_chains(ordered, sample_rate);
     // Each copy one time, by slot and call, in the order of the first notes.
     let mut wants: Vec<RenderWant> = Vec::new();

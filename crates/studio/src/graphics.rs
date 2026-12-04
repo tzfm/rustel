@@ -616,6 +616,10 @@ fn same_pixels(held: &PixelImage, image: &PixelImage) -> bool {
 /// and the docked widgets, the minimap and a paused visualizer are the
 /// same pixels frame after frame - only a running sketch really changes.
 pub fn write_kitty_frame(images: &[PixelImage], out: &mut impl Write) -> io::Result<()> {
+    write_kitty_frame_inner(images, out)
+}
+
+fn write_kitty_frame_inner(images: &[PixelImage], out: &mut dyn Write) -> io::Result<()> {
     // Nothing to draw: free the lot rather than hold pictures for a screen
     // that has none.
     if images.is_empty() {

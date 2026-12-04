@@ -654,6 +654,21 @@ impl Session {
         out_path: &Path,
         mp3: bool,
     ) -> Result<RenderReport, RuntimeError> {
+        let saves: Vec<(f64, &str)> = saves
+            .iter()
+            .map(|(at, source)| (*at, source.as_ref()))
+            .collect();
+        self.render_session_inner(&saves, tail_secs, until_secs, out_path, mp3)
+    }
+
+    fn render_session_inner(
+        &mut self,
+        saves: &[(f64, &str)],
+        tail_secs: f64,
+        until_secs: Option<f64>,
+        out_path: &Path,
+        mp3: bool,
+    ) -> Result<RenderReport, RuntimeError> {
         if mp3 {
             crate::render::ensure_mp3_available()?;
         }

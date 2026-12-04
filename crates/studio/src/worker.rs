@@ -359,14 +359,14 @@ impl StudioWorker {
         #[cfg(feature = "hydra")] hydra: rustel_runtime::hydra::HydraBridge,
     ) -> Result<Self, EngineFailure> {
         Self::spawn_engine(
-            move || StudioEngine::new(config),
+            Box::new(move || StudioEngine::new(config)),
             #[cfg(feature = "hydra")]
             hydra,
         )
     }
 
     fn spawn_engine(
-        make_engine: impl FnOnce() -> Result<StudioEngine, RuntimeError> + Send + 'static,
+        make_engine: Box<dyn FnOnce() -> Result<StudioEngine, RuntimeError> + Send>,
         #[cfg(feature = "hydra")] hydra: rustel_runtime::hydra::HydraBridge,
     ) -> Result<Self, EngineFailure> {
         let (commands, command_rx) = sync_channel(COMMAND_CAPACITY);
@@ -2189,7 +2189,7 @@ mod tests {
         #[test]
         fn engine_thread_survives_query_panic_and_accepts_the_next_edit() {
             let worker = StudioWorker::spawn_engine(
-                || Ok(crate::engine::tests::silent_engine_for_output_selection()),
+                Box::new(|| Ok(crate::engine::tests::silent_engine_for_output_selection())),
                 #[cfg(feature = "hydra")]
                 rustel_runtime::hydra::HydraBridge::new(),
             )

@@ -1,5 +1,11 @@
 use super::*;
 
+type RecycleOutput<'a> = &'a mut dyn FnMut(
+    &mut LiveScalarDevice,
+    Option<&str>,
+    &[(SampleId, DecodedSample)],
+) -> Result<(), DevicePlaybackError>;
+
 impl StudioEngine {
     /// Name of the output currently in use, or the pending preference when
     /// playback has not started yet.
@@ -32,6 +38,14 @@ impl StudioEngine {
             Option<&str>,
             &[(SampleId, DecodedSample)],
         ) -> Result<(), DevicePlaybackError>,
+    ) -> Result<(), RuntimeError> {
+        self.set_output_device_with_inner(name, &mut recycle)
+    }
+
+    fn set_output_device_with_inner(
+        &mut self,
+        name: &str,
+        recycle: RecycleOutput<'_>,
     ) -> Result<(), RuntimeError> {
         if self.live.is_none() || self.session.transport().is_stopped() {
             if self.live.is_some() {

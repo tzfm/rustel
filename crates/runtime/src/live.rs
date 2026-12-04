@@ -757,14 +757,14 @@ impl LiveFileProducer {
         &mut self,
         session: &mut Session,
         observed_at: Duration,
-        schedule_now: impl FnMut() -> f64,
+        mut schedule_now: impl FnMut() -> f64,
         sample_rate: u32,
-        prepare: impl FnMut(
+        mut prepare: impl FnMut(
             &[rustel_audio::AudioEvent],
         ) -> Result<rustel_audio::KabelPublication, RuntimeError>,
-        install: impl FnMut(&[rustel_audio::AudioEvent]),
-        set_generation: impl FnMut(u64, u64, TakeoverCut),
-        push: impl FnMut(QueuedAudioEvent) -> bool,
+        mut install: impl FnMut(&[rustel_audio::AudioEvent]),
+        mut set_generation: impl FnMut(u64, u64, TakeoverCut),
+        mut push: impl FnMut(QueuedAudioEvent) -> bool,
     ) -> Result<LiveProducerStep, RuntimeError> {
         self.sync_panic_recovery(session);
         let started = self.begin_turn();
@@ -772,12 +772,12 @@ impl LiveFileProducer {
         let result = self.step_with_clock_inner(
             session,
             observed_at,
-            schedule_now,
+            &mut schedule_now,
             sample_rate,
-            prepare,
-            install,
-            set_generation,
-            push,
+            &mut prepare,
+            &mut install,
+            &mut set_generation,
+            &mut push,
         );
         if cutover_turn {
             self.replacement_window.record(started.elapsed());
@@ -794,14 +794,14 @@ impl LiveFileProducer {
         &mut self,
         session: &mut Session,
         observed_at: Duration,
-        mut schedule_now: impl FnMut() -> f64,
+        mut schedule_now: &mut dyn FnMut() -> f64,
         sample_rate: u32,
-        prepare: impl FnMut(
+        prepare: &mut dyn FnMut(
             &[rustel_audio::AudioEvent],
         ) -> Result<rustel_audio::KabelPublication, RuntimeError>,
-        install: impl FnMut(&[rustel_audio::AudioEvent]),
-        set_generation: impl FnMut(u64, u64, TakeoverCut),
-        mut push: impl FnMut(QueuedAudioEvent) -> bool,
+        install: &mut dyn FnMut(&[rustel_audio::AudioEvent]),
+        set_generation: &mut dyn FnMut(u64, u64, TakeoverCut),
+        push: &mut dyn FnMut(QueuedAudioEvent) -> bool,
     ) -> Result<LiveProducerStep, RuntimeError> {
         session.consume_audio_confirmations();
         if session.transport().is_stopped() {
@@ -818,7 +818,7 @@ impl LiveFileProducer {
         }
         if self.pending_score_report.is_some() || self.pending_prebake_report.is_some() {
             let (pushed, backpressured) =
-                self.drain_pending_ring(session, sample_rate, &mut schedule_now, &mut push);
+                self.drain_pending_ring(session, sample_rate, schedule_now, push);
             return Ok(LiveProducerStep {
                 watch: self
                     .pending_score_report
@@ -1009,10 +1009,10 @@ impl LiveFileProducer {
             && !matches!(watches.score, WatchPoll::Stopped)
             && !matches!(watches.prebake, WatchPoll::Stopped))
         .then(Instant::now);
-        let result = self.finish_step_with_preparation(
+        let result = self.finish_step_with_preparation_inner(
             session,
             watches,
-            &mut schedule_now,
+            schedule_now,
             sample_rate,
             prepare,
             install,
@@ -1136,8 +1136,8 @@ impl LiveFileProducer {
         &mut self,
         session: &mut Session,
         sample_rate: u32,
-        schedule_now: &mut impl FnMut() -> f64,
-        push: &mut impl FnMut(QueuedAudioEvent) -> bool,
+        schedule_now: &mut dyn FnMut() -> f64,
+        push: &mut dyn FnMut(QueuedAudioEvent) -> bool,
     ) -> (usize, bool) {
         if self.pending.is_empty() {
             return (0, false);
@@ -1262,7 +1262,7 @@ impl LiveFileProducer {
     fn roll_back_refused_replacement(
         &mut self,
         session: &mut Session,
-        mut clock: impl FnMut() -> f64,
+        clock: &mut dyn FnMut() -> f64,
         error: &RuntimeError,
         refusal: Refusal,
     ) -> RuntimeError {
@@ -1317,7 +1317,7 @@ impl LiveFileProducer {
                 }
             }
         }
-        let (message, kind) = match session.rollback_to_previous_source_with_clock(&mut clock) {
+        let (message, kind) = match session.rollback_to_previous_source_with_clock(&mut *clock) {
             Ok(RollbackAttempt::Applied) => {
                 self.turn_rollbacks = self.turn_rollbacks.saturating_add(1);
                 self.arm_replacement(generation_before, session.generation());
@@ -1574,25 +1574,6 @@ impl LiveFileProducer {
     pub fn shield_reload_with_clock_and_preparation(
         &mut self,
         session: &mut Session,
-        schedule_now: impl FnMut() -> f64,
-        sample_rate: u32,
-        prepare: impl FnMut(
-            &[rustel_audio::AudioEvent],
-        ) -> Result<rustel_audio::KabelPublication, RuntimeError>,
-        install: impl FnMut(&[rustel_audio::AudioEvent]),
-        push: impl FnMut(QueuedAudioEvent) -> bool,
-    ) -> Result<bool, RuntimeError> {
-        self.sync_panic_recovery(session);
-        let csound = session.csound().clone();
-        let result =
-            self.shield_reload_inner(session, schedule_now, sample_rate, prepare, install, push);
-        csound.retain_queued(self.pending.iter().map(|event| &event.controls));
-        result
-    }
-
-    fn shield_reload_inner(
-        &mut self,
-        session: &mut Session,
         mut schedule_now: impl FnMut() -> f64,
         sample_rate: u32,
         mut prepare: impl FnMut(
@@ -1601,12 +1582,37 @@ impl LiveFileProducer {
         mut install: impl FnMut(&[rustel_audio::AudioEvent]),
         mut push: impl FnMut(QueuedAudioEvent) -> bool,
     ) -> Result<bool, RuntimeError> {
+        self.sync_panic_recovery(session);
+        let csound = session.csound().clone();
+        let result = self.shield_reload_inner(
+            session,
+            &mut schedule_now,
+            sample_rate,
+            &mut prepare,
+            &mut install,
+            &mut push,
+        );
+        csound.retain_queued(self.pending.iter().map(|event| &event.controls));
+        result
+    }
+
+    fn shield_reload_inner(
+        &mut self,
+        session: &mut Session,
+        schedule_now: &mut dyn FnMut() -> f64,
+        sample_rate: u32,
+        prepare: &mut dyn FnMut(
+            &[rustel_audio::AudioEvent],
+        ) -> Result<rustel_audio::KabelPublication, RuntimeError>,
+        install: &mut dyn FnMut(&[rustel_audio::AudioEvent]),
+        push: &mut dyn FnMut(QueuedAudioEvent) -> bool,
+    ) -> Result<bool, RuntimeError> {
         session.consume_audio_confirmations();
         if self.generation_needs_prefill || self.pending_generation.is_some() {
             return Ok(false);
         }
         if self
-            .drain_pending_ring(session, sample_rate, &mut schedule_now, &mut push)
+            .drain_pending_ring(session, sample_rate, schedule_now, push)
             .1
         {
             return Ok(false);
@@ -1683,7 +1689,7 @@ impl LiveFileProducer {
         if !self.pending.is_empty() {
             self.pending_publication = Some(publication);
         }
-        let _ = self.drain_pending_ring(session, sample_rate, &mut schedule_now, &mut push);
+        let _ = self.drain_pending_ring(session, sample_rate, schedule_now, push);
         self.enforce_backlog_cap(session);
         self.query_tail_window.record(tail_started.elapsed());
         Ok(true)
@@ -1786,26 +1792,26 @@ impl LiveFileProducer {
     pub fn step_unwatched_with_clock_and_cutover_and_preparation(
         &mut self,
         session: &mut Session,
-        schedule_now: impl FnMut() -> f64,
+        mut schedule_now: impl FnMut() -> f64,
         sample_rate: u32,
-        prepare: impl FnMut(
+        mut prepare: impl FnMut(
             &[rustel_audio::AudioEvent],
         ) -> Result<rustel_audio::KabelPublication, RuntimeError>,
-        install: impl FnMut(&[rustel_audio::AudioEvent]),
-        set_generation: impl FnMut(u64, u64, TakeoverCut),
-        push: impl FnMut(QueuedAudioEvent) -> bool,
+        mut install: impl FnMut(&[rustel_audio::AudioEvent]),
+        mut set_generation: impl FnMut(u64, u64, TakeoverCut),
+        mut push: impl FnMut(QueuedAudioEvent) -> bool,
     ) -> Result<LiveProducerStep, RuntimeError> {
         self.sync_panic_recovery(session);
         let started = self.begin_turn();
         let cutover_turn = self.pending_generation.is_some();
         let result = self.step_unwatched_with_clock_and_cutover_inner(
             session,
-            schedule_now,
+            &mut schedule_now,
             sample_rate,
-            prepare,
-            install,
-            set_generation,
-            push,
+            &mut prepare,
+            &mut install,
+            &mut set_generation,
+            &mut push,
         );
         if cutover_turn {
             self.replacement_window.record(started.elapsed());
@@ -1821,14 +1827,14 @@ impl LiveFileProducer {
     fn step_unwatched_with_clock_and_cutover_inner(
         &mut self,
         session: &mut Session,
-        mut schedule_now: impl FnMut() -> f64,
+        schedule_now: &mut dyn FnMut() -> f64,
         sample_rate: u32,
-        prepare: impl FnMut(
+        prepare: &mut dyn FnMut(
             &[rustel_audio::AudioEvent],
         ) -> Result<rustel_audio::KabelPublication, RuntimeError>,
-        install: impl FnMut(&[rustel_audio::AudioEvent]),
-        set_generation: impl FnMut(u64, u64, TakeoverCut),
-        push: impl FnMut(QueuedAudioEvent) -> bool,
+        install: &mut dyn FnMut(&[rustel_audio::AudioEvent]),
+        set_generation: &mut dyn FnMut(u64, u64, TakeoverCut),
+        push: &mut dyn FnMut(QueuedAudioEvent) -> bool,
     ) -> Result<LiveProducerStep, RuntimeError> {
         session.consume_audio_confirmations();
         if session.transport().is_stopped() {
@@ -1850,13 +1856,13 @@ impl LiveFileProducer {
         };
         let measure_continuation = watch != WatchPoll::Stopped;
         let continuation_started = measure_continuation.then(Instant::now);
-        let result = self.finish_step_with_preparation(
+        let result = self.finish_step_with_preparation_inner(
             session,
             WatchResults {
                 score: watch.clone(),
                 prebake: watch,
             },
-            &mut schedule_now,
+            schedule_now,
             sample_rate,
             prepare,
             install,
@@ -1876,23 +1882,24 @@ impl LiveFileProducer {
         &mut self,
         session: &mut Session,
         watches: WatchResults,
-        schedule_now: impl FnMut() -> f64,
+        mut schedule_now: impl FnMut() -> f64,
         sample_rate: u32,
-        set_generation: impl FnMut(u64, u64, TakeoverCut),
-        push: impl FnMut(QueuedAudioEvent) -> bool,
+        mut set_generation: impl FnMut(u64, u64, TakeoverCut),
+        mut push: impl FnMut(QueuedAudioEvent) -> bool,
     ) -> Result<LiveProducerStep, RuntimeError> {
-        self.finish_step_with_preparation(
+        self.finish_step_with_preparation_inner(
             session,
             watches,
-            schedule_now,
+            &mut schedule_now,
             sample_rate,
-            |_| Ok(rustel_audio::KabelPublication::default()),
-            |_| {},
-            set_generation,
-            push,
+            &mut |_| Ok(rustel_audio::KabelPublication::default()),
+            &mut |_| {},
+            &mut set_generation,
+            &mut push,
         )
     }
 
+    #[cfg(test)]
     #[allow(
         clippy::too_many_arguments,
         reason = "preparation, insert installation, generation publication and ring delivery are separate ordered hooks"
@@ -1909,6 +1916,35 @@ impl LiveFileProducer {
         mut install: impl FnMut(&[rustel_audio::AudioEvent]),
         mut set_generation: impl FnMut(u64, u64, TakeoverCut),
         mut push: impl FnMut(QueuedAudioEvent) -> bool,
+    ) -> Result<LiveProducerStep, RuntimeError> {
+        self.finish_step_with_preparation_inner(
+            session,
+            watches,
+            &mut schedule_now,
+            sample_rate,
+            &mut prepare,
+            &mut install,
+            &mut set_generation,
+            &mut push,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "preparation, insert installation, generation publication and ring delivery are separate ordered hooks"
+    )]
+    fn finish_step_with_preparation_inner(
+        &mut self,
+        session: &mut Session,
+        watches: WatchResults,
+        schedule_now: &mut dyn FnMut() -> f64,
+        sample_rate: u32,
+        prepare: &mut dyn FnMut(
+            &[rustel_audio::AudioEvent],
+        ) -> Result<rustel_audio::KabelPublication, RuntimeError>,
+        install: &mut dyn FnMut(&[rustel_audio::AudioEvent]),
+        set_generation: &mut dyn FnMut(u64, u64, TakeoverCut),
+        push: &mut dyn FnMut(QueuedAudioEvent) -> bool,
     ) -> Result<LiveProducerStep, RuntimeError> {
         let WatchResults {
             score: mut watch,
@@ -1977,7 +2013,7 @@ impl LiveFileProducer {
         }
 
         let (mut pushed, mut backpressured) =
-            self.drain_pending_ring(session, sample_rate, &mut schedule_now, &mut push);
+            self.drain_pending_ring(session, sample_rate, schedule_now, push);
 
         let mut scheduled = 0usize;
         let mut reported_cutover = false;
@@ -1998,12 +2034,8 @@ impl LiveFileProducer {
                 // this turn's clock. It stays pending, never latched, until
                 // the audible score is back or there is none to go back to.
                 let refused = RuntimeError::Message("the new score could not be played".into());
-                let outcome = self.roll_back_refused_replacement(
-                    session,
-                    &mut schedule_now,
-                    &refused,
-                    refusal,
-                );
+                let outcome =
+                    self.roll_back_refused_replacement(session, schedule_now, &refused, refusal);
                 if self.rollback_pending.is_some() || self.prefill_candidate_committed {
                     return Err(outcome);
                 }
@@ -2257,7 +2289,7 @@ impl LiveFileProducer {
                         // Report whether recovery applied, deferred, or had no
                         // previous score available.
                         let message = match session
-                            .rollback_to_previous_source_with_clock(&mut schedule_now)
+                            .rollback_to_previous_source_with_clock(&mut *schedule_now)
                         {
                             Ok(RollbackAttempt::Applied) => {
                                 self.turn_rollbacks = self.turn_rollbacks.saturating_add(1);
@@ -2322,7 +2354,7 @@ impl LiveFileProducer {
                     if self.generation_needs_prefill && self.pending_generation.is_some() {
                         return Err(self.roll_back_refused_replacement(
                             session,
-                            &mut schedule_now,
+                            schedule_now,
                             &error,
                             Refusal::Unplayable,
                         ));
@@ -2450,7 +2482,7 @@ impl LiveFileProducer {
                     if self.generation_needs_prefill && self.pending_generation.is_some() {
                         return Err(self.roll_back_refused_replacement(
                             session,
-                            &mut schedule_now,
+                            schedule_now,
                             &error,
                             Refusal::Unplayable,
                         ));
@@ -2528,7 +2560,7 @@ impl LiveFileProducer {
                     );
                     return Err(self.roll_back_refused_replacement(
                         session,
-                        &mut schedule_now,
+                        schedule_now,
                         &error,
                         Refusal::Late {
                             at: publication_now,
@@ -2779,7 +2811,7 @@ impl LiveFileProducer {
                 self.report_backlog_drop(session, scheduled.saturating_sub(room));
             }
             let (second_pushed, second_backpressured) =
-                self.drain_pending_ring(session, sample_rate, &mut schedule_now, &mut push);
+                self.drain_pending_ring(session, sample_rate, schedule_now, push);
             pushed += second_pushed;
             backpressured |= second_backpressured;
             if confirmation.is_none() {
