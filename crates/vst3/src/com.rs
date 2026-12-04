@@ -75,21 +75,33 @@ impl IHostApplicationTrait for HostApp {
     unsafe fn createInstance(
         &self,
         cid: *mut TUID,
-        _iid: *mut TUID,
+        iid: *mut TUID,
         obj: *mut *mut c_void,
     ) -> tresult {
-        if cid.is_null() || obj.is_null() {
+        if !obj.is_null() {
+            unsafe { *obj = std::ptr::null_mut() };
+        }
+        if cid.is_null() || iid.is_null() || obj.is_null() {
             return kInvalidArgument;
         }
-        let wanted: [u8; 16] = unsafe { *cid }.map(|byte| byte as u8);
-        let made = if wanted == IMessage::IID {
-            ComWrapper::new(Message::default())
-                .to_com_ptr::<IMessage>()
-                .map(|message| message.into_raw().cast())
-        } else if wanted == IAttributeList::IID {
-            ComWrapper::new(Attributes::default())
-                .to_com_ptr::<IAttributeList>()
-                .map(|list| list.into_raw().cast())
+        let wanted_cid: [u8; 16] = unsafe { *cid }.map(|byte| byte as u8);
+        let wanted_iid: [u8; 16] = unsafe { *iid }.map(|byte| byte as u8);
+        let made = if wanted_cid == IMessage::IID {
+            if wanted_iid == IMessage::IID || wanted_iid == FUnknown::IID {
+                ComWrapper::new(Message::default())
+                    .to_com_ptr::<IMessage>()
+                    .map(|message| message.into_raw().cast())
+            } else {
+                None
+            }
+        } else if wanted_cid == IAttributeList::IID {
+            if wanted_iid == IAttributeList::IID || wanted_iid == FUnknown::IID {
+                ComWrapper::new(Attributes::default())
+                    .to_com_ptr::<IAttributeList>()
+                    .map(|list| list.into_raw().cast())
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -98,10 +110,7 @@ impl IHostApplicationTrait for HostApp {
                 unsafe { *obj = object };
                 kResultOk
             }
-            None => {
-                unsafe { *obj = std::ptr::null_mut() };
-                kNoInterface
-            }
+            None => kNoInterface,
         }
     }
 }
@@ -150,6 +159,9 @@ impl IComponentHandlerTrait for Handler {
     }
 }
 
+/// Maximum size of a single plugin state buffer in memory (64 MiB).
+const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
+
 /// A plugin state in memory.
 pub(crate) struct Stream {
     state: Mutex<(Vec<u8>, usize)>,
@@ -164,11 +176,15 @@ impl Stream {
 
     /// Moves the read position back to the first byte.
     pub(crate) fn rewind(&self) {
-        self.state.lock().expect("stream").1 = 0;
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).1 = 0;
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.state.lock().expect("stream").0.is_empty()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .is_empty()
     }
 }
 
@@ -178,10 +194,21 @@ impl Class for Stream {
 
 impl IBStreamTrait for Stream {
     unsafe fn read(&self, buffer: *mut c_void, count: int32, done: *mut int32) -> tresult {
-        let mut state = self.state.lock().expect("stream");
+        if !done.is_null() {
+            unsafe { *done = 0 };
+        }
+        let Ok(wanted) = usize::try_from(count) else {
+            return kInvalidArgument;
+        };
+        if wanted > 0 && buffer.is_null() {
+            return kInvalidArgument;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return kInternalError;
+        };
         let (bytes, at) = &mut *state;
-        let len = usize::try_from(count).unwrap_or(0).min(bytes.len() - *at);
-        if len > 0 && !buffer.is_null() {
+        let len = wanted.min(bytes.len().saturating_sub(*at));
+        if len > 0 {
             unsafe { std::ptr::copy_nonoverlapping(bytes[*at..].as_ptr(), buffer.cast(), len) };
             *at += len;
         }
@@ -192,16 +219,35 @@ impl IBStreamTrait for Stream {
     }
 
     unsafe fn write(&self, buffer: *mut c_void, count: int32, done: *mut int32) -> tresult {
-        let mut state = self.state.lock().expect("stream");
+        if !done.is_null() {
+            unsafe { *done = 0 };
+        }
+        let Ok(len) = usize::try_from(count) else {
+            return kInvalidArgument;
+        };
+        if len > 0 && buffer.is_null() {
+            return kInvalidArgument;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return kInternalError;
+        };
         let (bytes, at) = &mut *state;
-        let len = usize::try_from(count).unwrap_or(0);
-        if len > 0 && !buffer.is_null() {
-            let source = unsafe { std::slice::from_raw_parts(buffer.cast::<u8>(), len) };
-            if bytes.len() < *at + len {
-                bytes.resize(*at + len, 0);
+        if len > 0 {
+            let Some(end) = at.checked_add(len) else {
+                return kOutOfMemory;
+            };
+            if end > MAX_STREAM_BYTES {
+                return kOutOfMemory;
             }
-            bytes[*at..*at + len].copy_from_slice(source);
-            *at += len;
+            if bytes.len() < end {
+                if bytes.try_reserve(end - bytes.len()).is_err() {
+                    return kOutOfMemory;
+                }
+                bytes.resize(end, 0);
+            }
+            let source = unsafe { std::slice::from_raw_parts(buffer.cast::<u8>(), len) };
+            bytes[*at..end].copy_from_slice(source);
+            *at = end;
         }
         if !done.is_null() {
             unsafe { *done = len as int32 };
@@ -210,7 +256,9 @@ impl IBStreamTrait for Stream {
     }
 
     unsafe fn seek(&self, pos: int64, mode: int32, result: *mut int64) -> tresult {
-        let mut state = self.state.lock().expect("stream");
+        let Ok(mut state) = self.state.lock() else {
+            return kInternalError;
+        };
         let (bytes, at) = &mut *state;
         let base = match mode as IBStream_::IStreamSeekMode {
             IBStream_::IStreamSeekMode_::kIBSeekSet => 0,
@@ -229,7 +277,10 @@ impl IBStreamTrait for Stream {
         if pos.is_null() {
             return kInvalidArgument;
         }
-        unsafe { *pos = self.state.lock().expect("stream").1 as int64 };
+        let Ok(state) = self.state.lock() else {
+            return kInternalError;
+        };
+        unsafe { *pos = state.1 as int64 };
         kResultOk
     }
 }
@@ -253,7 +304,10 @@ impl Attributes {
             return kInvalidArgument;
         }
         let key = unsafe { CStr::from_ptr(id) }.to_bytes().to_vec();
-        self.values.lock().expect("attributes").insert(key, value);
+        let Ok(mut values) = self.values.lock() else {
+            return kInternalError;
+        };
+        values.insert(key, value);
         kResultOk
     }
 
@@ -262,7 +316,10 @@ impl Attributes {
             return kInvalidArgument;
         }
         let key = unsafe { CStr::from_ptr(id) }.to_bytes();
-        match self.values.lock().expect("attributes").get(key) {
+        let Ok(values) = self.values.lock() else {
+            return kInternalError;
+        };
+        match values.get(key) {
             Some(value) if read(value) => kResultOk,
             _ => kResultFalse,
         }
@@ -395,7 +452,10 @@ impl Class for Message {
 impl IMessageTrait for Message {
     unsafe fn getMessageID(&self) -> FIDString {
         // The pointer stays good until the plugin sets a new id.
-        self.id.lock().expect("message id").as_ptr()
+        match self.id.lock() {
+            Ok(id) => id.as_ptr(),
+            Err(_) => c"".as_ptr(),
+        }
     }
 
     unsafe fn setMessageID(&self, id: FIDString) {
@@ -404,7 +464,9 @@ impl IMessageTrait for Message {
         } else {
             unsafe { CStr::from_ptr(id) }.to_owned()
         };
-        *self.id.lock().expect("message id") = text;
+        if let Ok(mut slot) = self.id.lock() {
+            *slot = text;
+        }
     }
 
     unsafe fn getAttributes(&self) -> *mut IAttributeList {
@@ -749,5 +811,97 @@ mod tests {
         list.clear();
         // SAFETY: as above.
         assert_eq!(unsafe { changes.getParameterCount() }, 0);
+    }
+
+    #[test]
+    fn host_create_instance_checks_requested_interface_iid() {
+        let host: vst3::ComPtr<IHostApplication> = ComWrapper::new(HostApp)
+            .to_com_ptr()
+            .expect("host application");
+        let to_tuid = |iid: [u8; 16]| iid.map(|b| b as c_char);
+        let mut msg_cid = to_tuid(IMessage::IID);
+        let mut msg_iid = to_tuid(IMessage::IID);
+        let mut attr_iid = to_tuid(IAttributeList::IID);
+        let mut unk_iid = to_tuid(FUnknown::IID);
+
+        unsafe {
+            let mut out = std::ptr::null_mut();
+            assert_eq!(
+                host.createInstance(&mut msg_cid, std::ptr::null_mut(), &mut out),
+                kInvalidArgument
+            );
+            assert!(out.is_null());
+
+            // Mismatched IID (asking for IAttributeList on IMessage) must not return an IMessage*.
+            assert_eq!(
+                host.createInstance(&mut msg_cid, &mut attr_iid, &mut out),
+                kNoInterface
+            );
+            assert!(out.is_null());
+
+            // Exact IID and FUnknown both succeed and yield releasable COM pointers.
+            assert_eq!(
+                host.createInstance(&mut msg_cid, &mut msg_iid, &mut out),
+                kResultOk
+            );
+            let msg: vst3::ComPtr<IMessage> =
+                vst3::ComPtr::from_raw(out.cast()).expect("IMessage pointer");
+            drop(msg);
+
+            out = std::ptr::null_mut();
+            assert_eq!(
+                host.createInstance(&mut msg_cid, &mut unk_iid, &mut out),
+                kResultOk
+            );
+            let unk: vst3::ComPtr<FUnknown> =
+                vst3::ComPtr::from_raw(out.cast()).expect("FUnknown pointer");
+            drop(unk);
+        }
+    }
+
+    #[test]
+    fn stream_rejects_null_buffers_negative_counts_and_oversized_writes() {
+        let stream: vst3::ComPtr<IBStream> = Stream::new(vec![1, 2, 3, 4])
+            .to_com_ptr()
+            .expect("IBStream");
+        let mut done = -1;
+        unsafe {
+            assert_eq!(
+                stream.read(std::ptr::null_mut(), 4, &mut done),
+                kInvalidArgument
+            );
+            assert_eq!(done, 0);
+
+            done = -1;
+            assert_eq!(
+                stream.write(std::ptr::null_mut(), 4, &mut done),
+                kInvalidArgument
+            );
+            assert_eq!(done, 0);
+
+            let mut buf = [0u8; 4];
+            done = -1;
+            assert_eq!(
+                stream.read(buf.as_mut_ptr().cast(), -1, &mut done),
+                kInvalidArgument
+            );
+            assert_eq!(done, 0);
+
+            done = -1;
+            assert_eq!(
+                stream.write(
+                    buf.as_mut_ptr().cast(),
+                    (MAX_STREAM_BYTES + 1) as int32,
+                    &mut done
+                ),
+                kOutOfMemory
+            );
+            assert_eq!(done, 0);
+
+            // Zero-length calls with null buffer remain valid no-ops.
+            done = -1;
+            assert_eq!(stream.read(std::ptr::null_mut(), 0, &mut done), kResultOk);
+            assert_eq!(done, 0);
+        }
     }
 }

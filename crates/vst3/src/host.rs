@@ -2431,7 +2431,7 @@ impl Host {
     /// plugin with the class the file names. A score then plays the preset
     /// by the name of the file. Gives the plugin name and the preset name.
     pub fn add_preset(&self, file: &Path) -> Result<(String, String), String> {
-        let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+        let bytes = crate::preset::read_file(file)?;
         let class = crate::preset::parse(&bytes)?.class.to_owned();
         let (plugin, root) = {
             let state = self.state();
@@ -2451,14 +2451,22 @@ impl Host {
         let folder =
             preset_folder(&root, &plugin).unwrap_or_else(|| root.join(folder_name(&plugin)));
         let target = folder.join(file.file_name().unwrap_or_default());
-        if target.exists() {
-            return Err(format!(
-                "{plugin} has a preset with the name '{preset}' already"
-            ));
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!("{plugin} has a preset with the name '{preset}' already")
+                } else {
+                    error.to_string()
+                }
+            })?;
+        if let Err(error) = std::io::Write::write_all(&mut out, &bytes) {
+            let _ = std::fs::remove_file(&target);
+            return Err(error.to_string());
         }
-        std::fs::create_dir_all(&folder)
-            .and_then(|()| std::fs::copy(file, &target))
-            .map_err(|error| error.to_string())?;
         // The read of the preset folders knows the new file now: no read of
         // the disk again. A preset of an added folder with this name, in
         // the form of `canonical`, gives way, as a read of the disk puts
@@ -3990,7 +3998,8 @@ impl Host {
                 let file = preset
                     .as_deref()
                     .map(|path| {
-                        std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+                        crate::preset::read_file(path)
+                            .map_err(|error| format!("{}: {error}", path.display()))
                     })
                     .transpose();
                 let built = file.and_then(|file| {

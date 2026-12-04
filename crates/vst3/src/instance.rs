@@ -17,7 +17,7 @@ use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper};
 
 use crate::com::{
-    Changes, Events, Handler, HostApp, MAX_CHANGES, MAX_EVENTS, Stream, pointer, wide_to_string,
+    Changes, Events, Handler, MAX_CHANGES, MAX_EVENTS, Stream, pointer, wide_to_string,
 };
 use crate::module::{ClassInfo, Module};
 use crate::{
@@ -237,7 +237,6 @@ pub(crate) struct Whole {
     /// The cell of the copy, shared with the handler.
     state: Arc<CopyState>,
     _handler: ComWrapper<Handler>,
-    _host: ComWrapper<HostApp>,
     _module: Arc<Module>,
 }
 
@@ -281,14 +280,12 @@ impl Loaded {
         class: &ClassInfo,
         restart_asked: Arc<AtomicBool>,
     ) -> Result<Self, String> {
-        let host = ComWrapper::new(HostApp);
         let cell = Arc::new(CopyState {
             restart_asked,
             ..CopyState::default()
         });
         let handler = Handler::new(Arc::clone(&cell));
-        let context: *mut FUnknown = pointer::<_, IHostApplication>(&host).cast();
-        module.set_host(context);
+        let context = module.host_context();
 
         let component: ComPtr<IComponent> = module
             .create(&class.cid)
@@ -340,7 +337,6 @@ impl Loaded {
             running: None,
             state: cell,
             _handler: handler,
-            _host: host,
             _module: module,
         }));
         // The controller starts from the state of the processor.

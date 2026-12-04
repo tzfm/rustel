@@ -73,6 +73,32 @@ pub(crate) fn parse_for<'a>(file: &'a [u8], class: &str) -> Result<Preset<'a>, S
     Ok(preset)
 }
 
+/// Maximum `.vstpreset` file size read into memory (64 MiB).
+pub(crate) const MAX_PRESET_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum directory depth walked under a user preset folder.
+const MAX_WALK_DEPTH: usize = 16;
+/// Maximum number of `.vstpreset` files collected across a folder scan.
+const MAX_WALK_FILES: usize = 8_192;
+
+/// Reads a `.vstpreset` file up to [`MAX_PRESET_BYTES`] without relying on
+/// `metadata().len()`, rejecting oversized or special files.
+pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    let limit = (MAX_PRESET_BYTES as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_PRESET_BYTES {
+        return Err(format!(
+            "preset file exceeds maximum size of {} MiB",
+            MAX_PRESET_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(bytes)
+}
+
 /// The class id of the plugin the preset is for, from the header alone:
 /// 32 hex characters. `None` when the bytes are no VST3 preset header. The
 /// header is 40 bytes, so a scan of a folder reads no whole preset file.
@@ -92,15 +118,15 @@ pub(crate) fn scan_folders(folders: &[PathBuf]) -> HashMap<String, Vec<(String, 
     let mut files = Vec::new();
     for folder in folders {
         let start = files.len();
-        walk(folder, &mut files);
+        walk(folder, 0, &mut files);
         files[start..].sort();
     }
     let mut index: HashMap<String, Vec<(String, PathBuf)>> = HashMap::new();
     for path in files {
         let mut header = [0; 40];
         let read = std::fs::File::open(&path)
-            .and_then(|mut file| std::io::Read::read(&mut file, &mut header));
-        let Some(class) = read.ok().and_then(|_| class_of(&header)) else {
+            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut header));
+        let Some(class) = read.ok().and_then(|()| class_of(&header)) else {
             continue;
         };
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -138,19 +164,25 @@ pub(crate) fn read_folder(folder: &Path) -> Vec<(String, PathBuf)> {
     files
 }
 
-/// Takes each `.vstpreset` file under `folder` in, from every folder below.
-/// A link to a folder does not count, so a cycle ends the walk.
-fn walk(folder: &Path, files: &mut Vec<PathBuf>) {
+/// Takes each `.vstpreset` file under `folder` in, bounded by depth and file
+/// count. A link to a folder does not count, so a cycle ends the walk.
+fn walk(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    if depth > MAX_WALK_DEPTH || files.len() >= MAX_WALK_FILES {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
     for entry in entries.flatten() {
+        if files.len() >= MAX_WALK_FILES {
+            return;
+        }
         let Ok(kind) = entry.file_type() else {
             continue;
         };
         let path = entry.path();
         if kind.is_dir() {
-            walk(&path, files);
+            walk(&path, depth + 1, files);
         } else if path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("vstpreset"))

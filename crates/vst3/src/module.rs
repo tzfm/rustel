@@ -5,10 +5,11 @@ use std::mem::ManuallyDrop;
 use std::path::Path;
 use std::sync::Arc;
 
+use vst3::Steinberg::Vst::IHostApplication;
 use vst3::Steinberg::*;
-use vst3::{ComPtr, Interface};
+use vst3::{ComPtr, ComWrapper, Interface};
 
-use crate::com::{chars_to_string, wide_to_string};
+use crate::com::{HostApp, chars_to_string, pointer, wide_to_string};
 
 /// The category a plugin gives its audio classes.
 const AUDIO_CLASS: &str = "Audio Module Class";
@@ -47,6 +48,7 @@ type GetFactory = unsafe extern "system" fn() -> *mut IPluginFactory;
 /// A loaded plugin library. The plugin thread loads and drops a module.
 pub(crate) struct Module {
     factory: ManuallyDrop<ComPtr<IPluginFactory>>,
+    host: ManuallyDrop<ComWrapper<HostApp>>,
     library: ManuallyDrop<libloading::Library>,
     #[cfg(target_os = "macos")]
     bundle: *const c_void,
@@ -179,12 +181,16 @@ impl Module {
                 "the plugin refused to start".into()
             });
         };
-        Ok(Self {
+        let host = ComWrapper::new(HostApp);
+        let module = Self {
             factory: ManuallyDrop::new(factory),
+            host: ManuallyDrop::new(host),
             library: ManuallyDrop::new(library),
             #[cfg(target_os = "macos")]
             bundle,
-        })
+        };
+        module.set_host(module.host_context());
+        Ok(module)
     }
 
     #[cfg(unix)]
@@ -268,8 +274,14 @@ impl Module {
         classes
     }
 
+    /// The module-scoped host context passed to `setHostContext`, `initialize`,
+    /// and kept alive until after the factory and library exit.
+    pub(crate) fn host_context(&self) -> *mut FUnknown {
+        pointer::<_, IHostApplication>(&self.host).cast()
+    }
+
     /// Gives the plugin library the host object, if the library asks for one.
-    pub(crate) fn set_host(&self, host: *mut FUnknown) {
+    fn set_host(&self, host: *mut FUnknown) {
         if let Some(factory) = self.factory.cast::<IPluginFactory3>() {
             unsafe { factory.setHostContext(host) };
         }
@@ -304,12 +316,15 @@ impl Drop for Module {
 }
 
 impl Module {
-    /// The library's end calls: the factory goes first, then the exit
-    /// call, then the bundle and the library.
+    /// The library's end calls: clear the factory's host context first, drop
+    /// the factory and run the exit call while the host object is still valid,
+    /// then drop the host, bundle, and library.
     fn end(mut self) {
+        self.set_host(std::ptr::null_mut());
         unsafe {
             ManuallyDrop::drop(&mut self.factory);
             Self::call_exit(&self.library);
+            ManuallyDrop::drop(&mut self.host);
             #[cfg(target_os = "macos")]
             CFRelease(self.bundle);
             ManuallyDrop::drop(&mut self.library);
