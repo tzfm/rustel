@@ -9,6 +9,22 @@
 //! one is evaluated by JavaScript. The native tier never reports an error:
 //! anything it does not prove, or that would fail, is left to the JavaScript
 //! tier, which owns every message.
+//!
+//! ```text
+//!   ScoreProgram (from rustel_score or transpiler)
+//!        |
+//!        v
+//!   prove_surface_intrinsics + prove_builtin_* / ListedNames
+//!        |
+//!        +-- unproved / effect / error ---> None --> JsRuntime::execute_score
+//!        |                                           (QuickJS owns all errors)
+//!        v
+//!   Native evaluator + Chain/PatternTransformProgram arrow compiler
+//!        |                         |
+//!        | <--- reuse unchanged ---+--- memo::Reuse (per-edit part cache)
+//!        v
+//!   dedup_score_with_reused --> staged Pattern + cps + Memo
+//! ```
 
 use super::*;
 use crate::surface::{

@@ -2,6 +2,21 @@
 //!
 //! Programs preserve graph order, including one-sample feedback edges. Graphs
 //! allocate their delay storage during construction and reset without clearing it.
+//!
+//! ```text
+//!   JS `K(...)` graph JSON / expression (`expression.rs`)
+//!        |
+//!        v
+//!   Program::parse / compile
+//!     - validates bounds (MAX_NODES = 256, MAX_INPUTS = 1024)
+//!     - assigns monotonic ProgramId (retired assets never alias)
+//!     - compiles flat topological instruction list + explicit 1-sample feedback
+//!        |
+//!        v
+//!   Processor (`dsp.rs`) — constructed off the audio thread
+//!     - preallocates node state and delay buffers once
+//!     - per-sample tick runs allocation-free inside the audio callback
+//! ```
 mod dsp;
 mod expression;
 use serde::Deserialize;
