@@ -2247,6 +2247,10 @@ impl StudioEngine {
     /// The turn a stopped engine takes: what the devices have to say
     /// reaches the studio whether or not anything plays.
     pub fn idle_turn(&mut self, mut emit: impl FnMut(StudioUpdate) -> StudioUpdateSendResult) {
+        self.idle_turn_inner(&mut emit);
+    }
+
+    fn idle_turn_inner(&mut self, emit: &mut dyn FnMut(StudioUpdate) -> StudioUpdateSendResult) {
         self.sync_recovered_session();
         self.sync_polyphony();
         self.pump_recording();
@@ -2265,7 +2269,7 @@ impl StudioEngine {
         // for and closes one that it stops asking for.
         self.open_score_midi_inputs();
         self.pump_link();
-        emit_pending_diagnostics(&mut self.pending_diagnostics, &mut emit);
+        emit_pending_diagnostics(&mut self.pending_diagnostics, emit);
     }
 
     /// Deterministic-time form used by worker integrations and unit tests.
@@ -2273,6 +2277,14 @@ impl StudioEngine {
         &mut self,
         observed_at: Duration,
         mut emit: impl FnMut(StudioUpdate) -> StudioUpdateSendResult,
+    ) -> Result<StudioTick, RuntimeError> {
+        self.tick_at_inner(observed_at, &mut emit)
+    }
+
+    fn tick_at_inner(
+        &mut self,
+        observed_at: Duration,
+        emit: &mut dyn FnMut(StudioUpdate) -> StudioUpdateSendResult,
     ) -> Result<StudioTick, RuntimeError> {
         self.sync_recovered_session();
         self.sync_polyphony();
@@ -2304,7 +2316,7 @@ impl StudioEngine {
             self.session
                 .flush_due_trigger_hooks(live.device.clock_seconds());
         }
-        emit_pending_diagnostics(&mut self.pending_diagnostics, &mut emit);
+        emit_pending_diagnostics(&mut self.pending_diagnostics, emit);
 
         if self.live.is_none() {
             self.service_idle_piano();
@@ -2413,12 +2425,12 @@ impl StudioEngine {
                 .expect("checked playback")
                 .device
                 .stop_pending();
-        if stop_pending || self.hold_start(&mut emit) {
+        if stop_pending || self.hold_start(emit) {
             // A held start keeps its output open: previews sound through it
             // as they would through a playing score.
             self.advance_previews();
             flush_waiting_restarts(&self.live.as_ref().expect("checked playback").device);
-            emit_pending_diagnostics(&mut self.pending_diagnostics, &mut emit);
+            emit_pending_diagnostics(&mut self.pending_diagnostics, emit);
             return Ok(StudioTick::Running {
                 step: None,
                 audible_generation: self
@@ -2559,7 +2571,7 @@ impl StudioEngine {
                 stopping,
                 accepted_audio,
                 &mut self.pending_diagnostics,
-                &mut emit,
+                emit,
             );
         }
         self.live
@@ -2614,7 +2626,7 @@ impl StudioEngine {
 
         self.collect_session_diagnostics();
 
-        emit_pending_diagnostics(&mut self.pending_diagnostics, &mut emit);
+        emit_pending_diagnostics(&mut self.pending_diagnostics, emit);
         Ok(tick)
     }
 
@@ -3366,7 +3378,7 @@ fn midi_output_diagnostic(
 
 fn emit_pending_diagnostics(
     pending: &mut PendingDiagnostics,
-    emit: &mut impl FnMut(StudioUpdate) -> StudioUpdateSendResult,
+    emit: &mut dyn FnMut(StudioUpdate) -> StudioUpdateSendResult,
 ) {
     while let Some(diagnostic) = pending.queue.pop_front() {
         let resolved = match &diagnostic.alert {

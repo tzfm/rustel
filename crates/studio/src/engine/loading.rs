@@ -585,7 +585,7 @@ impl StudioEngine {
     /// copies a close sent home: see [`Self::start_returns`].
     pub(super) fn hold_start(
         &mut self,
-        emit: &mut impl FnMut(StudioUpdate) -> StudioUpdateSendResult,
+        emit: &mut dyn FnMut(StudioUpdate) -> StudioUpdateSendResult,
     ) -> bool {
         #[cfg(feature = "vst")]
         let returning = self.start_returns();

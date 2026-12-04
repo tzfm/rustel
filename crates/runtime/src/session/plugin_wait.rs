@@ -244,12 +244,13 @@ impl Session {
         let mut first_clock = Some(clock());
         let now = first_clock.unwrap_or_default();
         self.with_panic_recovery(now, |session| {
+            let mut next_clock = || first_clock.take().unwrap_or_else(&mut clock);
             session.reload_with_clock_cancellable_guarded(
                 source,
                 mini,
                 cancellation,
                 true,
-                || first_clock.take().unwrap_or_else(&mut clock),
+                &mut next_clock,
             )?;
             Ok(if session.holds_edit(source) {
                 LiveReload::Waiting
@@ -310,17 +311,14 @@ impl Session {
         })
     }
 
-    fn prepare_reload_guarded<F>(
+    fn prepare_reload_guarded(
         &mut self,
         source: &str,
         from_cycle: f64,
         cancellation: &AtomicBool,
         now: f64,
-        clock: &mut F,
-    ) -> Result<bool, RuntimeError>
-    where
-        F: FnMut() -> f64,
-    {
+        clock: &mut dyn FnMut() -> f64,
+    ) -> Result<bool, RuntimeError> {
         Self::validate_live_score_clock("budget", now)?;
         let held = self
             .plugin_hold
@@ -567,18 +565,15 @@ impl Session {
     /// its plan, and a candidate with no plan has no lead: see
     /// [`Self::plugin_lead`]. The reads and the wait keep room for the lead
     /// in the cover of the score in play.
-    pub(super) fn plugin_seam<F>(
+    pub(super) fn plugin_seam(
         &mut self,
         evaluated: &EvaluatedScore,
         source: &str,
         hold: bool,
         realtime_cps: Option<f64>,
         probe_elapsed: Duration,
-        clock: &mut F,
-    ) -> Result<Option<Vec<String>>, RuntimeError>
-    where
-        F: FnMut() -> f64,
-    {
+        clock: &mut dyn FnMut() -> f64,
+    ) -> Result<Option<Vec<String>>, RuntimeError> {
         // A new text takes the place of the text that waits.
         let mut held = self
             .plugin_hold

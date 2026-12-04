@@ -305,49 +305,56 @@ pub fn with_callback_query_metrics<R>(
     with_callback_query_metrics_policy(metrics, sample_kinds, f)
 }
 
+struct CallbackQueryMetricsGuard {
+    metrics: *mut CallbackQueryMetrics,
+    previous: Option<*mut CallbackQueryMetrics>,
+    previous_depth: u32,
+}
+
+impl CallbackQueryMetricsGuard {
+    fn enter(metrics: &mut CallbackQueryMetrics, sample_kinds: bool) -> Self {
+        *metrics = CallbackQueryMetrics::default();
+        #[cfg(any(feature = "callback-census", test))]
+        {
+            metrics.kinds_sampled = sample_kinds;
+        }
+        #[cfg(not(any(feature = "callback-census", test)))]
+        {
+            let _ = sample_kinds;
+        }
+        let previous = CALLBACK_QUERY_METRICS.with(|slot| slot.replace(Some(metrics)));
+        let previous_depth = CALLBACK_QUERY_DEPTH.with(|slot| slot.replace(0));
+        Self {
+            metrics,
+            previous,
+            previous_depth,
+        }
+    }
+}
+
+impl Drop for CallbackQueryMetricsGuard {
+    fn drop(&mut self) {
+        // SAFETY: the caller-owned recorder outlives this complete guard
+        // scope and no reference to it crosses a callback.
+        let metrics = unsafe { &mut *self.metrics };
+        if let Some(busy_nanos) = metrics
+            .sampled_busy_nanos
+            .saturating_mul(metrics.outer_calls)
+            .checked_div(metrics.sampled_outer_calls)
+        {
+            metrics.busy_nanos = busy_nanos;
+        }
+        CALLBACK_QUERY_METRICS.with(|slot| slot.set(self.previous));
+        CALLBACK_QUERY_DEPTH.with(|slot| slot.set(self.previous_depth));
+    }
+}
+
 pub(crate) fn with_callback_query_metrics_policy<R>(
     metrics: &mut CallbackQueryMetrics,
     sample_kinds: bool,
     f: impl FnOnce() -> R,
 ) -> R {
-    struct Guard {
-        metrics: *mut CallbackQueryMetrics,
-        previous: Option<*mut CallbackQueryMetrics>,
-        previous_depth: u32,
-    }
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            // SAFETY: the caller-owned recorder outlives this complete guard
-            // scope and no reference to it crosses a callback.
-            let metrics = unsafe { &mut *self.metrics };
-            if let Some(busy_nanos) = metrics
-                .sampled_busy_nanos
-                .saturating_mul(metrics.outer_calls)
-                .checked_div(metrics.sampled_outer_calls)
-            {
-                metrics.busy_nanos = busy_nanos;
-            }
-            CALLBACK_QUERY_METRICS.with(|slot| slot.set(self.previous));
-            CALLBACK_QUERY_DEPTH.with(|slot| slot.set(self.previous_depth));
-        }
-    }
-
-    *metrics = CallbackQueryMetrics::default();
-    #[cfg(any(feature = "callback-census", test))]
-    {
-        metrics.kinds_sampled = sample_kinds;
-    }
-    #[cfg(not(any(feature = "callback-census", test)))]
-    {
-        let _ = sample_kinds;
-    }
-    let previous = CALLBACK_QUERY_METRICS.with(|slot| slot.replace(Some(metrics)));
-    let previous_depth = CALLBACK_QUERY_DEPTH.with(|slot| slot.replace(0));
-    let _guard = Guard {
-        metrics,
-        previous,
-        previous_depth,
-    };
+    let _guard = CallbackQueryMetricsGuard::enter(metrics, sample_kinds);
     f()
 }
 
@@ -459,27 +466,35 @@ impl Drop for CallbackRecursionGuard {
     }
 }
 
+struct CallbackHostGuard(Option<*const (dyn CallbackHost + 'static)>);
+
+impl CallbackHostGuard {
+    fn enter(host: &dyn CallbackHost) -> Self {
+        let prev = CURRENT_HOST.with(|h| {
+            // SAFETY: the fabricated 'static lifetime never escapes - the guard
+            // restores the previous value before this function returns, including
+            // on unwind, so the pointer is unreadable after `host` could die.
+            let p: *const (dyn CallbackHost + 'static) =
+                unsafe { std::mem::transmute::<*const dyn CallbackHost, _>(host) };
+            h.replace(Some(p))
+        });
+        Self(prev)
+    }
+}
+
+impl Drop for CallbackHostGuard {
+    fn drop(&mut self) {
+        CURRENT_HOST.with(|h| h.set(self.0));
+    }
+}
+
 /// Installs `host` for the duration of `f`. L2 wraps every query in this.
 ///
 /// # Safety
 /// The raw pointer never escapes this call: it is stored, used only while `f`
 /// runs on this thread, and cleared before returning (including on unwind).
 pub fn with_callback_host<R>(host: &dyn CallbackHost, f: impl FnOnce() -> R) -> R {
-    struct Guard(Option<*const (dyn CallbackHost + 'static)>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            CURRENT_HOST.with(|h| h.set(self.0));
-        }
-    }
-    let prev = CURRENT_HOST.with(|h| {
-        // SAFETY: the fabricated 'static lifetime never escapes - the guard
-        // restores the previous value before this function returns, including
-        // on unwind, so the pointer is unreadable after `host` could die.
-        let p: *const (dyn CallbackHost + 'static) =
-            unsafe { std::mem::transmute::<*const dyn CallbackHost, _>(host) };
-        h.replace(Some(p))
-    });
-    let _guard = Guard(prev);
+    let _guard = CallbackHostGuard::enter(host);
     f()
 }
 
@@ -3767,26 +3782,34 @@ pub(crate) fn note_accumulated(len: usize) {
 /// # Safety
 /// The pointer never escapes: it is cleared before returning, including on
 /// unwind, so it cannot be read after `flag` could die.
-pub fn with_cancellation<R>(flag: &std::sync::atomic::AtomicBool, f: impl FnOnce() -> R) -> R {
-    /// Puts back the flag and the observation of the scope around this
-    /// one, also on unwind.
-    struct Around(Option<*const std::sync::atomic::AtomicBool>, bool);
-    impl Drop for Around {
-        fn drop(&mut self) {
-            QUERY_THREAD.with(|thread| {
-                thread.set_stop_bit(STOP_CANCEL_ARMED, self.0.is_some());
-                thread.cancel.set(self.0);
-                thread.cancel_observed.set(self.1);
-            });
-        }
+/// Puts back the cancellation flag and observation of the enclosing scope,
+/// including on unwind.
+struct CancelAround(Option<*const std::sync::atomic::AtomicBool>, bool);
+
+impl CancelAround {
+    fn enter(flag: &std::sync::atomic::AtomicBool) -> Self {
+        QUERY_THREAD.with(|thread| {
+            let previous = thread.cancel.replace(Some(flag as *const _));
+            thread.set_stop_bit(STOP_CANCEL_ARMED, true);
+            // A fresh scope starts with nothing observed; the enclosing
+            // scope's observation is restored when it ends.
+            Self(previous, thread.cancel_observed.replace(false))
+        })
     }
-    let _around = QUERY_THREAD.with(|thread| {
-        let previous = thread.cancel.replace(Some(flag as *const _));
-        thread.set_stop_bit(STOP_CANCEL_ARMED, true);
-        // A fresh scope starts with nothing observed; the enclosing
-        // scope's observation is restored when it ends.
-        Around(previous, thread.cancel_observed.replace(false))
-    });
+}
+
+impl Drop for CancelAround {
+    fn drop(&mut self) {
+        QUERY_THREAD.with(|thread| {
+            thread.set_stop_bit(STOP_CANCEL_ARMED, self.0.is_some());
+            thread.cancel.set(self.0);
+            thread.cancel_observed.set(self.1);
+        });
+    }
+}
+
+pub fn with_cancellation<R>(flag: &std::sync::atomic::AtomicBool, f: impl FnOnce() -> R) -> R {
+    let _around = CancelAround::enter(flag);
     f()
 }
 
@@ -3802,42 +3825,7 @@ pub fn with_query_deadline_from<T>(
     deadline: std::time::Instant,
     f: impl FnOnce() -> T,
 ) -> T {
-    let _around = QUERY_THREAD.with(|thread| {
-        // A budget around this deadline starts here at the latest.
-        if thread.deadline.get().is_none()
-            && let Some(budget) = thread.budget.get()
-        {
-            thread.deadline.set(Some(now + budget));
-        }
-        // A NESTED install must never buy more time than the deadline that
-        // contains it: the live probe's 150 ms ceiling was being replaced
-        // by the 2 s JS budget installed for a callback inside it, so
-        // nothing bounded the probe at all.
-        let previous = thread.deadline.get();
-        let effective = match previous {
-            Some(outer) => outer.min(deadline),
-            None => deadline,
-        };
-        thread.deadline.set(Some(effective));
-        let allowed = effective
-            .saturating_duration_since(now)
-            .as_millis()
-            .min(u128::from(u64::MAX)) as u64;
-        let millis = thread.deadline_millis.replace(allowed);
-        thread.set_stop_bit(STOP_DEADLINE_ARMED, true);
-        // A nested scope starts un-expired and re-detects within its own
-        // sampling interval; the enclosing scope's verdict is restored
-        // when it ends.
-        let expired = thread.deadline_expired.replace(false);
-        thread.set_stop_bit(STOP_DEADLINE_PASSED, false);
-        thread.deadline_tick.set(0);
-        DeadlineAround {
-            deadline: previous,
-            budget: thread.budget.get(),
-            millis,
-            expired,
-        }
-    });
+    let _around = DeadlineAround::enter_deadline(now, deadline);
     f()
 }
 
@@ -3848,6 +3836,63 @@ pub(crate) struct DeadlineAround {
     budget: Option<std::time::Duration>,
     millis: u64,
     expired: bool,
+}
+
+impl DeadlineAround {
+    fn enter_deadline(now: std::time::Instant, deadline: std::time::Instant) -> Self {
+        QUERY_THREAD.with(|thread| {
+            // A budget around this deadline starts here at the latest.
+            if thread.deadline.get().is_none()
+                && let Some(budget) = thread.budget.get()
+            {
+                thread.deadline.set(Some(now + budget));
+            }
+            // A nested install must never buy more time than the enclosing deadline.
+            let previous = thread.deadline.get();
+            let effective = match previous {
+                Some(outer) => outer.min(deadline),
+                None => deadline,
+            };
+            thread.deadline.set(Some(effective));
+            let allowed = effective
+                .saturating_duration_since(now)
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            let millis = thread.deadline_millis.replace(allowed);
+            thread.set_stop_bit(STOP_DEADLINE_ARMED, true);
+            let expired = thread.deadline_expired.replace(false);
+            thread.set_stop_bit(STOP_DEADLINE_PASSED, false);
+            thread.deadline_tick.set(0);
+            Self {
+                deadline: previous,
+                budget: thread.budget.get(),
+                millis,
+                expired,
+            }
+        })
+    }
+
+    fn enter_budget_or_deadline(budget: std::time::Duration) -> Self {
+        QUERY_THREAD.with(|thread| {
+            if thread.deadline.get().is_some() || thread.budget.get().is_some() {
+                let now = std::time::Instant::now();
+                return Self::enter_deadline(now, now + budget);
+            }
+            thread.budget.set(Some(budget));
+            let allowed = budget.as_millis().min(u128::from(u64::MAX)) as u64;
+            let millis = thread.deadline_millis.replace(allowed);
+            thread.set_stop_bit(STOP_DEADLINE_ARMED, true);
+            let expired = thread.deadline_expired.replace(false);
+            thread.set_stop_bit(STOP_DEADLINE_PASSED, false);
+            thread.deadline_tick.set(0);
+            Self {
+                deadline: None,
+                budget: None,
+                millis,
+                expired,
+            }
+        })
+    }
 }
 
 impl Drop for DeadlineAround {
@@ -3870,30 +3915,59 @@ impl Drop for DeadlineAround {
 /// no clock at all. Inside another deadline or budget this is
 /// [`with_query_deadline`] of `budget` from now.
 pub fn with_query_budget<T>(budget: std::time::Duration, f: impl FnOnce() -> T) -> T {
-    let around = QUERY_THREAD.with(|thread| {
-        if thread.deadline.get().is_some() || thread.budget.get().is_some() {
-            return None;
-        }
-        thread.budget.set(Some(budget));
-        let allowed = budget.as_millis().min(u128::from(u64::MAX)) as u64;
-        let millis = thread.deadline_millis.replace(allowed);
-        thread.set_stop_bit(STOP_DEADLINE_ARMED, true);
-        let expired = thread.deadline_expired.replace(false);
-        thread.set_stop_bit(STOP_DEADLINE_PASSED, false);
-        thread.deadline_tick.set(0);
-        Some(DeadlineAround {
-            deadline: None,
-            budget: None,
-            millis,
-            expired,
+    let _around = DeadlineAround::enter_budget_or_deadline(budget);
+    f()
+}
+
+struct CombinedAround {
+    cancel: Option<*const std::sync::atomic::AtomicBool>,
+    cancel_observed: bool,
+    millis: u64,
+    expired: bool,
+}
+
+impl CombinedAround {
+    fn try_enter(
+        flag: &std::sync::atomic::AtomicBool,
+        budget: std::time::Duration,
+    ) -> Option<Self> {
+        QUERY_THREAD.with(|thread| {
+            if thread.deadline.get().is_some() || thread.budget.get().is_some() {
+                return None;
+            }
+            let previous_cancel = thread.cancel.replace(Some(flag as *const _));
+            thread.set_stop_bit(STOP_CANCEL_ARMED, true);
+            let cancel_observed = thread.cancel_observed.replace(false);
+            thread.budget.set(Some(budget));
+            let allowed = budget.as_millis().min(u128::from(u64::MAX)) as u64;
+            let millis = thread.deadline_millis.replace(allowed);
+            thread.set_stop_bit(STOP_DEADLINE_ARMED, true);
+            let expired = thread.deadline_expired.replace(false);
+            thread.set_stop_bit(STOP_DEADLINE_PASSED, false);
+            thread.deadline_tick.set(0);
+            Some(Self {
+                cancel: previous_cancel,
+                cancel_observed,
+                millis,
+                expired,
+            })
         })
-    });
-    match around {
-        Some(_around) => f(),
-        None => {
-            let now = std::time::Instant::now();
-            with_query_deadline_from(now, now + budget, f)
-        }
+    }
+}
+
+impl Drop for CombinedAround {
+    fn drop(&mut self) {
+        QUERY_THREAD.with(|thread| {
+            thread.set_stop_bit(STOP_CANCEL_ARMED, self.cancel.is_some());
+            thread.cancel.set(self.cancel);
+            thread.cancel_observed.set(self.cancel_observed);
+            thread.set_stop_bit(STOP_DEADLINE_ARMED, false);
+            thread.deadline.set(None);
+            thread.budget.set(None);
+            thread.deadline_millis.set(self.millis);
+            thread.set_stop_bit(STOP_DEADLINE_PASSED, self.expired);
+            thread.deadline_expired.set(self.expired);
+        });
     }
 }
 
@@ -3904,49 +3978,7 @@ pub fn with_cancellation_and_query_budget<T>(
     budget: std::time::Duration,
     f: impl FnOnce() -> T,
 ) -> T {
-    struct CombinedAround {
-        cancel: Option<*const std::sync::atomic::AtomicBool>,
-        cancel_observed: bool,
-        millis: u64,
-        expired: bool,
-    }
-    impl Drop for CombinedAround {
-        fn drop(&mut self) {
-            QUERY_THREAD.with(|thread| {
-                thread.set_stop_bit(STOP_CANCEL_ARMED, self.cancel.is_some());
-                thread.cancel.set(self.cancel);
-                thread.cancel_observed.set(self.cancel_observed);
-                thread.set_stop_bit(STOP_DEADLINE_ARMED, false);
-                thread.deadline.set(None);
-                thread.budget.set(None);
-                thread.deadline_millis.set(self.millis);
-                thread.set_stop_bit(STOP_DEADLINE_PASSED, self.expired);
-                thread.deadline_expired.set(self.expired);
-            });
-        }
-    }
-    let combined = QUERY_THREAD.with(|thread| {
-        if thread.deadline.get().is_some() || thread.budget.get().is_some() {
-            return None;
-        }
-        let previous_cancel = thread.cancel.replace(Some(flag as *const _));
-        thread.set_stop_bit(STOP_CANCEL_ARMED, true);
-        let cancel_observed = thread.cancel_observed.replace(false);
-        thread.budget.set(Some(budget));
-        let allowed = budget.as_millis().min(u128::from(u64::MAX)) as u64;
-        let millis = thread.deadline_millis.replace(allowed);
-        thread.set_stop_bit(STOP_DEADLINE_ARMED, true);
-        let expired = thread.deadline_expired.replace(false);
-        thread.set_stop_bit(STOP_DEADLINE_PASSED, false);
-        thread.deadline_tick.set(0);
-        Some(CombinedAround {
-            cancel: previous_cancel,
-            cancel_observed,
-            millis,
-            expired,
-        })
-    });
-    match combined {
+    match CombinedAround::try_enter(flag, budget) {
         Some(_around) => f(),
         None => with_cancellation(flag, || with_query_budget(budget, f)),
     }
@@ -4015,95 +4047,101 @@ pub(crate) fn note_materialised(n: usize) {
     QUERY_THREAD.with(|t| t.note_materialised(n));
 }
 
+struct HapBudgetGuard {
+    previous_budget: Option<u64>,
+    previous_refusal: Option<QueryLimit>,
+    previous_stepwise: Option<u64>,
+    nested: bool,
+}
+
+impl HapBudgetGuard {
+    fn enter(budget: u64) -> Self {
+        let (previous_budget, nested, previous_stepwise, had_refusal) =
+            QUERY_THREAD.with(|thread| {
+                let previous = thread.hap_budget.get();
+                let nested = previous.is_some();
+                let previous_stepwise = thread.stepwise_remaining.get();
+                let had_refusal = !nested && (thread.stop.get() & STOP_REFUSED != 0);
+                if !nested {
+                    thread.hap_budget.set(Some(budget));
+                    thread.stepwise_remaining.set(Some(MAX_STEPWISE_ENTRIES));
+                    if had_refusal {
+                        thread.set_stop_bit(STOP_REFUSED, false);
+                    }
+                }
+                (previous, nested, previous_stepwise, had_refusal)
+            });
+        let previous_refusal = if had_refusal {
+            REFUSAL.with(|f| f.borrow_mut().take())
+        } else {
+            None
+        };
+        Self {
+            previous_budget,
+            previous_refusal,
+            previous_stepwise,
+            nested,
+        }
+    }
+
+    fn finish(mut self) -> Option<QueryLimit> {
+        let previous = self.previous_refusal.take();
+        let restore_refusal = !self.nested && previous.is_some();
+        let mut had_inner = false;
+        QUERY_THREAD.with(|thread| {
+            had_inner = thread.stop.get() & STOP_REFUSED != 0;
+            thread.hap_budget.set(self.previous_budget);
+            if !self.nested {
+                thread.stepwise_remaining.set(self.previous_stepwise);
+                if restore_refusal || had_inner {
+                    thread.set_stop_bit(STOP_REFUSED, restore_refusal);
+                }
+            }
+        });
+        let touch_refusal = restore_refusal || (!self.nested && had_inner);
+        // `previous_refusal` was taken and thread state is already restored.
+        std::mem::forget(self);
+        let refusal = if had_inner {
+            REFUSAL.with(|f| f.borrow().clone())
+        } else {
+            None
+        };
+        if touch_refusal {
+            REFUSAL.with(|slot| *slot.borrow_mut() = previous);
+        }
+        refusal
+    }
+}
+
+impl Drop for HapBudgetGuard {
+    fn drop(&mut self) {
+        let previous = self.previous_refusal.take();
+        let restore_refusal = !self.nested && previous.is_some();
+        let mut touch_refusal = restore_refusal;
+        QUERY_THREAD.with(|thread| {
+            thread.hap_budget.set(self.previous_budget);
+            if !self.nested {
+                thread.stepwise_remaining.set(self.previous_stepwise);
+                let had_inner = thread.stop.get() & STOP_REFUSED != 0;
+                if restore_refusal || had_inner {
+                    thread.set_stop_bit(STOP_REFUSED, restore_refusal);
+                    touch_refusal = true;
+                }
+            }
+        });
+        if touch_refusal {
+            REFUSAL.with(|slot| *slot.borrow_mut() = previous);
+        }
+    }
+}
+
 /// Install a budget for `f`, restoring the previous one afterwards.
 ///
 /// Nested top-level queries (a callback querying another pattern) share the
 /// outer budget rather than getting a fresh one. Otherwise a pattern could
 /// evade the limit by querying in a loop.
 pub(crate) fn with_hap_budget<R>(budget: u64, f: impl FnOnce() -> R) -> (R, Option<QueryLimit>) {
-    let (previous, nested, previous_stepwise, had_refusal) = QUERY_THREAD.with(|thread| {
-        let previous = thread.hap_budget.get();
-        let nested = previous.is_some();
-        let previous_stepwise = thread.stepwise_remaining.get();
-        let had_refusal = !nested && (thread.stop.get() & STOP_REFUSED != 0);
-        if !nested {
-            thread.hap_budget.set(Some(budget));
-            thread.stepwise_remaining.set(Some(MAX_STEPWISE_ENTRIES));
-            if had_refusal {
-                thread.set_stop_bit(STOP_REFUSED, false);
-            }
-        }
-        (previous, nested, previous_stepwise, had_refusal)
-    });
-    let previous_refusal = if had_refusal {
-        REFUSAL.with(|f| f.borrow_mut().take())
-    } else {
-        None
-    };
-    struct Guard {
-        previous_budget: Option<u64>,
-        previous_refusal: Option<QueryLimit>,
-        previous_stepwise: Option<u64>,
-        nested: bool,
-    }
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let previous = self.previous_refusal.take();
-            let restore_refusal = !self.nested && previous.is_some();
-            let mut touch_refusal = restore_refusal;
-            QUERY_THREAD.with(|thread| {
-                thread.hap_budget.set(self.previous_budget);
-                if !self.nested {
-                    thread.stepwise_remaining.set(self.previous_stepwise);
-                    let had_inner = thread.stop.get() & STOP_REFUSED != 0;
-                    if restore_refusal || had_inner {
-                        thread.set_stop_bit(STOP_REFUSED, restore_refusal);
-                        touch_refusal = true;
-                    }
-                }
-            });
-            if touch_refusal {
-                REFUSAL.with(|slot| *slot.borrow_mut() = previous);
-            }
-        }
-    }
-    let guard = Guard {
-        previous_budget: previous,
-        previous_refusal,
-        previous_stepwise,
-        nested,
-    };
+    let guard = HapBudgetGuard::enter(budget);
     let out = f();
-    let (had_refusal_out, touch_refusal, previous) = {
-        let mut guard = guard;
-        let previous = guard.previous_refusal.take();
-        let restore_refusal = !guard.nested && previous.is_some();
-        let mut had_inner = false;
-        QUERY_THREAD.with(|thread| {
-            had_inner = thread.stop.get() & STOP_REFUSED != 0;
-            thread.hap_budget.set(guard.previous_budget);
-            if !guard.nested {
-                thread.stepwise_remaining.set(guard.previous_stepwise);
-                if restore_refusal || had_inner {
-                    thread.set_stop_bit(STOP_REFUSED, restore_refusal);
-                }
-            }
-        });
-        // `previous_refusal` was taken and thread state is already restored.
-        std::mem::forget(guard);
-        (
-            had_inner,
-            restore_refusal || (!nested && had_inner),
-            previous,
-        )
-    };
-    let refusal = if had_refusal_out {
-        REFUSAL.with(|f| f.borrow().clone())
-    } else {
-        None
-    };
-    if touch_refusal {
-        REFUSAL.with(|slot| *slot.borrow_mut() = previous);
-    }
-    (out, refusal)
+    (out, guard.finish())
 }

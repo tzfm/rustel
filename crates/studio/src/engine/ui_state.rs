@@ -146,7 +146,7 @@ impl LayoutDelivery {
 
     pub(super) fn try_deliver(
         &mut self,
-        emit: &mut impl FnMut(StudioUpdate) -> StudioUpdateSendResult,
+        emit: &mut dyn FnMut(StudioUpdate) -> StudioUpdateSendResult,
     ) -> bool {
         let Some(layout) = self.pending.take() else {
             return false;
@@ -239,7 +239,7 @@ impl StudioUiState {
         stopping: bool,
         accepted_audio: Vec<UiAcceptedOnset>,
         diagnostics: &mut PendingDiagnostics,
-        emit: &mut impl FnMut(StudioUpdate) -> StudioUpdateSendResult,
+        emit: &mut dyn FnMut(StudioUpdate) -> StudioUpdateSendResult,
     ) {
         self.dropped = self
             .dropped
@@ -397,7 +397,7 @@ impl StudioUiState {
         &mut self,
         session: &mut Session,
         diagnostics: &mut PendingDiagnostics,
-        emit: &mut impl FnMut(StudioUpdate) -> StudioUpdateSendResult,
+        emit: &mut dyn FnMut(StudioUpdate) -> StudioUpdateSendResult,
     ) {
         let session_generation = session.generation();
         // The layout comes from the evaluated score, not from the audible
@@ -463,7 +463,7 @@ impl StudioUiState {
         cycle_now: f64,
         generation: u64,
         redraw: bool,
-        emit: &mut impl FnMut(StudioUpdate) -> StudioUpdateSendResult,
+        emit: &mut dyn FnMut(StudioUpdate) -> StudioUpdateSendResult,
     ) -> Result<(), rustel_runtime::RuntimeError> {
         let Some((source_revision, cps)) = self.generation_sources.get(&generation) else {
             return Ok(());
@@ -500,7 +500,7 @@ impl StudioUiState {
         &mut self,
         device: &LiveScalarDevice,
         audible_generation: u64,
-        emit: &mut impl FnMut(StudioUpdate) -> StudioUpdateSendResult,
+        emit: &mut dyn FnMut(StudioUpdate) -> StudioUpdateSendResult,
     ) {
         let Some(snapshot) = device.copy_analysis_window(&mut self.audio_samples) else {
             return;

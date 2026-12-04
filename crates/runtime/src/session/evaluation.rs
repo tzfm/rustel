@@ -1122,7 +1122,7 @@ impl Session {
     /// It then does not go in play, and the session holds its text.
     #[allow(clippy::too_many_arguments)]
     #[cfg(any(feature = "device-audio", test))]
-    fn install_evaluated_score_with_clock<F>(
+    fn install_evaluated_score_with_clock(
         &mut self,
         evaluated: EvaluatedScore,
         source: &str,
@@ -1130,11 +1130,8 @@ impl Session {
         restart_transport: bool,
         candidate_settings: Option<RuntimeSettings>,
         #[cfg(all(feature = "vst", feature = "device-audio"))] hold: bool,
-        mut clock: F,
-    ) -> Result<(), RuntimeError>
-    where
-        F: FnMut() -> f64,
-    {
+        clock: &mut dyn FnMut() -> f64,
+    ) -> Result<(), RuntimeError> {
         if let Some(earliest_now) = earliest_now {
             Self::validate_live_score_clock("budget", earliest_now)?;
         }
@@ -1157,14 +1154,8 @@ impl Session {
         // the commit reads the clock, so its time takes nothing from the
         // takeover margin.
         #[cfg(all(feature = "vst", feature = "device-audio"))]
-        let Some(plan_lines) = self.plugin_seam(
-            &evaluated,
-            source,
-            hold,
-            realtime_cps,
-            probe_elapsed,
-            &mut clock,
-        )?
+        let Some(plan_lines) =
+            self.plugin_seam(&evaluated, source, hold, realtime_cps, probe_elapsed, clock)?
         else {
             return Ok(());
         };
@@ -2226,12 +2217,13 @@ impl Session {
         let mut first_clock = Some(clock());
         let now = first_clock.unwrap_or_default();
         self.with_panic_recovery(now, |session| {
+            let mut next_clock = || first_clock.take().unwrap_or_else(&mut clock);
             session.evaluate_live_score_cancellable_seeded_guarded(
                 source,
                 mini,
                 continuation_reserve,
                 cancellation,
-                || first_clock.take().unwrap_or_else(&mut clock),
+                &mut next_clock,
                 seed,
             )
         })
@@ -2239,18 +2231,15 @@ impl Session {
 
     #[allow(clippy::too_many_arguments)]
     #[cfg(any(feature = "device-audio", test))]
-    fn evaluate_live_score_cancellable_seeded_guarded<F>(
+    fn evaluate_live_score_cancellable_seeded_guarded(
         &mut self,
         source: &str,
         mini: bool,
         continuation_reserve: Duration,
         cancellation: &AtomicBool,
-        mut clock: F,
+        clock: &mut dyn FnMut() -> f64,
         seed: Option<ScoreSeed<'_>>,
-    ) -> Result<LiveScoreAttempt, RuntimeError>
-    where
-        F: FnMut() -> f64,
-    {
+    ) -> Result<LiveScoreAttempt, RuntimeError> {
         if mini {
             if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(RuntimeError::Cancelled);
@@ -2504,13 +2493,14 @@ impl Session {
         let mut first_clock = Some(clock());
         let now = first_clock.unwrap_or_default();
         self.with_panic_recovery(now, |session| {
+            let mut next_clock = || first_clock.take().unwrap_or_else(&mut clock);
             session.reload_with_clock_cancellable_guarded(
                 source,
                 mini,
                 cancellation,
                 #[cfg(feature = "vst")]
                 false,
-                || first_clock.take().unwrap_or_else(&mut clock),
+                &mut next_clock,
             )
         })
     }
@@ -2518,17 +2508,14 @@ impl Session {
     /// With `hold`, the score waits for its plugin copies while the wait is
     /// on: see [`Self::reload_live`].
     #[cfg(feature = "device-audio")]
-    pub(super) fn reload_with_clock_cancellable_guarded<F>(
+    pub(super) fn reload_with_clock_cancellable_guarded(
         &mut self,
         source: &str,
         mini: bool,
         cancellation: &AtomicBool,
         #[cfg(feature = "vst")] hold: bool,
-        mut clock: F,
-    ) -> Result<u64, RuntimeError>
-    where
-        F: FnMut() -> f64,
-    {
+        clock: &mut dyn FnMut() -> f64,
+    ) -> Result<u64, RuntimeError> {
         let result = (|| {
             if mini {
                 let settings = (!self.core_settings_owned)

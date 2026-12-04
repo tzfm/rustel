@@ -1,27 +1,29 @@
 //! Looping video for Hydra inputs.
 //!
 //! A video plays in a loop, without sound, on its input's own thread, as
-//! Hydra's own videos do. WebM and Matroska files with VP8 or VP9 video decode
-//! through OxiMedia. Animated GIF, PNG and WebP files decode through `image`.
-//! Every decoder is pure Rust. A frame header that names a picture over the
-//! input limits is refused before a decoder allocates for it.
+//! Hydra's own videos do. WebM and Matroska files demux through Symphonia and
+//! decode VP8 or VP9 through OxiMedia. Animated GIF, PNG and WebP files decode
+//! through `image`. Every decoder is pure Rust. A frame header that names a
+//! picture over the input limits is refused before a decoder allocates for it.
 //!
-//! MP4 is refused. OxiMedia's MP4 demuxer sizes its sample tables from header
-//! counts that the file size does not bound, so a few hundred bytes could
-//! ask for gigabytes. Its Matroska demuxer reads only the bytes the file has.
+//! MP4 is refused. Only EBML/Matroska/WebM containers are demuxed here.
 
 use super::*;
 
-use bytes::Bytes;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::sync::Arc;
+
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, ImageDecoder, ImageFormat};
 use oximedia_codec::traits::{DecoderConfig, VideoDecoder};
-use oximedia_container::demux::{Demuxer, MatroskaDemuxer};
-use oximedia_container::{ContainerFormat, StreamInfo};
-use oximedia_core::{CodecId, MediaType};
-use oximedia_io::MemorySource;
+use oximedia_core::CodecId;
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::{FormatOptions, FormatReader, Packet};
+use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
 
 /// The media types a video request accepts, as an `Accept` header lists them.
 pub(crate) const VIDEO_MEDIA_TYPES: &[&str] = &[
@@ -51,7 +53,7 @@ pub(super) fn play(
     cancel: &AtomicBool,
     publish: &mut dyn FnMut(u32, u32, Vec<u8>) -> Result<bool, String>,
 ) -> Result<(), String> {
-    let bytes = Bytes::from(bytes);
+    let bytes: Arc<[u8]> = bytes.into();
     if let Ok(format) = image::guess_format(&bytes)
         && matches!(
             format,
@@ -72,7 +74,7 @@ enum Pass {
 }
 
 fn play_container(
-    bytes: &Bytes,
+    bytes: &Arc<[u8]>,
     cancel: &AtomicBool,
     publish: &mut dyn FnMut(u32, u32, Vec<u8>) -> Result<bool, String>,
 ) -> Result<(), String> {
@@ -94,7 +96,7 @@ fn play_container(
 }
 
 fn container_pass(
-    bytes: &Bytes,
+    bytes: &Arc<[u8]>,
     started: Instant,
     cancel: &AtomicBool,
     publish: &mut dyn FnMut(u32, u32, Vec<u8>) -> Result<bool, String>,
@@ -102,7 +104,7 @@ fn container_pass(
     let mut demuxer = Demux::open(bytes)?;
     let stream = demuxer.video_stream()?;
     let mut decoder = decoder_for(stream.codec)?;
-    let timebase = (stream.timebase.num, stream.timebase.den);
+    let timebase = stream.timebase;
     let undecodable =
         |error: oximedia_codec::CodecError| format!("Hydra video could not be decoded ({error})");
     let mut first_pts = None;
@@ -113,14 +115,13 @@ fn container_pass(
         if cancel.load(Ordering::Acquire) {
             return Ok(Pass::Stopped);
         }
-        if packet.stream_index != stream.index {
+        if packet.track_id() != stream.track_id {
             continue;
         }
-        check_frame_sizes(stream.codec, &packet.data)?;
-        let pts = packet.timestamp.pts;
-        decoder
-            .send_packet(&packet.data, pts)
-            .map_err(undecodable)?;
+        let data = packet.buf();
+        check_frame_sizes(stream.codec, data)?;
+        let pts = i64::try_from(packet.ts()).unwrap_or(i64::MAX);
+        decoder.send_packet(data, pts).map_err(undecodable)?;
         while let Some(frame) = decoder.receive_frame().map_err(undecodable)? {
             let first = *first_pts.get_or_insert(pts);
             let raw_at = pts_offset(pts.saturating_sub(first), timebase).unwrap_or(last + step);
@@ -160,50 +161,271 @@ fn container_pass(
     })
 }
 
-/// A Matroska demuxer over the whole file in memory. Its API is async; the
-/// input worker has no other work, so it blocks on each call.
-struct Demux(MatroskaDemuxer<MemorySource>);
+/// Zero-copy `MediaSource` over a shared in-memory clip so looping passes
+/// avoid cloning the container buffer.
+struct SharedSliceSource {
+    data: Arc<[u8]>,
+    pos: usize,
+}
 
-impl Demux {
-    fn open(bytes: &Bytes) -> Result<Self, String> {
-        let refused = || "Hydra video is not WebM or Matroska".to_owned();
-        let format = oximedia_container::probe_format(bytes)
-            .map_err(|_| refused())?
-            .format;
-        if !matches!(format, ContainerFormat::Matroska | ContainerFormat::WebM) {
-            return Err(refused());
+impl SharedSliceSource {
+    fn new(data: Arc<[u8]>) -> Self {
+        Self { data, pos: 0 }
+    }
+}
+
+impl Read for SharedSliceSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let remaining = self.data.get(self.pos..).unwrap_or(&[]);
+        let n = remaining.len().min(buf.len());
+        buf[..n].copy_from_slice(&remaining[..n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+impl Seek for SharedSliceSource {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        let len = self.data.len() as i64;
+        let next = match pos {
+            SeekFrom::Start(offset) => i64::try_from(offset).unwrap_or(i64::MAX),
+            SeekFrom::End(delta) => len.saturating_add(delta),
+            SeekFrom::Current(delta) => (self.pos as i64).saturating_add(delta),
+        };
+        if next < 0 {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "invalid seek to negative position",
+            ));
         }
-        let mut demuxer = MatroskaDemuxer::new(MemorySource::new(bytes.clone()));
-        pollster::block_on(demuxer.probe()).map_err(|error| {
-            format!("Hydra video could not be read ({error}); only VP8 and VP9 play")
-        })?;
-        Ok(Self(demuxer))
+        self.pos = usize::try_from(next).unwrap_or(self.data.len());
+        Ok(self.pos as u64)
+    }
+}
+
+impl MediaSource for SharedSliceSource {
+    fn is_seekable(&self) -> bool {
+        true
     }
 
-    fn streams(&self) -> &[StreamInfo] {
-        self.0.streams()
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.data.len() as u64)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct VideoStreamInfo {
+    track_id: u32,
+    codec: CodecId,
+    timebase: (i64, i64),
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+/// Minimal EBML header walk for Matroska/WebM video tracks (track number,
+/// codec ID, and container pixel dimensions).
+enum MkvVideoTrack {
+    Supported {
+        track_id: u32,
+        codec: CodecId,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    Unsupported(String),
+}
+
+fn ebml_elements(data: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+    let mut rest = data;
+    std::iter::from_fn(move || {
+        let &first = rest.first()?;
+        let id_len = first.leading_zeros() as usize + 1;
+        if id_len > 4 {
+            rest = &[];
+            return None;
+        }
+        let id = rest
+            .get(..id_len)?
+            .iter()
+            .fold(0u32, |acc, &b| (acc << 8) | u32::from(b));
+        let &size_first = rest.get(id_len)?;
+        let size_len = size_first.leading_zeros() as usize + 1;
+        if size_len > 8 {
+            rest = &[];
+            return None;
+        }
+        let size_bytes = rest.get(id_len..id_len + size_len)?;
+        let marker = u8::MAX.checked_shr(size_len as u32).unwrap_or(0);
+        let mut size = u64::from(size_first & marker);
+        let mut unknown = (size_first & marker) == marker;
+        for &byte in &size_bytes[1..] {
+            size = (size << 8) | u64::from(byte);
+            unknown &= byte == 0xFF;
+        }
+        let body = &rest[id_len + size_len..];
+        let payload_len = if unknown {
+            body.len()
+        } else {
+            usize::try_from(size).ok()?
+        };
+        if payload_len > body.len() {
+            rest = &[];
+            return None;
+        }
+        let payload = &body[..payload_len];
+        rest = &body[payload_len..];
+        Some((id, payload))
+    })
+}
+
+fn ebml_uint(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() || bytes.len() > 4 {
+        return None;
+    }
+    Some(bytes.iter().fold(0u32, |acc, &b| (acc << 8) | u32::from(b)))
+}
+
+fn first_mkv_video_track(bytes: &[u8]) -> Option<MkvVideoTrack> {
+    const SEGMENT: u32 = 0x1853_8067;
+    const TRACKS: u32 = 0x1654_AE6B;
+    const CLUSTER: u32 = 0x1F43_B675;
+    const TRACK_ENTRY: u32 = 0xAE;
+    const TRACK_NUMBER: u32 = 0xD7;
+    const CODEC_ID: u32 = 0x86;
+    const VIDEO: u32 = 0xE0;
+    const PIXEL_WIDTH: u32 = 0xB0;
+    const PIXEL_HEIGHT: u32 = 0xBA;
+
+    let (_, segment) = ebml_elements(bytes).find(|(id, _)| *id == SEGMENT)?;
+    let (_, tracks) = ebml_elements(segment)
+        .take_while(|(id, _)| *id != CLUSTER)
+        .find(|(id, _)| *id == TRACKS)?;
+    for (_, entry) in ebml_elements(tracks).filter(|(id, _)| *id == TRACK_ENTRY) {
+        let mut track_id = None;
+        let mut codec_id = None;
+        let mut width = None;
+        let mut height = None;
+        for (id, payload) in ebml_elements(entry) {
+            match id {
+                TRACK_NUMBER => track_id = ebml_uint(payload),
+                CODEC_ID => codec_id = Some(payload),
+                VIDEO => {
+                    for (vid, vpayload) in ebml_elements(payload) {
+                        match vid {
+                            PIXEL_WIDTH => width = ebml_uint(vpayload),
+                            PIXEL_HEIGHT => height = ebml_uint(vpayload),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (Some(track_id), Some(codec_bytes)) = (track_id, codec_id) else {
+            continue;
+        };
+        let name = String::from_utf8_lossy(codec_bytes);
+        let name = name.trim_end_matches('\0');
+        match name {
+            "V_VP8" => {
+                return Some(MkvVideoTrack::Supported {
+                    track_id,
+                    codec: CodecId::Vp8,
+                    width,
+                    height,
+                });
+            }
+            "V_VP9" => {
+                return Some(MkvVideoTrack::Supported {
+                    track_id,
+                    codec: CodecId::Vp9,
+                    width,
+                    height,
+                });
+            }
+            other if other.starts_with("V_") => {
+                return Some(MkvVideoTrack::Unsupported(other.to_owned()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A Matroska/WebM demuxer over the whole clip in memory, backed by Symphonia.
+struct Demux {
+    reader: Box<dyn FormatReader>,
+    video: Result<VideoStreamInfo, String>,
+}
+
+impl Demux {
+    fn open(bytes: &Arc<[u8]>) -> Result<Self, String> {
+        let refused = || "Hydra video is not WebM or Matroska".to_owned();
+        if !bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+            return Err(refused());
+        }
+        let track = first_mkv_video_track(bytes);
+        let mut hint = Hint::new();
+        hint.with_extension("mkv");
+        let stream = MediaSourceStream::new(
+            Box::new(SharedSliceSource::new(Arc::clone(bytes))),
+            Default::default(),
+        );
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                stream,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .map_err(|error| {
+                format!("Hydra video could not be read ({error}); only VP8 and VP9 play")
+            })?;
+        let reader = probed.format;
+        let video = match track {
+            Some(MkvVideoTrack::Supported {
+                track_id,
+                codec,
+                width,
+                height,
+            }) => {
+                let timebase = reader
+                    .tracks()
+                    .iter()
+                    .find(|t| t.id == track_id)
+                    .and_then(|t| t.codec_params.time_base)
+                    .map_or((1, 1000), |tb| (i64::from(tb.numer), i64::from(tb.denom)));
+                Ok(VideoStreamInfo {
+                    track_id,
+                    codec,
+                    timebase,
+                    width,
+                    height,
+                })
+            }
+            Some(MkvVideoTrack::Unsupported(other)) => {
+                Err(format!("Hydra video uses {other}; only VP8 and VP9 play"))
+            }
+            None => Err("Hydra video has no video stream".into()),
+        };
+        Ok(Self { reader, video })
     }
 
     /// The first video stream, checked against the input limits.
-    fn video_stream(&self) -> Result<StreamInfo, String> {
-        let Some(stream) = self
-            .streams()
-            .iter()
-            .find(|stream| stream.media_type == MediaType::Video)
-        else {
-            return Err("Hydra video has no video stream".into());
-        };
-        if let (Some(width), Some(height)) = (stream.codec_params.width, stream.codec_params.height)
-        {
+    fn video_stream(&self) -> Result<VideoStreamInfo, String> {
+        let stream = self.video.clone()?;
+        if let (Some(width), Some(height)) = (stream.width, stream.height) {
             check_size(width, height)?;
         }
-        Ok(stream.clone())
+        Ok(stream)
     }
 
-    fn next_packet(&mut self) -> Result<Option<oximedia_container::Packet>, String> {
-        match pollster::block_on(self.0.read_packet()) {
+    fn next_packet(&mut self) -> Result<Option<Packet>, String> {
+        match self.reader.next_packet() {
             Ok(packet) => Ok(Some(packet)),
-            Err(error) if error.is_eof() => Ok(None),
+            Err(SymphoniaError::IoError(error)) if error.kind() == ErrorKind::UnexpectedEof => {
+                Ok(None)
+            }
+            Err(SymphoniaError::ResetRequired) => Ok(None),
             Err(error) => Err(format!("Hydra video could not be read: {error}")),
         }
     }
@@ -245,7 +467,7 @@ fn pts_offset(ticks: i64, (num, den): (i64, i64)) -> Option<Duration> {
 }
 
 fn play_animation(
-    bytes: &Bytes,
+    bytes: &[u8],
     format: ImageFormat,
     cancel: &AtomicBool,
     publish: &mut dyn FnMut(u32, u32, Vec<u8>) -> Result<bool, String>,
@@ -433,10 +655,17 @@ mod tests {
     /// The first packet of a clip and its codec, past the container's own
     /// size check.
     fn first_packet(clip: &[u8]) -> (CodecId, Vec<u8>) {
-        let mut demuxer = Demux::open(&Bytes::copy_from_slice(clip)).expect("a clip");
-        let codec = demuxer.streams()[0].codec;
-        let packet = demuxer.next_packet().expect("readable").expect("a packet");
-        (codec, packet.data.to_vec())
+        let bytes: Arc<[u8]> = clip.into();
+        let mut demuxer = Demux::open(&bytes).expect("a clip");
+        let stream = demuxer.video.as_ref().expect("a video stream");
+        let (track_id, codec) = (stream.track_id, stream.codec);
+        let packet = loop {
+            let packet = demuxer.next_packet().expect("readable").expect("a packet");
+            if packet.track_id() == track_id {
+                break packet;
+            }
+        };
+        (codec, packet.buf().to_vec())
     }
 
     /// Two clips 4096 pixels wide, VP9 and VP8, are refused from their key
