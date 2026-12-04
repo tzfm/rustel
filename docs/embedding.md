@@ -220,7 +220,7 @@ module; the host-owned callback example does not open that adapter.
 ## Leave out the scale table
 
 `rustel-core` embeds 3,304 named scales as 244 KB of gzipped JSON and decodes
-the table with `flate2` on first use. The `tuning-list` feature holds the table
+the table with `miniz_oxide` on first use. The `tuning-list` feature holds the table
 and the decoder. The feature is on by default. A host with a size limit turns
 the feature off:
 

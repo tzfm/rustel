@@ -87,7 +87,13 @@ ratatui = { version = "0.30", default-features = false, features = [
   "underline-color",
 ] }
 ropey = "1.6"
-regex = "1"
+regex = { version = "1", default-features = false, features = [
+  "std",
+  "perf-cache",
+  "perf-inline",
+  "unicode-case",
+  "unicode-perl",
+] }
 unicode-segmentation = "1.12"
 unicode-width = "0.2"
 

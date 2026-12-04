@@ -43,17 +43,42 @@ fn tuning_table() -> Option<&'static Table> {
 }
 
 #[cfg(feature = "tuning-list")]
-fn load_table() -> Table {
-    use flate2::read::GzDecoder;
-    use std::io::Read;
+fn gzip_deflate_payload(bytes: &[u8]) -> &[u8] {
+    // RFC 1952: 10-byte header + optional extra/name/comment/header-crc,
+    // followed by raw deflate stream and an 8-byte CRC32+ISIZE trailer.
+    assert!(bytes.len() >= 18 && bytes[0] == 0x1f && bytes[1] == 0x8b && bytes[2] == 8);
+    let flags = bytes[3];
+    let mut pos = 10usize;
+    if flags & 0x04 != 0 {
+        let len = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        pos += 2 + len;
+    }
+    if flags & 0x08 != 0 {
+        pos += bytes[pos..]
+            .iter()
+            .position(|&b| b == 0)
+            .expect("gzip name")
+            + 1;
+    }
+    if flags & 0x10 != 0 {
+        pos += bytes[pos..]
+            .iter()
+            .position(|&b| b == 0)
+            .expect("gzip comment")
+            + 1;
+    }
+    if flags & 0x02 != 0 {
+        pos += 2;
+    }
+    &bytes[pos..bytes.len() - 8]
+}
 
+#[cfg(feature = "tuning-list")]
+fn load_table() -> Table {
     let compressed = include_bytes!("../data/tuning_list.json.gz");
-    let mut decoder = GzDecoder::new(&compressed[..]);
-    let mut json = String::new();
-    decoder
-        .read_to_string(&mut json)
+    let raw = miniz_oxide::inflate::decompress_to_vec(gzip_deflate_payload(compressed))
         .expect("decompress embedded TuningList");
-    serde_json::from_str(&json).expect("parse embedded TuningList")
+    serde_json::from_slice(&raw).expect("parse embedded TuningList")
 }
 
 /// Install the named-scale table from JSON when the crate is built without the

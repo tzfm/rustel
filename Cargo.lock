@@ -4353,7 +4353,7 @@ name = "rustel-core"
 version = "0.1.13"
 dependencies = [
  "dragonbox_ecma",
- "flate2",
+ "miniz_oxide",
  "rustel-fraction",
  "serde_json",
 ]

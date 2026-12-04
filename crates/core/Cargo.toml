@@ -13,7 +13,7 @@ description = "Pattern values, events, queries, and transformations"
 default = ["tuning-list"]
 # The table of 3,304 named scales (244 KB compressed) and its decoder.
 # Without the feature, every named scale is unknown and a frequency list works.
-tuning-list = ["dep:flate2"]
+tuning-list = ["dep:miniz_oxide"]
 # Benchmark-only callback boundary census. Ordinary builds retain the exact
 # aggregate counter without adding a branch to every host crossing.
 callback-census = []
@@ -21,7 +21,9 @@ callback-census = []
 [dependencies]
 rustel-fraction = { path = "../fraction" }
 dragonbox_ecma = "0.1.12"
-flate2 = { version = "1", optional = true }
+miniz_oxide = { version = "0.8", default-features = false, features = [
+  "with-alloc",
+], optional = true }
 # `midimaps` resolves aliases of one control in document order, as a
 # JavaScript object iterates, in every dependency graph.
 serde_json = { version = "1", features = ["preserve_order"] }

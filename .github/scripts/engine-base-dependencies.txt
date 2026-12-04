@@ -1,10 +1,7 @@
 adler2
 autocfg
-cfg-if
-crc32fast
 dragonbox_ecma
 equivalent
-flate2
 hashbrown
 indexmap
 itoa
@@ -31,7 +28,6 @@ serde
 serde_core
 serde_derive
 serde_json
-simd-adler32
 strength_reduce
 syn
 transpose
