@@ -4593,6 +4593,9 @@ fn query_small_grids_kway_direct(
     out: &mut Vec<Hap>,
 ) -> bool {
     const MAX_T: usize = 8;
+    const MAX_LOC_POOL: usize = 64;
+    const MAX_COMPLEX_STEPS: usize = 128;
+    const MAX_CUT_STEPS: usize = 128;
     let nt = tracks.len();
     if !(2..=MAX_T).contains(&nt) || span_b >= span_e {
         return false;
@@ -4636,6 +4639,8 @@ fn query_small_grids_kway_direct(
         unroll_q: u8,
         loc_base: u32,
         before_p0: u32,
+        loc_slot_base: u16,
+        cut_base: u16,
         keys_raw: crate::context_keys::RawTrivialKeys,
         layers_ptr: std::ptr::NonNull<crate::sequence::LayersHeader>,
         layer_idx: u16,
@@ -4655,6 +4660,8 @@ fn query_small_grids_kway_direct(
             unroll_q: 1,
             loc_base: 0,
             before_p0: 0,
+            loc_slot_base: u16::MAX,
+            cut_base: u16::MAX,
             keys_raw: None,
             layers_ptr: DUMMY_PTR,
             layer_idx: 0,
@@ -4693,14 +4700,17 @@ fn query_small_grids_kway_direct(
         super_period = lcm as i64;
         track_p[ti] = pi;
         track_unroll[ti] = unroll_q;
-        if let Some(FastSmallGrid::OneStep {
-            ticks,
-            base,
-            part_begin,
-            part_end,
-            value,
-            loc,
-        }) = layer.listing_fast_uncut()
+        if let Some((
+            FastSmallGrid::OneStep {
+                ticks,
+                base,
+                part_begin,
+                part_end,
+                value,
+                loc,
+            },
+            _,
+        )) = layer.listing_fast_small_grid()
         {
             is_one_step[ti] = true;
             one_ticks[ti] = ticks;
@@ -4733,28 +4743,43 @@ fn query_small_grids_kway_direct(
     let mut unique_ptrs: [(std::ptr::NonNull<crate::sequence::LayersHeader>, usize); MAX_T] =
         [(DUMMY_PTR, 0); MAX_T];
     let mut n_unique = 0usize;
+    let mut loc_pool: [Locations; MAX_LOC_POOL] = [const { Locations::new() }; MAX_LOC_POOL];
+    let mut loc_pool_len = 0usize;
+    let mut complex_step_loc = [0u8; MAX_COMPLEX_STEPS];
+    let mut complex_step_len = 0usize;
+    let mut cut_wholes = [(u32::MAX, u32::MAX); MAX_CUT_STEPS];
+    let mut cut_step_len = 0usize;
+    let mut any_complex_loc = false;
+    let mut any_cuts = false;
 
     for (ti, &(layers, li)) in tracks.iter().enumerate() {
         let layer = &layers[usize::from(li)];
         let pi = track_p[ti];
         let unroll_q = track_unroll[ti];
-        let (ticks, loc_base, all_steps): (u32, u32, &[SmallGridStep]) = if is_one_step[ti] {
-            (one_ticks[ti], one_base[ti], &one_steps[ti..=ti])
-        } else {
-            let Some(fast) = layer.listing_fast_uncut() else {
-                return false;
+        let (ticks, loc_base, all_steps, cuts): (u32, u32, &[SmallGridStep], CutsSlice<'_>) =
+            if is_one_step[ti] {
+                (
+                    one_ticks[ti],
+                    one_base[ti],
+                    &one_steps[ti..=ti],
+                    CutsSlice::EMPTY,
+                )
+            } else {
+                let Some((fast, cuts)) = layer.listing_fast_small_grid() else {
+                    return false;
+                };
+                match fast {
+                    FastSmallGrid::Slice { ticks, base, steps } => (ticks, base, steps, cuts),
+                    FastSmallGrid::Uniform { count } => (
+                        u32::from(count),
+                        0,
+                        &UNIFORM_GRID_STEPS[..usize::from(count)],
+                        CutsSlice::EMPTY,
+                    ),
+                    FastSmallGrid::OneStep { .. } => unreachable!(),
+                }
             };
-            match fast {
-                FastSmallGrid::Slice { ticks, base, steps } => (ticks, base, steps),
-                FastSmallGrid::Uniform { count } => (
-                    u32::from(count),
-                    0,
-                    &UNIFORM_GRID_STEPS[..usize::from(count)],
-                ),
-                FastSmallGrid::OneStep { .. } => unreachable!(),
-            }
-        };
-        if ticks == 0 || ticks > 65_536 || loc_base >= ((1 << 20) - 512) {
+        if ticks == 0 || ticks > 65_536 {
             return false;
         }
         let sub_ticks = if unroll_q > 1 {
@@ -4797,17 +4822,16 @@ fn query_small_grids_kway_direct(
             return false;
         };
         let val_len = own_layers[usize::from(own_li)].values.len();
-        let before_p0 = match maker.loc_dress {
-            None => 0u32,
-            Some(d) => {
-                if d.before_packed[0] == 0
-                    || d.before_packed[1] != 0
-                    || d.tail.as_deref().is_some_and(|t| !t.after.is_empty())
-                {
-                    return false;
-                }
-                d.before_packed[0]
+        let simple_before_p0 = match maker.loc_dress {
+            None => Some(0u32),
+            Some(d)
+                if d.before_packed[0] != 0
+                    && d.before_packed[1] == 0
+                    && d.tail.as_deref().is_none_or(|t| t.after.is_empty()) =>
+            {
+                Some(d.before_packed[0])
             }
+            Some(_) => None,
         };
         let packed_runs = layer.listing().fast_packed_runs();
         #[inline(always)]
@@ -4851,25 +4875,129 @@ fn query_small_grids_kway_direct(
         } else {
             (pi as u64) * u64::from(ticks)
         };
-        let mut prev = active[0];
-        if u64::from(prev.part_end) > bound_ticks
-            || usize::from(prev.value) >= val_len
-            || ((prev.loc & SmallGridStep::SPARE) != 0
-                && spare_single_packed(prev.loc, loc_base, packed_runs).is_none())
-        {
-            return false;
-        }
-        for &s in &active[1..] {
-            if u64::from(s.part_end) > bound_ticks
-                || usize::from(s.value) >= val_len
-                || (prev.part_begin, prev.part_end) > (s.part_begin, s.part_end)
-                || ((s.loc & SmallGridStep::SPARE) != 0
-                    && spare_single_packed(s.loc, loc_base, packed_runs).is_none())
+        let track_has_cuts = cuts.len() != 0;
+        let cut_base = if track_has_cuts {
+            if unroll_q != 1
+                || partial
+                || ticks > 16_384
+                || sb.unsigned_abs() > 16_384
+                || se.unsigned_abs() > 16_384
+                || cut_step_len + active.len() > MAX_CUT_STEPS
             {
                 return false;
             }
-            prev = s;
+            let base = cut_step_len;
+            let max_whole_tick = ticks.saturating_mul(64);
+            let mut cuts_iter = cuts.starting_at(lo);
+            let mut saw_any_cut = false;
+            for idx in 0..active.len() {
+                if let Some(cut) = cuts_iter.split_first_at(lo + idx) {
+                    if cut.begin > max_whole_tick || cut.end > max_whole_tick {
+                        return false;
+                    }
+                    cut_wholes[base + idx] = (cut.begin, cut.end);
+                    saw_any_cut = true;
+                } else {
+                    cut_wholes[base + idx] = (u32::MAX, u32::MAX);
+                }
+            }
+            if saw_any_cut {
+                cut_step_len += active.len();
+                any_cuts = true;
+                base as u16
+            } else {
+                u16::MAX
+            }
+        } else {
+            u16::MAX
+        };
+        let mut can_inline_locs = simple_before_p0.is_some() && loc_base < ((1 << 20) - 512);
+        let mut prev = active[0];
+        if u64::from(prev.part_end) > bound_ticks || usize::from(prev.value) >= val_len {
+            return false;
         }
+        if can_inline_locs
+            && (prev.loc & SmallGridStep::SPARE) != 0
+            && spare_single_packed(prev.loc, loc_base, packed_runs).is_none()
+        {
+            can_inline_locs = false;
+        }
+        let step_whole = |idx: usize, s: SmallGridStep| -> (u32, u32) {
+            if cut_base != u16::MAX {
+                let w = cut_wholes[usize::from(cut_base) + idx];
+                if w.0 != u32::MAX {
+                    return w;
+                }
+            }
+            (u32::from(s.part_begin), u32::from(s.part_end))
+        };
+        let mut prev_w = step_whole(0, prev);
+        for (idx, &s) in active[1..].iter().enumerate() {
+            let cur_idx = idx + 1;
+            if u64::from(s.part_end) > bound_ticks || usize::from(s.value) >= val_len {
+                return false;
+            }
+            let cur_w = step_whole(cur_idx, s);
+            match (prev.part_begin, prev.part_end).cmp(&(s.part_begin, s.part_end)) {
+                std::cmp::Ordering::Greater => return false,
+                std::cmp::Ordering::Equal if prev_w > cur_w => return false,
+                _ => {}
+            }
+            if can_inline_locs
+                && (s.loc & SmallGridStep::SPARE) != 0
+                && spare_single_packed(s.loc, loc_base, packed_runs).is_none()
+            {
+                can_inline_locs = false;
+            }
+            prev = s;
+            prev_w = cur_w;
+        }
+        let (before_p0, loc_slot_base) = if can_inline_locs {
+            (simple_before_p0.unwrap_or(0), u16::MAX)
+        } else {
+            if complex_step_len + active.len() > MAX_COMPLEX_STEPS {
+                return false;
+            }
+            let base = complex_step_len;
+            let ok = layer
+                .listing()
+                .with_grid_view(|grid| {
+                    let mut dedup = [(u16::MAX, 0u8); 16];
+                    let mut dedup_len = 0usize;
+                    for (i, &s) in active.iter().enumerate() {
+                        let key = s.loc;
+                        let slot = if (key & SmallGridStep::WIDE) == 0
+                            && let Some(found) = dedup[..dedup_len]
+                                .iter()
+                                .find_map(|&(k, slot)| (k == key).then_some(slot))
+                        {
+                            found
+                        } else {
+                            if loc_pool_len >= MAX_LOC_POOL {
+                                return false;
+                            }
+                            let slot = loc_pool_len as u8;
+                            loc_pool[loc_pool_len] =
+                                grid.locations_dressed(lo + i, maker.loc_dress);
+                            loc_pool_len += 1;
+                            if (key & SmallGridStep::WIDE) == 0 && dedup_len < dedup.len() {
+                                dedup[dedup_len] = (key, slot);
+                                dedup_len += 1;
+                            }
+                            slot
+                        };
+                        complex_step_loc[base + i] = slot;
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !ok {
+                return false;
+            }
+            complex_step_len += active.len();
+            any_complex_loc = true;
+            (0u32, base as u16)
+        };
         let g = gcd_u64(lcm_ticks, u64::from(ticks));
         lcm_ticks = (lcm_ticks / g).saturating_mul(u64::from(ticks));
         if lcm_ticks > 65_536 || (super_period as u64).saturating_mul(lcm_ticks) >= (1u64 << 28) {
@@ -4906,6 +5034,8 @@ fn query_small_grids_kway_direct(
             unroll_q,
             loc_base,
             before_p0,
+            loc_slot_base,
+            cut_base,
             keys_raw: maker.keys.raw_trivial(),
             layers_ptr: lptr,
             layer_idx: own_li,
@@ -4943,6 +5073,8 @@ fn query_small_grids_kway_direct(
         unroll_q: u8,
         loc_base: u32,
         before_p0: u32,
+        loc_slot_base: u16,
+        cut_base: u16,
         keys_raw: crate::context_keys::RawTrivialKeys,
         layers_ptr: std::ptr::NonNull<crate::sequence::LayersHeader>,
         layer_idx: u16,
@@ -4955,7 +5087,41 @@ fn query_small_grids_kway_direct(
         (pb << 36) | (pe << 8) | u64::from(ord)
     }
     #[inline(always)]
-    unsafe fn write_step(c: &DirectCur<'_>, s: SmallGridStep, first_shift: i64, dst: *mut Hap) {
+    fn cur_whole_scaled(c: &DirectCur<'_>, cut_wholes: &[(u32, u32)]) -> (u64, u64) {
+        if c.cut_base != u16::MAX {
+            let w = cut_wholes[usize::from(c.cut_base) + c.idx];
+            if w.0 != u32::MAX {
+                return (
+                    (c.base_ticks + u64::from(w.0)) * c.scale,
+                    (c.base_ticks + u64::from(w.1)) * c.scale,
+                );
+            }
+        }
+        let s = c.steps[c.idx];
+        (
+            (c.base_ticks + u64::from(s.part_begin)) * c.scale,
+            (c.base_ticks + u64::from(s.part_end)) * c.scale,
+        )
+    }
+    #[inline(always)]
+    fn cur_less_cut(a: &DirectCur<'_>, b: &DirectCur<'_>, cut_wholes: &[(u32, u32)]) -> bool {
+        if (a.key ^ b.key) >= 256 {
+            return a.key < b.key;
+        }
+        let (awb, awe) = cur_whole_scaled(a, cut_wholes);
+        let (bwb, bwe) = cur_whole_scaled(b, cut_wholes);
+        (awb, awe, a.ord) < (bwb, bwe, b.ord)
+    }
+    #[inline(always)]
+    unsafe fn write_step(
+        c: &DirectCur<'_>,
+        s: SmallGridStep,
+        first_shift: i64,
+        loc_pool: &[Locations],
+        complex_step_loc: &[u8],
+        cut_wholes: &[(u32, u32)],
+        dst: *mut Hap,
+    ) {
         let shift = first_shift + i64::from(c.rep) * c.p_i;
         let sub_off = i64::from(c.copy) * i64::from(c.sub_ticks);
         let num_b = i64::from(s.part_begin) + sub_off;
@@ -4980,57 +5146,96 @@ fn query_small_grids_kway_direct(
                 ed,
             )
         };
-        let raw_loc = s.loc;
-        let packed_loc = if raw_loc == 0 {
-            PackedLocations::from_pair(c.before_p0, 0)
+        let loc = if c.loc_slot_base != u16::MAX {
+            let pool_i = usize::from(unsafe {
+                *complex_step_loc.get_unchecked(usize::from(c.loc_slot_base) + c.idx)
+            });
+            unsafe { loc_pool.get_unchecked(pool_i) }.clone()
         } else {
-            let step_packed = if (raw_loc & SmallGridStep::SPARE) == 0 {
-                let begin = c.loc_base + u32::from(raw_loc >> SmallGridStep::LENGTH_BITS);
-                let len_p1 = u32::from(raw_loc & SmallGridStep::LENGTH_MASK);
-                // `loc_base < (1 << 20) - 512` and `offset < 512`, `len < 63`: always fits 31 bits.
-                (begin << 11) | len_p1
+            let raw_loc = s.loc;
+            let packed_loc = if raw_loc == 0 {
+                PackedLocations::from_pair(c.before_p0, 0)
             } else {
-                let start = usize::from(raw_loc & SmallGridStep::INDEX_MASK);
-                // SAFETY: pre-check verified `start` is in bounds and holds a single packable span.
-                match c.packed_runs {
-                    PackedRunsRef::Small(slice) => {
-                        let entry = unsafe { *slice.get_unchecked(start) } & !SMALL_RUN_END;
-                        let begin = c.loc_base + u32::from(entry >> SMALL_RUN_LEN_BITS);
-                        let len_p1 = u32::from(entry & SMALL_RUN_LEN_MASK);
-                        (begin << 11) | len_p1
+                let step_packed = if (raw_loc & SmallGridStep::SPARE) == 0 {
+                    let begin = c.loc_base + u32::from(raw_loc >> SmallGridStep::LENGTH_BITS);
+                    let len_p1 = u32::from(raw_loc & SmallGridStep::LENGTH_MASK);
+                    (begin << 11) | len_p1
+                } else {
+                    let start = usize::from(raw_loc & SmallGridStep::INDEX_MASK);
+                    match c.packed_runs {
+                        PackedRunsRef::Small(slice) => {
+                            let entry = unsafe { *slice.get_unchecked(start) } & !SMALL_RUN_END;
+                            let begin = c.loc_base + u32::from(entry >> SMALL_RUN_LEN_BITS);
+                            let len_p1 = u32::from(entry & SMALL_RUN_LEN_MASK);
+                            (begin << 11) | len_p1
+                        }
+                        PackedRunsRef::Wide(slice) => {
+                            let entry = unsafe { *slice.get_unchecked(start) } & !PackedLoc::SPARE;
+                            let begin = c.loc_base + (entry >> PackedLoc::LENGTH_BITS);
+                            let len_p1 = entry & PackedLoc::LENGTH_MASK;
+                            (begin << 11) | len_p1
+                        }
+                        PackedRunsRef::None => unsafe { std::hint::unreachable_unchecked() },
                     }
-                    PackedRunsRef::Wide(slice) => {
-                        let entry = unsafe { *slice.get_unchecked(start) } & !PackedLoc::SPARE;
-                        let begin = c.loc_base + (entry >> PackedLoc::LENGTH_BITS);
-                        let len_p1 = entry & PackedLoc::LENGTH_MASK;
-                        (begin << 11) | len_p1
-                    }
-                    PackedRunsRef::None => unsafe { std::hint::unreachable_unchecked() },
+                };
+                if c.before_p0 == 0 {
+                    PackedLocations::from_pair(step_packed, 0)
+                } else {
+                    PackedLocations::from_pair(c.before_p0, step_packed)
                 }
             };
-            if c.before_p0 == 0 {
-                PackedLocations::from_pair(step_packed, 0)
-            } else {
-                PackedLocations::from_pair(c.before_p0, step_packed)
-            }
+            Locations::from_packed_copy(packed_loc)
         };
         // SAFETY: refcount was pre-bumped by `add_strong_raw`, `keys_raw` is trivial,
         // and `dst` points to a reserved uninitialized `Hap` slot.
         unsafe {
             let layers = SharedLayers::from_prebumped_raw(c.layers_ptr);
-            dst.write(Hap::of_whole_parts(
-                bn,
-                bd,
-                en,
-                ed,
-                Value::Object(crate::OrderedMap::from_seq_layer_owned(
-                    layers,
-                    c.layer_idx,
-                    u32::from(s.value),
-                )),
-                Locations::from_packed_copy(packed_loc),
-                ContextKeys::from_raw_trivial(c.keys_raw),
+            let value = Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                layers,
+                c.layer_idx,
+                u32::from(s.value),
             ));
+            let keys = ContextKeys::from_raw_trivial(c.keys_raw);
+            if c.cut_base != u16::MAX {
+                let (cb, ce) = *cut_wholes.get_unchecked(usize::from(c.cut_base) + c.idx);
+                if cb != u32::MAX {
+                    let (wbn, wbd, wen, wed) = if c.ticks_pow2 != u8::MAX {
+                        let sh = u32::from(c.ticks_pow2);
+                        let (wbn, wbd) = Fraction::dyadic_i64_parts(i64::from(cb), sh);
+                        let (wen, wed) = Fraction::dyadic_i64_parts(i64::from(ce), sh);
+                        (
+                            wbn + shift * i64::from(wbd.get()),
+                            wbd,
+                            wen + shift * i64::from(wed.get()),
+                            wed,
+                        )
+                    } else {
+                        let (wbn, wbd) = crate::query::reduce_i64_u32(i64::from(cb), c.ticks);
+                        let (wen, wed) = crate::query::reduce_i64_u32(i64::from(ce), c.ticks);
+                        (
+                            wbn + shift * i64::from(wbd.get()),
+                            wbd,
+                            wen + shift * i64::from(wed.get()),
+                            wed,
+                        )
+                    };
+                    dst.write(Hap::of_cut_small(
+                        bn as i32,
+                        std::num::NonZeroU16::new_unchecked(bd.get() as u16),
+                        en as i32,
+                        std::num::NonZeroU16::new_unchecked(ed.get() as u16),
+                        wbn as i32,
+                        std::num::NonZeroU16::new_unchecked(wbd.get() as u16),
+                        wen as i32,
+                        std::num::NonZeroU16::new_unchecked(wed.get() as u16),
+                        value,
+                        loc,
+                        keys,
+                    ));
+                    return;
+                }
+            }
+            dst.write(Hap::of_whole_parts(bn, bd, en, ed, value, loc, keys));
         }
     }
 
@@ -5052,6 +5257,8 @@ fn query_small_grids_kway_direct(
             unroll_q: 1,
             loc_base: 0,
             before_p0: 0,
+            loc_slot_base: u16::MAX,
+            cut_base: u16::MAX,
             keys_raw: None,
             layers_ptr: DUMMY_PTR,
             layer_idx: 0,
@@ -5080,15 +5287,25 @@ fn query_small_grids_kway_direct(
             unroll_q: m.unroll_q,
             loc_base: m.loc_base,
             before_p0: m.before_p0,
+            loc_slot_base: m.loc_slot_base,
+            cut_base: m.cut_base,
             keys_raw: m.keys_raw,
             layers_ptr: m.layers_ptr,
             layer_idx: m.layer_idx,
             ord: m.ord,
         };
         let mut pos = i;
-        while pos > 0 && k0 < curs[usize::from(order[pos - 1])].key {
-            order[pos] = order[pos - 1];
-            pos -= 1;
+        if !any_cuts {
+            while pos > 0 && k0 < curs[usize::from(order[pos - 1])].key {
+                order[pos] = order[pos - 1];
+                pos -= 1;
+            }
+        } else {
+            let cand = curs[i];
+            while pos > 0 && cur_less_cut(&cand, &curs[usize::from(order[pos - 1])], &cut_wholes) {
+                order[pos] = order[pos - 1];
+                pos -= 1;
+            }
         }
         order[pos] = i as u8;
     }
@@ -5113,7 +5330,15 @@ fn query_small_grids_kway_direct(
             let len = c.steps.len();
             loop {
                 let s = *c.steps.get_unchecked(c.idx);
-                write_step(c, s, first_shift, dst);
+                write_step(
+                    c,
+                    s,
+                    first_shift,
+                    &loc_pool,
+                    &complex_step_loc,
+                    &cut_wholes,
+                    dst,
+                );
                 dst = dst.add(1);
                 c.idx += 1;
                 if c.idx == len {
@@ -5135,11 +5360,26 @@ fn query_small_grids_kway_direct(
                 }
                 let next_k = pack_key(*c.steps.get_unchecked(c.idx), c.base_ticks, c.scale, c.ord);
                 c.key = next_k;
-                if next_k < second_key {
+                if !any_cuts {
+                    if next_k < second_key {
+                        continue;
+                    }
+                    let mut pos = 0usize;
+                    while pos + 1 < ak && curs[usize::from(order[pos + 1])].key < next_k {
+                        order[pos] = order[pos + 1];
+                        pos += 1;
+                    }
+                    order[pos] = head_i as u8;
+                    break;
+                }
+                if (next_k >> 8) < (second_key >> 8) {
                     continue;
                 }
+                let updated = *c;
                 let mut pos = 0usize;
-                while pos + 1 < ak && curs[usize::from(order[pos + 1])].key < next_k {
+                while pos + 1 < ak
+                    && cur_less_cut(&curs[usize::from(order[pos + 1])], &updated, &cut_wholes)
+                {
                     order[pos] = order[pos + 1];
                     pos += 1;
                 }
@@ -5151,7 +5391,15 @@ fn query_small_grids_kway_direct(
             let c = &mut curs[usize::from(order[0])];
             let len = c.steps.len();
             loop {
-                write_step(c, *c.steps.get_unchecked(c.idx), first_shift, dst);
+                write_step(
+                    c,
+                    *c.steps.get_unchecked(c.idx),
+                    first_shift,
+                    &loc_pool,
+                    &complex_step_loc,
+                    &cut_wholes,
+                    dst,
+                );
                 dst = dst.add(1);
                 c.idx += 1;
                 if c.idx == len {
@@ -5168,37 +5416,106 @@ fn query_small_grids_kway_direct(
             }
         }
         if n_periods >= 2 {
-            for turn in 1..n_periods {
-                let delta = (turn as i64) * super_period;
-                for i in 0..period_haps {
-                    let src = &*base_ptr.add(i);
-                    let crate::hap::SpansView::Whole {
-                        begin_n,
-                        end_n,
-                        begin_d,
-                        end_d,
-                    } = src.spans.view()
-                    else {
-                        std::hint::unreachable_unchecked();
-                    };
-                    let value = match &src.value {
-                        Value::Object(map) => Value::Object(map.clone_seq_layer_prebumped()),
-                        _ => std::hint::unreachable_unchecked(),
-                    };
-                    let loc = match src.context.as_packed_copy() {
-                        Some(p) => Locations::from_packed_copy(p),
-                        None => std::hint::unreachable_unchecked(),
-                    };
-                    dst.write(Hap::of_whole_parts(
-                        begin_n.wrapping_add(delta.wrapping_mul(i64::from(begin_d.get()))),
-                        begin_d,
-                        end_n.wrapping_add(delta.wrapping_mul(i64::from(end_d.get()))),
-                        end_d,
-                        value,
-                        loc,
-                        src.keys.clone_trivial_unchecked(),
-                    ));
-                    dst = dst.add(1);
+            if !any_cuts && !any_complex_loc {
+                for turn in 1..n_periods {
+                    let delta = (turn as i64) * super_period;
+                    for i in 0..period_haps {
+                        let src = &*base_ptr.add(i);
+                        let crate::hap::SpansView::Whole {
+                            begin_n,
+                            end_n,
+                            begin_d,
+                            end_d,
+                        } = src.spans.view()
+                        else {
+                            std::hint::unreachable_unchecked();
+                        };
+                        let value = match &src.value {
+                            Value::Object(map) => Value::Object(map.clone_seq_layer_prebumped()),
+                            _ => std::hint::unreachable_unchecked(),
+                        };
+                        let loc = match src.context.as_packed_copy() {
+                            Some(p) => Locations::from_packed_copy(p),
+                            None => std::hint::unreachable_unchecked(),
+                        };
+                        dst.write(Hap::of_whole_parts(
+                            begin_n.wrapping_add(delta.wrapping_mul(i64::from(begin_d.get()))),
+                            begin_d,
+                            end_n.wrapping_add(delta.wrapping_mul(i64::from(end_d.get()))),
+                            end_d,
+                            value,
+                            loc,
+                            src.keys.clone_trivial_unchecked(),
+                        ));
+                        dst = dst.add(1);
+                    }
+                }
+            } else {
+                for turn in 1..n_periods {
+                    let delta = (turn as i64) * super_period;
+                    let delta_i32 = delta as i32;
+                    for i in 0..period_haps {
+                        let src = &*base_ptr.add(i);
+                        let value = match &src.value {
+                            Value::Object(map) => Value::Object(map.clone_seq_layer_prebumped()),
+                            _ => std::hint::unreachable_unchecked(),
+                        };
+                        let loc = src.context.clone();
+                        let keys = src.keys.clone_trivial_unchecked();
+                        match src.spans.view() {
+                            crate::hap::SpansView::Whole {
+                                begin_n,
+                                end_n,
+                                begin_d,
+                                end_d,
+                            } => {
+                                dst.write(Hap::of_whole_parts(
+                                    begin_n
+                                        .wrapping_add(delta.wrapping_mul(i64::from(begin_d.get()))),
+                                    begin_d,
+                                    end_n.wrapping_add(delta.wrapping_mul(i64::from(end_d.get()))),
+                                    end_d,
+                                    value,
+                                    loc,
+                                    keys,
+                                ));
+                            }
+                            crate::hap::SpansView::CutSmall {
+                                part_begin_n,
+                                part_end_n,
+                                whole_begin_n,
+                                whole_end_n,
+                                part_begin_d,
+                                part_end_d,
+                                whole_begin_d,
+                                whole_end_d,
+                            } => {
+                                dst.write(Hap::of_cut_small(
+                                    part_begin_n.wrapping_add(
+                                        delta_i32.wrapping_mul(i32::from(part_begin_d.get())),
+                                    ),
+                                    part_begin_d,
+                                    part_end_n.wrapping_add(
+                                        delta_i32.wrapping_mul(i32::from(part_end_d.get())),
+                                    ),
+                                    part_end_d,
+                                    whole_begin_n.wrapping_add(
+                                        delta_i32.wrapping_mul(i32::from(whole_begin_d.get())),
+                                    ),
+                                    whole_begin_d,
+                                    whole_end_n.wrapping_add(
+                                        delta_i32.wrapping_mul(i32::from(whole_end_d.get())),
+                                    ),
+                                    whole_end_d,
+                                    value,
+                                    loc,
+                                    keys,
+                                ));
+                            }
+                            _ => std::hint::unreachable_unchecked(),
+                        }
+                        dst = dst.add(1);
+                    }
                 }
             }
         }

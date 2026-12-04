@@ -2619,6 +2619,33 @@ impl Listing {
         }
     }
 
+    /// Direct register-friendly unpack for small grids, including grids with
+    /// cuts or wide locations (`Self::Grid` when `Grid::SMALL` is set).
+    #[inline(always)]
+    fn fast_small_grid_with_cuts(&self) -> Option<(FastSmallGrid<'_>, CutsSlice<'_>)> {
+        if let Some(fast) = self.fast_uncut_small_grid() {
+            return Some((fast, CutsSlice::EMPTY));
+        }
+        match self {
+            Self::Grid(grid) if (grid.base & Grid::SMALL) != 0 => {
+                let cuts = grid
+                    .side
+                    .as_deref()
+                    .and_then(|s| s.rare.as_deref())
+                    .map_or(CutsSlice::EMPTY, SpareRare::cuts);
+                Some((
+                    FastSmallGrid::Slice {
+                        ticks: grid.ticks.get(),
+                        base: grid.base & !Grid::SMALL,
+                        steps: &grid.small_steps,
+                    },
+                    cuts,
+                ))
+            }
+            _ => None,
+        }
+    }
+
     /// Borrow the packed spare-location run table (if any) directly from an
     /// uncut small grid listing without constructing a full [`GridView`].
     #[inline(always)]
@@ -6184,6 +6211,16 @@ impl Layer {
     fn listing_fast_uncut(&self) -> Option<FastSmallGrid<'_>> {
         match &self.steps {
             Steps::Listed(listing) => listing.fast_uncut_small_grid(),
+            _ => None,
+        }
+    }
+
+    /// Direct view of a listed small grid (including `Steps::WithPeriod` /
+    /// `Steps::Cached` wrappers and grids with cuts or wide locations).
+    #[inline(always)]
+    fn listing_fast_small_grid(&self) -> Option<(FastSmallGrid<'_>, CutsSlice<'_>)> {
+        match self.steps.inner() {
+            Steps::Listed(listing) => listing.fast_small_grid_with_cuts(),
             _ => None,
         }
     }
