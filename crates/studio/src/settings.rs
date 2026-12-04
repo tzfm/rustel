@@ -158,6 +158,35 @@ fn output_latency_readout(
     }
 }
 
+fn wrap_step(index: usize, len: usize, forwards: bool) -> usize {
+    if forwards {
+        (index + 1) % len
+    } else {
+        (index + len - 1) % len
+    }
+}
+
+fn step_ladder<T: Copy + PartialEq>(
+    ladder: &[T],
+    current: T,
+    fallback: usize,
+    forwards: bool,
+) -> T {
+    let index = ladder
+        .iter()
+        .position(|candidate| *candidate == current)
+        .unwrap_or(fallback);
+    ladder[wrap_step(index, ladder.len(), forwards)]
+}
+
+fn parse_ladder<T: Copy + Default>(ladder: &[T], text: &str, key: fn(T) -> &'static str) -> T {
+    ladder
+        .iter()
+        .copied()
+        .find(|candidate| key(*candidate) == text)
+        .unwrap_or_default()
+}
+
 /// The output buffer size, in frames - the one latency knob every DAW
 /// shows: smaller is quicker to the speaker and hungrier on CPU. On macOS
 /// and Linux it is the callback size; on Windows the callback stays at the
@@ -288,17 +317,7 @@ impl OutputLatency {
                 Self::LADDER[Self::LADDER.len() - 1]
             });
         }
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(0);
-        let len = Self::LADDER.len();
-        let next = if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        };
-        Self::LADDER[next]
+        step_ladder(&Self::LADDER, self, 0, forwards)
     }
 }
 
@@ -336,24 +355,11 @@ impl EvaluationFlashMode {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|mode| mode.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(0);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 0, forwards)
     }
 }
 
@@ -427,24 +433,11 @@ impl EvalAnimation {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|mode| mode.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(0);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 0, forwards)
     }
 }
 
@@ -488,24 +481,11 @@ impl BeatLineStyle {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|style| style.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(0);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 0, forwards)
     }
 }
 
@@ -547,24 +527,11 @@ impl SyntaxCheck {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|mode| mode.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(0);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 0, forwards)
     }
 }
 
@@ -601,24 +568,11 @@ impl ExternalChanges {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|mode| mode.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(0);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 0, forwards)
     }
 }
 
@@ -680,11 +634,7 @@ impl HighlightFade {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|fade| fade.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     /// Seconds, or `None` for the theme's own.
@@ -702,16 +652,7 @@ impl HighlightFade {
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(0);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 0, forwards)
     }
 
     fn ladder_index(self) -> u8 {
@@ -785,24 +726,11 @@ impl MetricDetail {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|level| level.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(0);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 0, forwards)
     }
 
     /// Whether the header draws rustel's own process counters and the
@@ -868,11 +796,7 @@ impl PreviewBudget {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|budget| budget.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     /// Bytes, or zero for no ceiling.
@@ -888,16 +812,7 @@ impl PreviewBudget {
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(1);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 1, forwards)
     }
 }
 
@@ -947,11 +862,7 @@ impl SampleCeiling {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|ceiling| ceiling.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     pub fn bytes(self) -> usize {
@@ -972,16 +883,7 @@ impl SampleCeiling {
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(2);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 2, forwards)
     }
 }
 
@@ -1030,11 +932,7 @@ impl VideoCeiling {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|ceiling| ceiling.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     pub fn bytes(self) -> usize {
@@ -1048,16 +946,7 @@ impl VideoCeiling {
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(1);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 1, forwards)
     }
 }
 
@@ -1102,11 +991,7 @@ impl UnusedSampleIdle {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|idle| idle.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     /// Idle pause, or zero to never drop by time.
@@ -1121,16 +1006,7 @@ impl UnusedSampleIdle {
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(1);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 1, forwards)
     }
 }
 
@@ -1194,10 +1070,7 @@ impl FrameRate {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .into_iter()
-            .find(|rate| rate.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     /// How long one frame is allowed to take.
@@ -1219,16 +1092,7 @@ impl FrameRate {
     }
 
     fn step(self, forwards: bool) -> Self {
-        let at = Self::LADDER
-            .iter()
-            .position(|rate| *rate == self)
-            .unwrap_or(0);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (at + 1) % len
-        } else {
-            (at + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 0, forwards)
     }
 }
 
@@ -1302,16 +1166,7 @@ impl Quantise {
     ];
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(2);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 2, forwards)
     }
 }
 
@@ -1351,11 +1206,7 @@ impl TypingPause {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::LADDER
-            .iter()
-            .copied()
-            .find(|pause| pause.key() == text)
-            .unwrap_or_default()
+        parse_ladder(&Self::LADDER, text, Self::key)
     }
 
     pub fn duration(self) -> std::time::Duration {
@@ -1368,16 +1219,7 @@ impl TypingPause {
     }
 
     fn step(self, forwards: bool) -> Self {
-        let index = Self::LADDER
-            .iter()
-            .position(|candidate| *candidate == self)
-            .unwrap_or(0);
-        let len = Self::LADDER.len();
-        Self::LADDER[if forwards {
-            (index + 1) % len
-        } else {
-            (index + len - 1) % len
-        }]
+        step_ladder(&Self::LADDER, self, 0, forwards)
     }
 }
 
@@ -1441,12 +1283,7 @@ pub(super) fn step_port(
         .and_then(|name| ports.iter().position(|port| port == name))
         .map(|index| index + 1)
         .unwrap_or(0);
-    let len = ports.len() + 1;
-    let next = if forwards {
-        (index + 1) % len
-    } else {
-        (index + len - 1) % len
-    };
+    let next = wrap_step(index, ports.len() + 1, forwards);
     (next > 0).then(|| ports[next - 1].clone())
 }
 
@@ -1490,10 +1327,7 @@ impl StickAxis {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|axis| axis.key() == text.trim())
-            .unwrap_or_default()
+        parse_ladder(&Self::ALL, text.trim(), Self::key)
     }
 
     /// The axis as the pad numbers it: 0 to 3, or none for off.
@@ -1524,13 +1358,7 @@ impl StickAxis {
     }
 
     pub fn step(self, forwards: bool) -> Self {
-        let at = Self::ALL.iter().position(|axis| *axis == self).unwrap_or(0);
-        let len = Self::ALL.len();
-        Self::ALL[if forwards {
-            (at + 1) % len
-        } else {
-            (at + len - 1) % len
-        }]
+        step_ladder(&Self::ALL, self, 0, forwards)
     }
 }
 
@@ -1650,20 +1478,11 @@ impl Takeover {
     }
 
     pub fn parse(text: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|mode| mode.key() == text.trim())
-            .unwrap_or_default()
+        parse_ladder(&Self::ALL, text.trim(), Self::key)
     }
 
     pub fn step(self, forwards: bool) -> Self {
-        let at = Self::ALL.iter().position(|mode| *mode == self).unwrap_or(0);
-        let len = Self::ALL.len();
-        Self::ALL[if forwards {
-            (at + 1) % len
-        } else {
-            (at + len - 1) % len
-        }]
+        step_ladder(&Self::ALL, self, 0, forwards)
     }
 }
 
@@ -1763,20 +1582,8 @@ impl FormatSettings {
             }
         });
         let next = match at {
-            Some(index) => {
-                if forwards {
-                    (index + 1) % LADDER.len()
-                } else {
-                    (index + LADDER.len() - 1) % LADDER.len()
-                }
-            }
-            None => {
-                if forwards {
-                    1
-                } else {
-                    0
-                }
-            }
+            Some(index) => wrap_step(index, LADDER.len(), forwards),
+            None => usize::from(forwards),
         };
         self.options.use_tabs = LADDER[next].0;
         if !LADDER[next].0 {
@@ -1802,33 +1609,21 @@ impl FormatSettings {
     }
 
     pub fn step_chain_style(&mut self, forwards: bool) {
-        use rustel_runtime::ChainStyle;
-        let ladder = ChainStyle::ALL;
-        let at = ladder
-            .iter()
-            .position(|&s| s == self.options.chain_style)
-            .unwrap_or(0);
-        let next = if forwards {
-            (at + 1) % ladder.len()
-        } else {
-            (at + ladder.len() - 1) % ladder.len()
-        };
-        self.options.chain_style = ladder[next];
+        self.options.chain_style = step_ladder(
+            &rustel_runtime::ChainStyle::ALL,
+            self.options.chain_style,
+            0,
+            forwards,
+        );
     }
 
     pub fn step_lane_spacing(&mut self, forwards: bool) {
-        use rustel_runtime::LaneSpacing;
-        let ladder = LaneSpacing::ALL;
-        let at = ladder
-            .iter()
-            .position(|&s| s == self.options.blank_lines_between_lanes)
-            .unwrap_or(0);
-        let next = if forwards {
-            (at + 1) % ladder.len()
-        } else {
-            (at + ladder.len() - 1) % ladder.len()
-        };
-        self.options.blank_lines_between_lanes = ladder[next];
+        self.options.blank_lines_between_lanes = step_ladder(
+            &rustel_runtime::LaneSpacing::ALL,
+            self.options.blank_lines_between_lanes,
+            0,
+            forwards,
+        );
     }
 }
 
@@ -2371,17 +2166,7 @@ fn step_limiter_character(
     current: rustel_audio::LimiterCharacter,
     forwards: bool,
 ) -> rustel_audio::LimiterCharacter {
-    let ladder = rustel_audio::LimiterCharacter::ALL;
-    let at = ladder
-        .iter()
-        .position(|candidate| *candidate == current)
-        .unwrap_or(0);
-    let next = if forwards {
-        (at + 1) % ladder.len()
-    } else {
-        (at + ladder.len() - 1) % ladder.len()
-    };
-    ladder[next]
+    step_ladder(&rustel_audio::LimiterCharacter::ALL, current, 0, forwards)
 }
 
 /// One press of the arrows, on a percentage row: the opacities, all of
@@ -2589,12 +2374,7 @@ fn step_terminal_profile(current: Option<&str>, forwards: bool) -> Option<String
                 .position(|name| name.eq_ignore_ascii_case(current))
         })
         .map_or(0, |at| at + 1);
-    let len = profiles.len() + 1;
-    let next = if forwards {
-        (at + 1) % len
-    } else {
-        (at + len - 1) % len
-    };
+    let next = wrap_step(at, profiles.len() + 1, forwards);
     next.checked_sub(1).map(|at| profiles[at].to_owned())
 }
 
@@ -4667,6 +4447,48 @@ pub struct SettingsSheetView<'a> {
     pub theme: &'a Theme,
 }
 
+#[cfg(test)]
+impl<'a> SettingsSheetView<'a> {
+    fn test_default(
+        sheet: SettingsSheet,
+        settings: &'a UiSettings,
+        features: &'a TerminalFeatures,
+        theme: &'a Theme,
+    ) -> Self {
+        Self {
+            sheet,
+            settings,
+            features,
+            tier: settings.rendering.resolve(features),
+            registry: rustel_runtime::capability_registry(),
+            build_features: &[],
+            device: None,
+            pressure: None,
+            max_polyphony_override: None,
+            #[cfg(feature = "hydra")]
+            hydra_webcam: None,
+            prebakes: [PrebakeRow::default(); 2],
+            sets_folder: String::new(),
+            recordings_folder: String::new(),
+            set_limiter: None,
+            sample_cache: String::new(),
+            precache: None,
+            sources: Vec::new(),
+            mappings: Default::default(),
+            bindings: Vec::new(),
+            permissions: Vec::new(),
+            #[cfg(feature = "vst")]
+            vst: VstPage::default(),
+            capabilities: if features.keyboard {
+                KeyboardCapabilities::enhanced()
+            } else {
+                KeyboardCapabilities::legacy()
+            },
+            theme,
+        }
+    }
+}
+
 impl SettingsSheetView<'_> {
     /// The shortest sheet worth drawing: a few rows of switches, the
     /// chrome around them, and the footer hint that says how to work it.
@@ -5982,6 +5804,16 @@ mod tests {
         );
     }
 
+    fn buffer_lines(buffer: &Buffer, area: Rect) -> Vec<String> {
+        (0..area.height)
+            .map(|y| {
+                (area.x..area.right())
+                    .map(|x| buffer.cell((x, y)).unwrap().symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
     fn sheet_text(
         sheet: SettingsSheet,
         settings: &UiSettings,
@@ -5989,14 +5821,7 @@ mod tests {
         area: Rect,
     ) -> String {
         let buffer = render_sheet(sheet, settings, features, area);
-        (0..area.height)
-            .map(|y| {
-                (0..area.width)
-                    .map(|x| buffer.cell((x, y)).unwrap().symbol().to_string())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        buffer_lines(&buffer, area).join("\n")
     }
 
     fn render_sheet(
@@ -6015,37 +5840,11 @@ mod tests {
         area: Rect,
         set_limiter: Option<String>,
     ) -> Buffer {
+        let theme = Theme::default();
         let mut buffer = Buffer::empty(area);
         SettingsSheetView {
-            sheet,
-            settings,
-            features,
-            tier: settings.rendering.resolve(features),
-            registry: rustel_runtime::capability_registry(),
-            build_features: &[],
-            device: None,
-            pressure: None,
-            max_polyphony_override: None,
-            capabilities: if features.keyboard {
-                KeyboardCapabilities::enhanced()
-            } else {
-                KeyboardCapabilities::legacy()
-            },
-            #[cfg(feature = "hydra")]
-            hydra_webcam: None,
-            prebakes: [PrebakeRow::default(); 2],
-            sets_folder: String::new(),
-            recordings_folder: String::new(),
             set_limiter,
-            theme: &Theme::default(),
-            sample_cache: String::new(),
-            precache: None,
-            sources: Vec::new(),
-            mappings: Default::default(),
-            bindings: Vec::new(),
-            permissions: Vec::new(),
-            #[cfg(feature = "vst")]
-            vst: VstPage::default(),
+            ..SettingsSheetView::test_default(sheet, settings, features, &theme)
         }
         .render(area, &mut buffer);
         buffer
@@ -6919,12 +6718,12 @@ mod tests {
         assert_eq!(Row::HydraWebcam.label(), "Hydra webcam");
     }
 
-    /// Enter on the row must never be the key that turns a camera on: the
-    /// point of a preview is that the picture comes first and the switch
-    /// waits for a second, knowing press.
+    /// Enter is the look, never the yes: the first press opens a preview
+    /// without turning the camera on, a second press puts the picture away,
+    /// and Esc closes the preview without closing the sheet underneath it.
     #[cfg(feature = "hydra")]
     #[test]
-    fn enter_on_the_webcam_row_opens_a_preview_and_leaves_the_switch_off() {
+    fn a_second_enter_puts_the_picture_away_and_leaves_the_choice_alone() {
         let mut settings = UiSettings::default();
         let mut sheet = SettingsSheet {
             page: SettingsPage::Appearance,
@@ -6939,24 +6738,6 @@ mod tests {
             SettingsAction::OpenWebcamPreview
         );
         assert!(!settings.hydra_webcam, "browsing here must not enable it");
-        assert!(sheet.webcam_preview_open());
-    }
-
-    /// Enter is the look, never the yes: a second press puts the picture
-    /// away and the choice is left exactly where the arrows left it.
-    #[cfg(feature = "hydra")]
-    #[test]
-    fn a_second_enter_puts_the_picture_away_and_leaves_the_choice_alone() {
-        let mut settings = UiSettings::default();
-        let mut sheet = SettingsSheet {
-            page: SettingsPage::Appearance,
-            selected: APPEARANCE_ROWS
-                .iter()
-                .position(|row| *row == Row::HydraWebcam)
-                .expect("webcam row"),
-            ..SettingsSheet::default()
-        };
-        sheet.key(KeyCode::Enter, &mut settings, &TerminalFeatures::default());
         assert!(sheet.webcam_preview_open(), "the first Enter looks");
         assert_eq!(
             sheet.key(KeyCode::Enter, &mut settings, &TerminalFeatures::default()),
@@ -7054,42 +6835,16 @@ mod tests {
         };
         let render =
             |sheet: SettingsSheet, precache: Option<PrecacheProgress>, sources: &[SourceRow]| {
+                let theme = Theme::default();
                 let mut buffer = Buffer::empty(area);
                 SettingsSheetView {
-                    sheet,
-                    settings: &settings,
-                    features: &features,
-                    tier: settings.rendering.resolve(&features),
-                    registry: rustel_runtime::capability_registry(),
-                    build_features: &[],
-                    device: None,
-                    pressure: None,
-                    max_polyphony_override: None,
                     capabilities: KeyboardCapabilities::enhanced(),
-                    #[cfg(feature = "hydra")]
-                    hydra_webcam: None,
-                    prebakes: [PrebakeRow::default(); 2],
-                    sets_folder: String::new(),
-                    recordings_folder: String::new(),
-                    set_limiter: None,
-                    theme: &Theme::default(),
-                    sample_cache: String::new(),
                     precache,
                     sources: sources.to_vec(),
-                    mappings: Default::default(),
-                    bindings: Vec::new(),
-                    permissions: Vec::new(),
-                    #[cfg(feature = "vst")]
-                    vst: VstPage::default(),
+                    ..SettingsSheetView::test_default(sheet, &settings, &features, &theme)
                 }
                 .render(area, &mut buffer);
-                (0..area.height)
-                    .map(|y| {
-                        (0..area.width)
-                            .map(|x| buffer.cell((x, y)).unwrap().symbol().to_string())
-                            .collect::<String>()
-                    })
-                    .collect::<Vec<_>>()
+                buffer_lines(&buffer, area)
             };
         let default_sources = [
             imported.clone(),
@@ -7313,47 +7068,20 @@ mod tests {
             ..SettingsSheet::default()
         };
         sources.selected = 0;
+        let theme = Theme::default();
         let mut buffer = Buffer::empty(area);
         SettingsSheetView {
-            sheet: sources,
-            settings: &settings,
-            features: &features,
-            tier: settings.rendering.resolve(&features),
-            registry: rustel_runtime::capability_registry(),
-            build_features: &[],
-            device: None,
-            pressure: None,
-            max_polyphony_override: None,
             capabilities: KeyboardCapabilities::enhanced(),
-            #[cfg(feature = "hydra")]
-            hydra_webcam: None,
-            prebakes: [PrebakeRow::default(); 2],
-            sets_folder: String::new(),
-            recordings_folder: String::new(),
-            set_limiter: None,
-            theme: &Theme::default(),
-            sample_cache: String::new(),
             precache: Some(PrecacheProgress {
                 kind: PrecacheKind::Library,
                 total: 4_000,
                 left: 3_000,
                 loading: Some("kick.wav".to_owned()),
             }),
-            sources: Vec::new(),
-            mappings: Default::default(),
-            bindings: Vec::new(),
-            permissions: Vec::new(),
-            #[cfg(feature = "vst")]
-            vst: VstPage::default(),
+            ..SettingsSheetView::test_default(sources, &settings, &features, &theme)
         }
         .render(area, &mut buffer);
-        let lines = (0..area.height)
-            .map(|y| {
-                (0..area.width)
-                    .map(|x| buffer.cell((x, y)).unwrap().symbol().to_string())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>();
+        let lines = buffer_lines(&buffer, area);
         let fetch = lines
             .iter()
             .find(|line| line.contains("fetch imports"))
@@ -7878,35 +7606,20 @@ mod tests {
         let render = |status| {
             let mut buffer = Buffer::empty(area);
             SettingsSheetView {
-                sheet: SettingsSheet {
-                    page: SettingsPage::Appearance,
-                    selected,
-                    webcam_preview: true,
-                    ..SettingsSheet::default()
-                },
-                settings: &settings,
-                features: &features,
                 tier: Tier::Cells,
-                registry: rustel_runtime::capability_registry(),
-                build_features: &[],
-                device: None,
-                pressure: None,
-                max_polyphony_override: None,
                 hydra_webcam: Some(status),
-                prebakes: [PrebakeRow::default(); 2],
-                sets_folder: String::new(),
-                recordings_folder: String::new(),
-                set_limiter: None,
-                sample_cache: String::new(),
-                precache: None,
-                sources: Vec::new(),
-                mappings: Default::default(),
-                bindings: Vec::new(),
-                permissions: Vec::new(),
-                #[cfg(feature = "vst")]
-                vst: VstPage::default(),
                 capabilities: KeyboardCapabilities::legacy(),
-                theme: &theme,
+                ..SettingsSheetView::test_default(
+                    SettingsSheet {
+                        page: SettingsPage::Appearance,
+                        selected,
+                        webcam_preview: true,
+                        ..SettingsSheet::default()
+                    },
+                    &settings,
+                    &features,
+                    &theme,
+                )
             }
             .render(area, &mut buffer);
             buffer
@@ -8333,34 +8046,20 @@ mod tests {
         let mut pressure = EnginePressureSnapshot::default();
         pressure.device.callback_allocations = 3;
         let mut view = SettingsSheetView {
-            prebakes: [PrebakeRow::default(); 2],
-            sets_folder: String::new(),
-            recordings_folder: String::new(),
-            set_limiter: None,
-            sample_cache: String::new(),
-            precache: None,
-            sources: Vec::new(),
-            mappings: Default::default(),
-            bindings: Vec::new(),
-            permissions: Vec::new(),
-            #[cfg(feature = "vst")]
-            vst: VstPage::default(),
-            sheet: SettingsSheet {
-                page: SettingsPage::About,
-                ..SettingsSheet::default()
-            },
-            settings: &settings,
-            features: &features,
             tier: Tier::Cells,
-            registry: rustel_runtime::capability_registry(),
             build_features: &["device-audio", "studio"],
             device: Some(&device),
             pressure: Some(&pressure),
-            max_polyphony_override: None,
             capabilities: KeyboardCapabilities::legacy(),
-            #[cfg(feature = "hydra")]
-            hydra_webcam: None,
-            theme: &theme,
+            ..SettingsSheetView::test_default(
+                SettingsSheet {
+                    page: SettingsPage::About,
+                    ..SettingsSheet::default()
+                },
+                &settings,
+                &features,
+                &theme,
+            )
         };
 
         // The live device overrides the configured Auto fallback. Stopping
@@ -8524,7 +8223,6 @@ mod tests {
         let settings = UiSettings::default();
         let features = TerminalFeatures::default();
         let theme = Theme::built_in_default();
-        let registry = rustel_runtime::capability_registry();
         let mut mappings: [SlotView; MAPPING_SLOTS] = Default::default();
         mappings[0] = SlotView {
             chip: "cc74·2".into(),
@@ -8541,41 +8239,13 @@ mod tests {
         let area = Rect::new(0, 0, 120, 34);
         let mut buffer = Buffer::empty(area);
         SettingsSheetView {
-            sheet,
-            settings: &settings,
-            features: &features,
             tier: Tier::Fine,
-            registry,
-            build_features: &[],
-            device: None,
-            pressure: None,
-            max_polyphony_override: None,
-            #[cfg(feature = "hydra")]
-            hydra_webcam: None,
-            prebakes: [PrebakeRow::default(), PrebakeRow::default()],
-            sets_folder: String::new(),
-            recordings_folder: String::new(),
-            set_limiter: None,
-            sample_cache: String::new(),
-            precache: None,
-            sources: Vec::new(),
             mappings,
-            bindings: Vec::new(),
-            permissions: Vec::new(),
-            #[cfg(feature = "vst")]
-            vst: VstPage::default(),
             capabilities: KeyboardCapabilities::legacy(),
-            theme: &theme,
+            ..SettingsSheetView::test_default(sheet, &settings, &features, &theme)
         }
         .render(area, &mut buffer);
-        let text = (0..area.height)
-            .map(|y| {
-                (area.x..area.right())
-                    .map(|x| buffer.cell((x, y)).unwrap().symbol().to_owned())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = buffer_lines(&buffer, area).join("\n");
         assert!(text.contains(" sliders "), "the page has a tab: {text}");
         assert!(text.contains("cc74·2 → lpf"), "{text}");
         assert!(text.contains("move a control…"), "{text}");
@@ -8644,40 +8314,12 @@ mod tests {
         let frame = Rect::new(0, 0, 120, 32);
         let mut buffer = Buffer::empty(frame);
         SettingsSheetView {
-            sheet,
-            settings: &settings,
-            features: &features,
-            tier: settings.rendering.resolve(&features),
-            registry: rustel_runtime::capability_registry(),
-            build_features: &[],
-            device: None,
-            pressure: None,
-            max_polyphony_override: None,
             capabilities: KeyboardCapabilities::legacy(),
-            #[cfg(feature = "hydra")]
-            hydra_webcam: None,
-            prebakes: [PrebakeRow::default(); 2],
-            sets_folder: String::new(),
-            recordings_folder: String::new(),
-            set_limiter: None,
-            theme: &theme,
-            sample_cache: String::new(),
-            precache: None,
-            sources: Vec::new(),
-            mappings: Default::default(),
-            bindings: Vec::new(),
-            permissions: Vec::new(),
             vst: vst.clone(),
+            ..SettingsSheetView::test_default(sheet, &settings, &features, &theme)
         }
         .render(frame, &mut buffer);
-        let text = (0..frame.height)
-            .map(|y| {
-                (0..frame.width)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = buffer_lines(&buffer, frame).join("\n");
         assert!(text.contains("scanned plugins"), "{text}");
         assert!(text.contains("preset folders"), "{text}");
         assert!(
@@ -8722,40 +8364,12 @@ mod tests {
         );
         let mut buffer = Buffer::empty(frame);
         SettingsSheetView {
-            sheet,
-            settings: &settings,
-            features: &features,
-            tier: settings.rendering.resolve(&features),
-            registry: rustel_runtime::capability_registry(),
-            build_features: &[],
-            device: None,
-            pressure: None,
-            max_polyphony_override: None,
             capabilities: KeyboardCapabilities::legacy(),
-            #[cfg(feature = "hydra")]
-            hydra_webcam: None,
-            prebakes: [PrebakeRow::default(); 2],
-            sets_folder: String::new(),
-            recordings_folder: String::new(),
-            set_limiter: None,
-            theme: &theme,
-            sample_cache: String::new(),
-            precache: None,
-            sources: Vec::new(),
-            mappings: Default::default(),
-            bindings: Vec::new(),
-            permissions: Vec::new(),
             vst,
+            ..SettingsSheetView::test_default(sheet, &settings, &features, &theme)
         }
         .render(frame, &mut buffer);
-        let text = (0..frame.height)
-            .map(|y| {
-                (0..frame.width)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = buffer_lines(&buffer, frame).join("\n");
         assert!(
             text.contains("Enter lists the presets · Space turns audio thread only on or off"),
             "{text}"

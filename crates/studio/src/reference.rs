@@ -800,6 +800,39 @@ pub struct ReferenceView<'a> {
     pub preview_progress: Option<f32>,
 }
 
+#[cfg(test)]
+impl<'a> ReferenceView<'a> {
+    fn test_default(reference: &'a Reference, panel: &'a ReferencePanel, theme: &'a Theme) -> Self {
+        static KEYBINDS: std::sync::OnceLock<super::keybinds::Keybinds> =
+            std::sync::OnceLock::new();
+        Self {
+            keybinds: KEYBINDS.get_or_init(super::keybinds::Keybinds::default),
+            reference,
+            panel,
+            theme,
+            focused: true,
+            vim: false,
+            anchored: false,
+            pulse: None,
+            sounding_note: None,
+            picture: false,
+            refused: None,
+            loading: None,
+            caching: 0,
+            importing: 0,
+            library_loading: false,
+            #[cfg(feature = "hydra")]
+            playing: None,
+            #[cfg(feature = "hydra")]
+            preview_note: None,
+            #[cfg(feature = "hydra")]
+            preview_row: None,
+            #[cfg(feature = "hydra")]
+            preview_progress: None,
+        }
+    }
+}
+
 /// A live drag selection in one of the column's read-only text blocks.
 ///
 /// The tag records what was on screen when the drag was made. Paint and copy
@@ -1999,10 +2032,8 @@ mod tests {
 
         #[test]
         fn the_entry_body_the_pane_draws_is_the_text_it_copies() {
-            // The prior art for pane selection kept a second, differently shaped
-            // line list and put its band two rows from the text it copied. One
-            // producer for both is the fix, and this is the regression test: at
-            // every scroll, each drawn row is the body line the producer says.
+            // Paint and copy share one body producer: at every scroll, each
+            // drawn row matches the body line the producer returns.
             let reference = Reference::load(engine_knows());
             let index = *reference.by_name.get("lpf").expect("lpf");
             let entry = reference.entry(index).expect("entry");
@@ -2023,32 +2054,8 @@ mod tests {
                     from_browse: false,
                 };
                 let mut buffer = Buffer::empty(area);
-                ReferenceView {
-                    keybinds: &crate::keybinds::Keybinds::default(),
-                    focused: true,
-                    vim: false,
-                    anchored: false,
-                    pulse: None,
-                    sounding_note: None,
-                    loading: None,
-                    caching: 0,
-                    importing: 0,
-                    library_loading: false,
-                    #[cfg(feature = "hydra")]
-                    playing: None,
-                    #[cfg(feature = "hydra")]
-                    preview_note: None,
-                    #[cfg(feature = "hydra")]
-                    preview_progress: None,
-                    #[cfg(feature = "hydra")]
-                    preview_row: None,
-                    picture: false,
-                    refused: None,
-                    reference: &reference,
-                    panel: &panel,
-                    theme: &Theme::built_in_default(),
-                }
-                .render(area, &mut buffer);
+                let theme = Theme::built_in_default();
+                ReferenceView::test_default(&reference, &panel, &theme).render(area, &mut buffer);
 
                 for row in 0..body.height {
                     let line = &lines[usize::from(scroll + row)];
@@ -2187,32 +2194,7 @@ mod tests {
             let mut plain = Buffer::empty(area);
             let mut banded = Buffer::empty(area);
             let view = |panel: &ReferencePanel, buffer: &mut Buffer| {
-                ReferenceView {
-                    keybinds: &crate::keybinds::Keybinds::default(),
-                    focused: true,
-                    vim: false,
-                    anchored: false,
-                    pulse: None,
-                    sounding_note: None,
-                    loading: None,
-                    caching: 0,
-                    importing: 0,
-                    library_loading: false,
-                    #[cfg(feature = "hydra")]
-                    playing: None,
-                    #[cfg(feature = "hydra")]
-                    preview_note: None,
-                    #[cfg(feature = "hydra")]
-                    preview_progress: None,
-                    #[cfg(feature = "hydra")]
-                    preview_row: None,
-                    picture: false,
-                    refused: None,
-                    reference: &reference,
-                    panel,
-                    theme: &theme,
-                }
-                .render(area, buffer);
+                ReferenceView::test_default(&reference, panel, &theme).render(area, buffer);
             };
             let bare = ReferencePanel::open(&reference, index);
             view(&bare, &mut plain);
@@ -2265,87 +2247,27 @@ mod tests {
             for size in [(12, 4), (40, 20), (70, 40)] {
                 let area = Rect::new(0, 0, size.0, size.1);
                 let mut buffer = Buffer::empty(area);
-                ReferenceView {
-                    keybinds: &crate::keybinds::Keybinds::default(),
-                    focused: true,
-                    vim: false,
-                    anchored: false,
-                    pulse: None,
-                    sounding_note: None,
-                    loading: None,
-                    caching: 0,
-                    importing: 0,
-                    library_loading: false,
-                    #[cfg(feature = "hydra")]
-                    playing: None,
-                    #[cfg(feature = "hydra")]
-                    preview_note: None,
-                    #[cfg(feature = "hydra")]
-                    preview_progress: None,
-                    #[cfg(feature = "hydra")]
-                    preview_row: None,
-                    picture: false,
-                    refused: None,
-                    reference: &reference,
-                    panel: &ReferencePanel::browse(&reference),
-                    theme: &theme,
-                }
+                ReferenceView::test_default(
+                    &reference,
+                    &ReferencePanel::browse(&reference),
+                    &theme,
+                )
                 .render(area, &mut buffer);
                 let mut buffer = Buffer::empty(area);
-                ReferenceView {
-                    keybinds: &crate::keybinds::Keybinds::default(),
-                    focused: true,
-                    vim: false,
-                    anchored: false,
-                    pulse: None,
-                    sounding_note: None,
-                    loading: None,
-                    caching: 0,
-                    importing: 0,
-                    library_loading: false,
-                    #[cfg(feature = "hydra")]
-                    playing: None,
-                    #[cfg(feature = "hydra")]
-                    preview_note: None,
-                    #[cfg(feature = "hydra")]
-                    preview_progress: None,
-                    #[cfg(feature = "hydra")]
-                    preview_row: None,
-                    picture: false,
-                    refused: None,
-                    reference: &reference,
-                    panel: &ReferencePanel::open(&reference, reference.lookup("lpf").unwrap()),
-                    theme: &theme,
-                }
+                ReferenceView::test_default(
+                    &reference,
+                    &ReferencePanel::open(&reference, reference.lookup("lpf").unwrap()),
+                    &theme,
+                )
                 .render(area, &mut buffer);
             }
             let area = Rect::new(0, 0, 60, 30);
             let mut buffer = Buffer::empty(area);
-            ReferenceView {
-                keybinds: &crate::keybinds::Keybinds::default(),
-                focused: true,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
-                loading: None,
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                picture: false,
-                refused: None,
-                reference: &reference,
-                panel: &ReferencePanel::open(&reference, reference.lookup("lpf").unwrap()),
-                theme: &theme,
-            }
+            ReferenceView::test_default(
+                &reference,
+                &ReferencePanel::open(&reference, reference.lookup("lpf").unwrap()),
+                &theme,
+            )
             .render(area, &mut buffer);
             let text = buffer
                 .content
@@ -2365,32 +2287,7 @@ mod tests {
             let theme = Theme::built_in_default();
             let area = Rect::new(0, 0, 40, 12);
             let mut buffer = Buffer::empty(area);
-            ReferenceView {
-                keybinds: &crate::keybinds::Keybinds::default(),
-                panel: &panel,
-                reference: &reference,
-                theme: &theme,
-                focused: true,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
-                loading: None,
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                picture: false,
-                refused: None,
-            }
-            .render(area, &mut buffer);
+            ReferenceView::test_default(&reference, &panel, &theme).render(area, &mut buffer);
             let cyan = super::super::super::theme::parse_color("cyan").expect("cyan");
             let row = (0..area.height)
                 .find(|y| {
@@ -2834,29 +2731,8 @@ mod tests {
             let draw = |panel: &ReferencePanel| {
                 let mut buffer = Buffer::empty(area);
                 ReferenceView {
-                    keybinds: &crate::keybinds::Keybinds::default(),
-                    focused: true,
-                    vim: false,
-                    anchored: false,
                     pulse: Some(pulse),
-                    sounding_note: None,
-                    loading: None,
-                    caching: 0,
-                    importing: 0,
-                    library_loading: false,
-                    #[cfg(feature = "hydra")]
-                    playing: None,
-                    #[cfg(feature = "hydra")]
-                    preview_note: None,
-                    #[cfg(feature = "hydra")]
-                    preview_progress: None,
-                    #[cfg(feature = "hydra")]
-                    preview_row: None,
-                    picture: false,
-                    refused: None,
-                    reference: &reference,
-                    panel,
-                    theme: &theme,
+                    ..ReferenceView::test_default(&reference, panel, &theme)
                 }
                 .render(area, &mut buffer);
                 buffer
@@ -2943,32 +2819,7 @@ mod tests {
             );
 
             let mut buffer = Buffer::empty(area);
-            ReferenceView {
-                keybinds: &crate::keybinds::Keybinds::default(),
-                focused: true,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
-                loading: None,
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                picture: false,
-                refused: None,
-                reference: &reference,
-                panel: &chords,
-                theme: &theme,
-            }
-            .render(area, &mut buffer);
+            ReferenceView::test_default(&reference, &chords, &theme).render(area, &mut buffer);
 
             let blacks = row_text(&buffer, geometry.list.bottom());
             let stems = row_text(&buffer, geometry.list.bottom() + 1);
@@ -3047,29 +2898,8 @@ mod tests {
                         // detail rows, never drawing into the pulse/footer.
                         let mut buffer = Buffer::empty(area);
                         ReferenceView {
-                            keybinds: &crate::keybinds::Keybinds::default(),
-                            focused: true,
-                            vim: false,
-                            anchored: false,
                             pulse: Some(pulse),
-                            sounding_note: None,
-                            loading: None,
-                            caching: 0,
-                            importing: 0,
-                            library_loading: false,
-                            #[cfg(feature = "hydra")]
-                            playing: None,
-                            #[cfg(feature = "hydra")]
-                            preview_note: None,
-                            #[cfg(feature = "hydra")]
-                            preview_progress: None,
-                            #[cfg(feature = "hydra")]
-                            preview_row: None,
-                            picture: false,
-                            refused: None,
-                            reference: &reference,
-                            panel: &panel,
-                            theme: &theme,
+                            ..ReferenceView::test_default(&reference, &panel, &theme)
                         }
                         .render(area, &mut buffer);
                     }
@@ -3924,30 +3754,10 @@ mod tests {
             let panel = ReferencePanel::samples(&reference, vec![scored(name, 1)]);
             let area = Rect::new(0, 0, 50, 24);
             let mut buffer = Buffer::empty(area);
+            let theme = Theme::built_in_default();
             ReferenceView {
-                keybinds: &crate::keybinds::Keybinds::default(),
-                focused: true,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
                 loading: Some(format!("{name}:0")),
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                picture: false,
-                refused: None,
-                reference: &reference,
-                panel: &panel,
-                theme: &Theme::built_in_default(),
+                ..ReferenceView::test_default(&reference, &panel, &theme)
             }
             .render(area, &mut buffer);
             let rows: Vec<String> = (0..area.height)
@@ -3975,32 +3785,8 @@ mod tests {
             assert!(panel.geometry(inner).list.height > 0, "a list to draw");
 
             let mut buffer = Buffer::empty(area);
-            ReferenceView {
-                keybinds: &crate::keybinds::Keybinds::default(),
-                focused: true,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
-                loading: None,
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                picture: false,
-                refused: None,
-                reference: &reference,
-                panel: &panel,
-                theme: &Theme::built_in_default(),
-            }
-            .render(area, &mut buffer);
+            let theme = Theme::built_in_default();
+            ReferenceView::test_default(&reference, &panel, &theme).render(area, &mut buffer);
             let rows: Vec<String> = (0..area.height)
                 .map(|y| (0..area.width).map(|x| buffer[(x, y)].symbol()).collect())
                 .collect();
@@ -4033,32 +3819,8 @@ mod tests {
 
             let area = Rect::new(0, 0, 50, 18);
             let mut buffer = Buffer::empty(area);
-            ReferenceView {
-                keybinds: &crate::keybinds::Keybinds::default(),
-                reference: &reference,
-                panel: &panel,
-                theme: &Theme::built_in_default(),
-                focused: true,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
-                loading: None,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                picture: false,
-                refused: None,
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-            }
-            .render(area, &mut buffer);
+            let theme = Theme::built_in_default();
+            ReferenceView::test_default(&reference, &panel, &theme).render(area, &mut buffer);
             let text = buffer
                 .content
                 .iter()
@@ -4120,29 +3882,9 @@ mod tests {
                 let panel = ReferencePanel::samples(&reference, sounds);
                 let mut buffer = Buffer::empty(area);
                 ReferenceView {
-                    keybinds: &crate::keybinds::Keybinds::default(),
-                    reference: &reference,
-                    panel: &panel,
-                    theme: &theme,
-                    focused: true,
-                    vim: false,
-                    anchored: false,
-                    pulse: None,
-                    sounding_note: None,
-                    picture: false,
-                    refused: None,
-                    loading: None,
-                    caching: 0,
                     importing,
                     library_loading,
-                    #[cfg(feature = "hydra")]
-                    playing: None,
-                    #[cfg(feature = "hydra")]
-                    preview_note: None,
-                    #[cfg(feature = "hydra")]
-                    preview_progress: None,
-                    #[cfg(feature = "hydra")]
-                    preview_row: None,
+                    ..ReferenceView::test_default(&reference, &panel, &theme)
                 }
                 .render(area, &mut buffer);
                 let inner = inner_area(area);
@@ -4539,32 +4281,7 @@ mod tests {
             let mut buffer = Buffer::empty(area);
             let mut drawn = ReferencePanel::samples(&reference, sounds);
             drawn.expand();
-            ReferenceView {
-                keybinds: &crate::keybinds::Keybinds::default(),
-                focused: true,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
-                loading: None,
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                picture: false,
-                refused: None,
-                reference: &reference,
-                panel: &drawn,
-                theme: &theme,
-            }
-            .render(area, &mut buffer);
+            ReferenceView::test_default(&reference, &drawn, &theme).render(area, &mut buffer);
             let text = buffer
                 .content
                 .iter()
@@ -4597,32 +4314,7 @@ mod tests {
             let theme = Theme::built_in_default();
             let area = Rect::new(0, 0, 50, 12);
             let mut buffer = Buffer::empty(area);
-            ReferenceView {
-                keybinds: &crate::keybinds::Keybinds::default(),
-                focused: true,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
-                loading: None,
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                picture: false,
-                refused: None,
-                reference: &reference,
-                panel: &drawn,
-                theme: &theme,
-            }
-            .render(area, &mut buffer);
+            ReferenceView::test_default(&reference, &drawn, &theme).render(area, &mut buffer);
             let text = buffer
                 .content
                 .iter()
@@ -5131,32 +4823,8 @@ mod tests {
             let panel = ReferencePanel::browse_in(&reference, "_", ReferenceScope::Pattern);
             let area = Rect::new(0, 0, 80, 26);
             let mut buffer = Buffer::empty(area);
-            ReferenceView {
-                keybinds: &crate::keybinds::Keybinds::default(),
-                reference: &reference,
-                panel: &panel,
-                theme: &Theme::built_in_default(),
-                focused: true,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
-                loading: None,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                picture: false,
-                refused: None,
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-            }
-            .render(area, &mut buffer);
+            let theme = Theme::built_in_default();
+            ReferenceView::test_default(&reference, &panel, &theme).render(area, &mut buffer);
             let text = buffer
                 .content
                 .iter()
@@ -5509,27 +5177,8 @@ mod tests {
             let render = |theme: &Theme, marks: &[super::super::super::visuals::SourceMark]| {
                 let mut buffer = Buffer::empty(area);
                 ReferenceView {
-                    keybinds: &crate::keybinds::Keybinds::default(),
-                    focused: true,
-                    vim: false,
-                    anchored: false,
-                    pulse: None,
-                    sounding_note: None,
-                    loading: None,
-                    caching: 0,
-                    importing: 0,
-                    library_loading: false,
                     playing: Some((code.as_str(), marks)),
-                    preview_note: None,
-                    #[cfg(feature = "hydra")]
-                    preview_progress: None,
-                    #[cfg(feature = "hydra")]
-                    preview_row: None,
-                    picture: false,
-                    refused: None,
-                    reference: &reference,
-                    panel: &panel,
-                    theme,
+                    ..ReferenceView::test_default(&reference, &panel, theme)
                 }
                 .render(area, &mut buffer);
                 buffer
@@ -5632,25 +5281,9 @@ mod tests {
             let render = |progress: Option<f32>| {
                 let mut buffer = Buffer::empty(area);
                 ReferenceView {
-                    keybinds: &crate::keybinds::Keybinds::default(),
-                    focused: true,
-                    vim: false,
-                    anchored: false,
-                    pulse: None,
-                    sounding_note: None,
-                    loading: None,
-                    caching: 0,
-                    importing: 0,
-                    library_loading: false,
-                    playing: None,
-                    preview_note: None,
                     preview_row: Some(Some(row)),
                     preview_progress: progress,
-                    picture: false,
-                    refused: None,
-                    reference: &reference,
-                    panel: &panel,
-                    theme: &theme,
+                    ..ReferenceView::test_default(&reference, &panel, &theme)
                 }
                 .render(area, &mut buffer);
                 buffer
@@ -5763,25 +5396,8 @@ mod tests {
                 }
                 let mut buffer = Buffer::empty(area);
                 ReferenceView {
-                    keybinds: &crate::keybinds::Keybinds::default(),
-                    focused: true,
-                    vim: false,
-                    anchored: false,
-                    pulse: None,
-                    sounding_note: None,
-                    loading: None,
-                    caching: 0,
-                    importing: 0,
-                    library_loading: false,
-                    playing: None,
-                    preview_note: None,
-                    preview_progress: None,
-                    preview_row: None,
                     picture: true,
-                    refused: None,
-                    reference: &reference,
-                    panel: &panel,
-                    theme: &theme,
+                    ..ReferenceView::test_default(&reference, &panel, &theme)
                 }
                 .render(area, &mut buffer);
                 let layout = panel.snippet_layout(inner_area(area));
@@ -6116,32 +5732,7 @@ mod tests {
             let theme = Theme::built_in_default();
             let area = Rect::new(0, 0, 70, 20);
             let mut buffer = Buffer::empty(area);
-            ReferenceView {
-                keybinds: &crate::keybinds::Keybinds::default(),
-                focused: true,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
-                loading: None,
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                picture: false,
-                refused: None,
-                reference: &reference,
-                panel: &panel,
-                theme: &theme,
-            }
-            .render(area, &mut buffer);
+            ReferenceView::test_default(&reference, &panel, &theme).render(area, &mut buffer);
             let drawn = buffer
                 .content
                 .iter()
@@ -6412,32 +6003,7 @@ mod sketch_tab_tests {
         let theme = Theme::built_in_default();
         let area = Rect::new(0, 0, 80, 14);
         let mut buffer = Buffer::empty(area);
-        ReferenceView {
-            keybinds: &crate::keybinds::Keybinds::default(),
-            focused: true,
-            vim: false,
-            anchored: false,
-            pulse: None,
-            sounding_note: None,
-            loading: None,
-            caching: 0,
-            importing: 0,
-            library_loading: false,
-            #[cfg(feature = "hydra")]
-            playing: None,
-            #[cfg(feature = "hydra")]
-            preview_note: None,
-            #[cfg(feature = "hydra")]
-            preview_progress: None,
-            #[cfg(feature = "hydra")]
-            preview_row: None,
-            picture: false,
-            refused: None,
-            reference: &reference,
-            panel: &panel,
-            theme: &theme,
-        }
-        .render(area, &mut buffer);
+        ReferenceView::test_default(&reference, &panel, &theme).render(area, &mut buffer);
         let rows: Vec<String> = (0..area.height)
             .map(|y| {
                 (0..area.width)
@@ -6491,29 +6057,9 @@ mod tag_discovery_tests {
         let area = Rect::new(0, 0, 90, 24);
         let mut buffer = ratatui::buffer::Buffer::empty(area);
         ReferenceView {
-            keybinds: &crate::keybinds::Keybinds::default(),
-            focused: true,
             vim,
             anchored,
-            pulse: None,
-            sounding_note: None,
-            loading: None,
-            caching: 0,
-            importing: 0,
-            library_loading: false,
-            #[cfg(feature = "hydra")]
-            playing: None,
-            #[cfg(feature = "hydra")]
-            preview_note: None,
-            #[cfg(feature = "hydra")]
-            preview_progress: None,
-            #[cfg(feature = "hydra")]
-            preview_row: None,
-            picture: false,
-            refused: None,
-            reference,
-            panel,
-            theme: &theme,
+            ..ReferenceView::test_default(reference, panel, &theme)
         }
         .render(area, &mut buffer);
         (0..area.height)
@@ -6605,28 +6151,8 @@ mod tag_discovery_tests {
             let mut buffer = Buffer::empty(area);
             ReferenceView {
                 keybinds,
-                reference: &reference,
-                panel: &panel,
-                theme: &theme,
                 focused: false,
-                vim: false,
-                anchored: false,
-                pulse: None,
-                sounding_note: None,
-                picture: false,
-                refused: None,
-                loading: None,
-                caching: 0,
-                importing: 0,
-                library_loading: false,
-                #[cfg(feature = "hydra")]
-                playing: None,
-                #[cfg(feature = "hydra")]
-                preview_note: None,
-                #[cfg(feature = "hydra")]
-                preview_row: None,
-                #[cfg(feature = "hydra")]
-                preview_progress: None,
+                ..ReferenceView::test_default(&reference, &panel, &theme)
             }
             .render(area, &mut buffer);
             buffer

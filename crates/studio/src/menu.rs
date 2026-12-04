@@ -157,12 +157,6 @@ pub fn show_set_label() -> &'static str {
 }
 
 /// The shape of a row, and the live state it draws from.
-///
-/// `Toggle`, `Radio`, `Stepper` and a previewing `Submenu` are unused by the
-/// menus slice 1 builds, and are here because the widget's contract has to be
-/// settled before the surfaces that need them are folded in: a settings row
-/// that steps a value and a theme list that previews on highlight cannot be
-/// bolted onto an activate-only menu afterwards without rewriting it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MenuItemKind {
     Action(MenuAction),
