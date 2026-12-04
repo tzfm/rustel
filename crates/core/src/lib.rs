@@ -84,7 +84,7 @@ pub use locations::Locations;
 pub use print::PrintFormat;
 use rustel_fraction::Fraction;
 pub use sequence::{
-    FastStepSink, FlatBarSpan, FlatBarTableRef, FlatStep, GivenLayer, IndexedLayer,
+    CutFlatStep, FastStepSink, FlatBarSpan, FlatBarTableRef, FlatStep, GivenLayer, IndexedLayer,
     SequenceBuilder, SequenceLayer, SequenceStep, SourceStep, SourcedLayer, StepSource, TickCut,
     TickStep, sequence, sequence_of, sequence_of_cut_ticks, sequence_of_equal_values,
     sequence_of_indexed_slice, sequence_of_indexed_ticks_plain, sequence_of_sourced,

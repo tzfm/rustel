@@ -250,6 +250,24 @@ pub struct FlatBarSpan {
     pub atom_end: u32,
 }
 
+/// One pre-cut cycle-relative step inside a cycle-indexed cut table.
+#[derive(Clone, Copy)]
+pub struct CutFlatStep {
+    pub pbn: u16,
+    pub pen: u16,
+    pub pbd: std::num::NonZeroU16,
+    pub ped: std::num::NonZeroU16,
+    /// Period-relative whole begin numerator (add `shift * wbd` for absolute).
+    pub wbn: i32,
+    /// Period-relative whole end numerator (add `shift * wed` for absolute).
+    pub wen: i32,
+    pub wbd: std::num::NonZeroU16,
+    pub wed: std::num::NonZeroU16,
+    pub value: u16,
+    pub is_cut: bool,
+    pub loc_packed: u32,
+}
+
 /// Borrowed view of a bar-indexed flat step table exposed by a [`StepSource`].
 #[derive(Clone, Copy)]
 pub struct FlatBarTableRef<'a> {
@@ -258,9 +276,17 @@ pub struct FlatBarTableRef<'a> {
     pub sorted: bool,
     pub cut_sorted: bool,
     pub has_crossing_cuts: bool,
+    /// True when every atom denominator is a power of two `<= 256`, enabling
+    /// single-integer `u32` k-way merge keys.
+    pub dyadic_256: bool,
     pub max_value: u16,
     pub bars: &'a [FlatBarSpan],
     pub atoms: &'a [FlatStep],
+    /// Pre-cut cycle-indexed start offsets (`total_cycles + 1`) when
+    /// `has_crossing_cuts` is true and every cut step fits `i32`.
+    pub cut_cycle_starts: &'a [u32],
+    /// Pre-cut, per-cycle-sorted steps indexed by `cut_cycle_starts`.
+    pub cut_atoms: &'a [CutFlatStep],
 }
 
 /// Direct step sink passed to [`StepSource::emit_fast`]: materializes haps

@@ -23,10 +23,10 @@
 
 use crate::{Build, ParseError, Postfix, Span};
 use rustel_core::{
-    FastStepSink, FlatBarSpan, FlatBarTableRef, FlatStep, Locations, Pattern, SequenceBuilder,
-    SequenceLayer, SequenceStep, SourceStep, SourcedLayer, StepSource, TickCut, TickStep, Value,
-    pure, sequence, sequence_of_cut_ticks, sequence_of_indexed_slice, sequence_of_sourced,
-    sequence_of_ticks, silence,
+    CutFlatStep, FastStepSink, FlatBarSpan, FlatBarTableRef, FlatStep, Locations, Pattern,
+    SequenceBuilder, SequenceLayer, SequenceStep, SourceStep, SourcedLayer, StepSource, TickCut,
+    TickStep, Value, pure, sequence, sequence_of_cut_ticks, sequence_of_indexed_slice,
+    sequence_of_sourced, sequence_of_ticks, silence,
 };
 use rustel_fraction::Fraction;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -3332,9 +3332,12 @@ struct FlatBarTable {
     sorted: bool,
     cut_sorted: bool,
     has_crossing_cuts: bool,
+    dyadic_256: bool,
     max_value: u16,
     bars: Box<[FlatBarSpan]>,
     atoms: Box<[FlatStep]>,
+    cut_cycle_starts: Box<[u32]>,
+    cut_atoms: Box<[CutFlatStep]>,
 }
 
 /// One layer of a plan as a [`StepSource`]: a query walks the plan over
@@ -3451,20 +3454,150 @@ impl PlanLayer {
             }
         }
         let mut max_value = 0u16;
+        let mut dyadic_256 = true;
         for s in &atoms {
             if s.value > max_value {
                 max_value = s.value;
             }
+            if dyadic_256 {
+                let bd = s.bd.get();
+                let ed = s.ed.get();
+                if bd > 256 || !bd.is_power_of_two() || ed > 256 || !ed.is_power_of_two() {
+                    dyadic_256 = false;
+                }
+            }
         }
+        let (cut_cycle_starts, cut_atoms) = if has_crossing_cuts
+            && sorted
+            && total <= 4096
+            && u64::from(total)
+                .saturating_mul(16_384)
+                .saturating_add(65_536)
+                < i32::MAX as u64
+            && atoms
+                .iter()
+                .all(|s| s.en > 0 && s.bd.get() <= 16_384 && s.ed.get() <= 16_384)
+        {
+            #[inline]
+            fn cut_step_less(a: &CutFlatStep, b: &CutFlatStep) -> bool {
+                let ab = u32::from(a.pbn) * u32::from(b.pbd.get());
+                let bb = u32::from(b.pbn) * u32::from(a.pbd.get());
+                if ab != bb {
+                    return ab < bb;
+                }
+                let ae = u32::from(a.pen) * u32::from(b.ped.get());
+                let be = u32::from(b.pen) * u32::from(a.ped.get());
+                if ae != be {
+                    return ae < be;
+                }
+                let awb = i64::from(a.wbn) * i64::from(b.wbd.get());
+                let bwb = i64::from(b.wbn) * i64::from(a.wbd.get());
+                if awb != bwb {
+                    return awb < bwb;
+                }
+                i64::from(a.wen) * i64::from(b.wed.get())
+                    < i64::from(b.wen) * i64::from(a.wed.get())
+            }
+            let mut starts = Vec::with_capacity(total as usize + 1);
+            let mut cut = Vec::with_capacity(atoms.len());
+            let mut cursor_cycle = 0u32;
+            for bar in &bars {
+                while cursor_cycle < bar.start_cycle {
+                    starts.push(cut.len() as u32);
+                    cursor_cycle += 1;
+                }
+                let slice = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+                if bar.end_cycle - bar.start_cycle == 1 {
+                    starts.push(cut.len() as u32);
+                    let sc = bar.start_cycle as i32;
+                    for &s in slice {
+                        cut.push(CutFlatStep {
+                            pbn: s.bn,
+                            pen: s.en,
+                            pbd: s.bd,
+                            ped: s.ed,
+                            wbn: sc * i32::from(s.bd.get()) + i32::from(s.bn),
+                            wen: sc * i32::from(s.ed.get()) + i32::from(s.en),
+                            wbd: s.bd,
+                            wed: s.ed,
+                            value: s.value,
+                            is_cut: false,
+                            loc_packed: s.loc_packed,
+                        });
+                    }
+                    cursor_cycle += 1;
+                } else {
+                    let sc = bar.start_cycle as i32;
+                    for c in bar.start_cycle..bar.end_cycle {
+                        let start_idx = cut.len();
+                        starts.push(start_idx as u32);
+                        let rel_c = c - bar.start_cycle;
+                        for &s in slice {
+                            let bd = u32::from(s.bd.get());
+                            let ed = u32::from(s.ed.get());
+                            if u32::from(s.bn) >= (rel_c + 1) * bd || u32::from(s.en) <= rel_c * ed
+                            {
+                                continue;
+                            }
+                            let clip_lo = u32::from(s.bn) < rel_c * bd;
+                            let clip_hi = u32::from(s.en) > (rel_c + 1) * ed;
+                            let (pbn, pbd) = if clip_lo {
+                                (0u16, std::num::NonZeroU16::MIN)
+                            } else {
+                                ((u32::from(s.bn) - rel_c * bd) as u16, s.bd)
+                            };
+                            let (pen, ped) = if clip_hi {
+                                (1u16, std::num::NonZeroU16::MIN)
+                            } else {
+                                ((u32::from(s.en) - rel_c * ed) as u16, s.ed)
+                            };
+                            cut.push(CutFlatStep {
+                                pbn,
+                                pen,
+                                pbd,
+                                ped,
+                                wbn: sc * (bd as i32) + i32::from(s.bn),
+                                wen: sc * (ed as i32) + i32::from(s.en),
+                                wbd: s.bd,
+                                wed: s.ed,
+                                value: s.value,
+                                is_cut: clip_lo || clip_hi,
+                                loc_packed: s.loc_packed,
+                            });
+                        }
+                        for i in (start_idx + 1)..cut.len() {
+                            let key = cut[i];
+                            let mut j = i;
+                            while j > start_idx && cut_step_less(&key, &cut[j - 1]) {
+                                cut[j] = cut[j - 1];
+                                j -= 1;
+                            }
+                            cut[j] = key;
+                        }
+                        cursor_cycle += 1;
+                    }
+                }
+            }
+            while cursor_cycle <= total {
+                starts.push(cut.len() as u32);
+                cursor_cycle += 1;
+            }
+            (starts.into_boxed_slice(), cut.into_boxed_slice())
+        } else {
+            (Box::from([]), Box::from([]))
+        };
         Some(FlatBarTable {
             total_cycles: total,
             equal_bars: steps.equal,
             sorted,
             cut_sorted,
             has_crossing_cuts,
+            dyadic_256,
             max_value,
             bars: bars.into_boxed_slice(),
             atoms: atoms.into_boxed_slice(),
+            cut_cycle_starts,
+            cut_atoms,
         })
     }
 
@@ -3676,9 +3809,12 @@ impl StepSource for PlanLayer {
             sorted: table.sorted,
             cut_sorted: table.cut_sorted,
             has_crossing_cuts: table.has_crossing_cuts,
+            dyadic_256: table.dyadic_256,
             max_value: table.max_value,
             bars: &table.bars,
             atoms: &table.atoms,
+            cut_cycle_starts: &table.cut_cycle_starts,
+            cut_atoms: &table.cut_atoms,
         })
     }
 

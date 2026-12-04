@@ -3550,6 +3550,7 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
         keys_raw: crate::context_keys::RawTrivialKeys,
         layers_ptr: std::ptr::NonNull<crate::sequence::LayersHeader>,
         layer_idx: u16,
+        use_precut: bool,
     }
     #[derive(Clone, Copy)]
     struct MultiCutAtom {
@@ -3573,8 +3574,12 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
         ped: std::num::NonZeroU16,
         cur: u32,
         end: u32,
+        /// Packed `(pb_256 << 13) | (pe_256 << 4) | track` when `all_dyadic_256`.
+        key: u32,
         track: u8,
-        is_multi: bool,
+        /// 0 = flat bar atom (`t.tbl.atoms`), 1 = pre-cut atom (`t.tbl.cut_atoms`), 2 = `multi_buf`.
+        kind: u8,
+        is_cut: bool,
     }
 
     const EMPTY_TBL: FlatBarTableRef<'static> = FlatBarTableRef {
@@ -3583,9 +3588,12 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
         sorted: true,
         cut_sorted: true,
         has_crossing_cuts: false,
+        dyadic_256: true,
         max_value: 0,
         bars: &[],
         atoms: &[],
+        cut_cycle_starts: &[],
+        cut_atoms: &[],
     };
     const DUMMY_PTR: std::ptr::NonNull<crate::sequence::LayersHeader> =
         std::ptr::NonNull::dangling();
@@ -3599,11 +3607,13 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
             keys_raw: None,
             layers_ptr: DUMMY_PTR,
             layer_idx: 0,
+            use_precut: false,
         }
     }; MAX_T];
     let mut nt = 0usize;
     let mut total_haps = 0usize;
     let mut max_multi_atoms_per_cycle = 0usize;
+    let mut all_dyadic_256 = true;
     let mut unique_ptrs: [(std::ptr::NonNull<crate::sequence::LayersHeader>, usize); MAX_T] =
         [(DUMMY_PTR, 0); MAX_T];
     let mut n_unique = 0usize;
@@ -3681,14 +3691,20 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
                 }
                 let mut count_t = 0usize;
                 let mut track_max_multi = 0usize;
-                if tbl.equal_bars || !tbl.has_crossing_cuts {
+                let max_abs_cycle = shift
+                    .unsigned_abs()
+                    .saturating_add(u64::from(tbl.total_cycles));
+                let bounds_safe =
+                    max_abs_cycle.saturating_mul(16_384).saturating_add(65_536) < i32::MAX as u64;
+                let use_precut = !tbl.cut_cycle_starts.is_empty() && cut_cycles && bounds_safe;
+                if use_precut {
+                    let s0 = tbl.cut_cycle_starts[rel_b as usize];
+                    let s1 =
+                        tbl.cut_cycle_starts[(rel_e as usize).min(tbl.cut_cycle_starts.len() - 1)];
+                    count_t = (s1 - s0) as usize;
+                } else if tbl.equal_bars || !tbl.has_crossing_cuts {
                     count_t = (tbl.bars[lb - 1].atom_end - tbl.bars[fb].atom_start) as usize;
                 } else {
-                    let max_abs_cycle = shift
-                        .unsigned_abs()
-                        .saturating_add(u64::from(tbl.total_cycles));
-                    let bounds_safe = max_abs_cycle.saturating_mul(16_384).saturating_add(65_536)
-                        < i32::MAX as u64;
                     for bar in &tbl.bars[fb..lb] {
                         if bar.atom_start == bar.atom_end {
                             continue;
@@ -3726,6 +3742,9 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
                 if count_t == 0 {
                     continue;
                 }
+                if !tbl.dyadic_256 {
+                    all_dyadic_256 = false;
+                }
                 let lptr = own_layers.raw_ptr();
                 let mut found = false;
                 for slot in &mut unique_ptrs[..n_unique] {
@@ -3748,6 +3767,7 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
                     keys_raw: keys.raw_trivial(),
                     layers_ptr: lptr,
                     layer_idx: own_li,
+                    use_precut,
                 };
                 total_haps += count_t;
                 nt += 1;
@@ -3768,12 +3788,34 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
     crate::hap::reserve_haps(out, total_haps);
 
     #[inline(always)]
+    fn dyadic_key(
+        pbn: u16,
+        pbd: std::num::NonZeroU16,
+        pen: u16,
+        ped: std::num::NonZeroU16,
+        track: u8,
+    ) -> u32 {
+        let pb = u32::from(pbn) << (8 - pbd.get().trailing_zeros());
+        let pe = u32::from(pen) << (8 - ped.get().trailing_zeros());
+        (pb << 13) | (pe << 4) | u32::from(track)
+    }
+    #[inline(always)]
     fn atom_whole_parts(
         r: &CycleRun,
         cycle: i64,
+        tracks: &[Track<'_>],
         multi_buf: &[MultiCutAtom],
     ) -> (i64, std::num::NonZeroU16, i64, std::num::NonZeroU16) {
-        if r.is_multi {
+        if r.kind == 1 {
+            let t = &tracks[usize::from(r.track)];
+            let cs = t.tbl.cut_atoms[r.cur as usize];
+            (
+                i64::from(cs.wbn) + t.shift * i64::from(cs.wbd.get()),
+                cs.wbd,
+                i64::from(cs.wen) + t.shift * i64::from(cs.wed.get()),
+                cs.wed,
+            )
+        } else if r.kind == 2 {
             let ma = multi_buf[r.cur as usize];
             (i64::from(ma.wbn), ma.wbd, i64::from(ma.wen), ma.wed)
         } else {
@@ -3805,7 +3847,36 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
         i64::from(a.wen) * i64::from(b.wed.get()) < i64::from(b.wen) * i64::from(a.wed.get())
     }
     #[inline(always)]
-    fn run_less(a: &CycleRun, b: &CycleRun, cycle: i64, multi_buf: &[MultiCutAtom]) -> bool {
+    fn run_less_dyadic(
+        a: &CycleRun,
+        b: &CycleRun,
+        cycle: i64,
+        tracks: &[Track<'_>],
+        multi_buf: &[MultiCutAtom],
+    ) -> bool {
+        if ((a.key ^ b.key) >= 16) || (!a.is_cut && !b.is_cut) {
+            return a.key < b.key;
+        }
+        let (awbn, awbd, awen, awed) = atom_whole_parts(a, cycle, tracks, multi_buf);
+        let (bwbn, bwbd, bwen, bwed) = atom_whole_parts(b, cycle, tracks, multi_buf);
+        let wb_ord = (awbn * i64::from(bwbd.get())).cmp(&(bwbn * i64::from(awbd.get())));
+        if wb_ord != std::cmp::Ordering::Equal {
+            return wb_ord == std::cmp::Ordering::Less;
+        }
+        let we_ord = (awen * i64::from(bwed.get())).cmp(&(bwen * i64::from(awed.get())));
+        if we_ord != std::cmp::Ordering::Equal {
+            return we_ord == std::cmp::Ordering::Less;
+        }
+        a.track < b.track
+    }
+    #[inline(always)]
+    fn run_less_general(
+        a: &CycleRun,
+        b: &CycleRun,
+        cycle: i64,
+        tracks: &[Track<'_>],
+        multi_buf: &[MultiCutAtom],
+    ) -> bool {
         let ab = u32::from(a.pbn) * u32::from(b.pbd.get());
         let bb = u32::from(b.pbn) * u32::from(a.pbd.get());
         if ab != bb {
@@ -3816,9 +3887,9 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
         if ae != be {
             return ae < be;
         }
-        if a.is_multi || b.is_multi {
-            let (awbn, awbd, awen, awed) = atom_whole_parts(a, cycle, multi_buf);
-            let (bwbn, bwbd, bwen, bwed) = atom_whole_parts(b, cycle, multi_buf);
+        if a.is_cut || b.is_cut {
+            let (awbn, awbd, awen, awed) = atom_whole_parts(a, cycle, tracks, multi_buf);
+            let (bwbn, bwbd, bwen, bwed) = atom_whole_parts(b, cycle, tracks, multi_buf);
             let wb_ord = (i128::from(awbn) * i128::from(bwbd.get()))
                 .cmp(&(i128::from(bwbn) * i128::from(awbd.get())));
             if wb_ord != std::cmp::Ordering::Equal {
@@ -3857,6 +3928,52 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
                 Locations::from_packed_copy(loc),
                 ContextKeys::from_raw_trivial(t.keys_raw),
             ));
+        }
+    }
+    #[inline(always)]
+    unsafe fn write_cut_step(
+        t: &Track<'_>,
+        cs: crate::sequence::CutFlatStep,
+        cycle: i64,
+        dst: *mut Hap,
+    ) {
+        let loc = if t.before_p0 == 0 {
+            PackedLocations::from_pair(cs.loc_packed, 0)
+        } else {
+            PackedLocations::from_pair(t.before_p0, cs.loc_packed)
+        };
+        // SAFETY: `t.layers_ptr` was pre-bumped, `t.keys_raw` is trivial, `dst` is reserved.
+        unsafe {
+            let layers = SharedLayers::from_prebumped_raw(t.layers_ptr);
+            let value = Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                layers,
+                t.layer_idx,
+                u32::from(cs.value),
+            ));
+            let loc = Locations::from_packed_copy(loc);
+            let keys = ContextKeys::from_raw_trivial(t.keys_raw);
+            if !cs.is_cut {
+                let bd = NonZeroU32::from(cs.pbd);
+                let ed = NonZeroU32::from(cs.ped);
+                dst.write(Hap::of_whole_parts(
+                    i64::from(cs.pbn) + cycle * i64::from(bd.get()),
+                    bd,
+                    i64::from(cs.pen) + cycle * i64::from(ed.get()),
+                    ed,
+                    value,
+                    loc,
+                    keys,
+                ));
+            } else {
+                let pbn = (i64::from(cs.pbn) + cycle * i64::from(cs.pbd.get())) as i32;
+                let pen = (i64::from(cs.pen) + cycle * i64::from(cs.ped.get())) as i32;
+                let shift32 = t.shift as i32;
+                let wbn = cs.wbn + shift32 * i32::from(cs.wbd.get());
+                let wen = cs.wen + shift32 * i32::from(cs.wed.get());
+                dst.write(Hap::of_cut_small(
+                    pbn, cs.pbd, pen, cs.ped, wbn, cs.wbd, wen, cs.wed, value, loc, keys,
+                ));
+            }
         }
     }
     #[inline(always)]
@@ -3915,8 +4032,10 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
         ped: std::num::NonZeroU16::MIN,
         cur: 0,
         end: 0,
+        key: 0,
         track: 0,
-        is_multi: false,
+        kind: 0,
+        is_cut: false,
     };
     let mut runs = [dummy_run; MAX_T];
     let mut order = [0u8; MAX_T];
@@ -3930,112 +4049,159 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
         for c in sb..se {
             let mut active_k = 0usize;
             let mut multi_len = 0usize;
-            for (ti, t) in tracks.iter_mut().enumerate().take(nt) {
-                let rel_c = (c - t.shift) as u32;
-                let bar = if t.tbl.equal_bars {
-                    let bi = rel_c as usize;
-                    if bi >= t.lb {
+            let mut cycle_has_cuts = false;
+            for ti in 0..nt {
+                let rel_c = (c - tracks[ti].shift) as u32;
+                let cand = if tracks[ti].use_precut {
+                    let starts = tracks[ti].tbl.cut_cycle_starts;
+                    let ci = rel_c as usize;
+                    if ci + 1 >= starts.len() {
                         continue;
                     }
-                    *t.tbl.bars.get_unchecked(bi)
-                } else {
-                    while t.bar_pos < t.lb && t.tbl.bars.get_unchecked(t.bar_pos).end_cycle <= rel_c
-                    {
-                        t.bar_pos += 1;
-                    }
-                    if t.bar_pos >= t.lb {
+                    let s0 = *starts.get_unchecked(ci);
+                    let s1 = *starts.get_unchecked(ci + 1);
+                    if s0 == s1 {
                         continue;
                     }
-                    let b = *t.tbl.bars.get_unchecked(t.bar_pos);
-                    if b.start_cycle > rel_c {
-                        continue;
-                    }
-                    b
-                };
-                if bar.atom_start == bar.atom_end {
-                    continue;
-                }
-                let cand = if bar.end_cycle - bar.start_cycle == 1 {
-                    let s0 = *t.tbl.atoms.get_unchecked(bar.atom_start as usize);
+                    let cs = *tracks[ti].tbl.cut_atoms.get_unchecked(s0 as usize);
+                    cycle_has_cuts = true;
                     CycleRun {
-                        pbn: s0.bn,
-                        pbd: s0.bd,
-                        pen: s0.en,
-                        ped: s0.ed,
-                        cur: bar.atom_start,
-                        end: bar.atom_end,
+                        pbn: cs.pbn,
+                        pbd: cs.pbd,
+                        pen: cs.pen,
+                        ped: cs.ped,
+                        cur: s0,
+                        end: s1,
+                        key: if all_dyadic_256 {
+                            dyadic_key(cs.pbn, cs.pbd, cs.pen, cs.ped, ti as u8)
+                        } else {
+                            0
+                        },
                         track: ti as u8,
-                        is_multi: false,
+                        kind: 1,
+                        is_cut: cs.is_cut,
                     }
                 } else {
-                    let bar_rel_c = rel_c - bar.start_cycle;
-                    let bar_abs_start = t.shift + i64::from(bar.start_cycle);
-                    let m_start = multi_len;
-                    for ai in bar.atom_start as usize..bar.atom_end as usize {
-                        let s = *t.tbl.atoms.get_unchecked(ai);
-                        let bd = u32::from(s.bd.get());
-                        let ed = u32::from(s.ed.get());
-                        if u32::from(s.bn) >= (bar_rel_c + 1) * bd
-                            || u32::from(s.en) <= bar_rel_c * ed
-                        {
+                    let t = &mut tracks[ti];
+                    let bar = if t.tbl.equal_bars {
+                        let bi = rel_c as usize;
+                        if bi >= t.lb {
                             continue;
                         }
-                        let clip_lo = u32::from(s.bn) < bar_rel_c * bd;
-                        let clip_hi = u32::from(s.en) > (bar_rel_c + 1) * ed;
-                        let (pbn, pbd) = if clip_lo {
-                            (0u16, std::num::NonZeroU16::MIN)
-                        } else {
-                            ((u32::from(s.bn) - bar_rel_c * bd) as u16, s.bd)
-                        };
-                        let (pen, ped) = if clip_hi {
-                            (1u16, std::num::NonZeroU16::MIN)
-                        } else {
-                            ((u32::from(s.en) - bar_rel_c * ed) as u16, s.ed)
-                        };
-                        let wbn = (i64::from(s.bn) + bar_abs_start * i64::from(bd)) as i32;
-                        let wen = (i64::from(s.en) + bar_abs_start * i64::from(ed)) as i32;
-                        multi_buf.get_unchecked_mut(multi_len).write(MultiCutAtom {
-                            pbn,
-                            pbd,
-                            pen,
-                            ped,
-                            wbn,
-                            wbd: s.bd,
-                            wen,
-                            wed: s.ed,
-                            value: s.value,
-                            loc_packed: s.loc_packed,
-                            is_cut: clip_lo || clip_hi,
-                        });
-                        multi_len += 1;
-                    }
-                    if multi_len == m_start {
+                        *t.tbl.bars.get_unchecked(bi)
+                    } else {
+                        while t.bar_pos < t.lb
+                            && t.tbl.bars.get_unchecked(t.bar_pos).end_cycle <= rel_c
+                        {
+                            t.bar_pos += 1;
+                        }
+                        if t.bar_pos >= t.lb {
+                            continue;
+                        }
+                        let b = *t.tbl.bars.get_unchecked(t.bar_pos);
+                        if b.start_cycle > rel_c {
+                            continue;
+                        }
+                        b
+                    };
+                    if bar.atom_start == bar.atom_end {
                         continue;
                     }
-                    let slice = std::slice::from_raw_parts_mut(
-                        multi_buf.as_mut_ptr().cast::<MultiCutAtom>(),
-                        multi_len,
-                    );
-                    // Keep the track's per-cycle cut atoms strictly sorted.
-                    for i in (m_start + 1)..multi_len {
-                        let key = slice[i];
-                        let mut j = i;
-                        while j > m_start && multi_atom_less(&key, &slice[j - 1]) {
-                            slice[j] = slice[j - 1];
-                            j -= 1;
+                    if bar.end_cycle - bar.start_cycle == 1 {
+                        let s0 = *t.tbl.atoms.get_unchecked(bar.atom_start as usize);
+                        CycleRun {
+                            pbn: s0.bn,
+                            pbd: s0.bd,
+                            pen: s0.en,
+                            ped: s0.ed,
+                            cur: bar.atom_start,
+                            end: bar.atom_end,
+                            key: if all_dyadic_256 {
+                                dyadic_key(s0.bn, s0.bd, s0.en, s0.ed, ti as u8)
+                            } else {
+                                0
+                            },
+                            track: ti as u8,
+                            kind: 0,
+                            is_cut: false,
                         }
-                        slice[j] = key;
-                    }
-                    let m0 = slice[m_start];
-                    CycleRun {
-                        pbn: m0.pbn,
-                        pbd: m0.pbd,
-                        pen: m0.pen,
-                        ped: m0.ped,
-                        cur: m_start as u32,
-                        end: multi_len as u32,
-                        track: ti as u8,
-                        is_multi: true,
+                    } else {
+                        let bar_rel_c = rel_c - bar.start_cycle;
+                        let bar_abs_start = t.shift + i64::from(bar.start_cycle);
+                        let m_start = multi_len;
+                        for ai in bar.atom_start as usize..bar.atom_end as usize {
+                            let s = *t.tbl.atoms.get_unchecked(ai);
+                            let bd = u32::from(s.bd.get());
+                            let ed = u32::from(s.ed.get());
+                            if u32::from(s.bn) >= (bar_rel_c + 1) * bd
+                                || u32::from(s.en) <= bar_rel_c * ed
+                            {
+                                continue;
+                            }
+                            let clip_lo = u32::from(s.bn) < bar_rel_c * bd;
+                            let clip_hi = u32::from(s.en) > (bar_rel_c + 1) * ed;
+                            let (pbn, pbd) = if clip_lo {
+                                (0u16, std::num::NonZeroU16::MIN)
+                            } else {
+                                ((u32::from(s.bn) - bar_rel_c * bd) as u16, s.bd)
+                            };
+                            let (pen, ped) = if clip_hi {
+                                (1u16, std::num::NonZeroU16::MIN)
+                            } else {
+                                ((u32::from(s.en) - bar_rel_c * ed) as u16, s.ed)
+                            };
+                            let wbn = (i64::from(s.bn) + bar_abs_start * i64::from(bd)) as i32;
+                            let wen = (i64::from(s.en) + bar_abs_start * i64::from(ed)) as i32;
+                            multi_buf.get_unchecked_mut(multi_len).write(MultiCutAtom {
+                                pbn,
+                                pbd,
+                                pen,
+                                ped,
+                                wbn,
+                                wbd: s.bd,
+                                wen,
+                                wed: s.ed,
+                                value: s.value,
+                                loc_packed: s.loc_packed,
+                                is_cut: clip_lo || clip_hi,
+                            });
+                            multi_len += 1;
+                        }
+                        if multi_len == m_start {
+                            continue;
+                        }
+                        let slice = std::slice::from_raw_parts_mut(
+                            multi_buf.as_mut_ptr().cast::<MultiCutAtom>(),
+                            multi_len,
+                        );
+                        // Keep the track's per-cycle cut atoms strictly sorted.
+                        for i in (m_start + 1)..multi_len {
+                            let key = slice[i];
+                            let mut j = i;
+                            while j > m_start && multi_atom_less(&key, &slice[j - 1]) {
+                                slice[j] = slice[j - 1];
+                                j -= 1;
+                            }
+                            slice[j] = key;
+                        }
+                        let m0 = slice[m_start];
+                        cycle_has_cuts = true;
+                        CycleRun {
+                            pbn: m0.pbn,
+                            pbd: m0.pbd,
+                            pen: m0.pen,
+                            ped: m0.ped,
+                            cur: m_start as u32,
+                            end: multi_len as u32,
+                            key: if all_dyadic_256 {
+                                dyadic_key(m0.pbn, m0.pbd, m0.pen, m0.ped, ti as u8)
+                            } else {
+                                0
+                            },
+                            track: ti as u8,
+                            kind: 2,
+                            is_cut: m0.is_cut,
+                        }
                     }
                 };
                 let multi_slice = std::slice::from_raw_parts(
@@ -4044,10 +4210,32 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
                 );
                 runs[active_k] = cand;
                 let mut pos = active_k;
-                while pos > 0 && run_less(&cand, &runs[usize::from(order[pos - 1])], c, multi_slice)
-                {
-                    order[pos] = order[pos - 1];
-                    pos -= 1;
+                if all_dyadic_256 {
+                    while pos > 0
+                        && run_less_dyadic(
+                            &cand,
+                            &runs[usize::from(order[pos - 1])],
+                            c,
+                            &tracks[..nt],
+                            multi_slice,
+                        )
+                    {
+                        order[pos] = order[pos - 1];
+                        pos -= 1;
+                    }
+                } else {
+                    while pos > 0
+                        && run_less_general(
+                            &cand,
+                            &runs[usize::from(order[pos - 1])],
+                            c,
+                            &tracks[..nt],
+                            multi_slice,
+                        )
+                    {
+                        order[pos] = order[pos - 1];
+                        pos -= 1;
+                    }
                 }
                 order[pos] = active_k as u8;
                 active_k += 1;
@@ -4058,114 +4246,330 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
             let multi_slice =
                 std::slice::from_raw_parts(multi_buf.as_ptr().cast::<MultiCutAtom>(), multi_len);
             let mut ak = active_k;
-            while ak > 1 {
-                let head_i = usize::from(order[0]);
-                let sec = runs[usize::from(order[1])];
-                let sec_pbn = u32::from(sec.pbn);
-                let sec_pbd = u32::from(sec.pbd.get());
-                let head = &mut runs[head_i];
-                let t = &tracks[usize::from(head.track)];
-                if !head.is_multi {
-                    let atoms = t.tbl.atoms;
-                    loop {
-                        let s = *atoms.get_unchecked(head.cur as usize);
-                        write_flat_step(t, s, c, dst);
-                        dst = dst.add(1);
-                        emitted += 1;
-                        head.cur += 1;
-                        // Stream simultaneous chord notes with identical spans directly.
-                        while head.cur < head.end {
-                            let next_s = *atoms.get_unchecked(head.cur as usize);
-                            if next_s.bn == s.bn
-                                && next_s.bd == s.bd
-                                && next_s.en == s.en
-                                && next_s.ed == s.ed
-                            {
-                                write_flat_step(t, next_s, c, dst);
-                                dst = dst.add(1);
-                                emitted += 1;
-                                head.cur += 1;
-                            } else {
+            if all_dyadic_256 {
+                while ak > 1 {
+                    let head_i = usize::from(order[0]);
+                    let sec_key = runs[usize::from(order[1])].key;
+                    let head = &mut runs[head_i];
+                    let t = &tracks[usize::from(head.track)];
+                    if head.kind == 0 {
+                        let atoms = t.tbl.atoms;
+                        let track_u8 = head.track;
+                        loop {
+                            let s = *atoms.get_unchecked(head.cur as usize);
+                            write_flat_step(t, s, c, dst);
+                            dst = dst.add(1);
+                            emitted += 1;
+                            head.cur += 1;
+                            while head.cur < head.end {
+                                let next_s = *atoms.get_unchecked(head.cur as usize);
+                                if next_s.bn == s.bn
+                                    && next_s.bd == s.bd
+                                    && next_s.en == s.en
+                                    && next_s.ed == s.ed
+                                {
+                                    write_flat_step(t, next_s, c, dst);
+                                    dst = dst.add(1);
+                                    emitted += 1;
+                                    head.cur += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if head.cur == head.end {
+                                for m in 0..ak - 1 {
+                                    order[m] = order[m + 1];
+                                }
+                                ak -= 1;
                                 break;
                             }
-                        }
-                        if head.cur == head.end {
-                            for m in 0..ak - 1 {
-                                order[m] = order[m + 1];
+                            let ns = *atoms.get_unchecked(head.cur as usize);
+                            let nk = dyadic_key(ns.bn, ns.bd, ns.en, ns.ed, track_u8);
+                            head.pbn = ns.bn;
+                            head.pbd = ns.bd;
+                            head.pen = ns.en;
+                            head.ped = ns.ed;
+                            head.key = nk;
+                            if !cycle_has_cuts {
+                                if nk < sec_key {
+                                    continue;
+                                }
+                                let mut pos = 0usize;
+                                while pos + 1 < ak && runs[usize::from(order[pos + 1])].key < nk {
+                                    order[pos] = order[pos + 1];
+                                    pos += 1;
+                                }
+                                order[pos] = head_i as u8;
+                                break;
                             }
-                            ak -= 1;
+                            if (nk >> 4) < (sec_key >> 4) {
+                                continue;
+                            }
+                            let updated = *head;
+                            let mut pos = 0usize;
+                            while pos + 1 < ak
+                                && run_less_dyadic(
+                                    &runs[usize::from(order[pos + 1])],
+                                    &updated,
+                                    c,
+                                    &tracks[..nt],
+                                    multi_slice,
+                                )
+                            {
+                                order[pos] = order[pos + 1];
+                                pos += 1;
+                            }
+                            order[pos] = head_i as u8;
                             break;
                         }
-                        let ns = *atoms.get_unchecked(head.cur as usize);
-                        head.pbn = ns.bn;
-                        head.pbd = ns.bd;
-                        head.pen = ns.en;
-                        head.ped = ns.ed;
-                        if u32::from(ns.bn) * sec_pbd < sec_pbn * u32::from(ns.bd.get()) {
-                            continue;
+                    } else if head.kind == 1 {
+                        let cut_atoms = t.tbl.cut_atoms;
+                        let track_u8 = head.track;
+                        loop {
+                            let cs = *cut_atoms.get_unchecked(head.cur as usize);
+                            write_cut_step(t, cs, c, dst);
+                            dst = dst.add(1);
+                            emitted += 1;
+                            head.cur += 1;
+                            if head.cur == head.end {
+                                for m in 0..ak - 1 {
+                                    order[m] = order[m + 1];
+                                }
+                                ak -= 1;
+                                break;
+                            }
+                            let ncs = *cut_atoms.get_unchecked(head.cur as usize);
+                            let nk = dyadic_key(ncs.pbn, ncs.pbd, ncs.pen, ncs.ped, track_u8);
+                            head.pbn = ncs.pbn;
+                            head.pbd = ncs.pbd;
+                            head.pen = ncs.pen;
+                            head.ped = ncs.ped;
+                            head.key = nk;
+                            head.is_cut = ncs.is_cut;
+                            if (nk >> 4) < (sec_key >> 4) {
+                                continue;
+                            }
+                            let updated = *head;
+                            let mut pos = 0usize;
+                            while pos + 1 < ak
+                                && run_less_dyadic(
+                                    &runs[usize::from(order[pos + 1])],
+                                    &updated,
+                                    c,
+                                    &tracks[..nt],
+                                    multi_slice,
+                                )
+                            {
+                                order[pos] = order[pos + 1];
+                                pos += 1;
+                            }
+                            order[pos] = head_i as u8;
+                            break;
                         }
-                        let updated = *head;
-                        let mut pos = 0usize;
-                        while pos + 1 < ak
-                            && run_less(
-                                &runs[usize::from(order[pos + 1])],
-                                &updated,
-                                c,
-                                multi_slice,
-                            )
-                        {
-                            order[pos] = order[pos + 1];
-                            pos += 1;
+                    } else {
+                        let track_u8 = head.track;
+                        loop {
+                            let ma = *multi_slice.get_unchecked(head.cur as usize);
+                            write_multi_atom(t, ma, c, dst);
+                            dst = dst.add(1);
+                            emitted += 1;
+                            head.cur += 1;
+                            if head.cur == head.end {
+                                for m in 0..ak - 1 {
+                                    order[m] = order[m + 1];
+                                }
+                                ak -= 1;
+                                break;
+                            }
+                            let nma = *multi_slice.get_unchecked(head.cur as usize);
+                            let nk = dyadic_key(nma.pbn, nma.pbd, nma.pen, nma.ped, track_u8);
+                            head.pbn = nma.pbn;
+                            head.pbd = nma.pbd;
+                            head.pen = nma.pen;
+                            head.ped = nma.ped;
+                            head.key = nk;
+                            head.is_cut = nma.is_cut;
+                            if (nk >> 4) < (sec_key >> 4) {
+                                continue;
+                            }
+                            let updated = *head;
+                            let mut pos = 0usize;
+                            while pos + 1 < ak
+                                && run_less_dyadic(
+                                    &runs[usize::from(order[pos + 1])],
+                                    &updated,
+                                    c,
+                                    &tracks[..nt],
+                                    multi_slice,
+                                )
+                            {
+                                order[pos] = order[pos + 1];
+                                pos += 1;
+                            }
+                            order[pos] = head_i as u8;
+                            break;
                         }
-                        order[pos] = head_i as u8;
-                        break;
                     }
-                } else {
-                    loop {
-                        let ma = *multi_slice.get_unchecked(head.cur as usize);
-                        write_multi_atom(t, ma, c, dst);
-                        dst = dst.add(1);
-                        emitted += 1;
-                        head.cur += 1;
-                        if head.cur == head.end {
-                            for m in 0..ak - 1 {
-                                order[m] = order[m + 1];
+                }
+            } else {
+                while ak > 1 {
+                    let head_i = usize::from(order[0]);
+                    let sec = runs[usize::from(order[1])];
+                    let sec_pbn = u32::from(sec.pbn);
+                    let sec_pbd = u32::from(sec.pbd.get());
+                    let head = &mut runs[head_i];
+                    let t = &tracks[usize::from(head.track)];
+                    if head.kind == 0 {
+                        let atoms = t.tbl.atoms;
+                        loop {
+                            let s = *atoms.get_unchecked(head.cur as usize);
+                            write_flat_step(t, s, c, dst);
+                            dst = dst.add(1);
+                            emitted += 1;
+                            head.cur += 1;
+                            while head.cur < head.end {
+                                let next_s = *atoms.get_unchecked(head.cur as usize);
+                                if next_s.bn == s.bn
+                                    && next_s.bd == s.bd
+                                    && next_s.en == s.en
+                                    && next_s.ed == s.ed
+                                {
+                                    write_flat_step(t, next_s, c, dst);
+                                    dst = dst.add(1);
+                                    emitted += 1;
+                                    head.cur += 1;
+                                } else {
+                                    break;
+                                }
                             }
-                            ak -= 1;
+                            if head.cur == head.end {
+                                for m in 0..ak - 1 {
+                                    order[m] = order[m + 1];
+                                }
+                                ak -= 1;
+                                break;
+                            }
+                            let ns = *atoms.get_unchecked(head.cur as usize);
+                            head.pbn = ns.bn;
+                            head.pbd = ns.bd;
+                            head.pen = ns.en;
+                            head.ped = ns.ed;
+                            if u32::from(ns.bn) * sec_pbd < sec_pbn * u32::from(ns.bd.get()) {
+                                continue;
+                            }
+                            let updated = *head;
+                            let mut pos = 0usize;
+                            while pos + 1 < ak
+                                && run_less_general(
+                                    &runs[usize::from(order[pos + 1])],
+                                    &updated,
+                                    c,
+                                    &tracks[..nt],
+                                    multi_slice,
+                                )
+                            {
+                                order[pos] = order[pos + 1];
+                                pos += 1;
+                            }
+                            order[pos] = head_i as u8;
                             break;
                         }
-                        let nma = *multi_slice.get_unchecked(head.cur as usize);
-                        head.pbn = nma.pbn;
-                        head.pbd = nma.pbd;
-                        head.pen = nma.pen;
-                        head.ped = nma.ped;
-                        if u32::from(nma.pbn) * sec_pbd < sec_pbn * u32::from(nma.pbd.get()) {
-                            continue;
+                    } else if head.kind == 1 {
+                        let cut_atoms = t.tbl.cut_atoms;
+                        loop {
+                            let cs = *cut_atoms.get_unchecked(head.cur as usize);
+                            write_cut_step(t, cs, c, dst);
+                            dst = dst.add(1);
+                            emitted += 1;
+                            head.cur += 1;
+                            if head.cur == head.end {
+                                for m in 0..ak - 1 {
+                                    order[m] = order[m + 1];
+                                }
+                                ak -= 1;
+                                break;
+                            }
+                            let ncs = *cut_atoms.get_unchecked(head.cur as usize);
+                            head.pbn = ncs.pbn;
+                            head.pbd = ncs.pbd;
+                            head.pen = ncs.pen;
+                            head.ped = ncs.ped;
+                            head.is_cut = ncs.is_cut;
+                            if u32::from(ncs.pbn) * sec_pbd < sec_pbn * u32::from(ncs.pbd.get()) {
+                                continue;
+                            }
+                            let updated = *head;
+                            let mut pos = 0usize;
+                            while pos + 1 < ak
+                                && run_less_general(
+                                    &runs[usize::from(order[pos + 1])],
+                                    &updated,
+                                    c,
+                                    &tracks[..nt],
+                                    multi_slice,
+                                )
+                            {
+                                order[pos] = order[pos + 1];
+                                pos += 1;
+                            }
+                            order[pos] = head_i as u8;
+                            break;
                         }
-                        let updated = *head;
-                        let mut pos = 0usize;
-                        while pos + 1 < ak
-                            && run_less(
-                                &runs[usize::from(order[pos + 1])],
-                                &updated,
-                                c,
-                                multi_slice,
-                            )
-                        {
-                            order[pos] = order[pos + 1];
-                            pos += 1;
+                    } else {
+                        loop {
+                            let ma = *multi_slice.get_unchecked(head.cur as usize);
+                            write_multi_atom(t, ma, c, dst);
+                            dst = dst.add(1);
+                            emitted += 1;
+                            head.cur += 1;
+                            if head.cur == head.end {
+                                for m in 0..ak - 1 {
+                                    order[m] = order[m + 1];
+                                }
+                                ak -= 1;
+                                break;
+                            }
+                            let nma = *multi_slice.get_unchecked(head.cur as usize);
+                            head.pbn = nma.pbn;
+                            head.pbd = nma.pbd;
+                            head.pen = nma.pen;
+                            head.ped = nma.ped;
+                            head.is_cut = nma.is_cut;
+                            if u32::from(nma.pbn) * sec_pbd < sec_pbn * u32::from(nma.pbd.get()) {
+                                continue;
+                            }
+                            let updated = *head;
+                            let mut pos = 0usize;
+                            while pos + 1 < ak
+                                && run_less_general(
+                                    &runs[usize::from(order[pos + 1])],
+                                    &updated,
+                                    c,
+                                    &tracks[..nt],
+                                    multi_slice,
+                                )
+                            {
+                                order[pos] = order[pos + 1];
+                                pos += 1;
+                            }
+                            order[pos] = head_i as u8;
+                            break;
                         }
-                        order[pos] = head_i as u8;
-                        break;
                     }
                 }
             }
             if ak == 1 {
                 let r = runs[usize::from(order[0])];
                 let t = &tracks[usize::from(r.track)];
-                if !r.is_multi {
+                if r.kind == 0 {
                     for idx in r.cur as usize..r.end as usize {
                         write_flat_step(t, *t.tbl.atoms.get_unchecked(idx), c, dst);
+                        dst = dst.add(1);
+                        emitted += 1;
+                    }
+                } else if r.kind == 1 {
+                    for idx in r.cur as usize..r.end as usize {
+                        write_cut_step(t, *t.tbl.cut_atoms.get_unchecked(idx), c, dst);
                         dst = dst.add(1);
                         emitted += 1;
                     }
@@ -4214,7 +4618,22 @@ fn query_small_grids_kway_direct(
     if sb.unsigned_abs() > 100_000 || se.unsigned_abs() > 100_000 || (se - sb) > 256 {
         return false;
     }
-    let mut p_cycles = 0i64;
+    #[inline(always)]
+    fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+        while b != 0 {
+            let r = a % b;
+            a = b;
+            b = r;
+        }
+        a
+    }
+
+    let mut super_period = 1i64;
+    let mut first_p = 0i64;
+    let mut all_same_p = true;
+    let mut all_unroll_1 = true;
+    let mut track_p = [1i64; MAX_T];
+    let mut track_unroll = [1u8; MAX_T];
     let mut one_steps = [SmallGridStep {
         part_begin: 0,
         part_end: 0,
@@ -4225,7 +4644,11 @@ fn query_small_grids_kway_direct(
         steps: &'a [SmallGridStep],
         packed_runs: PackedRunsRef<'a>,
         ticks: u32,
+        sub_ticks: u32,
         ticks_pow2: u8,
+        p_i: i64,
+        reps: u8,
+        unroll_q: u8,
         loc_base: u32,
         before_p0: u32,
         keys_raw: crate::context_keys::RawTrivialKeys,
@@ -4240,7 +4663,11 @@ fn query_small_grids_kway_direct(
             steps: &[],
             packed_runs: PackedRunsRef::None,
             ticks: 1,
+            sub_ticks: 0,
             ticks_pow2: 0,
+            p_i: 1,
+            reps: 1,
+            unroll_q: 1,
             loc_base: 0,
             before_p0: 0,
             keys_raw: None,
@@ -4259,15 +4686,28 @@ fn query_small_grids_kway_direct(
             return false;
         }
         let period = layer.period();
-        if period.denom() != 1 || period.numer() <= 0 || period.numer() > 32 {
+        let (pi, unroll_q) = if period.denom() == 1 && period.numer() > 0 && period.numer() <= 32 {
+            (period.numer() as i64, 1u8)
+        } else if period.numer() == 1 && period.denom() >= 2 && period.denom() <= 16 {
+            all_unroll_1 = false;
+            (1i64, period.denom() as u8)
+        } else {
+            return false;
+        };
+        if first_p == 0 {
+            first_p = pi;
+        } else if first_p != pi {
+            all_same_p = false;
+        }
+        let g = gcd_u64(super_period as u64, pi as u64);
+        let lcm = (super_period as u64 / g).saturating_mul(pi as u64);
+        let limit = if all_same_p && all_unroll_1 { 32 } else { 16 };
+        if lcm == 0 || lcm > limit {
             return false;
         }
-        let pi = period.numer() as i64;
-        if p_cycles == 0 {
-            p_cycles = pi;
-        } else if p_cycles != pi {
-            return false;
-        }
+        super_period = lcm as i64;
+        track_p[ti] = pi;
+        track_unroll[ti] = unroll_q;
         if let Some(FastSmallGrid::OneStep {
             ticks,
             base,
@@ -4288,29 +4728,19 @@ fn query_small_grids_kway_direct(
             };
         }
     }
-    if p_cycles == 0 {
+    if first_p == 0 {
         return false;
     }
-    let start_turn = sb.div_euclid(p_cycles);
-    let last_turn = (se - 1).div_euclid(p_cycles);
-    let start_rem = sb.rem_euclid(p_cycles);
-    let end_rem = (se - 1).rem_euclid(p_cycles) + 1;
-    let partial = start_rem != 0 || end_rem != p_cycles;
-    if partial && start_turn != last_turn {
+    let start_turn = sb.div_euclid(super_period);
+    let last_turn = (se - 1).div_euclid(super_period);
+    let start_rem = sb.rem_euclid(super_period);
+    let end_rem = (se - 1).rem_euclid(super_period) + 1;
+    let partial = start_rem != 0 || end_rem != super_period;
+    if partial && (!all_same_p || !all_unroll_1 || start_turn != last_turn) {
         return false;
     }
     let n_periods = (last_turn - start_turn + 1) as usize;
-    let first_shift = start_turn * p_cycles;
-
-    #[inline(always)]
-    fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
-        while b != 0 {
-            let r = a % b;
-            a = b;
-            b = r;
-        }
-        a
-    }
+    let first_shift = start_turn * super_period;
 
     let mut active_k = 0usize;
     let mut period_haps = 0usize;
@@ -4321,6 +4751,8 @@ fn query_small_grids_kway_direct(
 
     for (ti, &(layers, li)) in tracks.iter().enumerate() {
         let layer = &layers[usize::from(li)];
+        let pi = track_p[ti];
+        let unroll_q = track_unroll[ti];
         let (ticks, loc_base, all_steps): (u32, u32, &[SmallGridStep]) = if is_one_step[ti] {
             (one_ticks[ti], one_base[ti], &one_steps[ti..=ti])
         } else {
@@ -4340,6 +4772,14 @@ fn query_small_grids_kway_direct(
         if ticks == 0 || ticks > 65_536 || loc_base >= ((1 << 20) - 512) {
             return false;
         }
+        let sub_ticks = if unroll_q > 1 {
+            if ticks % u32::from(unroll_q) != 0 {
+                return false;
+            }
+            ticks / u32::from(unroll_q)
+        } else {
+            0
+        };
         if all_steps.is_empty() {
             continue;
         }
@@ -4419,10 +4859,12 @@ fn query_small_grids_kway_direct(
                 PackedRunsRef::None => None,
             }
         }
-        let bound_ticks = if partial {
+        let bound_ticks = if unroll_q > 1 {
+            u64::from(sub_ticks)
+        } else if partial {
             end_cut
         } else {
-            (p_cycles as u64) * u64::from(ticks)
+            (pi as u64) * u64::from(ticks)
         };
         let mut prev = active[0];
         if u64::from(prev.part_end) > bound_ticks
@@ -4445,7 +4887,7 @@ fn query_small_grids_kway_direct(
         }
         let g = gcd_u64(lcm_ticks, u64::from(ticks));
         lcm_ticks = (lcm_ticks / g).saturating_mul(u64::from(ticks));
-        if lcm_ticks > 65_536 || (p_cycles as u64).saturating_mul(lcm_ticks) >= (1u64 << 28) {
+        if lcm_ticks > 65_536 || (super_period as u64).saturating_mul(lcm_ticks) >= (1u64 << 28) {
             return false;
         }
         let ticks_pow2 = if ticks.is_power_of_two() && ticks.trailing_zeros() < 16 {
@@ -4453,24 +4895,30 @@ fn query_small_grids_kway_direct(
         } else {
             u8::MAX
         };
+        let reps = (super_period / pi) as u8;
+        let track_super_haps = active.len() * usize::from(reps) * usize::from(unroll_q);
         let lptr = own_layers.raw_ptr();
         let mut found = false;
         for slot in &mut unique_ptrs[..n_unique] {
             if slot.0 == lptr {
-                slot.1 += active.len();
+                slot.1 += track_super_haps;
                 found = true;
                 break;
             }
         }
         if !found {
-            unique_ptrs[n_unique] = (lptr, active.len());
+            unique_ptrs[n_unique] = (lptr, track_super_haps);
             n_unique += 1;
         }
         metas[active_k] = TrackMeta {
             steps: active,
             packed_runs,
             ticks,
+            sub_ticks,
             ticks_pow2,
+            p_i: pi,
+            reps,
+            unroll_q,
             loc_base,
             before_p0,
             keys_raw: maker.keys.raw_trivial(),
@@ -4478,7 +4926,7 @@ fn query_small_grids_kway_direct(
             layer_idx: own_li,
             ord: active_k as u8,
         };
-        period_haps += active.len();
+        period_haps += track_super_haps;
         active_k += 1;
     }
 
@@ -4498,9 +4946,16 @@ fn query_small_grids_kway_direct(
         packed_runs: PackedRunsRef<'a>,
         idx: usize,
         key: u64,
+        base_ticks: u64,
         scale: u64,
         ticks: u32,
+        sub_ticks: u32,
         ticks_pow2: u8,
+        p_i: i64,
+        rep: u8,
+        reps: u8,
+        copy: u8,
+        unroll_q: u8,
         loc_base: u32,
         before_p0: u32,
         keys_raw: crate::context_keys::RawTrivialKeys,
@@ -4509,17 +4964,21 @@ fn query_small_grids_kway_direct(
         ord: u8,
     }
     #[inline(always)]
-    fn pack_key(s: SmallGridStep, scale: u64, ord: u8) -> u64 {
-        let pb = u64::from(s.part_begin) * scale;
-        let pe = u64::from(s.part_end) * scale;
+    fn pack_key(s: SmallGridStep, base_ticks: u64, scale: u64, ord: u8) -> u64 {
+        let pb = (base_ticks + u64::from(s.part_begin)) * scale;
+        let pe = (base_ticks + u64::from(s.part_end)) * scale;
         (pb << 36) | (pe << 8) | u64::from(ord)
     }
     #[inline(always)]
-    unsafe fn write_step(c: &DirectCur<'_>, s: SmallGridStep, shift: i64, dst: *mut Hap) {
+    unsafe fn write_step(c: &DirectCur<'_>, s: SmallGridStep, first_shift: i64, dst: *mut Hap) {
+        let shift = first_shift + i64::from(c.rep) * c.p_i;
+        let sub_off = i64::from(c.copy) * i64::from(c.sub_ticks);
+        let num_b = i64::from(s.part_begin) + sub_off;
+        let num_e = i64::from(s.part_end) + sub_off;
         let (bn, bd, en, ed) = if c.ticks_pow2 != u8::MAX {
             let sh = u32::from(c.ticks_pow2);
-            let (bn, bd) = Fraction::dyadic_i64_parts(i64::from(s.part_begin), sh);
-            let (en, ed) = Fraction::dyadic_i64_parts(i64::from(s.part_end), sh);
+            let (bn, bd) = Fraction::dyadic_i64_parts(num_b, sh);
+            let (en, ed) = Fraction::dyadic_i64_parts(num_e, sh);
             (
                 bn + shift * i64::from(bd.get()),
                 bd,
@@ -4527,8 +4986,8 @@ fn query_small_grids_kway_direct(
                 ed,
             )
         } else {
-            let (bn, bd) = crate::query::reduce_i64_u32(i64::from(s.part_begin), c.ticks);
-            let (en, ed) = crate::query::reduce_i64_u32(i64::from(s.part_end), c.ticks);
+            let (bn, bd) = crate::query::reduce_i64_u32(num_b, c.ticks);
+            let (en, ed) = crate::query::reduce_i64_u32(num_e, c.ticks);
             (
                 bn + shift * i64::from(bd.get()),
                 bd,
@@ -4596,9 +5055,16 @@ fn query_small_grids_kway_direct(
             packed_runs: PackedRunsRef::None,
             idx: 0,
             key: 0,
+            base_ticks: 0,
             scale: 1,
             ticks: 1,
+            sub_ticks: 0,
             ticks_pow2: 0,
+            p_i: 1,
+            rep: 0,
+            reps: 1,
+            copy: 0,
+            unroll_q: 1,
             loc_base: 0,
             before_p0: 0,
             keys_raw: None,
@@ -4611,15 +5077,22 @@ fn query_small_grids_kway_direct(
     for i in 0..active_k {
         let m = &metas[i];
         let scale = lcm_ticks / u64::from(m.ticks);
-        let k0 = pack_key(m.steps[0], scale, m.ord);
+        let k0 = pack_key(m.steps[0], 0, scale, m.ord);
         curs[i] = DirectCur {
             steps: m.steps,
             packed_runs: m.packed_runs,
             idx: 0,
             key: k0,
+            base_ticks: 0,
             scale,
             ticks: m.ticks,
+            sub_ticks: m.sub_ticks,
             ticks_pow2: m.ticks_pow2,
+            p_i: m.p_i,
+            rep: 0,
+            reps: m.reps,
+            copy: 0,
+            unroll_q: m.unroll_q,
             loc_base: m.loc_base,
             before_p0: m.before_p0,
             keys_raw: m.keys_raw,
@@ -4659,13 +5132,23 @@ fn query_small_grids_kway_direct(
                 dst = dst.add(1);
                 c.idx += 1;
                 if c.idx == len {
-                    for m in 0..ak - 1 {
-                        order[m] = order[m + 1];
+                    c.idx = 0;
+                    c.copy += 1;
+                    if c.copy == c.unroll_q {
+                        c.copy = 0;
+                        c.rep += 1;
+                        if c.rep == c.reps {
+                            for m in 0..ak - 1 {
+                                order[m] = order[m + 1];
+                            }
+                            ak -= 1;
+                            break;
+                        }
                     }
-                    ak -= 1;
-                    break;
+                    c.base_ticks = (u64::from(c.rep) * (c.p_i as u64) * u64::from(c.ticks))
+                        + u64::from(c.copy) * u64::from(c.sub_ticks);
                 }
-                let next_k = pack_key(*c.steps.get_unchecked(c.idx), c.scale, c.ord);
+                let next_k = pack_key(*c.steps.get_unchecked(c.idx), c.base_ticks, c.scale, c.ord);
                 c.key = next_k;
                 if next_k < second_key {
                     continue;
@@ -4680,15 +5163,28 @@ fn query_small_grids_kway_direct(
             }
         }
         if ak == 1 {
-            let c = &curs[usize::from(order[0])];
-            for idx in c.idx..c.steps.len() {
-                write_step(c, *c.steps.get_unchecked(idx), first_shift, dst);
+            let c = &mut curs[usize::from(order[0])];
+            let len = c.steps.len();
+            loop {
+                write_step(c, *c.steps.get_unchecked(c.idx), first_shift, dst);
                 dst = dst.add(1);
+                c.idx += 1;
+                if c.idx == len {
+                    c.idx = 0;
+                    c.copy += 1;
+                    if c.copy == c.unroll_q {
+                        c.copy = 0;
+                        c.rep += 1;
+                        if c.rep == c.reps {
+                            break;
+                        }
+                    }
+                }
             }
         }
         if n_periods >= 2 {
             for turn in 1..n_periods {
-                let delta = (turn as i64) * p_cycles;
+                let delta = (turn as i64) * super_period;
                 for i in 0..period_haps {
                     let src = &*base_ptr.add(i);
                     let crate::hap::SpansView::Whole {
