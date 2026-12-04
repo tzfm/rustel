@@ -253,14 +253,20 @@ fn address_rule_allows(allowed: &str, candidate: &str) -> bool {
 struct ConnectionSlot {
     latest: RwLock<Value>,
     stop: AtomicBool,
+    last_used: AtomicU64,
 }
 
 impl ConnectionSlot {
-    fn new() -> Self {
+    fn new(seq: u64) -> Self {
         Self {
             latest: RwLock::new(Value::Object(OrderedMap::new())),
             stop: AtomicBool::new(false),
+            last_used: AtomicU64::new(seq),
         }
+    }
+
+    fn touch(&self, seq: u64) {
+        self.last_used.store(seq, Ordering::Relaxed);
     }
 
     fn read_latest(&self) -> Value {
@@ -283,6 +289,7 @@ pub(crate) struct WebSocketHub {
     access: RwLock<ScoreWebSocketAccess>,
     requested: Mutex<Vec<String>>,
     connections: RwLock<HashMap<String, Arc<ConnectionSlot>>>,
+    access_seq: AtomicU64,
     changes: Arc<AtomicU64>,
 }
 
@@ -292,8 +299,13 @@ impl WebSocketHub {
             access: RwLock::new(access),
             requested: Mutex::new(Vec::new()),
             connections: RwLock::new(HashMap::new()),
+            access_seq: AtomicU64::new(1),
             changes: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    fn next_access_seq(&self) -> u64 {
+        self.access_seq.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Lock-free monotonic counter incremented whenever a WebSocket message
@@ -362,34 +374,63 @@ impl WebSocketHub {
     }
 
     fn ensure_connected(&self, canonical: &str) {
-        if self
+        let seq = self.next_access_seq();
+        if let Some(existing) = self
             .connections
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(canonical)
+            .get(canonical)
         {
+            existing.touch(seq);
             return;
         }
+        let mut evicted_any = false;
         let slot = {
             let mut connections = self
                 .connections
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if connections.contains_key(canonical) {
+            if let Some(existing) = connections.get(canonical) {
+                existing.touch(seq);
                 return;
             }
-            if connections.len() >= MAX_WEBSOCKET_CONNECTIONS {
-                return;
+            if connections.len() >= MAX_WEBSOCKET_CONNECTIONS
+                && let Some(lru_url) = connections
+                    .iter()
+                    .min_by_key(|(_, s)| s.last_used.load(Ordering::Relaxed))
+                    .map(|(url, _)| url.clone())
+                && let Some(evicted) = connections.remove(&lru_url)
+            {
+                evicted.stop.store(true, Ordering::Release);
+                evicted.write_latest(Value::Object(OrderedMap::new()));
+                evicted_any = true;
             }
-            let slot = Arc::new(ConnectionSlot::new());
+            let slot = Arc::new(ConnectionSlot::new(seq));
             connections.insert(canonical.to_owned(), Arc::clone(&slot));
             slot
         };
+        if evicted_any {
+            self.changes.fetch_add(1, Ordering::Release);
+        }
         let url = canonical.to_owned();
         let changes = Arc::clone(&self.changes);
-        let _ = std::thread::Builder::new()
+        let worker_slot = Arc::clone(&slot);
+        if std::thread::Builder::new()
             .name("rustel-ws".into())
-            .spawn(move || run_connection_worker(url, slot, changes));
+            .spawn(move || run_connection_worker(url, worker_slot, changes))
+            .is_err()
+        {
+            let mut connections = self
+                .connections
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if connections
+                .get(canonical)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &slot))
+            {
+                connections.remove(canonical);
+            }
+        }
     }
 }
 
@@ -435,7 +476,10 @@ impl WebSocketProvider for WebSocketHub {
             .get(canonical_url)
             .cloned();
         match slot {
-            Some(slot) => slot.read_latest(),
+            Some(slot) => {
+                slot.touch(self.next_access_seq());
+                slot.read_latest()
+            }
             None => Value::Object(OrderedMap::new()),
         }
     }
@@ -530,7 +574,13 @@ fn connect_and_pump(
     stream.flush()?;
 
     let mut reader = BufReader::new(stream);
-    verify_handshake_response(&mut reader, &expected_accept, &slot.stop)?;
+    let handshake_deadline = Instant::now() + CONNECT_TIMEOUT;
+    verify_handshake_response(
+        &mut reader,
+        &expected_accept,
+        &slot.stop,
+        handshake_deadline,
+    )?;
 
     let mut message_buf = Vec::new();
     let mut active_opcode: Option<u8> = None;
@@ -753,14 +803,23 @@ fn read_exact_cancellable<R: Read>(
 
 fn read_line_cancellable<R: BufRead>(
     reader: &mut R,
+    raw_line: &mut Vec<u8>,
     line: &mut String,
     remaining_budget: &mut usize,
     stop: &AtomicBool,
+    deadline: Instant,
 ) -> io::Result<bool> {
+    raw_line.clear();
     line.clear();
     loop {
         if stop.load(Ordering::Acquire) {
             return Ok(false);
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "websocket handshake timed out",
+            ));
         }
         match reader.fill_buf() {
             Ok([]) => {
@@ -780,13 +839,14 @@ fn read_line_cancellable<R: BufRead>(
                         "websocket handshake header exceeds limit",
                     ));
                 }
-                let chunk = std::str::from_utf8(&available[..take]).map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 handshake header")
-                })?;
-                line.push_str(chunk);
+                raw_line.extend_from_slice(&available[..take]);
                 *remaining_budget -= take;
                 reader.consume(take);
                 if found_newline {
+                    let decoded = std::str::from_utf8(raw_line).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 handshake header")
+                    })?;
+                    line.push_str(decoded);
                     return Ok(true);
                 }
             }
@@ -809,10 +869,19 @@ fn verify_handshake_response<R: BufRead>(
     reader: &mut R,
     expected_accept: &str,
     stop: &AtomicBool,
+    deadline: Instant,
 ) -> io::Result<()> {
     let mut budget = MAX_WS_HANDSHAKE_BYTES;
+    let mut raw_line = Vec::new();
     let mut line = String::new();
-    if !read_line_cancellable(reader, &mut line, &mut budget, stop)? {
+    if !read_line_cancellable(
+        reader,
+        &mut raw_line,
+        &mut line,
+        &mut budget,
+        stop,
+        deadline,
+    )? {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
     }
     let status_line = line.trim_end_matches(['\r', '\n']);
@@ -831,7 +900,14 @@ fn verify_handshake_response<R: BufRead>(
     let mut accept_ok = false;
 
     loop {
-        if !read_line_cancellable(reader, &mut line, &mut budget, stop)? {
+        if !read_line_cancellable(
+            reader,
+            &mut raw_line,
+            &mut line,
+            &mut budget,
+            stop,
+            deadline,
+        )? {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
@@ -1218,5 +1294,69 @@ mod tests {
         assert!(access.allows("ws://127.0.0.1:8080/sensor?a=1"));
         assert!(!access.allows("ws://127.0.0.1:8081"));
         assert!(!access.allows("ws://127.0.0.1:80801"));
+    }
+
+    #[test]
+    fn handshake_handles_split_utf8_headers_and_enforces_deadline() {
+        struct OneByteReader<'a>(&'a [u8]);
+        impl Read for OneByteReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0.is_empty() || buf.is_empty() {
+                    return Ok(0);
+                }
+                buf[0] = self.0[0];
+                self.0 = &self.0[1..];
+                Ok(1)
+            }
+        }
+
+        let key = make_websocket_key();
+        let accept = websocket_accept_key(&key);
+        let response = format!(
+            "HTTP/1.1 101 Switching Protocols\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             X-Note: café\r\n\
+             Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        let stop = AtomicBool::new(false);
+        let mut reader = BufReader::with_capacity(1, OneByteReader(response.as_bytes()));
+        verify_handshake_response(
+            &mut reader,
+            &accept,
+            &stop,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .expect("split multi-byte UTF-8 header must succeed");
+
+        struct AlwaysWouldBlock;
+        impl Read for AlwaysWouldBlock {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "stalled"))
+            }
+        }
+        let mut stalled = BufReader::new(AlwaysWouldBlock);
+        let err = verify_handshake_response(&mut stalled, &accept, &stop, Instant::now())
+            .expect_err("expired handshake deadline must fail");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn hub_evicts_lru_slot_beyond_connection_cap() {
+        let mut access = ScoreWebSocketAccess::denied();
+        access.permit_address("ws://127.0.0.1:9").unwrap();
+        let hub = WebSocketHub::new(access);
+        for i in 0..MAX_WEBSOCKET_CONNECTIONS {
+            hub.request(&format!("ws://127.0.0.1:9/s{i}")).unwrap();
+        }
+        // Touch s0 so s1 becomes the least-recently-used slot.
+        let _ = hub.latest("ws://127.0.0.1:9/s0");
+        hub.request("ws://127.0.0.1:9/newest").unwrap();
+
+        let connections = hub.connections.read().unwrap();
+        assert_eq!(connections.len(), MAX_WEBSOCKET_CONNECTIONS);
+        assert!(connections.contains_key("ws://127.0.0.1:9/s0"));
+        assert!(!connections.contains_key("ws://127.0.0.1:9/s1"));
+        assert!(connections.contains_key("ws://127.0.0.1:9/newest"));
     }
 }

@@ -408,12 +408,12 @@ fn decode_jpeg_frame(packet: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 }
 
 /// A VP8 keyframe's declared picture size, from its uncompressed frame
-/// tag: 14 bits for each side, one less than stored.
+/// tag: 14-bit width and height as stored (RFC 6386 §9.1).
 fn vp8_frame_size(packet: &[u8]) -> Option<(u32, u32)> {
     if packet.len() < 10 {
         return None;
     }
-    let edge = |low: u8, high: u8| u32::from((u16::from(high) & 0x3F) << 8 | u16::from(low)) + 1;
+    let edge = |low: u8, high: u8| u32::from((u16::from(high) & 0x3F) << 8 | u16::from(low));
     Some((edge(packet[6], packet[7]), edge(packet[8], packet[9])))
 }
 
@@ -862,10 +862,10 @@ mod tests {
     fn a_lying_vp8_keyframe_edge_is_refused() {
         let mut keyframe = [0u8; 10];
         // Keyframe flag clear, the VP8 start code, then 16383x16383 in the
-        // tag's 14-bit sides-less-one.
+        // tag's 14-bit width and height fields (RFC 6386 §9.1).
         keyframe[3..6].copy_from_slice(&[0x9D, 0x01, 0x2A]);
-        keyframe[6..8].copy_from_slice(&0x3FFE_u16.to_le_bytes());
-        keyframe[8..10].copy_from_slice(&0x3FFE_u16.to_le_bytes());
+        keyframe[6..8].copy_from_slice(&0x3FFF_u16.to_le_bytes());
+        keyframe[8..10].copy_from_slice(&0x3FFF_u16.to_le_bytes());
         assert_eq!(vp8_frame_size(&keyframe), Some((16_383, 16_383)));
         let track = Track::identify(None, &keyframe).expect("VP8");
         let mut decoder = track.open(1).expect("a decoder");
@@ -874,6 +874,10 @@ mod tests {
             refused.is_err_and(|message| message.contains("8192x4320")),
             "the edge is refused by name"
         );
+        // Exact 8192x4320 limit parses without an off-by-one bump.
+        keyframe[6..8].copy_from_slice(&8192_u16.to_le_bytes());
+        keyframe[8..10].copy_from_slice(&4320_u16.to_le_bytes());
+        assert_eq!(vp8_frame_size(&keyframe), Some((8192, 4320)));
         assert_eq!(vp8_frame_size(&[0; 9]), None, "a short tag is no tag");
     }
 

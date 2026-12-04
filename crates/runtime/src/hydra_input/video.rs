@@ -123,15 +123,20 @@ fn container_pass(
             .map_err(undecodable)?;
         while let Some(frame) = decoder.receive_frame().map_err(undecodable)? {
             let first = *first_pts.get_or_insert(pts);
-            let at = pts_offset(pts.saturating_sub(first), timebase).unwrap_or(last + step);
-            if at > last + MAX_FRAME_GAP {
+            let raw_at = pts_offset(pts.saturating_sub(first), timebase).unwrap_or(last + step);
+            if raw_at > last + MAX_FRAME_GAP {
                 return Err(format!(
                     "Hydra video has a gap of more than {} seconds between two frames",
                     MAX_FRAME_GAP.as_secs()
                 ));
             }
+            let at = if frames > 0 {
+                raw_at.max(last.saturating_add(MIN_FRAME_DELAY))
+            } else {
+                raw_at
+            };
             if at > last {
-                step = at - last;
+                step = (at - last).max(MIN_FRAME_DELAY);
                 last = at;
             }
             if !wait_until(started, at, cancel) {
@@ -151,7 +156,7 @@ fn container_pass(
     }
     Ok(Pass::Done {
         frames,
-        length: last + step,
+        length: (last + step).max(MIN_FRAME_DELAY),
     })
 }
 
@@ -294,8 +299,11 @@ fn animation_frames(bytes: &[u8], format: ImageFormat) -> Result<image::Frames<'
             decoder.into_frames()
         }
         ImageFormat::Png => {
-            let mut decoder = PngDecoder::new(reader).map_err(decode)?;
-            limit_animation(&mut decoder)?;
+            // Apply decode limits before `read_info()` so compressed `iCCP`
+            // chunks cannot bypass `MAX_DECODE_ALLOC`.
+            let decoder = PngDecoder::with_limits(reader, animation_limits()).map_err(decode)?;
+            let (width, height) = decoder.dimensions();
+            check_size(width, height)?;
             if !decoder.is_apng().map_err(decode)? {
                 return single_frame(bytes);
             }
@@ -326,16 +334,20 @@ fn single_frame(bytes: &[u8]) -> Result<image::Frames<'static>, String> {
     )))))
 }
 
-/// The input limits, applied before the first frame is decoded.
-fn limit_animation(decoder: &mut impl ImageDecoder) -> Result<(), String> {
-    let (width, height) = decoder.dimensions();
-    check_size(width, height)?;
+fn animation_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_EDGE);
     limits.max_image_height = Some(MAX_IMAGE_EDGE);
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    limits
+}
+
+/// The input limits, applied before the first frame is decoded.
+fn limit_animation(decoder: &mut impl ImageDecoder) -> Result<(), String> {
+    let (width, height) = decoder.dimensions();
+    check_size(width, height)?;
     decoder
-        .set_limits(limits)
+        .set_limits(animation_limits())
         .map_err(|error| format!("Hydra video is over the input limits: {error}"))
 }
 
