@@ -155,7 +155,6 @@ fn curated_prebake_has_no_double_quotes_tree_shakes_and_yields_to_user_overrides
     assert_eq!(only_fill.included_statements, 1);
     assert!(only_fill.source.contains("register('fill'"));
     assert!(!only_fill.source.contains("register('glide'"));
-    assert!(!only_fill.source.contains("register('inspire'"));
     assert!(!only_fill.source.contains("_saChordShapes"));
 
     let trancegate =
@@ -163,15 +162,6 @@ fn curated_prebake_has_no_double_quotes_tree_shakes_and_yields_to_user_overrides
     assert_eq!(trancegate.included_statements, 2);
     assert!(trancegate.source.contains("register('fill'"));
     assert!(trancegate.source.contains("register('trancegate'"));
-
-    let inspire = bundle_score_with_prebakes(
-        r#"s("piano").seg(8).inspire("<ab:major>", 0.4, 2, 10, 4)"#,
-        &[prebake],
-    );
-    assert_eq!(inspire.included_statements, 2);
-    assert!(inspire.source.contains("register('fill'"));
-    assert!(inspire.source.contains("register('inspire'"));
-    assert!(!inspire.source.contains("register('trancegate'"));
 
     let user_override = "register('fill', (pat) => pat.gain(0.25))";
     let overridden = bundle_score_with_prebakes(r#"s("bd*4").fill()"#, &[prebake, user_override]);
@@ -273,11 +263,6 @@ fn every_shipped_extension_matches_native_hap_for_hap() {
             r#"note("c3*4").s("square").humanize(0.5)"#,
         ),
         (&["ifit"], "ifit", r#"s("bd*4").ifit(2)"#),
-        (
-            &["inspire"],
-            "inspire",
-            r#"s("piano").seg(8).inspire("<ab:major>", 0.4, 2, 10, 4)"#,
-        ),
         (&["irando"], "irando", r#"n(irando(4))"#),
         (&["max"], "max", r#"n("0 4 8 12".max(6))"#),
         (&["min"], "min", r#"n("0 4 8 12".min(4))"#),

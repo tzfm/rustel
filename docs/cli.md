@@ -133,7 +133,7 @@ calls `setMaxPolyphony`. Score-level `.limit()` still applies.
 rustel check song.strudel
 rustel check song.strudel --outline
 rustel query -e 'note("c e g").s("piano")' --begin 0 --end 2 --json
-rustel doc inspire
+rustel doc euclid
 rustel doc --all --json
 rustel lsp --stdio
 rustel validate song.strudel

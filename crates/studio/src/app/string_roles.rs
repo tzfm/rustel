@@ -59,10 +59,9 @@ impl App {
     /// that holds however the parameter is spelled and wherever it sits in
     /// the argument list, so `xen("…")` offers tunings although its
     /// parameter is called `scaleNameOrRatios`. Only the parameter at the
-    /// caret is consulted: `inspire("C:major", "…")` takes a density at
-    /// that position, not another scale. Older entries instead name
-    /// their first parameter after the vocabulary, which is why
-    /// `inspire("ab:major", …)` has always worked; that reading stays
+    /// caret is consulted: a second argument to `scale("C:major", "…")` does
+    /// not inherit the first parameter's scale list. Older entries instead
+    /// name their first parameter after the vocabulary; that reading stays
     /// first-parameter-only, because a name is a coincidence where a
     /// declared type is a decision.
     ///
@@ -408,7 +407,7 @@ mod tests {
         }
 
         /// A function that says its first parameter is a scale gets the
-        /// scales for its first string, the way `.scale()` does: `inspire`
+        /// scales for its first string, the way `.scale()` does: `setScale`
         /// from the extensions names it so in the reference.
         #[cfg(feature = "extensions")]
         #[test]
@@ -417,7 +416,7 @@ mod tests {
             let mut app = app_over(directory.path());
             app.editor_mut()
                 .dispatch(
-                    Command::PasteText("$: s(\"piano\").inspire(\"c:mi".into()),
+                    Command::PasteText("$: setScale(\"c:mi".into()),
                     HistoryMoment(0),
                     &mut MemoryClipboard::default(),
                 )
@@ -456,10 +455,10 @@ mod tests {
             assert_eq!(app.string_role("tune"), Some(StringRole::Tuning));
             // The name path still answers for the entries that rely on it.
             assert_eq!(app.string_role("scale"), Some(StringRole::Scale));
-            // `inspire` is one of the extensions, and a lean build has no
+            // `setScale` is one of the extensions, and a lean build has no
             // reference entry for it to read a vocabulary off.
             #[cfg(feature = "extensions")]
-            assert_eq!(app.string_role("inspire"), Some(StringRole::Scale));
+            assert_eq!(app.string_role("setScale"), Some(StringRole::Scale));
             assert_eq!(app.string_role("chord"), Some(StringRole::Chord));
             // `chord` is answered by the callee's name here, so this is a
             // regression guard rather than proof of the type path. The chord

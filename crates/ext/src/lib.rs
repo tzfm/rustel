@@ -7,7 +7,6 @@
 
 pub mod rustel;
 pub mod switch_angel;
-pub mod undefined_aeon;
 
 use rustel_core::reference::{ReferenceEntry, ReferenceNumber};
 use rustel_core::register::{Origin, Registry};
@@ -15,7 +14,6 @@ use rustel_core::{Pattern, Value};
 
 pub use rustel::ORIGIN as RUSTEL;
 pub use switch_angel::ORIGIN as SWITCH_ANGEL;
-pub use undefined_aeon::ORIGIN as UNDEFINED_AEON;
 
 /// One statically linked extension collection.
 ///
@@ -39,11 +37,7 @@ pub struct Extension {
 }
 
 /// Every extension collection compiled into this binary.
-pub const EXTENSIONS: &[Extension] = &[
-    rustel::EXTENSION,
-    switch_angel::EXTENSION,
-    undefined_aeon::EXTENSION,
-];
+pub const EXTENSIONS: &[Extension] = &[rustel::EXTENSION, switch_angel::EXTENSION];
 
 /// Install every credited pattern extension.
 pub fn install_pattern_extensions(registry: &mut Registry) {
@@ -223,7 +217,7 @@ mod boundary_tests {
     fn upstream_core_has_no_extension_names_and_the_combined_registry_does() {
         let core = rustel_core::register::default_registry();
         let combined = default_registry();
-        for name in ["fill", "strum", "up", "acidenv", "inspire"] {
+        for name in ["fill", "strum", "up", "acidenv"] {
             assert!(core.get(name).is_none(), "core unexpectedly owns `{name}`");
             assert!(
                 combined

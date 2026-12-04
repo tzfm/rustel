@@ -7,7 +7,7 @@ use rustel_core::purity::PurePattern;
 ///
 /// This extension-owned bridge keeps authored graph nodes out of core's
 /// generic `PatOps` surface while preserving pure-pattern construction.
-pub(crate) trait NativeExtensionOperand: PatOps {
+pub(super) trait NativeExtensionOperand: PatOps {
     fn pattern_handle(&self) -> Pattern;
     fn from_extension_node(node: impl ExtensionPatternNode + 'static) -> Self;
     fn arp_indices(&self, indices: Pattern) -> Self;

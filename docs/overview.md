@@ -62,12 +62,6 @@ See [compatibility limits](compatibility.md) for missing or inactive features.
 Standard builds include native extensions from
 [Switch Angel](https://github.com/switchangel/strudel-scripts/blob/706dd24814ac86193ceec6d0b263f432cba6e5ff/prebake.strudel),
 with contributions from [Glossing](https://codeberg.org/glossing/Strudel_Scripts).
-They also include [`inspire`](../crates/ext/src/undefined_aeon/inspire.rs),
-by undefined_aeon (tzfm). It makes a repeating random melody in a scale:
-
-```js
-s("piano").seg(8).inspire("<ab:major>", 0.4, 2, 10, 4)
-```
 
 Studio's reference lists each extension's source. Extensions are not part of
 upstream Strudel, and `rustel check` does not report their use. See

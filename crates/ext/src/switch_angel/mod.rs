@@ -97,9 +97,9 @@ pub use acidenv::merge as acidenv_merge;
 pub use catalog::{
     OMITTED_CALLABLES, OMITTED_GLOBAL_SIDE_EFFECTS, OmittedCallable, REVIEWED_CALLABLES,
 };
-pub(crate) use fill::apply as fill_pattern;
+use fill::apply as fill_pattern;
 pub(crate) use filtval::strictly_equal;
-pub(crate) use operand::NativeExtensionOperand;
+use operand::NativeExtensionOperand;
 pub use up::merge as up_merge;
 
 /// Switch Angel's `strudel-scripts/prebake.strudel` collection.

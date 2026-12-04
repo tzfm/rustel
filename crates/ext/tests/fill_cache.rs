@@ -208,11 +208,10 @@ fn assert_stack_failure_is_not_cached(
     );
 }
 
-/// The whole recipe the cache exists for, evaluated like a score: two
-/// `inspire` lanes under `tgate`, so an outer `fill` widens every tick to
-/// some thirty gate steps, each re-asking an inner `fill` under `rib`.
-const RECIPE: &str =
-    r#"$: s("triangle*8").inspire("D:minor:pentatonic", 0.8, "0,1", 69, 2).tgate(1, 1, 1)"#;
+/// The whole recipe the cache exists for, evaluated like a score: an inner
+/// `fill` under `rib` feeding an outer `tgate`, so the outer `fill` widens
+/// every tick to some thirty gate steps that each re-ask the inner `fill`.
+const RECIPE: &str = r#"$: s("triangle*8").n(rand.range(0, 12).add("0,12")).scale("D:minor:pentatonic").degradeBy(0.2).early(rand2.range(-0.001, 0.001)).fill().rib(69, 2).tgate(1, 1, 1)"#;
 
 fn evaluated(source: &str) -> JsRuntime {
     let runtime = JsRuntime::new().expect("runtime");

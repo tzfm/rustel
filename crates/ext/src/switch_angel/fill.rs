@@ -242,7 +242,7 @@ impl ExtensionPatternNode for FillNode {
 }
 
 /// Switch Angel's `fill` semantics and native graph node.
-pub(crate) fn apply<P: NativeExtensionOperand>(pattern: &P) -> P {
+pub(super) fn apply<P: NativeExtensionOperand>(pattern: &P) -> P {
     let pattern = pattern.pattern_handle();
     let cacheable = pattern.is_cacheable();
     P::from_extension_node(FillNode {

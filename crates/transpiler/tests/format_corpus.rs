@@ -220,21 +220,17 @@ fn formats_all_studio_examples_and_extension_prebakes() {
         );
     }
 
-    for asset in [
-        "../ext/assets/switch_angel.strudel",
-        "../ext/assets/undefined_aeon.strudel",
-    ] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(asset);
-        let source = std::fs::read_to_string(&path).expect("read asset");
-        let orig = transpile_normalized(&source);
-        let formatted = format_score(&source, &opts)
-            .unwrap_or_else(|err| panic!("format failed on {asset}: {err:?}"));
-        let second = format_score(&formatted, &opts).expect("reformat asset");
-        assert_eq!(second, formatted, "{asset} not idempotent");
-        assert_eq!(
-            transpile_normalized(&formatted),
-            orig,
-            "{asset} changed semantics"
-        );
-    }
+    let asset = "../ext/assets/switch_angel.strudel";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(asset);
+    let source = std::fs::read_to_string(&path).expect("read asset");
+    let orig = transpile_normalized(&source);
+    let formatted = format_score(&source, &opts)
+        .unwrap_or_else(|err| panic!("format failed on {asset}: {err:?}"));
+    let second = format_score(&formatted, &opts).expect("reformat asset");
+    assert_eq!(second, formatted, "{asset} not idempotent");
+    assert_eq!(
+        transpile_normalized(&formatted),
+        orig,
+        "{asset} changed semantics"
+    );
 }

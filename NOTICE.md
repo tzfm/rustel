@@ -149,11 +149,6 @@ Use of these adaptations has been granted under the same licence as
 
 The separate `pad` asset license below does not cover these scripts.
 
-`undefined_aeon` is tzfm's alias. The `inspire` recipe embedded in
-`crates/ext/tests/undefined_aeon.rs` and its native implementation in
-`crates/ext/src/undefined_aeon/inspire.rs` are original Rustel contributions,
-covered by the project's AGPL-3.0-or-later license.
-
 ## Fetched assets
 
 Not Cargo dependencies, so no generator will list them. Maintained by hand.

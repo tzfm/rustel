@@ -525,7 +525,6 @@ global i control
 global ifit combinator ifit
 global imag control
 global inside combinator inside
-global inspire combinator inspire
 global inv combinator invert
 global invert combinator invert
 global ir control
@@ -1425,7 +1424,6 @@ method in shortcut set in
 method inhabit pick Clamp Squeeze
 method inhabitmod pick Remainder Squeeze
 method inside registered inside
-method inspire registered inspire
 method inv registered invert
 method invert registered invert
 method ir control ir

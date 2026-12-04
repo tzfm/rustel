@@ -2517,7 +2517,7 @@ mod tests {
                 (r#"$: chord("|")"#, "chord"),
                 (r#"$: n(0).scale("|")"#, "scale"),
                 #[cfg(feature = "extensions")]
-                (r#"$: n(0).inspire("|")"#, "inspire"),
+                (r#"$: setScale("|")"#, "setScale"),
                 (r#"$: s("bd").warpmode("|")"#, "warpmode"),
                 (r#"$: s("bd").bank("|")"#, "bank"),
             ] {

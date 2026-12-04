@@ -1270,15 +1270,15 @@ mod argument_context_tests {
     #[test]
     fn counts_only_the_enclosing_calls_argument_separators() {
         for (source, callee, argument) in [
-            (r#"s("bd").inspire("C:major:pentatonic", "#, "inspire", 1),
-            (r#"inspire("C:major", "density,"#, "inspire", 1),
-            (r#"inspire(["C:major", "D:minor"], "#, "inspire", 1),
-            (r#"inspire({ a: 1, b: [2, 3] }, "#, "inspire", 1),
-            (r#"inspire(choose("a,b", "c"), "#, "inspire", 1),
-            (r#"inspire(("a", "b"), "#, "inspire", 1),
-            (r#"inspire(/[,)]/, /* , ) */ "#, "inspire", 1),
-            ("inspire(`a,b`, // , )\n", "inspire", 1),
-            ("inspire(\"C:major\", (", "inspire", 1),
+            (r#"s("bd").scale("C:major:pentatonic", "#, "scale", 1),
+            (r#"scale("C:major", "density,"#, "scale", 1),
+            (r#"scale(["C:major", "D:minor"], "#, "scale", 1),
+            (r#"scale({ a: 1, b: [2, 3] }, "#, "scale", 1),
+            (r#"scale(choose("a,b", "c"), "#, "scale", 1),
+            (r#"scale(("a", "b"), "#, "scale", 1),
+            (r#"scale(/[,)]/, /* , ) */ "#, "scale", 1),
+            ("scale(`a,b`, // , )\n", "scale", 1),
+            ("scale(\"C:major\", (", "scale", 1),
             ("outer(1, inner([2, 3], ", "inner", 1),
             ("outer(1, inner(2, 3), ", "outer", 2),
             ("lfo({ control: 'gain', shape: '", "lfo", 0),
@@ -1579,24 +1579,20 @@ mod tests {
 
             let directory = tempfile::tempdir().expect("temp dir");
             for (marked, name) in [
-                #[cfg(feature = "extensions")]
-                (r#"$: n(0).inspire("C:major:pentatonic", "|")"#, "inspire"),
-                #[cfg(feature = "extensions")]
-                (r#"$: n(0).inspire("C:major, D:minor", "|")"#, "inspire"),
-                #[cfg(feature = "extensions")]
+                (r#"$: n(0).scale("C:major:pentatonic", "|")"#, "scale"),
+                (r#"$: n(0).scale("C:major, D:minor", "|")"#, "scale"),
                 (
-                    r#"$: n(0).inspire(pick(["C:major", "D:minor"]), "|")"#,
-                    "inspire",
+                    r#"$: n(0).scale(pick(["C:major", "D:minor"]), "|")"#,
+                    "scale",
                 ),
-                #[cfg(feature = "extensions")]
                 (
-                    r#"$: n(0).inspire({ scales: ["C:major", "D:minor"] }, "|")"#,
-                    "inspire",
+                    r#"$: n(0).scale({ scales: ["C:major", "D:minor"] }, "|")"#,
+                    "scale",
                 ),
+                (r#"$: n(0).scale(/[,)]/.source, "|")"#, "scale"),
+                ("$: n(0).scale(\"C:major\", /* , ( */\n \"|\")", "scale"),
                 #[cfg(feature = "extensions")]
-                (r#"$: n(0).inspire(/[,)]/.source, "|")"#, "inspire"),
-                #[cfg(feature = "extensions")]
-                ("$: n(0).inspire(\"C:major\", /* , ( */\n \"|\")", "inspire"),
+                (r#"$: setScale("C:major:pentatonic", "|")"#, "setScale"),
                 (r#"$: s("bd").warpmode("binary", "|")"#, "warpmode"),
                 (r#"register("my|function", value => value)"#, "register"),
             ] {
