@@ -1996,6 +1996,7 @@ impl Session {
                     onset_id: 0,
                     generation: self.generation().saturating_add(1),
                     whole_begin: whole_begin.show(),
+                    whole_begin_cycle: crate::hap_json::CachedCycle(Some(whole_begin.to_f64())),
                     duration_secs,
                     // This probe validates controls, not scheduling. A
                     // humanized onset may legitimately fall just before the

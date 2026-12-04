@@ -92,7 +92,11 @@ pub(crate) fn scalar_event_detailed(
 /// `whole_begin` has no cycle of its own. The clock time then serves as the
 /// musical time.
 fn onset_cycle(onset: &OnsetEventJson, cps: f64) -> f64 {
-    whole_begin_cycle(&onset.whole_begin).unwrap_or(onset.target_time * onset.cps_or(cps))
+    onset
+        .whole_begin_cycle
+        .0
+        .or_else(|| whole_begin_cycle(&onset.whole_begin))
+        .unwrap_or(onset.target_time * onset.cps_or(cps))
 }
 
 /// [`scalar_event_detailed`] at the clock time `target_time`, in seconds,
@@ -1997,6 +2001,7 @@ mod stretch_chain_tests {
                 onset_id: 1,
                 generation: 1,
                 whole_begin: String::new(),
+                whole_begin_cycle: crate::hap_json::CachedCycle::default(),
                 duration_secs: 0.5,
                 target_time: time,
                 live_controls: [0; 4],
@@ -2504,6 +2509,7 @@ mod tests {
             onset_id: 7,
             generation: 1,
             whole_begin: "0/1".into(),
+            whole_begin_cycle: crate::hap_json::CachedCycle::default(),
             duration_secs: 0.25,
             target_time: 0.0,
             live_controls: [0; 4],

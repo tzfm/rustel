@@ -261,6 +261,11 @@ fn js_string_text(s: &rquickjs::String<'_>) -> Option<String> {
 /// 3-byte WTF-8 encoding: each such sequence becomes one U+FFFD, and any
 /// other ill-formed byte decodes lossily.
 fn wtf8_repair(bytes: &[u8]) -> String {
+    // Valid UTF-8 never contains surrogate code points (ED A0..=BF 80..=BF),
+    // so ordinary JS strings bypass the byte-by-byte repair scan.
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
     let mut out = String::with_capacity(bytes.len());
     let mut valid_from = 0;
     let mut index = 0;
@@ -284,13 +289,33 @@ fn wtf8_repair(bytes: &[u8]) -> String {
     out
 }
 
+fn format_i128_decimal(buf: &mut [u8; 40], value: i128) -> &str {
+    let negative = value < 0;
+    let mut mag = value.unsigned_abs();
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (mag % 10) as u8;
+        mag /= 10;
+        if mag == 0 {
+            break;
+        }
+    }
+    if negative {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    std::str::from_utf8(&buf[pos..]).expect("ASCII decimal digits")
+}
+
 pub(super) fn fraction_seed<'js>(
     ctx: &Ctx<'js>,
     value: Fraction,
 ) -> rquickjs::Result<rquickjs::Object<'js>> {
     let seed = rquickjs::Object::new(ctx.clone())?;
-    seed.set("n", value.numer().to_string())?;
-    seed.set("d", value.denom().to_string())?;
+    let mut buf = [0u8; 40];
+    seed.set("n", format_i128_decimal(&mut buf, value.numer()))?;
+    seed.set("d", format_i128_decimal(&mut buf, value.denom()))?;
     Ok(seed)
 }
 

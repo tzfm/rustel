@@ -447,6 +447,7 @@ mod tests {
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,
+            whole_begin_cycle: crate::hap_json::CachedCycle::default(),
         }
     }
 

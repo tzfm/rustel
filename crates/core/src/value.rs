@@ -6049,6 +6049,12 @@ impl OrderedMap {
 
     /// ECMAScript `Object.keys` order.
     pub fn js_entries(&self) -> Vec<(&str, &Value)> {
+        if !self.pairs().any(|(key, _)| array_index(key).is_some()) {
+            return self
+                .pairs()
+                .map(|(key, value)| (key.as_str(), value))
+                .collect();
+        }
         let mut integer = Vec::new();
         let mut strings = Vec::new();
         for (position, (key, value)) in self.pairs().enumerate() {
@@ -6064,6 +6070,21 @@ impl OrderedMap {
             .map(|(_, key, value)| (key, value))
             .chain(strings.into_iter().map(|(_, key, value)| (key, value)))
             .collect()
+    }
+
+    /// Visit entries in ECMAScript `Object.keys` order without heap allocation
+    /// when the map contains no canonical array-index keys (the common case for
+    /// control maps).
+    pub fn for_each_js_entry(&self, mut visit: impl FnMut(&str, &Value)) {
+        if !self.pairs().any(|(key, _)| array_index(key).is_some()) {
+            for (key, value) in self.pairs() {
+                visit(key.as_str(), value);
+            }
+            return;
+        }
+        for (key, value) in self.js_entries() {
+            visit(key, value);
+        }
     }
 }
 
@@ -6160,12 +6181,17 @@ impl fmt::Display for Key {
 }
 
 fn array_index(key: &str) -> Option<u32> {
-    if key.is_empty() || (key.len() > 1 && key.starts_with('0')) {
+    let bytes = key.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 10
+        || (bytes.len() > 1 && bytes[0] == b'0')
+        || !bytes.iter().all(u8::is_ascii_digit)
+    {
         return None;
     }
     let value = key.parse::<u32>().ok()?;
     // 2^32 - 1 is not an array index in ECMAScript.
-    (value != u32::MAX && value.to_string() == key).then_some(value)
+    (value != u32::MAX).then_some(value)
 }
 
 /// A pattern transformer carried **as a value**.
@@ -8081,19 +8107,36 @@ impl Value {
     /// JavaScript string coercion used for primitive hap values. For arrays and
     /// objects this returns the compact `Hap.show(true)` representation.
     pub fn show(&self) -> String {
+        if let Self::Str(value) = self {
+            return value.to_string();
+        }
+        let mut out = String::new();
+        self.write_show_into(&mut out);
+        out
+    }
+
+    /// Append [`Self::show`] directly into `out`, letting callers reuse a
+    /// scratch buffer across haps.
+    pub fn write_show_into(&self, out: &mut String) {
         match self {
-            Self::Undefined => "undefined".into(),
-            Self::Null => "null".into(),
-            Self::Bool(value) => value.to_string(),
-            Self::F64(value) => js_number(*value),
-            Self::Str(value) => value.to_string(),
-            Self::List(_) | Self::Object(_) => self.compact_json(),
+            Self::Undefined => out.push_str("undefined"),
+            Self::Null => out.push_str("null"),
+            Self::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+            Self::F64(value) => write_js_number(out, *value),
+            Self::Str(value) => out.push_str(value),
+            Self::List(_) | Self::Object(_) => self.write_compact_json_into(out),
             // `String(fn)` is the source text on strudel.cc; a stable identity is
             // more useful and never appears in a snapshot.
-            Self::Function(f) => format!("{f:?}"),
-            Self::Pattern(_) => "[object Object]".into(),
-            Self::Haps(haps) => format!("[{}]", haps.0.len()),
-            Self::JsValue(_) => crate::materialize_js_value(self).show(),
+            Self::Function(f) => {
+                use std::fmt::Write;
+                let _ = write!(out, "{f:?}");
+            }
+            Self::Pattern(_) => out.push_str("[object Object]"),
+            Self::Haps(haps) => {
+                use std::fmt::Write;
+                let _ = write!(out, "[{}]", haps.0.len());
+            }
+            Self::JsValue(_) => crate::materialize_js_value(self).write_show_into(out),
         }
     }
 
@@ -8105,23 +8148,27 @@ impl Value {
     pub fn json_stringify(&self) -> Option<String> {
         if let Self::Str(value) = self {
             let mut out = String::with_capacity(value.len().saturating_add(2));
-            write_json_quote(&mut out, value);
+            write_json_quote::<false>(&mut out, value);
             return Some(out);
         }
         let mut out = String::new();
-        write_json_value(&mut out, self, JsonPosition::Top).then_some(out)
+        write_json_value::<false>(&mut out, self, JsonPosition::Top).then_some(out)
+    }
+
+    /// Append [`Self::compact_json`] directly into `out` in a single pass
+    /// without intermediate string copies.
+    pub fn write_compact_json_into(&self, out: &mut String) {
+        if !write_json_value::<true>(out, self, JsonPosition::Top) {
+            out.push_str("undefined");
+        }
     }
 
     /// Upstream `Hap.show(true)` performs:
     /// `JSON.stringify(v).slice(1,-1).replaceAll('"','').replaceAll(',',' ')`.
     pub fn compact_json(&self) -> String {
-        let json = self.json_stringify().unwrap_or_else(|| "undefined".into());
-        let inner = if matches!(self, Self::List(_) | Self::Object(_)) && json.len() >= 2 {
-            &json[1..json.len() - 1]
-        } else {
-            &json
-        };
-        inner.replace('"', "").replace(',', " ")
+        let mut out = String::new();
+        self.write_compact_json_into(&mut out);
+        out
     }
 
     /// Does this value carry a JavaScript function anywhere inside it?
@@ -8308,18 +8355,23 @@ impl fmt::Display for Value {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum JsonPosition {
     Top,
+    TopDelimited,
     Array,
     Object,
 }
 
-fn write_json_value(out: &mut String, value: &Value, position: JsonPosition) -> bool {
+fn write_json_value<const COMPACT: bool>(
+    out: &mut String,
+    value: &Value,
+    position: JsonPosition,
+) -> bool {
     match value {
         // `JSON.stringify` treats a function exactly as it treats `undefined`.
         Value::Undefined | Value::Function(_) => match position {
-            JsonPosition::Top | JsonPosition::Object => false,
+            JsonPosition::Top | JsonPosition::TopDelimited | JsonPosition::Object => false,
             JsonPosition::Array => {
                 out.push_str("null");
                 true
@@ -8334,7 +8386,13 @@ fn write_json_value(out: &mut String, value: &Value, position: JsonPosition) -> 
             let _ = write!(out, "[{}]", haps.0.len());
             true
         }
-        Value::JsValue(_) => write_json_value(out, &crate::materialize_js_value(value), position),
+        Value::JsValue(_) => {
+            let inner_position = match position {
+                JsonPosition::Top => JsonPosition::TopDelimited,
+                other => other,
+            };
+            write_json_value::<COMPACT>(out, &crate::materialize_js_value(value), inner_position)
+        }
         Value::Null => {
             out.push_str("null");
             true
@@ -8358,81 +8416,135 @@ fn write_json_value(out: &mut String, value: &Value, position: JsonPosition) -> 
             true
         }
         Value::Str(value) => {
-            write_json_quote(out, value);
+            write_json_quote::<COMPACT>(out, value);
             true
         }
         Value::List(values) => {
-            out.push('[');
+            let delimit = !COMPACT || position != JsonPosition::Top;
+            let sep = if COMPACT { ' ' } else { ',' };
+            if delimit {
+                out.push('[');
+            }
             for (index, value) in values.iter().enumerate() {
                 if index != 0 {
-                    out.push(',');
+                    out.push(sep);
                 }
                 // Array entries always have JSON text: values omitted at the
                 // top level or in objects use JavaScript's `null` placeholder.
-                write_json_value(out, value, JsonPosition::Array);
+                write_json_value::<COMPACT>(out, value, JsonPosition::Array);
             }
-            out.push(']');
+            if delimit {
+                out.push(']');
+            }
             true
         }
         Value::Object(values) => {
-            out.push('{');
-            let mut first = true;
-            for (key, value) in values.js_entries() {
-                write_json_property(out, key, value, &mut first);
+            let delimit = !COMPACT || position != JsonPosition::Top;
+            if delimit {
+                out.push('{');
             }
-            out.push('}');
+            let mut first = true;
+            values.for_each_js_entry(|key, value| {
+                write_json_property::<COMPACT>(out, key, value, &mut first);
+            });
+            if delimit {
+                out.push('}');
+            }
             true
         }
     }
 }
 
-fn write_json_property(out: &mut String, key: &str, value: &Value, first: &mut bool) {
+fn write_json_property<const COMPACT: bool>(
+    out: &mut String,
+    key: &str,
+    value: &Value,
+    first: &mut bool,
+) {
     match value {
         Value::Undefined | Value::Function(_) => return,
         Value::JsValue(_) => {
             // Resolve omission before writing the key: an omitted property's
             // key must not grow the output buffer, however long it is.
-            write_json_property(out, key, &crate::materialize_js_value(value), first);
+            write_json_property::<COMPACT>(out, key, &crate::materialize_js_value(value), first);
             return;
         }
         _ => {}
     }
     if !*first {
-        out.push(',');
+        out.push(if COMPACT { ' ' } else { ',' });
     }
-    write_json_quote(out, key);
+    write_json_quote::<COMPACT>(out, key);
     out.push(':');
-    write_json_value(out, value, JsonPosition::Object);
+    write_json_value::<COMPACT>(out, value, JsonPosition::Object);
     *first = false;
 }
 
-fn js_number(value: f64) -> String {
+fn write_js_number(out: &mut String, value: f64) {
     if value.is_nan() {
-        return "NaN".into();
+        out.push_str("NaN");
+        return;
     }
     if value == f64::INFINITY {
-        return "Infinity".into();
+        out.push_str("Infinity");
+        return;
     }
     if value == f64::NEG_INFINITY {
-        return "-Infinity".into();
+        out.push_str("-Infinity");
+        return;
     }
     if value == 0.0 {
         // String(-0) produces "0".
-        return "0".into();
+        out.push('0');
+        return;
     }
     // Rust's Display uses different fixed/exponential thresholds and omits
     // ECMAScript's `+` on a positive exponent. This formatter implements the
     // Number::toString decimal form used by String(number), Hap.show and
     // JSON.stringify.
     let mut buffer = dragonbox_ecma::Buffer::new();
-    buffer.format_finite(value).to_owned()
+    out.push_str(buffer.format_finite(value));
 }
 
-fn write_json_quote(out: &mut String, value: &str) {
-    out.push('"');
+fn write_json_quote<const COMPACT: bool>(out: &mut String, value: &str) {
+    if !COMPACT {
+        out.push('"');
+        if value.bytes().all(|b| b >= 0x20 && b != b'"' && b != b'\\') {
+            out.push_str(value);
+            out.push('"');
+            return;
+        }
+        for ch in value.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\u{0008}' => out.push_str("\\b"),
+                '\u{000c}' => out.push_str("\\f"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                ch if ch <= '\u{001f}' => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "\\u{:04x}", ch as u32);
+                }
+                ch => out.push(ch),
+            }
+        }
+        out.push('"');
+        return;
+    }
+    if value
+        .bytes()
+        .all(|b| b >= 0x20 && b != b'"' && b != b'\\' && b != b',')
+    {
+        out.push_str(value);
+        return;
+    }
     for ch in value.chars() {
         match ch {
-            '"' => out.push_str("\\\""),
+            // `\"` with `"` stripped leaves `\`.
+            '"' => out.push('\\'),
+            ',' => out.push(' '),
             '\\' => out.push_str("\\\\"),
             '\u{0008}' => out.push_str("\\b"),
             '\u{000c}' => out.push_str("\\f"),
@@ -8446,7 +8558,6 @@ fn write_json_quote(out: &mut String, value: &str) {
             ch => out.push(ch),
         }
     }
-    out.push('"');
 }
 
 #[cfg(test)]
@@ -8587,7 +8698,7 @@ mod tests {
                 let omitted_long_key = Value::object([("\"".repeat(16_384), opaque(3))]);
                 let mut output = String::with_capacity(8);
                 let capacity = output.capacity();
-                assert!(super::write_json_value(
+                assert!(super::write_json_value::<false>(
                     &mut output,
                     &omitted_long_key,
                     super::JsonPosition::Top
@@ -8683,5 +8794,48 @@ mod tests {
                 .is_empty()
         );
         assert!(crate::take_query_error().is_some());
+    }
+
+    #[test]
+    fn compact_json_matches_stringify_strip_replace_on_tricky_values() {
+        let reference = |value: &Value| {
+            let json = value.json_stringify().unwrap_or_else(|| "undefined".into());
+            let inner = if matches!(value, Value::List(_) | Value::Object(_)) && json.len() >= 2 {
+                &json[1..json.len() - 1]
+            } else {
+                &json
+            };
+            inner.replace('"', "").replace(',', " ")
+        };
+        let nested = Value::Object(OrderedMap::from_entries([
+            ("2".into(), Value::Str("a,b\"c\n\u{0007}".into())),
+            ("0".into(), Value::F64(-0.0)),
+            ("skip".into(), Value::Undefined),
+            (
+                "arr".into(),
+                Value::List(std::sync::Arc::from([
+                    Value::Undefined,
+                    Value::F64(f64::NAN),
+                    Value::Str("x,y".into()),
+                ])),
+            ),
+            (
+                "inner".into(),
+                Value::Object(OrderedMap::from_entries([("k".into(), Value::Bool(true))])),
+            ),
+        ]));
+        for sample in [
+            Value::Undefined,
+            Value::Null,
+            Value::Bool(true),
+            Value::F64(-0.0),
+            Value::F64(f64::NAN),
+            Value::Str("a,b\"c".into()),
+            Value::Object(OrderedMap::default()),
+            Value::List(std::sync::Arc::from([])),
+            nested,
+        ] {
+            assert_eq!(sample.compact_json(), reference(&sample));
+        }
     }
 }

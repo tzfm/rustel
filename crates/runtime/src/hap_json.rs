@@ -41,22 +41,78 @@ impl ValueJson {
             // A hap carrying a transformer is an intermediate of the join that
             // produced it; render its identity rather than dropping it.
             Value::Function(f) => Self::String(format!("{f:?}")),
-            Value::Pattern(_) | Value::Haps(_) => match value.json_stringify() {
-                Some(text) => serde_json::from_str(&text)
-                    .map(Self::Raw)
-                    .unwrap_or_else(|_| Self::String(text)),
-                None => Self::Null,
-            },
             Value::JsValue(_) => Self::from_value(&rustel_core::materialize_js_value(value)),
-            Value::List(_) | Value::Object(_) => match value.json_stringify() {
-                Some(text) => match serde_json::from_str(&text) {
-                    Ok(v) => Self::Raw(v),
-                    Err(_) => Self::String(text),
-                },
-                None => Self::Null,
-            },
+            Value::Pattern(_) | Value::Haps(_) | Value::List(_) | Value::Object(_) => {
+                match value_to_serde_json(value, false) {
+                    Some(v) => Self::Raw(v),
+                    None => Self::Null,
+                }
+            }
         }
     }
+}
+
+/// Convert a nested `Value` directly to `serde_json::Value` matching
+/// `Value::json_stringify()` + `serde_json::from_str()` without allocating an
+/// intermediate JSON string or re-parsing it.
+fn value_to_serde_json(value: &Value, in_array: bool) -> Option<serde_json::Value> {
+    match value {
+        Value::Undefined | Value::Function(_) => in_array.then_some(serde_json::Value::Null),
+        Value::Null => Some(serde_json::Value::Null),
+        Value::Bool(b) => Some(serde_json::Value::Bool(*b)),
+        Value::F64(n) if !n.is_finite() => Some(serde_json::Value::Null),
+        Value::F64(n) => Some(f64_to_serde_json(*n)),
+        Value::Str(s) => Some(serde_json::Value::String(s.to_string())),
+        Value::Pattern(_) => Some(serde_json::Value::Object(serde_json::Map::new())),
+        Value::Haps(haps) => Some(serde_json::Value::Array(vec![serde_json::Value::Number(
+            (haps.as_slice().len() as u64).into(),
+        )])),
+        Value::JsValue(_) => {
+            value_to_serde_json(&rustel_core::materialize_js_value(value), in_array)
+        }
+        Value::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                out.push(value_to_serde_json(item, true).unwrap_or(serde_json::Value::Null));
+            }
+            Some(serde_json::Value::Array(out))
+        }
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            map.for_each_js_entry(|key, entry| {
+                if let Some(converted) = value_to_serde_json(entry, false) {
+                    out.insert(key.to_owned(), converted);
+                }
+            });
+            Some(serde_json::Value::Object(out))
+        }
+    }
+}
+
+fn f64_to_serde_json(n: f64) -> serde_json::Value {
+    const MAX_SAFE_INT: f64 = 9_007_199_254_740_992.0; // 2^53
+    if n == 0.0 {
+        // JSON.stringify(-0) produces "0", which serde_json parses as 0u64.
+        return serde_json::Value::Number(0u64.into());
+    }
+    if n.fract() == 0.0 {
+        if (0.0..=MAX_SAFE_INT).contains(&n) {
+            return serde_json::Value::Number((n as u64).into());
+        }
+        if (-MAX_SAFE_INT..0.0).contains(&n) {
+            return serde_json::Value::Number((n as i64).into());
+        }
+        // Large integral floats (|n| > 2^53) may format with or without
+        // exponent in ECMAScript; fall back to exact stringify+parse.
+        if let Some(text) = Value::F64(n).json_stringify()
+            && let Ok(parsed) = serde_json::from_str(&text)
+        {
+            return parsed;
+        }
+    }
+    serde_json::Number::from_f64(n)
+        .map(serde_json::Value::Number)
+        .unwrap_or(serde_json::Value::Null)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -145,6 +201,19 @@ pub(crate) fn non_finite_pitch(value: &Value) -> Option<NonFinitePitch> {
     None
 }
 
+/// Cached `f64` evaluation of [`OnsetEventJson::whole_begin`] so audio
+/// rendering does not re-parse the rational string on every onset. Ignored in
+/// equality checks so freshly constructed and JSON-deserialized onsets compare
+/// identically.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CachedCycle(pub(crate) Option<f64>);
+
+impl PartialEq for CachedCycle {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct OnsetEventJson {
     /// Private direct-control provenance; never part of query/report JSON.
@@ -153,8 +222,10 @@ pub struct OnsetEventJson {
     pub onset_id: u64,
     pub generation: u64,
     /// The begin of the onset's whole as `n/d`. The audio path reads the
-    /// cycle of the onset from this text.
+    /// cycle of the onset from this text (or the cached rational value below).
     pub whole_begin: String,
+    #[serde(skip)]
+    pub(crate) whole_begin_cycle: CachedCycle,
     /// Gate length derived from the exact whole span and the active CPS.
     pub duration_secs: f64,
     pub target_time: f64,
@@ -389,5 +460,46 @@ mod tests {
         ] {
             assert_eq!(non_finite_pitch(&controls(&entries)), judged, "{entries:?}");
         }
+    }
+
+    #[test]
+    fn value_json_direct_conversion_matches_json_stringify_round_trip() {
+        let nested = controls(&[
+            ("s", Value::Str("bd".into())),
+            ("n", Value::F64(0.0)),
+            ("neg_zero", Value::F64(-0.0)),
+            ("neg_int", Value::F64(-12.0)),
+            ("gain", Value::F64(0.75)),
+            ("nan", Value::F64(f64::NAN)),
+            ("inf", Value::F64(f64::INFINITY)),
+            ("big_int", Value::F64(1e20)),
+            ("huge_exp", Value::F64(1e25)),
+            ("omit", Value::Undefined),
+            ("flag", Value::Bool(true)),
+            ("nil", Value::Null),
+            (
+                "arr",
+                Value::List(std::sync::Arc::from([
+                    Value::Undefined,
+                    Value::F64(42.0),
+                    Value::F64(-0.0),
+                    Value::F64(1.25),
+                    Value::Str("x".into()),
+                ])),
+            ),
+            (
+                "pat",
+                Value::Pattern(Box::new(rustel_core::value::PatternValue::new(
+                    0,
+                    rustel_core::silence(),
+                ))),
+            ),
+        ]);
+        let via_stringify: serde_json::Value =
+            serde_json::from_str(&nested.json_stringify().unwrap()).unwrap();
+        assert_eq!(
+            ValueJson::from_value(&nested),
+            ValueJson::Raw(via_stringify)
+        );
     }
 }

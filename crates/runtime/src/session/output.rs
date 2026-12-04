@@ -697,6 +697,7 @@ mod tests {
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,
+            whole_begin_cycle: crate::hap_json::CachedCycle::default(),
         };
 
         session.collect_pending_osc(&[onset.clone(), onset], 0.0, 0.5);
@@ -733,6 +734,7 @@ mod tests {
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,
+            whole_begin_cycle: crate::hap_json::CachedCycle::default(),
         };
         let oversized = onset(
             1,
@@ -779,6 +781,7 @@ mod tests {
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,
+            whole_begin_cycle: crate::hap_json::CachedCycle::default(),
         };
         let onsets = vec![onset; MAX_OSC_ROUTE_ATTEMPTS_PER_PASS + 1];
         let mut session = Session::new().expect("session");
@@ -813,6 +816,7 @@ mod tests {
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,
+            whole_begin_cycle: crate::hap_json::CachedCycle::default(),
         };
         let mut onsets = (0..=MAX_OSC_INTENTS_PER_PASS as u64)
             .map(onset)
@@ -835,6 +839,7 @@ mod tests {
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,
+            whole_begin_cycle: crate::hap_json::CachedCycle::default(),
         });
         let mut session = Session::new().expect("session");
         session.set_direct_diagnostic_logging(false);
@@ -878,6 +883,7 @@ mod tests {
                 log_line: None,
                 suppress_local_audio: false,
                 is_part_update: false,
+                whole_begin_cycle: crate::hap_json::CachedCycle::default(),
             })
             .collect::<Vec<_>>();
         let mut session = Session::new().expect("session");

@@ -81,6 +81,9 @@ pub struct Event {
     /// `None` when the onset plays at the session tempo.
     pub cps: Option<f64>,
     pub value: Value,
+    /// Pre-formatted [`Value::show`] shared with the deduplication table so
+    /// downstream trace and onset builders do not re-render each event.
+    pub value_show: Arc<str>,
     /// Direct gain, cutoff and resonance slider tokens. Zero means unbound.
     pub live_controls: [u64; 4],
     pub ui_visuals: u64,
@@ -203,8 +206,13 @@ pub const MAX_TRACE_TEXT_BYTES: usize = 256;
 pub const MAX_TRACE_CONTEXT_RANGES: usize = 64;
 
 fn trace_visual_text(value: &Value, name: &str) -> Option<String> {
-    let text = value.get(name)?.show();
-    (text.len() <= MAX_TRACE_TEXT_BYTES).then_some(text)
+    match value.get(name)? {
+        Value::Str(text) => (text.len() <= MAX_TRACE_TEXT_BYTES).then(|| text.to_string()),
+        other => {
+            let text = other.show();
+            (text.len() <= MAX_TRACE_TEXT_BYTES).then_some(text)
+        }
+    }
 }
 
 /// Copy `edoScale` metadata into a bounded trace record. Invalid or missing
@@ -276,8 +284,18 @@ impl ScheduleTraceEvent {
         onset_id: u64,
         target_time: f64,
     ) -> Option<Self> {
-        let whole = hap.whole()?;
         let value_show = hap.value.show();
+        Self::from_hap_with_show(hap, generation, onset_id, target_time, &value_show)
+    }
+
+    fn from_hap_with_show(
+        hap: &Hap,
+        generation: Generation,
+        onset_id: u64,
+        target_time: f64,
+        value_show: &str,
+    ) -> Option<Self> {
+        let whole = hap.whole()?;
         Some(Self {
             onset_id,
             generation,
@@ -287,7 +305,7 @@ impl ScheduleTraceEvent {
             part_end: hap.part().end,
             duration: hap.duration(),
             target_time,
-            value_show: (value_show.len() <= MAX_TRACE_TEXT_BYTES).then_some(value_show),
+            value_show: (value_show.len() <= MAX_TRACE_TEXT_BYTES).then(|| value_show.to_owned()),
             color: trace_visual_text(&hap.value, "color"),
             label: trace_visual_text(&hap.value, "label"),
             active_label: trace_visual_text(&hap.value, "activeLabel"),
@@ -1774,6 +1792,7 @@ impl Scheduler {
         // moved hap.
         let mut waiting: Vec<(usize, Fraction, Arc<str>, bool)> = Vec::new();
         let mut ordinals: HashMap<EmittedKey, u32> = HashMap::new();
+        let mut show_scratch = String::new();
         for (position, hap) in haps.iter().enumerate() {
             if !hap.has_onset() {
                 continue;
@@ -1787,11 +1806,13 @@ impl Scheduler {
                 continue;
             }
             // The same key, with the same ordinal, as the acceptance loop.
+            show_scratch.clear();
+            hap.value.write_show_into(&mut show_scratch);
             let mut key = EmittedKey {
                 generation,
                 begin: whole.begin,
                 end: whole.end,
-                value: Arc::from(hap.value.show().as_str()),
+                value: Arc::from(show_scratch.as_str()),
                 occurrence: 0,
             };
             let occurrence = ordinals.entry(key.clone()).or_insert(0);
@@ -2359,6 +2380,7 @@ impl Scheduler {
         // Assign stable ordinals to identical haps so stacked voices remain
         // distinct while a repeated query remains deduplicated.
         self.pass_ordinals.clear();
+        let mut show_scratch = String::new();
         let mut position = 0usize;
         let mut pending = haps.into_iter();
         while let Some(hap) = pending.next() {
@@ -2400,12 +2422,14 @@ impl Scheduler {
             {
                 tempo_changed |= self.tempo.change_at(event_begin, cps);
             }
-            let value_show = hap.value.show();
+            show_scratch.clear();
+            hap.value.write_show_into(&mut show_scratch);
+            let value_show: Arc<str> = Arc::from(show_scratch.as_str());
             let mut key = EmittedKey {
                 generation,
                 begin: event_begin,
                 end: event_end,
-                value: Arc::from(value_show.as_str()),
+                value: Arc::clone(&value_show),
                 occurrence: 0,
             };
             let occurrence = self.pass_ordinals.entry(key.clone()).or_insert(0);
@@ -2464,7 +2488,13 @@ impl Scheduler {
                 && self.trace_enabled
                 && self.trace_events.len() < MAX_QUEUED_TRACE_EVENTS
             {
-                ScheduleTraceEvent::from_hap(&hap, generation, onset_id, target_time)
+                ScheduleTraceEvent::from_hap_with_show(
+                    &hap,
+                    generation,
+                    onset_id,
+                    target_time,
+                    &value_show,
+                )
             } else {
                 None
             };
@@ -2501,6 +2531,7 @@ impl Scheduler {
                 cps: self.tempo.pattern_cps_at(event_begin),
                 live_controls,
                 value: hap.value,
+                value_show,
                 ui_visuals,
                 log_line,
                 schedule_hooks,

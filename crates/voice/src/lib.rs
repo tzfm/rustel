@@ -3504,22 +3504,119 @@ fn fm_envelope(values: [Option<f64>; 4]) -> Result<rustel_audio::Envelope, Strin
     })
 }
 
+const FM_WAVE_KEYS: [&str; 9] = [
+    "fmwave", "fmwave2", "fmwave3", "fmwave4", "fmwave5", "fmwave6", "fmwave7", "fmwave8",
+    "fmwave9",
+];
+const FM_ATTACK_KEYS: [&str; 9] = [
+    "fmattack",
+    "fmattack2",
+    "fmattack3",
+    "fmattack4",
+    "fmattack5",
+    "fmattack6",
+    "fmattack7",
+    "fmattack8",
+    "fmattack9",
+];
+const FM_DECAY_KEYS: [&str; 9] = [
+    "fmdecay", "fmdecay2", "fmdecay3", "fmdecay4", "fmdecay5", "fmdecay6", "fmdecay7", "fmdecay8",
+    "fmdecay9",
+];
+const FM_SUSTAIN_KEYS: [&str; 9] = [
+    "fmsustain",
+    "fmsustain2",
+    "fmsustain3",
+    "fmsustain4",
+    "fmsustain5",
+    "fmsustain6",
+    "fmsustain7",
+    "fmsustain8",
+    "fmsustain9",
+];
+const FM_RELEASE_KEYS: [&str; 9] = [
+    "fmrelease",
+    "fmrelease2",
+    "fmrelease3",
+    "fmrelease4",
+    "fmrelease5",
+    "fmrelease6",
+    "fmrelease7",
+    "fmrelease8",
+    "fmrelease9",
+];
+const FM_HARMONICITY_KEYS: [&str; 9] = [
+    "fmh", "fmh2", "fmh3", "fmh4", "fmh5", "fmh6", "fmh7", "fmh8", "fmh9",
+];
+const FM_ENV_KEYS: [&str; 9] = [
+    "fmenv", "fmenv2", "fmenv3", "fmenv4", "fmenv5", "fmenv6", "fmenv7", "fmenv8", "fmenv9",
+];
+const FM_INDEX_KEYS: [&str; 9] = [
+    "fmi", "fmi2", "fmi3", "fmi4", "fmi5", "fmi6", "fmi7", "fmi8", "fmi9",
+];
+
+struct FilterLfoKeys {
+    rate: &'static str,
+    sync: &'static str,
+    depth: &'static str,
+    depth_frequency: &'static str,
+    shape: &'static str,
+    skew: &'static str,
+    dc: &'static str,
+}
+
+const fn filter_lfo_keys(kind: rustel_audio::FilterLfoKind) -> FilterLfoKeys {
+    match kind {
+        rustel_audio::FilterLfoKind::Lowpass => FilterLfoKeys {
+            rate: "lprate",
+            sync: "lpsync",
+            depth: "lpdepth",
+            depth_frequency: "lpdepthfrequency",
+            shape: "lpshape",
+            skew: "lpskew",
+            dc: "lpdc",
+        },
+        rustel_audio::FilterLfoKind::Highpass => FilterLfoKeys {
+            rate: "hprate",
+            sync: "hpsync",
+            depth: "hpdepth",
+            depth_frequency: "hpdepthfrequency",
+            shape: "hpshape",
+            skew: "hpskew",
+            dc: "hpdc",
+        },
+        rustel_audio::FilterLfoKind::Bandpass => FilterLfoKeys {
+            rate: "bprate",
+            sync: "bpsync",
+            depth: "bpdepth",
+            depth_frequency: "bpdepthfrequency",
+            shape: "bpshape",
+            skew: "bpskew",
+            dc: "bpdc",
+        },
+    }
+}
+
 fn fm_controls(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Option<rustel_audio::FmControls>, String> {
     const { assert!(rustel_audio::MAX_FM_OPERATORS <= 9) };
+    // Non-FM notes are the common case; skip the 8×9 matrix probe when no
+    // `fmi*` key is present.
+    if !object.keys().any(|key| key.starts_with("fmi")) {
+        return Ok(None);
+    }
     // `applyFM` walks the whole i x j matrix. The diagonal `i == j + 1` is
     // spelled `fmi{i}` - the plain chain, operator i into the one below - and
     // everything else is `fmi{i}{j}`, an arbitrary connection. Operator 1 is
     // unsuffixed throughout, and target 0 is the carrier's own frequency.
-    let suffix = |n: u8| if n == 1 { String::new() } else { n.to_string() };
 
     // `fmwave{n}` names the modulator's own shape: any oscillator type or
     // noise name, defaulting to sine. An unknown name is a score error
     // rather than a silently wrong sine.
-    let fm_waveform = |n: u8| -> Result<rustel_audio::FmWave, String> {
-        let key = format!("fmwave{}", suffix(n));
-        let Some(value) = object.get(&key).filter(|value| !value.is_null()) else {
+    let fm_waveform = |slot: usize| -> Result<rustel_audio::FmWave, String> {
+        let key = FM_WAVE_KEYS[slot];
+        let Some(value) = object.get(key).filter(|value| !value.is_null()) else {
             return Ok(rustel_audio::FmWave::Sine);
         };
         let Some(name) = value.as_str() else {
@@ -3594,27 +3691,25 @@ fn fm_controls(
         if !used[slot] {
             continue;
         }
-        let n = slot as u8 + 1;
-        let s = suffix(n);
         let values = [
-            optional_f64(object.get(&format!("fmattack{s}")), "fmattack")?,
-            optional_f64(object.get(&format!("fmdecay{s}")), "fmdecay")?,
-            optional_f64(object.get(&format!("fmsustain{s}")), "fmsustain")?,
-            optional_f64(object.get(&format!("fmrelease{s}")), "fmrelease")?,
+            optional_f64(object.get(FM_ATTACK_KEYS[slot]), "fmattack")?,
+            optional_f64(object.get(FM_DECAY_KEYS[slot]), "fmdecay")?,
+            optional_f64(object.get(FM_SUSTAIN_KEYS[slot]), "fmsustain")?,
+            optional_f64(object.get(FM_RELEASE_KEYS[slot]), "fmrelease")?,
         ];
         *operator = Some(rustel_audio::FmOperator {
             harmonicity: checked_f32(
-                optional_f64(object.get(&format!("fmh{s}")), "fmh")?.unwrap_or(1.0),
+                optional_f64(object.get(FM_HARMONICITY_KEYS[slot]), "fmh")?.unwrap_or(1.0),
                 "fmh",
             )?,
-            waveform: fm_waveform(n)?,
+            waveform: fm_waveform(slot)?,
             env: if values.iter().any(Option::is_some) {
                 Some(fm_envelope(values)?)
             } else {
                 None
             },
             env_exponential: object
-                .get(&format!("fmenv{s}"))
+                .get(FM_ENV_KEYS[slot])
                 .and_then(serde_json::Value::as_str)
                 .is_none_or(|kind| kind != "lin" && kind != "linear"),
         });
@@ -4819,8 +4914,8 @@ fn resolve_modulator_target(
     from_kind: &str,
     control: &str,
     sub_control: Option<&str>,
-    lfo_ids: &[String],
-    env_ids: &[String],
+    lfo_ids: &[&str],
+    env_ids: &[&str],
     lfos: &[Option<rustel_audio::LfoMod>],
     envs: &[Option<rustel_audio::EnvMod>],
 ) -> ModulatorTarget {
@@ -4838,7 +4933,7 @@ fn resolve_modulator_target(
     let ids = if kind == "lfo" { lfo_ids } else { env_ids };
     let Some(id) = ids
         .iter()
-        .position(|candidate| candidate == name)
+        .position(|candidate| *candidate == name)
         .filter(|index| *index < rustel_audio::MAX_VOICE_MODS)
     else {
         return ModulatorTarget::Missing;
@@ -5476,33 +5571,35 @@ fn modulator_controls_with_samples(
             // reproducing the crash would break the never-die rule.
             name if filter_lfo_control(name).is_some() => {
                 let (kind, param) = filter_lfo_control(name)?;
-                let prefix = kind.prefix();
                 let cutoff_key = match kind {
                     rustel_audio::FilterLfoKind::Lowpass => "cutoff",
                     rustel_audio::FilterLfoKind::Highpass => "hcutoff",
                     rustel_audio::FilterLfoKind::Bandpass => "bandf",
                 };
                 let frequency = object.get(cutoff_key).and_then(serde_json::Value::as_f64)?;
-                let field = |suffix: &str| {
-                    object
-                        .get(&format!("{prefix}{suffix}"))
-                        .and_then(serde_json::Value::as_f64)
-                };
+                let keys = filter_lfo_keys(kind);
+                let field = |key: &str| object.get(key).and_then(serde_json::Value::as_f64);
                 // The filter builds its LFO only when one of these is set.
-                if ["rate", "sync", "depth", "depthfrequency", "shape", "skew"]
-                    .iter()
-                    .all(|suffix| field(suffix).is_none())
+                if [
+                    keys.rate,
+                    keys.sync,
+                    keys.depth,
+                    keys.depth_frequency,
+                    keys.shape,
+                    keys.skew,
+                ]
+                .iter()
+                .all(|key| field(key).is_none())
                 {
                     return None;
                 }
                 let base = match param {
-                    FilterLfoParam::Depth => {
-                        field("depthfrequency").unwrap_or(field("depth").unwrap_or(1.0) * frequency)
-                    }
-                    FilterLfoParam::Dc => field("dc").unwrap_or(-0.5),
+                    FilterLfoParam::Depth => field(keys.depth_frequency)
+                        .unwrap_or(field(keys.depth).unwrap_or(1.0) * frequency),
+                    FilterLfoParam::Dc => field(keys.dc).unwrap_or(-0.5),
                     // The skew default comes from the LFO itself, not the
                     // filter - the filter passes `skew` straight through.
-                    FilterLfoParam::Skew => field("skew").unwrap_or(0.5),
+                    FilterLfoParam::Skew => field(keys.skew).unwrap_or(0.5),
                 };
                 let target = match param {
                     FilterLfoParam::Depth => rustel_audio::ModTarget::FilterLfoDepth(kind),
@@ -5519,29 +5616,18 @@ fn modulator_controls_with_samples(
             // only when the pattern names its index. A modulator on an
             // operator that was not built is reported and skipped.
             name if name.starts_with("fmi") || name.starts_with("fmh") => {
-                let index_key = |slot: u8| {
-                    if slot == 0 {
-                        "fmi".to_string()
-                    } else {
-                        format!("fmi{}", slot + 1)
-                    }
-                };
                 let is_index = name.starts_with("fmi");
                 let slot = rustel_audio::fm_operator_slot(&name[3..])?;
+                let slot_index = usize::from(slot);
                 // The operator has to exist to be modulated at all.
                 let index = object
-                    .get(&index_key(slot))
+                    .get(FM_INDEX_KEYS[slot_index])
                     .and_then(serde_json::Value::as_f64)?;
                 if is_index {
                     Some((rustel_audio::ModTarget::FmIndex(slot), index, false))
                 } else {
-                    let harmonicity_key = if slot == 0 {
-                        "fmh".to_string()
-                    } else {
-                        format!("fmh{}", slot + 1)
-                    };
                     let harmonicity = object
-                        .get(&harmonicity_key)
+                        .get(FM_HARMONICITY_KEYS[slot_index])
                         .and_then(serde_json::Value::as_f64)
                         .unwrap_or(1.0);
                     Some((
@@ -5867,23 +5953,18 @@ fn modulator_controls_with_samples(
                       slot: &mut usize,
                       lfos: &mut [Option<rustel_audio::LfoMod>]|
      -> Result<(), String> {
-        let prefix = kind.prefix();
-        let field = |name: &str| {
-            object
-                .get(&format!("{prefix}{name}"))
-                .and_then(serde_json::Value::as_f64)
-        };
         let Some(frequency) = object.get(gate).and_then(serde_json::Value::as_f64) else {
             return Ok(());
         };
-        let shape_control = format!("{prefix}shape");
-        let shape = lfo_shape_index(object.get(&shape_control), &shape_control)?;
+        let keys = filter_lfo_keys(kind);
+        let field = |key: &str| object.get(key).and_then(serde_json::Value::as_f64);
+        let shape = lfo_shape_index(object.get(keys.shape), keys.shape)?;
         let (rate, sync, depth, depth_frequency, skew) = (
-            field("rate"),
-            field("sync"),
-            field("depth"),
-            field("depthfrequency"),
-            field("skew"),
+            field(keys.rate),
+            field(keys.sync),
+            field(keys.depth),
+            field(keys.depth_frequency),
+            field(keys.skew),
         );
         if rate.is_none()
             && sync.is_none()
@@ -5904,7 +5985,7 @@ fn modulator_controls_with_samples(
             None => rate.unwrap_or(cps),
         };
         let mod_depth = depth_frequency.unwrap_or(depth.unwrap_or(1.0) * frequency);
-        let dcoffset = field("dc").unwrap_or(-0.5);
+        let dcoffset = field(keys.dc).unwrap_or(-0.5);
         // The LFO adds to the filter frequency, so its range is expressed
         // relative to that: the absolute cutoff stays within 30..20000.
         let min = -frequency + 30.0;
@@ -5938,11 +6019,11 @@ fn modulator_controls_with_samples(
     // here are positions in the pattern's own map. They are assigned before
     // anything is resolved, so a modulator can name one declared after it.
     let modulator_ids = |kind: &str| {
-        let mut ids: Vec<String> = Vec::new();
+        let mut ids: Vec<&str> = Vec::new();
         if let Some(serde_json::Value::Object(map)) = object.get(kind) {
             for id in map.keys() {
                 if id != "__ids" {
-                    ids.push(id.clone());
+                    ids.push(id.as_str());
                 }
             }
         }
@@ -5982,7 +6063,7 @@ fn modulator_controls_with_samples(
                 // modulator itself would be skipped below anyway.
                 let own_id = ids
                     .iter()
-                    .position(|name| name == id)
+                    .position(|name| *name == id.as_str())
                     .filter(|index| *index < rustel_audio::MAX_VOICE_MODS)
                     .map(|index| index as u8);
                 let Some(entry) = entry.as_object() else {
