@@ -143,28 +143,23 @@ control:
 rustel studio song.strudel --remote-control --auth-token check-token
 ```
 
-The client sends one command per line: `auth <token>`, then `key <chord>` or
-`screen`. Any language with TCP works. This Python script runs on every
-platform. It plays the score and prints the screen:
+Connect to `127.0.0.1:9247` with any TCP client, in any language. Send one
+command per line: `auth <token>` once, then `key <chord>` or `screen`. Each
+reply is one line: `ok`, `err <message>`, or `screen <json>` with the screen
+text. A session that plays the score and reads the screen looks like this:
 
-```python
-import socket, time
-
-conn = socket.create_connection(("127.0.0.1", 9247)).makefile("rw")
-
-def send(line):
-    conn.write(line + "\n")
-    conn.flush()
-    return conn.readline()
-
-send("auth check-token")
-send("key f5")
-time.sleep(1)
-print(send("screen"))
+```text
+> auth check-token
+< ok
+> key f5
+< ok
+> screen
+< screen {"cols":160,"rows":48,"text":...}
 ```
 
-Send `key f8` to stop and `key ctrl-q` twice to quit. Compare the screen
-text with what you expect.
+Wait a moment after `key f5`, so the screen shows playback. Send `key f8` to
+stop and `key ctrl-q` twice to quit. Compare the screen text with what you
+expect.
 
 ## Where code lives
 
