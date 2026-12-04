@@ -135,9 +135,7 @@ fn install_absent_visuals<'js>(
             }
             // `await initHydra()` must settle from the job queue like any other
             // awaited host call, so this is a Promise and not `undefined`.
-            let promise: rquickjs::Object = ctx.globals().get("Promise")?;
-            let resolve: Function = promise.get("resolve")?;
-            resolve.call::<_, rquickjs::Value>((rquickjs::function::This(promise),))
+            crate::js_util::resolved_undefined(&ctx)
         },
     )
     .map_err(|error| error.to_string())?;

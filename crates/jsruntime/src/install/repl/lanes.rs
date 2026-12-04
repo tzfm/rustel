@@ -34,7 +34,7 @@ fn all<'js>(
     args: Rest<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     let state = state(&ctx)?;
-    state.set(ALL_TRANSFORM, common::argument(&ctx, &args.0, 0))?;
+    state.set(ALL_TRANSFORM, js_util::argument(&ctx, &args.0, 0))?;
     state.get(SILENCE)
 }
 
@@ -43,7 +43,7 @@ fn each<'js>(
     args: Rest<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     let state = state(&ctx)?;
-    state.set(EACH_TRANSFORM, common::argument(&ctx, &args.0, 0))?;
+    state.set(EACH_TRANSFORM, js_util::argument(&ctx, &args.0, 0))?;
     state.get(SILENCE)
 }
 
@@ -55,12 +55,12 @@ fn collect<'js>(
     let state = state(&ctx)?;
     // The label rewrite gives a labeled statement its lane number as the
     // second argument. The plugin notes of the lane then carry `#<number>`.
-    let tag = common::argument(&ctx, &args.0, 1)
+    let tag = js_util::argument(&ctx, &args.0, 1)
         .as_number()
         .filter(|number| *number >= 0.0 && number.fract() == 0.0)
         .map(|number| format!("#{}", number as u64));
     let quieted = quieted(&ctx, &state, &this.0)?;
-    let mut id = common::argument(&ctx, &args.0, 0);
+    let mut id = js_util::argument(&ctx, &args.0, 0);
     if let Some(name) = id.as_string() {
         let mut name = name.to_string()?;
         if name.starts_with('_') || name.ends_with('_') {
@@ -107,9 +107,9 @@ fn quieted<'js>(
     if quieted.is_undefined() {
         return Ok(None);
     }
-    state.set(QUIET, common::undefined(ctx))?;
+    state.set(QUIET, js_util::undefined(ctx))?;
     let silence: rquickjs::Value = state.get(SILENCE)?;
-    Ok((quieted.is_object() && same_js_value(ctx, this, &silence)).then_some(quieted))
+    Ok((quieted.is_object() && js_util::strict_equal(ctx, this, &silence)).then_some(quieted))
 }
 
 /// `.q()`: silence in place of the pattern. The lane call after it keeps
@@ -136,7 +136,7 @@ fn reset<'js>(ctx: Ctx<'js>) -> rquickjs::Result<()> {
     state.set(PATTERNS, bare_object(&ctx)?)?;
     state.set(TAGS, bare_object(&ctx)?)?;
     state.set(MUTED, bare_object(&ctx)?)?;
-    state.set(QUIET, common::undefined(&ctx))?;
+    state.set(QUIET, js_util::undefined(&ctx))?;
     state.set(ANONYMOUS_INDEX, 0_u32)?;
     state.set(ALL_TRANSFORM, rquickjs::Value::new_null(ctx.clone()))?;
     state.set(EACH_TRANSFORM, rquickjs::Value::new_null(ctx))
@@ -268,7 +268,7 @@ fn shadow_of<'js>(
             shadow.push(tagged(ctx, &pattern, tag)?);
         }
         let stack: Function = state.get(STACK)?;
-        let shadow = common::call(&stack, common::undefined(ctx), shadow)?;
+        let shadow = js_util::call_with_this(&stack, js_util::undefined(ctx), shadow)?;
         match all {
             Some(transform) => apply_transform(ctx, transform, shadow, "all"),
             None => Ok(shadow),

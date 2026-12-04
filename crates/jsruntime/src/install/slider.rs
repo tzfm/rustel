@@ -103,15 +103,7 @@ impl_callable_js_class!(
     }
 );
 
-fn argument<'js>(
-    ctx: &Ctx<'js>,
-    args: &[rquickjs::Value<'js>],
-    index: usize,
-) -> rquickjs::Value<'js> {
-    args.get(index)
-        .cloned()
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()))
-}
+use crate::js_util::argument;
 
 fn slider_with_id<'js>(
     ctx: Ctx<'js>,

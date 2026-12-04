@@ -1,6 +1,6 @@
 //! KabelSalat library graph builders, adapted from packages/lib/src/lib.js.
 
-use rquickjs::{Array, Coerced, Ctx, Exception, FromJs, IntoJs, Result, Value, function::Args};
+use rquickjs::{Coerced, Ctx, Exception, FromJs, IntoJs, Result, Value, function::Args};
 
 use super::graph;
 
@@ -109,11 +109,7 @@ pub(super) const NAMES: &[&str] = &[
     "registerUgen",
 ];
 
-fn argument<'js>(ctx: &Ctx<'js>, args: &[Value<'js>], index: usize) -> Value<'js> {
-    args.get(index)
-        .cloned()
-        .unwrap_or_else(|| Value::new_undefined(ctx.clone()))
-}
+use crate::js_util::argument;
 
 fn default_argument<'js>(
     ctx: &Ctx<'js>,
@@ -136,11 +132,7 @@ fn array<'js>(ctx: &Ctx<'js>, values: Vec<Value<'js>>) -> Result<Value<'js>> {
             "KabelSalat inputs exceed 1024 values",
         ));
     }
-    let array = Array::new(ctx.clone())?;
-    for (index, value) in values.into_iter().enumerate() {
-        array.set(index, value)?;
-    }
-    Ok(array.into_value())
+    Ok(crate::js_util::array(ctx, values)?.into_value())
 }
 
 fn with_inputs<'js>(

@@ -109,12 +109,7 @@ pub(super) fn pi<'js>(ctx: &Ctx<'js>) -> Result<Value<'js>> {
     Ok(value)
 }
 
-fn undefined<'js>(ctx: &Ctx<'js>) -> Value<'js> {
-    Value::new_undefined(ctx.clone())
-}
-fn argument<'js>(ctx: &Ctx<'js>, args: &[Value<'js>], index: usize) -> Value<'js> {
-    args.get(index).cloned().unwrap_or_else(|| undefined(ctx))
-}
+use crate::js_util::{argument, undefined};
 fn check_inputs(ctx: &Ctx<'_>, count: usize) -> Result<()> {
     if count > MAX_INPUTS {
         Err(Exception::throw_range(
@@ -127,11 +122,7 @@ fn check_inputs(ctx: &Ctx<'_>, count: usize) -> Result<()> {
 }
 fn array<'js>(ctx: &Ctx<'js>, values: Vec<Value<'js>>) -> Result<Array<'js>> {
     check_inputs(ctx, values.len())?;
-    let array = Array::new(ctx.clone())?;
-    for (index, value) in values.into_iter().enumerate() {
-        array.set(index, value)?;
-    }
-    Ok(array)
+    crate::js_util::array(ctx, values)
 }
 fn array_values<'js>(ctx: &Ctx<'js>, value: &Array<'js>) -> Result<Vec<Value<'js>>> {
     let len = js_array_len(value)?;

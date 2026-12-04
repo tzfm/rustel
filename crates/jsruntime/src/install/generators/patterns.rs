@@ -90,15 +90,7 @@ impl GeneratorOps {
     }
 }
 
-fn argument<'js>(
-    ctx: &Ctx<'js>,
-    args: &[rquickjs::Value<'js>],
-    index: usize,
-) -> rquickjs::Value<'js> {
-    args.get(index)
-        .cloned()
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()))
-}
+use crate::js_util::argument;
 
 fn argument_with_default<'js>(
     ctx: &Ctx<'js>,

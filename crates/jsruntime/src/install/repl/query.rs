@@ -10,7 +10,7 @@ fn caught_message<'js>(ctx: &Ctx<'js>, error: rquickjs::Error) -> rquickjs::Resu
         return Err(error);
     }
     let caught = ctx.catch();
-    let message = common::get_property(ctx, caught, "message")?;
+    let message = js_util::get_property(ctx, caught, "message")?;
     Ok(rquickjs::Coerced::<String>::from_js(ctx, message)?.0)
 }
 
@@ -31,10 +31,10 @@ fn run_query<'js>(
         .into_constructor()
         .ok_or_else(|| throw_type_error(ctx, "State is not a constructor"))?;
     let state: rquickjs::Value = state_constructor.construct((span, controls))?;
-    let query = common::get_property(ctx, receiver.clone(), "query")?
+    let query = js_util::get_property(ctx, receiver.clone(), "query")?
         .into_function()
         .ok_or_else(|| throw_type_error(ctx, "receiver.query is not a function"))?;
-    common::call(&query, receiver, [state])
+    js_util::call_with_this(&query, receiver, [state])
 }
 
 fn query_arc<'js>(
@@ -52,8 +52,8 @@ fn query_arc<'js>(
     let result = run_query(
         &ctx,
         this.0,
-        common::argument(&ctx, &args.0, 0),
-        common::argument(&ctx, &args.0, 1),
+        js_util::argument(&ctx, &args.0, 0),
+        js_util::argument(&ctx, &args.0, 1),
         controls,
     );
     let result = match result {
@@ -63,9 +63,9 @@ fn query_arc<'js>(
             let logger = logger
                 .into_function()
                 .ok_or_else(|| throw_type_error(&ctx, "logger is not a function"))?;
-            common::call(
+            js_util::call_with_this(
                 &logger,
-                common::undefined(&ctx),
+                js_util::undefined(&ctx),
                 [
                     format!("[query] error: {message}").into_js(&ctx)?,
                     "error".into_js(&ctx)?,

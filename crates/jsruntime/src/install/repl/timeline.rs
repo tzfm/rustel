@@ -43,7 +43,7 @@ fn raw_apply<'js>(
         .cloned()
         .unwrap_or_else(|| this.0.clone());
     let pattern_value = if arguments.0.is_empty() {
-        common::undefined(&ctx)
+        js_util::undefined(&ctx)
     } else {
         arguments.0.get(1).cloned().unwrap_or(this.0)
     };

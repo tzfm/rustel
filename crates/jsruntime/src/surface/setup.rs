@@ -1,7 +1,7 @@
 use super::*;
+use crate::js_util;
 use rustel_core::reference::ReferenceEntry;
 
-mod common;
 mod extras;
 mod midimap;
 mod pattern_surface;
@@ -300,25 +300,25 @@ pub(crate) fn install_user_setup_surface<'js>(
         .map_err(|error| error.to_string())?;
 
     let stack = host_stack(ctx).map_err(|error| error.to_string())?;
-    common::define_reserved(
+    js_util::define_reserved(
         stack.as_object(),
         RAW_ARP_SELECTOR_FACTORY,
         extras.raw_arp_selector.into_value(),
     )
     .map_err(|error| error.to_string())?;
-    common::define_reserved(
+    js_util::define_reserved(
         stack.as_object(),
         LEXICAL_REIFY,
         registration.reify.into_value(),
     )
     .map_err(|error| error.to_string())?;
-    common::define_reserved(
+    js_util::define_reserved(
         stack.as_object(),
         CALLBACK_SOURCE,
         callback_source.into_value(),
     )
     .map_err(|error| error.to_string())?;
-    common::define_reserved(
+    js_util::define_reserved(
         stack.as_object(),
         LEXICAL_SET_STRING_PARSER,
         registration.set_string_parser.into_value(),

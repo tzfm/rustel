@@ -1,15 +1,7 @@
 use super::*;
 use rustel_core::{JoinMode, PickIndexMode};
 
-fn argument<'js>(
-    ctx: &Ctx<'js>,
-    args: &[rquickjs::Value<'js>],
-    index: usize,
-) -> rquickjs::Value<'js> {
-    args.get(index)
-        .cloned()
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()))
-}
+use crate::js_util::argument;
 
 pub(super) fn install<'js>(
     ctx: &Ctx<'js>,

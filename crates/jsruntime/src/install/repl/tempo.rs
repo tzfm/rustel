@@ -39,9 +39,9 @@ impl<'js> NativeTempoSetter<'js> {
                 "Cannot read properties of undefined (reading '_Pattern')",
             ));
         }
-        let marker = common::get_property(ctx, value.clone(), "_Pattern")?;
+        let marker = js_util::get_property(ctx, value.clone(), "_Pattern")?;
         if rquickjs::Coerced::<bool>::from_js(ctx, marker)?.0 {
-            common::get_property(ctx, value, "__pure")
+            js_util::get_property(ctx, value, "__pure")
         } else {
             Ok(value)
         }
@@ -54,7 +54,7 @@ impl_callable_js_class!(
     |this, params| {
         let argument = params
             .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx()));
+            .unwrap_or_else(|| js_util::undefined(params.ctx()));
         let value = Self::unpure(params.ctx(), argument.clone())?;
         let state = this.borrow();
         if state.lane && value.as_number().is_none() {
@@ -151,38 +151,24 @@ fn repair<'js>(
     name: rquickjs::Coerced<String>,
     value: rquickjs::Value<'js>,
 ) -> bool {
-    let raw = ctx.as_raw().as_ptr();
-    let atom =
-        unsafe { rquickjs::qjs::JS_NewAtomLen(raw, name.0.as_ptr().cast(), name.0.len() as _) };
-    if atom == rquickjs::qjs::JS_ATOM_NULL {
-        return false;
-    }
-    let mut descriptor = std::mem::MaybeUninit::<rquickjs::qjs::JSPropertyDescriptor>::uninit();
-    let status = unsafe {
-        rquickjs::qjs::JS_GetOwnProperty(raw, descriptor.as_mut_ptr(), target.as_raw(), atom)
-    };
-    unsafe { rquickjs::qjs::JS_FreeAtom(raw, atom) };
-    if status < 0 {
-        let _ = ctx.catch();
-        return false;
-    }
-    if status == 0 {
+    let Some(prop) = (match js_util::own_property(&ctx, &target, &name.0) {
+        Ok(prop) => prop,
+        Err(error) => {
+            if matches!(error, rquickjs::Error::Exception) {
+                let _ = ctx.catch();
+            }
+            return false;
+        }
+    }) else {
         return define_data_property(&ctx, &target, &name.0, &value, true, true);
-    }
+    };
 
-    let descriptor = unsafe { descriptor.assume_init() };
-    let configurable = descriptor.flags & rquickjs::qjs::JS_PROP_CONFIGURABLE as i32 != 0;
-    let enumerable = descriptor.flags & rquickjs::qjs::JS_PROP_ENUMERABLE as i32 != 0;
-    let writable = descriptor.flags & rquickjs::qjs::JS_PROP_WRITABLE as i32 != 0;
-    let accessor = !unsafe { rquickjs::qjs::JS_IsUndefined(descriptor.getter) }
-        || !unsafe { rquickjs::qjs::JS_IsUndefined(descriptor.setter) };
-    let same = !accessor
-        && unsafe { rquickjs::qjs::JS_IsStrictEqual(raw, descriptor.value, value.as_raw()) };
-    unsafe {
-        rquickjs::qjs::JS_FreeValue(raw, descriptor.value);
-        rquickjs::qjs::JS_FreeValue(raw, descriptor.getter);
-        rquickjs::qjs::JS_FreeValue(raw, descriptor.setter);
-    }
+    let configurable = prop.is_configurable();
+    let enumerable = prop.is_enumerable();
+    let writable = prop.is_writable();
+    let accessor = !prop.getter.is_undefined() || !prop.setter.is_undefined();
+    let same = !accessor && js_util::strict_equal(&ctx, &prop.value, &value);
+    drop(prop);
     if accessor && !configurable {
         return false;
     }

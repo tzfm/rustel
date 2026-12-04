@@ -8,37 +8,7 @@ pub(super) fn define_method<'js>(
     function_name: &str,
     length: usize,
 ) -> Result<(), String> {
-    function
-        .set_name(function_name)
-        .map_err(|error| error.to_string())?;
-    function
-        .set_length(length)
-        .map_err(|error| error.to_string())?;
-    function.set_constructor(true);
-    let constructor_prototype =
-        rquickjs::Object::new(function.ctx().clone()).map_err(|error| error.to_string())?;
-    constructor_prototype
-        .prop(
-            "constructor",
-            rquickjs::object::Property::from(function.clone())
-                .writable()
-                .configurable(),
-        )
-        .map_err(|error| error.to_string())?;
-    function
-        .as_inner()
-        .prop(
-            "prototype",
-            rquickjs::object::Property::from(constructor_prototype).writable(),
-        )
-        .map_err(|error| error.to_string())?;
-    proto
-        .prop(
-            name,
-            rquickjs::object::Property::from(function)
-                .writable()
-                .configurable(),
-        )
+    crate::js_util::define_method(proto, name, function_name, length, true, function)
         .map_err(|error| error.to_string())
 }
 

@@ -1,7 +1,7 @@
 use super::{bindings::*, *};
 use rquickjs::{
     FromJs,
-    function::{Args, Rest, This},
+    function::{Rest, This},
 };
 use rustel_core::{
     ops::PatOps,
@@ -602,11 +602,7 @@ fn call_method<'js>(
         .as_object()
         .ok_or_else(|| rquickjs::Exception::throw_type(ctx, "receiver is not an object"))?;
     let function: Function = object.get(name)?;
-    let values = values.into_iter().collect::<Vec<_>>();
-    let mut args = Args::new(ctx.clone(), values.len());
-    args.this(receiver)?;
-    args.push_args(values)?;
-    args.apply(&function)
+    crate::js_util::call_with_this(&function, receiver, values)
 }
 
 fn default_log_value<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquickjs::Result<String> {

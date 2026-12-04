@@ -670,9 +670,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, globals: &rquickjs::Object<'js>) -> R
                 let lane = rquickjs::Class::instance(ctx.clone(), TidalLane { name })?.into_value();
                 globals.set(name, lane)?;
             }
-            let promise: rquickjs::Object = globals.get("Promise")?;
-            let resolve: Function = promise.get("resolve")?;
-            resolve.call((This(promise),))
+            crate::js_util::resolved_undefined(&ctx)
         },
     )
     .map_err(|error| error.to_string())?;

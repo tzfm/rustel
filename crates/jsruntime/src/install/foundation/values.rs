@@ -1,7 +1,7 @@
 use super::*;
 use rquickjs::{
     Coerced,
-    function::{Args, Rest, This},
+    function::{Rest, This},
     object::Property,
 };
 
@@ -90,87 +90,10 @@ pub(super) fn state<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'j
     host_stack(ctx)?.as_object().get(FOUNDATION_STATE)
 }
 
-pub(super) fn strict_equal(
-    ctx: &Ctx<'_>,
-    left: &rquickjs::Value<'_>,
-    right: &rquickjs::Value<'_>,
-) -> bool {
-    unsafe { rquickjs::qjs::JS_IsStrictEqual(ctx.as_raw().as_ptr(), left.as_raw(), right.as_raw()) }
-}
-
-pub(super) fn truthy<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquickjs::Result<bool> {
-    Ok(Coerced::<bool>::from_js(ctx, value)?.0)
-}
-
-pub(super) fn argument<'js>(
-    ctx: &Ctx<'js>,
-    args: &[rquickjs::Value<'js>],
-    index: usize,
-) -> rquickjs::Value<'js> {
-    args.get(index)
-        .cloned()
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()))
-}
-
-pub(super) fn call_with_this<'js>(
-    function: &Function<'js>,
-    this: rquickjs::Value<'js>,
-    values: impl IntoIterator<Item = rquickjs::Value<'js>>,
-) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let mut args = Args::new_unsized(function.ctx().clone());
-    args.this(this)?;
-    args.push_args(values)?;
-    args.apply(function)
-}
-
-pub(super) fn object_for_property<'js>(
-    ctx: &Ctx<'js>,
-    value: rquickjs::Value<'js>,
-) -> rquickjs::Result<rquickjs::Object<'js>> {
-    if value.is_null() {
-        return Err(throw_type_error(
-            ctx,
-            "Cannot convert undefined or null to object",
-        ));
-    }
-    if value.is_undefined() {
-        return Err(throw_type_error(
-            ctx,
-            "Cannot convert undefined or null to object",
-        ));
-    }
-    if let Some(object) = value.as_object() {
-        return Ok(object.clone());
-    }
-    let object: Function = ctx.globals().get("Object")?;
-    object.call((value,))
-}
-
-pub(super) fn get_property<'js>(
-    ctx: &Ctx<'js>,
-    value: rquickjs::Value<'js>,
-    name: &str,
-) -> rquickjs::Result<rquickjs::Value<'js>> {
-    object_for_property(ctx, value)?.get(name)
-}
-
-pub(super) fn method<'js>(
-    ctx: &Ctx<'js>,
-    value: &rquickjs::Value<'js>,
-    name: &str,
-) -> rquickjs::Result<Function<'js>> {
-    object_for_property(ctx, value.clone())?.get(name)
-}
-
-pub(super) fn call_method<'js>(
-    ctx: &Ctx<'js>,
-    receiver: rquickjs::Value<'js>,
-    name: &str,
-    values: impl IntoIterator<Item = rquickjs::Value<'js>>,
-) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let function = method(ctx, &receiver, name)?;
-    call_with_this(&function, receiver, values)
-}
+pub(super) use crate::js_util::{
+    argument, array, call_method, call_with_this, copy_enumerable, get as get_property, method,
+    strict_equal, to_object as object_for_property, truthy,
+};
 
 pub(super) fn dynamic_is_array<'js>(
     ctx: &Ctx<'js>,
@@ -195,17 +118,6 @@ fn raw_fraction<'js>(
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     let fraction: Function = state(ctx)?.get(RAW_FRACTION)?;
     fraction.call((value,))
-}
-
-pub(super) fn array<'js>(
-    ctx: &Ctx<'js>,
-    values: impl IntoIterator<Item = rquickjs::Value<'js>>,
-) -> rquickjs::Result<rquickjs::Array<'js>> {
-    let result = rquickjs::Array::new(ctx.clone())?;
-    for (index, value) in values.into_iter().enumerate() {
-        result.set(index, value)?;
-    }
-    Ok(result)
 }
 
 fn destructure_pair<'js>(
@@ -995,27 +907,6 @@ fn hap_method<'js>(
     }
 }
 
-fn copy_enumerable<'js>(
-    ctx: &Ctx<'js>,
-    target: &rquickjs::Object<'js>,
-    source: rquickjs::Value<'js>,
-) -> rquickjs::Result<()> {
-    if source.is_null() || source.is_undefined() {
-        return Ok(());
-    }
-    let source = object_for_property(ctx, source)?;
-    let filter = rquickjs::object::Filter::new()
-        .string()
-        .symbol()
-        .enum_only();
-    for key in source.own_keys::<rquickjs::Atom>(filter) {
-        let key = key?;
-        let value: rquickjs::Value = source.get(key.clone())?;
-        target.set(key, value)?;
-    }
-    Ok(())
-}
-
 fn state_method<'js>(
     kind: StateMethod,
     ctx: Ctx<'js>,
@@ -1049,8 +940,7 @@ fn define_method<'js>(
     length: usize,
     function: Function<'js>,
 ) -> rquickjs::Result<()> {
-    configure_function(&function, name, length, false)?;
-    prototype.prop(name, Property::from(function).writable().configurable())
+    crate::js_util::define_method(prototype, name, name, length, false, function)
 }
 
 fn define_getter<'js>(
@@ -1060,13 +950,7 @@ fn define_getter<'js>(
     function: Function<'js>,
 ) -> rquickjs::Result<()> {
     configure_function(&function, &format!("get {name}"), 0, false)?;
-    let descriptor = rquickjs::Object::new(ctx.clone())?;
-    descriptor.set("get", function)?;
-    descriptor.set("configurable", true)?;
-    let object: Function = ctx.globals().get("Object")?;
-    let define: Function = object.get("defineProperty")?;
-    define.call::<_, rquickjs::Value>((This(object), prototype.clone(), name, descriptor))?;
-    Ok(())
+    crate::js_util::define_accessor(ctx, prototype, name, Some(function), None, true)
 }
 
 fn install_fraction_methods<'js>(ctx: &Ctx<'js>, raw: &Function<'js>) -> rquickjs::Result<()> {

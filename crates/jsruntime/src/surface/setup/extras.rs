@@ -2,14 +2,14 @@ use super::*;
 use rquickjs::{Coerced, FromJs, function::Rest};
 
 fn note_to_midi<'js>(ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>) -> rquickjs::Result<f64> {
-    let note = common::argument(&ctx, &args.0, 0);
+    let note = js_util::argument(&ctx, &args.0, 0);
     let source = note
         .as_string()
         .map(|value| value.clone().to_cstring())
         .transpose()?
         .map(|value| value.as_str().to_owned());
     let Some(source) = source else {
-        let shown = common::property_name(&ctx, note)?;
+        let shown = js_util::to_string(&ctx, note)?;
         return Err(rquickjs::Exception::throw_message(
             &ctx,
             &format!("not a note: \"{shown}\""),
@@ -86,13 +86,13 @@ impl_callable_js_class!(NativeArpPicker<'js>, "NativeArpPicker", |this, params| 
         params.ctx(),
         params
             .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx())),
+            .unwrap_or_else(|| js_util::undefined(params.ctx())),
     )?
     .0;
     let key = ((index % length) + length) % length;
     let reflect: rquickjs::Object = params.ctx().globals().get("Reflect")?;
     let get: Function = reflect.get("get")?;
-    common::call(
+    js_util::call_with_this(
         &get,
         reflect.into_value(),
         [haps, rquickjs::Value::new_number(params.ctx().clone(), key)],
@@ -115,10 +115,10 @@ impl_callable_js_class!(
         };
         let haps = params
             .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx()));
+            .unwrap_or_else(|| js_util::undefined(params.ctx()));
         let length = Coerced::<f64>::from_js(
             params.ctx(),
-            common::get(params.ctx(), haps.clone(), "length")?,
+            js_util::get(params.ctx(), haps.clone(), "length")?,
         )?
         .0;
         let picker =
@@ -126,9 +126,9 @@ impl_callable_js_class!(
                 .into_value()
                 .into_function()
                 .expect("a callable class is a function");
-        common::configure(&picker, "", 1, false)?;
+        js_util::reconfigure_function(&picker, "", 1, false)?;
         let pattern: rquickjs::Value = reify.call((indices,))?;
-        common::call_method(params.ctx(), pattern, "fmap", [picker.into_value()])
+        js_util::call_method(params.ctx(), pattern, "fmap", [picker.into_value()])
     }
 );
 
@@ -148,13 +148,13 @@ impl_callable_js_class!(
                 reify,
                 indices: params
                     .arg(0)
-                    .unwrap_or_else(|| common::undefined(params.ctx())),
+                    .unwrap_or_else(|| js_util::undefined(params.ctx())),
             },
         )?
         .into_value()
         .into_function()
         .expect("a callable class is a function");
-        common::configure(&selector, "", 1, false)?;
+        js_util::reconfigure_function(&selector, "", 1, false)?;
         Ok(selector.into_value())
     }
 );
@@ -167,13 +167,14 @@ pub(super) struct Surface<'js> {
 pub(super) fn install<'js>(ctx: &Ctx<'js>, reify: Function<'js>) -> Result<Surface<'js>, String> {
     let note_to_midi =
         Function::new(ctx.clone(), note_to_midi).map_err(|error| error.to_string())?;
-    common::configure(&note_to_midi, "noteToMidi", 1, false).map_err(|error| error.to_string())?;
+    js_util::reconfigure_function(&note_to_midi, "noteToMidi", 1, false)
+        .map_err(|error| error.to_string())?;
     let raw_arp_selector = rquickjs::Class::instance(ctx.clone(), NativeRawArpSelector { reify })
         .map_err(|error| error.to_string())?
         .into_value()
         .into_function()
         .expect("a callable class is a function");
-    common::configure(&raw_arp_selector, "rawArpSelector", 1, true)
+    js_util::reconfigure_function(&raw_arp_selector, "rawArpSelector", 1, true)
         .map_err(|error| error.to_string())?;
     Ok(Surface {
         note_to_midi,

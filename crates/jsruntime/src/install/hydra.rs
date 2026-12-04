@@ -23,7 +23,7 @@
 //! out, where `initHydra` becomes a one-line refusal instead.
 
 use super::*;
-use rquickjs::function::{Rest, This};
+use rquickjs::function::Rest;
 use rquickjs::object::Accessor;
 
 mod reference;
@@ -1393,11 +1393,7 @@ fn install_setting<'js>(
         .prop(name, Accessor::new(get, set).configurable().enumerable())
 }
 
-fn resolved<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let promise: rquickjs::Object = ctx.globals().get("Promise")?;
-    let resolve: Function = promise.get("resolve")?;
-    resolve.call((This(promise),))
-}
+use crate::js_util::resolved_undefined as resolved;
 
 fn flag<'js>(options: &rquickjs::Object<'js>, names: &[&str]) -> rquickjs::Result<Option<bool>> {
     for name in names {

@@ -103,28 +103,4 @@ pub(super) fn native_named_curry<'js>(
     )
 }
 
-pub(super) fn configure_function(
-    function: &Function<'_>,
-    name: &str,
-    length: usize,
-    constructible: bool,
-) -> rquickjs::Result<()> {
-    function.set_name(name)?;
-    function.set_length(length)?;
-    function.set_constructor(constructible);
-    if !constructible {
-        return Ok(());
-    }
-
-    let prototype = rquickjs::Object::new(function.ctx().clone())?;
-    prototype.prop(
-        "constructor",
-        rquickjs::object::Property::from(function.clone())
-            .writable()
-            .configurable(),
-    )?;
-    function.as_inner().prop(
-        "prototype",
-        rquickjs::object::Property::from(prototype).writable(),
-    )
-}
+pub(super) use crate::js_util::configure_function;

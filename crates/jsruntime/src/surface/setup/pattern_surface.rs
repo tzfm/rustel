@@ -44,8 +44,8 @@ impl_callable_js_class!(
     "NativePatternDispatch",
     |this, params| {
         let target = this.borrow().target.clone().into_value();
-        let query = common::method(params.ctx(), &target, "query")?;
-        common::call(
+        let query = js_util::method(params.ctx(), &target, "query")?;
+        js_util::call_with_this(
             &query,
             target,
             (0..params.len()).filter_map(|index| params.arg(index)),
@@ -72,8 +72,8 @@ fn pattern_implementation<'js>(
     ctx: Ctx<'js>,
     args: Rest<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<rquickjs::Class<'js, NativePatternWrapper<'js>>> {
-    let query = common::argument(&ctx, &args.0, 0);
-    let (steps, normalized) = normalized_steps(&ctx, common::argument(&ctx, &args.0, 1))?;
+    let query = js_util::argument(&ctx, &args.0, 0);
+    let (steps, normalized) = normalized_steps(&ctx, js_util::argument(&ctx, &args.0, 1))?;
     let instance = new_wrapper(
         &ctx,
         NativePatternWrapper::plain(
@@ -89,7 +89,7 @@ fn pattern_implementation<'js>(
     .into_value()
     .into_function()
     .expect("a callable class is a function");
-    common::configure(&dispatch, "dispatch", 1, false)?;
+    js_util::reconfigure_function(&dispatch, "dispatch", 1, false)?;
     let (id, sidecar) = bridge_callable(&ctx, dispatch)?;
     {
         let mut wrapper = instance.borrow_mut();
@@ -156,7 +156,7 @@ fn steps_getter<'js>(
     ctx: Ctx<'js>,
     This(target): This<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    common::get(&ctx, target, "__steps")
+    js_util::get(&ctx, target, "__steps")
 }
 
 fn steps_setter<'js>(
@@ -176,7 +176,7 @@ fn set_steps_method<'js>(
     set_steps_value(
         &ctx,
         target,
-        steps.unwrap_or_else(|| common::undefined(&ctx)),
+        steps.unwrap_or_else(|| js_util::undefined(&ctx)),
     )
 }
 
@@ -184,7 +184,7 @@ fn has_steps_getter<'js>(
     ctx: Ctx<'js>,
     This(target): This<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<bool> {
-    Ok(!common::get(&ctx, target, "_steps")?.is_undefined())
+    Ok(!js_util::get(&ctx, target, "_steps")?.is_undefined())
 }
 
 fn native_query_source<'js>(
@@ -203,7 +203,7 @@ fn native_query_source<'js>(
             .borrow()
             .native_query
             .as_ref()
-            .is_some_and(|native| same_js_value(ctx, query, native));
+            .is_some_and(|native| js_util::strict_equal(ctx, query, native));
         if is_own {
             return Ok(Some(target_wrapper));
         }
@@ -219,7 +219,7 @@ fn native_query_source<'js>(
         .borrow()
         .native_query
         .as_ref()
-        .is_some_and(|native| same_js_value(ctx, query, native));
+        .is_some_and(|native| js_util::strict_equal(ctx, query, native));
     Ok(is_owner.then_some(owner_wrapper))
 }
 
@@ -241,12 +241,12 @@ struct NativeWithSteps<'js> {
 impl_callable_js_class!(NativeWithSteps<'js>, "NativeWithSteps", |this, params| {
     let constructor = this.borrow().constructor.clone();
     let target = params.this();
-    let query = common::get(params.ctx(), target.clone(), "query")?;
-    let current = common::get(params.ctx(), target.clone(), "_steps")?;
+    let query = js_util::get(params.ctx(), target.clone(), "query")?;
+    let current = js_util::get(params.ctx(), target.clone(), "_steps")?;
     let steps = if current.is_undefined() {
         current
     } else {
-        let current = common::get(params.ctx(), target.clone(), "_steps")?;
+        let current = js_util::get(params.ctx(), target.clone(), "_steps")?;
         let callback = params
             .arg(0)
             .and_then(rquickjs::Value::into_function)
@@ -296,7 +296,7 @@ pub(super) fn copy_steps<'js>(
         .ok_or_else(|| throw_type_error(ctx, "registered result is not a Pattern"))?;
     let pattern = wrapper.borrow().pattern.clone().with_steps(source_steps);
     wrapper.borrow_mut().pattern = pattern;
-    let visible: rquickjs::Value = common::object(ctx, source)?.get("__steps")?;
+    let visible: rquickjs::Value = js_util::to_object(ctx, source)?.get("__steps")?;
     object.set("__steps", visible)?;
     Ok(target)
 }
@@ -366,9 +366,9 @@ impl_callable_js_class!(
         };
         let state = params
             .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx()));
-        let query = common::method(params.ctx(), &pattern, "query")?;
-        let haps = common::call(&query, pattern, [state.clone()])?;
+            .unwrap_or_else(|| js_util::undefined(params.ctx()));
+        let query = js_util::method(params.ctx(), &pattern, "query")?;
+        let haps = js_util::call_with_this(&query, pattern, [state.clone()])?;
         let callback = callback
             .into_function()
             .ok_or_else(|| throw_type_error(params.ctx(), "func is not a function"))?;
@@ -391,11 +391,11 @@ impl_callable_js_class!(NativeWithHaps<'js>, "NativeWithHaps", |this, params| {
     .into_value()
     .into_function()
     .expect("a callable class is a function");
-    common::configure(&query, "", 1, true)?;
+    js_util::reconfigure_function(&query, "", 1, true)?;
     construct(
         &constructor,
         query.into_value(),
-        common::undefined(params.ctx()),
+        js_util::undefined(params.ctx()),
     )
 });
 
@@ -408,8 +408,8 @@ impl_callable_js_class!(NativeHapMapper<'js>, "NativeHapMapper", |this, params| 
     let callback = this.borrow().callback.clone();
     let haps = params
         .arg(0)
-        .unwrap_or_else(|| common::undefined(params.ctx()));
-    common::call_method(params.ctx(), haps, "map", [callback])
+        .unwrap_or_else(|| js_util::undefined(params.ctx()));
+    js_util::call_method(params.ctx(), haps, "map", [callback])
 });
 
 fn with_hap<'js>(
@@ -423,14 +423,14 @@ fn with_hap<'js>(
     let mapper = rquickjs::Class::instance(
         ctx.clone(),
         NativeHapMapper {
-            callback: callback.unwrap_or_else(|| common::undefined(&ctx)),
+            callback: callback.unwrap_or_else(|| js_util::undefined(&ctx)),
         },
     )?
     .into_value()
     .into_function()
     .expect("a callable class is a function");
-    common::configure(&mapper, "", 1, true)?;
-    common::call_method(&ctx, pattern, "withHaps", [mapper.into_value()])
+    js_util::reconfigure_function(&mapper, "", 1, true)?;
+    js_util::call_method(&ctx, pattern, "withHaps", [mapper.into_value()])
 }
 
 fn fmap<'js>(
@@ -441,7 +441,7 @@ fn fmap<'js>(
     let Some(callback) = callback else {
         return Err(refuse_empty_call(&ctx, ".fmap", 1));
     };
-    common::call_method(&ctx, pattern, "withValue", [callback])
+    js_util::call_method(&ctx, pattern, "withValue", [callback])
 }
 
 pub(super) fn install<'js>(
@@ -451,15 +451,18 @@ pub(super) fn install<'js>(
     let pattern = native_constructor(ctx, proto).map_err(|error| error.to_string())?;
 
     let getter = Function::new(ctx.clone(), steps_getter).map_err(|error| error.to_string())?;
-    common::configure(&getter, "get _steps", 0, false).map_err(|error| error.to_string())?;
+    js_util::reconfigure_function(&getter, "get _steps", 0, false)
+        .map_err(|error| error.to_string())?;
     let setter = Function::new(ctx.clone(), steps_setter).map_err(|error| error.to_string())?;
-    common::configure(&setter, "set _steps", 1, false).map_err(|error| error.to_string())?;
-    common::define_accessor(ctx, proto, "_steps", Some(getter), Some(setter), true)
+    js_util::reconfigure_function(&setter, "set _steps", 1, false)
+        .map_err(|error| error.to_string())?;
+    js_util::define_accessor(ctx, proto, "_steps", Some(getter), Some(setter), true)
         .map_err(|error| error.to_string())?;
 
     let set_steps =
         Function::new(ctx.clone(), set_steps_method).map_err(|error| error.to_string())?;
-    common::configure(&set_steps, "setSteps", 1, true).map_err(|error| error.to_string())?;
+    js_util::reconfigure_function(&set_steps, "setSteps", 1, true)
+        .map_err(|error| error.to_string())?;
     proto
         .prop(
             "setSteps",
@@ -479,7 +482,8 @@ pub(super) fn install<'js>(
     .into_value()
     .into_function()
     .expect("a callable class is a function");
-    common::configure(&with_steps, "withSteps", 1, false).map_err(|error| error.to_string())?;
+    js_util::reconfigure_function(&with_steps, "withSteps", 1, false)
+        .map_err(|error| error.to_string())?;
     proto
         .prop(
             "withSteps",
@@ -491,12 +495,13 @@ pub(super) fn install<'js>(
 
     let has_steps =
         Function::new(ctx.clone(), has_steps_getter).map_err(|error| error.to_string())?;
-    common::configure(&has_steps, "get hasSteps", 0, false).map_err(|error| error.to_string())?;
-    common::define_accessor(ctx, proto, "hasSteps", Some(has_steps), None, true)
+    js_util::reconfigure_function(&has_steps, "get hasSteps", 0, false)
+        .map_err(|error| error.to_string())?;
+    js_util::define_accessor(ctx, proto, "hasSteps", Some(has_steps), None, true)
         .map_err(|error| error.to_string())?;
 
     let fmap = Function::new(ctx.clone(), fmap).map_err(|error| error.to_string())?;
-    common::configure(&fmap, "fmap", 1, true).map_err(|error| error.to_string())?;
+    js_util::reconfigure_function(&fmap, "fmap", 1, true).map_err(|error| error.to_string())?;
     proto
         .prop(
             "fmap",
@@ -516,7 +521,8 @@ pub(super) fn install<'js>(
     .into_value()
     .into_function()
     .expect("a callable class is a function");
-    common::configure(&with_haps, "withHaps", 1, true).map_err(|error| error.to_string())?;
+    js_util::reconfigure_function(&with_haps, "withHaps", 1, true)
+        .map_err(|error| error.to_string())?;
     proto
         .prop(
             "withHaps",
@@ -527,7 +533,8 @@ pub(super) fn install<'js>(
         .map_err(|error| error.to_string())?;
 
     let with_hap = Function::new(ctx.clone(), with_hap).map_err(|error| error.to_string())?;
-    common::configure(&with_hap, "withHap", 1, true).map_err(|error| error.to_string())?;
+    js_util::reconfigure_function(&with_hap, "withHap", 1, true)
+        .map_err(|error| error.to_string())?;
     proto
         .prop(
             "withHap",

@@ -106,30 +106,7 @@ where
     f
 }
 
-fn argument<'js>(
-    ctx: &Ctx<'js>,
-    args: &[rquickjs::Value<'js>],
-    index: usize,
-) -> rquickjs::Value<'js> {
-    args.get(index)
-        .cloned()
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()))
-}
-
-fn resolved<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let promise: rquickjs::Object = ctx.globals().get("Promise")?;
-    let resolve: Function = promise.get("resolve")?;
-    resolve.call((This(promise),))
-}
-
-fn resolved_with<'js>(
-    ctx: &Ctx<'js>,
-    value: rquickjs::Value<'js>,
-) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let promise: rquickjs::Object = ctx.globals().get("Promise")?;
-    let resolve: Function = promise.get("resolve")?;
-    resolve.call((This(promise), value))
-}
+use crate::js_util::{argument, resolved_undefined as resolved, resolved_with};
 
 fn rejected_with<'js>(ctx: &Ctx<'js>, message: &str) -> rquickjs::Result<rquickjs::Value<'js>> {
     let error_ctor: rquickjs::function::Constructor = ctx.globals().get("Error")?;

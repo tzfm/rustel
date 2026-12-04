@@ -194,25 +194,11 @@ pub(crate) fn bigint_from_primitive<'js>(
     // arbitrary-precision inputs still take the exact string fallback.
     let low = bigint.clone().to_i64()?;
     let signed = JsBigInt::from_i64(ctx.clone(), low)?;
-    let signed_equal = unsafe {
-        rquickjs::qjs::JS_IsStrictEqual(
-            ctx.as_raw().as_ptr(),
-            bigint.as_value().as_raw(),
-            signed.as_value().as_raw(),
-        )
-    };
-    if signed_equal {
+    if crate::js_util::strict_equal(ctx, bigint.as_value(), signed.as_value()) {
         return Ok(BigInt::from(low));
     }
     let unsigned = JsBigInt::from_u64(ctx.clone(), low as u64)?;
-    let unsigned_equal = unsafe {
-        rquickjs::qjs::JS_IsStrictEqual(
-            ctx.as_raw().as_ptr(),
-            bigint.as_value().as_raw(),
-            unsigned.as_value().as_raw(),
-        )
-    };
-    if unsigned_equal {
+    if crate::js_util::strict_equal(ctx, bigint.as_value(), unsigned.as_value()) {
         return Ok(BigInt::from(low as u64));
     }
     // Reject on decimal length BEFORE parsing into a Rust BigInt. Coercion and

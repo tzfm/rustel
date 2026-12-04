@@ -18,7 +18,7 @@ impl_callable_js_class!(NativeMidimaps<'js>, "NativeMidimaps", |this, params| {
     };
     let mut map = params
         .arg(0)
-        .unwrap_or_else(|| common::undefined(params.ctx()));
+        .unwrap_or_else(|| js_util::undefined(params.ctx()));
     if map.is_string() {
         return Err(rquickjs::Exception::throw_message(
             params.ctx(),
@@ -35,10 +35,10 @@ impl_callable_js_class!(NativeMidimaps<'js>, "NativeMidimaps", |this, params| {
         .to_cstring()?;
     rustel_core::midimap::register_midi_maps_json(json.as_str())
         .map_err(|message| throw_type_error(params.ctx(), &message))?;
-    common::call(
+    js_util::call_with_this(
         &resolve,
         promise.into_value(),
-        [common::undefined(params.ctx())],
+        [js_util::undefined(params.ctx())],
     )
 });
 
@@ -54,7 +54,7 @@ impl_callable_js_class!(
         let stringify = this.borrow().stringify.clone();
         let mapping = params
             .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx()));
+            .unwrap_or_else(|| js_util::undefined(params.ctx()));
         let json = stringify
             .call::<_, rquickjs::Value>((mapping,))?
             .into_string()
@@ -62,7 +62,7 @@ impl_callable_js_class!(
             .to_cstring()?;
         rustel_core::midimap::register_midi_map_json("default", json.as_str())
             .map_err(|message| throw_type_error(params.ctx(), &message))?;
-        Ok(common::undefined(params.ctx()))
+        Ok(js_util::undefined(params.ctx()))
     }
 );
 
@@ -85,14 +85,15 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> Result<(), String> {
     .into_value()
     .into_function()
     .expect("a callable class is a function");
-    common::configure(&midimaps, "midimaps", 1, false).map_err(|error| error.to_string())?;
+    js_util::reconfigure_function(&midimaps, "midimaps", 1, false)
+        .map_err(|error| error.to_string())?;
 
     let defaultmidimap = rquickjs::Class::instance(ctx.clone(), NativeDefaultMidimap { stringify })
         .map_err(|error| error.to_string())?
         .into_value()
         .into_function()
         .expect("a callable class is a function");
-    common::configure(&defaultmidimap, "defaultmidimap", 1, false)
+    js_util::reconfigure_function(&defaultmidimap, "defaultmidimap", 1, false)
         .map_err(|error| error.to_string())?;
 
     globals

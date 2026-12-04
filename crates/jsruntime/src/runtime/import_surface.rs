@@ -171,7 +171,7 @@ impl ImportSurface {
                 };
                 let base = match before.and_then(|before| before.get(&name)) {
                     Some(None) => continue,
-                    Some(Some(value)) if same_js_value(ctx, value, &after) => continue,
+                    Some(Some(value)) if crate::js_util::same_value(ctx, value, &after) => continue,
                     Some(Some(value)) => Some(save(ctx, value.clone())),
                     None => None,
                 };
@@ -372,19 +372,16 @@ pub(super) fn diff_saved(ctx: &Ctx<'_>, before: &SavedSurface) -> Vec<String> {
                         (SavedProperty::Data(saved), OwnProperty::Data(curr)) => saved
                             .clone()
                             .restore(ctx)
-                            .is_ok_and(|value| same_js_value(ctx, &value, curr)),
+                            .is_ok_and(|value| crate::js_util::same_value(ctx, &value, curr)),
                         (
                             SavedProperty::Accessor(saved_get, saved_set),
                             OwnProperty::Accessor(curr_get, curr_set),
                         ) => {
-                            saved_get
-                                .clone()
-                                .restore(ctx)
-                                .is_ok_and(|value| same_js_value(ctx, &value, curr_get))
-                                && saved_set
-                                    .clone()
-                                    .restore(ctx)
-                                    .is_ok_and(|value| same_js_value(ctx, &value, curr_set))
+                            saved_get.clone().restore(ctx).is_ok_and(|value| {
+                                crate::js_util::same_value(ctx, &value, curr_get)
+                            }) && saved_set.clone().restore(ctx).is_ok_and(|value| {
+                                crate::js_util::same_value(ctx, &value, curr_set)
+                            })
                         }
                         _ => false,
                     });
@@ -398,32 +395,16 @@ pub(super) fn diff_saved(ctx: &Ctx<'_>, before: &SavedSurface) -> Vec<String> {
     changed
 }
 
-/// Compare two QuickJS values using QuickJS's own `Object.is` (`JS_IsSameValue`).
-///
-/// Unlike `rquickjs::Value::eq`, which compares all 64 bits of `JSValueUnion`
-/// even for 32-bit immediate tags (whose upper 32 bits can hold uninitialized
-/// stack bytes on 64-bit targets), `JS_IsSameValue` reads only the valid payload
-/// for each tag.
-fn same_js_value<'js>(
-    ctx: &Ctx<'js>,
-    left: &rquickjs::Value<'js>,
-    right: &rquickjs::Value<'js>,
-) -> bool {
-    // SAFETY: `ctx`, `left`, and `right` belong to one live runtime and
-    // `JS_IsSameValue` borrows both `JSValueConst` operands without freeing
-    // or allocating.
-    unsafe { rquickjs::qjs::JS_IsSameValue(ctx.as_raw().as_ptr(), left.as_raw(), right.as_raw()) }
-}
-
 fn same_own_property<'js>(
     ctx: &Ctx<'js>,
     left: &OwnProperty<'js>,
     right: &OwnProperty<'js>,
 ) -> bool {
     match (left, right) {
-        (OwnProperty::Data(a), OwnProperty::Data(b)) => same_js_value(ctx, a, b),
+        (OwnProperty::Data(a), OwnProperty::Data(b)) => crate::js_util::same_value(ctx, a, b),
         (OwnProperty::Accessor(a_get, a_set), OwnProperty::Accessor(b_get, b_set)) => {
-            same_js_value(ctx, a_get, b_get) && same_js_value(ctx, a_set, b_set)
+            crate::js_util::same_value(ctx, a_get, b_get)
+                && crate::js_util::same_value(ctx, a_set, b_set)
         }
         _ => false,
     }
@@ -442,36 +423,17 @@ fn own_property<'js>(
     target: &rquickjs::Object<'js>,
     name: &str,
 ) -> Option<OwnProperty<'js>> {
-    use rquickjs::qjs;
-
-    let raw = ctx.as_raw().as_ptr();
-    let mut descriptor = std::mem::MaybeUninit::<qjs::JSPropertyDescriptor>::zeroed();
-    // SAFETY: `ctx` and `target` are live and belong to one runtime. The atom
-    // is freed before return. A result of 1 means QuickJS filled the
-    // descriptor with three owned values, and each `Value` below takes one.
-    unsafe {
-        let atom = qjs::JS_NewAtomLen(raw, name.as_ptr().cast(), name.len() as _);
-        if atom == qjs::JS_ATOM_NULL {
+    let prop = match crate::js_util::own_property(ctx, target, name) {
+        Ok(prop) => prop?,
+        Err(_) => {
             let _ = ctx.catch();
             return None;
         }
-        let found = qjs::JS_GetOwnProperty(raw, descriptor.as_mut_ptr(), target.as_raw(), atom);
-        qjs::JS_FreeAtom(raw, atom);
-        if found != 1 {
-            if found < 0 {
-                let _ = ctx.catch();
-            }
-            return None;
-        }
-        let descriptor = descriptor.assume_init();
-        let value = rquickjs::Value::from_raw(ctx.clone(), descriptor.value);
-        let getter = rquickjs::Value::from_raw(ctx.clone(), descriptor.getter);
-        let setter = rquickjs::Value::from_raw(ctx.clone(), descriptor.setter);
-        if descriptor.flags & qjs::JS_PROP_GETSET as i32 == 0 {
-            Some(OwnProperty::Data(value))
-        } else {
-            Some(OwnProperty::Accessor(getter, setter))
-        }
+    };
+    if prop.is_accessor() {
+        Some(OwnProperty::Accessor(prop.getter, prop.setter))
+    } else {
+        Some(OwnProperty::Data(prop.value))
     }
 }
 

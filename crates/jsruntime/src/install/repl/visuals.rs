@@ -38,15 +38,15 @@ fn map_method<'js>(
     name: &str,
     values: impl IntoIterator<Item = rquickjs::Value<'js>>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    common::call_method(ctx, map.clone().into_value(), name, values)
+    js_util::call_method(ctx, map.clone().into_value(), name, values)
 }
 
 fn set_default<'js>(ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>) -> rquickjs::Result<()> {
     let state = state(&ctx)?;
     let defaults: rquickjs::Object = state.get(DEFAULTS)?;
     defaults.set(
-        common::argument(&ctx, &args.0, 0),
-        common::argument(&ctx, &args.0, 1),
+        js_util::argument(&ctx, &args.0, 0),
+        js_util::argument(&ctx, &args.0, 1),
     )
 }
 
@@ -68,8 +68,8 @@ fn set_default_value<'js>(ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>) -> rq
         map,
         "set",
         [
-            common::argument(&ctx, &args.0, 0),
-            common::argument(&ctx, &args.0, 1),
+            js_util::argument(&ctx, &args.0, 0),
+            js_util::argument(&ctx, &args.0, 1),
         ],
     )?;
     Ok(())
@@ -79,7 +79,7 @@ fn set_default_values<'js>(
     ctx: Ctx<'js>,
     args: Rest<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<()> {
-    let input = common::object(&ctx, common::argument(&ctx, &args.0, 0))?;
+    let input = js_util::to_object(&ctx, js_util::argument(&ctx, &args.0, 0))?;
     let map: rquickjs::Object = state(&ctx)?.get(LIVE)?;
     for entry in input.props::<String, rquickjs::Value>() {
         let (key, value) = entry?;
@@ -101,7 +101,7 @@ fn get_default_value<'js>(
     args: Rest<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     let map: rquickjs::Object = state(&ctx)?.get(LIVE)?;
-    map_method(&ctx, map, "get", [common::argument(&ctx, &args.0, 0)])
+    map_method(&ctx, map, "get", [js_util::argument(&ctx, &args.0, 0)])
 }
 
 fn reset_default_values<'js>(ctx: Ctx<'js>) -> rquickjs::Result<()> {
@@ -114,11 +114,11 @@ fn clear_scope<'js>(ctx: Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
     let globals = ctx.globals();
     let protected = host_protected_globals(&ctx)?;
     let keys: rquickjs::Object = globals.get("userDefinedKeys")?;
-    let iterator = common::call_method(&ctx, keys.clone().into_value(), "values", [])?
+    let iterator = js_util::call_method(&ctx, keys.clone().into_value(), "values", [])?
         .into_object()
         .ok_or_else(|| throw_type_error(&ctx, "userDefinedKeys iterator is not an object"))?;
     loop {
-        let next = common::call_method(&ctx, iterator.clone().into_value(), "next", [])?
+        let next = js_util::call_method(&ctx, iterator.clone().into_value(), "next", [])?
             .into_object()
             .ok_or_else(|| {
                 throw_type_error(&ctx, "userDefinedKeys iterator result is not an object")
@@ -138,7 +138,7 @@ fn clear_scope<'js>(ctx: Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
             globals.remove(key.as_str())?;
         }
     }
-    common::call_method(&ctx, keys.into_value(), "clear", [])?;
+    js_util::call_method(&ctx, keys.into_value(), "clear", [])?;
     globals.get("silence")
 }
 
@@ -162,11 +162,9 @@ fn set_version_defaults<'js>(
     args: Rest<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<()> {
     reset_default_values(ctx.clone())?;
-    let version = common::argument(&ctx, &args.0, 0);
+    let version = js_util::argument(&ctx, &args.0, 0);
     let expected = rquickjs::String::from_str(ctx.clone(), "1.0")?.into_value();
-    if unsafe {
-        rquickjs::qjs::JS_IsStrictEqual(ctx.as_raw().as_ptr(), version.as_raw(), expected.as_raw())
-    } {
+    if js_util::strict_equal(&ctx, &version, &expected) {
         let map: rquickjs::Object = state(&ctx)?.get(LIVE)?;
         map_method(
             &ctx,
@@ -304,7 +302,7 @@ pub(super) fn install<'js>(
                   this: This<rquickjs::Class<'js, NativePatternWrapper<'js>>>,
                   args: Rest<rquickjs::Value<'js>>|
                   -> rquickjs::Result<rquickjs::Class<'js, NativePatternWrapper<'js>>> {
-                let first = common::argument(&ctx, &args.0, 0);
+                let first = js_util::argument(&ctx, &args.0, 0);
                 if first.is_null() || first.is_undefined() {
                     return Ok(this.0);
                 }
@@ -373,21 +371,21 @@ pub(super) fn install<'js>(
             let visual = Function::new(
                 ctx.clone(),
                 move |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
-                    let first = common::argument(&ctx, &args.0, 0);
+                    let first = js_util::argument(&ctx, &args.0, 0);
                     let is_pattern = first.as_object().is_some_and(|object| {
                         object
                             .get::<_, rquickjs::Value>(name)
                             .is_ok_and(|method| method.is_function())
                     });
                     if is_pattern {
-                        return common::call_method(&ctx, first, name, std::iter::empty());
+                        return js_util::call_method(&ctx, first, name, std::iter::empty());
                     }
                     let painter = Function::new(
                         ctx.clone(),
                         move |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
-                            common::call_method(
+                            js_util::call_method(
                                 &ctx,
-                                common::argument(&ctx, &args.0, 0),
+                                js_util::argument(&ctx, &args.0, 0),
                                 name,
                                 std::iter::once(first.clone()),
                             )
@@ -531,8 +529,8 @@ pub(super) fn install<'js>(
             move |ctx: Ctx<'js>,
                   args: Rest<rquickjs::Value<'js>>|
                   -> rquickjs::Result<rquickjs::Value<'js>> {
-                let value = common::argument(&ctx, &args.0, 0);
-                let pattern = common::argument(&ctx, &args.0, 1);
+                let value = js_util::argument(&ctx, &args.0, 0);
+                let pattern = js_util::argument(&ctx, &args.0, 1);
                 if !pattern.is_null() && !pattern.is_undefined() {
                     let (receiver, receiver_sidecar) = reify_bridged(&ctx, &pattern)?;
                     let (themes, theme_sidecar) = reify_bridged(&ctx, &value)?;
@@ -562,8 +560,8 @@ pub(super) fn install<'js>(
             let style = Function::new(
                 ctx.clone(),
                 |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
-                    let value = common::argument(&ctx, &args.0, 0);
-                    let pattern = common::argument(&ctx, &args.0, 1);
+                    let value = js_util::argument(&ctx, &args.0, 0);
+                    let pattern = js_util::argument(&ctx, &args.0, 1);
                     Ok::<_, rquickjs::Error>(if pattern.is_null() || pattern.is_undefined() {
                         value
                     } else {

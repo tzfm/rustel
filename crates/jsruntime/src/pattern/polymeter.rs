@@ -245,16 +245,6 @@ pub(crate) enum LegacyPolymeterWork<'js> {
     FinishCat { node: usize, length: usize },
 }
 
-pub(crate) fn same_js_value(
-    ctx: &Ctx<'_>,
-    left: &rquickjs::Value<'_>,
-    right: &rquickjs::Value<'_>,
-) -> bool {
-    // SAFETY: both values belong to the live `ctx`; strict equality neither
-    // retains the values nor invokes user JavaScript.
-    unsafe { rquickjs::qjs::JS_IsStrictEqual(ctx.as_raw().as_ptr(), left.as_raw(), right.as_raw()) }
-}
-
 pub(crate) fn checked_polymeter_raw_fast(pattern: Pattern, factor: Fraction) -> Pattern {
     let steps = pattern.steps();
     let query_factor = factor;
@@ -475,7 +465,7 @@ pub(crate) fn native_polymeter_legacy<'js>(
                     // array, so the staleness check reads through the guard
                     // (see `js_array_len`) and treats an unreadable length as
                     // changed.
-                    if !same_js_value(&ctx, &current, &planned)
+                    if !crate::js_util::strict_equal(&ctx, &current, &planned)
                         || js_array_len(array).unwrap_or(usize::MAX) != 0
                     {
                         return Err(throw_type_error(
@@ -486,7 +476,7 @@ pub(crate) fn native_polymeter_legacy<'js>(
                 }
                 LegacyPolymeterKind::Singleton { array, child } => {
                     let planned = array.clone().into_value();
-                    if !same_js_value(&ctx, &current, &planned)
+                    if !crate::js_util::strict_equal(&ctx, &current, &planned)
                         || js_array_len(array).unwrap_or(usize::MAX) != 1
                     {
                         return Err(throw_type_error(
@@ -502,7 +492,7 @@ pub(crate) fn native_polymeter_legacy<'js>(
                     length,
                 } => {
                     let planned = array.clone().into_value();
-                    if !same_js_value(&ctx, &current, &planned)
+                    if !crate::js_util::strict_equal(&ctx, &current, &planned)
                         || js_array_len(array)
                             .ok()
                             .and_then(|len| u64::try_from(len).ok())

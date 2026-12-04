@@ -1,8 +1,8 @@
 //! Native terminal score bindings.
 
 use super::*;
+use crate::js_util;
 
-mod common;
 mod lanes;
 mod query;
 mod tempo;

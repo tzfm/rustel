@@ -29,9 +29,7 @@ const FINALIZE_REGISTERED_PURE: &str = "finalizeRegisteredPure";
 const MAP_PATTERN: &str = "shrinkMapPattern";
 const MAP_CANONICAL: &str = "shrinkMapCanonical";
 
-fn undefined<'js>(ctx: &Ctx<'js>) -> rquickjs::Value<'js> {
-    rquickjs::Value::new_undefined(ctx.clone())
-}
+use crate::js_util::undefined;
 
 fn array_prototype<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {
     let array: Function = ctx.globals().get("Array")?;

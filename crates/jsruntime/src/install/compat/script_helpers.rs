@@ -88,15 +88,7 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     },
 ];
 
-fn argument<'js>(
-    ctx: &Ctx<'js>,
-    args: &[rquickjs::Value<'js>],
-    index: usize,
-) -> rquickjs::Value<'js> {
-    args.get(index)
-        .cloned()
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()))
-}
+use crate::js_util::{argument, to_number, truthy};
 
 fn number_or<'js>(
     ctx: &Ctx<'js>,
@@ -106,11 +98,7 @@ fn number_or<'js>(
     if value.is_undefined() {
         return Ok(default);
     }
-    Ok(rquickjs::Coerced::<f64>::from_js(ctx, value)?.0)
-}
-
-fn truthy<'js>(ctx: &Ctx<'js>, value: &rquickjs::Value<'js>) -> rquickjs::Result<bool> {
-    Ok(rquickjs::Coerced::<bool>::from_js(ctx, value.clone())?.0)
+    to_number(ctx, value)
 }
 
 fn rands_at_time<'js>(
@@ -153,7 +141,7 @@ fn frequency_from_value<'js>(
         }
     };
     let mut note = field("note")?;
-    if !truthy(&ctx, &note)? {
+    if !truthy(&ctx, note.clone())? {
         note = number_or(&ctx, argument(&ctx, &args.0, 1), 36.0)?.into_js(&ctx)?;
     }
     let midi = match note.as_string() {
@@ -165,7 +153,7 @@ fn frequency_from_value<'js>(
     };
     let freq = field("freq")?;
     let freq = match midi {
-        Some(midi) if !truthy(&ctx, &freq)? => rustel_core::util::midi_to_freq(midi),
+        Some(midi) if !truthy(&ctx, freq.clone())? => rustel_core::util::midi_to_freq(midi),
         _ => number_or(&ctx, freq, f64::NAN)?,
     };
     let octave = number_or(&ctx, field("octave")?, 0.0)?;

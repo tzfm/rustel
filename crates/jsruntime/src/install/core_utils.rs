@@ -1,7 +1,11 @@
 use super::*;
+use crate::js_util::{
+    argument, array, call_method, call_with_this as call_values, loose_equal, to_number as number,
+    to_string as string, truthy,
+};
 use rquickjs::{
     IntoJs,
-    function::{Args, Rest, This},
+    function::{Rest, This},
     object::Property,
 };
 
@@ -109,27 +113,6 @@ fn build_curry<'js>(
     Ok(value)
 }
 
-fn argument<'js>(
-    ctx: &Ctx<'js>,
-    args: &[rquickjs::Value<'js>],
-    index: usize,
-) -> rquickjs::Value<'js> {
-    args.get(index)
-        .cloned()
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()))
-}
-
-fn array<'js>(
-    ctx: &Ctx<'js>,
-    values: impl IntoIterator<Item = rquickjs::Value<'js>>,
-) -> rquickjs::Result<rquickjs::Array<'js>> {
-    let result = rquickjs::Array::new(ctx.clone())?;
-    for (index, value) in values.into_iter().enumerate() {
-        result.set(index, value)?;
-    }
-    Ok(result)
-}
-
 fn expect_array<'js>(
     ctx: &Ctx<'js>,
     value: rquickjs::Value<'js>,
@@ -137,68 +120,6 @@ fn expect_array<'js>(
     value
         .into_array()
         .ok_or_else(|| rquickjs::Exception::throw_type(ctx, "value is not an array"))
-}
-
-fn call_values<'js>(
-    function: &Function<'js>,
-    this: rquickjs::Value<'js>,
-    values: impl IntoIterator<Item = rquickjs::Value<'js>>,
-) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let values: Vec<_> = values.into_iter().collect();
-    let mut args = Args::new(function.ctx().clone(), values.len());
-    args.this(this)?;
-    args.push_args(values)?;
-    args.apply(function)
-}
-
-fn method<'js>(
-    ctx: &Ctx<'js>,
-    value: &rquickjs::Value<'js>,
-    name: &str,
-) -> rquickjs::Result<Function<'js>> {
-    let object = if let Some(object) = value.as_object() {
-        object.clone()
-    } else {
-        let constructor: Function = ctx.globals().get("Object")?;
-        constructor.call((value.clone(),))?
-    };
-    object.get(name)
-}
-
-fn call_method<'js>(
-    ctx: &Ctx<'js>,
-    receiver: rquickjs::Value<'js>,
-    name: &str,
-    values: impl IntoIterator<Item = rquickjs::Value<'js>>,
-) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let function = method(ctx, &receiver, name)?;
-    call_values(&function, receiver, values)
-}
-
-fn number<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquickjs::Result<f64> {
-    Ok(rquickjs::Coerced::<f64>::from_js(ctx, value)?.0)
-}
-
-fn string<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquickjs::Result<String> {
-    Ok(rquickjs::Coerced::<String>::from_js(ctx, value)?.0)
-}
-
-fn truthy<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquickjs::Result<bool> {
-    Ok(rquickjs::Coerced::<bool>::from_js(ctx, value)?.0)
-}
-
-fn loose_equal(
-    ctx: &Ctx<'_>,
-    left: &rquickjs::Value<'_>,
-    right: &rquickjs::Value<'_>,
-) -> rquickjs::Result<bool> {
-    let result =
-        unsafe { rquickjs::qjs::JS_IsEqual(ctx.as_raw().as_ptr(), left.as_raw(), right.as_raw()) };
-    if result < 0 {
-        Err(rquickjs::Error::Exception)
-    } else {
-        Ok(result != 0)
-    }
 }
 
 fn set_if_missing<'js>(

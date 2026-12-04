@@ -1,4 +1,5 @@
 use super::*;
+use crate::js_util::{argument, configure_function as configure, copy_enumerable};
 use rquickjs::function::Rest;
 
 const DEFAULT_STORE: usize = 6;
@@ -13,41 +14,6 @@ struct DefaultState {
     any_retired: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-fn argument<'js>(
-    ctx: &Ctx<'js>,
-    args: &[rquickjs::Value<'js>],
-    index: usize,
-) -> rquickjs::Value<'js> {
-    args.get(index)
-        .cloned()
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()))
-}
-
-fn configure(
-    function: &Function<'_>,
-    name: &str,
-    length: usize,
-    constructible: bool,
-) -> rquickjs::Result<()> {
-    function.set_name(name)?;
-    function.set_length(length)?;
-    function.set_constructor(constructible);
-    if constructible {
-        let prototype = rquickjs::Object::new(function.ctx().clone())?;
-        prototype.prop(
-            "constructor",
-            rquickjs::object::Property::from(function.clone())
-                .writable()
-                .configurable(),
-        )?;
-        function.as_inner().prop(
-            "prototype",
-            rquickjs::object::Property::from(prototype).writable(),
-        )?;
-    }
-    Ok(())
-}
-
 fn current_registry<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {
     host_voicing_sets(ctx)?
         .get::<rquickjs::Value>(1)?
@@ -57,31 +23,6 @@ fn current_registry<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'j
 
 fn default_store<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {
     host_voicing_sets(ctx)?.get(DEFAULT_STORE)
-}
-
-fn copy_enumerable<'js>(
-    ctx: &Ctx<'js>,
-    target: &rquickjs::Object<'js>,
-    source: rquickjs::Value<'js>,
-) -> rquickjs::Result<()> {
-    if source.is_null() || source.is_undefined() {
-        return Ok(());
-    }
-    let source = if let Some(object) = source.as_object() {
-        object.clone()
-    } else {
-        let object: Function = ctx.globals().get("Object")?;
-        object.call((source,))?
-    };
-    let filter = rquickjs::object::Filter::new()
-        .string()
-        .symbol()
-        .enum_only();
-    for key in source.own_keys::<rquickjs::Atom>(filter) {
-        let key = key?;
-        target.set(key.clone(), source.get::<_, rquickjs::Value>(key)?)?;
-    }
-    Ok(())
 }
 
 fn shallow_registry_copy<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {

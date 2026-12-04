@@ -293,11 +293,11 @@ fn reify_value<'js>(
             return Ok(value);
         }
         let marker: rquickjs::Value = object.get("_Pattern")?;
-        if common::truthy(ctx, marker)? {
+        if js_util::truthy(ctx, marker)? {
             return Ok(value);
         }
     }
-    if value.is_string() && common::truthy(ctx, parser.clone())? {
+    if value.is_string() && js_util::truthy(ctx, parser.clone())? {
         let parser = parser
             .into_function()
             .ok_or_else(|| throw_type_error(ctx, "stringParser is not a function"))?;
@@ -318,7 +318,7 @@ impl_callable_js_class!(NativeReify<'js>, "NativeReify", |this, params| {
         &state,
         params
             .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx())),
+            .unwrap_or_else(|| js_util::undefined(params.ctx())),
     )
 });
 
@@ -334,11 +334,11 @@ impl_callable_js_class!(
         let state = this.borrow().state.clone();
         let parser = params
             .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx()));
+            .unwrap_or_else(|| js_util::undefined(params.ctx()));
         // A compiled callback must not stand for a string argument that the
         // parser now reads. Teardown severs the parser after the host roots
         // are gone, and nothing is compiled then.
-        let active = common::truthy(params.ctx(), parser.clone()).unwrap_or(true);
+        let active = js_util::truthy(params.ctx(), parser.clone()).unwrap_or(true);
         if let Ok(ir) = host_callback_ir(params.ctx()) {
             ir.gate.borrow_mut().close_raw_strings();
             ir.string_parser_active.set(active);
@@ -357,7 +357,7 @@ fn sequence<'js>(
         return reify_value(ctx, state, values.into_iter().next().expect("one value"));
     }
     let fastcat = state.borrow().fastcat.clone();
-    common::call(&fastcat, common::undefined(ctx), values)
+    js_util::call_with_this(&fastcat, js_util::undefined(ctx), values)
 }
 
 #[derive(Trace, JsLifetime)]
@@ -387,7 +387,7 @@ impl_callable_js_class!(
             arguments.push(values.get(index)?);
         }
         arguments.push(pattern);
-        common::call(&function, common::undefined(params.ctx()), arguments)
+        js_util::call_with_this(&function, js_util::undefined(params.ctx()), arguments)
     }
 );
 
@@ -456,12 +456,12 @@ impl_callable_js_class!(NativeRegistered<'js>, "NativeRegistered", |this, params
     let pattern = arguments
         .last()
         .cloned()
-        .unwrap_or_else(|| common::undefined(params.ctx()));
+        .unwrap_or_else(|| js_util::undefined(params.ctx()));
     let result = if patternify {
         if arity == 1.0 {
-            common::call(
+            js_util::call_with_this(
                 &function,
-                common::undefined(params.ctx()),
+                js_util::undefined(params.ctx()),
                 [pattern.clone()],
             )?
         } else {
@@ -474,24 +474,28 @@ impl_callable_js_class!(NativeRegistered<'js>, "NativeRegistered", |this, params
             let mut locations = Vec::new();
             let mut all_pure = true;
             for argument in first {
-                let pure = common::get(params.ctx(), argument.clone(), "__pure")?;
+                let pure = js_util::get(params.ctx(), argument.clone(), "__pure")?;
                 if pure.is_undefined() || pure.is_null() {
                     all_pure = false;
                     break;
                 }
                 pure_values.push(pure);
-                let location = common::get(params.ctx(), argument.clone(), "__pure_loc")?;
-                if common::truthy(params.ctx(), location.clone())? {
+                let location = js_util::get(params.ctx(), argument.clone(), "__pure_loc")?;
+                if js_util::truthy(params.ctx(), location.clone())? {
                     locations.push(location);
                 }
             }
             if all_pure {
                 pure_values.push(pattern.clone());
-                let result = common::call(&function, common::undefined(params.ctx()), pure_values)?;
+                let result = js_util::call_with_this(
+                    &function,
+                    js_util::undefined(params.ctx()),
+                    pure_values,
+                )?;
                 pattern_surface::with_locations(
                     params.ctx(),
                     result,
-                    common::array(params.ctx(), locations)?.into_value(),
+                    js_util::array(params.ctx(), locations)?.into_value(),
                 )?
             } else {
                 let body = rquickjs::Class::instance(
@@ -504,7 +508,7 @@ impl_callable_js_class!(NativeRegistered<'js>, "NativeRegistered", |this, params
                 .into_value()
                 .into_function()
                 .expect("a callable class is a function");
-                common::configure(&body, "", 1, false)?;
+                js_util::reconfigure_function(&body, "", 1, false)?;
                 let mapped = map_registered(params.ctx(), first, body)?;
                 if let Some(join) = join {
                     let join = join
@@ -512,12 +516,12 @@ impl_callable_js_class!(NativeRegistered<'js>, "NativeRegistered", |this, params
                         .ok_or_else(|| throw_type_error(params.ctx(), "join is not a function"))?;
                     join.call((mapped,))?
                 } else {
-                    common::call_method(params.ctx(), mapped, "innerJoin", [])?
+                    js_util::call_method(params.ctx(), mapped, "innerJoin", [])?
                 }
             }
         }
     } else {
-        common::call(&function, common::undefined(params.ctx()), arguments)?
+        js_util::call_with_this(&function, js_util::undefined(params.ctx()), arguments)?
     };
     if preserve_steps {
         pattern_surface::copy_steps(params.ctx(), result, pattern)
@@ -578,7 +582,7 @@ impl_callable_js_class!(
             *argument = reify_value(params.ctx(), &state, argument.clone())?;
         }
         arguments.push(params.this());
-        common::call(&registered, common::undefined(params.ctx()), arguments)
+        js_util::call_with_this(&registered, js_util::undefined(params.ctx()), arguments)
     }
 );
 
@@ -593,10 +597,10 @@ fn constructor_receiver<'js>(
     ctx: &Ctx<'js>,
     new_target: rquickjs::Value<'js>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let prototype = common::get(ctx, new_target, "prototype")?;
+    let prototype = js_util::get(ctx, new_target, "prototype")?;
     let object: rquickjs::Object = ctx.globals().get("Object")?;
     let create: Function = object.get("create")?;
-    common::call(&create, object.into_value(), [prototype])
+    js_util::call_with_this(&create, object.into_value(), [prototype])
 }
 
 fn raw_arguments<'js>(
@@ -619,7 +623,7 @@ fn raw_result<'js>(
     mut arguments: Vec<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     arguments.push(receiver.clone());
-    let result = common::call(function, common::undefined(ctx), arguments)?;
+    let result = js_util::call_with_this(function, js_util::undefined(ctx), arguments)?;
     if preserve_steps {
         pattern_surface::copy_steps(ctx, result, receiver)
     } else {
@@ -647,16 +651,16 @@ impl_callable_js_class!(NativeRawApply, "NativeRawApply", |_this, params| {
         params.ctx(),
         params
             .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx())),
+            .unwrap_or_else(|| js_util::undefined(params.ctx())),
     )?;
     let receiver = params
         .arg(1)
-        .unwrap_or_else(|| common::undefined(params.ctx()));
+        .unwrap_or_else(|| js_util::undefined(params.ctx()));
     let arguments = raw_arguments(
         params.ctx(),
         params
             .arg(2)
-            .unwrap_or_else(|| common::undefined(params.ctx())),
+            .unwrap_or_else(|| js_util::undefined(params.ctx())),
     )?;
     raw_result(params.ctx(), &function, preserve_steps, receiver, arguments)
 });
@@ -669,17 +673,17 @@ impl_callable_js_class!(NativeRawConstruct, "NativeRawConstruct", |_this, params
         params.ctx(),
         params
             .arg(0)
-            .unwrap_or_else(|| common::undefined(params.ctx())),
+            .unwrap_or_else(|| js_util::undefined(params.ctx())),
     )?;
     let arguments = raw_arguments(
         params.ctx(),
         params
             .arg(1)
-            .unwrap_or_else(|| common::undefined(params.ctx())),
+            .unwrap_or_else(|| js_util::undefined(params.ctx())),
     )?;
     let new_target = params
         .arg(2)
-        .unwrap_or_else(|| common::undefined(params.ctx()));
+        .unwrap_or_else(|| js_util::undefined(params.ctx()));
     let receiver = constructor_receiver(params.ctx(), new_target)?;
     let result = raw_result(
         params.ctx(),
@@ -745,7 +749,7 @@ impl_callable_js_class!(NativeSetupCurry<'js>, "NativeSetupCurry", |this, params
     };
     collected.extend((0..params.len()).filter_map(|index| params.arg(index)));
     if collected.len() as f64 >= arity {
-        return common::call(&function, common::undefined(params.ctx()), collected);
+        return js_util::call_with_this(&function, js_util::undefined(params.ctx()), collected);
     }
     curry(params.ctx(), function, arity, collected)
 });
@@ -767,7 +771,7 @@ fn curry<'js>(
     .into_value()
     .into_function()
     .expect("a callable class is a function");
-    common::configure(&curry, "curried", 0, false)?;
+    js_util::reconfigure_function(&curry, "curried", 0, false)?;
     Ok(curry.into_value())
 }
 
@@ -779,7 +783,7 @@ fn defaulted_bool<'js>(
     if value.is_undefined() {
         Ok(default)
     } else {
-        common::truthy(ctx, value)
+        js_util::truthy(ctx, value)
     }
 }
 
@@ -807,9 +811,9 @@ fn register_one<'js>(
     options: RegistrationOptions<'js>,
     remaining: &Cell<usize>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    if common::truthy(ctx, name.clone())? {
-        let marker = common::get(ctx, name.clone(), "_Pattern")?;
-        if common::truthy(ctx, marker)? {
+    if js_util::truthy(ctx, name.clone())? {
+        let marker = js_util::get(ctx, name.clone(), "_Pattern")?;
+        if js_util::truthy(ctx, marker)? {
             return Err(rquickjs::Exception::throw_message(
                 ctx,
                 "Name argument for register is a pattern, try using single quotes ('name') instead of double quotes (\"name\")",
@@ -830,7 +834,7 @@ fn register_one<'js>(
         let result = rquickjs::Object::new(ctx.clone())?;
         for index in 0..len {
             let item: rquickjs::Value = names.get(index)?;
-            let key = common::property_name(ctx, item.clone())?;
+            let key = js_util::to_string(ctx, item.clone())?;
             result.set(
                 key.as_str(),
                 register_one(ctx, state, mode, item, options.clone(), remaining)?,
@@ -838,7 +842,7 @@ fn register_one<'js>(
         }
         return Ok(result.into_value());
     }
-    let name = common::property_name(ctx, name)?;
+    let name = js_util::to_string(ctx, name)?;
     // A compiled callback must not stand for a method this call replaces.
     if let Ok(state) = host_callback_ir(ctx) {
         state.gate.borrow_mut().close_method(&name);
@@ -866,7 +870,7 @@ fn register_one<'js>(
     .into_value()
     .into_function()
     .expect("a callable class is a function");
-    common::configure(&registered, "pfunc", 0, true)?;
+    js_util::reconfigure_function(&registered, "pfunc", 0, true)?;
 
     let proto = state.borrow().proto.clone();
     if install_method {
@@ -882,7 +886,7 @@ fn register_one<'js>(
         .into_value()
         .into_function()
         .expect("a callable class is a function");
-        common::configure(&method, "", 0, true)?;
+        js_util::reconfigure_function(&method, "", 0, true)?;
         proto.set(name.as_str(), method)?;
     }
     if publish_raw && arity > 1.0 {
@@ -896,7 +900,7 @@ fn register_one<'js>(
         .into_value()
         .into_function()
         .expect("a callable class is a function");
-        common::configure(&target, "", 0, true)?;
+        js_util::reconfigure_function(&target, "", 0, true)?;
         let handler = state.borrow().raw_handler.clone();
         let raw = raw_proxy(ctx, target, handler)?;
         proto.set(format!("_{name}"), raw)?;
@@ -922,7 +926,7 @@ impl_callable_js_class!(NativeRegister<'js>, "NativeRegister", |this, params| {
     };
     let name = params
         .arg(0)
-        .unwrap_or_else(|| common::undefined(params.ctx()));
+        .unwrap_or_else(|| js_util::undefined(params.ctx()));
     let function = params
         .arg(1)
         .and_then(rquickjs::Value::into_function)
@@ -931,19 +935,19 @@ impl_callable_js_class!(NativeRegister<'js>, "NativeRegister", |this, params| {
         params.ctx(),
         params
             .arg(2)
-            .unwrap_or_else(|| common::undefined(params.ctx())),
+            .unwrap_or_else(|| js_util::undefined(params.ctx())),
         true,
     )?;
     let preserve_steps = defaulted_bool(
         params.ctx(),
         params
             .arg(3)
-            .unwrap_or_else(|| common::undefined(params.ctx())),
+            .unwrap_or_else(|| js_util::undefined(params.ctx())),
         false,
     )?;
     let raw_join = params
         .arg(4)
-        .unwrap_or_else(|| common::undefined(params.ctx()));
+        .unwrap_or_else(|| js_util::undefined(params.ctx()));
     let join = (!raw_join.is_undefined()).then_some(raw_join);
     // One budget for this call's whole name tree: `register_one` recurses into
     // nested name arrays, and every level's declared length draws on the same
@@ -977,7 +981,7 @@ fn registrar<'js>(
         .into_value()
         .into_function()
         .expect("a callable class is a function");
-    common::configure(&registrar, name, length, constructible)?;
+    js_util::reconfigure_function(&registrar, name, length, constructible)?;
     Ok(registrar)
 }
 
@@ -987,7 +991,7 @@ fn finalize_registered_pure<'js>(
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
     pattern_surface::with_locations(
         &ctx,
-        value.0.unwrap_or_else(|| common::undefined(&ctx)),
+        value.0.unwrap_or_else(|| js_util::undefined(&ctx)),
         rquickjs::Array::new(ctx.clone())?.into_value(),
     )
 }
@@ -1043,7 +1047,7 @@ pub(super) fn install<'js>(
             proto: proto.clone(),
             scope: scope.clone(),
             raw_handler,
-            string_parser: common::undefined(ctx),
+            string_parser: js_util::undefined(ctx),
             displaced,
             sealed: sealed.clone(),
             notified: RefCell::new(HashSet::new()),
@@ -1089,19 +1093,19 @@ pub(super) fn install<'js>(
     .into_value()
     .into_function()
     .expect("a callable class is a function");
-    common::configure(&reify, "reify", 1, true).map_err(|error| error.to_string())?;
+    js_util::reconfigure_function(&reify, "reify", 1, true).map_err(|error| error.to_string())?;
 
     let set_string_parser = rquickjs::Class::instance(ctx.clone(), NativeSetStringParser { state })
         .map_err(|error| error.to_string())?
         .into_value()
         .into_function()
         .expect("a callable class is a function");
-    common::configure(&set_string_parser, "setStringParser", 1, false)
+    js_util::reconfigure_function(&set_string_parser, "setStringParser", 1, false)
         .map_err(|error| error.to_string())?;
 
     let finalize_registered_pure =
         Function::new(ctx.clone(), finalize_registered_pure).map_err(|error| error.to_string())?;
-    common::configure(
+    js_util::reconfigure_function(
         &finalize_registered_pure,
         "finalizeRegisteredPure",
         1,

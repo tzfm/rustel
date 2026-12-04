@@ -83,6 +83,7 @@ mod host;
 mod install;
 #[cfg(feature = "hydra")]
 pub use install::{HYDRA_SCOPE_POLICY, HydraCandidate, hydra_reference_entries};
+mod js_util;
 mod pattern;
 mod runtime;
 mod surface;
@@ -94,6 +95,7 @@ use constants::*;
 pub use constants::{strudel_compat_globals, strudel_compat_methods, supported_global_names};
 use host::*;
 pub use install::{kabelsalat_reference_entries, reference_entries};
+use js_util::{has_own_property, own_property};
 use pattern::*;
 pub use runtime::*;
 /// What the engine says when setup asks for something only a score may do.

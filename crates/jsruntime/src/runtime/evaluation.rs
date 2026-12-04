@@ -2,6 +2,90 @@ use super::*;
 
 mod voicing_surface;
 
+struct PendingJobGuard {
+    runtime: *mut rquickjs::qjs::JSRuntime,
+    enabled: bool,
+}
+
+impl PendingJobGuard {
+    fn new(ctx: &Ctx<'_>, enabled: bool) -> Self {
+        // SAFETY: a live Ctx always has a live owning runtime.
+        let runtime = unsafe { rquickjs::qjs::JS_GetRuntime(ctx.as_raw().as_ptr()) };
+        Self { runtime, enabled }
+    }
+}
+
+impl Drop for PendingJobGuard {
+    fn drop(&mut self) {
+        if self.enabled {
+            // SAFETY: this guard is created and dropped entirely inside the
+            // `with_ctx` lock that owns `runtime`.
+            unsafe {
+                js_discard_pending_jobs(self.runtime);
+            }
+        }
+    }
+}
+
+enum JobPumpStop<'js, E> {
+    Interrupted(E),
+    BudgetExceeded,
+    MissingContext,
+    WrongContext,
+    Exception(rquickjs::Value<'js>),
+    UnexpectedStatus(i32),
+}
+
+fn pump_pending_jobs<'js, E>(
+    ctx: &Ctx<'js>,
+    runtime: *mut rquickjs::qjs::JSRuntime,
+    mut check_interrupt: impl FnMut() -> Option<E>,
+) -> Result<(), JobPumpStop<'js, E>> {
+    let mut jobs = 0usize;
+    loop {
+        if let Some(error) = check_interrupt() {
+            return Err(JobPumpStop::Interrupted(error));
+        }
+        // Refuse before executing job limit + 1. Exactly MAX_PREBAKE_JOBS jobs
+        // are permitted.
+        if jobs == MAX_PREBAKE_JOBS {
+            // SAFETY: `runtime` owns the locked `ctx` for this whole call.
+            if unsafe { rquickjs::qjs::JS_IsJobPending(runtime) } {
+                return Err(JobPumpStop::BudgetExceeded);
+            }
+            return Ok(());
+        }
+        let mut job_ctx = std::ptr::null_mut();
+        // SAFETY: the runtime lock, heap boundary, callback host and
+        // BridgeFrame remain live for this entire loop. Unlike rquickjs's bool
+        // helper, this preserves the -1 exception result so it can be consumed
+        // now.
+        let status = unsafe { rquickjs::qjs::JS_ExecutePendingJob(runtime, &mut job_ctx) };
+        match status {
+            0 => return Ok(()),
+            1 => jobs += 1,
+            -1 => {
+                let Some(job_ctx) = std::ptr::NonNull::new(job_ctx) else {
+                    return Err(JobPumpStop::MissingContext);
+                };
+                // SAFETY: JS_ExecutePendingJob returned a live context
+                // belonging to the locked runtime. Duplicate it only long
+                // enough to retrieve/free the pending exception.
+                let job_ctx = unsafe { Ctx::from_raw(job_ctx) };
+                let caught = job_ctx.catch();
+                if job_ctx.as_raw() != ctx.as_raw() {
+                    return Err(JobPumpStop::WrongContext);
+                }
+                if let Some(error) = check_interrupt() {
+                    return Err(JobPumpStop::Interrupted(error));
+                }
+                return Err(JobPumpStop::Exception(caught));
+            }
+            other => return Err(JobPumpStop::UnexpectedStatus(other)),
+        }
+    }
+}
+
 impl JsRuntime {
     /// Expose `queryHeld(index, begin, end)` to JavaScript.
     ///
@@ -218,21 +302,8 @@ impl JsRuntime {
         let evaluation = self.with_heap_boundary(|| {
             let alloc = Rc::clone(self.callback_ids());
             with_ctx(self, |ctx| {
-                struct PendingJobGuard {
-                    runtime: *mut rquickjs::qjs::JSRuntime,
-                }
-                impl Drop for PendingJobGuard {
-                    fn drop(&mut self) {
-                        // SAFETY: this guard is created and dropped entirely
-                        // inside the `with_ctx` lock that owns `runtime`.
-                        unsafe {
-                            js_discard_pending_jobs(self.runtime);
-                        }
-                    }
-                }
-                // SAFETY: a live Ctx always has a live owning runtime.
-                let runtime = unsafe { rquickjs::qjs::JS_GetRuntime(ctx.as_raw().as_ptr()) };
-                let _pending_job_guard = PendingJobGuard { runtime };
+                let pending_job_guard = PendingJobGuard::new(&ctx, true);
+                let runtime = pending_job_guard.runtime;
                 let frame = BridgeFrame::setup(alloc);
                 let _scope = BridgeScope::push(&frame);
                 rustel_core::with_callback_host(self, || {
@@ -283,69 +354,32 @@ impl JsRuntime {
                             }
                         };
 
-                        let mut jobs = 0usize;
-                        loop {
-                            if let Some(error) = interruption() {
-                                return Err(error);
-                            }
-                            // Refuse before executing job limit + 1. Exactly
-                            // MAX_PREBAKE_JOBS jobs are permitted.
-                            if jobs == MAX_PREBAKE_JOBS {
-                                if unsafe { rquickjs::qjs::JS_IsJobPending(runtime) } {
-                                    return Err(QueryError::Limit(
-                                        rustel_core::QueryLimit::JsJobBudget {
-                                            budget: MAX_PREBAKE_JOBS,
-                                        },
-                                    ));
-                                }
-                                break;
-                            }
-
-                            let mut job_ctx = std::ptr::null_mut();
-                            // SAFETY: the runtime lock, heap boundary, callback
-                            // host and BridgeFrame remain live for this entire
-                            // loop. Unlike rquickjs's bool helper, this preserves
-                            // the -1 exception result so it can be consumed now.
-                            let status = unsafe {
-                                rquickjs::qjs::JS_ExecutePendingJob(runtime, &mut job_ctx)
-                            };
-                            match status {
-                                0 => break,
-                                1 => jobs += 1,
-                                -1 => {
-                                    let Some(job_ctx) = std::ptr::NonNull::new(job_ctx) else {
-                                        return Err(QueryError::Message(
-                                            "QuickJS job failed without an exception context"
-                                                .into(),
-                                        ));
-                                    };
-                                    // SAFETY: JS_ExecutePendingJob returned a
-                                    // live context belonging to the locked
-                                    // runtime. Duplicate it only long enough to
-                                    // retrieve/free the pending exception.
-                                    let job_ctx = unsafe { Ctx::from_raw(job_ctx) };
-                                    let caught = job_ctx.catch();
-                                    if job_ctx.as_raw() != ctx.as_raw() {
-                                        return Err(QueryError::Message(
-                                            "prebake setup queued work on an unexpected QuickJS context"
-                                                .into(),
-                                        ));
-                                    }
-                                    if let Some(error) = interruption() {
-                                        return Err(error);
-                                    }
-                                    return Err(QueryError::Message(remap_reported_position(
+                        if let Err(stop) = pump_pending_jobs(&ctx, runtime, interruption) {
+                            return Err(match stop {
+                                JobPumpStop::Interrupted(error) => error,
+                                JobPumpStop::BudgetExceeded => QueryError::Limit(
+                                    rustel_core::QueryLimit::JsJobBudget {
+                                        budget: MAX_PREBAKE_JOBS,
+                                    },
+                                ),
+                                JobPumpStop::MissingContext => QueryError::Message(
+                                    "QuickJS job failed without an exception context".into(),
+                                ),
+                                JobPumpStop::WrongContext => QueryError::Message(
+                                    "prebake setup queued work on an unexpected QuickJS context"
+                                        .into(),
+                                ),
+                                JobPumpStop::Exception(caught) => {
+                                    QueryError::Message(remap_reported_position(
                                         describe_caught_js_value(caught),
                                         SCORE_WRAPPER_LINES,
                                         &output.line_map,
-                                    )));
+                                    ))
                                 }
-                                other => {
-                                    return Err(QueryError::Message(format!(
-                                        "QuickJS returned unexpected pending-job status {other}"
-                                    )));
-                                }
-                            }
+                                JobPumpStop::UnexpectedStatus(other) => QueryError::Message(
+                                    format!("QuickJS returned unexpected pending-job status {other}"),
+                                ),
+                            });
                         }
 
                         if let Some(error) = interruption() {
@@ -492,47 +526,23 @@ impl JsRuntime {
             Err(ctx.throw(error.into_value()))
         };
         let root: rquickjs::Promise = ctx.eval(wrapped.as_str())?;
-        let mut jobs = 0usize;
-        loop {
-            if jobs == MAX_PREBAKE_JOBS {
-                // SAFETY: `runtime` owns the locked `ctx` for this whole call.
-                if unsafe { rquickjs::qjs::JS_IsJobPending(runtime) } {
-                    return throw_message(&format!(
-                        "score evaluation exceeded the {MAX_PREBAKE_JOBS}-job budget"
-                    ));
+        if let Err(stop) = pump_pending_jobs(ctx, runtime, || None::<std::convert::Infallible>) {
+            return match stop {
+                JobPumpStop::Interrupted(never) => match never {},
+                JobPumpStop::BudgetExceeded => throw_message(&format!(
+                    "score evaluation exceeded the {MAX_PREBAKE_JOBS}-job budget"
+                )),
+                JobPumpStop::MissingContext => {
+                    throw_message("QuickJS job failed without an exception context")
                 }
-                break;
-            }
-            let mut job_ctx = std::ptr::null_mut();
-            // SAFETY: the runtime lock, heap boundary, callback host and
-            // BridgeFrame of `execute_score` remain live for this loop.
-            // This preserves the -1 exception result so it can be consumed
-            // now; rquickjs's bool helper consumes it without reporting it.
-            let status = unsafe { rquickjs::qjs::JS_ExecutePendingJob(runtime, &mut job_ctx) };
-            match status {
-                0 => break,
-                1 => jobs += 1,
-                -1 => {
-                    let Some(job_ctx) = std::ptr::NonNull::new(job_ctx) else {
-                        return throw_message("QuickJS job failed without an exception context");
-                    };
-                    // SAFETY: a live context belonging to the locked runtime;
-                    // duplicated only to retrieve the pending exception.
-                    let job_ctx = unsafe { Ctx::from_raw(job_ctx) };
-                    let caught = job_ctx.catch();
-                    if job_ctx.as_raw() != ctx.as_raw() {
-                        return throw_message(
-                            "score evaluation queued work on an unexpected QuickJS context",
-                        );
-                    }
-                    return Err(ctx.throw(caught));
+                JobPumpStop::WrongContext => {
+                    throw_message("score evaluation queued work on an unexpected QuickJS context")
                 }
-                other => {
-                    return throw_message(&format!(
-                        "QuickJS returned unexpected pending-job status {other}"
-                    ));
-                }
-            }
+                JobPumpStop::Exception(caught) => Err(ctx.throw(caught)),
+                JobPumpStop::UnexpectedStatus(other) => throw_message(&format!(
+                    "QuickJS returned unexpected pending-job status {other}"
+                )),
+            };
         }
         match root.state() {
             rquickjs::promise::PromiseState::Resolved => match root.result() {
@@ -676,27 +686,8 @@ impl JsRuntime {
                     .call::<_, bool>((scope, "cps", cps))
                     .map_err(|error| QueryError::Message(describe_js_error(&ctx, error)))?;
             }
-            struct PendingJobGuard {
-                runtime: *mut rquickjs::qjs::JSRuntime,
-                enabled: bool,
-            }
-            impl Drop for PendingJobGuard {
-                fn drop(&mut self) {
-                    if self.enabled {
-                        // SAFETY: the guard is created and dropped entirely
-                        // inside the `with_ctx` lock owning `runtime`.
-                        unsafe {
-                            js_discard_pending_jobs(self.runtime);
-                        }
-                    }
-                }
-            }
-            // SAFETY: a live Ctx always has a live owning runtime.
-            let runtime = unsafe { rquickjs::qjs::JS_GetRuntime(ctx.as_raw().as_ptr()) };
-            let _pending_job_guard = PendingJobGuard {
-                runtime,
-                enabled: stage_candidate,
-            };
+            let pending_job_guard = PendingJobGuard::new(&ctx, stage_candidate);
+            let runtime = pending_job_guard.runtime;
             let frame = BridgeFrame::evaluation(alloc, self.lane_tagging.get());
             let _scope = BridgeScope::push(&frame);
             rustel_core::with_callback_host(self, || {
@@ -840,70 +831,71 @@ impl JsRuntime {
                 let query: rquickjs::Value = object
                     .get("query")
                     .map_err(|error| QueryError::Message(error.to_string()))?;
-                let wrapper = match query.as_function() {
-                    Some(function) => {
-                        let is_own_native = evaluated
-                            .borrow()
-                            .native_query
-                            .as_ref()
-                            .is_some_and(|native| same_js_value(&ctx, &query, native));
-                        if is_own_native {
-                            evaluated
-                        } else if let Some(owner) = function
-                            .get::<_, rquickjs::Value>(NATIVE_QUERY_MARKER)
-                            .ok()
-                            .and_then(|value| {
-                                let owner = value.as_object().and_then(
-                                    rquickjs::Class::<NativePatternWrapper>::from_object,
-                                )?;
-                                let valid = owner
-                                    .borrow()
-                                    .native_query
-                                    .as_ref()
-                                    .is_some_and(|native| same_js_value(&ctx, &query, native));
-                                valid.then_some(owner)
-                            })
-                        {
-                            // An ordinary native-to-native own-query copy uses
-                            // the copied function's graph, not the wrapper it
-                            // was assigned onto. Keep the evaluated wrapper's
-                            // step metadata, exactly as `new Pattern(query,
-                            // steps)` does, and erase structural `as_pure`
-                            // classification with the same identity node used
-                            // by native withSteps.
-                            let steps = evaluated.borrow().pattern.steps();
-                            let (pattern, sidecar) = {
-                                let borrowed = owner.borrow();
-                                (
-                                    borrowed
-                                        .pattern
-                                        .with_query_span(|span| *span)
-                                        .with_steps(steps),
-                                    Sidecar::of(&borrowed),
+                let wrapper =
+                    match query.as_function() {
+                        Some(function) => {
+                            let is_own_native = evaluated
+                                .borrow()
+                                .native_query
+                                .as_ref()
+                                .is_some_and(|native| {
+                                    crate::js_util::strict_equal(&ctx, &query, native)
+                                });
+                            if is_own_native {
+                                evaluated
+                            } else if let Some(owner) = function
+                                .get::<_, rquickjs::Value>(NATIVE_QUERY_MARKER)
+                                .ok()
+                                .and_then(|value| {
+                                    let owner = value.as_object().and_then(
+                                        rquickjs::Class::<NativePatternWrapper>::from_object,
+                                    )?;
+                                    let valid = owner.borrow().native_query.as_ref().is_some_and(
+                                        |native| crate::js_util::strict_equal(&ctx, &query, native),
+                                    );
+                                    valid.then_some(owner)
+                                })
+                            {
+                                // An ordinary native-to-native own-query copy uses
+                                // the copied function's graph, not the wrapper it
+                                // was assigned onto. Keep the evaluated wrapper's
+                                // step metadata, exactly as `new Pattern(query,
+                                // steps)` does, and erase structural `as_pure`
+                                // classification with the same identity node used
+                                // by native withSteps.
+                                let steps = evaluated.borrow().pattern.steps();
+                                let (pattern, sidecar) = {
+                                    let borrowed = owner.borrow();
+                                    (
+                                        borrowed
+                                            .pattern
+                                            .with_query_span(|span| *span)
+                                            .with_steps(steps),
+                                        Sidecar::of(&borrowed),
+                                    )
+                                };
+                                derive_wrapper(ctx.clone(), pattern, &[sidecar])
+                                    .map_err(|error| QueryError::Message(error.to_string()))?
+                            } else {
+                                let steps = evaluated.borrow().pattern.steps();
+                                let (id, sidecar) = bridge_callable(&ctx, function.clone())
+                                    .map_err(|error| QueryError::Message(error.to_string()))?;
+                                let owner = Sidecar::of(&evaluated.borrow());
+                                derive_wrapper(
+                                    ctx.clone(),
+                                    rustel_core::js_query(id).with_steps(steps),
+                                    &[owner, sidecar],
                                 )
-                            };
-                            derive_wrapper(ctx.clone(), pattern, &[sidecar])
                                 .map_err(|error| QueryError::Message(error.to_string()))?
-                        } else {
-                            let steps = evaluated.borrow().pattern.steps();
-                            let (id, sidecar) = bridge_callable(&ctx, function.clone())
-                                .map_err(|error| QueryError::Message(error.to_string()))?;
-                            let owner = Sidecar::of(&evaluated.borrow());
-                            derive_wrapper(
-                                ctx.clone(),
-                                rustel_core::js_query(id).with_steps(steps),
-                                &[owner, sidecar],
-                            )
-                            .map_err(|error| QueryError::Message(error.to_string()))?
+                            }
                         }
-                    }
-                    None => {
-                        let pattern =
-                            rustel_core::query_error_pattern("this.query is not a function");
-                        derive_wrapper(ctx.clone(), pattern, &[])
-                            .map_err(|error| QueryError::Message(error.to_string()))?
-                    }
-                };
+                        None => {
+                            let pattern =
+                                rustel_core::query_error_pattern("this.query is not a function");
+                            derive_wrapper(ctx.clone(), pattern, &[])
+                                .map_err(|error| QueryError::Message(error.to_string()))?
+                        }
+                    };
                 if stage_candidate
                     // SAFETY: `runtime` belongs to this live locked context.
                     && unsafe { rquickjs::qjs::JS_IsJobPending(runtime) }
