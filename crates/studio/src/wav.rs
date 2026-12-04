@@ -9,8 +9,8 @@
 //! Silence uses fixed writer storage, not a zero-filled producer allocation;
 //! a large silence run or stalled disk can still make shutdown arbitrarily slow.
 
-use std::fs::File;
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -605,39 +605,67 @@ impl SampleFormat {
 /// its payload (after the 8-byte id+size header, before the pad byte an odd
 /// size gets).
 struct RiffChunk {
-    id: [u8; 4],
-    start: usize,
-    end: usize,
+    start: u64,
+    end: u64,
 }
 
-/// Walk every chunk in a RIFF/WAVE file's body, honouring each chunk's own
-/// declared size and the pad byte an odd size carries - so a chunk that
-/// isn't `fmt ` or `data` (a `LIST`, a `fact`, anything else) is skipped
-/// correctly rather than assumed absent or misread as a fixed offset would.
-fn riff_chunks(bytes: &[u8]) -> Result<Vec<RiffChunk>, String> {
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+/// Read the `fmt ` and `data` chunk ranges from a RIFF/WAVE stream without
+/// loading the sample data into memory. Any other chunk (`LIST`, `fact`, etc.)
+/// is skipped by seeking past its declared size plus odd-length pad byte.
+fn find_fmt_and_data<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+) -> Result<(Option<RiffChunk>, Option<RiffChunk>), String> {
+    if file_len < 12 {
         return Err("not a recognizable wav: missing the RIFF/WAVE header".to_owned());
     }
-    let mut chunks = Vec::new();
-    let mut pos = 12usize;
-    while pos + 8 <= bytes.len() {
-        let id: [u8; 4] = bytes[pos..pos + 4].try_into().expect("4 bytes");
-        let size =
-            u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().expect("4 bytes")) as usize;
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| format!("cannot seek wav header: {error}"))?;
+    let mut riff = [0u8; 12];
+    reader
+        .read_exact(&mut riff)
+        .map_err(|_| "not a recognizable wav: missing the RIFF/WAVE header".to_owned())?;
+    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+        return Err("not a recognizable wav: missing the RIFF/WAVE header".to_owned());
+    }
+
+    let mut fmt_chunk = None;
+    let mut data_chunk = None;
+    let mut pos = 12u64;
+    while pos.checked_add(8).is_some_and(|end| end <= file_len) {
+        reader
+            .seek(SeekFrom::Start(pos))
+            .map_err(|error| format!("cannot seek wav chunk: {error}"))?;
+        let mut header = [0u8; 8];
+        reader
+            .read_exact(&mut header)
+            .map_err(|error| format!("cannot read wav chunk header: {error}"))?;
+        let id: [u8; 4] = header[0..4].try_into().expect("4 bytes");
+        let size = u64::from(u32::from_le_bytes(
+            header[4..8].try_into().expect("4 bytes"),
+        ));
         let start = pos + 8;
-        let end = start.saturating_add(size).min(bytes.len());
-        chunks.push(RiffChunk { id, start, end });
+        let end = start.saturating_add(size).min(file_len);
+        if &id == b"fmt " && fmt_chunk.is_none() {
+            fmt_chunk = Some(RiffChunk { start, end });
+        } else if &id == b"data" && data_chunk.is_none() {
+            data_chunk = Some(RiffChunk { start, end });
+        }
+        if fmt_chunk.is_some() && data_chunk.is_some() {
+            break;
+        }
         // Chunks are padded to an even size; the pad byte itself carries no
         // data and sits outside the chunk's own declared size.
         let Some(next) = start
             .checked_add(size)
-            .and_then(|end| end.checked_add(size & 1))
+            .and_then(|chunk_end| chunk_end.checked_add(size & 1))
         else {
             break;
         };
         pos = next;
     }
-    Ok(chunks)
+    Ok((fmt_chunk, data_chunk))
 }
 
 /// Where a wav file's samples stand, once its header has been read.
@@ -646,11 +674,17 @@ struct TakeHeader {
     channels: u16,
     format: SampleFormat,
     /// Byte offset of the first PCM sample.
-    data_start: usize,
+    data_start: u64,
     /// Complete frames only: a header a crash left short of its last
     /// declared byte, or overstating what is actually on disk, is trusted
     /// only as far as whichever of the two agrees with fewer bytes.
-    frames: usize,
+    frames: u64,
+}
+
+#[cfg(test)]
+fn read_take_header(bytes: &[u8]) -> Result<TakeHeader, String> {
+    let mut cursor = io::Cursor::new(bytes);
+    read_take_header_from(&mut cursor, bytes.len() as u64)
 }
 
 /// A general RIFF/WAVE reader: any chunk order (a `LIST` or `fact` chunk
@@ -661,19 +695,26 @@ struct TakeHeader {
 /// than silently misread. This intentionally drops any other metadata
 /// chunk on the file trim then rewrites; preserving it is not required and
 /// dropping it keeps the writer simple.
-fn read_take_header(bytes: &[u8]) -> Result<TakeHeader, String> {
-    let chunks = riff_chunks(bytes)?;
-    let fmt_chunk = chunks
-        .iter()
-        .find(|chunk| &chunk.id == b"fmt ")
-        .ok_or_else(|| "this wav has no fmt chunk".to_owned())?;
-    let fmt = &bytes[fmt_chunk.start..fmt_chunk.end];
-    if fmt.len() != 16 && fmt.len() != 18 && fmt.len() != 40 {
+fn read_take_header_from<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+) -> Result<TakeHeader, String> {
+    let (fmt_chunk, data_chunk) = find_fmt_and_data(reader, file_len)?;
+    let fmt_chunk = fmt_chunk.ok_or_else(|| "this wav has no fmt chunk".to_owned())?;
+    let fmt_len = fmt_chunk.end - fmt_chunk.start;
+    if fmt_len != 16 && fmt_len != 18 && fmt_len != 40 {
         return Err(format!(
-            "this wav's fmt chunk is {} bytes, not 16, 18 or 40",
-            fmt.len()
+            "this wav's fmt chunk is {fmt_len} bytes, not 16, 18 or 40"
         ));
     }
+    let mut fmt_buf = [0u8; 40];
+    let fmt = &mut fmt_buf[..fmt_len as usize];
+    reader
+        .seek(SeekFrom::Start(fmt_chunk.start))
+        .map_err(|error| format!("cannot seek wav fmt chunk: {error}"))?;
+    reader
+        .read_exact(fmt)
+        .map_err(|error| format!("cannot read wav fmt chunk: {error}"))?;
     let mut format_tag = u16::from_le_bytes(fmt[0..2].try_into().expect("2 bytes"));
     let channels = u16::from_le_bytes(fmt[2..4].try_into().expect("2 bytes"));
     let sample_rate = u32::from_le_bytes(fmt[4..8].try_into().expect("4 bytes"));
@@ -697,14 +738,11 @@ fn read_take_header(bytes: &[u8]) -> Result<TakeHeader, String> {
             "this wav is format tag {format_tag} at {bits_per_sample} bits per sample - trim only reads PCM 8/16/24/32-bit or 32-bit float"
         )
     })?;
-    let data_chunk = chunks
-        .iter()
-        .find(|chunk| &chunk.id == b"data")
-        .ok_or_else(|| "this wav is missing its data chunk".to_owned())?;
+    let data_chunk = data_chunk.ok_or_else(|| "this wav is missing its data chunk".to_owned())?;
     let data_start = data_chunk.start;
     let declared = data_chunk.end - data_chunk.start;
-    let available = bytes.len().saturating_sub(data_start);
-    let bytes_per_frame = channels as usize * format.bytes_per_sample();
+    let available = file_len.saturating_sub(data_start);
+    let bytes_per_frame = u64::from(channels) * format.bytes_per_sample() as u64;
     let frames = declared.min(available) / bytes_per_frame;
     Ok(TakeHeader {
         sample_rate,
@@ -713,6 +751,53 @@ fn read_take_header(bytes: &[u8]) -> Result<TakeHeader, String> {
         data_start,
         frames,
     })
+}
+
+/// Fill `buf` as completely as possible until `buf.len()` bytes or EOF.
+fn read_full_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
+}
+
+/// Exclusively create a unique sibling temp file so concurrent trims never
+/// collide and a pre-existing symlink beside the target cannot be followed.
+fn create_unique_trim_temp(path: &Path) -> io::Result<(PathBuf, File)> {
+    static NEXT_TRIM_TEMP: AtomicU64 = AtomicU64::new(0);
+    let base = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} has no file name", path.display()),
+        )
+    })?;
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = NEXT_TRIM_TEMP.fetch_add(1, Ordering::Relaxed);
+        let mut name = std::ffi::OsString::from(".");
+        name.push(base);
+        name.push(format!(".{pid}-{seq}.trim-tmp"));
+        let candidate = path.with_file_name(name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a unique temporary file for silence trim",
+    ))
 }
 
 /// What a silence trim removed, in frames: what was cut from each end,
@@ -726,39 +811,73 @@ pub struct Trimmed {
 /// Cut a finished take's leading and trailing silence, keeping a short pad
 /// on each side so a transient is never clipped and the cut never clicks.
 ///
-/// Reads the whole file, finds the first and last frame louder than -60
-/// dBFS on either channel, and - when that span is not already the whole
-/// take - rewrites the file to hold only the padded span. The write lands
-/// in a temporary file beside `path` and is renamed over it, so a crash or
-/// a full disk mid-write leaves the original take exactly as it was rather
-/// than a half-written one.
+/// Streams the PCM data in fixed chunks to locate the first and last frame
+/// louder than -60 dBFS on any channel, and - when that span is not already
+/// the whole take - copies only the padded span into an exclusive sibling
+/// temporary file and renames it into place. A crash or full disk mid-write
+/// leaves the original take untouched.
 ///
 /// `Ok(None)` means nothing to remove: the take is already tight, and
 /// `path` is left completely untouched, byte for byte. An entirely silent
 /// take is refused with `Err` rather than written out empty - an empty
 /// take is not a shorter recording, it is a recording that did not happen.
 pub fn trim_silence(path: &Path) -> Result<Option<Trimmed>, String> {
-    let bytes =
-        std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let header = read_take_header(&bytes)?;
+    let mut source =
+        File::open(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let metadata = source
+        .metadata()
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "cannot read {}: not a regular file",
+            path.display()
+        ));
+    }
+    let header = read_take_header_from(&mut source, metadata.len())?;
     if header.frames == 0 {
         return Ok(None);
     }
     let bytes_per_sample = header.format.bytes_per_sample();
-    let bytes_per_frame = header.channels as usize * bytes_per_sample;
+    let bytes_per_frame = usize::from(header.channels) * bytes_per_sample;
+    let bytes_per_frame_u64 = bytes_per_frame as u64;
     let full_scale = header.format.full_scale();
-    let data = &bytes[header.data_start..header.data_start + header.frames * bytes_per_frame];
+    let total_data_bytes = header
+        .frames
+        .checked_mul(bytes_per_frame_u64)
+        .ok_or_else(|| "the take is too large to trim".to_owned())?;
 
+    source
+        .seek(SeekFrom::Start(header.data_start))
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+
+    let buffer_frames = (65_536 / bytes_per_frame).max(1);
+    let mut scan_buf = vec![0u8; buffer_frames * bytes_per_frame];
+    let mut remaining_bytes = total_data_bytes;
+    let mut frame_index = 0u64;
     let mut first_loud = None;
     let mut last_loud = None;
-    for (index, frame) in data.chunks_exact(bytes_per_frame).enumerate() {
-        let peak = frame
-            .chunks_exact(bytes_per_sample)
-            .map(|sample| header.format.sample_abs(sample))
-            .fold(0.0_f64, f64::max);
-        if exceeds_quiet_threshold(peak, full_scale) {
-            first_loud.get_or_insert(index);
-            last_loud = Some(index);
+    while remaining_bytes > 0 {
+        let want = (remaining_bytes.min(scan_buf.len() as u64)) as usize;
+        let read = read_full_or_eof(&mut source, &mut scan_buf[..want])
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        let whole_bytes = read - (read % bytes_per_frame);
+        for frame in scan_buf[..whole_bytes].chunks_exact(bytes_per_frame) {
+            let peak = frame
+                .chunks_exact(bytes_per_sample)
+                .map(|sample| header.format.sample_abs(sample))
+                .fold(0.0_f64, f64::max);
+            if exceeds_quiet_threshold(peak, full_scale) {
+                first_loud.get_or_insert(frame_index);
+                last_loud = Some(frame_index);
+            }
+            frame_index += 1;
+        }
+        remaining_bytes -= read as u64;
+        if read < want {
+            break;
         }
     }
     let (Some(first_loud), Some(last_loud)) = (first_loud, last_loud) else {
@@ -767,17 +886,20 @@ pub fn trim_silence(path: &Path) -> Result<Option<Trimmed>, String> {
         ));
     };
 
-    let pad_frames = (u64::from(header.sample_rate) * TRIM_PAD_MS / 1000) as usize;
+    let pad_frames = u64::from(header.sample_rate) * TRIM_PAD_MS / 1000;
     let start = first_loud.saturating_sub(pad_frames);
-    let end = (last_loud + pad_frames).min(header.frames - 1);
-    let frames_before = start as u64;
-    let frames_after = (header.frames - 1 - end) as u64;
+    let end = last_loud.saturating_add(pad_frames).min(header.frames - 1);
+    let frames_before = start;
+    let frames_after = header.frames - 1 - end;
     if frames_before == 0 && frames_after == 0 {
         return Ok(None);
     }
 
-    let kept = &data[start * bytes_per_frame..(end + 1) * bytes_per_frame];
-    let kept_bytes = u32::try_from(kept.len())
+    let kept_frames = end - start + 1;
+    let kept_bytes_u64 = kept_frames
+        .checked_mul(bytes_per_frame_u64)
+        .ok_or_else(|| "the trimmed take is too large for a wav data chunk".to_owned())?;
+    let kept_bytes = u32::try_from(kept_bytes_u64)
         .map_err(|_| "the trimmed take is too large for a wav data chunk".to_owned())?;
     // Before any temporary output exists: a source whose fields the fresh
     // header cannot hold is rejected with the original untouched.
@@ -788,12 +910,20 @@ pub fn trim_silence(path: &Path) -> Result<Option<Trimmed>, String> {
         kept_bytes,
     )?;
 
-    let mut tmp_name = path
-        .file_name()
-        .ok_or_else(|| format!("{} has no file name", path.display()))?
-        .to_os_string();
-    tmp_name.push(".trim-tmp");
-    let tmp_path = path.with_file_name(tmp_name);
+    let copy_offset = header
+        .data_start
+        .checked_add(
+            start
+                .checked_mul(bytes_per_frame_u64)
+                .ok_or_else(|| "the trimmed take offset overflows".to_owned())?,
+        )
+        .ok_or_else(|| "the trimmed take offset overflows".to_owned())?;
+    source
+        .seek(SeekFrom::Start(copy_offset))
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+
+    let (tmp_path, tmp_file) = create_unique_trim_temp(path)
+        .map_err(|error| format!("cannot write the trimmed take: {error}"))?;
     // Byte-preserving: the kept PCM is copied straight through untouched
     // (never decoded to float and re-encoded, which would requantize the
     // player's audio), with a fresh header describing the same format,
@@ -802,23 +932,32 @@ pub fn trim_silence(path: &Path) -> Result<Option<Trimmed>, String> {
     // preserving it is not required, and dropping it keeps this writer to
     // one plain, canonical header shape.
     let write = || -> io::Result<()> {
-        let mut file = File::create(&tmp_path)?;
+        let mut tmp_file = tmp_file;
         write_wave_header(
-            &mut file,
+            &mut tmp_file,
             header.format.format_tag(),
             header.channels,
             header.sample_rate,
             header.format.bits_per_sample(),
             kept_bytes,
         )?;
-        file.write_all(kept)?;
-        file.flush()?;
-        file.sync_all()
+        let copied = io::copy(&mut (&mut source).take(kept_bytes_u64), &mut tmp_file)?;
+        if copied != kept_bytes_u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "source truncated while copying trimmed audio",
+            ));
+        }
+        tmp_file.flush()?;
+        tmp_file.sync_all()
     };
     if let Err(error) = write() {
+        drop(source);
         let _ = std::fs::remove_file(&tmp_path);
         return Err(format!("cannot write the trimmed take: {error}"));
     }
+    // Close the source handle before replacing the destination path on Windows.
+    drop(source);
     if let Err(error) = replace_file(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(format!(
@@ -1507,7 +1646,7 @@ mod tests {
         assert_eq!(after.len(), HEADER_BYTES as usize + kept_frames * 6);
         let header = read_take_header(&after).unwrap();
         assert_eq!(header.sample_rate, 48_000);
-        assert_eq!(header.frames, kept_frames);
+        assert_eq!(header.frames, kept_frames as u64);
         assert_eq!(
             u32::from_le_bytes(after[4..8].try_into().unwrap()),
             36 + (kept_frames * 6) as u32,
@@ -1764,8 +1903,8 @@ mod tests {
                 assert_eq!(header.channels, channels);
                 assert_eq!(header.format, format);
                 let kept_frames = loud_frames + 2 * pad_frames;
-                assert_eq!(header.frames, kept_frames);
-                let kept_loud_start = header.data_start + pad_frames * bytes_per_frame;
+                assert_eq!(header.frames, kept_frames as u64);
+                let kept_loud_start = header.data_start as usize + pad_frames * bytes_per_frame;
                 assert_eq!(
                     &after[kept_loud_start..kept_loud_start + loud_frames * bytes_per_frame],
                     &loud_bytes[..],
@@ -1820,7 +1959,7 @@ mod tests {
         .unwrap();
         let header = read_take_header(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(header.format, SampleFormat::Int16);
-        assert_eq!(header.frames, lead_silence * 2 + loud_frames);
+        assert_eq!(header.frames, (lead_silence * 2 + loud_frames) as u64);
 
         let trimmed = trim_silence(&path)
             .unwrap()
@@ -1868,5 +2007,50 @@ mod tests {
         assert!(error.contains("format tag 2"), "{error}");
         let after = std::fs::read(&path).unwrap();
         assert_eq!(before, after, "a refused file is left untouched");
+    }
+
+    #[test]
+    fn oversized_riff_chunk_size_is_rejected_without_overflow() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&12u32.to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"JUNK");
+        bytes.extend_from_slice(&0xffff_ffe4u32.to_le_bytes());
+        assert!(read_take_header(&bytes).is_err());
+    }
+
+    #[test]
+    fn trim_leaves_a_preexisting_trim_tmp_file_untouched() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let sample_rate = 48_000u32;
+        let lead_silence = 1_000usize;
+        let loud_frames = 200usize;
+        let mut data = Vec::new();
+        for _ in 0..lead_silence {
+            data.extend([0i16, 0i16].iter().flat_map(|s| s.to_le_bytes()));
+        }
+        for _ in 0..loud_frames {
+            data.extend([20_000i16, -20_000i16].iter().flat_map(|s| s.to_le_bytes()));
+        }
+        for _ in 0..lead_silence {
+            data.extend([0i16, 0i16].iter().flat_map(|s| s.to_le_bytes()));
+        }
+        let fmt16 = fmt_payload(1, 2, sample_rate, 16, &[]);
+        let path = dir.path().join("take.wav");
+        std::fs::write(&path, build_riff(&fmt16, &[], &data)).unwrap();
+
+        let sentinel_path = dir.path().join("take.wav.trim-tmp");
+        std::fs::write(&sentinel_path, b"do-not-clobber").unwrap();
+
+        let trimmed = trim_silence(&path)
+            .unwrap()
+            .expect("silence should be trimmed");
+        assert!(trimmed.frames_before > 0);
+        assert_eq!(
+            std::fs::read(&sentinel_path).unwrap(),
+            b"do-not-clobber",
+            "pre-existing fixed .trim-tmp file must not be overwritten"
+        );
     }
 }

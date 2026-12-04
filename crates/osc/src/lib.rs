@@ -267,9 +267,10 @@ pub fn decode_bundle(datagram: &[u8]) -> Option<DecodedBundle> {
     let mut messages = Vec::new();
     while !rest.is_empty() {
         let len = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
-        let element = rest.get(4..4 + len)?;
+        let end = 4usize.checked_add(len)?;
+        let element = rest.get(4..end)?;
         messages.push(decode_message(element)?);
-        rest = &rest[4 + len..];
+        rest = &rest[end..];
     }
     Some(DecodedBundle { timetag, messages })
 }
@@ -679,6 +680,15 @@ mod tests {
             decode_bundle(&packet[..packet.len() - 1]),
             None,
             "a cut datagram"
+        );
+        let mut overflow = Vec::new();
+        overflow.extend_from_slice(b"#bundle\0");
+        overflow.extend_from_slice(&0u64.to_be_bytes());
+        overflow.extend_from_slice(&0xffff_fffcu32.to_be_bytes());
+        assert_eq!(
+            decode_bundle(&overflow),
+            None,
+            "an oversized element length must not overflow"
         );
     }
 }

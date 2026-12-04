@@ -2255,6 +2255,8 @@ fn draw_theme_actions(
 fn looks_like_path(selector: &str) -> bool {
     selector.contains(std::path::MAIN_SEPARATOR)
         || selector.contains('/')
+        || selector.contains('\\')
+        || selector.contains(':')
         || selector.ends_with(".json")
 }
 
@@ -3829,9 +3831,23 @@ mod confinement_tests {
         let escape = format!("{}", outside.display());
         let refused = Theme::resolve_remembered(&escape);
         let traversal = Theme::resolve_remembered("../outside.json");
+        let drive_relative = Theme::resolve_remembered("C:outside");
+        let score_drive_relative = Theme::resolve_score("C:outside");
 
         assert!(refused.is_err(), "an absolute escape must be refused");
         assert!(traversal.is_err(), "a `..` escape must be refused");
+        assert!(
+            looks_like_path("C:outside") && looks_like_path(r"..\outside"),
+            "Windows drive-relative and backslash selectors must route through confinement"
+        );
+        assert!(
+            drive_relative.is_err(),
+            "a drive-relative remembered selector must be refused"
+        );
+        assert!(
+            score_drive_relative.is_err(),
+            "a drive-relative score selector must be refused"
+        );
     }
 
     /// Walking the picker keeps names in sight past the selection, and a
