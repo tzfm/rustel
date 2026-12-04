@@ -1159,6 +1159,45 @@ impl SampleLibrary {
                 withdrawn_local |= was_local;
             }
         }
+        // Withdraw any custom SF2 soundfonts whose remote/local grant was revoked.
+        {
+            let mut revoked_keys: Vec<Arc<str>> = Vec::new();
+            let mut revoked_cache_keys: Vec<String> = Vec::new();
+            {
+                let mut custom_sf2 = self
+                    .shared
+                    .custom_soundfonts
+                    .write()
+                    .expect("custom soundfonts");
+                custom_sf2.retain(|_, entry| {
+                    let next = access.regrant(&entry.source_url, &entry.access);
+                    if next == ScoreFetchAccess::Withdrawn {
+                        revoked_keys.extend(entry.preset_keys.iter().cloned());
+                        revoked_cache_keys.push(entry.cache_key.clone());
+                        false
+                    } else {
+                        entry.access = next;
+                        true
+                    }
+                });
+            }
+            if !revoked_cache_keys.is_empty() {
+                let mut cache = self
+                    .shared
+                    .custom_soundfont_cache
+                    .lock()
+                    .expect("custom soundfont cache");
+                for key in revoked_cache_keys {
+                    cache.remove(&key);
+                }
+            }
+            if !revoked_keys.is_empty() {
+                let mut fonts = self.shared.fonts.write().expect("font table");
+                for key in revoked_keys {
+                    fonts.remove(&key);
+                }
+            }
+        }
         if withdrawn.is_empty() {
             return;
         }
@@ -1557,27 +1596,42 @@ impl SampleLibrary {
     /// for, and one that quietly went to the network in the middle would
     /// be a very different thing from the one they asked for.
     fn cached_bytes_for(&self, url: &str) -> Option<Vec<u8>> {
-        if url.starts_with("file://") {
-            return fetch_located(url).ok();
-        }
-        // A url a score or a Settings pack named was fetched from an allowed
-        // source and lives in the score cache. The pinned banks live in the
-        // plain cache beside it.
-        let granted = self
+        // Check score source grants first so score `local:` banks stay
+        // confined to `ServedRoot` and withdrawn grants cannot be read.
+        let grant = self
             .shared
             .score_sources
             .read()
             .expect("score sample sources")
-            .contains_key(url);
-        if granted {
-            let cache = &self.shared.score_cache;
-            return read_sample_cache(
-                &cache.path(url, ScoreCacheKind::Audio),
+            .get(url)
+            .cloned();
+        match grant {
+            Some(access @ ScoreFetchAccess::Local { .. }) => {
+                let budget = sample_fetch::FetchBudget::for_one_fetch_with_cancellation(
+                    self.shared.publication.cancellation(),
+                );
+                fetch_score_source_with_budget(
+                    url,
+                    &access,
+                    FileLimit::of(url).bytes,
+                    &budget,
+                    || {},
+                )
+                .ok()
+            }
+            Some(ScoreFetchAccess::Remote { .. }) => read_sample_cache(
+                &self.shared.score_cache.path(url, ScoreCacheKind::Audio),
                 FileLimit::of(url).bytes,
             )
-            .ok();
+            .ok(),
+            Some(ScoreFetchAccess::Withdrawn) => None,
+            None if url.starts_with("file://") => fetch_located(url).ok(),
+            None => read_sample_cache(
+                &cache_path(&self.shared.host_cache, url),
+                FileLimit::of(url).bytes,
+            )
+            .ok(),
         }
-        read_sample_cache(&cache_path(&cache_dir(), url), FileLimit::of(url).bytes).ok()
     }
 
     /// Every sound a score can name right now, for a browser: banks from
@@ -4106,5 +4160,63 @@ mod tests {
         assert_eq!(ready_cat.packs[0].manifest_state, ManifestState::Ready);
         assert!(ready_cat.packs[0].manifest_error.is_none());
         assert_eq!(ready_cat.packs[0].sounds, 1);
+    }
+
+    #[test]
+    fn cached_bytes_for_honors_served_root_and_withdrawn_grants() {
+        let dir = tempfile::tempdir().expect("local root");
+        let outside = tempfile::tempdir().expect("outside dir");
+        let inside_file = dir.path().join("c# kick.wav");
+        let outside_file = outside.path().join("secret.wav");
+        std::fs::write(&inside_file, b"RIFFinside").expect("write inside");
+        std::fs::write(&outside_file, b"RIFFoutside").expect("write outside");
+
+        let library = SampleLibrary::empty();
+        let root = Arc::new(crate::sample_server::ServedRoot::open(dir.path()).expect("root"));
+        let inside_url: Arc<str> = url::Url::from_file_path(root.path().join("c# kick.wav"))
+            .expect("inside url")
+            .to_string()
+            .into();
+        let outside_url: Arc<str> =
+            url::Url::from_file_path(outside_file.canonicalize().expect("canonical outside"))
+                .expect("outside url")
+                .to_string()
+                .into();
+        {
+            let mut grants = library
+                .shared
+                .score_sources
+                .write()
+                .expect("score sample sources");
+            grants.insert(
+                Arc::clone(&inside_url),
+                ScoreFetchAccess::Local {
+                    root: Arc::clone(&root),
+                },
+            );
+            grants.insert(
+                Arc::clone(&outside_url),
+                ScoreFetchAccess::Local {
+                    root: Arc::clone(&root),
+                },
+            );
+        }
+
+        // Percent-encoded filename inside the permitted root succeeds via ServedRoot.
+        assert_eq!(
+            library.cached_bytes_for(&inside_url).as_deref(),
+            Some(b"RIFFinside".as_slice())
+        );
+        // A file outside the permitted root is refused even with a `file://` URL.
+        assert!(library.cached_bytes_for(&outside_url).is_none());
+
+        // Withdrawn grants are never served from disk or cache.
+        library
+            .shared
+            .score_sources
+            .write()
+            .expect("score sample sources")
+            .insert(Arc::clone(&inside_url), ScoreFetchAccess::Withdrawn);
+        assert!(library.cached_bytes_for(&inside_url).is_none());
     }
 }

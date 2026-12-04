@@ -795,7 +795,7 @@ impl SampleLibrary {
         }
 
         let font_shared = Arc::downgrade(&shared);
-        let font_dir = cache_dir();
+        let font_dir = dir.clone();
         std::thread::Builder::new()
             .name("soundfont-loader".into())
             .spawn(move || run_font_loader(font_shared, font_jobs, font_dir, font_base))
@@ -1156,6 +1156,7 @@ impl SampleLibrary {
             return Vec::new();
         }
         let mut forgotten: HashSet<SampleId> = HashSet::new();
+        let mut evicted_cache_keys: Vec<String> = Vec::new();
         {
             let mut fonts = self.shared.fonts.write().expect("font table");
             fonts.retain(|_, state| {
@@ -1168,6 +1169,28 @@ impl SampleLibrary {
                 forgotten.extend(zones.iter().map(|zone| zone.id));
                 false
             });
+            let mut custom_sf2 = self
+                .shared
+                .custom_soundfonts
+                .write()
+                .expect("custom soundfonts");
+            custom_sf2.retain(|_, entry| {
+                let intact = entry.preset_keys.iter().all(|key| fonts.contains_key(key));
+                if !intact {
+                    evicted_cache_keys.push(entry.cache_key.clone());
+                }
+                intact
+            });
+        }
+        if !evicted_cache_keys.is_empty() {
+            let mut cache = self
+                .shared
+                .custom_soundfont_cache
+                .lock()
+                .expect("custom soundfont cache");
+            for key in evicted_cache_keys {
+                cache.remove(&key);
+            }
         }
         // Spoken words are forgotten the same way: the next ask renders them
         // again.
@@ -1190,7 +1213,10 @@ impl SampleLibrary {
             .speech
             .lock()
             .expect("speech table")
-            .retain(|_, state| forget_ready(state, &mut forgotten));
+            .retain(|_, state| match state {
+                UrlState::Failed { at } if at.elapsed() >= FAILED_RETRY_AFTER => false,
+                _ => forget_ready(state, &mut forgotten),
+            });
         {
             let mut ready = self.shared.ready.lock().expect("ready samples");
             for id in &forgotten {

@@ -220,6 +220,18 @@ impl ScoreFetchAccess {
     }
 }
 
+/// One custom SoundFont 2 (`.sf2`) bank loaded via `loadSoundfont`, keeping
+/// its source grant so permission revocation withdraws it cleanly.
+struct CustomSoundfontEntry {
+    preset_keys: Vec<Arc<str>>,
+    cache_key: String,
+    source_url: String,
+    access: ScoreFetchAccess,
+}
+
+const MAX_SPEECH_FAILED_ENTRIES: usize = 256;
+const MAX_QUEUED_SAMPLE_FAILURES: usize = 256;
+
 use crate::sample_fetch;
 
 /// Compiled-in pin of the default bank manifests.
@@ -1273,8 +1285,8 @@ struct Shared {
     /// gm soundfont FILES (webaudiofontdata), keyed by font file name.
     fonts: RwLock<HashMap<Arc<str>, FontState>>,
     /// Custom SoundFont 2 (`.sf2`) banks loaded via `loadSoundfont(url)`:
-    /// maps `"__sf2:{id}"` to the ordered list of preset font keys in `fonts`.
-    custom_soundfonts: RwLock<HashMap<String, Vec<Arc<str>>>>,
+    /// maps `"__sf2:{id}"` to its preset font keys and source provenance.
+    custom_soundfonts: RwLock<HashMap<String, CustomSoundfontEntry>>,
     /// Cache of decoded custom SoundFont 2 descriptors by canonical source key.
     custom_soundfont_cache: Mutex<HashMap<String, rustel_jsruntime::LoadedSoundfont>>,
     next_custom_sf2_id: AtomicU64,
@@ -1743,8 +1755,10 @@ fn look_up_named<T>(
     let mut take = Some(take);
     if name.starts_with("__sf2:") {
         let custom_sf2 = shared.custom_soundfonts.read().expect("custom soundfonts");
-        if let Some(fonts) = custom_sf2.get(name) {
-            return Some((take.take().expect("take once"))(Named::Font(fonts)));
+        if let Some(entry) = custom_sf2.get(name) {
+            return Some((take.take().expect("take once"))(Named::Font(
+                &entry.preset_keys,
+            )));
         }
     }
     if let Some(found) = look_up_named_direct(custom, global, gm, banks, name, &mut take) {

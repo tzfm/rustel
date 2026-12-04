@@ -396,9 +396,27 @@ impl super::SampleLibrary {
             }
         };
 
-        let cache_key = match &source {
-            Sf2Source::Remote { url, .. } => url.clone(),
-            Sf2Source::Local { cache_key, .. } => cache_key.clone(),
+        let (cache_key, source_url, fetch_access) = match &source {
+            Sf2Source::Remote { url, sources } => (
+                url.clone(),
+                url.clone(),
+                super::ScoreFetchAccess::Remote {
+                    sources: Arc::clone(sources),
+                },
+            ),
+            Sf2Source::Local {
+                cache_key,
+                path,
+                root,
+            } => (
+                cache_key.clone(),
+                url::Url::from_file_path(path)
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|()| cache_key.clone()),
+                super::ScoreFetchAccess::Local {
+                    root: Arc::clone(root),
+                },
+            ),
         };
 
         // Return the cached soundfont only if every installed preset font is
@@ -418,9 +436,10 @@ impl super::SampleLibrary {
                     .read()
                     .expect("custom soundfonts");
                 let fonts = self.shared.fonts.read().expect("font table");
-                custom.get(&cached.id).is_some_and(|keys| {
-                    !keys.is_empty()
-                        && keys
+                custom.get(&cached.id).is_some_and(|entry| {
+                    !entry.preset_keys.is_empty()
+                        && entry
+                            .preset_keys
                             .iter()
                             .all(|key| matches!(fonts.get(key), Some(super::FontState::Ready(_))))
                 })
@@ -526,7 +545,15 @@ impl super::SampleLibrary {
             .custom_soundfonts
             .write()
             .expect("custom soundfonts")
-            .insert(sf_id.clone(), preset_keys);
+            .insert(
+                sf_id.clone(),
+                super::CustomSoundfontEntry {
+                    preset_keys,
+                    cache_key: cache_key.clone(),
+                    source_url,
+                    access: fetch_access,
+                },
+            );
 
         let loaded = rustel_jsruntime::LoadedSoundfont {
             id: sf_id,
@@ -728,5 +755,38 @@ mod decode_guard_tests {
         );
         let last = reserve_sample_ids(&library.shared, 1).expect("remaining slot not leaked");
         assert_eq!(last.len(), 1);
+    }
+
+    #[test]
+    fn withdraw_sources_evicts_custom_sf2_when_local_root_is_revoked() {
+        let dir = tempfile::tempdir().expect("sf2 dir");
+        let sf2_path = dir.path().join("revoked.sf2");
+        let bytes = super::super::sf2::build_test_sf2(&[("Tone", 261.63, 60)]);
+        std::fs::write(&sf2_path, &bytes).expect("write sf2");
+
+        let library = super::super::SampleLibrary::empty();
+        let mut access = super::super::ScoreSampleAccess::denied();
+        access.permit_local_root(dir.path()).expect("local access");
+        let loaded = library
+            .load_custom_soundfont("revoked.sf2", &access)
+            .expect("sf2 loads under grant");
+        assert!(library.knows(&loaded.id));
+
+        // Revoking the local sample root must remove the installed custom SF2
+        // presets and cache entry so the withdrawn soundfont cannot keep playing.
+        library.withdraw_sources(&super::super::ScoreSampleAccess::denied());
+        assert!(
+            !library.knows(&loaded.id),
+            "withdrawn custom SF2 must no longer resolve"
+        );
+        assert!(
+            library
+                .shared
+                .custom_soundfont_cache
+                .lock()
+                .expect("cache")
+                .is_empty()
+        );
+        assert!(library.shared.fonts.read().expect("fonts").is_empty());
     }
 }

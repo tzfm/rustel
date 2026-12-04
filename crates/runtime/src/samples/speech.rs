@@ -95,12 +95,20 @@ pub(super) fn speak(
             Ok(found(id, duration_secs))
         }
         Err(error) => {
-            spoken.insert(key, UrlState::Failed { at: Instant::now() });
-            shared
-                .failures
-                .lock()
-                .expect("sample failures")
-                .push(format!("talkit \"{}\": {error}", request.text).into());
+            spoken.retain(|_, state| {
+                !matches!(state, UrlState::Failed { at } if at.elapsed() >= FAILED_RETRY_AFTER)
+            });
+            let failed_count = spoken
+                .values()
+                .filter(|state| matches!(state, UrlState::Failed { .. }))
+                .count();
+            if failed_count < super::MAX_SPEECH_FAILED_ENTRIES {
+                spoken.insert(key, UrlState::Failed { at: Instant::now() });
+            }
+            let mut failures = shared.failures.lock().expect("sample failures");
+            if failures.len() < super::MAX_QUEUED_SAMPLE_FAILURES {
+                failures.push(format!("talkit \"{}\": {error}", request.text).into());
+            }
             Ok(SampleResolution::Failed)
         }
     }

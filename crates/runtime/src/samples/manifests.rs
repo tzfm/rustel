@@ -1577,7 +1577,11 @@ impl SampleLibrary {
         aliases_json: &[String],
         access: &ScoreSampleAccess,
     ) -> Result<(), String> {
+        const MAX_SCORE_BANK_ALIASES: usize = 1024;
+        const MAX_ALIAS_TARGETS: usize = 16;
+
         let mut pairs: Vec<(String, String)> = Vec::new();
+        let mut fetch_budget: Option<sample_fetch::FetchBudget> = None;
         for raw in aliases_json {
             if raw.len() > MAX_SCORE_SAMPLE_MAP_BYTES {
                 return Err(format!(
@@ -1597,9 +1601,12 @@ impl SampleLibrary {
                                 .to_owned(),
                         );
                     }
-                    let budget = sample_fetch::FetchBudget::for_one_fetch_with_cancellation(
-                        self.shared.publication.cancellation(),
-                    );
+                    let budget = fetch_budget.get_or_insert_with(|| {
+                        sample_fetch::FetchBudget::until(
+                            Instant::now() + Duration::from_secs(15),
+                            self.shared.publication.cancellation(),
+                        )
+                    });
                     let fetched = match read_source(&source, GITHUB_SAMPLE_MANIFEST) {
                         SampleSource::LocalFolder(rest) => {
                             let (map, _) =
@@ -1617,7 +1624,7 @@ impl SampleLibrary {
                                 ScoreCacheKind::Manifest,
                                 MAX_SCORE_SAMPLE_MAP_BYTES,
                                 CacheFetchScope {
-                                    budget: &budget,
+                                    budget,
                                     publication: &self.shared.publication,
                                 },
                                 |bytes| parse_sample_map(&url, bytes),
@@ -1646,8 +1653,15 @@ impl SampleLibrary {
                 if canonical.is_empty() || alias.is_empty() || canonical == alias {
                     continue;
                 }
+                if !table.contains_key(&alias) && table.len() >= MAX_SCORE_BANK_ALIASES {
+                    return Err(format!(
+                        "aliasBank() exceeds the {MAX_SCORE_BANK_ALIASES} bank alias limit"
+                    ));
+                }
                 let entry = table.entry(alias).or_default();
-                if !entry.iter().any(|existing| existing == &canonical) {
+                if entry.len() < MAX_ALIAS_TARGETS
+                    && !entry.iter().any(|existing| existing == &canonical)
+                {
                     entry.push(canonical);
                 }
             }
