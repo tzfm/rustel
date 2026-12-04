@@ -2145,6 +2145,42 @@ fn build_live_stream(
     }
 }
 
+fn observe_live_callback_timestamps(
+    playback_origin: &mut Option<cpal::StreamInstant>,
+    #[cfg(windows)] underruns: &mut PlaybackUnderruns,
+    info: &cpal::OutputCallbackInfo,
+    frames: usize,
+    shared: &LiveShared,
+) {
+    let playback = info.timestamp().playback;
+    let origin = *playback_origin.get_or_insert(playback);
+    let origin_nanos = u64::try_from(origin.as_nanos()).unwrap_or(u64::MAX - 1);
+    shared
+        .playback_origin_nanos
+        .store(origin_nanos, Ordering::Release);
+    let elapsed = playback.saturating_duration_since(origin);
+    let elapsed_nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+    let latency_nanos = u64::try_from(
+        playback
+            .saturating_duration_since(info.timestamp().callback)
+            .as_nanos(),
+    )
+    .unwrap_or(u64::MAX);
+    shared
+        .buffer_playback_nanos
+        .store(elapsed_nanos, Ordering::Release);
+    #[cfg(windows)]
+    underruns.observe(elapsed_nanos, latency_nanos, frames, shared);
+    #[cfg(not(windows))]
+    let _ = frames;
+    shared
+        .playback_latency_nanos
+        .store(latency_nanos, Ordering::Release);
+    shared
+        .max_playback_latency_nanos
+        .fetch_max(latency_nanos, Ordering::Relaxed);
+}
+
 fn build_live_typed_stream<T>(
     device: &cpal::Device,
     mut config: cpal::StreamConfig,
@@ -2178,20 +2214,10 @@ where
     // the closure drops with the stream.
     #[cfg(windows)]
     let mut pro_audio = CallbackProAudio(None);
-    // On Linux the callback deliberately holds no real-time handle. The
-    // class is per thread and the callback could only ask for itself, and
-    // asking is not safe for a callback whose render runs near the whole
-    // of every period: the kernel's watchdog kills such a thread within a
-    // fraction of a second of the grant. The plugin workers keep the
-    // class; their turns are short.
-    // Deliberately no probe here. The class is per thread and the callback
-    // can only ask for itself, but asking is not safe unconditionally: a
-    // callback whose render runs near the whole of every period sits near a
-    // total real-time duty cycle, and the kernel's watchdog kills such a
-    // thread (SIGXCPU) within a fraction of a second of the grant. Until
-    // the callback measures its own duty cycle and asks only with
-    // headroom, the class stays with the plugin workers, whose turns are
-    // short - which is the behaviour this stream has always shipped.
+    // On Linux the callback deliberately holds no real-time thread class. A
+    // callback whose render runs near the whole period sits near a full
+    // real-time duty cycle and the kernel's watchdog kills it with SIGXCPU.
+    // The plugin workers keep the class instead; their turns are short.
     // cpal reports no underruns for a WASAPI output, so the callback counts
     // them from the playback clock.
     #[cfg(windows)]
@@ -2203,36 +2229,14 @@ where
                 #[cfg(windows)]
                 pro_audio.attach_once();
                 gate.render_or_silence(output, |output| {
-                    let playback = info.timestamp().playback;
-                    let origin = *playback_origin.get_or_insert(playback);
-                    let origin_nanos = u64::try_from(origin.as_nanos()).unwrap_or(u64::MAX - 1);
-                    shared
-                        .playback_origin_nanos
-                        .store(origin_nanos, Ordering::Release);
-                    let elapsed = playback.saturating_duration_since(origin);
-                    let elapsed_nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
-                    let latency_nanos = u64::try_from(
-                        playback
-                            .saturating_duration_since(info.timestamp().callback)
-                            .as_nanos(),
-                    )
-                    .unwrap_or(u64::MAX);
-                    shared
-                        .buffer_playback_nanos
-                        .store(elapsed_nanos, Ordering::Release);
-                    #[cfg(windows)]
-                    underruns.observe(
-                        elapsed_nanos,
-                        latency_nanos,
+                    observe_live_callback_timestamps(
+                        &mut playback_origin,
+                        #[cfg(windows)]
+                        &mut underruns,
+                        info,
                         output.len() / channels,
                         &shared,
                     );
-                    shared
-                        .playback_latency_nanos
-                        .store(latency_nanos, Ordering::Release);
-                    shared
-                        .max_playback_latency_nanos
-                        .fetch_max(latency_nanos, Ordering::Relaxed);
                     // SAFETY: the callback uses the backend in its render
                     // alone, and retire waits for the render.
                     let backend = unsafe { backend.get() };

@@ -510,6 +510,30 @@ fn write_render_wav_events(
     events: impl IntoIterator<Item = OnsetEvent>,
     control: RenderControl<'_, '_>,
     format: WavSampleFormat,
+    stems: Option<&mut StemTracks>,
+) -> Result<usize, String> {
+    let mut events = events.into_iter();
+    write_render_wav_events_inner(
+        path,
+        backend,
+        sample_rate,
+        frames,
+        &mut events,
+        control,
+        format,
+        stems,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_render_wav_events_inner(
+    path: &Path,
+    backend: &mut dyn AudioBackend,
+    sample_rate: u32,
+    frames: usize,
+    events: &mut dyn Iterator<Item = OnsetEvent>,
+    control: RenderControl<'_, '_>,
+    format: WavSampleFormat,
     mut stems: Option<&mut StemTracks>,
 ) -> Result<usize, String> {
     const CHANNELS: u16 = 2;

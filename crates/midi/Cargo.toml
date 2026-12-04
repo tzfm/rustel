@@ -15,7 +15,6 @@ default = ["device"]
 device = ["dep:midir"]
 
 [dependencies]
-rustel-core = { path = "../core" }
 midir = { version = "0.11", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

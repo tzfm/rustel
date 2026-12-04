@@ -277,14 +277,14 @@ impl Session {
         }
     }
 
-    /// Make the next live reload take over at `time` (device seconds):
-    /// the old generation keeps sounding until then, the new one is queried
-    /// from there. Consumed by that reload.
     /// Drop a takeover time the reload it was set for never consumed.
     pub fn clear_next_takeover_time(&mut self) {
         self.takeover_override = None;
     }
 
+    /// Make the next live reload take over at `time` (device seconds):
+    /// the old generation keeps sounding until then, the new one is queried
+    /// from there. Consumed by that reload.
     pub fn set_next_takeover_time(&mut self, time: f64) {
         self.takeover_override = Some(time);
     }

@@ -218,7 +218,7 @@ opuscule = { version = "0.2", optional = true }
 # automake are not needed. It is also the slowest
 # build script in the tree, at roughly 15-20 s of a clean build.
 mp3lame-encoder = { version = "0.2", optional = true }
-sha2 = "0.11.0"
+sha2 = { version = "0.11.0", default-features = false }
 # Preplanned producer-side FFT for the lossy editor spectrum stream. The
 # audio callback only publishes samples into its fixed atomic tap.
 rustfft = "6"

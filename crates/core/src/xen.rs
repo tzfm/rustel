@@ -20,9 +20,8 @@ later version.
 use crate::ops::PatOps;
 use crate::value::OrderedMap;
 use crate::{Hap, Value, signal_query_error};
-use once_cell::sync::Lazy;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Float modulo wrapped into `[0, m)`.
 fn js_mod(n: f64, m: f64) -> f64 {
@@ -723,10 +722,10 @@ impl EdoPitchesCache {
     }
 }
 
-static EDO_PITCHES_CACHE: Lazy<Mutex<EdoPitchesCache>> = Lazy::new(Mutex::default);
+static EDO_PITCHES_CACHE: LazyLock<Mutex<EdoPitchesCache>> = LazyLock::new(Mutex::default);
 
 /// Just-intonation ratio → interval-label table.
-static RATIO_INTERVALS: Lazy<Vec<(f64, &'static str)>> = Lazy::new(|| {
+static RATIO_INTERVALS: LazyLock<Vec<(f64, &'static str)>> = LazyLock::new(|| {
     vec![
         (1.0, "P1"),
         (16.0 / 15.0, "m2"),

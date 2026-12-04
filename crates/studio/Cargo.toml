@@ -67,7 +67,12 @@ url = "2.5.8"
 # The detached video window's surface: winit opens the desktop window and
 # softbuffer presents the frame, both pure Rust and neither a GPU stack.
 winit = { version = "0.30", optional = true }
-softbuffer = { version = "0.4", optional = true }
+softbuffer = { version = "0.4", optional = true, default-features = false, features = [
+  "x11",
+  "x11-dlopen",
+  "wayland",
+  "wayland-dlopen",
+] }
 # The terminal studio is intentionally a Rust-only surface. Ratatui shares the
 # exact Crossterm 0.29 event types used for enhanced-keyboard negotiation.
 arboard = { version = "3.6", default-features = false }

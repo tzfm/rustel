@@ -134,6 +134,21 @@ impl Session {
         now: f64,
         operation: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
     ) -> Result<T, RuntimeError> {
+        let mut slot = None;
+        let mut op = Some(operation);
+        self.with_panic_recovery_inner(now, &mut |session| {
+            let f = op.take().expect("panic recovery closure runs once");
+            slot = Some(f(session)?);
+            Ok(())
+        })?;
+        Ok(slot.expect("panic recovery succeeded without result"))
+    }
+
+    fn with_panic_recovery_inner(
+        &mut self,
+        now: f64,
+        operation: &mut dyn FnMut(&mut Self) -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
         if self.panic_guard_active {
             return operation(self);
         }
@@ -198,7 +213,7 @@ impl Session {
                     self.panic_is_query.set(false);
                     result
                 }
-                Err(payload) => self.recover_from_fresh_panic(
+                Err(payload) => Err(self.recover_from_fresh_panic(
                     now,
                     fresh_cps,
                     fresh_cycle,
@@ -209,7 +224,7 @@ impl Session {
                     #[cfg(feature = "vst")]
                     fresh_doc,
                     payload,
-                ),
+                )),
             };
         }
         let _containing = Containing::enter();
@@ -228,14 +243,16 @@ impl Session {
                 self.panic_is_query.set(false);
                 result
             }
-            Err(payload) => self.recover_from_panic(now, operation_started, checkpoint, payload),
+            Err(payload) => {
+                Err(self.recover_from_panic(now, operation_started, checkpoint, payload))
+            }
         }
     }
 
     #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn recover_from_fresh_panic<T>(
+    fn recover_from_fresh_panic(
         &mut self,
         now: f64,
         cps: f64,
@@ -246,7 +263,7 @@ impl Session {
         js_memory_limit: usize,
         #[cfg(feature = "vst")] document: u64,
         payload: Box<dyn std::any::Any + Send>,
-    ) -> Result<T, RuntimeError> {
+    ) -> RuntimeError {
         let checkpoint = RecoveryCheckpoint {
             source: None,
             #[cfg(feature = "vst")]
@@ -268,13 +285,13 @@ impl Session {
 
     #[cold]
     #[inline(never)]
-    fn recover_from_panic<T>(
+    fn recover_from_panic(
         &mut self,
         now: f64,
         operation_started: Instant,
         mut checkpoint: RecoveryCheckpoint,
         payload: Box<dyn std::any::Any + Send>,
-    ) -> Result<T, RuntimeError> {
+    ) -> RuntimeError {
         let elapsed = operation_started.elapsed().as_secs_f64();
         let recovery_now = now + elapsed;
         checkpoint.cycle += elapsed * checkpoint.cps;
@@ -283,12 +300,12 @@ impl Session {
 
     #[cold]
     #[inline(never)]
-    fn recover_from_panic_at<T>(
+    fn recover_from_panic_at(
         &mut self,
         recovery_now: f64,
         mut checkpoint: RecoveryCheckpoint,
         payload: Box<dyn std::any::Any + Send>,
-    ) -> Result<T, RuntimeError> {
+    ) -> RuntimeError {
         self.panic_poisoned = true;
         if self.panic_is_query.get()
             && checkpoint
@@ -318,9 +335,9 @@ impl Session {
                 "Session recovery failed"
             }
         };
-        Err(RuntimeError::Panic(format!(
+        RuntimeError::Panic(format!(
             "native score work panicked; {disposition} ({detail})"
-        )))
+        ))
     }
 
     fn recovery_checkpoint(&self, now: f64) -> RecoveryCheckpoint {

@@ -14,7 +14,6 @@ num-bigint
 num-complex
 num-integer
 num-traits
-once_cell
 primal-check
 proc-macro2
 quote

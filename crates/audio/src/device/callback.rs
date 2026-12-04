@@ -443,13 +443,6 @@ impl CallbackProAudio {
     }
 }
 
-/// The output callback holds no real-time handle, by design. The class
-/// is per thread and the callback could only ask for itself, and a
-/// callback whose render runs near the whole of every period sits near a
-/// total real-time duty cycle - the kernel's real-time watchdog kills
-/// such a thread (SIGXCPU, then death) within a fraction of a second of
-/// the grant. The plugin workers keep the class instead; their turns are
-/// short, and `pool.rs` asks for them.
 #[cfg(any(windows, feature = "test-support"))]
 impl PlaybackUnderruns {
     /// The count of a stream of `buffer_frames` at `sample_rate`.
@@ -529,29 +522,26 @@ pub(super) fn write_live_output<T>(
     write_live_output_inner(backend, meters, output, channels, shared, true, true);
 }
 
-#[cfg_attr(test, inline(never))]
-fn write_live_output_inner<T>(
+const LIVE_CALLBACK_BLOCK: usize = 128;
+
+struct LiveCallbackSession {
+    entered_nanos: u64,
+    start: u64,
+    generation_at_entry: u64,
+    pairs: [u8; crate::scalar::MAX_ORBITS],
+    stop_state: u8,
+    callback_late: u64,
+    callback_refused: u64,
+}
+
+fn begin_live_callback(
     backend: &mut LiveScalarBackend,
-    meters: &mut LiveCallbackMeters,
-    output: &mut [T],
-    channels: usize,
     shared: &LiveShared,
-    measure_load: bool,
-    measure_pressure: bool,
-) where
-    T: Sample + FromSample<f32>,
-{
-    const BLOCK: usize = 128;
+) -> LiveCallbackSession {
     let entered_nanos = shared.clock_base.elapsed().as_nanos() as u64;
     if !tripwire::in_audio_scope() {
         shared.callback_scope_misses.fetch_add(1, Ordering::Relaxed);
     }
-    let silence = T::from_sample(0.0);
-    output.fill(silence);
-    if channels == 0 {
-        return;
-    }
-    let frame_count = output.len() / channels;
     // Monotonic callback frames, not CPAL's playback timestamp. See
     // `LiveScalarDevice::clock_nanos`.
     let start = shared.frames.load(Ordering::Acquire);
@@ -571,198 +561,321 @@ fn write_live_output_inner<T>(
     for value in shared.insert_values.drain_available() {
         backend.set_insert_value(value);
     }
-    let mut scratch = [0.0f32; BLOCK * 2];
-    let mut rendered = 0usize;
-    let mut stop_state = OUTPUT_RUNNING;
-    let mut callback_late = 0u64;
-    let mut callback_refused = 0u64;
     // Routing set by the producer reaches the backend at a block edge.
     let mut pairs = [0u8; crate::scalar::MAX_ORBITS];
     for (slot, pair) in pairs.iter_mut().zip(shared.orbit_pairs.iter()) {
         *slot = pair.load(Ordering::Relaxed);
     }
     backend.set_orbit_pairs(pairs);
-    let pairs_available = channels / 2;
     // Asked for between blocks: silence what is sounding before this one
     // is filled, so a swapped audition stops rather than ringing on under
     // the next.
     if shared.cut_sounding.swap(false, Ordering::AcqRel) {
         backend.cut_sounding_voices(start);
     }
-    while rendered < frame_count {
-        let count = (frame_count - rendered).min(BLOCK);
-        let end_frame = start
-            .saturating_add(rendered as u64)
-            .saturating_add(count as u64);
-        // Publish only the chunk about to render, not the entire host
-        // buffer: process_block rechecks generation at every chunk edge.
-        // The completed/certified frontier below remains untouched.
+    LiveCallbackSession {
+        entered_nanos,
+        start,
+        generation_at_entry,
+        pairs,
+        stop_state: OUTPUT_RUNNING,
+        callback_late: 0,
+        callback_refused: 0,
+    }
+}
+
+/// Renders one `<= 128`-frame sub-block into `scratch` and fills `frame_gains`,
+/// updating analysis/meter/limiter/record/UI taps. Returns `(end_frame, routed)`.
+#[allow(clippy::too_many_arguments)]
+fn render_live_sub_block(
+    backend: &mut LiveScalarBackend,
+    meters: &mut LiveCallbackMeters,
+    shared: &LiveShared,
+    session: &mut LiveCallbackSession,
+    rendered: usize,
+    count: usize,
+    scratch: &mut [f32; LIVE_CALLBACK_BLOCK * 2],
+    frame_gains: &mut [f32; LIVE_CALLBACK_BLOCK],
+) -> (u64, bool) {
+    let sub_start = session.start.saturating_add(rendered as u64);
+    let end_frame = sub_start.saturating_add(count as u64);
+    // Publish only the chunk about to render, not the entire host
+    // buffer: process_block rechecks generation at every chunk edge.
+    // The completed/certified frontier below remains untouched.
+    shared
+        .rendering_until_frame
+        .store(end_frame, Ordering::Release);
+    for ring in [&shared.ring, &shared.immediate] {
+        ring.publish_frontier(sub_start, end_frame, meters.sample_rate);
+    }
+    backend.set_max_polyphony(shared.max_polyphony.load(Ordering::Relaxed));
+    let visual_analysis_mask = shared.visual_analysis_mask.load(Ordering::Acquire);
+    let visual_generation_floor = shared
+        .visual_analysis_generation_floor
+        .load(Ordering::Acquire);
+    backend.set_ui_visual_capture_mask(visual_analysis_mask);
+    backend.set_ui_visual_capture_generation_floor(visual_generation_floor);
+    // The mixer's orbit faders, read once a block: sixteen loads.
+    let mut orbit_gains = [1.0f32; crate::scalar::MAX_ORBITS];
+    for (gain, slot) in orbit_gains.iter_mut().zip(shared.orbit_gains.iter()) {
+        *gain = f32::from_bits(slot.load(Ordering::Relaxed));
+    }
+    backend.set_orbit_gains(&orbit_gains);
+    // A list the producer wrote during this callback goes before the
+    // inserts this block takes.
+    take_named_insert_chains(backend, shared);
+    // Bound admission before reading Stop. Events published after a
+    // concurrent stop/resume belong to the next running block.
+    let ring_end = shared.ring.published_end();
+    let immediate_end = shared.immediate.published_end();
+    session.stop_state = shared.stop.0.load(Ordering::Acquire);
+    for _ in shared
+        .ring
+        .drain_queued_before(shared.stop_ring_end.load(Ordering::Acquire))
+    {}
+    for _ in shared
+        .immediate
+        .drain_queued_before(shared.stop_immediate_end.load(Ordering::Acquire))
+    {}
+    let immediate = if session.stop_state == OUTPUT_RUNNING {
+        backend.admit_immediate(
+            &shared.immediate,
+            sub_start,
+            count.min(shared.immediate.len_before(immediate_end)),
+        )
+    } else {
+        crate::LiveBlockReport::default()
+    };
+    let mut report = backend.process_block_with_events(
+        &mut scratch[..count * 2],
+        count,
+        sub_start,
+        shared.ring.drain_queued_before(ring_end),
+        shared.flip_atomics(),
+        session.stop_state != OUTPUT_RUNNING,
+        Some(&shared.samples),
+    );
+    if backend.intake_is_running() {
         shared
-            .rendering_until_frame
+            .completed_intake_frame
             .store(end_frame, Ordering::Release);
-        for ring in [&shared.ring, &shared.immediate] {
-            ring.publish_frontier(
-                start.saturating_add(rendered as u64),
-                end_frame,
-                meters.sample_rate,
-            );
+    }
+    report.accepted += immediate.accepted;
+    report.refused += immediate.refused;
+    // Visuals follow the score independently of listening volume and
+    // the output limiter.
+    shared
+        .analysis
+        .write_stereo(&scratch[..count * 2], end_frame);
+    // Metering and the device see the same post-fader signal.
+    let target_gain = shared.meter.gain();
+    let orbit_peaks = backend.take_orbit_peaks();
+    // Silent startup callbacks can precede the saved volume. Adopt that
+    // volume when the first signal reaches the main pair or a routed orbit.
+    if meters.master_gain.is_none()
+        && (scratch[..count * 2].iter().any(|sample| *sample != 0.0)
+            || orbit_peaks.iter().any(|peak| *peak != 0.0))
+    {
+        meters.master_gain = Some(crate::live_control::Ramp::new(0, target_gain));
+    }
+    if let Some(gain_ramp) = &mut meters.master_gain
+        && target_gain != gain_ramp.target()
+    {
+        gain_ramp.set_target(
+            target_gain,
+            (0.010 * meters.sample_rate as f32).round() as u32,
+        );
+    }
+    // One 10 ms ramp serves every output pair and survives callback boundaries.
+    let mut peak_gain = 0.0_f32;
+    for (frame, gain) in scratch[..count * 2]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(&mut frame_gains[..count])
+    {
+        *gain = meters
+            .master_gain
+            .as_mut()
+            .map_or(target_gain, crate::live_control::Ramp::next);
+        peak_gain = peak_gain.max(*gain);
+        frame[0] *= *gain;
+        frame[1] *= *gain;
+    }
+    // What the meter would have said before the limiter touched it. CLIP
+    // means "this score is asking for more than full scale", and a ceiling
+    // below full scale would otherwise make it permanently dark and turn
+    // the indicator into a lie.
+    shared.meter.observe_unlimited(&scratch[..count * 2]);
+    // The safety limiter, between the fader and every consumer of the
+    // output buffer: the meter and the recorder tap both see
+    // what the device is about to be handed.
+    let reduction = meters.limiter.process_stereo(
+        &mut scratch[..count * 2],
+        shared.meter.limiter_settings(),
+        shared.meter.limiter_makeup(),
+    );
+    shared.meter.publish_reduction(reduction);
+    meters
+        .master
+        .observe_stereo(&scratch[..count * 2], &shared.meter);
+    for (slot, peak) in shared.orbit_peaks.iter().zip(orbit_peaks) {
+        shared
+            .score_peak
+            .fetch_max(peak.to_bits(), Ordering::Relaxed);
+        // Non-negative floats order as their bits do.
+        slot.fetch_max((peak * peak_gain).to_bits(), Ordering::Relaxed);
+    }
+    shared.record.write_stereo(&scratch[..count * 2]);
+    let visual_generation_current = backend.generation()
+        == shared.generation.load(Ordering::Acquire)
+        && visual_generation_floor
+            == shared
+                .visual_analysis_generation_floor
+                .load(Ordering::Acquire);
+    let current_visual_mask = shared.visual_analysis_mask.load(Ordering::Acquire);
+    let mut slots = visual_analysis_mask;
+    while slots != 0 {
+        let slot = slots.trailing_zeros() as usize;
+        if visual_generation_current
+            && current_visual_mask & (1_u64 << slot) != 0
+            && let Some(tap) = shared.visual_analysis_tap(slot)
+        {
+            tap.write_stereo(backend.ui_visual_mix(slot, count), end_frame);
         }
-        backend.set_max_polyphony(shared.max_polyphony.load(Ordering::Relaxed));
-        let visual_analysis_mask = shared.visual_analysis_mask.load(Ordering::Acquire);
-        let visual_generation_floor = shared
-            .visual_analysis_generation_floor
-            .load(Ordering::Acquire);
-        backend.set_ui_visual_capture_mask(visual_analysis_mask);
-        backend.set_ui_visual_capture_generation_floor(visual_generation_floor);
-        // The mixer's orbit faders, read once a block: sixteen loads.
-        let mut orbit_gains = [1.0f32; crate::scalar::MAX_ORBITS];
-        for (gain, slot) in orbit_gains.iter_mut().zip(shared.orbit_gains.iter()) {
-            *gain = f32::from_bits(slot.load(Ordering::Relaxed));
+        slots &= slots - 1;
+    }
+    shared
+        .refused_voices
+        .fetch_add(report.refused as u64, Ordering::Relaxed);
+    shared
+        .accepted_events
+        .fetch_add(report.accepted as u64, Ordering::Relaxed);
+    shared
+        .stale_events
+        .fetch_add(report.stale as u64, Ordering::Relaxed);
+    shared
+        .late_events
+        .fetch_add(report.late as u64, Ordering::Relaxed);
+    session.callback_late = session.callback_late.saturating_add(report.late as u64);
+    session.callback_refused = session
+        .callback_refused
+        .saturating_add(report.refused as u64);
+    // Route whenever any orbit is sent off the main pair; a pair the
+    // device does not have falls back to the main pair rather than
+    // vanishing (which it did when this was gated on pairs_available).
+    (end_frame, backend.routing_active())
+}
+
+fn end_live_callback(
+    backend: &mut LiveScalarBackend,
+    meters: &mut LiveCallbackMeters,
+    shared: &LiveShared,
+    session: &LiveCallbackSession,
+    frame_count: usize,
+    measure_load: bool,
+    measure_pressure: bool,
+) {
+    shared
+        .frames
+        .fetch_add(frame_count as u64, Ordering::Release);
+    shared.callbacks.fetch_add(1, Ordering::Release);
+    shared
+        .score_sources_active
+        .store(backend.score_sources_active(), Ordering::Release);
+    // Callback timing: the largest gap between completions and the longest
+    // elapsed callback time. Both include scheduling effects. Reading the
+    // clock and publishing atomics allocate nothing inside the callback.
+    let now_nanos = shared.clock_base.elapsed().as_nanos() as u64;
+    let busy_nanos = now_nanos.saturating_sub(session.entered_nanos);
+    // The plugin workers park until the next buffer, the load of this one
+    // moves their gate, and the figures of its jobs go to the report.
+    let plugins = backend.end_pool_buffer(frame_count, busy_nanos);
+    if let Some(plugins) = plugins {
+        shared
+            .plugin_jobs_inline
+            .fetch_add(plugins.inline_jobs, Ordering::Relaxed);
+        shared
+            .plugin_join_wait_nanos
+            .fetch_add(plugins.join_wait_nanos, Ordering::Relaxed);
+        shared
+            .plugin_late_jobs
+            .fetch_add(plugins.late_jobs, Ordering::Relaxed);
+    }
+    if measure_load {
+        meters.load.observe(
+            frame_count,
+            busy_nanos,
+            plugins.unwrap_or_default(),
+            meters.sample_rate,
+            &shared.realtime_load,
+        );
+    }
+    if measure_pressure {
+        meters.pressure.observe(
+            backend.pressure_observation(),
+            session.callback_late,
+            session.callback_refused,
+            &shared.realtime_pressure,
+        );
+    }
+    shared
+        .max_callback_busy_nanos
+        .fetch_max(busy_nanos, Ordering::AcqRel);
+    let previous = shared.last_callback_nanos.swap(now_nanos, Ordering::AcqRel);
+    if previous != 0 {
+        let gap = now_nanos.saturating_sub(previous);
+        shared
+            .max_callback_gap_nanos
+            .fetch_max(gap, Ordering::AcqRel);
+    }
+    if shared.generation.load(Ordering::Acquire) != session.generation_at_entry {
+        shared.cutover_race_blocks.fetch_add(1, Ordering::Relaxed);
+    }
+    if backend.stop_ramp_complete() {
+        shared.stop.complete(session.stop_state);
+    }
+}
+
+#[cfg_attr(test, inline(never))]
+fn write_live_output_inner<T>(
+    backend: &mut LiveScalarBackend,
+    meters: &mut LiveCallbackMeters,
+    output: &mut [T],
+    channels: usize,
+    shared: &LiveShared,
+    measure_load: bool,
+    measure_pressure: bool,
+) where
+    T: Sample + FromSample<f32>,
+{
+    let silence = T::from_sample(0.0);
+    output.fill(silence);
+    if channels == 0 {
+        // Still record scope miss if the tripwire was not armed.
+        if !tripwire::in_audio_scope() {
+            shared.callback_scope_misses.fetch_add(1, Ordering::Relaxed);
         }
-        backend.set_orbit_gains(&orbit_gains);
-        // A list the producer wrote during this callback goes before the
-        // inserts this block takes.
-        take_named_insert_chains(backend, shared);
-        // Bound admission before reading Stop. Events published after a
-        // concurrent stop/resume belong to the next running block.
-        let ring_end = shared.ring.published_end();
-        let immediate_end = shared.immediate.published_end();
-        stop_state = shared.stop.0.load(Ordering::Acquire);
-        for _ in shared
-            .ring
-            .drain_queued_before(shared.stop_ring_end.load(Ordering::Acquire))
-        {}
-        for _ in shared
-            .immediate
-            .drain_queued_before(shared.stop_immediate_end.load(Ordering::Acquire))
-        {}
-        let immediate = if stop_state == OUTPUT_RUNNING {
-            backend.admit_immediate(
-                &shared.immediate,
-                start.saturating_add(rendered as u64),
-                count.min(shared.immediate.len_before(immediate_end)),
-            )
-        } else {
-            crate::LiveBlockReport::default()
-        };
-        let mut report = backend.process_block_with_events(
-            &mut scratch[..count * 2],
+        return;
+    }
+    let mut session = begin_live_callback(backend, shared);
+    let frame_count = output.len() / channels;
+    let pairs_available = channels / 2;
+    let mut scratch = [0.0f32; LIVE_CALLBACK_BLOCK * 2];
+    let mut frame_gains = [0.0_f32; LIVE_CALLBACK_BLOCK];
+    let mut rendered = 0usize;
+    while rendered < frame_count {
+        let count = (frame_count - rendered).min(LIVE_CALLBACK_BLOCK);
+        let (end_frame, routed) = render_live_sub_block(
+            backend,
+            meters,
+            shared,
+            &mut session,
+            rendered,
             count,
-            start.saturating_add(rendered as u64),
-            shared.ring.drain_queued_before(ring_end),
-            shared.flip_atomics(),
-            stop_state != OUTPUT_RUNNING,
-            Some(&shared.samples),
+            &mut scratch,
+            &mut frame_gains,
         );
-        if backend.intake_is_running() {
-            shared
-                .completed_intake_frame
-                .store(end_frame, Ordering::Release);
-        }
-        report.accepted += immediate.accepted;
-        report.refused += immediate.refused;
-        // Visuals follow the score independently of listening volume and
-        // the output limiter.
-        shared
-            .analysis
-            .write_stereo(&scratch[..count * 2], end_frame);
-        // Metering and the device see the same post-fader signal.
-        let target_gain = shared.meter.gain();
-        let orbit_peaks = backend.take_orbit_peaks();
-        // Silent startup callbacks can precede the saved volume. Adopt that
-        // volume when the first signal reaches the main pair or a routed orbit.
-        if meters.master_gain.is_none()
-            && (scratch[..count * 2].iter().any(|sample| *sample != 0.0)
-                || orbit_peaks.iter().any(|peak| *peak != 0.0))
-        {
-            meters.master_gain = Some(crate::live_control::Ramp::new(0, target_gain));
-        }
-        if let Some(gain_ramp) = &mut meters.master_gain
-            && target_gain != gain_ramp.target()
-        {
-            gain_ramp.set_target(
-                target_gain,
-                (0.010 * meters.sample_rate as f32).round() as u32,
-            );
-        }
-        // One 10 ms ramp serves every output pair and survives callback boundaries.
-        let mut frame_gains = [0.0_f32; BLOCK];
-        let mut peak_gain = 0.0_f32;
-        for (frame, gain) in scratch[..count * 2]
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(&mut frame_gains[..count])
-        {
-            *gain = meters
-                .master_gain
-                .as_mut()
-                .map_or(target_gain, crate::live_control::Ramp::next);
-            peak_gain = peak_gain.max(*gain);
-            frame[0] *= *gain;
-            frame[1] *= *gain;
-        }
-        // What the meter would have said before the limiter touched it. CLIP
-        // means "this score is asking for more than full scale", and a ceiling
-        // below full scale would otherwise make it permanently dark and turn
-        // the indicator into a lie.
-        shared.meter.observe_unlimited(&scratch[..count * 2]);
-        // The safety limiter, between the fader and every consumer of the
-        // output buffer: the meter and the recorder tap both see
-        // what the device is about to be handed.
-        let reduction = meters.limiter.process_stereo(
-            &mut scratch[..count * 2],
-            shared.meter.limiter_settings(),
-            shared.meter.limiter_makeup(),
-        );
-        shared.meter.publish_reduction(reduction);
-        meters
-            .master
-            .observe_stereo(&scratch[..count * 2], &shared.meter);
-        for (slot, peak) in shared.orbit_peaks.iter().zip(orbit_peaks) {
-            shared
-                .score_peak
-                .fetch_max(peak.to_bits(), Ordering::Relaxed);
-            // Non-negative floats order as their bits do.
-            slot.fetch_max((peak * peak_gain).to_bits(), Ordering::Relaxed);
-        }
-        shared.record.write_stereo(&scratch[..count * 2]);
-        let visual_generation_current = backend.generation()
-            == shared.generation.load(Ordering::Acquire)
-            && visual_generation_floor
-                == shared
-                    .visual_analysis_generation_floor
-                    .load(Ordering::Acquire);
-        let current_visual_mask = shared.visual_analysis_mask.load(Ordering::Acquire);
-        let mut slots = visual_analysis_mask;
-        while slots != 0 {
-            let slot = slots.trailing_zeros() as usize;
-            if visual_generation_current
-                && current_visual_mask & (1_u64 << slot) != 0
-                && let Some(tap) = shared.visual_analysis_tap(slot)
-            {
-                tap.write_stereo(backend.ui_visual_mix(slot, count), end_frame);
-            }
-            slots &= slots - 1;
-        }
-        shared
-            .refused_voices
-            .fetch_add(report.refused as u64, Ordering::Relaxed);
-        shared
-            .accepted_events
-            .fetch_add(report.accepted as u64, Ordering::Relaxed);
-        shared
-            .stale_events
-            .fetch_add(report.stale as u64, Ordering::Relaxed);
-        shared
-            .late_events
-            .fetch_add(report.late as u64, Ordering::Relaxed);
-        callback_late = callback_late.saturating_add(report.late as u64);
-        callback_refused = callback_refused.saturating_add(report.refused as u64);
-        // Route whenever any orbit is sent off the main pair; a pair the
-        // device does not have falls back to the main pair rather than
-        // vanishing (which it did when this was gated on pairs_available).
-        let routed = backend.routing_active();
         for frame in 0..count {
             let output_frame =
                 &mut output[(rendered + frame) * channels..(rendered + frame + 1) * channels];
@@ -775,7 +888,7 @@ fn write_live_output_inner<T>(
                 let mut left = left;
                 let mut right = right;
                 if routed {
-                    for (orbit, pair) in pairs.iter().enumerate() {
+                    for (orbit, pair) in session.pairs.iter().enumerate() {
                         if *pair == 0 {
                             continue;
                         }
@@ -795,7 +908,7 @@ fn write_live_output_inner<T>(
                 let mut mixed = [0.0f32; MAX_OUTPUT_CHANNELS];
                 mixed[0] = left;
                 mixed[1] = right;
-                for (orbit, pair) in pairs.iter().enumerate() {
+                for (orbit, pair) in session.pairs.iter().enumerate() {
                     let pair = usize::from(*pair);
                     if pair == 0 {
                         continue;
@@ -828,74 +941,24 @@ fn write_live_output_inner<T>(
         }
         // DSP is not consumption: only this completed host-slice copy can
         // certify the actual generation selected for the sub-block.
-        backend.confirmation_copied(start.saturating_add(rendered as u64), end_frame);
+        backend.confirmation_copied(session.start.saturating_add(rendered as u64), end_frame);
         rendered += count;
         // The gate of the plugin workers opens when the time so far passes
         // 80% of the time of the frames so far. So a heavy start posts its
         // jobs from its next sub-block.
         backend.end_pool_sub_block(rendered, || {
-            (shared.clock_base.elapsed().as_nanos() as u64).saturating_sub(entered_nanos)
+            (shared.clock_base.elapsed().as_nanos() as u64).saturating_sub(session.entered_nanos)
         });
     }
-    shared
-        .frames
-        .fetch_add(frame_count as u64, Ordering::Release);
-    shared.callbacks.fetch_add(1, Ordering::Release);
-    shared
-        .score_sources_active
-        .store(backend.score_sources_active(), Ordering::Release);
-    // Callback timing: the largest gap between completions and the longest
-    // elapsed callback time. Both include scheduling effects. Reading the
-    // clock and publishing atomics allocate nothing inside the callback.
-    let now_nanos = shared.clock_base.elapsed().as_nanos() as u64;
-    let busy_nanos = now_nanos.saturating_sub(entered_nanos);
-    // The plugin workers park until the next buffer, the load of this one
-    // moves their gate, and the figures of its jobs go to the report.
-    let plugins = backend.end_pool_buffer(frame_count, busy_nanos);
-    if let Some(plugins) = plugins {
-        shared
-            .plugin_jobs_inline
-            .fetch_add(plugins.inline_jobs, Ordering::Relaxed);
-        shared
-            .plugin_join_wait_nanos
-            .fetch_add(plugins.join_wait_nanos, Ordering::Relaxed);
-        shared
-            .plugin_late_jobs
-            .fetch_add(plugins.late_jobs, Ordering::Relaxed);
-    }
-    if measure_load {
-        meters.load.observe(
-            frame_count,
-            busy_nanos,
-            plugins.unwrap_or_default(),
-            meters.sample_rate,
-            &shared.realtime_load,
-        );
-    }
-    if measure_pressure {
-        meters.pressure.observe(
-            backend.pressure_observation(),
-            callback_late,
-            callback_refused,
-            &shared.realtime_pressure,
-        );
-    }
-    shared
-        .max_callback_busy_nanos
-        .fetch_max(busy_nanos, Ordering::AcqRel);
-    let previous = shared.last_callback_nanos.swap(now_nanos, Ordering::AcqRel);
-    if previous != 0 {
-        let gap = now_nanos.saturating_sub(previous);
-        shared
-            .max_callback_gap_nanos
-            .fetch_max(gap, Ordering::AcqRel);
-    }
-    if shared.generation.load(Ordering::Acquire) != generation_at_entry {
-        shared.cutover_race_blocks.fetch_add(1, Ordering::Relaxed);
-    }
-    if backend.stop_ramp_complete() {
-        shared.stop.complete(stop_state);
-    }
+    end_live_callback(
+        backend,
+        meters,
+        shared,
+        &session,
+        frame_count,
+        measure_load,
+        measure_pressure,
+    );
 }
 
 /// Takes a new list of named chains, when the producer does not write it
