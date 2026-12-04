@@ -1,3 +1,39 @@
+//! Real-time audio callback entry, `CallbackGate` teardown barrier, and the
+//! post-DSP tap/limiter pipeline.
+//!
+//! Every function reachable from CPAL's output callback runs under the
+//! allocation tripwire and must never allocate or block. `CallbackGate` uses
+//! `SeqCst` operations on `state` and `in_flight` so `retire()` cannot return
+//! while a render or error callback still accesses `BackendCell`:
+//!
+//! ```text
+//!   CALLBACK_PENDING ──activate()────► CALLBACK_ACTIVE ──retire()──► CALLBACK_RETIRED
+//!          │                                                           (spins until
+//!          └──report_error()─► CALLBACK_FAILED                          in_flight == 0)
+//! ```
+//!
+//! Each live callback slices the host buffer into `<= 128`-frame sub-blocks and
+//! runs taps in this exact order before converting `f32` to the host format `T`:
+//!
+//! ```text
+//!   drain installs/rings ─► process_block_with_events (f32 scratch)
+//!                               │
+//!                               ├──► analysis tap        (pre-fader, pre-limiter)
+//!                               ▼
+//!                         10 ms master_gain ramp
+//!                               │
+//!                               ├──► observe_unlimited   (pre-limiter CLIP meter)
+//!                               ▼
+//!                         safety limiter
+//!                               │
+//!                               ├──► master meter + record tap + UI visual taps
+//!                               ▼
+//!                   orbit routing + T::from_sample copy to host output
+//!                               │
+//!                               ▼
+//!                     confirmation_copied ─► plugin pool & load/pressure telemetry
+//! ```
+
 use super::*;
 
 impl LiveCallbackMeters {

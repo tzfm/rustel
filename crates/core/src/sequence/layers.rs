@@ -8,6 +8,24 @@ Software Foundation, either version 3 of the License, or (at your option) any
 later version.
 */
 
+//! Thin-pointer reference-counted `[Layer]` slice with single-atomic batch
+//! cloning.
+//!
+//! Keeping [`SharedLayers`] to an 8-byte thin pointer (instead of a 16-byte
+//! `Arc<[Layer]>`) keeps sequence `Node` values compact at 24 bytes. Header and
+//! elements share one heap allocation:
+//!
+//! ```text
+//!   ptr ──► [ LayersHeader { strong: AtomicUsize, len: usize } | pad | Layer[0] .. Layer[len - 1] ]
+//!            ◄─────────────── LAYERS_DATA_OFFSET ───────────────────►
+//! ```
+//!
+//! When a query emits `N` haps sharing the same layers, [`SharedLayers::clone_batch`]
+//! pays one `Relaxed` `fetch_add(N)` up front and hands out plain pointer copies
+//! via [`SharedLayersBatch::take`]; if fewer than `N` are taken, `Drop` returns
+//! the unused count in a single `Release` `fetch_sub(remaining)` (fencing
+//! `Acquire` only when releasing the final reference before deallocation).
+
 use super::Layer;
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::ops::Deref;

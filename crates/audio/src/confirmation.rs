@@ -1,7 +1,38 @@
 //! Finite producer-window receipts emitted after copying rendered audio.
 //!
-//! These records describe a host-buffer copy, not presentation at a speaker.
-//! Source text and replay settings remain on the producer side.
+//! These records certify that a rendered window was copied into the host output
+//! buffer (not DSP completion or speaker presentation). Source text and replay
+//! settings stay on the producer side.
+//!
+//! Boundedness without audio-thread allocation comes from a fixed pool of
+//! [`MAX_CONFIRMATION_WINDOWS`] (4) credit slots shared across two SPSC rings:
+//!
+//! ```text
+//!   Producer thread                          Audio callback thread
+//!   ───────────────                          ─────────────────────
+//!   [slot FREE]
+//!      │ publish() claims credit
+//!      ├── offers.push(offer) ─────────────► begin_block() opens slot
+//!   [slot OFFERED]                                 │
+//!      │                                     admission / activation / selected
+//!      │                                           │
+//!      │                                     copied() marks host-buffer copy
+//!      ◄── terminals.push(receipt) ────────────────┤  (only hook that emits)
+//!   [slot TERMINAL]
+//!      │ try_pop_terminal() returns credit
+//!   [slot FREE]
+//! ```
+//!
+//! Inside the callback, each active window tracks its converted onsets in a
+//! fixed 64×64-bit (`MAX_CONFIRMATION_ORDINALS = 4096`) bitset:
+//!
+//! ```text
+//!   Window slot:  Empty ──► Open ──► Emitting ──► Empty
+//!   Each ordinal: Unseen ──► Admitted ──► Activated (bit set) ──► Copied | Failed
+//! ```
+//!
+//! `epoch` separates live device recycles (`1, 2, …`) from permanent shutdown
+//! (`0`), and `producer_busy` guards cloned `ConfirmationChannel` handles.
 
 /// At most this many windows may be offered but not yet collected.
 pub const MAX_CONFIRMATION_WINDOWS: usize = 4;

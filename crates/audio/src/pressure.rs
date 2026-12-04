@@ -164,6 +164,10 @@ impl RealtimePressurePublisher {
         }
     }
 
+    /// Publish one pressure snapshot using the same odd-sequence seqlock as
+    /// `realtime.rs`: bump `sequence` to odd, release-fence before writing the
+    /// fields, then release-store the next even `sequence` so readers retrying
+    /// on odd or changed sequence numbers never observe a torn snapshot.
     fn publish(&self, snapshot: RealtimePressureSnapshot) {
         let stable = self.sequence.load(Ordering::Relaxed) & !1;
         self.sequence

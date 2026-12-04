@@ -1,3 +1,42 @@
+//! Scalar block rendering: voice activation, SIMD/general synthesis, inserts,
+//! and per-orbit mixing.
+//!
+//! `process_block` flushes x86_64 denormals (FTZ/DAZ), splits the block at any
+//! scheduled instrument-revision boundary, and delegates each slice to
+//! `process_segment`. Every coordinate here is in **backend frames**, which
+//! include any leading `preroll` frames; musical/file frame positions subtract
+//! `preroll`. Nothing on this path allocates on the heap.
+//!
+//! ```text
+//!   pending events ──► activate voices for [self.frame .. self.frame + frames]
+//!                           │
+//!        ┌──────────────────┴──────────────────┐
+//!        ▼                                     ▼
+//!   Plain fast path                       General path
+//!   (plain samples + x4 SIMD              (topological bus order:
+//!    oscillator/FM/supersaw batches)       senders before receivers)
+//!        └──────────────────┬──────────────────┘
+//!                           ▼
+//!        ┌──────────────────┴──────────────────┐
+//!        ▼                                     ▼
+//!   direct orbit_blocks[]                 VST3 insert chains + chain_rooms
+//!                                         (inline or joined from plugin_pool)
+//!        └──────────────────┬──────────────────┘
+//!                           ▼
+//!     per-orbit delay ─► 128-frame FFT reverb ─► DJF ─► duck ─► orbit gain
+//!                           │
+//!          ┌────────────────┼────────────────┐
+//!          ▼                ▼                ▼
+//!     main stereo out   orbit_mix[]       stems tap
+//!                      (multi-pair)     (offline export)
+//!                           │
+//!                           ▼
+//!                 retire_voice_resources
+//! ```
+//!
+//! The plain fast path must match the general path bit-for-bit on every sample;
+//! `plain_path_tests` verifies that invariant directly.
+
 use super::*;
 use crate::biquad_kernel::{BiquadKernel, BiquadLane};
 use crate::distortion::DistortionSimd;
