@@ -4544,6 +4544,50 @@ impl<'r> Planned<'r> {
         let mut step_len = 0usize;
         let mut cut_len = 0usize;
         let mut in_cycles = true;
+        let push_step = |raw_steps: &mut [TickStep; 128],
+                         step_len: &mut usize,
+                         pb: u16,
+                         pe: u16,
+                         value: u16,
+                         begin: u32,
+                         len: u16,
+                         extra: (u32, u16)|
+         -> Option<()> {
+            if *step_len >= raw_steps.len() {
+                return None;
+            }
+            raw_steps[*step_len] = TickStep {
+                part_begin: pb,
+                part_end: pe,
+                value,
+                loc0_begin: begin,
+                loc0_len: len,
+                loc1_begin: extra.0,
+                loc1_len: extra.1,
+            };
+            *step_len += 1;
+            Some(())
+        };
+        let push_slow_cut = |cuts: &mut [TickCut; 128],
+                             cut_len: &mut usize,
+                             index: usize,
+                             slot_start: u32,
+                             sub_ticks: u32,
+                             times: u32,
+                             rem: u32|
+         -> Option<()> {
+            if times > 1 {
+                let wb = i64::from(slot_start) - i64::from(rem) * i64::from(sub_ticks);
+                let we = i64::from(slot_start) + i64::from(times - rem) * i64::from(sub_ticks);
+                cuts[*cut_len] = TickCut {
+                    index: index as u16,
+                    whole_begin: u16::try_from(wb).ok()?,
+                    whole_end: u16::try_from(we).ok()?,
+                };
+                *cut_len += 1;
+            }
+            Some(())
+        };
         let (period, ticks) = match plans.kind(self.root) {
             Kind::Slower(..) | Kind::Faster(..) => {
                 let slot = classify(plans, self.root)?;
@@ -4560,16 +4604,16 @@ impl<'r> Planned<'r> {
                             return None;
                         }
                         in_cycles = times == 1;
-                        raw_steps[0] = TickStep {
-                            part_begin: 0,
-                            part_end: times as u16,
+                        push_step(
+                            &mut raw_steps,
+                            &mut step_len,
+                            0,
+                            times as u16,
                             value,
-                            loc0_begin: begin,
-                            loc0_len: len,
-                            loc1_begin: extra.0,
-                            loc1_len: extra.1,
-                        };
-                        step_len = 1;
+                            begin,
+                            len,
+                            extra,
+                        )?;
                         let period = if times == 1 {
                             Fraction::ONE
                         } else {
@@ -4591,16 +4635,16 @@ impl<'r> Planned<'r> {
                                     return None;
                                 }
                                 let b = (i as u32) * times;
-                                raw_steps[step_len] = TickStep {
-                                    part_begin: b as u16,
-                                    part_end: (b + times) as u16,
-                                    value: value as u16,
-                                    loc0_begin: begin,
-                                    loc0_len: len,
-                                    loc1_begin: extra.0,
-                                    loc1_len: extra.1,
-                                };
-                                step_len += 1;
+                                push_step(
+                                    &mut raw_steps,
+                                    &mut step_len,
+                                    b as u16,
+                                    (b + times) as u16,
+                                    value as u16,
+                                    begin,
+                                    len,
+                                    extra,
+                                )?;
                             }
                         }
                         let period = if period_int == 1 {
@@ -4619,16 +4663,16 @@ impl<'r> Planned<'r> {
                     } => {
                         // One step over period `1 / rate` fits `CompactGrid::OneStep`
                         // with zero heap grid allocation.
-                        raw_steps[0] = TickStep {
-                            part_begin: 0,
-                            part_end: 1,
+                        push_step(
+                            &mut raw_steps,
+                            &mut step_len,
+                            0,
+                            1,
                             value,
-                            loc0_begin: begin,
-                            loc0_len: len,
-                            loc1_begin: extra.0,
-                            loc1_len: extra.1,
-                        };
-                        step_len = 1;
+                            begin,
+                            len,
+                            extra,
+                        )?;
                         (Fraction::checked_new(1, i128::from(rate))?, rate)
                     }
                     FlatSlot::FastAlt { ids, rate, extra } => {
@@ -4642,16 +4686,16 @@ impl<'r> Planned<'r> {
                                 if len == 0 {
                                     return None;
                                 }
-                                raw_steps[step_len] = TickStep {
-                                    part_begin: i as u16,
-                                    part_end: (i + 1) as u16,
-                                    value: value as u16,
-                                    loc0_begin: begin,
-                                    loc0_len: len,
-                                    loc1_begin: extra.0,
-                                    loc1_len: extra.1,
-                                };
-                                step_len += 1;
+                                push_step(
+                                    &mut raw_steps,
+                                    &mut step_len,
+                                    i as u16,
+                                    (i + 1) as u16,
+                                    value as u16,
+                                    begin,
+                                    len,
+                                    extra,
+                                )?;
                             }
                         }
                         (
@@ -4707,6 +4751,7 @@ impl<'r> Planned<'r> {
                     let cycle_base = t * ticks;
                     for (j, &slot) in slots[..k].iter().enumerate() {
                         let slot_start = cycle_base + (j as u32) * sub_ticks;
+                        let slot_end = (slot_start + sub_ticks) as u16;
                         match slot {
                             FlatSlot::Rest => {}
                             FlatSlot::Atom {
@@ -4715,37 +4760,31 @@ impl<'r> Planned<'r> {
                                 len,
                                 extra,
                             } => {
-                                if step_len >= raw_steps.len() {
-                                    return None;
-                                }
-                                raw_steps[step_len] = TickStep {
-                                    part_begin: slot_start as u16,
-                                    part_end: (slot_start + sub_ticks) as u16,
+                                push_step(
+                                    &mut raw_steps,
+                                    &mut step_len,
+                                    slot_start as u16,
+                                    slot_end,
                                     value,
-                                    loc0_begin: begin,
-                                    loc0_len: len,
-                                    loc1_begin: extra.0,
-                                    loc1_len: extra.1,
-                                };
-                                step_len += 1;
+                                    begin,
+                                    len,
+                                    extra,
+                                )?;
                             }
                             FlatSlot::Alt { ids, extra } => {
                                 let slice = &plans.ids[ids.range()];
                                 let child = slice[(t as usize) % slice.len()];
                                 if let Kind::Atom { value, begin, len } = plans.kind(child) {
-                                    if step_len >= raw_steps.len() {
-                                        return None;
-                                    }
-                                    raw_steps[step_len] = TickStep {
-                                        part_begin: slot_start as u16,
-                                        part_end: (slot_start + sub_ticks) as u16,
-                                        value: value as u16,
-                                        loc0_begin: begin,
-                                        loc0_len: len,
-                                        loc1_begin: extra.0,
-                                        loc1_len: extra.1,
-                                    };
-                                    step_len += 1;
+                                    push_step(
+                                        &mut raw_steps,
+                                        &mut step_len,
+                                        slot_start as u16,
+                                        slot_end,
+                                        value as u16,
+                                        begin,
+                                        len,
+                                        extra,
+                                    )?;
                                 }
                             }
                             FlatSlot::SlowAtom {
@@ -4758,65 +4797,53 @@ impl<'r> Planned<'r> {
                                 if step_len >= raw_steps.len() {
                                     return None;
                                 }
-                                let rem = t % times;
-                                if times > 1 {
-                                    let wb = i64::from(slot_start)
-                                        - i64::from(rem) * i64::from(sub_ticks);
-                                    let we = i64::from(slot_start)
-                                        + i64::from(times - rem) * i64::from(sub_ticks);
-                                    let wb = u16::try_from(wb).ok()?;
-                                    let we = u16::try_from(we).ok()?;
-                                    cuts[cut_len] = TickCut {
-                                        index: step_len as u16,
-                                        whole_begin: wb,
-                                        whole_end: we,
-                                    };
-                                    cut_len += 1;
-                                }
-                                raw_steps[step_len] = TickStep {
-                                    part_begin: slot_start as u16,
-                                    part_end: (slot_start + sub_ticks) as u16,
+                                push_slow_cut(
+                                    &mut cuts,
+                                    &mut cut_len,
+                                    step_len,
+                                    slot_start,
+                                    sub_ticks,
+                                    times,
+                                    t % times,
+                                )?;
+                                push_step(
+                                    &mut raw_steps,
+                                    &mut step_len,
+                                    slot_start as u16,
+                                    slot_end,
                                     value,
-                                    loc0_begin: begin,
-                                    loc0_len: len,
-                                    loc1_begin: extra.0,
-                                    loc1_len: extra.1,
-                                };
-                                step_len += 1;
+                                    begin,
+                                    len,
+                                    extra,
+                                )?;
                             }
                             FlatSlot::SlowAlt { ids, times, extra } => {
                                 let slice = &plans.ids[ids.range()];
                                 let inner_cycle = (t / times) as usize;
-                                let rem = t % times;
                                 let child = slice[inner_cycle % slice.len()];
                                 if let Kind::Atom { value, begin, len } = plans.kind(child) {
                                     if len == 0 || step_len >= raw_steps.len() {
                                         return None;
                                     }
-                                    if times > 1 {
-                                        let wb = i64::from(slot_start)
-                                            - i64::from(rem) * i64::from(sub_ticks);
-                                        let we = i64::from(slot_start)
-                                            + i64::from(times - rem) * i64::from(sub_ticks);
-                                        let wb = u16::try_from(wb).ok()?;
-                                        let we = u16::try_from(we).ok()?;
-                                        cuts[cut_len] = TickCut {
-                                            index: step_len as u16,
-                                            whole_begin: wb,
-                                            whole_end: we,
-                                        };
-                                        cut_len += 1;
-                                    }
-                                    raw_steps[step_len] = TickStep {
-                                        part_begin: slot_start as u16,
-                                        part_end: (slot_start + sub_ticks) as u16,
-                                        value: value as u16,
-                                        loc0_begin: begin,
-                                        loc0_len: len,
-                                        loc1_begin: extra.0,
-                                        loc1_len: extra.1,
-                                    };
-                                    step_len += 1;
+                                    push_slow_cut(
+                                        &mut cuts,
+                                        &mut cut_len,
+                                        step_len,
+                                        slot_start,
+                                        sub_ticks,
+                                        times,
+                                        t % times,
+                                    )?;
+                                    push_step(
+                                        &mut raw_steps,
+                                        &mut step_len,
+                                        slot_start as u16,
+                                        slot_end,
+                                        value as u16,
+                                        begin,
+                                        len,
+                                        extra,
+                                    )?;
                                 }
                             }
                             FlatSlot::FastAtom {
@@ -4828,20 +4855,17 @@ impl<'r> Planned<'r> {
                             } => {
                                 let w = sub_ticks / rate;
                                 for r in 0..rate {
-                                    if step_len >= raw_steps.len() {
-                                        return None;
-                                    }
                                     let pb = slot_start + r * w;
-                                    raw_steps[step_len] = TickStep {
-                                        part_begin: pb as u16,
-                                        part_end: (pb + w) as u16,
+                                    push_step(
+                                        &mut raw_steps,
+                                        &mut step_len,
+                                        pb as u16,
+                                        (pb + w) as u16,
                                         value,
-                                        loc0_begin: begin,
-                                        loc0_len: len,
-                                        loc1_begin: extra.0,
-                                        loc1_len: extra.1,
-                                    };
-                                    step_len += 1;
+                                        begin,
+                                        len,
+                                        extra,
+                                    )?;
                                 }
                             }
                             FlatSlot::FastAlt { ids, rate, extra } => {
@@ -4850,20 +4874,20 @@ impl<'r> Planned<'r> {
                                 for r in 0..rate {
                                     let child = slice[((t * rate + r) as usize) % slice.len()];
                                     if let Kind::Atom { value, begin, len } = plans.kind(child) {
-                                        if len == 0 || step_len >= raw_steps.len() {
+                                        if len == 0 {
                                             return None;
                                         }
                                         let pb = slot_start + r * w;
-                                        raw_steps[step_len] = TickStep {
-                                            part_begin: pb as u16,
-                                            part_end: (pb + w) as u16,
-                                            value: value as u16,
-                                            loc0_begin: begin,
-                                            loc0_len: len,
-                                            loc1_begin: extra.0,
-                                            loc1_len: extra.1,
-                                        };
-                                        step_len += 1;
+                                        push_step(
+                                            &mut raw_steps,
+                                            &mut step_len,
+                                            pb as u16,
+                                            (pb + w) as u16,
+                                            value as u16,
+                                            begin,
+                                            len,
+                                            extra,
+                                        )?;
                                     }
                                 }
                             }
@@ -4998,7 +5022,7 @@ impl TickCheck {
     }
 }
 
-fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
+pub(crate) fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
     while b != 0 {
         let r = a % b;
         a = b;
@@ -5007,7 +5031,7 @@ fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
     a
 }
 
-fn lcm_u32(a: u32, b: u32) -> Option<u32> {
+pub(crate) fn lcm_u32(a: u32, b: u32) -> Option<u32> {
     (a / gcd_u32(a, b)).checked_mul(b)
 }
 
@@ -5453,10 +5477,9 @@ fn build_shared_values(
     Some(shared)
 }
 
-fn emit_tick_layer_shared(
+fn emit_tick_spec(
     plans: &Plans,
     spec: TickLayerSpec,
-    remap: &[u32],
     raw_steps: &mut [(u16, u16, u16, u32, u16); 128],
 ) -> (usize, bool) {
     let mut emit = TickEmit {
@@ -5480,8 +5503,16 @@ fn emit_tick_layer_shared(
             emit_tick_tree(plans, id, start, width, &mut emit);
         }
     }
-    let step_len = emit.step_len;
-    let in_cycles = emit.in_cycles;
+    (emit.step_len, emit.in_cycles)
+}
+
+fn emit_tick_layer_shared(
+    plans: &Plans,
+    spec: TickLayerSpec,
+    remap: &[u32],
+    raw_steps: &mut [(u16, u16, u16, u32, u16); 128],
+) -> (usize, bool) {
+    let (step_len, in_cycles) = emit_tick_spec(plans, spec, raw_steps);
     for step in &mut raw_steps[..step_len] {
         step.2 = remap[step.2 as usize] as u16;
     }
@@ -5497,29 +5528,7 @@ fn emit_tick_layer(
     raw_steps: &mut [(u16, u16, u16, u32, u16); 128],
     take_values: bool,
 ) -> (Arc<[Value]>, usize, bool) {
-    let mut emit = TickEmit {
-        ticks: spec.ticks,
-        out: raw_steps,
-        step_len: 0,
-        in_cycles: true,
-    };
-    match spec.source {
-        TickLayerSource::Node(id) => {
-            emit_tick_tree(plans, id, 0, spec.ticks, &mut emit);
-        }
-        TickLayerSource::EqualLane(lane) => {
-            for (i, &child) in plans.ids[lane.parts.range()].iter().enumerate() {
-                emit_tick_tree(plans, child, (i as u32) * spec.ticks, spec.ticks, &mut emit);
-            }
-        }
-        TickLayerSource::WeightedStep { id, from, to, of } => {
-            let start = (u64::from(from) * u64::from(spec.ticks) / u64::from(of)) as u32;
-            let width = (u64::from(to - from) * u64::from(spec.ticks) / u64::from(of)) as u32;
-            emit_tick_tree(plans, id, start, width, &mut emit);
-        }
-    }
-    let step_len = emit.step_len;
-    let in_cycles = emit.in_cycles;
+    let (step_len, in_cycles) = emit_tick_spec(plans, spec, raw_steps);
     held_buf.clear();
     for step in &mut raw_steps[..step_len] {
         let global_idx = usize::from(step.2);

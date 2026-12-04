@@ -3419,6 +3419,20 @@ fn word_key4(bytes: &[u8], start: usize, end: usize) -> u32 {
     }
 }
 
+/// Parse a non-empty run of ASCII digits into `u32`, returning `(value, end)`.
+#[inline]
+fn parse_ascii_u32(bytes: &[u8], start: usize, limit: usize) -> Option<(u32, usize)> {
+    let mut end = start;
+    let mut val = 0u32;
+    while end < limit && bytes[end].is_ascii_digit() {
+        val = val
+            .checked_mul(10)?
+            .checked_add(u32::from(bytes[end] - b'0'))?;
+        end += 1;
+    }
+    (end > start).then_some((val, end))
+}
+
 /// Find or insert `(start, end)` in a `seen_words` table using `word_key4`
 /// so 1..=4-byte words compare as a single `u32` without calling `memcmp`.
 #[inline(always)]
@@ -3691,15 +3705,8 @@ pub fn flat_number_sequence_parts(src: &str, offset: usize) -> Option<FlatNumber
                 return None;
             }
             let dstart = close + 2;
-            let mut dend = dstart;
-            let mut val = 0u32;
-            while dend < limit && bytes[dend].is_ascii_digit() {
-                val = val
-                    .checked_mul(10)?
-                    .checked_add(u32::from(bytes[dend] - b'0'))?;
-                dend += 1;
-            }
-            if dend == dstart || dend != limit || !(2..=64).contains(&val) {
+            let (val, dend) = parse_ascii_u32(bytes, dstart, limit)?;
+            if dend != limit || !(2..=64).contains(&val) {
                 return None;
             }
             let (rb, re) = leaf_place(
@@ -4045,29 +4052,15 @@ fn try_flat_atom_alt_fast(
             return None;
         }
         let rs = ap;
-        let mut re = rs;
-        let mut val = 0u32;
-        while re < alim && bytes[re].is_ascii_digit() {
-            val = val
-                .checked_mul(10)?
-                .checked_add(u32::from(bytes[re] - b'0'))?;
-            re += 1;
-        }
-        if re == rs || val == 0 || val > 64 {
+        let (val, re) = parse_ascii_u32(bytes, rs, alim)?;
+        if val == 0 || val > 64 {
             return None;
         }
         let next = score_whitespace_end(bytes, re).min(alim);
         if next == re && next < alim {
             return None;
         }
-        let mut a = ticks;
-        let mut b = val;
-        while b != 0 {
-            let r = a % b;
-            a = b;
-            b = r;
-        }
-        ticks = (ticks / a).checked_mul(val)?;
+        ticks = rhythm::lcm_u32(ticks, val)?;
         if ticks > 256 {
             return None;
         }
@@ -4209,15 +4202,8 @@ fn flat_sequence_core(
             return None;
         }
         let digit_start = at + 1;
-        let mut digit_end = digit_start;
-        let mut val = 0u32;
-        while digit_end < end_limit && bytes[digit_end].is_ascii_digit() {
-            val = val
-                .checked_mul(10)?
-                .checked_add(u32::from(bytes[digit_end] - b'0'))?;
-            digit_end += 1;
-        }
-        if digit_end == digit_start || val == 0 {
+        let (val, digit_end) = parse_ascii_u32(bytes, digit_start, end_limit)?;
+        if val == 0 {
             return None;
         }
         let next = score_whitespace_end(bytes, digit_end).min(end_limit);
@@ -4242,15 +4228,10 @@ fn flat_sequence_core(
             return None;
         }
         let digit_start = at + 1;
-        let mut digit_end = digit_start;
-        let mut val = 0usize;
-        while digit_end < end_limit && bytes[digit_end].is_ascii_digit() {
-            val = val
-                .checked_mul(10)?
-                .checked_add(usize::from(bytes[digit_end] - b'0'))?;
-            digit_end += 1;
-        }
-        let reps = if digit_end == digit_start { 2 } else { val };
+        let (reps, digit_end) = match parse_ascii_u32(bytes, digit_start, end_limit) {
+            Some((v, end)) => (v as usize, end),
+            None => (2usize, digit_start),
+        };
         if !(2..=64).contains(&reps) {
             return None;
         }
@@ -4265,15 +4246,10 @@ fn flat_sequence_core(
             return None;
         }
         let digit_start = at + 1;
-        let mut digit_end = digit_start;
-        let mut val = 0u16;
-        while digit_end < end_limit && bytes[digit_end].is_ascii_digit() {
-            val = val
-                .checked_mul(10)?
-                .checked_add(u16::from(bytes[digit_end] - b'0'))?;
-            digit_end += 1;
-        }
-        let weight = if digit_end == digit_start { 2 } else { val };
+        let (weight, digit_end) = match parse_ascii_u32(bytes, digit_start, end_limit) {
+            Some((v, end)) => (v, end),
+            None => (2u32, digit_start),
+        };
         if !(1..=64).contains(&weight) {
             return None;
         }
@@ -4574,14 +4550,7 @@ fn flat_sequence_core(
                 }) {
                     return None;
                 }
-                let gcd_u32 = |mut a: u32, mut b: u32| -> u32 {
-                    while b != 0 {
-                        let r = a % b;
-                        a = b;
-                        b = r;
-                    }
-                    a
-                };
+                let gcd_u32 = rhythm::gcd_u32;
                 // Parse top-level slots inside `[...]` into plain words or flat `[...]` sub-groups.
                 let mut slots: [(u16, u16, bool); 16] = [(0, 0, false); 16];
                 let mut slot_lens: [u16; 16] = [0; 16];
@@ -4710,14 +4679,7 @@ fn flat_sequence_core(
                 }) {
                     return None;
                 }
-                let gcd_u32 = |mut a: u32, mut b: u32| -> u32 {
-                    while b != 0 {
-                        let r = a % b;
-                        a = b;
-                        b = r;
-                    }
-                    a
-                };
+                let gcd_u32 = rhythm::gcd_u32;
                 let slot_first = alt_slots_len;
                 let mut sub_lcm = 1u32;
                 let mut ap = inner_pos;
@@ -5965,15 +5927,7 @@ fn flat_sequence_core(
         if any_group {
             for &item in &items[..count] {
                 if let FlatItem::Group { len, .. } = item {
-                    let g = u32::from(len);
-                    let mut a = sub_ticks;
-                    let mut b = g;
-                    while b != 0 {
-                        let r = a % b;
-                        a = b;
-                        b = r;
-                    }
-                    sub_ticks = (sub_ticks / a).checked_mul(g)?;
+                    sub_ticks = rhythm::lcm_u32(sub_ticks, u32::from(len))?;
                     if sub_ticks > 256 {
                         return None;
                     }
@@ -6115,14 +6069,7 @@ fn flat_sequence_core(
         if !is_alt && count > 32 {
             return None;
         }
-        let gcd_u32 = |mut a: u32, mut b: u32| {
-            while b != 0 {
-                let r = a % b;
-                a = b;
-                b = r;
-            }
-            a
-        };
+        let gcd_u32 = rhythm::gcd_u32;
         let mut period_cycles = if is_alt { count as u32 } else { 1u32 };
         let mut sub_ticks = 1u32;
         for &item in &items[..count] {
@@ -6669,20 +6616,98 @@ fn flat_euclid_core(
         kind: EuclidItemKind,
     }
 
-    let parse_u32 = |at: usize| -> Option<(u32, usize, usize)> {
-        let s = score_whitespace_end(bytes, at).min(limit);
-        let mut e = s;
-        let mut val = 0u32;
-        while e < limit && bytes[e].is_ascii_digit() {
-            val = val
-                .checked_mul(10)?
-                .checked_add(u32::from(bytes[e] - b'0'))?;
-            e += 1;
-        }
-        if e == s {
+    struct EuclidArgs {
+        pulses: u32,
+        steps: u32,
+        rot: i32,
+        p_span: (usize, usize),
+        s_span: (usize, usize),
+        r_span: Option<(usize, usize)>,
+        close: usize,
+    }
+    let parse_euclid_args = |open_paren: usize| -> Option<EuclidArgs> {
+        let p_start = score_whitespace_end(bytes, open_paren + 1).min(limit);
+        let (pulses, p_end) = parse_ascii_u32(bytes, p_start, limit)?;
+        let comma = score_whitespace_end(bytes, p_end).min(limit);
+        if comma >= limit || bytes[comma] != b',' {
             return None;
         }
-        Some((val, s, e))
+        let s_start = score_whitespace_end(bytes, comma + 1).min(limit);
+        let (steps, s_end) = parse_ascii_u32(bytes, s_start, limit)?;
+        if pulses < 1 || steps < pulses || steps > 64 {
+            return None;
+        }
+        let mut after = score_whitespace_end(bytes, s_end).min(limit);
+        let (rot, r_span) = if after < limit && bytes[after] == b')' {
+            (0i32, None)
+        } else {
+            if after < limit && bytes[after] == b',' {
+                after = score_whitespace_end(bytes, after + 1).min(limit);
+            }
+            let r_start = after;
+            let neg = after < limit && bytes[after] == b'-';
+            if neg {
+                after += 1;
+            }
+            let (r_val, r_end) = parse_ascii_u32(bytes, after, limit)?;
+            if r_val > 64 {
+                return None;
+            }
+            after = score_whitespace_end(bytes, r_end).min(limit);
+            if after >= limit || bytes[after] != b')' {
+                return None;
+            }
+            let r_i32 = r_val as i32;
+            (if neg { -r_i32 } else { r_i32 }, Some((r_start, r_end)))
+        };
+        Some(EuclidArgs {
+            pulses,
+            steps,
+            rot,
+            p_span: (p_start, p_end),
+            s_span: (s_start, s_end),
+            r_span,
+            close: after,
+        })
+    };
+    let finish_euclid = |into: Option<&mut rustel_core::SequenceBuilder>,
+                         period: Fraction,
+                         ticks_nz: std::num::NonZeroU32,
+                         seen_words: &[(usize, usize)],
+                         raw_steps: &[(u16, u16, u16, u8)],
+                         loc_slices: &[&[(usize, usize)]],
+                         steps_meta: Option<Fraction>|
+     -> Option<Pattern> {
+        let layer_values: std::sync::Arc<[Value]> = if seen_words.len() == 1 {
+            rustel_core::arc_single_value(flat_atom_value(&src[seen_words[0].0..seen_words[0].1]))
+        } else {
+            seen_words
+                .iter()
+                .map(|&(s, e)| flat_atom_value(&src[s..e]))
+                .collect()
+        };
+        if let Some(builder) = into {
+            if !builder.push_indexed_ticks_plain(
+                period,
+                ticks_nz,
+                layer_values,
+                true,
+                raw_steps,
+                loc_slices,
+            ) {
+                return None;
+            }
+            return Some(silence());
+        }
+        let pattern = rustel_core::sequence_of_indexed_ticks_plain(
+            period,
+            ticks_nz,
+            layer_values,
+            true,
+            raw_steps,
+            loc_slices,
+        )?;
+        Some(pattern.with_steps(steps_meta))
     };
 
     const MAX_ITEMS: usize = 16;
@@ -6693,44 +6718,15 @@ fn flat_euclid_core(
         let close = pos + 1 + rel_close;
         let peek = score_whitespace_end(bytes, close + 1).min(limit);
         if peek < limit && bytes[peek] == b'(' {
-            let (pulses, p_start, p_end) = parse_u32(peek + 1)?;
-            let comma = score_whitespace_end(bytes, p_end).min(limit);
-            if comma >= limit || bytes[comma] != b',' {
-                return None;
-            }
-            let (steps, s_start, s_end) = parse_u32(comma + 1)?;
-            if pulses < 1 || steps < pulses || steps > 64 {
-                return None;
-            }
-            let mut after = score_whitespace_end(bytes, s_end).min(limit);
-            let (rot, r_span) = if after < limit && bytes[after] == b')' {
-                (0i32, None)
-            } else {
-                if after < limit && bytes[after] == b',' {
-                    after = score_whitespace_end(bytes, after + 1).min(limit);
-                }
-                let r_start = after;
-                let neg = after < limit && bytes[after] == b'-';
-                if neg {
-                    after += 1;
-                }
-                let mut r_end = after;
-                let mut r_val = 0i32;
-                while r_end < limit && bytes[r_end].is_ascii_digit() {
-                    r_val = r_val
-                        .checked_mul(10)?
-                        .checked_add(i32::from(bytes[r_end] - b'0'))?;
-                    r_end += 1;
-                }
-                if r_end == after || r_val > 64 {
-                    return None;
-                }
-                after = score_whitespace_end(bytes, r_end).min(limit);
-                if after >= limit || bytes[after] != b')' {
-                    return None;
-                }
-                (if neg { -r_val } else { r_val }, Some((r_start, r_end)))
-            };
+            let EuclidArgs {
+                pulses,
+                steps,
+                rot,
+                p_span: (p_start, p_end),
+                s_span: (s_start, s_end),
+                r_span,
+                close: after,
+            } = parse_euclid_args(peek)?;
             if after + 1 != limit {
                 return None;
             }
@@ -6849,43 +6845,19 @@ fn flat_euclid_core(
                     silence().with_steps(Some(Fraction::ONE))
                 });
             }
-            let layer_values: std::sync::Arc<[Value]> = if seen_len == 1 {
-                rustel_core::arc_single_value(flat_atom_value(
-                    &src[seen_words[0].0..seen_words[0].1],
-                ))
-            } else {
-                seen_words[..seen_len]
-                    .iter()
-                    .map(|&(s, e)| flat_atom_value(&src[s..e]))
-                    .collect()
-            };
             let mut loc_slices: [&[(usize, usize)]; MAX_ITEMS] = [&[]; MAX_ITEMS];
             for idx in 0..word_len {
                 loc_slices[idx] = &loc_buf[idx][..loc_lens[idx]];
             }
-            let period = Fraction::int(word_len as i128);
-            if let Some(builder) = into {
-                if !builder.push_indexed_ticks_plain(
-                    period,
-                    ticks_nz,
-                    layer_values,
-                    true,
-                    &raw_steps[..step_len],
-                    &loc_slices[..word_len],
-                ) {
-                    return None;
-                }
-                return Some(silence());
-            }
-            let pattern = rustel_core::sequence_of_indexed_ticks_plain(
-                period,
+            return finish_euclid(
+                into,
+                Fraction::int(word_len as i128),
                 ticks_nz,
-                layer_values,
-                true,
+                &seen_words[..seen_len],
                 &raw_steps[..step_len],
                 &loc_slices[..word_len],
-            )?;
-            return Some(pattern.with_steps(Some(Fraction::ONE)));
+                Some(Fraction::ONE),
+            );
         }
         return None;
     }
@@ -6905,74 +6877,27 @@ fn flat_euclid_core(
         // Allow optional whitespace before `(` only for single-item expressions.
         let peek = score_whitespace_end(bytes, cur).min(limit);
         let (kind, item_end, item_sub) = if peek < limit && bytes[peek] == b'(' {
-            let (pulses, p_start, p_end) = parse_u32(peek + 1)?;
-            let comma = score_whitespace_end(bytes, p_end).min(limit);
-            if comma >= limit || bytes[comma] != b',' {
-                return None;
-            }
-            let (steps, s_start, s_end) = parse_u32(comma + 1)?;
-            if pulses < 1 || steps < pulses || steps > 64 {
-                return None;
-            }
-            let mut after = score_whitespace_end(bytes, s_end).min(limit);
-            let (rot, r_span) = if after < limit && bytes[after] == b')' {
-                (0i32, None)
-            } else {
-                if after < limit && bytes[after] == b',' {
-                    after = score_whitespace_end(bytes, after + 1).min(limit);
-                }
-                let r_start = after;
-                let neg = after < limit && bytes[after] == b'-';
-                if neg {
-                    after += 1;
-                }
-                let mut r_end = after;
-                let mut r_val = 0i32;
-                while r_end < limit && bytes[r_end].is_ascii_digit() {
-                    r_val = r_val
-                        .checked_mul(10)?
-                        .checked_add(i32::from(bytes[r_end] - b'0'))?;
-                    r_end += 1;
-                }
-                if r_end == after || r_val > 64 {
-                    return None;
-                }
-                after = score_whitespace_end(bytes, r_end).min(limit);
-                if after >= limit || bytes[after] != b')' {
-                    return None;
-                }
-                (if neg { -r_val } else { r_val }, Some((r_start, r_end)))
-            };
+            let args = parse_euclid_args(peek)?;
             has_euclid = true;
-            cur = after + 1;
+            cur = args.close + 1;
             if cur < limit && bytes[cur] != b' ' {
                 return None;
             }
             (
                 EuclidItemKind::Euclid {
-                    pulses,
-                    steps,
-                    rot,
-                    p_span: (p_start, p_end),
-                    s_span: (s_start, s_end),
-                    r_span,
+                    pulses: args.pulses,
+                    steps: args.steps,
+                    rot: args.rot,
+                    p_span: args.p_span,
+                    s_span: args.s_span,
+                    r_span: args.r_span,
                 },
                 cur,
-                steps,
+                args.steps,
             )
         } else if cur < limit && bytes[cur] == b'*' {
             let k_start = cur + 1;
-            if k_start >= limit || !bytes[k_start].is_ascii_digit() {
-                return None;
-            }
-            let mut k_end = k_start;
-            let mut k_val = 0u32;
-            while k_end < limit && bytes[k_end].is_ascii_digit() {
-                k_val = k_val
-                    .checked_mul(10)?
-                    .checked_add(u32::from(bytes[k_end] - b'0'))?;
-                k_end += 1;
-            }
+            let (k_val, k_end) = parse_ascii_u32(bytes, k_start, limit)?;
             if !(1..=64).contains(&k_val) || (k_end < limit && bytes[k_end] != b' ') {
                 return None;
             }
@@ -6986,14 +6911,7 @@ fn flat_euclid_core(
         if word.contains(':') && item_len > 0 {
             return None;
         }
-        // Compute lcm(sub_ticks, item_sub).
-        let (mut a, mut b) = (sub_ticks, item_sub);
-        while b != 0 {
-            let r = a % b;
-            a = b;
-            b = r;
-        }
-        sub_ticks = (sub_ticks / a).checked_mul(item_sub)?;
+        sub_ticks = rhythm::lcm_u32(sub_ticks, item_sub)?;
         if sub_ticks > 256 {
             return None;
         }
@@ -7151,14 +7069,6 @@ fn flat_euclid_core(
             silence().with_steps(steps_meta)
         });
     }
-    let layer_values: std::sync::Arc<[Value]> = if seen_len == 1 {
-        rustel_core::arc_single_value(flat_atom_value(&src[seen_words[0].0..seen_words[0].1]))
-    } else {
-        seen_words[..seen_len]
-            .iter()
-            .map(|&(s, e)| flat_atom_value(&src[s..e]))
-            .collect()
-    };
     // SAFETY: `0..step_len` in `raw_steps` and `0..loc_lens[idx]` in `loc_buf[idx]` were initialized above.
     let raw_steps_init = unsafe {
         std::slice::from_raw_parts(raw_steps.as_ptr().cast::<(u16, u16, u16, u8)>(), step_len)
@@ -7172,28 +7082,15 @@ fn flat_euclid_core(
             )
         };
     }
-    if let Some(builder) = into {
-        if !builder.push_indexed_ticks_plain(
-            Fraction::ONE,
-            ticks_nz,
-            layer_values,
-            true,
-            raw_steps_init,
-            &loc_slices[..item_len],
-        ) {
-            return None;
-        }
-        return Some(silence());
-    }
-    let pattern = rustel_core::sequence_of_indexed_ticks_plain(
+    finish_euclid(
+        into,
         Fraction::ONE,
         ticks_nz,
-        layer_values,
-        true,
+        &seen_words[..seen_len],
         raw_steps_init,
         &loc_slices[..item_len],
-    )?;
-    Some(pattern.with_steps(steps_meta))
+        steps_meta,
+    )
 }
 
 /// Fast path for plain ASCII integer ranges (`a .. b`, e.g. `"0 .. 63"`),
@@ -7767,35 +7664,18 @@ fn flat_alt_of_groups(src: &str, offset: usize) -> Option<Pattern> {
     {
         return None;
     }
-    let gcd_u32 = |mut a: u32, mut b: u32| -> u32 {
-        while b != 0 {
-            let r = a % b;
-            a = b;
-            b = r;
-        }
-        a
-    };
-    let lcm_u32 = |a: u32, b: u32| -> Option<u32> { (a / gcd_u32(a, b)).checked_mul(b) };
+    let lcm_u32 = rhythm::lcm_u32;
     let parse_small_u8 = |start: usize,
                           end_limit: usize,
                           default_val: u8,
                           min_v: u8,
                           max_v: u8|
      -> Option<(u8, usize)> {
-        let mut cur = start;
-        let mut val = 0u16;
-        while cur < end_limit && bytes[cur].is_ascii_digit() {
-            val = val
-                .checked_mul(10)?
-                .checked_add(u16::from(bytes[cur] - b'0'))?;
-            cur += 1;
-        }
-        let n = if cur == start {
-            u16::from(default_val)
-        } else {
-            val
+        let (n, cur) = match parse_ascii_u32(bytes, start, end_limit) {
+            Some((v, end)) => (v, end),
+            None => (u32::from(default_val), start),
         };
-        if n < u16::from(min_v) || n > u16::from(max_v) {
+        if n < u32::from(min_v) || n > u32::from(max_v) {
             return None;
         }
         let next = score_whitespace_end(bytes, cur).min(end_limit);
