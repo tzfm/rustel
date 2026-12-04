@@ -3443,62 +3443,47 @@ impl MultiLayerCursor {
 struct MultiSortedScratch {
     cursors: [MultiLayerCursor; MULTI_MAX_K],
     tmpl_cursors: [MultiLayerCursor; MULTI_MAX_K],
-    base_spans: [TimeSpan; MULTI_MAX_STEPS],
-    base_wholes: [TimeSpan; MULTI_MAX_STEPS],
+    base_spans: Vec<TimeSpan>,
+    base_wholes: Vec<TimeSpan>,
     base_is_cut: [bool; MULTI_MAX_STEPS],
     base_pb_key: [f64; MULTI_MAX_STEPS],
     base_fast_vals: [MultiFastVal; MULTI_MAX_STEPS],
     base_val_slot: [u16; MULTI_MAX_STEPS],
     base_packed_locs: [PackedLocations; MULTI_MAX_STEPS],
     base_loc_spill: [u16; MULTI_MAX_STEPS],
-    template: [(TimeSpan, u16, u8); MULTI_MAX_SUPER_HAPS],
-    template_wholes: [(TimeSpan, bool); MULTI_MAX_SUPER_HAPS],
-    fast_tmpl: [(
+    template: Vec<(TimeSpan, u16, u8)>,
+    template_wholes: Vec<(TimeSpan, bool)>,
+    fast_tmpl: Vec<(
         i64,
         std::num::NonZeroU32,
         i64,
         std::num::NonZeroU32,
         u16,
         u8,
-    ); MULTI_MAX_SUPER_HAPS],
-    cut_tmpl: [MultiCutTmplEntry; MULTI_MAX_SUPER_HAPS],
+    )>,
+    cut_tmpl: Vec<MultiCutTmplEntry>,
 }
 
 impl MultiSortedScratch {
     fn new_boxed() -> Box<Self> {
-        let zero_ts = TimeSpan::new(Fraction::ZERO, Fraction::ZERO);
         let empty_packed = Locations::new()
             .as_packed_copy()
             .expect("empty locations are packed");
         Box::new(Self {
             cursors: [MultiLayerCursor::EMPTY; MULTI_MAX_K],
             tmpl_cursors: [MultiLayerCursor::EMPTY; MULTI_MAX_K],
-            base_spans: [zero_ts; MULTI_MAX_STEPS],
-            base_wholes: [zero_ts; MULTI_MAX_STEPS],
+            base_spans: Vec::new(),
+            base_wholes: Vec::new(),
             base_is_cut: [false; MULTI_MAX_STEPS],
             base_pb_key: [0.0; MULTI_MAX_STEPS],
             base_fast_vals: [MultiFastVal::StaticInt(0, 0); MULTI_MAX_STEPS],
             base_val_slot: [0; MULTI_MAX_STEPS],
             base_packed_locs: [empty_packed; MULTI_MAX_STEPS],
             base_loc_spill: [u16::MAX; MULTI_MAX_STEPS],
-            template: [(zero_ts, 0, 0); MULTI_MAX_SUPER_HAPS],
-            template_wholes: [(zero_ts, false); MULTI_MAX_SUPER_HAPS],
-            fast_tmpl: [(
-                0,
-                std::num::NonZeroU32::MIN,
-                0,
-                std::num::NonZeroU32::MIN,
-                0,
-                0,
-            ); MULTI_MAX_SUPER_HAPS],
-            cut_tmpl: [MultiCutTmplEntry::Whole {
-                bn: 0,
-                bd: std::num::NonZeroU32::MIN,
-                en: 0,
-                ed: std::num::NonZeroU32::MIN,
-                slot: 0,
-                layer_idx: 0,
-            }; MULTI_MAX_SUPER_HAPS],
+            template: Vec::new(),
+            template_wholes: Vec::new(),
+            fast_tmpl: Vec::new(),
+            cut_tmpl: Vec::new(),
         })
     }
 }
@@ -3795,8 +3780,8 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
         ped: std::num::NonZeroU16,
         track: u8,
     ) -> u32 {
-        let pb = u32::from(pbn) << (8 - pbd.get().trailing_zeros());
-        let pe = u32::from(pen) << (8 - ped.get().trailing_zeros());
+        let pb = u32::from(pbn) << (8 - pbd.trailing_zeros());
+        let pe = u32::from(pen) << (8 - ped.trailing_zeros());
         (pb << 13) | (pe << 4) | u32::from(track)
     }
     #[inline(always)]
@@ -5348,6 +5333,30 @@ fn query_multi_sorted_with_scratch(
         fast_tmpl,
         cut_tmpl,
     } = scratch;
+    let zero_ts = TimeSpan::new(Fraction::ZERO, Fraction::ZERO);
+    const ZERO_FAST_TMPL: (
+        i64,
+        std::num::NonZeroU32,
+        i64,
+        std::num::NonZeroU32,
+        u16,
+        u8,
+    ) = (
+        0,
+        std::num::NonZeroU32::MIN,
+        0,
+        std::num::NonZeroU32::MIN,
+        0,
+        0,
+    );
+    const ZERO_CUT_TMPL: CutTmplEntry = CutTmplEntry::Whole {
+        bn: 0,
+        bd: std::num::NonZeroU32::MIN,
+        en: 0,
+        ed: std::num::NonZeroU32::MIN,
+        slot: 0,
+        layer_idx: 0,
+    };
     type LayerCursor = MultiLayerCursor;
     let mut any_cuts = false;
     let mut layer_tables: [Option<&Arc<crate::value::Table>>; MAX_K] = [None; MAX_K];
@@ -5513,6 +5522,10 @@ fn query_multi_sorted_with_scratch(
                 if (unroll_q > 1 && total_len > 32) || base_cursor + total_len > MAX_STEPS {
                     return None;
                 }
+                let need_steps = base_cursor + total_len;
+                if base_spans.len() < need_steps {
+                    base_spans.resize(need_steps, zero_ts);
+                }
                 let mut cuts = if let Some(rare) = grid.rare {
                     rare.cuts().starting_at(fill_lo)
                 } else {
@@ -5521,6 +5534,9 @@ fn query_multi_sorted_with_scratch(
                 let layer_has_cuts = cuts.len() != 0;
                 if layer_has_cuts && unroll_q > 1 {
                     return None;
+                }
+                if (layer_has_cuts || single_partial) && base_wholes.len() < need_steps {
+                    base_wholes.resize(need_steps, zero_ts);
                 }
                 max_ticks = max_ticks.max(ticks_u32);
                 if !slice_steps
@@ -5594,7 +5610,9 @@ fn query_multi_sorted_with_scratch(
                     };
                     base_spans[dst] = ps;
                     base_pb_key[dst] = crate::hap::order_key(&ps.begin);
-                    base_wholes[dst] = orig_whole;
+                    if layer_has_cuts || single_partial {
+                        base_wholes[dst] = orig_whole;
+                    }
                     base_is_cut[dst] = is_cut;
                     if is_cut {
                         any_cuts = true;
@@ -5731,7 +5749,6 @@ fn query_multi_sorted_with_scratch(
                         let ps = TimeSpan::new(b, e);
                         base_spans[dst] = ps;
                         base_pb_key[dst] = crate::hap::order_key(&b);
-                        base_wholes[dst] = ps;
                         base_is_cut[dst] = false;
                         base_val_slot[dst] = src as u16;
                         base_packed_locs[dst] = base_packed_locs[src];
@@ -5810,7 +5827,11 @@ fn query_multi_sorted_with_scratch(
         });
         let init_slot = base_cursor + first_idx;
         let first_span = base_spans[init_slot];
-        let first_whole = base_wholes[init_slot];
+        let first_whole = if base_is_cut[init_slot] {
+            base_wholes[init_slot]
+        } else {
+            first_span
+        };
         cursors[active_k] = LayerCursor {
             layer_idx: layer_idx as u16,
             period_cycles: p_cycles,
@@ -5911,6 +5932,12 @@ fn query_multi_sorted_with_scratch(
             let mut tmpl_k = active_k;
             for c in &mut tmpl_cursors[..tmpl_k] {
                 c.end_turn = sp / c.period_cycles;
+            }
+            if template.len() < per_super {
+                template.resize(per_super, (zero_ts, 0, 0));
+            }
+            if any_cuts && template_wholes.len() < per_super {
+                template_wholes.resize(per_super, (zero_ts, false));
             }
             let mut tlen = 0usize;
             while tmpl_k > 0 {
@@ -6047,6 +6074,9 @@ fn query_multi_sorted_with_scratch(
                 let sp_i64 = sp as i64;
                 let start_i64 = start_super as i64;
                 let end_i64 = end_super as i64;
+                if fast_tmpl.len() < tlen {
+                    fast_tmpl.resize(tlen, ZERO_FAST_TMPL);
+                }
                 for (dst, &(bs, slot, layer_idx)) in
                     fast_tmpl[..tlen].iter_mut().zip(&template[..tlen])
                 {
@@ -6115,6 +6145,9 @@ fn query_multi_sorted_with_scratch(
                 let sp_i64 = sp as i64;
                 let start_i64 = start_super as i64;
                 let end_i64 = end_super as i64;
+                if fast_tmpl.len() < tlen {
+                    fast_tmpl.resize(tlen, ZERO_FAST_TMPL);
+                }
                 for (dst, &(bs, slot, layer_idx)) in
                     fast_tmpl[..tlen].iter_mut().zip(&template[..tlen])
                 {
@@ -6159,6 +6192,9 @@ fn query_multi_sorted_with_scratch(
                 let sp_i64 = sp as i64;
                 let start_i64 = start_super as i64;
                 let end_i64 = end_super as i64;
+                if fast_tmpl.len() < tlen {
+                    fast_tmpl.resize(tlen, ZERO_FAST_TMPL);
+                }
                 for (dst, &(bs, slot, layer_idx)) in
                     fast_tmpl[..tlen].iter_mut().zip(&template[..tlen])
                 {
@@ -6211,6 +6247,9 @@ fn query_multi_sorted_with_scratch(
                 let sp_i64 = sp as i64;
                 let start_i64 = start_super as i64;
                 let end_i64 = end_super as i64;
+                if cut_tmpl.len() < tlen {
+                    cut_tmpl.resize(tlen, ZERO_CUT_TMPL);
+                }
                 let mut cuts_fit = true;
                 for i in 0..tlen {
                     let (bs, slot, layer_idx) = template[i];
@@ -6424,6 +6463,9 @@ fn query_multi_sorted_with_scratch(
                 let sp_i64 = sp as i64;
                 let start_i64 = start_super as i64;
                 let end_i64 = end_super as i64;
+                if fast_tmpl.len() < tlen {
+                    fast_tmpl.resize(tlen, ZERO_FAST_TMPL);
+                }
                 for (dst, &(bs, slot, layer_idx)) in
                     fast_tmpl[..tlen].iter_mut().zip(&template[..tlen])
                 {
@@ -6622,11 +6664,14 @@ fn query_multi_sorted_with_scratch(
         && fast_kway
         && kway_in_bounds
         && active_k <= 8
-        && base_cursor <= fast_tmpl.len()
+        && base_cursor <= MAX_SUPER_HAPS
         && cursors[..active_k]
             .iter()
             .all(|c| i64::try_from(c.period_cycles).is_ok() && i64::try_from(c.end_turn).is_ok())
     {
+        if fast_tmpl.len() < base_cursor {
+            fast_tmpl.resize(base_cursor, ZERO_FAST_TMPL);
+        }
         for i in 0..base_cursor {
             let bs = base_spans[i];
             let bd = std::num::NonZeroU32::new(bs.begin.denom() as u32)
@@ -6851,7 +6896,7 @@ fn query_multi_sorted_with_scratch(
         && span_b.abs() <= (1i128 << 14)
         && span_e.abs() <= (1i128 << 14)
         && active_k <= 8
-        && base_cursor <= cut_tmpl.len()
+        && base_cursor <= MAX_SUPER_HAPS
         && cursors[..active_k].iter().all(|c| {
             let max_turn = c.start_turn.abs().max((c.end_turn - 1).abs());
             max_turn
@@ -6861,6 +6906,9 @@ fn query_multi_sorted_with_scratch(
                 && i64::try_from(c.end_turn).is_ok()
         })
     {
+        if cut_tmpl.len() < base_cursor {
+            cut_tmpl.resize(base_cursor, ZERO_CUT_TMPL);
+        }
         let mut cuts_fit = true;
         for i in 0..base_cursor {
             let bs = base_spans[i];

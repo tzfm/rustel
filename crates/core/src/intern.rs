@@ -54,16 +54,16 @@ pub fn is_tiny_graph_pattern(root: &Pattern) -> bool {
     is_tiny_graph(root.node_arc())
 }
 
-/// Stack-only check for tiny graphs (`<= 20` nodes) with nothing worthwhile to
+/// Stack-only check for tiny graphs (`<= 48` nodes) with nothing worthwhile to
 /// deduplicate, avoiding all hash-table allocations on small scores.
 fn is_tiny_graph(root: &NodeCell) -> bool {
-    const LIMIT: usize = 20;
-    let mut stack: [Option<&NodeCell>; 24] = [None; 24];
+    const LIMIT: usize = 48;
+    let mut stack: [Option<&NodeCell>; 64] = [None; 64];
     let mut top = 1usize;
     stack[0] = Some(root);
     let mut visited = 0usize;
     fn push<'a>(
-        stack: &mut [Option<&'a NodeCell>; 24],
+        stack: &mut [Option<&'a NodeCell>; 64],
         top: &mut usize,
         cell: &'a NodeCell,
     ) -> bool {

@@ -24,9 +24,6 @@ later version.
 //! musical result even where the string round-trip differs; the
 //! compatibility fixtures pin the observable results.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
 use crate::tonaljs_scales::SCALE_DICTIONARY;
 use crate::value::SharedStr;
 
@@ -617,18 +614,16 @@ pub fn note_transpose_defaulted(note_name: &str, interval_name: &str) -> Option<
 // The scale-name dictionary
 // ---------------------------------------------------------------------------
 
-fn scale_index() -> &'static HashMap<&'static str, usize> {
-    static INDEX: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut index = HashMap::new();
-        for (i, (name, aliases, _)) in SCALE_DICTIONARY.iter().enumerate() {
-            index.entry(*name).or_insert(i);
-            for alias in *aliases {
-                index.entry(*alias).or_insert(i);
-            }
-        }
-        index
-    })
+mod scale_index_table {
+    include!(concat!(env!("OUT_DIR"), "/scale_index_table.rs"));
+}
+
+#[inline]
+fn scale_lookup(name: &str) -> Option<usize> {
+    scale_index_table::SCALE_NAME_INDEX
+        .binary_search_by_key(&name, |&(k, _)| k)
+        .ok()
+        .map(|i| scale_index_table::SCALE_NAME_INDEX[i].1)
 }
 
 /// A resolved scale: tonic, intervals, tonic-transposed notes.
@@ -667,7 +662,7 @@ pub fn scale_tokenize(name: &str) -> (String, String) {
 /// Resolves a scale query; `None` for an unknown scale type.
 pub fn scale_get(src: &str) -> Option<ScaleProps> {
     let (tonic_name, type_name) = scale_tokenize(src);
-    let index = *scale_index().get(type_name.as_str())?;
+    let index = scale_lookup(type_name.as_str())?;
     let intervals = SCALE_DICTIONARY[index].2;
     let tonic = (!tonic_name.is_empty()).then_some(tonic_name);
     let notes = match &tonic {
@@ -882,10 +877,10 @@ fn lookup_scale_colon(scale_name: &str) -> Result<(Option<ParsedNote>, usize), S
                 };
             }
             let key = std::str::from_utf8(&buf[..raw.len()]).ok()?;
-            return scale_index().get(key).copied();
+            return scale_lookup(key);
         }
         let owned = raw.replace(':', " ").to_lowercase();
-        scale_index().get(owned.as_str()).copied()
+        scale_lookup(owned.as_str())
     };
     let sep = scale_name.find([' ', ':']);
     let found = match sep {

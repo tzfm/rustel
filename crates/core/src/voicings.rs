@@ -31,48 +31,70 @@ use std::sync::OnceLock;
 
 use crate::value::{OrderedMap, SharedStr, Value};
 
-const PINNED_DICTS: &str = include_str!("../assets/voicing-dicts.json");
 const PINNED_REGISTRY: &str = include_str!("../assets/voicing-registry.json");
 
-struct Dictionaries {
-    dicts: HashMap<String, HashMap<String, Vec<Vec<f64>>>>,
-    pinned_default: String,
+mod pinned_dicts {
+    include!(concat!(env!("OUT_DIR"), "/voicing_dicts_table.rs"));
 }
 
-fn dictionaries() -> &'static Dictionaries {
-    static DICTS: OnceLock<Dictionaries> = OnceLock::new();
-    DICTS.get_or_init(|| {
-        let parsed: serde_json::Value =
-            serde_json::from_str(PINNED_DICTS).expect("pinned voicing-dicts.json parses");
-        let mut dicts = HashMap::new();
-        for (name, dict) in parsed["dicts"].as_object().expect("dicts object") {
-            let mut symbols = HashMap::new();
-            for (symbol, voicings) in dict.as_object().expect("dict object") {
-                let voicings: Vec<Vec<f64>> = voicings
-                    .as_array()
-                    .expect("voicing list")
-                    .iter()
-                    .map(|voicing| {
-                        voicing
-                            .as_array()
-                            .expect("semitone list")
-                            .iter()
-                            .map(|step| step.as_f64().expect("semitone number"))
-                            .collect()
-                    })
-                    .collect();
-                symbols.insert(symbol.clone(), voicings);
-            }
-            dicts.insert(name.clone(), symbols);
+type StaticVoicingDict = &'static [(&'static str, &'static [&'static [f64]])];
+
+#[inline]
+fn pinned_dict(name: &str) -> Option<StaticVoicingDict> {
+    pinned_dicts::PINNED_VOICING_DICTS
+        .binary_search_by_key(&name, |&(k, _)| k)
+        .ok()
+        .map(|i| pinned_dicts::PINNED_VOICING_DICTS[i].1)
+}
+
+#[inline]
+fn static_dict_get(dict: StaticVoicingDict, symbol: &str) -> Option<&'static [&'static [f64]]> {
+    dict.binary_search_by_key(&symbol, |&(k, _)| k)
+        .ok()
+        .map(|i| dict[i].1)
+}
+
+enum DictRef<'a> {
+    Static(StaticVoicingDict),
+    Dynamic(&'a HashMap<String, Vec<Vec<f64>>>),
+}
+
+enum VoicingsSlice<'a> {
+    Static(&'static [&'static [f64]]),
+    Dynamic(&'a [Vec<f64>]),
+}
+
+impl<'a> VoicingsSlice<'a> {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Static(s) => s.len(),
+            Self::Dynamic(d) => d.len(),
         }
-        Dictionaries {
-            dicts,
-            pinned_default: parsed["default"]
-                .as_str()
-                .expect("default dict name")
-                .to_owned(),
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    fn get(&self, index: usize) -> &'a [f64] {
+        match self {
+            Self::Static(s) => s[index],
+            Self::Dynamic(d) => &d[index],
         }
-    })
+    }
+}
+
+impl<'a> DictRef<'a> {
+    #[inline]
+    fn get(&self, symbol: &str) -> Option<VoicingsSlice<'a>> {
+        match self {
+            Self::Static(dict) => static_dict_get(dict, symbol).map(VoicingsSlice::Static),
+            Self::Dynamic(map) => map.get(symbol).map(|v| VoicingsSlice::Dynamic(v)),
+        }
+    }
 }
 
 /// Whether a chord symbol resolves in a dictionary, the way `voicing()`
@@ -96,16 +118,16 @@ pub fn chord_notes(
         ));
     };
     let name = dictionary.map(str::to_owned).unwrap_or_else(|| {
-        crate::settings::default_voicings().unwrap_or_else(|| dictionaries().pinned_default.clone())
+        crate::settings::default_voicings()
+            .unwrap_or_else(|| pinned_dicts::PINNED_DEFAULT.to_owned())
     });
     let voicing = match crate::settings::user_voicing_dict(&name) {
         Some(dict) => dict.get(symbol).and_then(|shapes| shapes.first().cloned()),
-        None => dictionaries()
-            .dicts
-            .get(&name)
-            .ok_or_else(|| format!("unknown voicing dictionary \"{name}\""))?
-            .get(symbol)
-            .and_then(|shapes| shapes.first().cloned()),
+        None => {
+            let dict = pinned_dict(&name)
+                .ok_or_else(|| format!("unknown voicing dictionary \"{name}\""))?;
+            static_dict_get(dict, symbol).and_then(|shapes| shapes.first().map(|s| s.to_vec()))
+        }
     };
     let Some(voicing) = voicing else {
         return Err(format!("unknown chord \"{chord}\" in the {name} voicings"));
@@ -121,15 +143,16 @@ pub fn chord_lookup(chord: &str, dictionary: Option<&str>) -> Result<(), String>
         ));
     };
     let name = dictionary.map(str::to_owned).unwrap_or_else(|| {
-        crate::settings::default_voicings().unwrap_or_else(|| dictionaries().pinned_default.clone())
+        crate::settings::default_voicings()
+            .unwrap_or_else(|| pinned_dicts::PINNED_DEFAULT.to_owned())
     });
     let known = match crate::settings::user_voicing_dict(&name) {
         Some(dict) => dict.contains_key(symbol),
-        None => dictionaries()
-            .dicts
-            .get(&name)
-            .ok_or_else(|| format!("unknown voicing dictionary \"{name}\""))?
-            .contains_key(symbol),
+        None => {
+            let dict = pinned_dict(&name)
+                .ok_or_else(|| format!("unknown voicing dictionary \"{name}\""))?;
+            static_dict_get(dict, symbol).is_some()
+        }
     };
     if known {
         Ok(())
@@ -144,10 +167,9 @@ pub fn chord_symbol_in_any_dictionary(chord: &str) -> bool {
     let Some((_, symbol)) = tokenize_chord(chord) else {
         return false;
     };
-    dictionaries()
-        .dicts
-        .values()
-        .any(|dict| dict.contains_key(symbol))
+    pinned_dicts::PINNED_VOICING_DICTS
+        .iter()
+        .any(|&(_, dict)| static_dict_get(dict, symbol).is_some())
 }
 
 #[derive(Debug)]
@@ -228,7 +250,7 @@ pub fn reset_voicings() {
 /// Return the currently selected registry name or host-private dictionary key.
 #[doc(hidden)]
 pub fn selected_default_voicings() -> String {
-    crate::settings::default_voicings().unwrap_or_else(|| dictionaries().pinned_default.clone())
+    crate::settings::default_voicings().unwrap_or_else(|| pinned_dicts::PINNED_DEFAULT.to_owned())
 }
 
 #[doc(hidden)]
@@ -452,19 +474,19 @@ fn resolve_voicing<R>(map: &OrderedMap, emit: impl FnOnce(&[Value]) -> R) -> Opt
         }
         other => other,
     };
-    let dictionary: &HashMap<String, Vec<Vec<f64>>> = match selector {
+    let dictionary: DictRef<'_> = match selector {
         Some(Value::Str(name)) => {
             // A score's own `addVoicings` registration wins over a pinned
             // name, letting a user shadow a built-in.
             match crate::settings::user_voicing_dict(name) {
                 Some(dict) => {
                     user = dict;
-                    &user
+                    DictRef::Dynamic(&user)
                 }
                 // A name nothing registered is an error: silence would hide a
                 // misspelt `.dict()`.
-                None => match dictionaries().dicts.get(&**name) {
-                    Some(dict) => dict,
+                None => match pinned_dict(name) {
+                    Some(dict) => DictRef::Static(dict),
                     None => {
                         let missing = name.to_string();
                         crate::signal_query_error(move || {
@@ -477,7 +499,7 @@ fn resolve_voicing<R>(map: &OrderedMap, emit: impl FnOnce(&[Value]) -> R) -> Opt
         }
         Some(Value::Object(object)) => {
             custom = parse_custom_dictionary(object)?;
-            &custom
+            DictRef::Dynamic(&custom)
         }
         None | Some(Value::Undefined) => {
             if let Some(cell) = crate::settings::default_host_voicing_dict() {
@@ -485,21 +507,21 @@ fn resolve_voicing<R>(map: &OrderedMap, emit: impl FnOnce(&[Value]) -> R) -> Opt
                 live_guard = live_cell
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                live_guard.as_ref()?
+                DictRef::Dynamic(live_guard.as_ref()?)
             } else {
                 let name: &str = match crate::settings::default_voicings() {
                     Some(name) => {
                         default_name = name;
                         &default_name
                     }
-                    None => &dictionaries().pinned_default,
+                    None => pinned_dicts::PINNED_DEFAULT,
                 };
                 match crate::settings::user_voicing_dict(name) {
                     Some(dict) => {
                         user = dict;
-                        &user
+                        DictRef::Dynamic(&user)
                     }
-                    None => dictionaries().dicts.get(name)?,
+                    None => DictRef::Static(pinned_dict(name)?),
                 }
             }
         }
@@ -538,7 +560,7 @@ fn resolve_voicing<R>(map: &OrderedMap, emit: impl FnOnce(&[Value]) -> R) -> Opt
     if voicings.is_empty() {
         return None;
     }
-    let target_of = |voicing: &Vec<f64>| -> Option<f64> {
+    let target_of = |voicing: &[f64]| -> Option<f64> {
         if target_first {
             voicing.first().copied()
         } else {
@@ -549,8 +571,8 @@ fn resolve_voicing<R>(map: &OrderedMap, emit: impl FnOnce(&[Value]) -> R) -> Opt
     let mut min_distance: Option<f64> = None;
     let mut best_index = 0usize;
     let mut best_chroma_diff = 0.0f64;
-    for (index, voicing) in voicings.iter().enumerate() {
-        let target_step = target_of(voicing)?;
+    for index in 0..voicings.len() {
+        let target_step = target_of(voicings.get(index))?;
         let raw = (anchor_chroma - target_step - root_chroma as f64) * mult;
         let distance = crate::util::modulo_f64(raw, 12.0);
         if min_distance.is_none_or(|current| distance < current) {
@@ -573,7 +595,7 @@ fn resolve_voicing<R>(map: &OrderedMap, emit: impl FnOnce(&[Value]) -> R) -> Opt
         return None;
     }
     let selected_index = selected_index as usize;
-    let voicing = &voicings[selected_index];
+    let voicing = voicings.get(selected_index);
     let target_step = target_of(voicing)?;
     let selected_chroma_diff = if selected_index == best_index && !force_first {
         best_chroma_diff
@@ -1341,18 +1363,19 @@ fn voicing_hap(hap: &crate::Hap, out: &mut Vec<crate::Hap>) {
 /// Every chord symbol a dictionary knows, sorted by name.
 pub fn dictionary_symbols(dictionary: Option<&str>) -> Vec<String> {
     let name = dictionary.map(str::to_owned).unwrap_or_else(|| {
-        crate::settings::default_voicings().unwrap_or_else(|| dictionaries().pinned_default.clone())
+        crate::settings::default_voicings()
+            .unwrap_or_else(|| pinned_dicts::PINNED_DEFAULT.to_owned())
     });
-    let mut symbols: Vec<String> = match crate::settings::user_voicing_dict(&name) {
-        Some(dict) => dict.keys().cloned().collect(),
-        None => dictionaries()
-            .dicts
-            .get(&name)
-            .map(|dict| dict.keys().cloned().collect())
+    match crate::settings::user_voicing_dict(&name) {
+        Some(dict) => {
+            let mut symbols: Vec<String> = dict.keys().cloned().collect();
+            symbols.sort();
+            symbols
+        }
+        None => pinned_dict(&name)
+            .map(|dict| dict.iter().map(|&(k, _)| k.to_owned()).collect())
             .unwrap_or_default(),
-    };
-    symbols.sort();
-    symbols
+    }
 }
 
 // ---------------------------------------------------------------------------
