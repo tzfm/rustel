@@ -157,6 +157,24 @@ text. A session that plays the score and reads the screen looks like this:
 < screen {"cols":160,"rows":48,"text":...}
 ```
 
+For example, in Python:
+
+```python
+import socket, time
+
+conn = socket.create_connection(("127.0.0.1", 9247)).makefile("rw")
+
+def send(line):
+    conn.write(line + "\n")
+    conn.flush()
+    return conn.readline()
+
+send("auth check-token")
+send("key f5")
+time.sleep(1)
+print(send("screen"))
+```
+
 Wait a moment after `key f5`, so the screen shows playback. Send `key f8` to
 stop and `key ctrl-q` twice to quit. Compare the screen text with what you
 expect.
