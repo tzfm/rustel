@@ -4,40 +4,179 @@ use std::sync::{Arc, OnceLock};
 
 type Handle = *mut c_void;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetPlatform {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl TargetPlatform {
+    const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Candidate {
+    /// Explicit host override (`RUSTEL_CSOUND_LIBRARY`), a bare Unix SONAME,
+    /// or an absolute Unix framework/library path.
+    Direct(OsString),
+    /// Windows bare DLL name loaded with `LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+    /// | LOAD_LIBRARY_SEARCH_SYSTEM32` so the current directory is never searched.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    WindowsSystem(OsString),
+    /// Windows absolute DLL path loaded with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+    /// | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS` so sibling DLLs resolve without
+    /// falling back to the current working directory.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    WindowsAbsolute(OsString),
+}
+
+impl Candidate {
+    fn path(&self) -> &OsStr {
+        match self {
+            Self::Direct(path) | Self::WindowsSystem(path) | Self::WindowsAbsolute(path) => path,
+        }
+    }
+}
+
+fn is_posix_absolute(path: &OsStr) -> bool {
+    path.as_encoded_bytes().starts_with(b"/")
+}
+
+fn is_windows_absolute(path: &OsStr) -> bool {
+    let bytes = path.as_encoded_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || bytes.starts_with(b"\\\\")
+}
+
+fn split_windows_path(path_env: &OsStr) -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::split_paths(path_env).collect()
+    }
+    #[cfg(not(windows))]
+    {
+        path_env
+            .to_string_lossy()
+            .split(';')
+            .map(|entry| entry.trim_matches('"'))
+            .filter(|entry| !entry.is_empty())
+            .map(std::path::PathBuf::from)
+            .collect()
+    }
+}
+
 /// Where the host's Csound library is looked for, in order: the environment
-/// override, the plain names the system loader resolves, a framework the
-/// machine installed, and a framework under the home directory, which needs
-/// no admin install.
-fn library_paths(override_path: Option<OsString>, home: Option<OsString>) -> Vec<OsString> {
+/// override, then trusted system/install locations for the current OS.
+/// Never emits a relative path with a separator or searches the current
+/// working directory.
+fn library_candidates(
+    platform: TargetPlatform,
+    override_path: Option<OsString>,
+    home: Option<OsString>,
+    program_files: Option<OsString>,
+    path_env: Option<OsString>,
+) -> Vec<Candidate> {
     if let Some(path) = override_path {
-        return vec![path];
+        return vec![Candidate::Direct(path)];
     }
-    let mut paths: Vec<OsString> = [
-        "libcsound64.so.6.0",
-        "libcsound64.so",
-        "CsoundLib64.framework/CsoundLib64",
-        "/Library/Frameworks/CsoundLib64.framework/CsoundLib64",
-    ]
-    .into_iter()
-    .map(Into::into)
-    .collect();
-    if let Some(home) = home {
-        paths.push(
-            std::path::PathBuf::from(home)
-                .join("Library/Frameworks/CsoundLib64.framework/CsoundLib64")
-                .into(),
-        );
+    match platform {
+        TargetPlatform::Linux => vec![
+            Candidate::Direct("libcsound64.so.6.0".into()),
+            Candidate::Direct("libcsound64.so".into()),
+        ],
+        TargetPlatform::MacOs => {
+            let mut candidates = vec![Candidate::Direct(
+                "/Library/Frameworks/CsoundLib64.framework/CsoundLib64".into(),
+            )];
+            if let Some(home) = home
+                && is_posix_absolute(&home)
+            {
+                candidates.push(Candidate::Direct(
+                    std::path::PathBuf::from(home)
+                        .join("Library/Frameworks/CsoundLib64.framework/CsoundLib64")
+                        .into(),
+                ));
+            }
+            candidates.push(Candidate::Direct(
+                "/opt/homebrew/lib/libcsound64.dylib".into(),
+            ));
+            candidates.push(Candidate::Direct("/usr/local/lib/libcsound64.dylib".into()));
+            candidates
+        }
+        TargetPlatform::Windows => {
+            let mut candidates = Vec::new();
+            if let Some(program_files) = program_files
+                && is_windows_absolute(&program_files)
+            {
+                let bin = std::path::PathBuf::from(program_files)
+                    .join("Csound6_x64")
+                    .join("bin");
+                candidates.push(Candidate::WindowsAbsolute(bin.join("csound64.dll").into()));
+                candidates.push(Candidate::WindowsAbsolute(
+                    bin.join("libcsound64.dll").into(),
+                ));
+            }
+            if let Some(path_env) = path_env {
+                for dir in split_windows_path(&path_env) {
+                    if is_windows_absolute(dir.as_os_str()) {
+                        candidates
+                            .push(Candidate::WindowsAbsolute(dir.join("csound64.dll").into()));
+                        candidates.push(Candidate::WindowsAbsolute(
+                            dir.join("libcsound64.dll").into(),
+                        ));
+                    }
+                }
+            }
+            candidates.push(Candidate::WindowsSystem("csound64.dll".into()));
+            candidates.push(Candidate::WindowsSystem("libcsound64.dll".into()));
+            candidates
+        }
     }
-    for path in [
-        "/opt/homebrew/lib/libcsound64.dylib",
-        "/usr/local/lib/libcsound64.dylib",
-        "libcsound64.dylib",
-        "csound64.dll",
-        "libcsound64.dll",
-    ] {
-        paths.push(path.into());
+}
+
+unsafe fn open_candidate(candidate: &Candidate) -> Option<Library> {
+    match candidate {
+        Candidate::Direct(path) => unsafe { Library::new(path) }.ok(),
+        #[cfg(windows)]
+        Candidate::WindowsSystem(name) => {
+            // LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
+            const FLAGS: u32 = 0x0000_0200 | 0x0000_0800;
+            unsafe {
+                libloading::os::windows::Library::load_with_flags(name, FLAGS)
+                    .map(Library::from)
+                    .ok()
+            }
+        }
+        #[cfg(windows)]
+        Candidate::WindowsAbsolute(path) => {
+            if !std::path::Path::new(path).is_file() {
+                return None;
+            }
+            // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+            const FLAGS: u32 = 0x0000_0100 | 0x0000_1000;
+            unsafe {
+                libloading::os::windows::Library::load_with_flags(path, FLAGS)
+                    .map(Library::from)
+                    .ok()
+            }
+        }
+        #[cfg(not(windows))]
+        Candidate::WindowsSystem(path) | Candidate::WindowsAbsolute(path) => {
+            unsafe { Library::new(path) }.ok()
+        }
     }
-    paths
 }
 
 /// The plugin folder of the framework a library path sits inside. Csound
@@ -90,12 +229,18 @@ impl Api {
     fn open() -> Result<Arc<Self>, String> {
         // The library and its dependencies execute native code. Only the host
         // environment, never a score, supplies its search path.
-        let (path, library) = library_paths(
+        let (path, library) = library_candidates(
+            TargetPlatform::current(),
             std::env::var_os("RUSTEL_CSOUND_LIBRARY"),
             std::env::var_os("HOME"),
+            std::env::var_os("ProgramFiles"),
+            std::env::var_os("PATH"),
         )
         .iter()
-        .find_map(|path| unsafe { Library::new(path) }.ok().map(|library| (path.clone(), library)))
+        .find_map(|candidate| {
+            unsafe { open_candidate(candidate) }
+                .map(|library| (candidate.path().to_os_string(), library))
+        })
         .ok_or("Csound 6 is not available. Install double-precision Csound 6.18 or set RUSTEL_CSOUND_LIBRARY to its shared library")?;
         // All symbols below use the Csound 6 public C ABI. Check its version and
         // MYFLT width before passing a handle or reading sample memory.
@@ -309,32 +454,104 @@ mod tests {
 
     #[test]
     fn the_environment_override_is_the_only_path_looked_at() {
-        let paths = library_paths(Some("/somewhere/libcsound.dylib".into()), None);
-        assert_eq!(paths, ["/somewhere/libcsound.dylib"]);
+        let candidates = library_candidates(
+            TargetPlatform::current(),
+            Some("/somewhere/libcsound.dylib".into()),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            candidates,
+            [Candidate::Direct("/somewhere/libcsound.dylib".into())]
+        );
     }
 
     #[test]
     fn a_home_supplies_a_user_level_framework_after_the_system_one() {
         let home = "/test-home";
-        let with_home = library_paths(None, Some(home.into()));
-        let without_home = library_paths(None, None);
+        let with_home =
+            library_candidates(TargetPlatform::MacOs, None, Some(home.into()), None, None);
+        let without_home = library_candidates(TargetPlatform::MacOs, None, None, None, None);
         assert_eq!(with_home.len(), without_home.len() + 1);
         let at = with_home
             .iter()
-            .position(|path| path == "/Library/Frameworks/CsoundLib64.framework/CsoundLib64")
+            .position(|candidate| {
+                candidate.path() == "/Library/Frameworks/CsoundLib64.framework/CsoundLib64"
+            })
             .expect("the system framework");
-        // The engine joins the home with `PathBuf`, which spells the
-        // separators the local way - the expected path is built the same
-        // way, so the test says the same on every platform.
         assert_eq!(
-            std::path::Path::new(&with_home[at + 1]),
+            std::path::Path::new(with_home[at + 1].path()),
             std::path::PathBuf::from(home)
                 .join("Library/Frameworks/CsoundLib64.framework/CsoundLib64")
         );
         assert!(
             without_home
                 .iter()
-                .all(|path| !path.to_string_lossy().contains("test-home"))
+                .all(|candidate| !candidate.path().to_string_lossy().contains("test-home"))
+        );
+        let relative_home = library_candidates(
+            TargetPlatform::MacOs,
+            None,
+            Some("relative/home".into()),
+            None,
+            None,
+        );
+        assert_eq!(relative_home, without_home);
+    }
+
+    #[test]
+    fn default_candidates_never_search_the_current_working_directory() {
+        for candidate in library_candidates(TargetPlatform::Linux, None, None, None, None) {
+            let text = candidate.path().to_string_lossy();
+            assert!(
+                !text.contains('/') && !text.contains('\\'),
+                "Linux candidate must be a bare SONAME: {text}"
+            );
+        }
+        for candidate in library_candidates(
+            TargetPlatform::MacOs,
+            None,
+            Some("/Users/tester".into()),
+            None,
+            None,
+        ) {
+            assert!(
+                is_posix_absolute(candidate.path()),
+                "macOS candidate must be absolute: {:?}",
+                candidate.path()
+            );
+        }
+        let win_path = OsString::from(r"relative_dir;.;C:\Tools\Csound");
+        let win = library_candidates(
+            TargetPlatform::Windows,
+            None,
+            None,
+            Some(r"C:\Program Files".into()),
+            Some(win_path),
+        );
+        for candidate in &win {
+            match candidate {
+                Candidate::Direct(path) => panic!("unexpected direct Windows candidate: {path:?}"),
+                Candidate::WindowsAbsolute(path) => {
+                    assert!(is_windows_absolute(path), "must be absolute: {path:?}");
+                }
+                Candidate::WindowsSystem(name) => {
+                    let text = name.to_string_lossy();
+                    assert!(!text.contains('/') && !text.contains('\\'), "{text}");
+                }
+            }
+        }
+        assert!(
+            win.iter().any(|candidate| candidate
+                .path()
+                .to_string_lossy()
+                .contains(r"C:\Tools\Csound")),
+            "absolute Windows PATH entries must remain searchable: {win:?}"
+        );
+        assert!(
+            win.iter()
+                .all(|candidate| !candidate.path().to_string_lossy().contains("relative_dir"))
         );
     }
 

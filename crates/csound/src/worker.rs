@@ -654,11 +654,7 @@ impl State {
                 read.saturating_add(runway)
             };
             self.drain_commands(&mut cancelled);
-            let mut rendered = false;
-            while self.write < target {
-                self.step();
-                rendered = true;
-            }
+            let rendered = self.render_batch(target);
             // Csound reports a score it refuses while it performs, so the
             // messages of the batch just rendered end it.
             if rendered
@@ -678,6 +674,22 @@ impl State {
                 thread::sleep(Duration::from_micros(50));
             }
         }
+    }
+
+    /// Renders at most one callback block toward `target`, stopping immediately
+    /// if the insert is tearing down so a lagging worker never ignores stop,
+    /// cut, or reset signals while catching up.
+    fn render_batch(&mut self, target: u64) -> bool {
+        let batch_end = target.min(self.write.saturating_add(CALLBACK_BLOCK));
+        let mut rendered = false;
+        while self.write < batch_end {
+            if self.channel.stopping.load(Ordering::Acquire) {
+                return rendered;
+            }
+            self.step();
+            rendered = true;
+        }
+        rendered
     }
 
     fn drain_commands(&mut self, cancelled: &mut Vec<Cancellation>) {
@@ -1510,5 +1522,25 @@ mod tests {
             assert_eq!(channel.drain(), Some(Command::Score { id: 999, due: 512 }));
             assert_eq!(channel.drain(), None);
         }
+    }
+
+    #[test]
+    fn a_lagging_worker_caps_each_catchup_batch_and_obeys_stopping() {
+        let channel = Arc::new(Channel::new());
+        let mut state = State {
+            program: Program::without_orchestra(),
+            sample_rate: 48_000,
+            channel: Arc::clone(&channel),
+            engine: None,
+            pending: Vec::new(),
+            pending_bytes: 0,
+            write: 0,
+        };
+        assert!(state.render_batch(10_000_000));
+        assert_eq!(state.write, CALLBACK_BLOCK);
+
+        channel.stopping.store(true, Ordering::Release);
+        assert!(!state.render_batch(10_000_000));
+        assert_eq!(state.write, CALLBACK_BLOCK);
     }
 }
