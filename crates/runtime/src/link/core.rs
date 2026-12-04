@@ -69,7 +69,9 @@ impl Session {
     /// Take a timeline heard from the session, when it outranks the one
     /// held. Whether it was taken says if the tempo moved.
     pub fn adopt_timeline(&mut self, timeline: Timeline) -> bool {
-        if timeline.micros_per_beat < 1 || timeline.beat_origin <= self.timeline.beat_origin {
+        if !super::wire::valid_micros_per_beat(timeline.micros_per_beat)
+            || timeline.beat_origin <= self.timeline.beat_origin
+        {
             return false;
         }
         self.timeline = timeline;
@@ -102,7 +104,9 @@ impl Session {
     /// its clock.
     pub fn join(&mut self, session: &Session) {
         self.id = session.id;
-        self.timeline = session.timeline;
+        if super::wire::valid_micros_per_beat(session.timeline.micros_per_beat) {
+            self.timeline = session.timeline;
+        }
         self.start_stop = session.start_stop;
         self.host_offset = session.host_offset;
     }

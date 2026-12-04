@@ -62,6 +62,10 @@ const WAKE: Duration = Duration::from_millis(100);
 /// Upper bound on tracked peers and foreign session state maps so spoofed
 /// multicast traffic on the local network cannot grow memory unboundedly.
 const MAX_TRACKED_ENTRIES: usize = 256;
+/// Burst and steady refill cap for answering incoming measurement pings so an
+/// unauthenticated UDP flood cannot trigger unbounded Pong traffic.
+const PING_REPLY_BURST: u32 = 32;
+const PING_REPLY_REFILL_PER_SEC: u64 = 64;
 
 /// Insert into a bounded map, pruning stale entries and evicting the oldest
 /// key first when at capacity.
@@ -214,12 +218,28 @@ struct Peer {
 }
 
 impl Peer {
-    /// Where this peer answers a ping: the endpoint it advertised, else
+    /// Where this peer answers a ping: its advertised IPv4 endpoint when
+    /// well-formed and belonging to the same sender (or this machine), else
     /// the address its announcement came from.
-    fn measure_endpoint(&self) -> SocketAddr {
-        self.measure_v4
-            .map(|(octets, port)| SocketAddrV4::new(Ipv4Addr::from(octets), port).into())
-            .unwrap_or(self.addr)
+    fn measure_endpoint(&self, local_interfaces: &[Ipv4Addr]) -> SocketAddr {
+        if let Some((octets, port)) = self.measure_v4
+            && port != 0
+        {
+            let ip = Ipv4Addr::from(octets);
+            let valid_unicast = !ip.is_unspecified() && !ip.is_broadcast() && !ip.is_multicast();
+            let same_host = match self.addr {
+                SocketAddr::V4(sender) => {
+                    *sender.ip() == ip
+                        || (local_interfaces.contains(sender.ip())
+                            && local_interfaces.contains(&ip))
+                }
+                SocketAddr::V6(_) => false,
+            };
+            if valid_unicast && same_host {
+                return SocketAddrV4::new(ip, port).into();
+            }
+        }
+        self.addr
     }
 
     fn is_founder_of(&self, session_id: [u8; 8]) -> bool {
@@ -269,6 +289,9 @@ struct Actor {
     measure: Option<Measure>,
     next_alive: Instant,
     last_announce: Option<Instant>,
+    /// Token bucket throttling Pong replies to incoming measurement Pings.
+    ping_reply_tokens: u32,
+    ping_reply_refill_at: Instant,
     /// Set whenever the state changed, so the next announcement goes out
     /// at once instead of waiting for the second hand.
     announce_now: bool,
@@ -310,6 +333,8 @@ impl Actor {
             measure: None,
             next_alive: Instant::now(),
             last_announce: None,
+            ping_reply_tokens: PING_REPLY_BURST,
+            ping_reply_refill_at: Instant::now(),
             announce_now: true,
         }
     }
@@ -377,8 +402,8 @@ impl Actor {
             wire::DiscoveryOrState::Discovery(message) => {
                 self.hear_discovery(message, from, at);
             }
-            wire::DiscoveryOrState::State { message, payload } => match message.kind {
-                wire::StateKind::Ping => self.answer_ping(message, payload, from),
+            wire::DiscoveryOrState::State(message) => match message.kind {
+                wire::StateKind::Ping => self.answer_ping(message, from, at),
                 wire::StateKind::Pong => self.hear_pong(message, from, at),
             },
         }
@@ -409,13 +434,17 @@ impl Actor {
             |peer| peer.last_seen,
         )
         .is_none();
-        let adopted = state.session_id == self.session.id
-            && (state
+        let adopted = if state.session_id == self.session.id {
+            let timeline = state
                 .timeline
-                .is_some_and(|timeline| self.session.adopt_timeline(timeline))
-                || state
-                    .start_stop
-                    .is_some_and(|start_stop| self.session.observe_start_stop(start_stop)));
+                .is_some_and(|timeline| self.session.adopt_timeline(timeline));
+            let start_stop = state
+                .start_stop
+                .is_some_and(|start_stop| self.session.observe_start_stop(start_stop));
+            timeline || start_stop
+        } else {
+            false
+        };
         self.announce_now |= adopted;
         // The founder of the session stood in announcing it: the session
         // still has the clock its members measure against.
@@ -441,17 +470,31 @@ impl Actor {
     }
 
     /// Answer a ping with the session, this machine's ghost now, and the
-    /// ping's own times echoed back.
-    fn answer_ping(&mut self, _message: wire::StateMessage, payload: &[u8], from: SocketAddr) {
+    /// ping's own validated times echoed back.
+    fn answer_ping(&mut self, message: wire::StateMessage, from: SocketAddr, at: Instant) {
+        if from.port() == 0 || message.host_time.is_none_or(|time| time == 0) {
+            return;
+        }
+        let elapsed = at.saturating_duration_since(self.ping_reply_refill_at);
+        let added = ((elapsed.as_millis() as u64).saturating_mul(PING_REPLY_REFILL_PER_SEC) / 1000)
+            .min(u64::from(PING_REPLY_BURST)) as u32;
+        if added > 0 {
+            self.ping_reply_tokens = (self.ping_reply_tokens + added).min(PING_REPLY_BURST);
+            self.ping_reply_refill_at = at;
+        }
+        if self.ping_reply_tokens == 0 {
+            return;
+        }
+        self.ping_reply_tokens -= 1;
         let reply = wire::encode_state(
             &wire::StateMessage {
                 kind: wire::StateKind::Pong,
                 session_id: Some(self.session.id),
                 ghost_time: Some(self.ghost_now()),
-                host_time: None,
-                prev_ghost_time: None,
+                host_time: message.host_time,
+                prev_ghost_time: message.prev_ghost_time,
             },
-            payload,
+            &[],
         );
         if let Some(reply) = reply {
             let _ = self.measure_socket.send_to(&reply, from);
@@ -482,44 +525,48 @@ impl Actor {
             }
             return;
         }
+        let (Some(ghost_time), Some(host_time)) = (message.ghost_time, message.host_time) else {
+            return;
+        };
+        if ghost_time == 0 || host_time == 0 {
+            return;
+        }
         let host_now = host_micros(at);
         let decided = if let Some(measure) = self.measure.as_mut() {
-            if let (Some(ghost_time), Some(host_time)) = (message.ghost_time, message.host_time)
-                && ghost_time != 0
-                && host_time != 0
-            {
-                // Every operand but host_now is peer-supplied, so each
-                // step saturates: an absurd answer is a sample like any
-                // other, not an unwind.
-                // Both means are exact: a saturated add of two extremes
-                // halves to the wrong value, and the offset and the beat
-                // grid follow it.
+            // Every operand but host_now is peer-supplied, so each
+            // step saturates: an absurd answer is a sample like any
+            // other, not an unwind.
+            // Both means are exact: a saturated add of two extremes
+            // halves to the wrong value, and the offset and the beat
+            // grid follow it.
+            measure
+                .samples
+                .push(ghost_time.saturating_sub(core::mean(host_now, host_time)));
+            if let Some(prev_ghost) = message.prev_ghost_time.filter(|time| *time != 0) {
                 measure
                     .samples
-                    .push(ghost_time.saturating_sub(core::mean(host_now, host_time)));
-                if let Some(prev_ghost) = message.prev_ghost_time.filter(|time| *time != 0) {
-                    measure
-                        .samples
-                        .push(core::mean(ghost_time, prev_ghost).saturating_sub(host_time));
+                    .push(core::mean(ghost_time, prev_ghost).saturating_sub(host_time));
+            }
+            measure.samples.truncate(MEASURE_SAMPLES * 2);
+            let done = measure.samples.len() >= MEASURE_SAMPLES;
+            if !done {
+                measure.retries = 0;
+                measure.next_ping = at + RETRY_INTERVAL;
+                let ping = wire::encode_state(
+                    &wire::StateMessage {
+                        kind: wire::StateKind::Ping,
+                        session_id: None,
+                        ghost_time: None,
+                        host_time: Some(host_now),
+                        prev_ghost_time: Some(ghost_time),
+                    },
+                    &[],
+                );
+                if let Some(ping) = ping {
+                    let _ = self.measure_socket.send_to(&ping, measure.endpoint);
                 }
-                measure.samples.truncate(MEASURE_SAMPLES * 2);
             }
-            measure.retries = 0;
-            measure.next_ping = at + RETRY_INTERVAL;
-            let ping = wire::encode_state(
-                &wire::StateMessage {
-                    kind: wire::StateKind::Ping,
-                    session_id: None,
-                    ghost_time: None,
-                    host_time: Some(host_now),
-                    prev_ghost_time: message.ghost_time,
-                },
-                &[],
-            );
-            if let Some(ping) = ping {
-                let _ = self.measure_socket.send_to(&ping, measure.endpoint);
-            }
-            measure.samples.len() >= MEASURE_SAMPLES
+            done
         } else {
             return;
         };
@@ -546,6 +593,7 @@ impl Actor {
                     .peers
                     .get(&peer_id)
                     .and_then(|peer| peer.timeline)
+                    .filter(|timeline| wire::valid_micros_per_beat(timeline.micros_per_beat))
                     .unwrap_or(self.session.timeline),
                 start_stop: self
                     .peers
@@ -669,6 +717,7 @@ impl Actor {
         if self.measure.is_some() {
             return;
         }
+        let local_interfaces = machine_interfaces();
         let mut ours = None;
         let mut other = None;
         for (id, peer) in &self.peers {
@@ -680,7 +729,11 @@ impl Actor {
                     now.saturating_duration_since(measured) < REMEASURE_AFTER
                 });
                 if !measured_lately {
-                    ours = Some((*id, peer.session_id, peer.measure_endpoint()));
+                    ours = Some((
+                        *id,
+                        peer.session_id,
+                        peer.measure_endpoint(&local_interfaces),
+                    ));
                     break;
                 }
                 continue;
@@ -694,7 +747,11 @@ impl Actor {
                 .get(&peer.session_id)
                 .is_some_and(|until| now < *until);
             if !declined_lately && !silent_lately {
-                other = other.or(Some((*id, peer.session_id, peer.measure_endpoint())));
+                other = other.or(Some((
+                    *id,
+                    peer.session_id,
+                    peer.measure_endpoint(&local_interfaces),
+                )));
             }
         }
         let Some((peer, session_id, endpoint)) = ours.or(other) else {
@@ -704,7 +761,7 @@ impl Actor {
         self.measure = Some(Measure {
             peer,
             session_id,
-            endpoint: same_machine_endpoint(endpoint, &machine_interfaces()),
+            endpoint: same_machine_endpoint(endpoint, &local_interfaces),
             samples: Vec::new(),
             retries: 0,
             next_ping: now,
@@ -1276,5 +1333,128 @@ mod tests {
             "the member stands as founder"
         );
         assert_eq!(actor.session.timeline, timeline, "the grid does not move");
+    }
+
+    #[test]
+    fn peer_tempo_out_of_range_is_rejected_and_simultaneous_start_stop_is_adopted() {
+        let mut actor = actor();
+        let initial_timeline = actor.session.timeline;
+        let now = Instant::now();
+        let from = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 20808).into();
+
+        // Out-of-range tempos (1 us/beat = 60M BPM, 0, i64::MAX) are rejected.
+        for bad_micros in [0, 1, 10_000, 10_000_000, i64::MAX] {
+            let bad_timeline = wire::Timeline {
+                micros_per_beat: bad_micros,
+                beat_origin: initial_timeline.beat_origin + 10_000_000,
+                time_origin: 0,
+            };
+            assert!(!actor.session.adopt_timeline(bad_timeline));
+            let mut foreign = found_session(random_id(), 120.0, 0.0);
+            foreign.timeline = bad_timeline;
+            let mut joined = actor.session;
+            joined.join(&foreign);
+            assert_eq!(joined.timeline, initial_timeline);
+        }
+
+        // A valid timeline update paired with a newer start/stop adopts BOTH.
+        let newer_timeline = wire::Timeline {
+            micros_per_beat: wire::micros_per_beat(140.0),
+            beat_origin: initial_timeline.beat_origin + 1_000_000,
+            time_origin: 0,
+        };
+        let newer_start_stop = wire::StartStop {
+            playing: true,
+            beat: 4_000_000,
+            timestamp: actor.session.start_stop.timestamp + 100,
+        };
+        actor.hear_discovery(
+            wire::Discovery {
+                kind: wire::DiscoveryKind::Alive,
+                ttl: 1,
+                state: wire::PeerState {
+                    node_id: random_id(),
+                    session_id: actor.session.id,
+                    timeline: Some(newer_timeline),
+                    start_stop: Some(newer_start_stop),
+                    measure_v4: None,
+                },
+            },
+            from,
+            now,
+        );
+        assert_eq!(actor.session.timeline, newer_timeline);
+        assert_eq!(actor.session.start_stop, newer_start_stop);
+    }
+
+    #[test]
+    fn malformed_pongs_do_not_reset_retries_and_measure_endpoint_rejects_redirection() {
+        let mut actor = actor();
+        let founder = random_id();
+        actor.session.id = founder;
+        let peer_sock: SocketAddr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 41234).into();
+        let local_ifaces = vec![Ipv4Addr::LOCALHOST, Ipv4Addr::new(192, 168, 1, 5)];
+
+        // Off-host, broadcast, multicast, unspecified, and port-0 endpoints fall back to sender.
+        for bad in [
+            ([10, 0, 0, 99], 41000),
+            ([255, 255, 255, 255], 41000),
+            ([224, 76, 78, 75], 41000),
+            ([0, 0, 0, 0], 41000),
+            ([127, 0, 0, 1], 0),
+        ] {
+            let peer = Peer {
+                addr: peer_sock,
+                session_id: founder,
+                timeline: None,
+                start_stop: None,
+                measure_v4: Some(bad),
+                last_seen: Instant::now(),
+            };
+            assert_eq!(peer.measure_endpoint(&local_ifaces), peer_sock);
+        }
+        // Same-machine LAN advertisement from a loopback sender is accepted.
+        let same_host_peer = Peer {
+            addr: peer_sock,
+            session_id: founder,
+            timeline: None,
+            start_stop: None,
+            measure_v4: Some(([192, 168, 1, 5], 41000)),
+            last_seen: Instant::now(),
+        };
+        assert_eq!(
+            same_host_peer.measure_endpoint(&local_ifaces),
+            SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 5), 41000).into()
+        );
+
+        // A pong missing/zeroing timestamps must not reset retries or keep looping.
+        actor.peers.insert(
+            founder,
+            Peer {
+                addr: peer_sock,
+                session_id: founder,
+                timeline: None,
+                start_stop: None,
+                measure_v4: None,
+                last_seen: Instant::now(),
+            },
+        );
+        let now = Instant::now();
+        actor.maintain_target(now);
+        let endpoint = actor.measure.as_ref().expect("measure").endpoint;
+        actor.measure.as_mut().unwrap().retries = 3;
+        actor.hear_pong(
+            wire::StateMessage {
+                kind: wire::StateKind::Pong,
+                session_id: Some(founder),
+                ghost_time: Some(0),
+                host_time: Some(0),
+                prev_ghost_time: None,
+            },
+            endpoint,
+            now,
+        );
+        assert_eq!(actor.measure.as_ref().unwrap().retries, 3);
+        assert!(actor.measure.as_ref().unwrap().samples.is_empty());
     }
 }

@@ -77,6 +77,11 @@ pub fn bpm(micros_per_beat: i64) -> f64 {
 pub const MIN_BPM: f64 = 20.0;
 pub const MAX_BPM: f64 = 999.0;
 
+/// Whether a peer-supplied tempo lies inside `[MIN_BPM, MAX_BPM]`.
+pub fn valid_micros_per_beat(micros: i64) -> bool {
+    (micros_per_beat(MAX_BPM)..=micros_per_beat(MIN_BPM)).contains(&micros)
+}
+
 /// Whether the transport runs, and when that was decided.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StartStop {
@@ -282,7 +287,7 @@ pub fn encode_state(message: &StateMessage, echoed_ping_payload: &[u8]) -> Optio
 /// full peer state. State messages carry only what a ping or pong needs.
 /// A kind byte the protocol does not name decodes to `None`, as a
 /// foreign datagram does.
-pub fn decode<'a>(datagram: &'a [u8]) -> Option<DiscoveryOrState<'a>> {
+pub fn decode(datagram: &[u8]) -> Option<DiscoveryOrState> {
     let (header, rest) = datagram.split_first_chunk::<8>()?;
     if *header == DISCOVERY_HEADER {
         let (kind, rest) = rest.split_first_chunk::<1>()?;
@@ -351,20 +356,16 @@ pub fn decode<'a>(datagram: &'a [u8]) -> Option<DiscoveryOrState<'a>> {
             }
             _ => {}
         });
-        return Some(DiscoveryOrState::State { message, payload });
+        return Some(DiscoveryOrState::State(message));
     }
     None
 }
 
 /// A decoded datagram, already sorted by protocol.
 #[derive(Clone, Copy, Debug)]
-pub enum DiscoveryOrState<'a> {
+pub enum DiscoveryOrState {
     Discovery(Discovery),
-    State {
-        message: StateMessage,
-        /// The payload after the header, echoed into a pong verbatim.
-        payload: &'a [u8],
-    },
+    State(StateMessage),
 }
 
 #[cfg(test)]
@@ -449,7 +450,7 @@ mod tests {
         )
         .unwrap();
         assert!(bytes.ends_with(&ping_payload));
-        let DiscoveryOrState::State { message, payload } = decode(&bytes).unwrap() else {
+        let DiscoveryOrState::State(message) = decode(&bytes).unwrap() else {
             panic!("not a state message");
         };
         assert_eq!(message.kind, StateKind::Pong);
@@ -457,9 +458,6 @@ mod tests {
         assert_eq!(message.ghost_time, Some(333_333_333));
         assert_eq!(message.host_time, Some(111_111_111));
         assert_eq!(message.prev_ghost_time, Some(222_222_222));
-        // The payload carries the pong's own entries and then the ping's,
-        // which is what a pong echoes back verbatim.
-        assert!(payload.ends_with(&ping_payload));
     }
 
     #[test]
@@ -518,7 +516,7 @@ mod tests {
             };
             let bytes = encode_state(&message, &[]).unwrap();
             assert_eq!(bytes[8], byte, "{kind:?}");
-            let DiscoveryOrState::State { message: back, .. } = decode(&bytes).unwrap() else {
+            let DiscoveryOrState::State(back) = decode(&bytes).unwrap() else {
                 panic!("not a state message");
             };
             assert_eq!(back.kind, kind);
