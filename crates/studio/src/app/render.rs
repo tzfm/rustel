@@ -1151,6 +1151,7 @@ impl App {
                         .flatten(),
                     timeline_focus: index == self.focused && self.focus == Focus::Timeline,
                     line_numbers: self.ui_settings.line_numbers,
+                    language: scene.language(),
                 })
             })
             .collect::<Vec<_>>()

@@ -24,6 +24,8 @@ mod mondo;
 pub(crate) mod native_surface;
 mod repl;
 mod slider;
+#[cfg(feature = "supercollider")]
+mod supercollider;
 mod surface;
 mod tidal;
 mod unsupported;
@@ -99,6 +101,16 @@ pub fn reference_entries() -> impl Iterator<Item = &'static rustel_core::referen
         .chain(surface::REFERENCE_ENTRIES.iter())
         .chain(tidal::REFERENCE_ENTRIES.iter())
         .chain(mondo::REFERENCE_ENTRIES.iter())
+        .chain({
+            #[cfg(feature = "supercollider")]
+            {
+                supercollider::SCORE_ENTRY_REFERENCES.iter()
+            }
+            #[cfg(not(feature = "supercollider"))]
+            {
+                [].iter()
+            }
+        })
         .chain(websocket::REFERENCE_ENTRIES.iter())
         .chain(compat::REFERENCE_ENTRIES.iter())
         .chain(compat::PATTERN_REFERENCE_ENTRIES.iter())
@@ -116,6 +128,13 @@ pub fn kabelsalat_reference_entries()
 pub fn hydra_reference_entries()
 -> impl Iterator<Item = &'static rustel_core::reference::ReferenceEntry> {
     hydra::reference_entries()
+}
+
+/// SuperCollider-scoped reference entries for `.scd` scenes.
+#[cfg(feature = "supercollider")]
+pub fn supercollider_reference_entries()
+-> impl Iterator<Item = &'static rustel_core::reference::ReferenceEntry> {
+    supercollider::reference_entries()
 }
 
 fn install_logger<'js>(
@@ -187,6 +206,8 @@ impl JsRuntime {
             csound::install(self, &ctx, &surface.globals)?;
             tidal::install(&ctx, &surface.globals)?;
             mondo::install(&ctx, &surface.globals)?;
+            #[cfg(feature = "supercollider")]
+            supercollider::install(&ctx, &surface.globals)?;
             websocket::install(self, &ctx, &surface.globals)?;
             core_utils::install(&ctx, &surface.globals)?;
             unsupported::install(self, &ctx, &surface.globals)?;

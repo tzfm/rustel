@@ -132,6 +132,8 @@ impl Comments {
             Language::Mondo => (&["//"], false),
             Language::Tidal => (&["--"], false),
             Language::Mini => (&[], false),
+            #[cfg(feature = "supercollider")]
+            Language::SuperCollider => (&["//"], true),
         };
         Self { lines, blocks }
     }

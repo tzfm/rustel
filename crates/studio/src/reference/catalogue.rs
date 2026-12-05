@@ -21,7 +21,8 @@ impl From<&rustel_core::reference::ReferenceEntry> for Entry {
                     r#type: param.r#type.to_owned(),
                     description: param.description.to_owned(),
                     choices: (!entry.tags.contains(&"kabelsalat")
-                        && entry.tags.first() != Some(&"hydra"))
+                        && entry.tags.first() != Some(&"hydra")
+                        && entry.tags.first() != Some(&"supercollider"))
                     .then(|| rustel_core::reference::reference_choices(entry.name, param.name))
                     .flatten()
                     .map(|set| {
@@ -68,6 +69,7 @@ impl Entry {
             && !self.is_vocabulary()
             && (self.tags.iter().any(|tag| tag == "kabelsalat")
                 || self.is_hydra()
+                || self.is_supercollider()
                 || !rustel_runtime::lint::global_values().contains(self.name.as_str()))
     }
 
@@ -76,6 +78,11 @@ impl Entry {
     /// too, but they are pattern calls filed under `rustel`.
     pub fn is_hydra(&self) -> bool {
         self.heading() == "hydra"
+    }
+
+    /// Whether this entry documents a SuperCollider UGen, SynthDef, or pattern.
+    pub fn is_supercollider(&self) -> bool {
+        self.heading() == "supercollider"
     }
 
     /// The signature line: `lpf(frequency)` plus its other names.
@@ -221,7 +228,22 @@ impl Reference {
         }
         #[cfg(feature = "hydra")]
         reference.ingest_hydra();
+        #[cfg(feature = "supercollider")]
+        reference.ingest_supercollider();
         reference
+    }
+
+    #[cfg(feature = "supercollider")]
+    fn ingest_supercollider(&mut self) {
+        for documented in rustel_jsruntime::supercollider_reference_entries() {
+            let mut entry = Entry::from(documented);
+            entry.origin.clear();
+            let index = self.entries.len();
+            for name in std::iter::once(&entry.name).chain(&entry.synonyms) {
+                self.by_supercollider_name.insert(name.clone(), index);
+            }
+            self.entries.push(entry);
+        }
     }
 
     /// The Hydra namespace. A global is written first in a statement or an
@@ -462,7 +484,10 @@ impl Reference {
     pub fn len_in(&self, scope: ReferenceScope) -> usize {
         self.entries
             .iter()
-            .filter(|entry| entry.is_hydra() == scope.is_hydra())
+            .filter(|entry| {
+                entry.is_hydra() == scope.is_hydra()
+                    && entry.is_supercollider() == scope.is_supercollider()
+            })
             .count()
     }
 
@@ -472,7 +497,9 @@ impl Reference {
         self.entries
             .iter()
             .filter(|entry| {
-                entry.is_hydra() == scope.is_hydra() && !self.offers(entry, &TagFilter::default())
+                entry.is_hydra() == scope.is_hydra()
+                    && entry.is_supercollider() == scope.is_supercollider()
+                    && !self.offers(entry, &TagFilter::default())
             })
             .count()
     }
@@ -551,6 +578,8 @@ impl Reference {
                 .get(word)
                 .or_else(|| self.by_hydra_name.get(word))
                 .copied(),
+            #[cfg(feature = "supercollider")]
+            ReferenceScope::SuperCollider => self.by_supercollider_name.get(word).copied(),
         }
     }
 
@@ -590,6 +619,10 @@ impl Reference {
     /// the names that ARE the spelling - a chord symbol like `+`, `-` or
     /// `^7` - so the catalogues check against the exact word.
     pub fn documents(&self, name: &str) -> bool {
+        #[cfg(feature = "supercollider")]
+        if self.by_supercollider_name.contains_key(name) {
+            return true;
+        }
         self.by_name.contains_key(name)
             || self.by_kabel_name.contains_key(name)
             || self.by_hydra_name.contains_key(name)
@@ -669,7 +702,9 @@ impl Reference {
             .filter(|(index, entry)| {
                 // Hydra names stay in Hydra code, even for an explicit tag:
                 // `osc` and `shape` mean something else in a pattern.
-                if entry.is_hydra() != scope.is_hydra() {
+                if entry.is_hydra() != scope.is_hydra()
+                    || entry.is_supercollider() != scope.is_supercollider()
+                {
                     return false;
                 }
                 if filter.name.is_some() || scope.is_browser() {
@@ -695,6 +730,8 @@ impl Reference {
                     }
                     ReferenceScope::Pattern => !graph,
                     ReferenceScope::All | ReferenceScope::HydraAll => true,
+                    #[cfg(feature = "supercollider")]
+                    ReferenceScope::SuperCollider => true,
                 }
             })
             // An underscore asks for an inline/underscored callable, not a

@@ -653,6 +653,7 @@ impl<'a> PaneView<'a> {
             locate_flash: None,
             timeline_focus: false,
             line_numbers: true,
+            language: rustel_runtime::Language::Strudel,
         }
     }
 }
@@ -760,6 +761,8 @@ pub struct PaneView<'a> {
     pub timeline_focus: bool,
     /// The line numbers down the left edge.
     pub line_numbers: bool,
+    /// Score language for syntax highlighting.
+    pub language: rustel_runtime::Language,
     /// This pane shows a prebake rather than a scene.
     pub prebake: Option<PrebakeScope>,
     /// This pane shows a tape opened to replay: its timeline goes over the
@@ -1200,6 +1203,7 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
                 editor: pane.editor,
                 map: pane.map,
                 line_numbers: pane.line_numbers,
+                language: pane.language,
                 visual: view.visual,
                 decorations: pane.decorations,
                 theme,
@@ -2125,6 +2129,7 @@ mod tests {
                 editor: &editor,
                 map: &map,
                 line_numbers: false,
+                language: rustel_runtime::Language::Strudel,
                 visual: &VisualState::default(),
                 decorations: Decorations {
                     active,

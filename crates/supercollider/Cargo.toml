@@ -1,0 +1,15 @@
+[package]
+name = "rustel-supercollider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+description = "Native SuperCollider (sclang) frontend, UGen graph compiler, and reference catalogue"
+
+[dependencies]
+rustel-core = { path = "../core" }
+
+[lints]
+workspace = true

@@ -69,7 +69,19 @@ pub use surface_writes::{SurfaceWrites, surface_writes};
 pub use tidal::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
 
 /// Built-in tagged-template notation languages handled natively by Rustel.
+#[cfg(not(feature = "supercollider"))]
 pub const BUILTIN_LANGUAGES: &[&str] = &["tidal", "mondo", "mondolang", "mondi"];
+
+/// Built-in tagged-template notation languages handled natively by Rustel.
+#[cfg(feature = "supercollider")]
+pub const BUILTIN_LANGUAGES: &[&str] = &[
+    "tidal",
+    "mondo",
+    "mondolang",
+    "mondi",
+    "supercollider",
+    "sclang",
+];
 
 /// Owned list of [`BUILTIN_LANGUAGES`] for [`TranspileOptions::registered_languages`].
 pub fn builtin_languages() -> Vec<String> {
@@ -3472,8 +3484,32 @@ impl WholeScoreReader {
                 marks_leaves: true,
                 leaves: tidal::tidal_mini_locations,
             }),
+            #[cfg(feature = "supercollider")]
+            Language::SuperCollider => Some(Self {
+                open: "supercollider(",
+                close: ")",
+                marks_leaves: true,
+                leaves: supercollider_locations,
+            }),
         }
     }
+}
+
+#[cfg(feature = "supercollider")]
+fn supercollider_locations(source: &str, base_offset: usize) -> Vec<(usize, usize)> {
+    let Ok(compiled) = rustel_supercollider::compile(source) else {
+        return Vec::new();
+    };
+    compiled
+        .source_spans
+        .into_iter()
+        .map(|(start, end)| {
+            (
+                base_offset.saturating_add(start),
+                base_offset.saturating_add(end),
+            )
+        })
+        .collect()
 }
 
 /// A score lowered to the call that reads it, with the score's line count,

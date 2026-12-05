@@ -13,7 +13,7 @@ description = "The rustel command: play, render, query and check scores, and ope
 # `studio` adds the rustel-studio crate, and `remote-control` and `themes`
 # forward to the studio only. Every other feature forwards to the runtime
 # feature of the same name, and to the studio's when it has one.
-default = ["mp3-export", "extensions", "opus", "osc", "mqtt", "serial", "hydra", "video", "studio", "gamepad", "remote-control", "vst", "themes"]
+default = ["mp3-export", "extensions", "opus", "osc", "mqtt", "serial", "hydra", "video", "studio", "gamepad", "remote-control", "vst", "themes", "supercollider"]
 mp3-export = ["rustel-runtime/mp3-export"]
 extensions = ["rustel-runtime/extensions", "rustel-studio?/extensions"]
 opus = ["rustel-runtime/opus"]
@@ -27,6 +27,7 @@ hydra = ["dep:rustel-hydra", "rustel-runtime/hydra", "rustel-studio?/hydra"]
 themes = ["rustel-studio?/themes"]
 video = ["rustel-runtime/video", "rustel-studio?/video"]
 vst = ["rustel-runtime/vst", "rustel-studio?/vst"]
+supercollider = ["rustel-runtime/supercollider", "rustel-studio?/supercollider"]
 remote-control = ["rustel-studio?/remote-control"]
 # The studio plays live and lists MIDI ports, so the command's own device and
 # MIDI code is compiled with it.

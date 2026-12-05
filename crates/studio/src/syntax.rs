@@ -96,6 +96,119 @@ pub fn classify<'a>(clusters: impl IntoIterator<Item = &'a str>) -> Vec<Token> {
     classify_from(Lexer::default(), clusters)
 }
 
+/// Classify a whole line for a specific score language.
+pub fn classify_for_language<'a>(
+    language: rustel_runtime::Language,
+    clusters: impl IntoIterator<Item = &'a str>,
+) -> Vec<Token> {
+    classify_from_for_language(language, Lexer::default(), clusters)
+}
+
+/// Classify a line slice for a specific score language from a primed lexer.
+pub fn classify_from_for_language<'a>(
+    language: rustel_runtime::Language,
+    lexer: Lexer,
+    clusters: impl IntoIterator<Item = &'a str>,
+) -> Vec<Token> {
+    #[cfg(feature = "supercollider")]
+    if language == rustel_runtime::Language::SuperCollider {
+        return classify_supercollider(lexer, clusters);
+    }
+    let _ = language;
+    classify_from(lexer, clusters)
+}
+
+#[cfg(feature = "supercollider")]
+fn classify_supercollider<'a>(
+    mut lexer: Lexer,
+    clusters: impl IntoIterator<Item = &'a str>,
+) -> Vec<Token> {
+    let clusters: Vec<&str> = clusters.into_iter().collect();
+    let mut tokens: Vec<Token> = (0..clusters.len())
+        .map(|index| lexer.next(clusters[index], clusters.get(index + 1).copied()))
+        .collect();
+
+    let is_word = |cluster: &str| {
+        cluster
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+
+    let mut start = 0usize;
+    while start < clusters.len() {
+        // Symbol literal: `\acid`, `\midinote`, `\instrument`
+        if clusters[start] == "\\"
+            && !matches!(tokens[start], Token::Comment | Token::String)
+            && start + 1 < clusters.len()
+            && tokens[start + 1] == Token::Text
+            && is_word(clusters[start + 1])
+        {
+            let mut end = start + 1;
+            while end < clusters.len()
+                && matches!(tokens[end], Token::Text | Token::Number)
+                && is_word(clusters[end])
+            {
+                end += 1;
+            }
+            tokens[start..end].fill(Token::String);
+            start = end;
+            continue;
+        }
+
+        // Environment variable: `~lead`, `~bus`
+        if clusters[start] == "~"
+            && !matches!(tokens[start], Token::Comment | Token::String)
+            && start + 1 < clusters.len()
+            && tokens[start + 1] == Token::Text
+            && is_word(clusters[start + 1])
+        {
+            let mut end = start + 1;
+            while end < clusters.len()
+                && matches!(tokens[end], Token::Text | Token::Number)
+                && is_word(clusters[end])
+            {
+                end += 1;
+            }
+            tokens[start..end].fill(Token::Keyword);
+            start = end;
+            continue;
+        }
+
+        if tokens[start] != Token::Text || !is_word(clusters[start]) {
+            start += 1;
+            continue;
+        }
+
+        let mut end = start;
+        while end < clusters.len()
+            && matches!(tokens[end], Token::Text | Token::Number)
+            && is_word(clusters[end])
+        {
+            end += 1;
+        }
+        let word: String = clusters[start..end].concat();
+        let after_dot = start > 0 && clusters[start - 1] == ".";
+        let called = clusters[end..]
+            .iter()
+            .find(|cluster| !cluster.chars().all(char::is_whitespace))
+            .is_some_and(|cluster| cluster.starts_with('('));
+        let class = if rustel_supercollider::KEYWORDS.contains(&word.as_str()) {
+            Token::Keyword
+        } else if rustel_supercollider::UGEN_NAMES.contains(&word.as_str())
+            || called
+            || (after_dot && matches!(word.as_str(), "ar" | "kr" | "ir" | "play" | "add" | "dup"))
+        {
+            Token::Function
+        } else {
+            Token::Text
+        };
+        tokens[start..end].fill(class);
+        start = end;
+    }
+    tokens
+}
+
 /// The same pass, started from a lexer that has already read something.
 ///
 /// The two halves of the colouring have to compose. A screen row is not a
@@ -421,5 +534,25 @@ mod tests {
         let clusters: Vec<String> = line.chars().map(|c| c.to_string()).collect();
         let tokens = super::classify(clusters.iter().map(String::as_str));
         assert_eq!(tokens[0], Token::Function);
+    }
+
+    #[cfg(feature = "supercollider")]
+    #[test]
+    fn supercollider_highlights_symbols_envvars_keywords_and_ugens() {
+        let line = r#"var sig = RLPF.ar(Saw.ar(~freq), 1200, 0.3); \acid"#;
+        let clusters: Vec<String> = line.chars().map(|c| c.to_string()).collect();
+        let tokens = super::classify_for_language(
+            rustel_runtime::Language::SuperCollider,
+            clusters.iter().map(String::as_str),
+        );
+        let at = |needle: &str| tokens[line.find(needle).expect("in the line")];
+
+        assert_eq!(at("var"), Token::Keyword);
+        assert_eq!(at("RLPF"), Token::Function);
+        assert_eq!(at("ar("), Token::Function);
+        assert_eq!(at("Saw"), Token::Function);
+        assert_eq!(at("~freq"), Token::Keyword);
+        assert_eq!(at("1200"), Token::Number);
+        assert_eq!(at("\\acid"), Token::String);
     }
 }

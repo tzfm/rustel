@@ -4424,6 +4424,7 @@ dependencies = [
  "rustel-fraction",
  "rustel-kabel",
  "rustel-mini",
+ "rustel-supercollider",
  "rustel-transpiler",
  "serde_json",
 ]
@@ -4498,6 +4499,7 @@ dependencies = [
  "rustel-score",
  "rustel-serial",
  "rustel-smf",
+ "rustel-supercollider",
  "rustel-talkit",
  "rustel-transpiler",
  "rustel-voice",
@@ -4570,6 +4572,7 @@ dependencies = [
  "rustel-serial",
  "rustel-smf",
  "rustel-studio-themes",
+ "rustel-supercollider",
  "rustel-transpiler",
  "rustel-voice",
  "rustel-vst3-fixture",
@@ -4618,6 +4621,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustel-supercollider"
+version = "0.1.13"
+dependencies = [
+ "rustel-core",
+]
+
+[[package]]
 name = "rustel-talkit"
 version = "0.1.1"
 source = "git+https://github.com/tzfm/rustel-talkit.git?tag=v0.1.1#6d6e5cd1bf81ce2def1ebf1a9a5eaa027d7d2c73"
@@ -4636,6 +4646,7 @@ dependencies = [
  "oxc_syntax",
  "rustel-mini",
  "rustel-score",
+ "rustel-supercollider",
  "serde_json",
 ]
 
