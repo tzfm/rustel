@@ -257,7 +257,7 @@ A score loads samples only from an allowed source.
 `raw.githubusercontent.com`, `strudel.b-cdn.net`, `shabda.ndre.gr` and
 `cdn.freesound.org` are allowed from the start. `--allow-sample-origin` adds
 a domain or an address, and `--strict-sample-origins` turns off the four
-built-in sources. See
+built-in sources for what a score asks for. The default banks still load. See
 [Local samples](local-samples.md) and [Security](../SECURITY.md).
 
 `samples list` prints shipped or custom packs, sound names, variant counts, and

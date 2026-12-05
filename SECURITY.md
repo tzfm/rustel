@@ -92,8 +92,8 @@ The command line allows four built-in domains: `raw.githubusercontent.com`,
 `strudel.b-cdn.net`, `shabda.ndre.gr` and `cdn.freesound.org`. They serve the
 `github:`, `bubo:` and `shabda:` shorthands, the default banks, and the
 freesound sounds that shared scores name. `--strict-sample-origins` removes
-them, restoring the inert policy in which nothing loads without an
-explicit source. Embedders get the inert policy by default and opt in with
+them for what a score asks for, restoring the inert policy in which nothing
+a score names loads without an explicit source. The default banks still load. Embedders get the inert policy by default and opt in with
 `ScoreSampleAccess::permit_builtin_sources` and
 `ScoreSampleAccess::permit_source`.
 

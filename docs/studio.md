@@ -323,7 +323,8 @@ that you allow. `raw.githubusercontent.com`, `strudel.b-cdn.net`,
 `shabda.ndre.gr` and `cdn.freesound.org` are always allowed. They serve the
 `github:`, `bubo:` and `shabda:` shorthands, the default banks, and the
 freesound sounds that shared scores name. They have no row on the page. With
-`--strict-sample-origins`, they are off for the run.
+`--strict-sample-origins`, they are off for what a score asks for during the
+run. The default banks still load.
 
 When a score loads a file that no source allows, the score plays without the
 file. The folder of the file comes onto the Permissions page as `samples off`.
