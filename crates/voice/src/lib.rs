@@ -77,7 +77,7 @@ mod classification_tests {
             event.synth,
             Some(rustel_audio::SynthSource::Supersaw { voices, .. }) if voices == 32.0
         ));
-        for voices in [33, 100] {
+        for voices in [33, 100, 1000] {
             assert_eq!(
                 refusal(&json!({ "s": "supersaw", "unison": voices }), &BundledOnly),
                 VoiceError::InvalidControl(format!(
@@ -3419,7 +3419,7 @@ fn synth_source(
             let voices = unison.clamp(1.0, 100.0);
             if voices.ceil() > 32.0 {
                 return Err(format!(
-                    "unison {voices} exceeds the native supersaw's 32-voice ceiling"
+                    "unison {unison} exceeds the native supersaw's 32-voice ceiling"
                 ));
             }
             // `detune = detune ?? n ?? 0.18`.
