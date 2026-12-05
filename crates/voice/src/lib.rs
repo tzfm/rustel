@@ -7456,7 +7456,8 @@ fn checked_f64(value: f64, name: &str) -> Result<f64, String> {
 ///
 /// The stored form is `destination + 1`, leaving 0 to mean "not routed".
 /// Destinations wrap on the output channel count when the voice is mixed.
-/// This layer does not know that count, but rejects channel numbers below 1.
+/// This layer does not know that count, but rejects channel numbers outside
+/// 1 to 255, the range the stored form holds.
 fn channel_route(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Option<[u8; 2]>, String> {
@@ -7465,13 +7466,16 @@ fn channel_route(
     };
     let mut destinations = [0u8; 2];
     let mut push = |index: usize, channel: f64| -> Result<(), String> {
-        if !channel.is_finite() || channel < 1.0 {
-            return Err(format!("channels must name outputs from 1, got {channel}"));
+        if !channel.is_finite() || !(1.0..=f64::from(u8::MAX)).contains(&channel) {
+            return Err(format!(
+                "channels must name outputs from 1 to {}, got {channel}",
+                u8::MAX
+            ));
         }
         // Only the source channels that actually exist can be routed; a
         // longer list simply has nothing left to wire.
         if index < destinations.len() {
-            destinations[index] = (channel as u64).min(u64::from(u8::MAX)) as u8;
+            destinations[index] = channel as u8;
         }
         Ok(())
     };
@@ -8003,6 +8007,9 @@ mod channel_control_tests {
         );
         assert!(route(serde_json::json!(-1)).is_err());
         assert!(route(serde_json::json!([1, 0])).is_err());
+        // Above 255 the stored form would land on output 255.
+        assert_eq!(route(serde_json::json!(255)), Ok(Some([255, 0])));
+        assert!(route(serde_json::json!(256)).is_err());
 
         // Wrapping happens where the voice is mixed, not here: the parser
         // keeps whatever output was named.
