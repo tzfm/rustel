@@ -474,6 +474,8 @@ impl Delay {
         self.buffer[self.position] = input as f32;
         self.written = (self.written + 1).min(self.buffer.len());
         let samples = js_min((sample_rate * time).floor(), (self.buffer.len() - 1) as f64);
+        // A time below zero reads the sample just written, as zero does.
+        let samples = if samples < 0.0 { 0.0 } else { samples };
         let mut read = self.position as f64 - samples;
         if read < 0.0 {
             read += self.buffer.len() as f64;
@@ -584,6 +586,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A delay time below zero reads as zero does: the sample just written.
+    #[test]
+    fn a_negative_delay_time_reads_as_zero() {
+        let mut delay = Delay::new(48_000).unwrap();
+        assert_eq!(delay.process(0.5, -0.1, 48_000.0), 0.5);
+        assert_eq!(delay.process(0.25, 0.0, 48_000.0), 0.25);
     }
 
     #[test]
