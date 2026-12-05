@@ -4424,7 +4424,6 @@ dependencies = [
  "rustel-fraction",
  "rustel-kabel",
  "rustel-mini",
- "rustel-supercollider",
  "rustel-transpiler",
  "serde_json",
 ]
@@ -4625,6 +4624,8 @@ name = "rustel-supercollider"
 version = "0.1.13"
 dependencies = [
  "rustel-core",
+ "rustel-fraction",
+ "rustel-kabel",
 ]
 
 [[package]]
@@ -4646,7 +4647,6 @@ dependencies = [
  "oxc_syntax",
  "rustel-mini",
  "rustel-score",
- "rustel-supercollider",
  "serde_json",
 ]
 

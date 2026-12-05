@@ -2,8 +2,7 @@
 //! and reference catalogue for Rustel.
 //!
 //! This crate is optional and gated behind the `supercollider` Cargo feature on
-//! host crates (`rustel-score`, `rustel-transpiler`, `rustel-jsruntime`,
-//! `rustel-runtime`, `rustel-studio`, and `rustel`).
+//! host crates (`rustel-score`, `rustel-runtime`, `rustel-studio`, and `rustel`).
 
 pub mod ast;
 pub mod compile;

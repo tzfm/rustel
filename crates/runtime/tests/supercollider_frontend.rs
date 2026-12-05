@@ -1,7 +1,7 @@
 //! End-to-end checks for the native SuperCollider (`.scd`) frontend.
 #![cfg(feature = "supercollider")]
 
-use rustel_runtime::{Language, QUERY_WORKER_STACK_BYTES, Session};
+use rustel_runtime::{EvaluateSource, Language, QUERY_WORKER_STACK_BYTES, ScoreEngine, Session};
 
 fn on_score_thread(test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
@@ -59,13 +59,15 @@ fn direct_ugen_block_and_ndef_render_audio() {
 }
 
 #[test]
-fn tagged_template_works_inside_strudel_scores() {
+fn supercollider_evaluates_natively_without_jsruntime() {
     on_score_thread(|| {
         let mut session = Session::new().expect("session");
         session.set_direct_diagnostic_logging(false);
         session
-            .evaluate("supercollider`{ SinOsc.ar(220) * 0.2 }.play`")
-            .expect("evaluate tagged supercollider`...`");
+            .evaluate_as("{ SinOsc.ar(220) * 0.2 }.play", Language::SuperCollider)
+            .expect("evaluate native .scd");
+        assert_eq!(session.last_evaluate_source(), EvaluateSource::Native);
+        assert_eq!(session.score_engine(), Some(ScoreEngine::Native));
         let pcm = session.render_pcm(0.1).expect("render");
         assert!(pcm.iter().any(|sample| sample.abs() > 0.001));
     });

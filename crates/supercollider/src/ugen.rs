@@ -1,7 +1,10 @@
 //! Native SuperCollider UGen graph IR, DAG-preserving KabelSalat lowering,
 //! and allocation-free DSP processor.
 
+use std::collections::HashMap;
 use std::f64::consts::TAU;
+
+use rustel_kabel::GraphBuilder;
 
 /// Maximum nodes in a single compiled `SynthGraph`.
 pub const MAX_GRAPH_NODES: usize = 2048;
@@ -200,19 +203,21 @@ impl SynthGraph {
         Ok(idx)
     }
 
-    pub fn to_kabel_expr(&self) -> String {
-        self.to_kabel_expr_with_overrides(&[])
-    }
-
-    /// Lower this UGen graph into a compact, DAG-preserving KabelSalat script
-    /// (`worklet("...")` body), optionally overriding named control defaults
-    /// (for example setting `amp = 1.0` when `Pbind` supplies `.gain(...)`).
-    pub fn to_kabel_expr_with_overrides(&self, overrides: &[(&str, f64)]) -> String {
+    /// Lower this UGen graph directly into a validated `rustel_kabel`
+    /// `workletGraph` JSON string in pure Rust (zero JavaScript, zero QuickJS).
+    pub fn to_kabel_program_json(
+        &self,
+        freq: f64,
+        overrides: &[(&str, f64)],
+    ) -> Result<String, String> {
+        let mut kb = KabelLower::new();
         if self.outputs.is_empty() {
-            return "n(0).out()".to_owned();
+            let zero = kb.c(0.0);
+            kb.op("output", &[zero, zero]);
+            return kb.finish();
         }
 
-        // Mark only nodes reachable from outputs so dead/unused nodes cost 0 KabelSalat ops.
+        // Mark only nodes reachable from outputs so dead/unused nodes cost 0 ops.
         let mut reachable = vec![false; self.nodes.len()];
         let mut stack: Vec<usize> = self.outputs.iter().copied().take(2).collect();
         while let Some(idx) = stack.pop() {
@@ -223,40 +228,81 @@ impl SynthGraph {
             visit_op_deps(&self.nodes[idx].op, |dep| stack.push(dep));
         }
 
-        let mut lines = Vec::new();
+        let mut map = vec![0usize; self.nodes.len()];
         for (idx, node) in self.nodes.iter().enumerate() {
             if !reachable[idx] {
                 continue;
             }
-            let rhs = match &node.op {
-                UgenOp::Const(v) => format!("n({})", format_f64(*v)),
-                UgenOp::Freq => "n(sFreq)".to_owned(),
-                UgenOp::Gate => "sGate".to_owned(),
+            let out_id = match &node.op {
+                UgenOp::Const(v) => kb.c(*v),
+                UgenOp::Freq => kb.c(freq),
+                UgenOp::Gate => kb.gate(),
                 UgenOp::Param { name, default } => {
                     let val = overrides
                         .iter()
                         .find(|(k, _)| *k == name.as_str())
                         .map(|(_, v)| *v)
                         .unwrap_or(*default);
-                    format!("n({})", format_f64(val))
+                    kb.c(val)
                 }
-                UgenOp::Add(a, b) => format!("v{a}.add(v{b})"),
-                UgenOp::Sub(a, b) => format!("v{a}.sub(v{b})"),
-                UgenOp::Mul(a, b) => format!("v{a}.mul(v{b})"),
-                UgenOp::Div(a, b) => format!("v{a}.div(v{b})"),
-                UgenOp::Pow(a, b) => format!("v{a}.pow(v{b})"),
-                UgenOp::Neg(a) => format!("n(0).sub(v{a})"),
-                UgenOp::MidiCps(a) => format!("n(440).mul(n(2).pow(v{a}.sub(69).div(12)))"),
-                UgenOp::MidiRatio(a) => format!("n(2).pow(v{a}.div(12))"),
-                UgenOp::DbAmp(a) => format!("n(10).pow(v{a}.div(20))"),
-                UgenOp::Sign(a) => format!("sign(v{a})"),
-                UgenOp::Atan(a) => format!("atan(v{a})"),
-                UgenOp::Distort(a) => format!("v{a}.distort(2)"),
-                UgenOp::Fold(a, b) => format!("v{a}.fold(v{b})"),
-                UgenOp::Clip(a, b) => format!("v{a}.clamp(n(0).sub(v{b}), v{b})"),
+                UgenOp::Add(a, b) => kb.op("add", &[map[*a], map[*b]]),
+                UgenOp::Sub(a, b) => kb.op("sub", &[map[*a], map[*b]]),
+                UgenOp::Mul(a, b) => kb.op("mul", &[map[*a], map[*b]]),
+                UgenOp::Div(a, b) => kb.op("div", &[map[*a], map[*b]]),
+                UgenOp::Pow(a, b) => kb.op("pow", &[map[*a], map[*b]]),
+                UgenOp::Neg(a) => {
+                    let z = kb.c(0.0);
+                    kb.op("sub", &[z, map[*a]])
+                }
+                UgenOp::MidiCps(a) => {
+                    let c69 = kb.c(69.0);
+                    let c12 = kb.c(12.0);
+                    let c2 = kb.c(2.0);
+                    let c440 = kb.c(440.0);
+                    let shifted = kb.op("sub", &[map[*a], c69]);
+                    let oct = kb.op("div", &[shifted, c12]);
+                    let ratio = kb.op("pow", &[c2, oct]);
+                    kb.op("mul", &[c440, ratio])
+                }
+                UgenOp::MidiRatio(a) => {
+                    let c12 = kb.c(12.0);
+                    let c2 = kb.c(2.0);
+                    let oct = kb.op("div", &[map[*a], c12]);
+                    kb.op("pow", &[c2, oct])
+                }
+                UgenOp::DbAmp(a) => {
+                    let c20 = kb.c(20.0);
+                    let c10 = kb.c(10.0);
+                    let exp = kb.op("div", &[map[*a], c20]);
+                    kb.op("pow", &[c10, exp])
+                }
+                UgenOp::Sign(a) => kb.op("sign", &[map[*a]]),
+                UgenOp::Atan(a) => kb.op("atan", &[map[*a]]),
+                UgenOp::Distort(a) => {
+                    let amt = kb.c(0.95);
+                    kb.op("distort", &[map[*a], amt])
+                }
+                UgenOp::Fold(a, b) => kb.op("fold", &[map[*a], map[*b]]),
+                UgenOp::Clip(a, b) => {
+                    let z = kb.c(0.0);
+                    let neg_b = kb.op("sub", &[z, map[*b]]);
+                    kb.op("clamp", &[map[*a], neg_b, map[*b]])
+                }
                 UgenOp::Range { input, lo, hi, exp } => {
-                    let op = if *exp { "rangex" } else { "range" };
-                    format!("v{input}.{op}(v{lo}, v{hi})")
+                    if *exp {
+                        let min_l = kb.op("log", &[map[*lo]]);
+                        let max_l = kb.op("log", &[map[*hi]]);
+                        let span = kb.op("sub", &[max_l, min_l]);
+                        let c1 = kb.c(1.0);
+                        let c2 = kb.c(2.0);
+                        let shifted = kb.op("add", &[map[*input], c1]);
+                        let uni = kb.op("div", &[shifted, c2]);
+                        let scaled = kb.op("mul", &[uni, span]);
+                        let logged = kb.op("add", &[scaled, min_l]);
+                        kb.op("exp", &[logged])
+                    } else {
+                        kb.op("range", &[map[*input], map[*lo], map[*hi]])
+                    }
                 }
                 UgenOp::LinExp {
                     input,
@@ -264,109 +310,164 @@ impl SynthGraph {
                     srchi,
                     dstlo,
                     dsthi,
-                } => format!(
-                    "v{dstlo}.mul(v{dsthi}.div(v{dstlo}).pow(v{input}.sub(v{srclo}).div(v{srchi}.sub(v{srclo})).clamp(0, 1)))"
-                ),
-                UgenOp::SinOsc { freq, .. } => format!("sine(v{freq})"),
-                UgenOp::Saw { freq } => format!("saw(v{freq})"),
-                UgenOp::Pulse { freq, width } => format!("pulse(v{freq}, v{width})"),
-                UgenOp::LfTri { freq } => format!("tri(v{freq})"),
-                UgenOp::WhiteNoise => "noise()".to_owned(),
-                UgenOp::PinkNoise => "pink()".to_owned(),
-                UgenOp::BrownNoise => "brown()".to_owned(),
-                UgenOp::Dust { density } => format!("dust(v{density})"),
-                UgenOp::Impulse { freq } => format!("impulse(v{freq})"),
+                } => {
+                    let c0 = kb.c(0.0);
+                    let c1 = kb.c(1.0);
+                    let num = kb.op("sub", &[map[*input], map[*srclo]]);
+                    let den = kb.op("sub", &[map[*srchi], map[*srclo]]);
+                    let norm = kb.op("div", &[num, den]);
+                    let clamped = kb.op("clamp", &[norm, c0, c1]);
+                    let ratio = kb.op("div", &[map[*dsthi], map[*dstlo]]);
+                    let powed = kb.op("pow", &[ratio, clamped]);
+                    kb.op("mul", &[map[*dstlo], powed])
+                }
+                UgenOp::SinOsc { freq, .. } => kb.op("sine", &[map[*freq]]),
+                UgenOp::Saw { freq } => kb.op("saw", &[map[*freq]]),
+                UgenOp::Pulse { freq, width } => kb.op("pulse", &[map[*freq], map[*width]]),
+                UgenOp::LfTri { freq } => kb.op("tri", &[map[*freq]]),
+                UgenOp::WhiteNoise => kb.op("noise", &[]),
+                UgenOp::PinkNoise => kb.op("pink", &[]),
+                UgenOp::BrownNoise => kb.op("brown", &[]),
+                UgenOp::Dust { density } => kb.op("dust", &[map[*density]]),
+                UgenOp::Impulse { freq } => kb.op("impulse", &[map[*freq]]),
                 UgenOp::PulseDivider { trig, div, start } => {
-                    // When dividing a constant-rate Impulse(f), generate an exact phase-offset
-                    // trigger gate via time() so beat offsets (e.g. kick on 0, snare on 2) align.
                     if let Some(base_freq) = self.const_impulse_freq(*trig)
                         && let Some(d) = self.const_value(*div).filter(|&d| d > 0.0)
                     {
                         let s = self.const_value(*start).unwrap_or(0.0);
-                        let rate = base_freq / d;
-                        let offset = (s / d).rem_euclid(1.0);
-                        format!(
-                            "time().mul({}).add({}).mod(1).lt(0.02)",
-                            format_f64(rate),
-                            format_f64(offset)
-                        )
+                        let rate = kb.c(base_freq / d);
+                        let offset = kb.c((s / d).rem_euclid(1.0));
+                        let c1 = kb.c(1.0);
+                        let width = kb.c(0.02);
+                        let t = kb.time();
+                        let scaled = kb.op("mul", &[t, rate]);
+                        let shifted = kb.op("add", &[scaled, offset]);
+                        let phase = kb.op("mod", &[shifted, c1]);
+                        kb.op("lower", &[phase, width])
                     } else {
-                        format!("clockdiv(v{trig}, v{div})")
+                        kb.op("clockdiv", &[map[*trig], map[*div]])
                     }
                 }
                 UgenOp::Decay2 {
                     input,
                     attack,
                     decay,
-                } => format!("v{input}.lag(v{decay}).sub(v{input}.lag(v{attack})).mul(2.5)"),
+                } => {
+                    let dec = kb.op("lag", &[map[*input], map[*decay]]);
+                    let att = kb.op("lag", &[map[*input], map[*attack]]);
+                    let diff = kb.op("sub", &[dec, att]);
+                    let gain = kb.c(2.5);
+                    kb.op("mul", &[diff, gain])
+                }
                 UgenOp::Line {
                     start,
                     end,
                     dur,
                     exp,
                 } => {
+                    let t = kb.time();
+                    let c0 = kb.c(0.0);
+                    let c1 = kb.c(1.0);
+                    let frac = kb.op("div", &[t, map[*dur]]);
+                    let clamped = kb.op("clamp", &[frac, c0, c1]);
                     if *exp {
-                        format!(
-                            "v{start}.mul(v{end}.div(v{start}).pow(time().div(v{dur}).clamp(0, 1)))"
-                        )
+                        let ratio = kb.op("div", &[map[*end], map[*start]]);
+                        let powed = kb.op("pow", &[ratio, clamped]);
+                        kb.op("mul", &[map[*start], powed])
                     } else {
-                        format!(
-                            "v{start}.add(v{end}.sub(v{start}).mul(time().div(v{dur}).clamp(0, 1)))"
-                        )
+                        let delta = kb.op("sub", &[map[*end], map[*start]]);
+                        let step = kb.op("mul", &[delta, clamped]);
+                        kb.op("add", &[map[*start], step])
                     }
                 }
-                UgenOp::LfNoise { freq } => format!("lfnoise(v{freq})"),
-                UgenOp::Lpf { input, freq } => format!("v{input}.lpf(v{freq})"),
-                UgenOp::Hpf { input, freq } => format!("v{input}.hpf(v{freq})"),
+                UgenOp::LfNoise { freq } => {
+                    let n = kb.op("noise", &[]);
+                    let trig = kb.op("impulse", &[map[*freq]]);
+                    kb.op("hold", &[n, trig])
+                }
+                UgenOp::Lpf { input, freq } => {
+                    let kind = kb.c(0.0);
+                    let q = kb.c(0.707);
+                    kb.op("qf", &[map[*input], kind, map[*freq], q])
+                }
+                UgenOp::Hpf { input, freq } => {
+                    let kind = kb.c(1.0);
+                    let q = kb.c(0.707);
+                    kb.op("qf", &[map[*input], kind, map[*freq], q])
+                }
                 UgenOp::Bpf { input, freq, rq } => {
-                    format!("v{input}.qbpf(v{freq}, n(1).div(v{rq}.clamp(0.05, 4)))")
+                    let kind = kb.c(2.0);
+                    let q = kb.rq_to_q(map[*rq]);
+                    kb.op("qf", &[map[*input], kind, map[*freq], q])
                 }
                 UgenOp::Rlpf { input, freq, rq } => {
-                    format!("v{input}.qlpf(v{freq}, n(1).div(v{rq}.clamp(0.05, 4)))")
+                    let kind = kb.c(0.0);
+                    let q = kb.rq_to_q(map[*rq]);
+                    kb.op("qf", &[map[*input], kind, map[*freq], q])
                 }
                 UgenOp::Rhpf { input, freq, rq } => {
-                    format!("v{input}.qhpf(v{freq}, n(1).div(v{rq}.clamp(0.05, 4)))")
+                    let kind = kb.c(1.0);
+                    let q = kb.rq_to_q(map[*rq]);
+                    kb.op("qf", &[map[*input], kind, map[*freq], q])
                 }
                 UgenOp::BPeakEq {
                     input,
                     freq,
                     rq,
                     db,
-                } => format!(
-                    "v{input}.add(v{input}.qbpf(v{freq}, n(1).div(v{rq}.clamp(0.05, 4))).mul(n(10).pow(v{db}.div(20)).sub(1)))"
-                ),
-                UgenOp::Delay { input, time } => format!("v{input}.delay(v{time})"),
-                UgenOp::Lag { input, time } => format!("v{input}.lag(v{time})"),
+                } => {
+                    let kind = kb.c(2.0);
+                    let q = kb.rq_to_q(map[*rq]);
+                    let band = kb.op("qf", &[map[*input], kind, map[*freq], q]);
+                    let c10 = kb.c(10.0);
+                    let c20 = kb.c(20.0);
+                    let c1 = kb.c(1.0);
+                    let exp = kb.op("div", &[map[*db], c20]);
+                    let lin = kb.op("pow", &[c10, exp]);
+                    let gain = kb.op("sub", &[lin, c1]);
+                    let boosted = kb.op("mul", &[band, gain]);
+                    kb.op("add", &[map[*input], boosted])
+                }
+                UgenOp::Delay { input, time } => kb.op("delay", &[map[*input], map[*time]]),
+                UgenOp::Lag { input, time } => kb.op("lag", &[map[*input], map[*time]]),
                 UgenOp::FreeVerb { input, mix, room } => {
-                    // Compact stereo diffuser approximation within KabelSalat's node budget.
-                    format!(
-                        "v{input}.mul(n(1).sub(v{mix})).add(v{input}.delay(v{room}.mul(0.04).add(0.015)).lpf(3500).mul(v{mix}))"
-                    )
+                    let c1 = kb.c(1.0);
+                    let dry_g = kb.op("sub", &[c1, map[*mix]]);
+                    let dry = kb.op("mul", &[map[*input], dry_g]);
+                    let c_scale = kb.c(0.04);
+                    let c_base = kb.c(0.015);
+                    let d_scaled = kb.op("mul", &[map[*room], c_scale]);
+                    let d_time = kb.op("add", &[d_scaled, c_base]);
+                    let delayed = kb.op("delay", &[map[*input], d_time]);
+                    let k_lpf = kb.c(0.0);
+                    let f_damp = kb.c(3500.0);
+                    let q = kb.c(0.707);
+                    let damped = kb.op("qf", &[delayed, k_lpf, f_damp, q]);
+                    let wet = kb.op("mul", &[damped, map[*mix]]);
+                    kb.op("add", &[dry, wet])
                 }
                 UgenOp::EnvGen { shape, gate } => {
-                    let g = gate
-                        .map(|id| format!("v{id}"))
-                        .unwrap_or_else(|| "sGate".to_owned());
+                    let g = gate.map(|id| map[id]).unwrap_or_else(|| kb.gate());
                     match shape {
                         EnvShape::Perc { attack, release } => {
-                            format!(
-                                "{g}.ad({}, {})",
-                                format_f64(attack.max(0.0005)),
-                                format_f64(release.max(0.001))
-                            )
+                            let a = kb.c(attack.max(0.0005));
+                            let d = kb.c(release.max(0.001));
+                            let s = kb.c(0.0);
+                            let r = kb.c(0.0);
+                            kb.op("adsr", &[g, a, d, s, r])
                         }
                         EnvShape::Adsr {
                             attack,
                             decay,
                             sustain,
                             release,
-                        } => format!(
-                            "{g}.adsr({}, {}, {}, {})",
-                            format_f64(attack.max(0.0005)),
-                            format_f64(decay.max(0.0005)),
-                            format_f64(sustain.clamp(0.0, 1.0)),
-                            format_f64(release.max(0.001))
-                        ),
+                        } => {
+                            let a = kb.c(attack.max(0.0005));
+                            let d = kb.c(decay.max(0.0005));
+                            let s = kb.c(sustain.clamp(0.0, 1.0));
+                            let r = kb.c(release.max(0.001));
+                            kb.op("adsr", &[g, a, d, s, r])
+                        }
                         EnvShape::Asr {
                             attack,
                             sustain,
@@ -376,32 +477,40 @@ impl SynthGraph {
                             attack,
                             sustain,
                             release,
-                        } => format!(
-                            "{g}.adsr({}, 0.001, {}, {})",
-                            format_f64(attack.max(0.0005)),
-                            format_f64(sustain.clamp(0.0, 1.0)),
-                            format_f64(release.max(0.001))
-                        ),
+                        } => {
+                            let a = kb.c(attack.max(0.0005));
+                            let d = kb.c(0.001);
+                            let s = kb.c(sustain.clamp(0.0, 1.0));
+                            let r = kb.c(release.max(0.001));
+                            kb.op("adsr", &[g, a, d, s, r])
+                        }
                         EnvShape::Segments { levels, times } => {
-                            lower_env_segments_kabel(levels, times)
+                            lower_env_segments_builder(&mut kb, levels, times)
                         }
                     }
                 }
             };
-            lines.push(format!("const v{idx} = {rhs};"));
+            map[idx] = out_id;
         }
 
+        let ch0 = kb.c(0.0);
+        let ch1 = kb.c(1.0);
         match self.outputs.as_slice() {
-            [] => "n(0).out()".to_owned(),
+            [] => {
+                let z = kb.c(0.0);
+                kb.op("output", &[z, ch0]);
+            }
             [mono] => {
-                lines.push(format!("v{mono}.out();"));
-                lines.join(" ")
+                let m = map[*mono];
+                kb.op("output", &[m, ch0]);
+                kb.op("output", &[m, ch1]);
             }
             [left, right, ..] => {
-                lines.push(format!("v{left}.out(0); v{right}.out(1);"));
-                lines.join(" ")
+                kb.op("output", &[map[*left], ch0]);
+                kb.op("output", &[map[*right], ch1]);
             }
         }
+        kb.finish()
     }
 
     fn const_value(&self, idx: usize) -> Option<f64> {
@@ -421,16 +530,78 @@ impl SynthGraph {
     }
 }
 
-fn lower_env_segments_kabel(levels: &[f64], times: &[f64]) -> String {
+struct KabelLower {
+    builder: GraphBuilder,
+    consts: HashMap<u64, usize>,
+    gate_id: Option<usize>,
+    time_id: Option<usize>,
+}
+
+impl KabelLower {
+    fn new() -> Self {
+        Self {
+            builder: GraphBuilder::new(),
+            consts: HashMap::new(),
+            gate_id: None,
+            time_id: None,
+        }
+    }
+
+    fn c(&mut self, value: f64) -> usize {
+        let value = if value.is_finite() { value } else { 0.0 };
+        let key = if value == 0.0 { 0.0_f64 } else { value }.to_bits();
+        if let Some(&id) = self.consts.get(&key) {
+            return id;
+        }
+        let id = self.builder.constant(value);
+        self.consts.insert(key, id);
+        id
+    }
+
+    fn gate(&mut self) -> usize {
+        if let Some(id) = self.gate_id {
+            return id;
+        }
+        let id = self.builder.op("gate", &[]);
+        self.gate_id = Some(id);
+        id
+    }
+
+    fn time(&mut self) -> usize {
+        if let Some(id) = self.time_id {
+            return id;
+        }
+        let id = self.builder.op("time", &[]);
+        self.time_id = Some(id);
+        id
+    }
+
+    fn op(&mut self, kind: &str, inputs: &[usize]) -> usize {
+        self.builder.op(kind, inputs)
+    }
+
+    fn rq_to_q(&mut self, rq_id: usize) -> usize {
+        let lo = self.c(0.05);
+        let hi = self.c(4.0);
+        let clamped = self.op("clamp", &[rq_id, lo, hi]);
+        let one = self.c(1.0);
+        self.op("div", &[one, clamped])
+    }
+
+    fn finish(self) -> Result<String, String> {
+        self.builder.finish_json()
+    }
+}
+
+fn lower_env_segments_builder(kb: &mut KabelLower, levels: &[f64], times: &[f64]) -> usize {
     if levels.is_empty() {
-        return "n(1)".to_owned();
+        return kb.c(1.0);
     }
     if levels.len() == 1 || times.is_empty() {
-        return format!("n({})", format_f64(levels[0]));
+        return kb.c(levels[0]);
     }
-    // Build piecewise linear ramp over `time()`.
     let mut t_acc = 0.0;
-    let mut expr = format!("n({})", format_f64(*levels.last().unwrap_or(&0.0)));
+    let mut expr = kb.c(*levels.last().unwrap_or(&0.0));
     let seg_count = times.len().min(levels.len() - 1);
     let mut segments = Vec::with_capacity(seg_count);
     for i in 0..seg_count {
@@ -438,15 +609,22 @@ fn lower_env_segments_kabel(levels: &[f64], times: &[f64]) -> String {
         segments.push((t_acc, t_acc + dur, levels[i], levels[i + 1], dur));
         t_acc += dur;
     }
+    let t = kb.time();
+    let c0 = kb.c(0.0);
+    let c1 = kb.c(1.0);
     for (t0, t1, l0, l1, dur) in segments.into_iter().rev() {
-        let seg = format!(
-            "n({}).add(n({}).mul(time().sub({}).div({}).clamp(0, 1)))",
-            format_f64(l0),
-            format_f64(l1 - l0),
-            format_f64(t0),
-            format_f64(dur),
-        );
-        expr = format!("ifelse(time().lt({}), {seg}, {expr})", format_f64(t1));
+        let c_t0 = kb.c(t0);
+        let c_t1 = kb.c(t1);
+        let c_l0 = kb.c(l0);
+        let c_dl = kb.c(l1 - l0);
+        let c_dur = kb.c(dur);
+        let elapsed = kb.op("sub", &[t, c_t0]);
+        let frac = kb.op("div", &[elapsed, c_dur]);
+        let clamped = kb.op("clamp", &[frac, c0, c1]);
+        let delta = kb.op("mul", &[c_dl, clamped]);
+        let seg = kb.op("add", &[c_l0, delta]);
+        let cond = kb.op("lower", &[t, c_t1]);
+        expr = kb.op("ifelse", &[cond, seg, expr]);
     }
     expr
 }
@@ -922,17 +1100,6 @@ fn eval_env(shape: &EnvShape, t: f64, gate: f64) -> f64 {
     }
 }
 
-fn format_f64(v: f64) -> String {
-    if !v.is_finite() {
-        return "0".to_owned();
-    }
-    if v.fract() == 0.0 && v.abs() < 1e12 {
-        format!("{v:.1}")
-    } else {
-        format!("{v}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -948,9 +1115,19 @@ mod tests {
         let scaled = graph.push(Rate::Audio, UgenOp::Mul(osc, amp)).expect("mul");
         graph.outputs.push(scaled);
 
-        let kabel = graph.to_kabel_expr();
-        assert!(kabel.contains("n(sFreq)"));
-        assert!(kabel.contains("sine(v0)"));
+        let kabel = graph
+            .to_kabel_program_json(440.0, &[])
+            .expect("valid kabel json");
+        assert!(kabel.contains("\"sine\""));
+        assert!(kabel.contains("\"output\""));
+        let program = rustel_kabel::Program::from_json(&kabel).expect("valid program");
+        let mut kg = rustel_kabel::Graph::new(&program, 48_000.0).expect("kabel graph");
+        let mut kpeak = 0.0_f64;
+        for i in 0..480 {
+            let [l, r] = kg.process([0.0, 0.0], 1.0, i as f64 / 48_000.0);
+            kpeak = kpeak.max(l.abs()).max(r.abs());
+        }
+        assert!(kpeak > 0.1);
 
         let mut dsp = DspGraph::new(graph, 48_000.0);
         let mut peak = 0.0_f64;

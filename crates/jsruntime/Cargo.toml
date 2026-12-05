@@ -25,9 +25,6 @@ extensions = ["dep:rustel-ext"]
 # complete `rustel-runtime` turns this on alongside `rustel-hydra`, which owns
 # the renderer; lean consumers may leave both out.
 hydra = []
-# Native SuperCollider (`sclang`) language frontend (`sc` / `supercollider`).
-# Omitted in lean builds when the `supercollider` feature is disabled.
-supercollider = ["rustel-transpiler/supercollider", "dep:rustel-supercollider"]
 
 [dependencies]
 rustel-kabel = { path = "../kabel" }
@@ -35,7 +32,6 @@ rustel-core = { path = "../core" }
 rustel-ext = { path = "../ext", optional = true }
 rustel-fraction = { path = "../fraction" }
 rustel-mini = { path = "../mini" }
-rustel-supercollider = { path = "../supercollider", optional = true }
 rustel-transpiler = { path = "../transpiler" }
 num-bigint = "0.5"
 num-traits = "0.2"

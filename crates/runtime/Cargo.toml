@@ -50,8 +50,6 @@ vst = ["dep:rustel-vst3"]
 supercollider = [
   "dep:rustel-supercollider",
   "rustel-score/supercollider",
-  "rustel-transpiler/supercollider",
-  "rustel-jsruntime/supercollider",
 ]
 # Hydra visuals, drawn behind the code. A minimal/headless build can omit the
 # GPU stack.

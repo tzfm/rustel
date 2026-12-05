@@ -235,7 +235,7 @@ impl Reference {
 
     #[cfg(feature = "supercollider")]
     fn ingest_supercollider(&mut self) {
-        for documented in rustel_jsruntime::supercollider_reference_entries() {
+        for documented in rustel_runtime::reference::supercollider_reference_entries() {
             let mut entry = Entry::from(documented);
             entry.origin.clear();
             let index = self.entries.len();

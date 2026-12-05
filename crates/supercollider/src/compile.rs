@@ -1,6 +1,11 @@
-//! Compiler from SuperCollider AST to `SynthDef` UGen graphs and Rustel score expressions.
+//! Compiler from SuperCollider AST to `SynthDef` UGen graphs and native
+//! `rustel_core::Pattern` values (zero JavaScript, zero QuickJS).
 
 use std::collections::HashMap;
+use std::sync::Arc;
+
+use rustel_core::{OrderedMap, Pattern, Value};
+use rustel_fraction::Fraction;
 
 use crate::ast::{Arg, AssignTarget, BinOp, Expr, ExprKind, Param, Program, Stmt, UnaryOp};
 use crate::lexer::{Diagnostic, Span};
@@ -11,13 +16,25 @@ const MAX_KABEL_DUP_VOICES: usize = 4;
 /// Cap on recursive `<>` function compositions so KabelSalat stays well under 256 nodes.
 const MAX_KABEL_COMPOSE_DEPTH: usize = 3;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CompiledProgram {
     pub synth_defs: Vec<SynthDef>,
-    /// Rustel JavaScript score expression that plays this SuperCollider program.
-    pub score_js: String,
+    /// Native Rustel `Pattern` that plays this SuperCollider program directly.
+    pub pattern: Pattern,
+    /// Optional score tempo in cycles per second.
+    pub cps: Option<f64>,
     /// Source byte ranges of playable items for Studio highlight feedback.
     pub source_spans: Vec<(usize, usize)>,
+}
+
+impl std::fmt::Debug for CompiledProgram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledProgram")
+            .field("synth_defs", &self.synth_defs.len())
+            .field("cps", &self.cps)
+            .field("source_spans", &self.source_spans)
+            .finish()
+    }
 }
 
 /// Deterministic PRNG so compile-time `Rand`/`ExpRand`/`.coin`/`.choose` stay
@@ -56,7 +73,7 @@ impl DetRng {
     }
 }
 
-/// Parse and compile a SuperCollider program into `SynthDef`s and a playable Rustel expression.
+/// Parse and compile a SuperCollider program into `SynthDef`s and a native `Pattern`.
 pub fn compile(source: &str) -> Result<CompiledProgram, Diagnostic> {
     let program = crate::parser::parse(source)?;
     compile_program(&program)
@@ -68,15 +85,16 @@ pub fn compile_program(program: &Program) -> Result<CompiledProgram, Diagnostic>
         compiler.eval_top_stmt(stmt)?;
     }
 
-    let score_js = match compiler.lanes.len() {
-        0 => "silence".to_owned(),
+    let pattern = match compiler.lanes.len() {
+        0 => rustel_core::silence(),
         1 => compiler.lanes.remove(0),
-        _ => format!("stack({})", compiler.lanes.join(", ")),
+        _ => rustel_core::stack(compiler.lanes),
     };
 
     Ok(CompiledProgram {
         synth_defs: compiler.synth_def_list,
-        score_js,
+        pattern,
+        cps: None,
         source_spans: compiler.source_spans,
     })
 }
@@ -102,7 +120,7 @@ struct ProgramCompiler {
     synth_def_list: Vec<SynthDef>,
     vars: HashMap<String, TopVal>,
     env_vars: HashMap<String, TopVal>,
-    lanes: Vec<String>,
+    lanes: Vec<Pattern>,
     source_spans: Vec<(usize, usize)>,
     rng: DetRng,
 }
@@ -264,7 +282,7 @@ impl ProgramCompiler {
             // Default Rustel cps = 0.5 (120 BPM = 2 beats/sec -> 4 beats/cycle).
             let scale = (bps / 2.0).clamp(0.1, 8.0);
             if (scale - 1.0).abs() > 1e-4 {
-                lane = format!("({lane}).fast({scale})");
+                lane = lane.fast(fraction_from_f64(scale));
             }
         }
         self.lanes.push(lane);
@@ -272,14 +290,13 @@ impl ProgramCompiler {
         Ok(())
     }
 
-    fn compile_playable_expr(&mut self, receiver: &Expr) -> Result<String, Diagnostic> {
+    fn compile_playable_expr(&mut self, receiver: &Expr) -> Result<Pattern, Diagnostic> {
         match &receiver.kind {
             // `{ SinOsc.ar(220) * 0.2 }.play`
             ExprKind::Block { params, body } => {
                 let graph =
                     compile_ugen_block(params, body, receiver.span, &self.vars, &mut self.rng)?;
-                let kabel = graph.to_kabel_expr();
-                Ok(format!("worklet(\"{}\")", escape_js_str(&kabel)))
+                worklet_graph_pattern(&graph, receiver.span)
             }
             // `Ndef(\drone, { ... }).play`
             ExprKind::Call { callee, args } if is_ident(callee, "Ndef") => {
@@ -293,8 +310,7 @@ impl ProgramCompiler {
                         &self.vars,
                         &mut self.rng,
                     )?;
-                    let kabel = graph.to_kabel_expr();
-                    return Ok(format!("worklet(\"{}\")", escape_js_str(&kabel)));
+                    return worklet_graph_pattern(&graph, block.value.span);
                 }
                 Err(Diagnostic {
                     message: "supercollider: Ndef expects (\\name, { ... })".to_owned(),
@@ -327,9 +343,9 @@ impl ProgramCompiler {
                     parts.push(self.compile_playable_expr(item)?);
                 }
                 Ok(match parts.len() {
-                    0 => "silence".to_owned(),
+                    0 => rustel_core::silence(),
                     1 => parts.remove(0),
-                    _ => format!("stack({})", parts.join(", ")),
+                    _ => rustel_core::stack(parts),
                 })
             }
             // `Pbind(\instrument, \acid, ...).play` or `Pbind(*[ ... ]).play`
@@ -354,8 +370,7 @@ impl ProgramCompiler {
                         &self.vars,
                         &mut self.rng,
                     )?;
-                    let kabel = graph.to_kabel_expr();
-                    Ok(format!("worklet(\"{}\")", escape_js_str(&kabel)))
+                    worklet_graph_pattern(&graph, receiver.span)
                 }
                 _ => Err(Diagnostic {
                     message: format!("supercollider: unknown identifier `{name}`"),
@@ -372,8 +387,7 @@ impl ProgramCompiler {
                         &self.vars,
                         &mut self.rng,
                     )?;
-                    let kabel = graph.to_kabel_expr();
-                    Ok(format!("worklet(\"{}\")", escape_js_str(&kabel)))
+                    worklet_graph_pattern(&graph, receiver.span)
                 }
                 _ => Err(Diagnostic {
                     message: format!("supercollider: unknown environment variable `~{name}`"),
@@ -440,7 +454,7 @@ impl ProgramCompiler {
         }))
     }
 
-    fn compile_pbind(&mut self, raw_args: &[Arg], span: Span) -> Result<String, Diagnostic> {
+    fn compile_pbind(&mut self, raw_args: &[Arg], span: Span) -> Result<Pattern, Diagnostic> {
         // Expand splat `Pbind(*[instrument: \acid, ...])` into flat alternating key/value args.
         let mut flat: Vec<Expr> = Vec::new();
         for arg in raw_args {
@@ -481,6 +495,7 @@ impl ProgramCompiler {
         let mut cutoff_expr: Option<Expr> = None;
         let mut rq_expr: Option<Expr> = None;
         let mut legato_expr: Option<Expr> = None;
+        let mut synth_param_exprs: Vec<(String, Expr)> = Vec::new();
 
         for pair in flat.as_chunks::<2>().0 {
             let key = match &pair[0].kind {
@@ -506,10 +521,22 @@ impl ProgramCompiler {
                 "amp" => amp_expr = Some(val),
                 "pan" => pan_expr = Some(val),
                 "dur" => dur_expr = Some(val),
-                "cutoff" | "lpf" | "ffreq" => cutoff_expr = Some(val),
-                "rq" => rq_expr = Some(val),
+                "cutoff" | "lpf" => {
+                    cutoff_expr = Some(val.clone());
+                    synth_param_exprs.push((key.to_owned(), val));
+                }
+                "ffreq" => {
+                    cutoff_expr = Some(val.clone());
+                    synth_param_exprs.push(("ffreq".to_owned(), val));
+                }
+                "rq" => {
+                    rq_expr = Some(val.clone());
+                    synth_param_exprs.push(("rq".to_owned(), val));
+                }
                 "legato" | "sustain" => legato_expr = Some(val),
-                _ => {}
+                other => {
+                    synth_param_exprs.push((other.to_owned(), val));
+                }
             }
         }
 
@@ -522,111 +549,85 @@ impl ProgramCompiler {
             .and_then(|e| self.eval_const_num(e))
             .filter(|&d| d > 0.0);
 
-        let compile_pat = |compiler: &mut Self, expr: &Expr, shift_c: bool| {
-            compiler.compile_pattern_expr(expr, shift_c)
-        };
+        let user_def = self.synth_defs.get(&instrument).cloned();
 
-        // Build base sound + pitch pattern.
-        let mut chain = if let Some(def) = self.synth_defs.get(&instrument).cloned() {
-            let overrides: Vec<(&str, f64)> = if amp_expr.is_some() {
-                vec![("amp", 1.0)]
-            } else {
-                Vec::new()
-            };
-            let kabel = def.graph.to_kabel_expr_with_overrides(&overrides);
-            let base = format!("worklet(\"{}\")", escape_js_str(&kabel));
-            if let Some(durs) = &dur_list
-                && durs.len() > 1
-            {
-                let entries: Vec<String> = durs
-                    .iter()
-                    .map(|d| format!("[{}, {base}]", format_num(*d)))
-                    .collect();
-                let mut c = format!("timecat({})", entries.join(", "));
-                if let Some(f) = &freq_expr {
-                    c.push_str(&format!(".freq({})", compile_pat(self, f, false)?));
-                } else if let Some(m) = &midinote_expr {
-                    c.push_str(&format!(".note({})", compile_pat(self, m, false)?));
-                } else if let Some(n) = &note_expr {
-                    c.push_str(&format!(".note({})", compile_pat(self, n, true)?));
-                } else if let Some(d) = &degree_expr {
-                    c.push_str(&format!(
-                        ".n({}).scale(\"C4:major\")",
-                        compile_pat(self, d, false)?
-                    ));
-                } else {
-                    c.push_str(".note(60)");
+        // Build base event pattern (timed by `time_cat` for variable durations,
+        // or driven directly by the pitch pattern so `Pseq` plays sequentially).
+        let mut chain = if user_def.is_some()
+            && let Some(durs) = &dur_list
+            && durs.len() > 1
+        {
+            let entries: Vec<(Fraction, Pattern)> = durs
+                .iter()
+                .map(|d| (fraction_from_f64(*d), empty_object_pattern()))
+                .collect();
+            let mut c = rustel_core::combinators::time_cat(&entries);
+            c = self.apply_pitch_controls(
+                c,
+                freq_expr.as_ref(),
+                midinote_expr.as_ref(),
+                note_expr.as_ref(),
+                degree_expr.as_ref(),
+            )?;
+            let total_beats: f64 = durs.iter().sum();
+            if total_beats > 0.0 {
+                // 4 beats = 1 default cycle at 120 BPM (0.5 cps).
+                let factor = (4.0 / total_beats).clamp(0.0625, 64.0);
+                if (factor - 1.0).abs() > 1e-4 {
+                    c = c.fast(fraction_from_f64(factor));
                 }
-                let total_beats: f64 = durs.iter().sum();
-                if total_beats > 0.0 {
-                    // 4 beats = 1 default cycle at 120 BPM (0.5 cps).
-                    let factor = (4.0 / total_beats).clamp(0.0625, 64.0);
-                    if (factor - 1.0).abs() > 1e-4 {
-                        c.push_str(&format!(".fast({factor})"));
-                    }
-                }
-                c
-            } else {
-                let mut k_chain = base;
-                if let Some(f) = &freq_expr {
-                    k_chain.push_str(&format!(".freq({})", compile_pat(self, f, false)?));
-                } else if let Some(m) = &midinote_expr {
-                    k_chain.push_str(&format!(".note({})", compile_pat(self, m, false)?));
-                } else if let Some(n) = &note_expr {
-                    k_chain.push_str(&format!(".note({})", compile_pat(self, n, true)?));
-                } else if let Some(d) = &degree_expr {
-                    k_chain.push_str(&format!(
-                        ".n({}).scale(\"C4:major\")",
-                        compile_pat(self, d, false)?
-                    ));
-                } else {
-                    k_chain.push_str(".note(60)");
-                }
-                k_chain
             }
+            c
         } else {
-            let mut c = if let Some(f) = &freq_expr {
-                format!("freq({})", compile_pat(self, f, false)?)
-            } else if let Some(m) = &midinote_expr {
-                format!("note({})", compile_pat(self, m, false)?)
-            } else if let Some(n) = &note_expr {
-                format!("note({})", compile_pat(self, n, true)?)
-            } else if let Some(d) = &degree_expr {
-                format!("n({}).scale(\"C4:major\")", compile_pat(self, d, false)?)
-            } else {
-                "note(60)".to_owned()
-            };
-            let sound_name = if instrument == "default" {
-                "sawtooth"
-            } else {
-                instrument.as_str()
-            };
-            c.push_str(&format!(".s(\"{}\")", escape_js_str(sound_name)));
-            if instrument == "default" {
-                c.push_str(".lpf(2200).release(0.25)");
+            let mut c = self.build_pitch_base(
+                freq_expr.as_ref(),
+                midinote_expr.as_ref(),
+                note_expr.as_ref(),
+                degree_expr.as_ref(),
+            )?;
+            if user_def.is_none() {
+                let sound_name = if instrument == "default" {
+                    "sawtooth"
+                } else {
+                    instrument.as_str()
+                };
+                c = set_const_control(c, "s", Value::Str(sound_name.into()));
+                if instrument == "default" {
+                    c = set_const_control(c, "lpf", Value::F64(2200.0));
+                    c = set_const_control(c, "release", Value::F64(0.25));
+                }
             }
             c
         };
 
         if let Some(a) = &amp_expr {
-            chain.push_str(&format!(".gain({})", compile_pat(self, a, false)?));
+            let pat = self.compile_pattern_expr(a, false)?;
+            chain = set_control(chain, "gain", pat);
         }
         if let Some(p) = &pan_expr {
-            let compiled_pan = compile_pat(self, p, false)?;
-            chain.push_str(&format!(".pan(({compiled_pan}).mul(0.5).add(0.5))"));
+            let pat = self.compile_pattern_expr(p, false)?.fmap(|v| match v {
+                Value::F64(n) => Value::F64(n * 0.5 + 0.5),
+                other => other.clone(),
+            });
+            chain = set_control(chain, "pan", pat);
         }
         if let Some(c) = &cutoff_expr {
-            chain.push_str(&format!(".lpf({})", compile_pat(self, c, false)?));
+            let pat = self.compile_pattern_expr(c, false)?;
+            chain = set_control(chain, "lpf", pat);
         }
         if let Some(r) = &rq_expr {
-            let compiled_rq = compile_pat(self, r, false)?;
-            chain.push_str(&format!(".lpq(pure(1).div({compiled_rq}))"));
+            let pat = self.compile_pattern_expr(r, false)?.fmap(|v| match v {
+                Value::F64(n) if n.abs() > 1e-6 => Value::F64(1.0 / n),
+                _ => Value::F64(1.0),
+            });
+            chain = set_control(chain, "lpq", pat);
         }
         if let Some(l) = &legato_expr {
-            chain.push_str(&format!(".legato({})", compile_pat(self, l, false)?));
+            let pat = self.compile_pattern_expr(l, false)?;
+            chain = set_control(chain, "legato", pat);
         }
 
-        // Fixed duration scaling (when not already timed by `timecat`).
+        // Fixed duration scaling (when not already timed by `time_cat`).
         if dur_list.as_ref().is_none_or(|d| d.len() <= 1)
             && let Some(dur) = single_dur
         {
@@ -643,11 +644,122 @@ impl ProgramCompiler {
             .unwrap_or(1) as f64;
             let factor = (steps_per_cycle / seq_len).clamp(0.0625, 64.0);
             if (factor - 1.0).abs() > 1e-4 {
-                chain.push_str(&format!(".fast({factor})"));
+                chain = chain.fast(fraction_from_f64(factor));
             }
         }
 
+        // For user-defined SynthDefs, validate compilation once and attach a pure-Rust
+        // `fmap` that bakes each event's frequency and SynthDef parameter overrides into
+        // a validated `rustel_kabel` `workletGraph` JSON string.
+        if let Some(def) = user_def {
+            let has_amp = amp_expr.is_some();
+            let mut param_names = Vec::new();
+            for (pname, pexpr) in &synth_param_exprs {
+                if def.controls.iter().any(|(n, _)| n == pname)
+                    && let Ok(pat) = self.compile_pattern_expr(pexpr, false)
+                {
+                    let key: Arc<str> = format!("_sc_{pname}").into();
+                    chain = set_control_arc(chain, key, pat);
+                    param_names.push(pname.clone());
+                }
+            }
+            let init_overrides: Vec<(&str, f64)> = if has_amp {
+                vec![("amp", 1.0)]
+            } else {
+                Vec::new()
+            };
+            def.graph
+                .to_kabel_program_json(440.0, &init_overrides)
+                .map_err(|message| Diagnostic {
+                    message: format!("supercollider: {message}"),
+                    offset: Some(span.start),
+                })?;
+            let graph = Arc::new(def.graph);
+            let param_names = Arc::new(param_names);
+            chain = chain.fmap(move |val| {
+                let Value::Object(map) = val else {
+                    return val.clone();
+                };
+                let freq = event_freq_hz(map);
+                let mut overrides: Vec<(&str, f64)> = Vec::new();
+                if has_amp {
+                    overrides.push(("amp", 1.0));
+                }
+                for pname in param_names.iter() {
+                    let key = format!("_sc_{pname}");
+                    if let Some(Value::F64(n)) = map.get(key.as_str())
+                        && n.is_finite()
+                    {
+                        overrides.push((pname.as_str(), *n));
+                    }
+                }
+                let Ok(json) = graph.to_kabel_program_json(freq, &overrides) else {
+                    return val.clone();
+                };
+                let mut next = map.clone();
+                next.insert("workletGraph".to_owned(), Value::Str(json.into()));
+                Value::Object(next)
+            });
+        }
+
         Ok(chain)
+    }
+
+    fn build_pitch_base(
+        &mut self,
+        freq_expr: Option<&Expr>,
+        midinote_expr: Option<&Expr>,
+        note_expr: Option<&Expr>,
+        degree_expr: Option<&Expr>,
+    ) -> Result<Pattern, Diagnostic> {
+        let (key, pat) = if let Some(f) = freq_expr {
+            ("freq", self.compile_pattern_expr(f, false)?)
+        } else if let Some(m) = midinote_expr {
+            ("note", self.compile_pattern_expr(m, false)?)
+        } else if let Some(n) = note_expr {
+            ("note", self.compile_pattern_expr(n, true)?)
+        } else if let Some(d) = degree_expr {
+            let p = self.compile_pattern_expr(d, false)?.fmap(|v| match v {
+                Value::F64(deg) => Value::F64(major_scale_degree_to_midi(*deg)),
+                other => other.clone(),
+            });
+            ("note", p)
+        } else {
+            ("note", rustel_core::pure(Value::F64(60.0)))
+        };
+        Ok(pat.fmap(move |v| {
+            let mut map = OrderedMap::new();
+            map.insert(key.to_owned(), v.clone());
+            Value::Object(map)
+        }))
+    }
+
+    fn apply_pitch_controls(
+        &mut self,
+        base: Pattern,
+        freq_expr: Option<&Expr>,
+        midinote_expr: Option<&Expr>,
+        note_expr: Option<&Expr>,
+        degree_expr: Option<&Expr>,
+    ) -> Result<Pattern, Diagnostic> {
+        if let Some(f) = freq_expr {
+            let pat = self.compile_pattern_expr(f, false)?;
+            Ok(set_control(base, "freq", pat))
+        } else if let Some(m) = midinote_expr {
+            let pat = self.compile_pattern_expr(m, false)?;
+            Ok(set_control(base, "note", pat))
+        } else if let Some(n) = note_expr {
+            let pat = self.compile_pattern_expr(n, true)?;
+            Ok(set_control(base, "note", pat))
+        } else if let Some(d) = degree_expr {
+            let pat = self.compile_pattern_expr(d, false)?.fmap(|v| match v {
+                Value::F64(deg) => Value::F64(major_scale_degree_to_midi(*deg)),
+                other => other.clone(),
+            });
+            Ok(set_control(base, "note", pat))
+        } else {
+            Ok(set_const_control(base, "note", Value::F64(60.0)))
+        }
     }
 
     fn eval_const_num(&mut self, expr: &Expr) -> Option<f64> {
@@ -714,24 +826,24 @@ impl ProgramCompiler {
         &mut self,
         expr: &Expr,
         shift_middle_c: bool,
-    ) -> Result<String, Diagnostic> {
+    ) -> Result<Pattern, Diagnostic> {
         if let Some(n) = self.eval_const_num(expr) {
             let v = if shift_middle_c { n + 60.0 } else { n };
-            return Ok(format!("pure({})", format_num(v)));
+            return Ok(rustel_core::pure(Value::F64(v)));
         }
 
         match &expr.kind {
-            ExprKind::Symbol(s) if s == "rest" => Ok("silence".to_owned()),
+            ExprKind::Symbol(s) if s == "rest" => Ok(rustel_core::silence()),
             ExprKind::Array(items) => {
                 let parts = items
                     .iter()
                     .map(|item| self.compile_pattern_expr(item, shift_middle_c))
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok(format!("fastcat({})", parts.join(", ")))
+                Ok(rustel_core::fastcat(parts))
             }
             ExprKind::Ident(name) => {
                 if let Some(TopVal::Array(items)) = self.vars.get(name).cloned() {
-                    return compile_topval_array_pattern(&items, shift_middle_c);
+                    return Ok(compile_topval_array_pattern(&items, shift_middle_c));
                 }
                 Err(Diagnostic {
                     message: format!("supercollider: unknown pattern identifier `{name}`"),
@@ -769,27 +881,23 @@ impl ProgramCompiler {
                         .and_then(|a| self.eval_const_num(&a.value))
                         .unwrap_or(1.0);
                     let span = (srchi - srclo).max(1e-9);
-                    let norm = format!(
-                        "(({inner}).sub({})).div({})",
-                        format_num(srclo),
-                        format_num(span)
-                    );
-                    if method == "linexp" && dstlo > 0.0 && dsthi > 0.0 {
-                        return Ok(format!(
-                            "pure({}).mul(pure({}).pow({norm}))",
-                            format_num(dstlo),
-                            format_num(dsthi / dstlo)
-                        ));
-                    }
-                    return Ok(format!(
-                        "pure({}).add(({norm}).mul({}))",
-                        format_num(dstlo),
-                        format_num(dsthi - dstlo)
-                    ));
+                    let is_exp = method == "linexp" && dstlo > 0.0 && dsthi > 0.0;
+                    return Ok(inner.fmap(move |v| match v {
+                        Value::F64(x) => {
+                            let norm = ((x - srclo) / span).clamp(0.0, 1.0);
+                            let out = if is_exp {
+                                dstlo * (dsthi / dstlo).powf(norm)
+                            } else {
+                                dstlo + norm * (dsthi - dstlo)
+                            };
+                            Value::F64(out)
+                        }
+                        other => other.clone(),
+                    }));
                 }
                 // Try evaluating as a compile-time array (e.g. `(0..39).normalize`).
                 if let Ok(TopVal::Array(items)) = self.eval_top_value(expr) {
-                    return compile_topval_array_pattern(&items, shift_middle_c);
+                    return Ok(compile_topval_array_pattern(&items, shift_middle_c));
                 }
                 Err(Diagnostic {
                     message: format!("supercollider: unsupported pattern method `.{method}`"),
@@ -799,29 +907,36 @@ impl ProgramCompiler {
             ExprKind::Binary { op, left, right } => {
                 if *op == BinOp::Compose {
                     // `Pfuncn(...) <> Pkey(\dur)` — keep the key/default pattern cleanly.
-                    return Ok("pure(1)".to_owned());
+                    return Ok(rustel_core::pure(Value::F64(1.0)));
                 }
                 if *op == BinOp::Range
                     && let Ok(TopVal::Array(items)) = self.eval_top_value(expr)
                 {
-                    return compile_topval_array_pattern(&items, shift_middle_c);
+                    return Ok(compile_topval_array_pattern(&items, shift_middle_c));
                 }
                 let l = self.compile_pattern_expr(left, shift_middle_c)?;
                 let r = self.compile_pattern_expr(right, false)?;
-                let method = match op {
-                    BinOp::Add => "add",
-                    BinOp::Sub => "sub",
-                    BinOp::Mul => "mul",
-                    BinOp::Div => "div",
-                    _ => {
-                        return Err(Diagnostic {
-                            message: "supercollider: unsupported operator in pattern expression"
-                                .to_owned(),
-                            offset: Some(expr.span.start),
-                        });
-                    }
-                };
-                Ok(format!("({l}).{method}({r})"))
+                let op = *op;
+                if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
+                    return Err(Diagnostic {
+                        message: "supercollider: unsupported operator in pattern expression"
+                            .to_owned(),
+                        offset: Some(expr.span.start),
+                    });
+                }
+                Ok(l.app_left_with(r, move |lv, rv| {
+                    let (Value::F64(a), Value::F64(b)) = (lv, rv) else {
+                        return Value::F64(0.0);
+                    };
+                    let out = match op {
+                        BinOp::Add => a + b,
+                        BinOp::Sub => a - b,
+                        BinOp::Mul => a * b,
+                        BinOp::Div if b.abs() > 1e-12 => a / b,
+                        _ => 0.0,
+                    };
+                    Value::F64(if out.is_finite() { out } else { 0.0 })
+                }))
             }
             _ => Err(Diagnostic {
                 message: "supercollider: unsupported expression inside Pbind".to_owned(),
@@ -836,7 +951,7 @@ impl ProgramCompiler {
         args: &[Arg],
         span: Span,
         shift_middle_c: bool,
-    ) -> Result<String, Diagnostic> {
+    ) -> Result<Pattern, Diagnostic> {
         let Some(name) = ident_name(callee) else {
             return Err(Diagnostic {
                 message: "supercollider: unsupported pattern constructor".to_owned(),
@@ -852,7 +967,7 @@ impl ProgramCompiler {
                     });
                 };
                 if let Ok(TopVal::Array(items)) = self.eval_top_value(&list.value) {
-                    return compile_topval_array_pattern(&items, shift_middle_c);
+                    return Ok(compile_topval_array_pattern(&items, shift_middle_c));
                 }
                 self.compile_pattern_expr(&list.value, shift_middle_c)
             }
@@ -866,11 +981,14 @@ impl ProgramCompiler {
                 let ExprKind::Array(items) = &list.value.kind else {
                     return self.compile_pattern_expr(&list.value, shift_middle_c);
                 };
-                let parts = items
+                let pairs = items
                     .iter()
-                    .map(|item| self.compile_pattern_expr(item, shift_middle_c))
+                    .map(|item| {
+                        self.compile_pattern_expr(item, shift_middle_c)
+                            .map(|p| (p, rustel_core::pure(Value::F64(1.0))))
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok(format!("choose({})", parts.join(", ")))
+                Ok(rustel_core::wchoose(pairs, false))
             }
             "Pwhite" => {
                 let lo = args
@@ -883,7 +1001,8 @@ impl ProgramCompiler {
                     .unwrap_or(1.0);
                 let lo = if shift_middle_c { lo + 60.0 } else { lo };
                 let hi = if shift_middle_c { hi + 60.0 } else { hi };
-                Ok(format!("rand.range({lo}, {hi})"))
+                let base = rustel_core::signal::rand();
+                Ok(rustel_core::combinators::range(&base, lo, hi))
             }
             "Pn" => {
                 let Some(inner) = args.first() else {
@@ -894,7 +1013,7 @@ impl ProgramCompiler {
                 };
                 self.compile_pattern_expr(&inner.value, shift_middle_c)
             }
-            "Pkey" | "Pfuncn" | "Pfunc" => Ok("pure(1)".to_owned()),
+            "Pkey" | "Pfuncn" | "Pfunc" => Ok(rustel_core::pure(Value::F64(1.0))),
             _ => Err(Diagnostic {
                 message: format!("supercollider: unsupported pattern class `{name}`"),
                 offset: Some(span.start),
@@ -903,19 +1022,88 @@ impl ProgramCompiler {
     }
 }
 
-fn compile_topval_array_pattern(items: &[TopVal], shift_c: bool) -> Result<String, Diagnostic> {
+fn compile_topval_array_pattern(items: &[TopVal], shift_c: bool) -> Pattern {
     let mut parts = Vec::with_capacity(items.len());
     for item in items {
         if let TopVal::Num(n) = item {
             let v = if shift_c { *n + 60.0 } else { *n };
-            parts.push(format!("pure({})", format_num(v)));
+            parts.push(rustel_core::pure(Value::F64(v)));
         }
     }
     if parts.is_empty() {
-        Ok("silence".to_owned())
+        rustel_core::silence()
     } else {
-        Ok(format!("fastcat({})", parts.join(", ")))
+        rustel_core::fastcat(parts)
     }
+}
+
+fn empty_object_pattern() -> Pattern {
+    rustel_core::pure(Value::Object(OrderedMap::new()))
+}
+
+fn set_const_control(base: Pattern, key: &'static str, value: Value) -> Pattern {
+    base.fmap(move |cur| {
+        let mut map = match cur {
+            Value::Object(m) => m.clone(),
+            _ => OrderedMap::new(),
+        };
+        map.insert(key.to_owned(), value.clone());
+        Value::Object(map)
+    })
+}
+
+fn set_control(base: Pattern, key: &'static str, values: Pattern) -> Pattern {
+    set_control_arc(base, key.into(), values)
+}
+
+fn set_control_arc(base: Pattern, key: Arc<str>, values: Pattern) -> Pattern {
+    base.outer_bind_controls(values, move |cur, val| {
+        let mut map = match cur {
+            Value::Object(m) => m.clone(),
+            _ => OrderedMap::new(),
+        };
+        map.insert(key.to_string(), val.clone());
+        Value::Object(map)
+    })
+}
+
+fn worklet_graph_pattern(graph: &SynthGraph, span: Span) -> Result<Pattern, Diagnostic> {
+    let json = graph
+        .to_kabel_program_json(440.0, &[])
+        .map_err(|message| Diagnostic {
+            message: format!("supercollider: {message}"),
+            offset: Some(span.start),
+        })?;
+    let mut map = OrderedMap::new();
+    map.insert("workletGraph".to_owned(), Value::Str(json.into()));
+    Ok(rustel_core::pure(Value::Object(map)))
+}
+
+fn event_freq_hz(map: &OrderedMap) -> f64 {
+    if let Some(Value::F64(f)) = map.get("freq")
+        && f.is_finite()
+        && *f > 0.0
+    {
+        return *f;
+    }
+    if let Some(Value::F64(midi)) = map.get("note")
+        && midi.is_finite()
+    {
+        return 440.0 * 2.0_f64.powf((*midi - 69.0) / 12.0);
+    }
+    440.0
+}
+
+fn major_scale_degree_to_midi(deg: f64) -> f64 {
+    const MAJOR: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+    let d = deg.round() as i32;
+    let octave = d.div_euclid(7);
+    let step = d.rem_euclid(7) as usize;
+    f64::from(60 + octave * 12 + MAJOR[step])
+}
+
+fn fraction_from_f64(value: f64) -> Fraction {
+    Fraction::from_f64(value).unwrap_or_else(|| Fraction::new(1, 1))
 }
 
 fn extract_tempo_clock_bps(expr: &Expr, vars: &HashMap<String, TopVal>) -> Option<f64> {
@@ -2377,27 +2565,13 @@ fn is_ident(expr: &Expr, expected: &str) -> bool {
     ident_name(expr) == Some(expected)
 }
 
-fn format_num(v: f64) -> String {
-    if !v.is_finite() {
-        return "0".to_owned();
-    }
-    if v.fract() == 0.0 && v.abs() < 1e12 {
-        format!("{v:.1}")
-    } else {
-        format!("{v}")
-    }
-}
-
-fn escape_js_str(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustel_core::{State, TimeSpan};
 
     #[test]
-    fn compiles_synthdef_and_pbind_to_playable_js() {
+    fn compiles_synthdef_and_pbind_to_native_pattern() {
         let src = r#"
             SynthDef(\acid, { |freq = 220, amp = 0.25, cutoff = 1200, rq = 0.25|
                 var sig = RLPF.ar(Saw.ar(freq), cutoff, rq);
@@ -2415,20 +2589,40 @@ mod tests {
         let compiled = compile(src).expect("compile");
         assert_eq!(compiled.synth_defs.len(), 1);
         assert_eq!(compiled.synth_defs[0].name, "acid");
-        assert!(compiled.score_js.contains("worklet("));
-        assert!(compiled.score_js.contains("n(sFreq)"));
-        assert!(
-            compiled
-                .score_js
-                .contains("fastcat(pure(48.0), pure(55.0), pure(60.0), pure(58.0))")
-        );
+        let haps = compiled.pattern.query(&State::new(TimeSpan::new(
+            Fraction::new(0, 1),
+            Fraction::new(1, 1),
+        )));
+        assert_eq!(haps.len(), 16);
+        let first = match &haps[0].value {
+            Value::Object(m) => m,
+            other => panic!("expected event object, got {other:?}"),
+        };
+        let graph_json = match first.get("workletGraph") {
+            Some(Value::Str(s)) => s.as_ref(),
+            other => panic!("expected workletGraph string, got {other:?}"),
+        };
+        rustel_kabel::Program::from_json(graph_json).expect("valid kabel program");
     }
 
     #[test]
     fn compiles_direct_block_and_multichannel_expansion() {
         let src = "{ SinOsc.ar([220, 221]) * 0.2 }.play";
         let compiled = compile(src).expect("compile");
-        assert!(compiled.score_js.contains("n(220.0)"));
-        assert!(compiled.score_js.contains("n(221.0)"));
+        let haps = compiled.pattern.query(&State::new(TimeSpan::new(
+            Fraction::new(0, 1),
+            Fraction::new(1, 1),
+        )));
+        assert_eq!(haps.len(), 1);
+        let graph_json = match &haps[0].value {
+            Value::Object(m) => match m.get("workletGraph") {
+                Some(Value::Str(s)) => s.as_ref(),
+                other => panic!("expected workletGraph, got {other:?}"),
+            },
+            other => panic!("expected object, got {other:?}"),
+        };
+        assert!(graph_json.contains("220"));
+        assert!(graph_json.contains("221"));
+        rustel_kabel::Program::from_json(graph_json).expect("valid kabel program");
     }
 }

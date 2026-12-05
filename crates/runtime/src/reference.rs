@@ -18,3 +18,9 @@ pub fn kabelsalat_reference_entries() -> impl Iterator<Item = &'static Reference
 pub fn hydra_reference_entries() -> impl Iterator<Item = &'static ReferenceEntry> {
     rustel_jsruntime::hydra_reference_entries()
 }
+
+/// SuperCollider-scoped reference entries for `.scd` scenes.
+#[cfg(feature = "supercollider")]
+pub fn supercollider_reference_entries() -> impl Iterator<Item = &'static ReferenceEntry> {
+    rustel_supercollider::REFERENCE_ENTRIES.iter()
+}
