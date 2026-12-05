@@ -794,10 +794,10 @@ fn noise_sample_u64(state: &mut u64) -> f32 {
     ((z >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
 }
 
-/// 1 divided by max blue raw sample measured at 192 kHz
-/// Lower rates could give up to ~0.14 dB quieter signal
-/// The test 'blue_noise_peaks_just_under_full_scale_at_every_rate'
-/// checks that it stays within reasonable limits
+/// 1 divided by the max raw blue sample, measured at 192 kHz.
+/// Lower rates could give an up to ~0.14 dB quieter signal.
+/// The test `blue_noise_peaks_just_under_full_scale_at_every_rate`
+/// checks that it stays within reasonable limits.
 const BLUE_NOISE_NORMALIZATION_FACTOR: f32 = 1.0 / 2.765769;
 
 /// Paul Kellett's filter bank, verbatim but with an unscaled output.
@@ -2884,8 +2884,8 @@ mod tests {
                     .map(|_| source.next(4, 0.0))
                     .map(f32::abs)
                     .fold(0.0, f32::max);
-                // Note that blue gain pre-calculated so there could be a floating point rounding
-                // error which breaks this assertion
+                // The blue gain is precalculated, so a floating point rounding
+                // error could break this assertion.
                 assert!(
                     max_sample <= 1.0,
                     "max blue sample is bigger than 1.0 at sample rate {sample_rate} (was: {max_sample})"
@@ -2894,7 +2894,7 @@ mod tests {
                 let tolerance: f32 = 10f32.powf(-0.2 / 20.0);
                 assert!(
                     max_sample > tolerance,
-                    "max blue sample is bigger than {tolerance} at sample rate {sample_rate} (was: {max_sample})"
+                    "max blue sample is more than 0.2 dB under full scale at sample rate {sample_rate} (was: {max_sample}, limit: {tolerance})"
                 );
             }
         }
