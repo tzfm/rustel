@@ -181,6 +181,18 @@ pub(super) fn bridge_js_value<'js>(
     Ok((id, Sidecar::one(id, cell)))
 }
 
+/// The text a value holds: a string, or a pattern of one text that never
+/// changes, as Mondo and a double-quoted string pass a name.
+pub(super) fn text_of(value: &rquickjs::Value<'_>) -> Option<String> {
+    match value.as_string() {
+        Some(text) => text.to_string().ok(),
+        None => match unwrap_pattern(value)?.0.as_pure()? {
+            Value::Str(text) => Some(text.as_str().to_owned()),
+            _ => None,
+        },
+    }
+}
+
 /// Extract `(Pattern, Sidecar)` from either wrapper family.
 ///
 /// The single place that knows how a JS value becomes a pattern. It accepts

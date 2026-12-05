@@ -172,8 +172,8 @@ header shows the language after the scene name, as `first · strudel`. The
 a new set's first scene, which starts with a starter score in that language; it
 starts at Strudel. `rustel studio --lang mini` (or `strudel`, `mondo`, `tidal`)
 uses that language for this run instead. A new scene, with Scene > New scene,
-is written in the language of the current one. A Mondo or Tidal score cannot
-load [plugins](plugins.md) yet. A snippet from the reference is Strudel, so it
+is written in the language of the current one. A Tidal score cannot load
+[plugins](plugins.md) yet. A snippet from the reference is Strudel, so it
 plays alone and does not play under a score in another language.
 
 Update saves the scene and plays it. Scene > Save saves the scene and keeps

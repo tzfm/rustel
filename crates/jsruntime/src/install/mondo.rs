@@ -24,7 +24,7 @@ const MAX_MONDO_EVAL_DEPTH: usize = 128;
 const MAX_MONDO_RANGE_ITEMS: usize = 1024;
 
 const UNREIFIED: &[&str] = &[
-    "!", "extend", "@", "expand", "square", "angle", "all", "setcpm", "setcps",
+    "!", "extend", "@", "expand", "square", "angle", "all", "setcpm", "setcps", "vst", "vsti",
 ];
 
 pub(super) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = &[
@@ -401,6 +401,22 @@ fn mondo_lib_lookup<'js>(
             },
         )?
         .into_value(),
+        // A plugin takes its name when the score is built, so `vst` and
+        // `vsti` are called there, not once per note. The name comes first,
+        // then a key and a value for each parameter, as Strudel's object
+        // holds them: `vst ott depth 0.6`. A pipe adds the pattern last, so
+        // `s bd # vst ott depth 0.6` is `(vst ott depth 0.6 (s bd))`, an
+        // even count, and `vsti dexed` on its own starts a pattern.
+        "vst" | "vsti" => {
+            let call: &'static str = if name == "vst" { "vst" } else { "vsti" };
+            Function::new(
+                ctx.clone(),
+                move |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| {
+                    mondo_plugin(&ctx, call, args.0)
+                },
+            )?
+            .into_value()
+        }
         _ => return Ok(None),
     };
     Ok(Some(value))
@@ -527,8 +543,12 @@ fn eval_expr<'js>(
         MondoExpr::Call { callee, args } => {
             let func = eval_expr(ctx, callee, scope, next)?;
             let mut eval_args = Vec::with_capacity(args.len());
-            for arg in args {
-                eval_args.push(eval_expr(ctx, arg, scope, next)?);
+            for (index, arg) in args.iter().enumerate() {
+                let arg = match plugin_name_word(callee, index, args.len(), arg, scope)? {
+                    Some(word) => word,
+                    None => eval_expr(ctx, arg, scope, next)?,
+                };
+                eval_args.push(arg);
             }
             eval_call(ctx, func, eval_args)
         }
@@ -581,6 +601,124 @@ fn eval_expr<'js>(
             }
         }
     }
+}
+
+/// `vst` or `vsti` from Mondo: `args` holds the name, a key and a value for
+/// each parameter, and, when piped, the pattern last.
+fn mondo_plugin<'js>(
+    ctx: &Ctx<'js>,
+    call: &'static str,
+    mut args: Vec<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let pattern = if args.len().is_multiple_of(2) {
+        args.pop()
+    } else {
+        None
+    };
+    let mut args = args.into_iter();
+    let Some(name) = args.next() else {
+        return Err(throw_type_error(
+            ctx,
+            &format!("mondo: {call} takes the name of a plugin"),
+        ));
+    };
+    let mut call_args = vec![name];
+    // An even count: the name is out, and so is a piped pattern.
+    let pairs: Vec<_> = args.collect();
+    // A pipe whose last key has no value makes the count odd, as a call
+    // on its own: the pattern then stands where that value would, and a
+    // pattern of controls is never the value of a parameter.
+    if pattern.is_none()
+        && let Some(last) = pairs.last()
+        && holds_controls(last)?
+    {
+        return Err(throw_type_error(
+            ctx,
+            &format!("mondo: each parameter of {call} needs a value"),
+        ));
+    }
+    if !pairs.is_empty() {
+        let config = rquickjs::Object::new(ctx.clone())?;
+        let mut pairs = pairs.into_iter();
+        while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
+            let key = text_of(&key).ok_or_else(|| {
+                throw_type_error(
+                    ctx,
+                    &format!("mondo: a parameter of {call} is named by a word"),
+                )
+            })?;
+            config.set(key, value)?;
+        }
+        call_args.push(config.into_value());
+    }
+    match pattern {
+        None => call_global_variadic(ctx, call, call_args),
+        Some(pattern) => {
+            let pattern = reify_js(ctx, pattern)?.into_object().ok_or_else(|| {
+                throw_type_error(ctx, &format!("mondo: {call} expects a pattern"))
+            })?;
+            let method: Function = pattern.get(call)?;
+            let mut method_args = Args::new(ctx.clone(), call_args.len());
+            method_args.this(pattern)?;
+            method_args.push_args(call_args)?;
+            method_args.apply(&method)
+        }
+    }
+}
+
+/// Whether `value` is a pattern whose first note is a set of controls, as
+/// `s bd` makes, rather than a number or a text.
+fn holds_controls(value: &rquickjs::Value<'_>) -> rquickjs::Result<bool> {
+    if unwrap_pattern(value).is_none() {
+        return Ok(false);
+    }
+    let Some(pattern) = value.as_object() else {
+        return Ok(false);
+    };
+    let Some(first_cycle) = pattern
+        .get::<_, rquickjs::Value>("firstCycle")?
+        .into_function()
+    else {
+        return Ok(false);
+    };
+    let haps: rquickjs::Array = first_cycle.call((This(pattern.clone()), true))?;
+    let first: rquickjs::Value = haps.get(0)?;
+    let Some(hap) = first.as_object() else {
+        return Ok(false);
+    };
+    let note: rquickjs::Value = hap.get("value")?;
+    Ok(note.is_object() && !note.is_array() && !note.is_function() && !note.is_string())
+}
+
+/// A bare word naming a plugin or one of its parameters, as `delay` in
+/// `vst delay` or `room` in `vst verb room 0.5`: it is text, though Strudel
+/// has a function of the same name, unless a local `let` or `fn` variable
+/// holds it. The name is the first argument, and the keys the odd ones up
+/// to the pattern a pipe adds last.
+fn plugin_name_word<'js>(
+    callee: &MondoExpr,
+    index: usize,
+    count: usize,
+    arg: &MondoExpr,
+    scope: &rquickjs::Object<'js>,
+) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
+    let (MondoExpr::Symbol { name: call, .. }, MondoExpr::Symbol { name, loc }) = (callee, arg)
+    else {
+        return Ok(None);
+    };
+    let words = if count.is_multiple_of(2) {
+        count - 1
+    } else {
+        count
+    };
+    let word = index == 0 || (index % 2 == 1 && index < words);
+    if !word || !matches!(call.as_str(), "vst" | "vsti") || scope.contains_key(name.as_str())? {
+        return Ok(None);
+    }
+    let ctx = scope.ctx();
+    let text = rquickjs::String::from_str(ctx.clone(), name)?.into_value();
+    let pattern = reify_js(ctx, text)?;
+    with_span(ctx, pattern, *loc).map(Some)
 }
 
 fn run_mondo<'js>(
