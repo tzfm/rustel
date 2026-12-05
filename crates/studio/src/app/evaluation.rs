@@ -324,6 +324,19 @@ impl App {
         let library = self.worker.library();
         let diagnostics = lint_with(source, language, library.as_deref(), &context);
         let Some(reason) = rejection_of(source, &diagnostics) else {
+            // A remedy outside the text, such as a preset file put in place,
+            // clears a kept verdict for the same revision: the header must
+            // not count a problem this check no longer finds.
+            if self.lint.get(&id).is_some_and(|kept| {
+                kept.revision == revision && super::readiness::lint_has_problems(kept)
+            }) {
+                self.absorb_lint(LintResult {
+                    scene: id,
+                    revision,
+                    input_channels: context.input_channels,
+                    diagnostics,
+                });
+            }
             return false;
         };
         // Where it was refused is marked in the editor unless the syntax
@@ -2228,6 +2241,34 @@ mod tests {
         use crate::app::evaluation::*;
         use crate::app::tests::support::*;
         use crate::editor::{MemoryClipboard, Selection};
+
+        /// A kept problem the update check no longer finds, as after a
+        /// missing preset file is put in place, leaves the header count.
+        #[test]
+        fn a_clean_update_check_clears_a_kept_problem_of_its_revision() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            let (scene, revision) = (app.scenes.current().id, app.editor().revision());
+            app.absorb_lint(crate::lint::LintResult {
+                scene,
+                revision,
+                input_channels: app.lint_input_channels(),
+                diagnostics: vec![rustel_runtime::lint::Diagnostic {
+                    level: rustel_runtime::lint::Level::Value,
+                    message: "no preset".into(),
+                    from: 0,
+                    to: 1,
+                }],
+            });
+            assert!(super::super::readiness::lint_has_problems(
+                &app.lint[&scene]
+            ));
+            let source: std::sync::Arc<str> = app.editor().source().into();
+            assert!(!app.refuse_unclean(revision, &source));
+            assert!(!super::super::readiness::lint_has_problems(
+                &app.lint[&scene]
+            ));
+        }
 
         #[test]
         fn only_the_underscored_painters_take_rows_the_plain_ones_are_the_stage() {
