@@ -92,6 +92,10 @@ const FM_WAVES: &[ReferenceChoice] = &[
         description: "Pink noise: darker, with equal energy per octave.",
     },
     ReferenceChoice {
+        value: "blue",
+        description: "Blue noise: brighter, with energy rising toward the high end.",
+    },
+    ReferenceChoice {
         value: "brown",
         description: "Brown noise: a deep, smoothly wandering noise.",
     },

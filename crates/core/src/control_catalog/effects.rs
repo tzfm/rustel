@@ -324,7 +324,7 @@ pub(super) const DENSITY: ControlRow = ControlRow {
         name: "density",
         synonyms: &[],
         summary: "Impulse density of the crackle noise source",
-        description: "Controls only s(\"crackle\"); white, pink, brown, other synths, and samples ignore it. Each sample has density × 0.01 probability of producing a random impulse. The default 0.02 is a sparse 0.02% chance per sample; 1 means 1%, and 100 means continuous noise. Zero produces silence. This changes the noise texture, not the number of pattern events.",
+        description: "Controls only s(\"crackle\"); white, pink, blue, brown, other synths, and samples ignore it. Each sample has density × 0.01 probability of producing a random impulse. The default 0.02 is a sparse 0.02% chance per sample; 1 means 1%, and 100 means continuous noise. Zero produces silence. This changes the noise texture, not the number of pattern events.",
         params: &[
             ReferenceParam {
                 name: "density",

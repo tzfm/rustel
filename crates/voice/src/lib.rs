@@ -875,7 +875,7 @@ mod tests {
         let resolved = resolve_voice(
             &serde_json::json!({
                 "s": "sine", "note": "c3", "fmi": 4, "fmwave": "square",
-                "fmi2": 2, "fmwave2": "brown"
+                "fmi2": 2, "fmwave2": "brown", "fmi3": 3, "fmwave3": "blue"
             }),
             0,
             0.5,
@@ -892,6 +892,10 @@ mod tests {
         assert_eq!(
             fm.operators[1].expect("operator 2").waveform,
             rustel_audio::FmWave::Noise(2)
+        );
+        assert_eq!(
+            fm.operators[2].expect("operator 3").waveform,
+            rustel_audio::FmWave::Noise(4)
         );
         // Unsuffixed defaults to sine when absent.
         let plain = resolve_voice(
@@ -3634,6 +3638,7 @@ fn fm_controls(
             "pink" => rustel_audio::FmWave::Noise(1),
             "brown" => rustel_audio::FmWave::Noise(2),
             "crackle" => rustel_audio::FmWave::Noise(3),
+            "blue" => rustel_audio::FmWave::Noise(4),
             other => return Err(format!("unsupported {key}: {other}")),
         })
     };
@@ -7743,6 +7748,18 @@ pub static SOUND_REFERENCE: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "pink noise - energy falling 3 dB an octave",
         description: "Energy falling 3 dB an octave: hiss like rain, softer than white. Shape it with the filters and the envelope like any voice.",
+        params: &[],
+        examples: &[],
+        tags: &["sound", "noise"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
+        name: "blue",
+        synonyms: &[],
+        summary: "blue noise - energy rising 3 dB an octave",
+        description: "Energy rising 3 dB an octave: a thin, airy fizz, brighter than white. Shape it with the filters and the envelope like any voice.",
         params: &[],
         examples: &[],
         tags: &["sound", "noise"],

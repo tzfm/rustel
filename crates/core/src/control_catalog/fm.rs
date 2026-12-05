@@ -808,12 +808,12 @@ pub(super) const FMWAVE: ControlRow = ControlRow {
         name: "fmwave",
         synonyms: &["fmwave1"],
         summary: "Waveform of FM operator 1.",
-        description: "Defaults to sine. Accepts sine, triangle/tri, square, sawtooth/saw, white, pink, brown, or crackle; unknown names reject an active operator. A noise operator uses a looping buffer with no pitched oscillator, and incoming FM routes do not modulate it. Numbered forms select operators 2 through 8. Requires a nonzero FM route involving operator 1 and a connected path to the carrier; fmi (alias fm) supplies the direct route. The FM matrix affects basic oscillators, supersaw, pulse, bytebeat, and the live input, where it bends the playback rate of the incoming signal. Recorded samples, `gm_*` soundfonts, `wt_*` wavetables, ZZFX, sbd, standalone noise, and buses ignore it.",
+        description: "Defaults to sine. Accepts sine, triangle/tri, square, sawtooth/saw, white, pink, blue, brown, or crackle; unknown names reject an active operator. A noise operator uses a looping buffer with no pitched oscillator, and incoming FM routes do not modulate it. Numbered forms select operators 2 through 8. Requires a nonzero FM route involving operator 1 and a connected path to the carrier; fmi (alias fm) supplies the direct route. The FM matrix affects basic oscillators, supersaw, pulse, bytebeat, and the live input, where it bends the playback rate of the incoming signal. Recorded samples, `gm_*` soundfonts, `wt_*` wavetables, ZZFX, sbd, standalone noise, and buses ignore it.",
         params: &[
             ReferenceParam {
                 name: "wave",
                 r#type: "string | Pattern",
-                description: "sine, triangle, square, sawtooth, white, pink, brown or crackle",
+                description: "sine, triangle, square, sawtooth, white, pink, blue, brown or crackle",
             },
         ],
         examples: &[
@@ -834,7 +834,7 @@ pub(super) const FMWAVE2: ControlRow = ControlRow {
         name: "fmwave2",
         synonyms: &[],
         summary: "operator 2's waveform",
-        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
+        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, blue, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
         params: &[
             ReferenceParam {
                 name: "value",
@@ -859,7 +859,7 @@ pub(super) const FMWAVE3: ControlRow = ControlRow {
         name: "fmwave3",
         synonyms: &[],
         summary: "operator 3's waveform",
-        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
+        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, blue, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
         params: &[
             ReferenceParam {
                 name: "value",
@@ -884,7 +884,7 @@ pub(super) const FMWAVE4: ControlRow = ControlRow {
         name: "fmwave4",
         synonyms: &[],
         summary: "operator 4's waveform",
-        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
+        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, blue, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
         params: &[
             ReferenceParam {
                 name: "value",
@@ -909,7 +909,7 @@ pub(super) const FMWAVE5: ControlRow = ControlRow {
         name: "fmwave5",
         synonyms: &[],
         summary: "operator 5's waveform",
-        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
+        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, blue, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
         params: &[
             ReferenceParam {
                 name: "value",
@@ -934,7 +934,7 @@ pub(super) const FMWAVE6: ControlRow = ControlRow {
         name: "fmwave6",
         synonyms: &[],
         summary: "operator 6's waveform",
-        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
+        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, blue, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
         params: &[
             ReferenceParam {
                 name: "value",
@@ -959,7 +959,7 @@ pub(super) const FMWAVE7: ControlRow = ControlRow {
         name: "fmwave7",
         synonyms: &[],
         summary: "operator 7's waveform",
-        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
+        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, blue, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
         params: &[
             ReferenceParam {
                 name: "value",
@@ -984,7 +984,7 @@ pub(super) const FMWAVE8: ControlRow = ControlRow {
         name: "fmwave8",
         synonyms: &[],
         summary: "operator 8's waveform",
-        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
+        description: "The default is sine. Also accepted: triangle, square, sawtooth and the noise colours white, pink, blue, brown and crackle - a noise operator is a looping buffer with no pitch, and nothing can modulate into one. Any other name refuses the event.",
         params: &[
             ReferenceParam {
                 name: "value",

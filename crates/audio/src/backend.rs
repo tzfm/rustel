@@ -986,7 +986,7 @@ pub enum FmWave {
     Triangle,
     Square,
     Sawtooth,
-    /// Same kind codes as [`SynthSource::Noise`]: white, pink, brown, crackle.
+    /// Same kind codes as [`SynthSource::Noise`]: white, pink, brown, crackle, blue.
     Noise(u8),
 }
 
