@@ -7,7 +7,7 @@
 
 ### Live-code music in your terminal.
 
-A native engine for the [Strudel](https://strudel.cc) pattern language.
+A native live-coding music engine for [Strudel](https://strudel.cc), Tidal, Mondo, mini-notation, and experimental SuperCollider (`.scd`).
 One small binary. No browser. No server.
 
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-c45ec8)](LICENSE)
@@ -28,9 +28,10 @@ One small binary. No browser. No server.
 
 </div>
 
-Rustel is a native port of [Strudel](https://strudel.cc), written in Rust
-for Linux, macOS, and Windows. It supports command-line use, live coding
-in your preferred editor, and a studio that runs in a terminal.
+Rustel is a native Rust live-coding music engine for Linux, macOS, and Windows.
+It runs [Strudel](https://strudel.cc) (`.strudel`), Tidal (`.tidal`), Mondo (`.mondo`),
+mini-notation (`.mini`), and an experimental SuperCollider frontend (`.scd`) from the
+command line, your preferred editor, or its embedded terminal Studio.
 
 Play synths, samples, Csound orchestras, and VST3 instruments and effects. Control MIDI/OSC
 devices, add live visuals, and export audio. No browser is required.
@@ -39,7 +40,7 @@ devices, add live visuals, and export audio. No browser is required.
 
 | | |
 | --- | --- |
-| **Strudel patterns** | Patterns, samples, synths, and effects from the Strudel language. See [compatibility](docs/compatibility.md) for the exceptions. |
+| **Five languages** | Strudel (`.strudel`), Tidal (`.tidal`), Mondo (`.mondo`), mini-notation (`.mini`), and experimental SuperCollider (`.scd`), with instant live switching in Studio. See [compatibility](docs/compatibility.md) for Strudel exceptions. |
 | **Studio** | A terminal editor with live update, visuals, a mixer, and a key reference. A bad update leaves the last good score playing. |
 | **Auto evaluate** | Apply valid edits after a typing pause while the set plays. Off by default. See [auto evaluate](docs/studio.md#auto-evaluate). |
 | **Your editor** | Run `rustel play song.strudel --watch` in any editor, with built-in `rustel lsp --stdio` (used by the [VS Code extension](https://github.com/tzfm/rustel-vscode)), `rustel doc --all --json`, and live `--ui-events` telemetry and controls. See [integrations](docs/integrations.md). |
