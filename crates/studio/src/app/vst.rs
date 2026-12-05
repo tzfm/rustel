@@ -948,7 +948,10 @@ impl App {
         let Some(link) = text.strip_prefix('.') else {
             return Some(text);
         };
-        if self.editor().source()[..caret].ends_with('.') {
+        // A `.` that opens a link takes the call without its own dot. A
+        // decimal point, as in `gain(.|09)` or `0.|5`, does not.
+        let source = self.editor().source();
+        if source[..caret].ends_with('.') && !is_decimal_point(&source, caret - 1) {
             return Some(link.to_owned());
         }
         // A plugin call opened with no name yet takes the name, not a
@@ -1136,6 +1139,17 @@ impl App {
         }
         self.dirty_frame |= changed;
     }
+}
+
+/// Whether the `.` at `dot` belongs to a number: a digit follows it, or
+/// the name before it is a numeral. `p1.` opens a link, `0.` and `.09` do not.
+fn is_decimal_point(source: &str, dot: usize) -> bool {
+    let bytes = source.as_bytes();
+    let before = scan::name_ending_at(source, dot);
+    bytes.get(dot + 1).is_some_and(u8::is_ascii_digit)
+        || bytes
+            .get(before.start)
+            .is_some_and(|first| before.end > before.start && first.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -1653,5 +1667,17 @@ mod tests {
         let (text, at, _) = pick("$: n(\"c\").|");
         assert_eq!(text.as_deref(), Some("vsti(\"Serum 2\")"));
         assert_eq!(at, "$: n(\"c\").".len());
+
+        let (text, _, _) = pick("$: p1.|");
+        assert_eq!(
+            text.as_deref(),
+            Some("vsti(\"Serum 2\")"),
+            "a name ending in a digit"
+        );
+
+        let decimal = "$: n(\"c\").gain(.|09)\n";
+        let (text, at, _) = pick(decimal);
+        assert_eq!(text.as_deref(), Some(call), "a decimal point opens no link");
+        assert_eq!(at, decimal.find(")\n").expect("the end"), "after the )");
     }
 }
