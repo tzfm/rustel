@@ -166,6 +166,8 @@ fn language_mnemonic(language: Language) -> char {
         Language::Mondo => 'm',
         Language::Tidal => 'a',
         Language::Mini => 'i',
+        #[cfg(feature = "supercollider")]
+        Language::SuperCollider => 'o',
     }
 }
 
@@ -2719,11 +2721,18 @@ mod tests {
             .iter()
             .position(|row| row.contains("├─ Language ─"))
             .unwrap_or_else(|| panic!("no Language rule in {rows:#?}"));
-        let languages: Vec<&str> = rows[heading + 1..heading + 5]
+        let count = Language::ALL.len();
+        let languages: Vec<&str> = rows[heading + 1..heading + 1 + count]
             .iter()
             .map(|row| row.trim_matches(|c| c == ' ' || c == '│').trim())
             .collect();
+        #[cfg(not(feature = "supercollider"))]
         assert_eq!(languages, ["Strudel", "Mondo", "✓Tidal", "Mini"]);
+        #[cfg(feature = "supercollider")]
+        assert_eq!(
+            languages,
+            ["Strudel", "Mondo", "✓Tidal", "Mini", "SuperCollider"]
+        );
     }
 
     #[test]

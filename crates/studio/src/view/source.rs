@@ -215,6 +215,7 @@ pub(super) struct EditorPane<'a> {
     pub(super) editor: &'a Editor,
     pub(super) map: &'a ScreenMap,
     pub(super) line_numbers: bool,
+    pub(super) language: rustel_runtime::Language,
     pub(super) visual: &'a VisualState,
     pub(super) decorations: Decorations<'a>,
     pub(super) theme: &'a Theme,
@@ -273,7 +274,7 @@ impl Widget for EditorPane<'_> {
                     &decorations,
                     self.decorations.sliders,
                     theme,
-                    row_tokens(self.editor.document(), row),
+                    row_tokens_for(self.editor.document(), row, self.language),
                 ),
                 ScreenRow::Virtual(row) => {
                     let entry = virtual_groups.entry(row.id.as_ref()).or_insert((
@@ -627,9 +628,19 @@ fn blit_rows(source: &Buffer, source_y: u16, destination_area: Rect, destination
 ///
 /// So the line is classified whole - the prefix, the row, and the remainder -
 /// and the row's own run of tokens is taken back out of the middle.
+#[cfg(test)]
 fn row_tokens(document: &Document, row: &TextRow) -> Vec<Token> {
+    row_tokens_for(document, row, rustel_runtime::Language::Strudel)
+}
+
+fn row_tokens_for(
+    document: &Document,
+    row: &TextRow,
+    language: rustel_runtime::Language,
+) -> Vec<Token> {
     let own = |document: &Document| {
-        syntax::classify_from(
+        syntax::classify_from_for_language(
+            language,
             lexer_for_row(document, row),
             row.cells.iter().map(|cell| cell.display.as_str()),
         )
@@ -658,7 +669,8 @@ fn row_tokens(document: &Document, row: &TextRow) -> Vec<Token> {
     // the row's own cells stay the clusters the renderer actually drew.
     let before: Vec<String> = prefix.chars().map(|c| c.to_string()).collect();
     let after: Vec<String> = suffix.chars().map(|c| c.to_string()).collect();
-    let tokens = syntax::classify(
+    let tokens = syntax::classify_for_language(
+        language,
         before
             .iter()
             .map(String::as_str)

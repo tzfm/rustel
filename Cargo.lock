@@ -4498,6 +4498,7 @@ dependencies = [
  "rustel-score",
  "rustel-serial",
  "rustel-smf",
+ "rustel-supercollider",
  "rustel-talkit",
  "rustel-transpiler",
  "rustel-voice",
@@ -4570,6 +4571,7 @@ dependencies = [
  "rustel-serial",
  "rustel-smf",
  "rustel-studio-themes",
+ "rustel-supercollider",
  "rustel-transpiler",
  "rustel-voice",
  "rustel-vst3-fixture",
@@ -4615,6 +4617,15 @@ dependencies = [
  "serde",
  "tachyonfx",
  "unicode-width",
+]
+
+[[package]]
+name = "rustel-supercollider"
+version = "0.1.13"
+dependencies = [
+ "rustel-core",
+ "rustel-fraction",
+ "rustel-kabel",
 ]
 
 [[package]]

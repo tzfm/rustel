@@ -24,6 +24,7 @@ members = [
     "crates/csound",
     "crates/vst3-fixture",
     "crates/kabel",
+    "crates/supercollider",
     "crates/studio-e2e",
     "crates/bench",
     "xtask",

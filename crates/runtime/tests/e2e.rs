@@ -763,7 +763,17 @@ fn every_score_matches_the_golden() {
     let orphaned: Vec<&String> = goldens
         .values()
         .flat_map(|set| set.keys())
-        .filter(|name| !cases.iter().any(|case| &case.name == *name))
+        .filter(|name| {
+            #[cfg(not(feature = "supercollider"))]
+            if e2e_dir()
+                .join("scores")
+                .join(format!("{name}.scd"))
+                .exists()
+            {
+                return false;
+            }
+            !cases.iter().any(|case| &case.name == *name)
+        })
         .collect();
 
     eprintln!(

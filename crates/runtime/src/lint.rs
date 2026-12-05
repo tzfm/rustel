@@ -218,12 +218,27 @@ fn lint_with_scan(
         }
         return diagnostics;
     }
-    // A Mondo or Tidal score has none of the JavaScript forms the checks
-    // below read.
+    // A Mondo, Tidal, or SuperCollider score has none of the JavaScript forms
+    // the checks below read.
+    #[cfg(feature = "supercollider")]
+    if language == Language::SuperCollider {
+        if let Err(error) = rustel_supercollider::compile(source) {
+            let from = clamp_boundary(source, error.offset.unwrap_or(0));
+            diagnostics.push(Diagnostic {
+                level: Level::Syntax,
+                message: error.message,
+                from,
+                to: next_boundary(source, from),
+            });
+        }
+        return diagnostics;
+    }
     let parsed = match language {
         Language::Strudel | Language::Mini => None,
         Language::Mondo => Some(rustel_transpiler::parse_mondo(source, None, false).map(drop)),
         Language::Tidal => Some(rustel_transpiler::parse_tidal(source).map(drop)),
+        #[cfg(feature = "supercollider")]
+        Language::SuperCollider => None,
     };
     if let Some(parsed) = parsed {
         if let Err(message) = parsed {

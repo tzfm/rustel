@@ -11,7 +11,7 @@ description = "The terminal studio behind `rustel studio`: editor, visuals, mixe
 # The complete studio. `--no-default-features` keeps the editor and live
 # playback; each feature below adds one capability back and turns on the
 # runtime feature of the same name when the runtime has one.
-default = ["extensions", "gamepad", "hydra", "video", "osc", "mqtt", "serial", "remote-control", "vst", "themes"]
+default = ["extensions", "gamepad", "hydra", "video", "osc", "mqtt", "serial", "remote-control", "vst", "themes", "supercollider"]
 extensions = ["dep:rustel-ext", "rustel-runtime/extensions"]
 gamepad = ["rustel-runtime/gamepad"]
 hydra = ["dep:rustel-hydra", "rustel-runtime/hydra", "rustel-studio-themes/hydra"]
@@ -26,6 +26,9 @@ osc = ["dep:rustel-osc", "rustel-runtime/osc"]
 mqtt = ["dep:rustel-mqtt", "rustel-runtime/mqtt"]
 serial = ["dep:rustel-serial", "rustel-runtime/serial"]
 vst = ["rustel-runtime/vst"]
+# Native SuperCollider (`sclang`) language support, syntax highlighting, and
+# UGen/pattern reference. Omitted when excluded from the studio build.
+supercollider = ["dep:rustel-supercollider", "rustel-runtime/supercollider"]
 # Included in ordinary builds; enable the listener with the flag or Studio menu.
 remote-control = ["dep:getrandom"]
 # The end-to-end harness for the studio suite (`crates/studio-e2e`): a test
@@ -55,6 +58,7 @@ rustel-mqtt = { path = "../mqtt", optional = true }
 rustel-scheduler = { path = "../scheduler" }
 rustel-smf = { path = "../smf" }
 rustel-serial = { path = "../serial", optional = true }
+rustel-supercollider = { path = "../supercollider", optional = true }
 rustel-transpiler = { path = "../transpiler" }
 rustel-voice = { path = "../voice" }
 serde = { version = "1", features = ["derive"] }

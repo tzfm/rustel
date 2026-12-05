@@ -108,6 +108,10 @@ impl App {
     /// switch namespace themselves, as `K`, `S` and `H` do. A Hydra
     /// statement is Hydra code; see `hydra_scope.rs`.
     pub(super) fn reference_scope_at(&self, at: ByteOffset) -> ReferenceScope {
+        #[cfg(feature = "supercollider")]
+        if self.scenes.current().language() == Language::SuperCollider {
+            return ReferenceScope::SuperCollider;
+        }
         let source = self.editor().source();
         #[cfg(feature = "hydra")]
         if super::hydra_scope::in_hydra_code(&source, at.0, |name| {
@@ -241,6 +245,8 @@ impl App {
                 let callee = word_ending(&source[..line + open])?;
                 (line + open + 1, quote, callee)
             }
+            #[cfg(feature = "supercollider")]
+            Language::SuperCollider => return None,
             Language::Strudel => {
                 let line = source[..caret.0].rfind('\n').map_or(0, |at| at + 1);
                 let (open, quote) = open_quote(&source.as_bytes()[line..caret.0])?;

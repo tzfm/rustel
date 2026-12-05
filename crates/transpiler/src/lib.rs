@@ -3472,6 +3472,9 @@ impl WholeScoreReader {
                 marks_leaves: true,
                 leaves: tidal::tidal_mini_locations,
             }),
+            // Native non-JS score languages bypass the JavaScript transpiler.
+            #[allow(unreachable_patterns)]
+            _ => None,
         }
     }
 }

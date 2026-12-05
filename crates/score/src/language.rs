@@ -18,18 +18,34 @@ pub enum Language {
     /// The whole text is one Tidal program, as if it were the body of
     /// ``tidal`...` ``.
     Tidal,
+    /// The whole text is one SuperCollider (`sclang`) program, as if it were
+    /// the body of ``sc`...` ``.
+    #[cfg(feature = "supercollider")]
+    SuperCollider,
 }
 
 impl Language {
     /// Every language, in the order a host offers them.
+    #[cfg(not(feature = "supercollider"))]
     pub const ALL: [Self; 4] = [Self::Strudel, Self::Mondo, Self::Tidal, Self::Mini];
+
+    /// Every language, in the order a host offers them.
+    #[cfg(feature = "supercollider")]
+    pub const ALL: [Self; 5] = [
+        Self::Strudel,
+        Self::Mondo,
+        Self::Tidal,
+        Self::Mini,
+        Self::SuperCollider,
+    ];
 
     /// The language of a score file, whatever the case of its extension,
     /// or `None` for a file with another extension.
     pub fn of_path(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?;
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|language| extension.eq_ignore_ascii_case(language.extension()))
     }
 
@@ -40,6 +56,8 @@ impl Language {
             Self::Mini => "mini",
             Self::Mondo => "mondo",
             Self::Tidal => "tidal",
+            #[cfg(feature = "supercollider")]
+            Self::SuperCollider => "scd",
         }
     }
 
@@ -50,6 +68,8 @@ impl Language {
             Self::Mini => "Mini",
             Self::Mondo => "Mondo",
             Self::Tidal => "Tidal",
+            #[cfg(feature = "supercollider")]
+            Self::SuperCollider => "SuperCollider",
         }
     }
 
@@ -61,18 +81,21 @@ impl Language {
             Self::Mini => format!("s(`\n{}\n`)", template_body(source)),
             Self::Mondo => format!("mondo`\n{}\n`", template_body(source)),
             Self::Tidal => format!("tidal`\n{}\n`", template_body(source)),
+            #[cfg(feature = "supercollider")]
+            Self::SuperCollider => format!("supercollider`\n{}\n`", template_body(source)),
         }
     }
 }
 
-/// A language by the name of its extension: `strudel`, `mini`, `mondo` or
-/// `tidal`.
+/// A language by the name of its extension: `strudel`, `mini`, `mondo`,
+/// `tidal`, or (with the `supercollider` feature) `scd`.
 impl std::str::FromStr for Language {
     type Err = String;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|language| language.extension() == name)
             .ok_or_else(|| {
                 let names: Vec<_> = Self::ALL

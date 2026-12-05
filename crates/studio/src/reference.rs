@@ -193,6 +193,9 @@ pub struct Reference {
     by_hydra_name: HashMap<String, usize>,
     /// Hydra names written after a dot: `kaleid`, `out`, `initCam`.
     by_hydra_member: HashMap<String, usize>,
+    /// SuperCollider UGen, SynthDef, and pattern names for `.scd` scenes.
+    #[cfg(feature = "supercollider")]
+    by_supercollider_name: HashMap<String, usize>,
     revision: String,
     /// Documented but filtered out by the `known` predicate; reported,
     /// not shown.
@@ -218,6 +221,9 @@ pub enum ReferenceScope {
     HydraMember,
     /// The Hydra browser: every Hydra name, as `All` is for pattern code.
     HydraAll,
+    /// SuperCollider UGens, SynthDefs, and patterns in `.scd` scenes.
+    #[cfg(feature = "supercollider")]
+    SuperCollider,
 }
 
 impl ReferenceScope {
@@ -229,14 +235,33 @@ impl ReferenceScope {
         matches!(self, Self::Hydra | Self::HydraMember | Self::HydraAll)
     }
 
+    pub fn is_supercollider(self) -> bool {
+        #[cfg(feature = "supercollider")]
+        {
+            matches!(self, Self::SuperCollider)
+        }
+        #[cfg(not(feature = "supercollider"))]
+        {
+            false
+        }
+    }
+
     /// Whether this scope is a whole browser rather than one position's
     /// completion list.
     pub fn is_browser(self) -> bool {
+        #[cfg(feature = "supercollider")]
+        if matches!(self, Self::SuperCollider) {
+            return true;
+        }
         matches!(self, Self::All | Self::HydraAll)
     }
 
     /// The browser for the language of this scope.
     pub fn browser(self) -> Self {
+        #[cfg(feature = "supercollider")]
+        if self.is_supercollider() {
+            return Self::SuperCollider;
+        }
         if self.is_hydra() {
             Self::HydraAll
         } else {
@@ -1528,6 +1553,7 @@ mod tests {
                 if entry.snippet.is_some()
                     || reference.by_kabel_name.get(&entry.name) == Some(&index)
                     || entry.is_hydra()
+                    || entry.is_supercollider()
                 {
                     continue;
                 }
@@ -1880,6 +1906,18 @@ mod tests {
                 // two checks as an example.
                 snippets += usize::from(entry.snippet.is_some());
                 for example in entry.examples.iter().chain(entry.snippet.as_ref()) {
+                    #[cfg(feature = "supercollider")]
+                    if entry.is_supercollider() {
+                        checked += 1;
+                        if let Err(error) = rustel_supercollider::parse(example) {
+                            broken.push(format!(
+                                "{}: {} - in {example:?}",
+                                entry.name,
+                                error.message.replace('\n', " ")
+                            ));
+                        }
+                        continue;
+                    }
                     // Without the visuals window `initHydra` is a stub. The
                     // names the real one installs (`osc`, `shape`, `o0`, `s0`)
                     // do not exist, so the example cannot evaluate.
@@ -4644,11 +4682,14 @@ mod tests {
             let bypasses = reference.search("tag:bypass");
             assert!(!bypasses.is_empty());
             assert!(bypasses.iter().all(|index| !listed.contains(index)));
-            // Hydra names are listed only in Hydra code.
-            let hydra = (0..reference.len())
-                .filter(|&index| reference.entry(index).unwrap().is_hydra())
+            // Hydra and SuperCollider names are listed only in their own scopes.
+            let scoped = (0..reference.len())
+                .filter(|&index| {
+                    let entry = reference.entry(index).unwrap();
+                    entry.is_hydra() || entry.is_supercollider()
+                })
                 .count();
-            assert_eq!(listed.len() + bypasses.len() + hydra, reference.len());
+            assert_eq!(listed.len() + bypasses.len() + scoped, reference.len());
             assert!(reference.search("zzzzqqq").is_empty());
         }
 
@@ -4955,8 +4996,8 @@ mod tests {
                     .map(|index| reference.entry(index).unwrap().name.clone())
                     .collect()
             };
-            let everything = reference.len();
-            assert_eq!(reference.hidden_len(), 0);
+            let everything = reference.len_in(ReferenceScope::All);
+            assert_eq!(reference.hidden_len_in(ReferenceScope::All), 0);
             for name in ["squiz", "osc", "fadeInTime", "oschost", "serial"] {
                 assert!(names(&reference, "").contains(&name.to_owned()), "{name}");
             }
@@ -4972,7 +5013,10 @@ mod tests {
                 listed.contains(&"dry".to_owned()),
                 "native superdirt-tagged stay"
             );
-            assert_eq!(listed.len() + reference.hidden_len(), everything);
+            assert_eq!(
+                listed.len() + reference.hidden_len_in(ReferenceScope::All),
+                everything
+            );
             assert!(!names(&reference, "squiz").contains(&"squiz".to_owned()));
             assert!(names(&reference, "tag:osc").contains(&"squiz".to_owned()));
             assert!(names(&reference, "tag:serial").contains(&"serial".to_owned()));
@@ -6303,5 +6347,34 @@ mod hydra_tests {
                 .lookup_in("sum", ReferenceScope::HydraMember)
                 .is_some()
         );
+    }
+
+    #[cfg(feature = "supercollider")]
+    #[test]
+    fn supercollider_reference_stays_scoped_to_supercollider_scenes() {
+        let reference = Reference::load_all();
+        assert!(
+            reference
+                .lookup_in("SinOsc", ReferenceScope::SuperCollider)
+                .is_some()
+        );
+        assert!(
+            reference
+                .lookup_in("SynthDef", ReferenceScope::SuperCollider)
+                .is_some()
+        );
+        assert!(
+            reference
+                .lookup_in("SinOsc", ReferenceScope::Pattern)
+                .is_none()
+        );
+        let sc_names: Vec<String> = reference
+            .search_in("", false, ReferenceScope::SuperCollider)
+            .into_iter()
+            .filter_map(|index| reference.entry(index).map(|e| e.name.clone()))
+            .collect();
+        assert!(sc_names.iter().any(|n| n == "SynthDef"));
+        assert!(sc_names.iter().any(|n| n == "RLPF"));
+        assert!(!sc_names.iter().any(|n| n == "fast"));
     }
 }

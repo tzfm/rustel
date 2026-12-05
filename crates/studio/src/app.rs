@@ -291,6 +291,22 @@ const DEFAULT_TIDAL_SCORE: &str = r#"-- Type normally. Use the Play menu to upda
 d1 $ s "[bd <hh oh>]*2" # bank "tr909" # dec 0.4
 "#;
 
+#[cfg(feature = "supercollider")]
+const DEFAULT_SUPERCOLLIDER_SCORE: &str = r#"// Type normally. Use the Play menu to update or stop.
+SynthDef(\acid, { |freq = 220, amp = 0.25, cutoff = 1200, rq = 0.25|
+    var sig = RLPF.ar(Saw.ar(freq), cutoff, rq);
+    var env = EnvGen.kr(Env.perc(0.01, 0.35), doneAction: 2);
+    Out.ar(0, Pan2.ar(sig * env * amp, 0));
+}).add;
+
+Pbind(
+    \instrument, \acid,
+    \midinote, Pseq([48, 55, 60, 58], inf),
+    \dur, 0.25,
+    \amp, 0.3
+).play;
+"#;
+
 /// How long a confirmation stays up.
 ///
 /// Long enough to read without looking for it, short enough that it is gone
@@ -525,6 +541,8 @@ fn new_set_starter(language: Language) -> crate::scenes::Starter<'static> {
         Language::Mini => DEFAULT_MINI_SCORE,
         Language::Mondo => DEFAULT_MONDO_SCORE,
         Language::Tidal => DEFAULT_TIDAL_SCORE,
+        #[cfg(feature = "supercollider")]
+        Language::SuperCollider => DEFAULT_SUPERCOLLIDER_SCORE,
     };
     crate::scenes::Starter { text, language }
 }
