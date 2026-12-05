@@ -2199,13 +2199,18 @@ impl MonoConvolver {
     }
 
     /// One overlap-save hop borrowing workspaces from stereo peer `peer` when
-    /// this channel owns no `work`/`scratch` buffers.
+    /// this channel owns no `work`/`scratch` buffers. A tail stage built for
+    /// a stereo pair owns none either way, so the tails always borrow.
     fn run_hop_borrowing(&mut self, peer: &mut Self) {
-        if !self.work.is_empty() {
-            self.run_hop();
+        if self.work.is_empty() {
+            self.run_hop_inner(&mut peer.work, &mut peer.scratch, Some(&mut peer.tails));
             return;
         }
-        self.run_hop_inner(&mut peer.work, &mut peer.scratch, Some(&mut peer.tails));
+        let mut work = std::mem::take(&mut self.work);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        self.run_hop_inner(&mut work, &mut scratch, Some(&mut peer.tails));
+        self.work = work;
+        self.scratch = scratch;
     }
 
     fn run_hop_inner(
@@ -3580,6 +3585,44 @@ mod tests {
                 assert!(ar.iter().all(|&s| s == 0.0), "L leaked into R at block {b}");
             }
         }
+    }
+
+    /// A signal on the right channel alone, into a reverb that never rang,
+    /// rings the right channel as it does with the left channel playing too.
+    #[test]
+    fn a_right_only_signal_rings_a_cold_stereo_reverb() {
+        let params = ReverbParams {
+            ir: None,
+            size_secs: 0.4,
+            fade_secs: 0.02,
+            lp_start_hz: 15_000.0,
+            lp_end_hz: 1_000.0,
+        };
+        let mut alone =
+            OrbitReverb::generate_with_dispatch(48_000, params, DspDispatch::portable());
+        let mut both = OrbitReverb::generate_with_dispatch(48_000, params, DspDispatch::portable());
+        assert!(alone.right.tails[0].is_some(), "test premise: a tail stage");
+        let silence = [0.0f32; REVERB_BLOCK];
+        let mut peak = 0.0f32;
+        // Past the first hop of each tail stage.
+        for block in 0..96 {
+            let mut hit = [0.0f32; REVERB_BLOCK];
+            if block == 0 {
+                hit[5] = 0.8;
+            }
+            let (mut alone_l, mut alone_r) = ([0.0f32; REVERB_BLOCK], [0.0f32; REVERB_BLOCK]);
+            let (mut both_l, mut both_r) = ([0.0f32; REVERB_BLOCK], [0.0f32; REVERB_BLOCK]);
+            alone.process_block(&silence, &hit, &mut alone_l, &mut alone_r);
+            both.process_block(&hit, &hit, &mut both_l, &mut both_r);
+            assert!(alone_l.iter().all(|&s| s == 0.0), "block {block}");
+            // The two runs take different transforms, so they agree to
+            // rounding, not to the bit.
+            for (i, (alone, both)) in alone_r.iter().zip(&both_r).enumerate() {
+                assert!((alone - both).abs() < 1e-5, "{block}:{i} {alone} {both}");
+                peak = peak.max(alone.abs());
+            }
+        }
+        assert!(peak > 1e-3, "the right channel never rang: peak {peak}");
     }
 
     #[test]
