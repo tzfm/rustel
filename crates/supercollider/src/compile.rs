@@ -1317,7 +1317,7 @@ mod tests {
         assert_eq!(compiled.synth_defs.len(), 1);
         assert_eq!(compiled.synth_defs[0].name, "acid");
         assert!(compiled.score_js.contains("worklet("));
-        assert!(compiled.score_js.contains("saw(sFreq)"));
+        assert!(compiled.score_js.contains("saw(n(sFreq))"));
         assert!(
             compiled
                 .score_js

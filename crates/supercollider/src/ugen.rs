@@ -165,7 +165,7 @@ impl SynthGraph {
         for node in &self.nodes {
             let expr = match &node.op {
                 UgenOp::Const(v) => format!("n({})", format_f64(*v)),
-                UgenOp::Freq => "sFreq".to_owned(),
+                UgenOp::Freq => "n(sFreq)".to_owned(),
                 UgenOp::Gate => "sGate".to_owned(),
                 UgenOp::Param { default, .. } => format!("n({})", format_f64(*default)),
                 UgenOp::Add(a, b) => format!("({}).add({})", exprs[*a], exprs[*b]),
@@ -555,7 +555,7 @@ mod tests {
         let scaled = graph.push(Rate::Audio, UgenOp::Mul(osc, amp)).expect("mul");
         graph.outputs.push(scaled);
 
-        assert!(graph.to_kabel_expr().contains("sine(sFreq)"));
+        assert!(graph.to_kabel_expr().contains("sine(n(sFreq))"));
 
         let mut dsp = DspGraph::new(graph, 48_000.0);
         let mut peak = 0.0_f64;

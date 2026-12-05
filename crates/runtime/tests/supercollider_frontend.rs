@@ -32,7 +32,7 @@ fn synthdef_and_pbind_render_audible_stereo_pcm() {
     on_score_thread(|| {
         let src = r#"
             SynthDef(\acid, { |freq = 220, amp = 0.25, cutoff = 1200, rq = 0.25|
-                var sig = RLPF.ar(Saw.ar(freq), cutoff, rq);
+                var sig = RLPF.ar(Saw.ar(freq) + (LFTri.ar(freq * 0.5) * 0.4), cutoff, rq);
                 var env = EnvGen.kr(Env.perc(0.01, 0.35), doneAction: 2);
                 Out.ar(0, Pan2.ar(sig * env * amp, 0));
             }).add;
