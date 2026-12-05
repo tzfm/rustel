@@ -895,12 +895,17 @@ pub fn register_fast(reg: &mut Registry) {
             // the identity; `fast(1e300)` is a factor that does not exist in
             // this crate's `i128` rationals, and answering "the pattern,
             // unchanged" would be a silent wrong answer to a question that has
-            // no answer. Silence is the observable "nothing", and it is what
-            // `fast(0)` already means.
+            // no answer. A number out of range is refused with a message.
+            // Any other value is silence, which is what `fast(0)` means.
             match args.first() {
                 None => pat,
                 Some(value) => match value_to_fraction(value) {
                     Some(factor) => pat.fast_owned(factor),
+                    None if matches!(value, Value::F64(factor) if !factor.is_nan()) => {
+                        PatOps::pat_query_limit(crate::QueryLimit::NativeFraction {
+                            operation: "fast",
+                        })
+                    }
                     None => PatOps::pat_silence(),
                 },
             }

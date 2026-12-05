@@ -432,6 +432,6 @@ pub(super) fn register(r: &mut Registry) {
         ALWAYS,
         2,
         false,
-        super::native_transformer!(0, |_args, func, pat| c::apply(&pat, func)),
+        super::native_transformer!(0, |_args, func, pat| c::apply(&pat, func, "always")),
     );
 }

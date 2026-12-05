@@ -1012,7 +1012,19 @@ pub(super) fn register(r: &mut Registry) {
         FAST_GAP,
         2,
         false,
-        crate::native_combinator!(|args, pat| pat.fast_gap(arg_fraction(args, 0))),
+        crate::native_combinator!(|args, pat| {
+            let factor = args.first().and_then(super::value_to_fraction);
+            match (args.first(), factor) {
+                (_, Some(factor)) if factor > Fraction::ZERO => pat.fast_gap(factor),
+                // A positive number too large or too small for a fraction.
+                (Some(crate::Value::F64(raw)), _) if *raw > 0.0 => {
+                    PatOps::pat_query_limit(crate::QueryLimit::NativeFraction {
+                        operation: "fastGap",
+                    })
+                }
+                _ => PatOps::pat_query_error("fastGap needs a factor above 0".into()),
+            }
+        }),
     );
 
     add(

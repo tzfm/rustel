@@ -102,7 +102,7 @@ const FIRST_OF: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
         crate::reference::ReferenceParam {
             name: "n",
             r#type: "number",
-            description: "how many cycles",
+            description: "how many cycles, 1 or more",
         },
         crate::reference::ReferenceParam {
             name: "func",
@@ -126,7 +126,7 @@ const LAST_OF: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
         crate::reference::ReferenceParam {
             name: "n",
             r#type: "number",
-            description: "how many cycles",
+            description: "how many cycles, 1 or more",
         },
         crate::reference::ReferenceParam {
             name: "func",
@@ -384,7 +384,7 @@ pub(super) fn register(r: &mut Registry) {
         APPLY,
         2,
         false,
-        super::native_transformer!(0, |_args, func, pat| c::apply(&pat, func)),
+        super::native_transformer!(0, |_args, func, pat| c::apply(&pat, func, "apply")),
     );
 
     add_fn(

@@ -72,7 +72,7 @@ pub(super) fn install(registry: &mut Registry) {
                 })
                 .inner_bind(move |flag| {
                     if matches!(flag, Value::Bool(true)) {
-                        c::apply(&subject, function.as_ref())
+                        c::apply(&subject, function.as_ref(), "filtval")
                     } else {
                         subject.clone()
                     }
