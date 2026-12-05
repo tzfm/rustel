@@ -522,6 +522,7 @@ impl NoiseGen {
         Self {
             rng: 0x5EED_C0DE_u64 | 1,
             pink: [0.0; 7],
+            blue_last: 0.0,
             brown_last: 0.0,
             index: 0,
             len: sample_rate.saturating_mul(2).max(1),
@@ -587,18 +588,14 @@ impl NoiseGen {
                 self.brown_last = (self.brown_last + 0.02 * white) / 1.02;
                 self.brown_last
             }
-            // pink: Paul Kellett's filter bank, verbatim.
-            1 => {
-                let b = &mut self.pink;
-                b[0] = 0.99886 * b[0] + white * 0.0555179;
-                b[1] = 0.99332 * b[1] + white * 0.0750759;
-                b[2] = 0.969 * b[2] + white * 0.153852;
-                b[3] = 0.8665 * b[3] + white * 0.3104856;
-                b[4] = 0.55 * b[4] + white * 0.5329522;
-                b[5] = -0.7616 * b[5] - white * 0.016898;
-                let out = (b[0] + b[1] + b[2] + b[3] + b[4] + b[5] + b[6] + white * 0.5362) * 0.11;
-                b[6] = white * 0.115926;
-                out
+            // pink: Paul Kellett's filter bank.
+            1 => pink_raw(&mut self.pink, white) * 0.11,
+            // blue: difference between two consecutive pink samples.
+            4 => {
+                let pink = pink_raw(&mut self.pink, white);
+                let blue_sample = pink - self.blue_last;
+                self.blue_last = pink;
+                blue_sample * BLUE_NOISE_NORMALIZATION_FACTOR
             }
             _ => white,
         }
@@ -795,6 +792,25 @@ fn noise_sample_u64(state: &mut u64) -> f32 {
     z = z.wrapping_mul(0x94D049BB133111EB);
     z ^= z >> 31;
     ((z >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+}
+
+/// 1 divided by max blue raw sample measured at 192 kHz
+/// Lower rates could give up to ~0.14 dB quieter signal
+/// The test 'blue_noise_peaks_just_under_full_scale_at_every_rate'
+/// checks that it stays within reasonable limits
+const BLUE_NOISE_NORMALIZATION_FACTOR: f32 = 1.0 / 2.765769;
+
+/// Paul Kellett's filter bank, verbatim but with an unscaled output.
+fn pink_raw(b: &mut [f32; 7], white: f32) -> f32 {
+    b[0] = 0.99886 * b[0] + white * 0.0555179;
+    b[1] = 0.99332 * b[1] + white * 0.0750759;
+    b[2] = 0.969 * b[2] + white * 0.153852;
+    b[3] = 0.8665 * b[3] + white * 0.3104856;
+    b[4] = 0.55 * b[4] + white * 0.5329522;
+    b[5] = -0.7616 * b[5] - white * 0.016898;
+    let out = b[0] + b[1] + b[2] + b[3] + b[4] + b[5] + b[6] + white * 0.5362;
+    b[6] = white * 0.115926;
+    out
 }
 
 /// Deterministic per-voice initial phase for `phaserand`: a hash of onset
@@ -2856,6 +2872,30 @@ mod tests {
             let mut onset = super::NoiseGen::at_onset(48_000, 0.0);
             for i in 0..1_000 {
                 assert_eq!(plain.next(0, 0.0), onset.next(0, 0.0), "diverged at {i}");
+            }
+        }
+
+        #[test]
+        fn blue_noise_peaks_just_under_full_scale_at_every_rate() {
+            for sample_rate in [44_100, 48_000, 96_000, 192_000] {
+                let mut source = super::NoiseGen::new(sample_rate);
+                let n = sample_rate * 2;
+                let max_sample = (0..n)
+                    .map(|_| source.next(4, 0.0))
+                    .map(f32::abs)
+                    .fold(0.0, f32::max);
+                // Note that blue gain pre-calculated so there could be a floating point rounding
+                // error which breaks this assertion
+                assert!(
+                    max_sample <= 1.0,
+                    "max blue sample is bigger than 1.0 at sample rate {sample_rate} (was: {max_sample})"
+                );
+                // 0.2 dB tolerance
+                let tolerance: f32 = 10f32.powf(-0.2 / 20.0);
+                assert!(
+                    max_sample > tolerance,
+                    "max blue sample is bigger than {tolerance} at sample rate {sample_rate} (was: {max_sample})"
+                );
             }
         }
     }

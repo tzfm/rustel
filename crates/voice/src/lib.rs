@@ -554,8 +554,8 @@ mod tests {
     #[test]
     fn native_synth_names_match_the_generator_surface() {
         for name in [
-            "white", "pink", "brown", "crackle", "bytebeat", "bus", "supersaw", "pulse", "sbd",
-            "sine", "sin", "triangle", "tri", "square", "sqr", "sawtooth", "saw", "user",
+            "white", "pink", "blue", "brown", "crackle", "bytebeat", "bus", "supersaw", "pulse",
+            "sbd", "sine", "sin", "triangle", "tri", "square", "sqr", "sawtooth", "saw", "user",
             "TRIANGLE", "one",
         ] {
             assert!(super::is_native_synth_sound(name), "missed {name:?}");
@@ -2072,6 +2072,7 @@ pub const NATIVE_SYNTH_SOUNDS: &[&str] = &[
     "sbd",
     "white",
     "pink",
+    "blue",
     "brown",
     "crackle",
     "bytebeat",
@@ -2099,6 +2100,7 @@ const DEDICATED_SYNTH_SOUNDS: &[&str] = &[
     "one",
     "white",
     "pink",
+    "blue",
     "brown",
     "crackle",
     "zzfx",
@@ -3251,11 +3253,12 @@ fn synth_source(
     match name {
         "one" => Ok(Some(rustel_audio::SynthSource::One)),
         // `density` matters only to crackle.
-        "white" | "pink" | "brown" | "crackle" => {
+        "white" | "pink" | "brown" | "crackle" | "blue" => {
             let kind = match name {
                 "white" => 0u8,
                 "pink" => 1,
                 "brown" => 2,
+                "blue" => 4,
                 _ => 3,
             };
             Ok(Some(rustel_audio::SynthSource::Noise {

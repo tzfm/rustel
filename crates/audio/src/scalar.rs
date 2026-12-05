@@ -1224,6 +1224,8 @@ struct NoiseGen {
     rng: u64,
     /// The pink filter's seven poles (`b0`..`b6`).
     pink: [f32; 7],
+    /// The previous raw pink sample which will be subtracted when calculating blue
+    blue_last: f32,
     brown_last: f32,
     /// Position in the two-second buffer; wrapping restarts the sequence.
     index: u32,
