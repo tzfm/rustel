@@ -160,9 +160,10 @@ impl Parser {
     }
 
     fn parse_comparison(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.parse_additive()?;
+        let mut expr = self.parse_range()?;
         loop {
             let op = match self.peek().kind {
+                TokenKind::Compose => BinOp::Compose,
                 TokenKind::Eq => BinOp::Eq,
                 TokenKind::Neq => BinOp::Neq,
                 TokenKind::Lt => BinOp::Lt,
@@ -172,7 +173,7 @@ impl Parser {
                 _ => break,
             };
             self.advance();
-            let right = self.parse_additive()?;
+            let right = self.parse_range()?;
             let span = Span {
                 start: expr.span.start,
                 end: right.span.end,
@@ -180,6 +181,27 @@ impl Parser {
             expr = Expr {
                 kind: ExprKind::Binary {
                     op,
+                    left: Box::new(expr),
+                    right: Box::new(right),
+                },
+                span,
+            };
+        }
+        Ok(expr)
+    }
+
+    fn parse_range(&mut self) -> Result<Expr, Diagnostic> {
+        let mut expr = self.parse_additive()?;
+        while matches!(self.peek().kind, TokenKind::DotDot) {
+            self.advance();
+            let right = self.parse_additive()?;
+            let span = Span {
+                start: expr.span.start,
+                end: right.span.end,
+            };
+            expr = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Range,
                     left: Box::new(expr),
                     right: Box::new(right),
                 },
@@ -265,7 +287,9 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
-        if matches!(self.peek().kind, TokenKind::Minus) {
+        if matches!(self.peek().kind, TokenKind::Minus)
+            && !matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::Number(_)))
+        {
             let start = self.advance().span.start;
             let inner = self.parse_unary()?;
             let span = Span {
@@ -280,6 +304,21 @@ impl Parser {
                 span,
             });
         }
+        if matches!(self.peek().kind, TokenKind::Star) {
+            let start = self.advance().span.start;
+            let inner = self.parse_unary()?;
+            let span = Span {
+                start,
+                end: inner.span.end,
+            };
+            return Ok(Expr {
+                kind: ExprKind::Unary {
+                    op: UnaryOp::Splat,
+                    expr: Box::new(inner),
+                },
+                span,
+            });
+        }
         self.parse_postfix()
     }
 
@@ -289,12 +328,50 @@ impl Parser {
             match self.peek().kind {
                 TokenKind::Dot => {
                     self.advance();
+                    // Shorthand `fn.(args)` is `fn.value(args)` in sclang.
+                    if matches!(self.peek().kind, TokenKind::LParen) {
+                        let (mut args, mut end) = self.parse_arg_list()?;
+                        while matches!(self.peek().kind, TokenKind::LBrace) {
+                            let block = self.parse_block()?;
+                            end = block.span.end;
+                            let span = block.span;
+                            args.push(Arg {
+                                name: None,
+                                value: block,
+                                span,
+                            });
+                        }
+                        let span = Span {
+                            start: expr.span.start,
+                            end,
+                        };
+                        expr = Expr {
+                            kind: ExprKind::MethodCall {
+                                receiver: Box::new(expr),
+                                method: "value".to_owned(),
+                                args,
+                            },
+                            span,
+                        };
+                        continue;
+                    }
                     let (method, method_span) = self.expect_ident("method name after '.'")?;
-                    let (args, end) = if matches!(self.peek().kind, TokenKind::LParen) {
+                    let (mut args, mut end) = if matches!(self.peek().kind, TokenKind::LParen) {
                         self.parse_arg_list()?
                     } else {
                         (Vec::new(), method_span.end)
                     };
+                    // Trailing block arguments: `n.do { ... }`, `cond.if { ... } { ... }`.
+                    while matches!(self.peek().kind, TokenKind::LBrace) {
+                        let block = self.parse_block()?;
+                        end = block.span.end;
+                        let span = block.span;
+                        args.push(Arg {
+                            name: None,
+                            value: block,
+                            span,
+                        });
+                    }
                     let span = Span {
                         start: expr.span.start,
                         end,
@@ -308,8 +385,19 @@ impl Parser {
                         span,
                     };
                 }
-                TokenKind::LParen => {
-                    let (args, end) = self.parse_arg_list()?;
+                TokenKind::LParen if matches!(expr.kind, ExprKind::Ident(_)) => {
+                    let (mut args, mut end) = self.parse_arg_list()?;
+                    // Trailing block arguments: `if (cond) { then } { else }`.
+                    while matches!(self.peek().kind, TokenKind::LBrace) {
+                        let block = self.parse_block()?;
+                        end = block.span.end;
+                        let span = block.span;
+                        args.push(Arg {
+                            name: None,
+                            value: block,
+                            span,
+                        });
+                    }
                     let span = Span {
                         start: expr.span.start,
                         end,
@@ -318,6 +406,28 @@ impl Parser {
                         kind: ExprKind::Call {
                             callee: Box::new(expr),
                             args,
+                        },
+                        span,
+                    };
+                }
+                TokenKind::LBracket => {
+                    self.advance();
+                    let index = self.parse_expr()?;
+                    if !matches!(self.peek().kind, TokenKind::RBracket) {
+                        return Err(Diagnostic {
+                            message: "supercollider: expected ']' after index".to_owned(),
+                            offset: Some(self.peek().span.start),
+                        });
+                    }
+                    let close = self.advance();
+                    let span = Span {
+                        start: expr.span.start,
+                        end: close.span.end,
+                    };
+                    expr = Expr {
+                        kind: ExprKind::Index {
+                            receiver: Box::new(expr),
+                            index: Box::new(index),
                         },
                         span,
                     };
@@ -366,6 +476,22 @@ impl Parser {
 
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
         let tok = self.peek().clone();
+        // Negative numeric literal binds tighter than postfix methods (`-23.dbamp`).
+        if matches!(tok.kind, TokenKind::Minus)
+            && matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::Number(_)))
+        {
+            self.advance();
+            let num = self.advance();
+            if let TokenKind::Number(n) = num.kind {
+                return Ok(Expr {
+                    kind: ExprKind::Number(-n),
+                    span: Span {
+                        start: tok.span.start,
+                        end: num.span.end,
+                    },
+                });
+            }
+        }
         match tok.kind {
             TokenKind::Number(n) => {
                 self.advance();
@@ -413,7 +539,20 @@ impl Parser {
                 self.advance();
                 let mut items = Vec::new();
                 while !matches!(self.peek().kind, TokenKind::RBracket | TokenKind::Eof) {
-                    items.push(self.parse_expr()?);
+                    // Key-value pair syntax in arrays: `[instrument: \acid, amp: 0.2]`.
+                    let is_kv = matches!(self.peek().kind, TokenKind::Ident(_))
+                        && matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::Colon));
+                    if is_kv {
+                        let (key, key_span) = self.expect_ident("array key")?;
+                        self.advance(); // ':'
+                        items.push(Expr {
+                            kind: ExprKind::Symbol(key),
+                            span: key_span,
+                        });
+                        items.push(self.parse_expr()?);
+                    } else {
+                        items.push(self.parse_expr()?);
+                    }
                     if matches!(self.peek().kind, TokenKind::Comma) {
                         self.advance();
                     } else {
@@ -594,5 +733,45 @@ mod tests {
         let src = "{ arg freq = 330; SinOsc.ar(freq) * 0.2 ! 2 }.play";
         let program = parse(src).expect("parse");
         assert_eq!(program.statements.len(), 1);
+    }
+
+    #[test]
+    fn parses_gabber_example() {
+        let src = r#"(
+SynthDef(\gabberkick, {
+    var snd, freq, high, lfo;
+    freq = \freq.kr(440) * (Env.perc(0.001, 0.08, curve: -1).ar * 48 * \bend.kr(1)).midiratio;
+    snd = Saw.ar(freq);
+    snd = (snd * 100).tanh + ((snd.sign - snd) * -8.dbamp);
+    high = HPF.ar(snd, 300);
+    lfo = SinOsc.ar(8, [0, 0.5pi]).range(0, 0.01);
+    high = high.dup(2) + (DelayC.ar(high, 0.01, lfo) * -2.dbamp);
+    snd = LPF.ar(snd, 100).dup(2) + high;
+    snd = RLPF.ar(snd, 7000, 2);
+    snd = BPeakEQ.ar(snd, \ffreq.kr(3000) * XLine.kr(1, 0.8, 0.3), 0.5, 15);
+    snd = snd * Env.asr(0.001, 1, 0.05).ar(2, \gate.kr(1));
+    Out.ar(\out.kr(0), snd * \amp.kr(0.1));
+}).add;
+)
+(
+var durations;
+durations = [1, 1, 1, 1, 3/4, 1/4, 1/2, 3/4, 1/4, 1/2];
+Ppar([
+    Pbind(*[
+        instrument: \gabberkick,
+        amp: -23.dbamp,
+        freq: 60,
+        legato: 0.8,
+        ffreq: Pseq((0..(durations.size * 4 - 1)).normalize, inf).linexp(0, 1, 100, 4000),
+        dur: Pseq(durations, inf),
+        bend: Pfuncn({ |x| if(x < (1/2), 0.4, 1) }, inf) <> Pkey(\dur),
+    ]),
+]).play(TempoClock(210 / 60));
+)"#;
+        if let Err(err) = parse(src) {
+            let off = err.offset.unwrap_or(0);
+            let ctx = &src[off.saturating_sub(20)..(off + 40).min(src.len())];
+            panic!("parse failed at {off}: {} near {ctx:?}", err.message);
+        }
     }
 }

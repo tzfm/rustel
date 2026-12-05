@@ -39,6 +39,8 @@ pub enum BinOp {
     Mod,
     Pow,
     Dup,
+    Compose,
+    Range,
     Eq,
     Neq,
     Lt,
@@ -50,6 +52,7 @@ pub enum BinOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnaryOp {
     Neg,
+    Splat,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +98,10 @@ pub enum ExprKind {
         receiver: Box<Expr>,
         method: String,
         args: Vec<Arg>,
+    },
+    Index {
+        receiver: Box<Expr>,
+        index: Box<Expr>,
     },
 }
 

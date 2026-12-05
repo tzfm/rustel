@@ -49,6 +49,8 @@ pub enum TokenKind {
     Percent,
     Bang,
     Pow,
+    DotDot,
+    Compose,
     Eq,
     Neq,
     Lt,
@@ -213,10 +215,19 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 }
             }
             let slice = &source[start..i];
-            let value = slice.parse::<f64>().map_err(|_| Diagnostic {
+            let mut value = slice.parse::<f64>().map_err(|_| Diagnostic {
                 message: format!("supercollider: invalid number literal `{slice}`"),
                 offset: Some(start),
             })?;
+            // SuperCollider `0.5pi`, `2pi` numeric suffix.
+            if i + 2 <= len
+                && bytes[i] == b'p'
+                && bytes[i + 1] == b'i'
+                && (i + 2 == len || !is_ident_continue(bytes[i + 2]))
+            {
+                value *= std::f64::consts::PI;
+                i += 2;
+            }
             tokens.push(Token {
                 kind: TokenKind::Number(value),
                 span: Span { start, end: i },
@@ -242,6 +253,8 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
             let pair = (b, bytes[i + 1]);
             let two = match pair {
                 (b'*', b'*') => Some(TokenKind::Pow),
+                (b'.', b'.') => Some(TokenKind::DotDot),
+                (b'<', b'>') => Some(TokenKind::Compose),
                 (b'=', b'=') => Some(TokenKind::Eq),
                 (b'!', b'=') => Some(TokenKind::Neq),
                 (b'<', b'=') => Some(TokenKind::Le),

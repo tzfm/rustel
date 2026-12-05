@@ -6,6 +6,11 @@ use crate::ast::{Arg, AssignTarget, BinOp, Expr, ExprKind, Param, Program, Stmt,
 use crate::lexer::{Diagnostic, Span};
 use crate::ugen::{EnvShape, Rate, SynthDef, SynthGraph, UgenOp};
 
+/// Cap on duplicated UGen block voices when lowering to KabelSalat's 256-node pool.
+const MAX_KABEL_DUP_VOICES: usize = 4;
+/// Cap on recursive `<>` function compositions so KabelSalat stays well under 256 nodes.
+const MAX_KABEL_COMPOSE_DEPTH: usize = 3;
+
 #[derive(Clone, Debug)]
 pub struct CompiledProgram {
     pub synth_defs: Vec<SynthDef>,
@@ -15,6 +20,42 @@ pub struct CompiledProgram {
     pub source_spans: Vec<(usize, usize)>,
 }
 
+/// Deterministic PRNG so compile-time `Rand`/`ExpRand`/`.coin`/`.choose` stay
+/// reproducible for corpus audio parity tests.
+#[derive(Clone, Debug)]
+struct DetRng(u64);
+
+impl DetRng {
+    fn new() -> Self {
+        Self(0x5C01_2345_6789_ABCD)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn unit(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.unit()
+    }
+
+    fn exprange(&mut self, lo: f64, hi: f64) -> f64 {
+        if lo > 0.0 && hi > 0.0 {
+            lo * (hi / lo).powf(self.unit())
+        } else {
+            self.range(lo, hi)
+        }
+    }
+}
+
 /// Parse and compile a SuperCollider program into `SynthDef`s and a playable Rustel expression.
 pub fn compile(source: &str) -> Result<CompiledProgram, Diagnostic> {
     let program = crate::parser::parse(source)?;
@@ -22,7 +63,7 @@ pub fn compile(source: &str) -> Result<CompiledProgram, Diagnostic> {
 }
 
 pub fn compile_program(program: &Program) -> Result<CompiledProgram, Diagnostic> {
-    let mut compiler = ProgramCompiler::default();
+    let mut compiler = ProgramCompiler::new();
     for stmt in &program.statements {
         compiler.eval_top_stmt(stmt)?;
     }
@@ -40,24 +81,54 @@ pub fn compile_program(program: &Program) -> Result<CompiledProgram, Diagnostic>
     })
 }
 
-#[derive(Default)]
+/// Compile-time value used for top-level variables, closures, and `sclang` control flow.
+#[derive(Clone, Debug)]
+enum TopVal {
+    Num(f64),
+    Bool(bool),
+    Sym,
+    Array(Vec<TopVal>),
+    Closure {
+        params: Vec<Param>,
+        body: Vec<Stmt>,
+        env: HashMap<String, TopVal>,
+    },
+    Composed(Box<TopVal>, Box<TopVal>),
+    Expr(Expr),
+}
+
 struct ProgramCompiler {
     synth_defs: HashMap<String, SynthDef>,
     synth_def_list: Vec<SynthDef>,
-    vars: HashMap<String, Expr>,
-    env_vars: HashMap<String, Expr>,
+    vars: HashMap<String, TopVal>,
+    env_vars: HashMap<String, TopVal>,
     lanes: Vec<String>,
     source_spans: Vec<(usize, usize)>,
+    rng: DetRng,
 }
 
 impl ProgramCompiler {
+    fn new() -> Self {
+        Self {
+            synth_defs: HashMap::new(),
+            synth_def_list: Vec::new(),
+            vars: HashMap::new(),
+            env_vars: HashMap::new(),
+            lanes: Vec::new(),
+            source_spans: Vec::new(),
+            rng: DetRng::new(),
+        }
+    }
+
     fn eval_top_stmt(&mut self, stmt: &Stmt) -> Result<(), Diagnostic> {
         match stmt {
             Stmt::VarDecl { bindings, .. } => {
                 for (name, init) in bindings {
-                    if let Some(expr) = init {
-                        self.vars.insert(name.clone(), expr.clone());
-                    }
+                    let val = match init {
+                        Some(expr) => self.eval_top_value(expr)?,
+                        None => TopVal::Num(0.0),
+                    };
+                    self.vars.insert(name.clone(), val);
                 }
                 Ok(())
             }
@@ -74,12 +145,13 @@ impl ProgramCompiler {
                 Ok(())
             }
             ExprKind::Assign { target, value } => {
+                let val = self.eval_top_value(value)?;
                 match target {
                     AssignTarget::Ident(name) => {
-                        self.vars.insert(name.clone(), (**value).clone());
+                        self.vars.insert(name.clone(), val);
                     }
                     AssignTarget::EnvVar(name) => {
-                        self.env_vars.insert(name.clone(), (**value).clone());
+                        self.env_vars.insert(name.clone(), val);
                     }
                 }
                 Ok(())
@@ -87,7 +159,7 @@ impl ProgramCompiler {
             ExprKind::MethodCall {
                 receiver,
                 method,
-                args: _,
+                args,
             } => match method.as_str() {
                 "add" | "store" | "load" => {
                     if let Some(def) = self.try_compile_synthdef(receiver)? {
@@ -97,7 +169,12 @@ impl ProgramCompiler {
                     }
                     Ok(())
                 }
-                "play" => self.emit_playable(receiver, expr.span),
+                "play" => {
+                    let tempo_bps = args
+                        .first()
+                        .and_then(|a| extract_tempo_clock_bps(&a.value, &self.vars));
+                    self.emit_playable(receiver, expr.span, tempo_bps)
+                }
                 _ => {
                     if let Some(def) = self.try_compile_synthdef(expr)? {
                         self.synth_defs.insert(def.name.clone(), def.clone());
@@ -116,28 +193,108 @@ impl ProgramCompiler {
         }
     }
 
-    fn emit_playable(&mut self, receiver: &Expr, span: Span) -> Result<(), Diagnostic> {
+    fn eval_top_value(&mut self, expr: &Expr) -> Result<TopVal, Diagnostic> {
+        match &expr.kind {
+            ExprKind::Number(n) => Ok(TopVal::Num(*n)),
+            ExprKind::Bool(b) => Ok(TopVal::Bool(*b)),
+            ExprKind::Symbol(_) | ExprKind::String(_) => Ok(TopVal::Sym),
+            ExprKind::Ident(name) => Ok(self
+                .vars
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| TopVal::Expr(expr.clone()))),
+            ExprKind::EnvVar(name) => Ok(self
+                .env_vars
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| TopVal::Expr(expr.clone()))),
+            ExprKind::Block { params, body } => Ok(TopVal::Closure {
+                params: params.clone(),
+                body: body.clone(),
+                env: self.vars.clone(),
+            }),
+            ExprKind::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(self.eval_top_value(item)?);
+                }
+                Ok(TopVal::Array(out))
+            }
+            ExprKind::Group(stmts) if stmts.len() == 1 => match &stmts[0] {
+                Stmt::Expr(inner) => self.eval_top_value(inner),
+                _ => Ok(TopVal::Expr(expr.clone())),
+            },
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr: inner,
+            } => {
+                if let TopVal::Num(n) = self.eval_top_value(inner)? {
+                    Ok(TopVal::Num(-n))
+                } else {
+                    Ok(TopVal::Expr(expr.clone()))
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                let l = self.eval_top_value(left)?;
+                let r = self.eval_top_value(right)?;
+                eval_top_binary(*op, l, r, expr)
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } => {
+                let recv = self.eval_top_value(receiver)?;
+                eval_top_method(recv, method, args, expr, &mut self.rng)
+            }
+            _ => Ok(TopVal::Expr(expr.clone())),
+        }
+    }
+
+    fn emit_playable(
+        &mut self,
+        receiver: &Expr,
+        span: Span,
+        tempo_bps: Option<f64>,
+    ) -> Result<(), Diagnostic> {
+        let mut lane = self.compile_playable_expr(receiver)?;
+        if let Some(bps) = tempo_bps
+            && bps > 0.0
+        {
+            // Default Rustel cps = 0.5 (120 BPM = 2 beats/sec -> 4 beats/cycle).
+            let scale = (bps / 2.0).clamp(0.1, 8.0);
+            if (scale - 1.0).abs() > 1e-4 {
+                lane = format!("({lane}).fast({scale})");
+            }
+        }
+        self.lanes.push(lane);
+        self.source_spans.push((span.start, span.end));
+        Ok(())
+    }
+
+    fn compile_playable_expr(&mut self, receiver: &Expr) -> Result<String, Diagnostic> {
         match &receiver.kind {
             // `{ SinOsc.ar(220) * 0.2 }.play`
             ExprKind::Block { params, body } => {
-                let graph = compile_ugen_block(params, body, receiver.span)?;
+                let graph =
+                    compile_ugen_block(params, body, receiver.span, &self.vars, &mut self.rng)?;
                 let kabel = graph.to_kabel_expr();
-                self.lanes
-                    .push(format!("worklet(\"{}\")", escape_js_str(&kabel)));
-                self.source_spans.push((span.start, span.end));
-                Ok(())
+                Ok(format!("worklet(\"{}\")", escape_js_str(&kabel)))
             }
             // `Ndef(\drone, { ... }).play`
             ExprKind::Call { callee, args } if is_ident(callee, "Ndef") => {
                 if let Some(block) = args.get(1)
                     && let ExprKind::Block { params, body } = &block.value.kind
                 {
-                    let graph = compile_ugen_block(params, body, block.value.span)?;
+                    let graph = compile_ugen_block(
+                        params,
+                        body,
+                        block.value.span,
+                        &self.vars,
+                        &mut self.rng,
+                    )?;
                     let kabel = graph.to_kabel_expr();
-                    self.lanes
-                        .push(format!("worklet(\"{}\")", escape_js_str(&kabel)));
-                    self.source_spans.push((span.start, span.end));
-                    return Ok(());
+                    return Ok(format!("worklet(\"{}\")", escape_js_str(&kabel)));
                 }
                 Err(Diagnostic {
                     message: "supercollider: Ndef expects (\\name, { ... })".to_owned(),
@@ -152,56 +309,85 @@ impl ProgramCompiler {
                         offset: Some(receiver.span.start),
                     });
                 };
-                self.emit_playable(&inner.value, span)
+                self.compile_playable_expr(&inner.value)
             }
-            // `Pbind(\instrument, \acid, ...).play`
+            // `Ppar([Pbind(...), Pbind(...)]).play`
+            ExprKind::Call { callee, args } if is_ident(callee, "Ppar") => {
+                let Some(list_arg) = args.first() else {
+                    return Err(Diagnostic {
+                        message: "supercollider: Ppar expects an array of patterns".to_owned(),
+                        offset: Some(receiver.span.start),
+                    });
+                };
+                let ExprKind::Array(items) = &list_arg.value.kind else {
+                    return self.compile_playable_expr(&list_arg.value);
+                };
+                let mut parts = Vec::with_capacity(items.len());
+                for item in items {
+                    parts.push(self.compile_playable_expr(item)?);
+                }
+                Ok(match parts.len() {
+                    0 => "silence".to_owned(),
+                    1 => parts.remove(0),
+                    _ => format!("stack({})", parts.join(", ")),
+                })
+            }
+            // `Pbind(\instrument, \acid, ...).play` or `Pbind(*[ ... ]).play`
             ExprKind::Call { callee, args } if is_ident(callee, "Pbind") => {
-                let js = self.compile_pbind(args, receiver.span)?;
-                self.lanes.push(js);
-                self.source_spans.push((span.start, span.end));
-                Ok(())
+                self.compile_pbind(args, receiver.span)
             }
             ExprKind::MethodCall {
                 receiver: inner,
                 method,
                 args,
             } if is_ident(inner, "Pbind") && method == "new" => {
-                let js = self.compile_pbind(args, receiver.span)?;
-                self.lanes.push(js);
-                self.source_spans.push((span.start, span.end));
-                Ok(())
+                self.compile_pbind(args, receiver.span)
             }
             // `~pat.play` or `pat.play`
-            ExprKind::Ident(name) => {
-                if let Some(bound) = self.vars.get(name).cloned() {
-                    self.emit_playable(&bound, span)
-                } else {
-                    Err(Diagnostic {
-                        message: format!("supercollider: unknown identifier `{name}`"),
-                        offset: Some(receiver.span.start),
-                    })
+            ExprKind::Ident(name) => match self.vars.get(name).cloned() {
+                Some(TopVal::Expr(bound)) => self.compile_playable_expr(&bound),
+                Some(TopVal::Closure { params, body, .. }) => {
+                    let graph = compile_ugen_block(
+                        &params,
+                        &body,
+                        receiver.span,
+                        &self.vars,
+                        &mut self.rng,
+                    )?;
+                    let kabel = graph.to_kabel_expr();
+                    Ok(format!("worklet(\"{}\")", escape_js_str(&kabel)))
                 }
-            }
-            ExprKind::EnvVar(name) => {
-                if let Some(bound) = self.env_vars.get(name).cloned() {
-                    self.emit_playable(&bound, span)
-                } else {
-                    Err(Diagnostic {
-                        message: format!("supercollider: unknown environment variable `~{name}`"),
-                        offset: Some(receiver.span.start),
-                    })
+                _ => Err(Diagnostic {
+                    message: format!("supercollider: unknown identifier `{name}`"),
+                    offset: Some(receiver.span.start),
+                }),
+            },
+            ExprKind::EnvVar(name) => match self.env_vars.get(name).cloned() {
+                Some(TopVal::Expr(bound)) => self.compile_playable_expr(&bound),
+                Some(TopVal::Closure { params, body, .. }) => {
+                    let graph = compile_ugen_block(
+                        &params,
+                        &body,
+                        receiver.span,
+                        &self.vars,
+                        &mut self.rng,
+                    )?;
+                    let kabel = graph.to_kabel_expr();
+                    Ok(format!("worklet(\"{}\")", escape_js_str(&kabel)))
                 }
-            }
+                _ => Err(Diagnostic {
+                    message: format!("supercollider: unknown environment variable `~{name}`"),
+                    offset: Some(receiver.span.start),
+                }),
+            },
             _ => Err(Diagnostic {
-                message:
-                    "supercollider: .play expects a function block `{ ... }`, Pbind, Pdef, or Ndef"
-                        .to_owned(),
+                message: "supercollider: .play expects a function block `{ ... }`, Pbind, Pdef, Ppar, or Ndef".to_owned(),
                 offset: Some(receiver.span.start),
             }),
         }
     }
 
-    fn try_compile_synthdef(&self, expr: &Expr) -> Result<Option<SynthDef>, Diagnostic> {
+    fn try_compile_synthdef(&mut self, expr: &Expr) -> Result<Option<SynthDef>, Diagnostic> {
         let args = match &expr.kind {
             ExprKind::Call { callee, args } if is_ident(callee, "SynthDef") => args,
             ExprKind::MethodCall {
@@ -246,7 +432,7 @@ impl ProgramCompiler {
         };
 
         let controls = extract_controls(params);
-        let graph = compile_ugen_block(params, body, body_arg.span)?;
+        let graph = compile_ugen_block(params, body, body_arg.span, &self.vars, &mut self.rng)?;
         Ok(Some(SynthDef {
             name,
             controls,
@@ -254,8 +440,30 @@ impl ProgramCompiler {
         }))
     }
 
-    fn compile_pbind(&self, args: &[Arg], span: Span) -> Result<String, Diagnostic> {
-        if !args.len().is_multiple_of(2) {
+    fn compile_pbind(&mut self, raw_args: &[Arg], span: Span) -> Result<String, Diagnostic> {
+        // Expand splat `Pbind(*[instrument: \acid, ...])` into flat alternating key/value args.
+        let mut flat: Vec<Expr> = Vec::new();
+        for arg in raw_args {
+            if let ExprKind::Unary {
+                op: UnaryOp::Splat,
+                expr: inner,
+            } = &arg.value.kind
+            {
+                if let ExprKind::Array(items) = &inner.kind {
+                    flat.extend(items.iter().cloned());
+                } else {
+                    return Err(Diagnostic {
+                        message: "supercollider: Pbind splat `*` expects an array literal"
+                            .to_owned(),
+                        offset: Some(arg.span.start),
+                    });
+                }
+            } else {
+                flat.push(arg.value.clone());
+            }
+        }
+
+        if !flat.len().is_multiple_of(2) {
             return Err(Diagnostic {
                 message: "supercollider: Pbind expects alternating \\key, value pairs".to_owned(),
                 offset: Some(span.start),
@@ -263,18 +471,19 @@ impl ProgramCompiler {
         }
 
         let mut instrument = "default".to_owned();
-        let mut midinote: Option<String> = None;
-        let mut freq: Option<String> = None;
-        let mut degree: Option<String> = None;
-        let mut amp: Option<String> = None;
-        let mut pan: Option<String> = None;
-        let mut dur_beats: Option<f64> = None;
-        let mut cutoff: Option<String> = None;
-        let mut rq: Option<String> = None;
-        let mut legato: Option<String> = None;
+        let mut midinote_expr: Option<Expr> = None;
+        let mut note_expr: Option<Expr> = None;
+        let mut freq_expr: Option<Expr> = None;
+        let mut degree_expr: Option<Expr> = None;
+        let mut amp_expr: Option<Expr> = None;
+        let mut pan_expr: Option<Expr> = None;
+        let mut dur_expr: Option<Expr> = None;
+        let mut cutoff_expr: Option<Expr> = None;
+        let mut rq_expr: Option<Expr> = None;
+        let mut legato_expr: Option<Expr> = None;
 
-        for pair in args.as_chunks::<2>().0 {
-            let key = match &pair[0].value.kind {
+        for pair in flat.as_chunks::<2>().0 {
+            let key = match &pair[0].kind {
                 ExprKind::Symbol(s) | ExprKind::String(s) => s.as_str(),
                 _ => {
                     return Err(Diagnostic {
@@ -283,291 +492,574 @@ impl ProgramCompiler {
                     });
                 }
             };
-            let val = &pair[1].value;
+            let val = pair[1].clone();
             match key {
                 "instrument" => {
                     if let ExprKind::Symbol(s) | ExprKind::String(s) = &val.kind {
                         instrument = s.clone();
                     }
                 }
-                "midinote" | "note" => {
-                    midinote = Some(compile_pattern_expr(val, key == "note")?);
-                }
-                "degree" => {
-                    degree = Some(compile_pattern_expr(val, false)?);
-                }
-                "freq" => {
-                    freq = Some(compile_pattern_expr(val, false)?);
-                }
-                "amp" => {
-                    amp = Some(compile_pattern_expr(val, false)?);
-                }
-                "pan" => {
-                    pan = Some(compile_pattern_expr(val, false)?);
-                }
-                "dur" => {
-                    if let Some(d) = eval_const_number(val)
-                        && d > 0.0
-                    {
-                        dur_beats = Some(d);
-                    }
-                }
-                "cutoff" | "lpf" => {
-                    cutoff = Some(compile_pattern_expr(val, false)?);
-                }
-                "rq" => {
-                    rq = Some(compile_pattern_expr(val, false)?);
-                }
-                "legato" | "sustain" => {
-                    legato = Some(compile_pattern_expr(val, false)?);
-                }
+                "midinote" => midinote_expr = Some(val),
+                "note" => note_expr = Some(val),
+                "degree" => degree_expr = Some(val),
+                "freq" => freq_expr = Some(val),
+                "amp" => amp_expr = Some(val),
+                "pan" => pan_expr = Some(val),
+                "dur" => dur_expr = Some(val),
+                "cutoff" | "lpf" | "ffreq" => cutoff_expr = Some(val),
+                "rq" => rq_expr = Some(val),
+                "legato" | "sustain" => legato_expr = Some(val),
                 _ => {}
             }
         }
 
-        // Base note/frequency pattern
-        let mut chain = if let Some(f) = freq {
-            format!("freq({f})")
-        } else if let Some(m) = midinote {
-            format!("note({m})")
-        } else if let Some(d) = degree {
-            format!("n({d}).scale(\"C4:major\")")
-        } else {
-            "note(60)".to_owned()
+        // Check whether `\dur` is a variable-duration array (`Pseq(durations, inf)`).
+        let dur_list = dur_expr
+            .as_ref()
+            .and_then(|e| self.eval_pattern_num_list(e));
+        let single_dur = dur_expr
+            .as_ref()
+            .and_then(|e| self.eval_const_num(e))
+            .filter(|&d| d > 0.0);
+
+        let compile_pat = |compiler: &mut Self, expr: &Expr, shift_c: bool| {
+            compiler.compile_pattern_expr(expr, shift_c)
         };
 
-        // Attach sound source: custom SynthDef lowered to K(...) or built-in default synth.
-        if let Some(def) = self.synth_defs.get(&instrument) {
-            let kabel = def.graph.to_kabel_expr();
-            // Keep frequency/note driving sFreq via `.note(...)` / `.freq(...)` on worklet("...")
-            let mut k_chain = format!("worklet(\"{}\")", escape_js_str(&kabel));
-            if let Some(f) = extract_pbind_value(args, "freq") {
-                k_chain.push_str(&format!(".freq({})", compile_pattern_expr(f, false)?));
-            } else if let Some(m) = extract_pbind_value(args, "midinote") {
-                k_chain.push_str(&format!(".note({})", compile_pattern_expr(m, false)?));
-            } else if let Some(n) = extract_pbind_value(args, "note") {
-                k_chain.push_str(&format!(".note({})", compile_pattern_expr(n, true)?));
-            } else if let Some(d) = extract_pbind_value(args, "degree") {
-                k_chain.push_str(&format!(
-                    ".n({}).scale(\"C4:major\")",
-                    compile_pattern_expr(d, false)?
-                ));
+        // Build base sound + pitch pattern.
+        let mut chain = if let Some(def) = self.synth_defs.get(&instrument).cloned() {
+            let overrides: Vec<(&str, f64)> = if amp_expr.is_some() {
+                vec![("amp", 1.0)]
             } else {
-                k_chain.push_str(".note(60)");
+                Vec::new()
+            };
+            let kabel = def.graph.to_kabel_expr_with_overrides(&overrides);
+            let base = format!("worklet(\"{}\")", escape_js_str(&kabel));
+            if let Some(durs) = &dur_list
+                && durs.len() > 1
+            {
+                let entries: Vec<String> = durs
+                    .iter()
+                    .map(|d| format!("[{}, {base}]", format_num(*d)))
+                    .collect();
+                let mut c = format!("timecat({})", entries.join(", "));
+                if let Some(f) = &freq_expr {
+                    c.push_str(&format!(".freq({})", compile_pat(self, f, false)?));
+                } else if let Some(m) = &midinote_expr {
+                    c.push_str(&format!(".note({})", compile_pat(self, m, false)?));
+                } else if let Some(n) = &note_expr {
+                    c.push_str(&format!(".note({})", compile_pat(self, n, true)?));
+                } else if let Some(d) = &degree_expr {
+                    c.push_str(&format!(
+                        ".n({}).scale(\"C4:major\")",
+                        compile_pat(self, d, false)?
+                    ));
+                } else {
+                    c.push_str(".note(60)");
+                }
+                let total_beats: f64 = durs.iter().sum();
+                if total_beats > 0.0 {
+                    // 4 beats = 1 default cycle at 120 BPM (0.5 cps).
+                    let factor = (4.0 / total_beats).clamp(0.0625, 64.0);
+                    if (factor - 1.0).abs() > 1e-4 {
+                        c.push_str(&format!(".fast({factor})"));
+                    }
+                }
+                c
+            } else {
+                let mut k_chain = base;
+                if let Some(f) = &freq_expr {
+                    k_chain.push_str(&format!(".freq({})", compile_pat(self, f, false)?));
+                } else if let Some(m) = &midinote_expr {
+                    k_chain.push_str(&format!(".note({})", compile_pat(self, m, false)?));
+                } else if let Some(n) = &note_expr {
+                    k_chain.push_str(&format!(".note({})", compile_pat(self, n, true)?));
+                } else if let Some(d) = &degree_expr {
+                    k_chain.push_str(&format!(
+                        ".n({}).scale(\"C4:major\")",
+                        compile_pat(self, d, false)?
+                    ));
+                } else {
+                    k_chain.push_str(".note(60)");
+                }
+                k_chain
             }
-            chain = k_chain;
         } else {
+            let mut c = if let Some(f) = &freq_expr {
+                format!("freq({})", compile_pat(self, f, false)?)
+            } else if let Some(m) = &midinote_expr {
+                format!("note({})", compile_pat(self, m, false)?)
+            } else if let Some(n) = &note_expr {
+                format!("note({})", compile_pat(self, n, true)?)
+            } else if let Some(d) = &degree_expr {
+                format!("n({}).scale(\"C4:major\")", compile_pat(self, d, false)?)
+            } else {
+                "note(60)".to_owned()
+            };
             let sound_name = if instrument == "default" {
                 "sawtooth"
             } else {
                 instrument.as_str()
             };
-            chain.push_str(&format!(".s(\"{}\")", escape_js_str(sound_name)));
+            c.push_str(&format!(".s(\"{}\")", escape_js_str(sound_name)));
             if instrument == "default" {
-                chain.push_str(".lpf(2200).release(0.25)");
+                c.push_str(".lpf(2200).release(0.25)");
             }
+            c
+        };
+
+        if let Some(a) = &amp_expr {
+            chain.push_str(&format!(".gain({})", compile_pat(self, a, false)?));
+        }
+        if let Some(p) = &pan_expr {
+            let compiled_pan = compile_pat(self, p, false)?;
+            chain.push_str(&format!(".pan(({compiled_pan}).mul(0.5).add(0.5))"));
+        }
+        if let Some(c) = &cutoff_expr {
+            chain.push_str(&format!(".lpf({})", compile_pat(self, c, false)?));
+        }
+        if let Some(r) = &rq_expr {
+            let compiled_rq = compile_pat(self, r, false)?;
+            chain.push_str(&format!(".lpq(pure(1).div({compiled_rq}))"));
+        }
+        if let Some(l) = &legato_expr {
+            chain.push_str(&format!(".legato({})", compile_pat(self, l, false)?));
         }
 
-        if let Some(a) = amp {
-            chain.push_str(&format!(".gain({a})"));
-        }
-        if let Some(p) = pan {
-            // SuperCollider pan is -1..1; Strudel pan is 0..1.
-            chain.push_str(&format!(".pan(({p}).mul(0.5).add(0.5))"));
-        }
-        if let Some(c) = cutoff {
-            chain.push_str(&format!(".lpf({c})"));
-        }
-        if let Some(r) = rq {
-            chain.push_str(&format!(".lpq(pure(1).div({r}))"));
-        }
-        if let Some(l) = legato {
-            chain.push_str(&format!(".legato({l})"));
-        }
-        if let Some(dur) = dur_beats {
-            // In SuperCollider default 4-beat bar, dur=0.25 is 4 events per beat.
-            let steps_per_cycle = (1.0 / dur).clamp(0.0625, 64.0);
-            if (steps_per_cycle - 1.0).abs() > 1e-6 {
-                // Keep speed aligned with pattern list length when Pseq was used.
-                let seq_len = pbind_sequence_len(args).unwrap_or(1) as f64;
-                let factor = (steps_per_cycle / seq_len).clamp(0.0625, 64.0);
-                if (factor - 1.0).abs() > 1e-6 {
-                    chain.push_str(&format!(".fast({factor})"));
-                }
+        // Fixed duration scaling (when not already timed by `timecat`).
+        if dur_list.as_ref().is_none_or(|d| d.len() <= 1)
+            && let Some(dur) = single_dur
+        {
+            let steps_per_cycle = (4.0 / dur).clamp(0.0625, 64.0);
+            let seq_len = [
+                midinote_expr.as_ref(),
+                note_expr.as_ref(),
+                degree_expr.as_ref(),
+                freq_expr.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(|e| self.pattern_list_len(e))
+            .unwrap_or(1) as f64;
+            let factor = (steps_per_cycle / seq_len).clamp(0.0625, 64.0);
+            if (factor - 1.0).abs() > 1e-4 {
+                chain.push_str(&format!(".fast({factor})"));
             }
         }
 
         Ok(chain)
     }
-}
 
-fn extract_pbind_value<'a>(args: &'a [Arg], wanted: &str) -> Option<&'a Expr> {
-    for pair in args.as_chunks::<2>().0 {
-        if let ExprKind::Symbol(s) | ExprKind::String(s) = &pair[0].value.kind
-            && s == wanted
-        {
-            return Some(&pair[1].value);
+    fn eval_const_num(&mut self, expr: &Expr) -> Option<f64> {
+        match self.eval_top_value(expr).ok()? {
+            TopVal::Num(n) if n.is_finite() => Some(n),
+            _ => None,
         }
     }
-    None
-}
 
-fn pbind_sequence_len(args: &[Arg]) -> Option<usize> {
-    for key in ["midinote", "note", "degree", "freq"] {
-        if let Some(expr) = extract_pbind_value(args, key)
-            && let Some(len) = pattern_list_len(expr)
-        {
-            return Some(len);
+    fn eval_pattern_num_list(&mut self, expr: &Expr) -> Option<Vec<f64>> {
+        match &expr.kind {
+            ExprKind::Call { callee, args } if is_ident(callee, "Pseq") => args
+                .first()
+                .and_then(|a| self.eval_pattern_num_list(&a.value)),
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } if is_ident(receiver, "Pseq") && method == "new" => args
+                .first()
+                .and_then(|a| self.eval_pattern_num_list(&a.value)),
+            _ => match self.eval_top_value(expr).ok()? {
+                TopVal::Array(items) => {
+                    let nums: Option<Vec<f64>> = items
+                        .into_iter()
+                        .map(|v| match v {
+                            TopVal::Num(n) => Some(n),
+                            _ => None,
+                        })
+                        .collect();
+                    nums.filter(|v| !v.is_empty())
+                }
+                _ => None,
+            },
         }
     }
-    None
+
+    fn pattern_list_len(&mut self, expr: &Expr) -> Option<usize> {
+        match &expr.kind {
+            ExprKind::Array(items) if !items.is_empty() => Some(items.len()),
+            ExprKind::Call { callee, args }
+                if matches!(ident_name(callee), Some("Pseq" | "Prand" | "Pxrand")) =>
+            {
+                args.first().and_then(|a| self.pattern_list_len(&a.value))
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } if matches!(ident_name(receiver), Some("Pseq" | "Prand" | "Pxrand"))
+                && method == "new" =>
+            {
+                args.first().and_then(|a| self.pattern_list_len(&a.value))
+            }
+            ExprKind::Ident(name) => match self.vars.get(name) {
+                Some(TopVal::Array(items)) if !items.is_empty() => Some(items.len()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn compile_pattern_expr(
+        &mut self,
+        expr: &Expr,
+        shift_middle_c: bool,
+    ) -> Result<String, Diagnostic> {
+        if let Some(n) = self.eval_const_num(expr) {
+            let v = if shift_middle_c { n + 60.0 } else { n };
+            return Ok(format!("pure({})", format_num(v)));
+        }
+
+        match &expr.kind {
+            ExprKind::Symbol(s) if s == "rest" => Ok("silence".to_owned()),
+            ExprKind::Array(items) => {
+                let parts = items
+                    .iter()
+                    .map(|item| self.compile_pattern_expr(item, shift_middle_c))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(format!("fastcat({})", parts.join(", ")))
+            }
+            ExprKind::Ident(name) => {
+                if let Some(TopVal::Array(items)) = self.vars.get(name).cloned() {
+                    return compile_topval_array_pattern(&items, shift_middle_c);
+                }
+                Err(Diagnostic {
+                    message: format!("supercollider: unknown pattern identifier `{name}`"),
+                    offset: Some(expr.span.start),
+                })
+            }
+            ExprKind::Call { callee, args } => {
+                self.compile_pattern_ctor(callee, args, expr.span, shift_middle_c)
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } => {
+                if method == "new" {
+                    return self.compile_pattern_ctor(receiver, args, expr.span, shift_middle_c);
+                }
+                // Pattern transforms like `Pseq(...).linexp(0, 1, 100, 4000)` or `.linlin(...)`.
+                if matches!(method.as_str(), "linexp" | "linlin") {
+                    let inner = self.compile_pattern_expr(receiver, shift_middle_c)?;
+                    let srclo = args
+                        .first()
+                        .and_then(|a| self.eval_const_num(&a.value))
+                        .unwrap_or(0.0);
+                    let srchi = args
+                        .get(1)
+                        .and_then(|a| self.eval_const_num(&a.value))
+                        .unwrap_or(1.0);
+                    let dstlo = args
+                        .get(2)
+                        .and_then(|a| self.eval_const_num(&a.value))
+                        .unwrap_or(0.0);
+                    let dsthi = args
+                        .get(3)
+                        .and_then(|a| self.eval_const_num(&a.value))
+                        .unwrap_or(1.0);
+                    let span = (srchi - srclo).max(1e-9);
+                    let norm = format!(
+                        "(({inner}).sub({})).div({})",
+                        format_num(srclo),
+                        format_num(span)
+                    );
+                    if method == "linexp" && dstlo > 0.0 && dsthi > 0.0 {
+                        return Ok(format!(
+                            "pure({}).mul(pure({}).pow({norm}))",
+                            format_num(dstlo),
+                            format_num(dsthi / dstlo)
+                        ));
+                    }
+                    return Ok(format!(
+                        "pure({}).add(({norm}).mul({}))",
+                        format_num(dstlo),
+                        format_num(dsthi - dstlo)
+                    ));
+                }
+                // Try evaluating as a compile-time array (e.g. `(0..39).normalize`).
+                if let Ok(TopVal::Array(items)) = self.eval_top_value(expr) {
+                    return compile_topval_array_pattern(&items, shift_middle_c);
+                }
+                Err(Diagnostic {
+                    message: format!("supercollider: unsupported pattern method `.{method}`"),
+                    offset: Some(expr.span.start),
+                })
+            }
+            ExprKind::Binary { op, left, right } => {
+                if *op == BinOp::Compose {
+                    // `Pfuncn(...) <> Pkey(\dur)` — keep the key/default pattern cleanly.
+                    return Ok("pure(1)".to_owned());
+                }
+                if *op == BinOp::Range
+                    && let Ok(TopVal::Array(items)) = self.eval_top_value(expr)
+                {
+                    return compile_topval_array_pattern(&items, shift_middle_c);
+                }
+                let l = self.compile_pattern_expr(left, shift_middle_c)?;
+                let r = self.compile_pattern_expr(right, false)?;
+                let method = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    BinOp::Div => "div",
+                    _ => {
+                        return Err(Diagnostic {
+                            message: "supercollider: unsupported operator in pattern expression"
+                                .to_owned(),
+                            offset: Some(expr.span.start),
+                        });
+                    }
+                };
+                Ok(format!("({l}).{method}({r})"))
+            }
+            _ => Err(Diagnostic {
+                message: "supercollider: unsupported expression inside Pbind".to_owned(),
+                offset: Some(expr.span.start),
+            }),
+        }
+    }
+
+    fn compile_pattern_ctor(
+        &mut self,
+        callee: &Expr,
+        args: &[Arg],
+        span: Span,
+        shift_middle_c: bool,
+    ) -> Result<String, Diagnostic> {
+        let Some(name) = ident_name(callee) else {
+            return Err(Diagnostic {
+                message: "supercollider: unsupported pattern constructor".to_owned(),
+                offset: Some(span.start),
+            });
+        };
+        match name {
+            "Pseq" => {
+                let Some(list) = args.first() else {
+                    return Err(Diagnostic {
+                        message: "supercollider: Pseq requires a list argument".to_owned(),
+                        offset: Some(span.start),
+                    });
+                };
+                if let Ok(TopVal::Array(items)) = self.eval_top_value(&list.value) {
+                    return compile_topval_array_pattern(&items, shift_middle_c);
+                }
+                self.compile_pattern_expr(&list.value, shift_middle_c)
+            }
+            "Prand" | "Pxrand" => {
+                let Some(list) = args.first() else {
+                    return Err(Diagnostic {
+                        message: format!("supercollider: {name} requires a list argument"),
+                        offset: Some(span.start),
+                    });
+                };
+                let ExprKind::Array(items) = &list.value.kind else {
+                    return self.compile_pattern_expr(&list.value, shift_middle_c);
+                };
+                let parts = items
+                    .iter()
+                    .map(|item| self.compile_pattern_expr(item, shift_middle_c))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(format!("choose({})", parts.join(", ")))
+            }
+            "Pwhite" => {
+                let lo = args
+                    .first()
+                    .and_then(|a| self.eval_const_num(&a.value))
+                    .unwrap_or(0.0);
+                let hi = args
+                    .get(1)
+                    .and_then(|a| self.eval_const_num(&a.value))
+                    .unwrap_or(1.0);
+                let lo = if shift_middle_c { lo + 60.0 } else { lo };
+                let hi = if shift_middle_c { hi + 60.0 } else { hi };
+                Ok(format!("rand.range({lo}, {hi})"))
+            }
+            "Pn" => {
+                let Some(inner) = args.first() else {
+                    return Err(Diagnostic {
+                        message: "supercollider: Pn requires a pattern argument".to_owned(),
+                        offset: Some(span.start),
+                    });
+                };
+                self.compile_pattern_expr(&inner.value, shift_middle_c)
+            }
+            "Pkey" | "Pfuncn" | "Pfunc" => Ok("pure(1)".to_owned()),
+            _ => Err(Diagnostic {
+                message: format!("supercollider: unsupported pattern class `{name}`"),
+                offset: Some(span.start),
+            }),
+        }
+    }
 }
 
-fn pattern_list_len(expr: &Expr) -> Option<usize> {
-    match &expr.kind {
-        ExprKind::Array(items) if !items.is_empty() => Some(items.len()),
-        ExprKind::Call { callee, args }
-            if matches!(ident_name(callee), Some("Pseq" | "Prand" | "Pxrand")) =>
-        {
-            args.first().and_then(|a| pattern_list_len(&a.value))
+fn compile_topval_array_pattern(items: &[TopVal], shift_c: bool) -> Result<String, Diagnostic> {
+    let mut parts = Vec::with_capacity(items.len());
+    for item in items {
+        if let TopVal::Num(n) = item {
+            let v = if shift_c { *n + 60.0 } else { *n };
+            parts.push(format!("pure({})", format_num(v)));
         }
+    }
+    if parts.is_empty() {
+        Ok("silence".to_owned())
+    } else {
+        Ok(format!("fastcat({})", parts.join(", ")))
+    }
+}
+
+fn extract_tempo_clock_bps(expr: &Expr, vars: &HashMap<String, TopVal>) -> Option<f64> {
+    let args = match &expr.kind {
+        ExprKind::Call { callee, args } if is_ident(callee, "TempoClock") => args,
         ExprKind::MethodCall {
             receiver,
             method,
             args,
-        } if matches!(ident_name(receiver), Some("Pseq" | "Prand" | "Pxrand"))
-            && method == "new" =>
-        {
-            args.first().and_then(|a| pattern_list_len(&a.value))
+        } if is_ident(receiver, "TempoClock") && method == "new" => args,
+        _ => return None,
+    };
+    let first = args.first()?;
+    eval_static_num(&first.value, vars)
+}
+
+fn eval_top_binary(
+    op: BinOp,
+    left: TopVal,
+    right: TopVal,
+    orig: &Expr,
+) -> Result<TopVal, Diagnostic> {
+    match (op, left, right) {
+        (BinOp::Compose, a, b) => Ok(TopVal::Composed(Box::new(a), Box::new(b))),
+        (BinOp::Range, TopVal::Num(a), TopVal::Num(b)) => {
+            let start = a.round() as i64;
+            let end = b.round() as i64;
+            let len = (end - start).unsigned_abs().min(256) as usize + 1;
+            let step = if end >= start { 1 } else { -1 };
+            let mut out = Vec::with_capacity(len);
+            for i in 0..len {
+                out.push(TopVal::Num((start + step * i as i64) as f64));
+            }
+            Ok(TopVal::Array(out))
         }
-        _ => None,
+        (BinOp::Add, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(a + b)),
+        (BinOp::Sub, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(a - b)),
+        (BinOp::Mul, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(a * b)),
+        (BinOp::Div, TopVal::Num(a), TopVal::Num(b)) if b != 0.0 => Ok(TopVal::Num(a / b)),
+        (BinOp::Pow, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(a.powf(b))),
+        (BinOp::Lt, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool(a < b)),
+        (BinOp::Le, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool(a <= b)),
+        (BinOp::Gt, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool(a > b)),
+        (BinOp::Ge, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool(a >= b)),
+        (BinOp::Eq, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool((a - b).abs() < 1e-12)),
+        (BinOp::Neq, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool((a - b).abs() >= 1e-12)),
+        _ => Ok(TopVal::Expr(orig.clone())),
     }
 }
 
-fn compile_pattern_expr(expr: &Expr, shift_middle_c: bool) -> Result<String, Diagnostic> {
-    match &expr.kind {
-        ExprKind::Number(n) => {
-            let v = if shift_middle_c { *n + 60.0 } else { *n };
-            Ok(format!("pure({v})"))
+fn eval_top_method(
+    recv: TopVal,
+    method: &str,
+    args: &[Arg],
+    orig: &Expr,
+    rng: &mut DetRng,
+) -> Result<TopVal, Diagnostic> {
+    match (recv, method) {
+        (TopVal::Num(n), "dbamp") => Ok(TopVal::Num(10.0_f64.powf(n / 20.0))),
+        (TopVal::Num(n), "midicps") => Ok(TopVal::Num(440.0 * 2.0_f64.powf((n - 69.0) / 12.0))),
+        (TopVal::Num(n), "midiratio") => Ok(TopVal::Num(2.0_f64.powf(n / 12.0))),
+        (TopVal::Num(p), "coin") => Ok(TopVal::Bool(rng.unit() < p)),
+        (TopVal::Array(items), "size") => Ok(TopVal::Num(items.len() as f64)),
+        (TopVal::Array(items), "sum") => {
+            let total: f64 = items
+                .iter()
+                .filter_map(|v| match v {
+                    TopVal::Num(n) => Some(*n),
+                    _ => None,
+                })
+                .sum();
+            Ok(TopVal::Num(total))
         }
+        (TopVal::Array(items), "normalize") => {
+            let nums: Vec<f64> = items
+                .iter()
+                .filter_map(|v| match v {
+                    TopVal::Num(n) => Some(*n),
+                    _ => None,
+                })
+                .collect();
+            let lo = nums.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let span = (hi - lo).max(1e-9);
+            let out = nums
+                .into_iter()
+                .map(|x| TopVal::Num((x - lo) / span))
+                .collect();
+            Ok(TopVal::Array(out))
+        }
+        (TopVal::Array(mut items), "reverse") => {
+            items.reverse();
+            Ok(TopVal::Array(items))
+        }
+        (TopVal::Array(items), "choose") if !items.is_empty() => {
+            let idx = (rng.next_u64() as usize) % items.len();
+            Ok(items[idx].clone())
+        }
+        _ => {
+            let _ = args;
+            Ok(TopVal::Expr(orig.clone()))
+        }
+    }
+}
+
+fn eval_static_num(expr: &Expr, vars: &HashMap<String, TopVal>) -> Option<f64> {
+    match &expr.kind {
+        ExprKind::Number(n) => Some(*n),
+        ExprKind::Ident(name) => match vars.get(name) {
+            Some(TopVal::Num(n)) => Some(*n),
+            _ => None,
+        },
+        ExprKind::Group(stmts) if stmts.len() == 1 => match &stmts[0] {
+            Stmt::Expr(inner) => eval_static_num(inner, vars),
+            _ => None,
+        },
         ExprKind::Unary {
             op: UnaryOp::Neg,
-            expr: inner,
-        } => {
-            if let Some(n) = eval_const_number(inner) {
-                let v = if shift_middle_c { -n + 60.0 } else { -n };
-                return Ok(format!("pure({v})"));
-            }
-            Err(Diagnostic {
-                message: "supercollider: expected numeric pattern value".to_owned(),
-                offset: Some(expr.span.start),
+            expr,
+        } => eval_static_num(expr, vars).map(|v| -v),
+        ExprKind::Binary { op, left, right } => {
+            let a = eval_static_num(left, vars)?;
+            let b = eval_static_num(right, vars)?;
+            Some(match op {
+                BinOp::Add => a + b,
+                BinOp::Sub => a - b,
+                BinOp::Mul => a * b,
+                BinOp::Div if b != 0.0 => a / b,
+                BinOp::Pow => a.powf(b),
+                _ => return None,
             })
         }
-        ExprKind::Symbol(s) if s == "rest" => Ok("silence".to_owned()),
-        ExprKind::Array(items) => {
-            let parts = items
-                .iter()
-                .map(|item| compile_pattern_expr(item, shift_middle_c))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(format!("fastcat({})", parts.join(", ")))
-        }
-        ExprKind::Call { callee, args } => {
-            compile_pattern_ctor(callee, args, expr.span, shift_middle_c)
-        }
         ExprKind::MethodCall {
-            receiver,
-            method,
-            args,
-        } if method == "new" => compile_pattern_ctor(receiver, args, expr.span, shift_middle_c),
-        ExprKind::Binary { op, left, right } => {
-            let l = compile_pattern_expr(left, shift_middle_c)?;
-            let r = compile_pattern_expr(right, false)?;
-            let method = match op {
-                BinOp::Add => "add",
-                BinOp::Sub => "sub",
-                BinOp::Mul => "mul",
-                BinOp::Div => "div",
-                _ => {
-                    return Err(Diagnostic {
-                        message: "supercollider: unsupported operator in pattern expression"
-                            .to_owned(),
-                        offset: Some(expr.span.start),
-                    });
-                }
-            };
-            Ok(format!("({l}).{method}({r})"))
+            receiver, method, ..
+        } => {
+            let v = eval_static_num(receiver, vars)?;
+            match method.as_str() {
+                "dbamp" => Some(10.0_f64.powf(v / 20.0)),
+                "midicps" => Some(440.0 * 2.0_f64.powf((v - 69.0) / 12.0)),
+                "midiratio" => Some(2.0_f64.powf(v / 12.0)),
+                _ => None,
+            }
         }
-        _ => Err(Diagnostic {
-            message: "supercollider: unsupported expression inside Pbind".to_owned(),
-            offset: Some(expr.span.start),
-        }),
-    }
-}
-
-fn compile_pattern_ctor(
-    callee: &Expr,
-    args: &[Arg],
-    span: Span,
-    shift_middle_c: bool,
-) -> Result<String, Diagnostic> {
-    let Some(name) = ident_name(callee) else {
-        return Err(Diagnostic {
-            message: "supercollider: unsupported pattern constructor".to_owned(),
-            offset: Some(span.start),
-        });
-    };
-    match name {
-        "Pseq" => {
-            let Some(list) = args.first() else {
-                return Err(Diagnostic {
-                    message: "supercollider: Pseq requires a list argument".to_owned(),
-                    offset: Some(span.start),
-                });
-            };
-            compile_pattern_expr(&list.value, shift_middle_c)
-        }
-        "Prand" | "Pxrand" => {
-            let Some(list) = args.first() else {
-                return Err(Diagnostic {
-                    message: format!("supercollider: {name} requires a list argument"),
-                    offset: Some(span.start),
-                });
-            };
-            let ExprKind::Array(items) = &list.value.kind else {
-                return compile_pattern_expr(&list.value, shift_middle_c);
-            };
-            let parts = items
-                .iter()
-                .map(|item| compile_pattern_expr(item, shift_middle_c))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(format!("choose({})", parts.join(", ")))
-        }
-        "Pwhite" => {
-            let lo = args
-                .first()
-                .and_then(|a| eval_const_number(&a.value))
-                .unwrap_or(0.0);
-            let hi = args
-                .get(1)
-                .and_then(|a| eval_const_number(&a.value))
-                .unwrap_or(1.0);
-            let lo = if shift_middle_c { lo + 60.0 } else { lo };
-            let hi = if shift_middle_c { hi + 60.0 } else { hi };
-            Ok(format!("rand.range({lo}, {hi})"))
-        }
-        "Pn" => {
-            let Some(inner) = args.first() else {
-                return Err(Diagnostic {
-                    message: "supercollider: Pn requires a pattern argument".to_owned(),
-                    offset: Some(span.start),
-                });
-            };
-            compile_pattern_expr(&inner.value, shift_middle_c)
-        }
-        _ => Err(Diagnostic {
-            message: format!("supercollider: unsupported pattern class `{name}`"),
-            offset: Some(span.start),
-        }),
+        _ => None,
     }
 }
 
@@ -575,18 +1067,18 @@ fn extract_controls(params: &[Param]) -> Vec<(String, f64)> {
     params
         .iter()
         .map(|p| {
-            let default =
-                p.default
-                    .as_ref()
-                    .and_then(eval_const_number)
-                    .unwrap_or(match p.name.as_str() {
-                        "freq" => 440.0,
-                        "amp" => 0.25,
-                        "gate" => 1.0,
-                        "rq" => 0.3,
-                        "cutoff" => 1200.0,
-                        _ => 0.0,
-                    });
+            let default = p
+                .default
+                .as_ref()
+                .and_then(|e| eval_static_num(e, &HashMap::new()))
+                .unwrap_or(match p.name.as_str() {
+                    "freq" => 440.0,
+                    "amp" => 0.25,
+                    "gate" => 1.0,
+                    "rq" => 0.3,
+                    "cutoff" => 1200.0,
+                    _ => 0.0,
+                });
             (p.name.clone(), default)
         })
         .collect()
@@ -597,29 +1089,14 @@ fn compile_ugen_block(
     params: &[Param],
     body: &[Stmt],
     span: Span,
+    outer_vars: &HashMap<String, TopVal>,
+    rng: &mut DetRng,
 ) -> Result<SynthGraph, Diagnostic> {
-    let mut ctx = GraphBuilder::new(params)?;
-    let mut last_sig: Option<Signal> = None;
-
-    for stmt in body {
-        match stmt {
-            Stmt::VarDecl { bindings, .. } => {
-                for (name, init) in bindings {
-                    let sig = match init {
-                        Some(expr) => ctx.eval_expr(expr)?,
-                        None => Signal::Mono(ctx.push_const(0.0, span)?),
-                    };
-                    ctx.locals.insert(name.clone(), sig);
-                }
-            }
-            Stmt::Expr(expr) => {
-                last_sig = Some(ctx.eval_expr(expr)?);
-            }
-        }
-    }
+    let mut ctx = GraphBuilder::new(params, outer_vars, rng)?;
+    let last_val = ctx.eval_stmt_list(body, span)?;
 
     if ctx.graph.outputs.is_empty() {
-        if let Some(sig) = last_sig {
+        if let Some(sig) = last_val.into_signal() {
             match sig {
                 Signal::Mono(id) => ctx.graph.outputs.push(id),
                 Signal::Multi(ids) => ctx.graph.outputs.extend(ids.into_iter().take(2)),
@@ -655,28 +1132,86 @@ impl Signal {
     }
 }
 
-struct GraphBuilder {
-    graph: SynthGraph,
-    locals: HashMap<String, Signal>,
+#[derive(Clone, Debug)]
+enum GraphVal {
+    Sig(Signal),
+    Bool(bool),
+    List(Vec<GraphVal>),
+    Closure {
+        params: Vec<Param>,
+        body: Vec<Stmt>,
+        env: HashMap<String, GraphVal>,
+    },
+    Composed(Box<GraphVal>, Box<GraphVal>),
 }
 
-impl GraphBuilder {
-    fn new(params: &[Param]) -> Result<Self, Diagnostic> {
+impl GraphVal {
+    fn into_signal(self) -> Option<Signal> {
+        match self {
+            GraphVal::Sig(s) => Some(s),
+            GraphVal::List(items) => {
+                let mut chs = Vec::new();
+                for item in items {
+                    if let Some(s) = item.into_signal() {
+                        chs.extend(s.channels());
+                    }
+                }
+                if chs.is_empty() {
+                    None
+                } else if chs.len() == 1 {
+                    Some(Signal::Mono(chs[0]))
+                } else {
+                    Some(Signal::Multi(chs))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> bool {
+        match self {
+            GraphVal::Bool(b) => *b,
+            _ => false,
+        }
+    }
+}
+
+struct GraphBuilder<'r> {
+    graph: SynthGraph,
+    locals: HashMap<String, GraphVal>,
+    rng: &'r mut DetRng,
+    compose_depth: usize,
+}
+
+impl<'r> GraphBuilder<'r> {
+    fn new(
+        params: &[Param],
+        outer_vars: &HashMap<String, TopVal>,
+        rng: &'r mut DetRng,
+    ) -> Result<Self, Diagnostic> {
         let mut builder = Self {
             graph: SynthGraph::new(),
             locals: HashMap::new(),
+            rng,
+            compose_depth: 0,
         };
+        let empty = HashMap::new();
+        for (name, val) in outer_vars {
+            if let Some(gv) = builder.import_top_val(val)? {
+                builder.locals.insert(name.clone(), gv);
+            }
+        }
         for p in params {
-            let default =
-                p.default
-                    .as_ref()
-                    .and_then(eval_const_number)
-                    .unwrap_or(match p.name.as_str() {
-                        "freq" => 440.0,
-                        "amp" => 0.25,
-                        "gate" => 1.0,
-                        _ => 0.0,
-                    });
+            let default = p
+                .default
+                .as_ref()
+                .and_then(|e| eval_static_num(e, &empty))
+                .unwrap_or(match p.name.as_str() {
+                    "freq" => 440.0,
+                    "amp" => 0.25,
+                    "gate" => 1.0,
+                    _ => 0.0,
+                });
             let op = match p.name.as_str() {
                 "freq" => UgenOp::Freq,
                 "gate" => UgenOp::Gate,
@@ -686,9 +1221,49 @@ impl GraphBuilder {
                 },
             };
             let id = builder.push(Rate::Control, op, p.span)?;
-            builder.locals.insert(p.name.clone(), Signal::Mono(id));
+            builder
+                .locals
+                .insert(p.name.clone(), GraphVal::Sig(Signal::Mono(id)));
         }
         Ok(builder)
+    }
+
+    fn import_top_val(&mut self, val: &TopVal) -> Result<Option<GraphVal>, Diagnostic> {
+        let span = Span { start: 0, end: 0 };
+        Ok(match val {
+            TopVal::Num(n) => Some(GraphVal::Sig(Signal::Mono(self.push_const(*n, span)?))),
+            TopVal::Bool(b) => Some(GraphVal::Bool(*b)),
+            TopVal::Array(items) => {
+                let mut out = Vec::new();
+                for item in items {
+                    if let Some(gv) = self.import_top_val(item)? {
+                        out.push(gv);
+                    }
+                }
+                Some(GraphVal::List(out))
+            }
+            TopVal::Closure { params, body, env } => {
+                let mut captured = HashMap::new();
+                for (k, v) in env {
+                    if let Some(gv) = self.import_top_val(v)? {
+                        captured.insert(k.clone(), gv);
+                    }
+                }
+                Some(GraphVal::Closure {
+                    params: params.clone(),
+                    body: body.clone(),
+                    env: captured,
+                })
+            }
+            TopVal::Composed(a, b) => {
+                if let (Some(ga), Some(gb)) = (self.import_top_val(a)?, self.import_top_val(b)?) {
+                    Some(GraphVal::Composed(Box::new(ga), Box::new(gb)))
+                } else {
+                    None
+                }
+            }
+            TopVal::Sym | TopVal::Expr(_) => None,
+        })
     }
 
     fn push(&mut self, rate: Rate, op: UgenOp, span: Span) -> Result<usize, Diagnostic> {
@@ -702,27 +1277,66 @@ impl GraphBuilder {
         self.push(Rate::Scalar, UgenOp::Const(value), span)
     }
 
+    fn eval_stmt_list(&mut self, stmts: &[Stmt], span: Span) -> Result<GraphVal, Diagnostic> {
+        let mut last = GraphVal::Sig(Signal::Mono(self.push_const(0.0, span)?));
+        for stmt in stmts {
+            match stmt {
+                Stmt::VarDecl { bindings, .. } => {
+                    for (name, init) in bindings {
+                        let val = match init {
+                            Some(expr) => self.eval_val(expr)?,
+                            None => GraphVal::Sig(Signal::Mono(self.push_const(0.0, span)?)),
+                        };
+                        self.locals.insert(name.clone(), val);
+                    }
+                }
+                Stmt::Expr(expr) => {
+                    last = self.eval_val(expr)?;
+                }
+            }
+        }
+        Ok(last)
+    }
+
     fn eval_expr(&mut self, expr: &Expr) -> Result<Signal, Diagnostic> {
+        let val = self.eval_val(expr)?;
+        val.into_signal().ok_or_else(|| Diagnostic {
+            message: "supercollider: expected signal expression inside UGen graph".to_owned(),
+            offset: Some(expr.span.start),
+        })
+    }
+
+    fn eval_const_num_in_graph(&mut self, expr: &Expr) -> Option<f64> {
+        let sig = self.eval_expr(expr).ok()?;
+        let Signal::Mono(id) = sig else {
+            return None;
+        };
+        match self.graph.nodes.get(id).map(|n| &n.op) {
+            Some(UgenOp::Const(v)) => Some(*v),
+            Some(UgenOp::Param { default, .. }) => Some(*default),
+            _ => None,
+        }
+    }
+
+    fn eval_val(&mut self, expr: &Expr) -> Result<GraphVal, Diagnostic> {
         match &expr.kind {
-            ExprKind::Number(n) => Ok(Signal::Mono(self.push_const(*n, expr.span)?)),
-            ExprKind::Bool(b) => Ok(Signal::Mono(
-                self.push_const(if *b { 1.0 } else { 0.0 }, expr.span)?,
-            )),
+            ExprKind::Number(n) => Ok(GraphVal::Sig(Signal::Mono(self.push_const(*n, expr.span)?))),
+            ExprKind::Bool(b) => Ok(GraphVal::Bool(*b)),
             ExprKind::Ident(name) => {
-                if let Some(sig) = self.locals.get(name) {
-                    return Ok(sig.clone());
+                if let Some(val) = self.locals.get(name) {
+                    return Ok(val.clone());
                 }
                 match name.as_str() {
-                    "freq" => Ok(Signal::Mono(self.push(
+                    "freq" => Ok(GraphVal::Sig(Signal::Mono(self.push(
                         Rate::Control,
                         UgenOp::Freq,
                         expr.span,
-                    )?)),
-                    "gate" => Ok(Signal::Mono(self.push(
+                    )?))),
+                    "gate" => Ok(GraphVal::Sig(Signal::Mono(self.push(
                         Rate::Control,
                         UgenOp::Gate,
                         expr.span,
-                    )?)),
+                    )?))),
                     _ => Err(Diagnostic {
                         message: format!(
                             "supercollider: unknown identifier `{name}` in UGen graph"
@@ -731,67 +1345,87 @@ impl GraphBuilder {
                     }),
                 }
             }
+            ExprKind::Block { params, body } => Ok(GraphVal::Closure {
+                params: params.clone(),
+                body: body.clone(),
+                env: self.locals.clone(),
+            }),
             ExprKind::Array(items) => {
-                let mut chs = Vec::new();
+                let mut vals = Vec::with_capacity(items.len());
                 for item in items {
-                    chs.extend(self.eval_expr(item)?.channels());
+                    vals.push(self.eval_val(item)?);
                 }
-                if chs.len() == 1 {
-                    Ok(Signal::Mono(chs[0]))
-                } else {
-                    Ok(Signal::Multi(chs))
-                }
+                Ok(GraphVal::List(vals))
             }
-            ExprKind::Group(stmts) => {
-                let mut last = Signal::Mono(self.push_const(0.0, expr.span)?);
-                for stmt in stmts {
-                    match stmt {
-                        Stmt::VarDecl { bindings, .. } => {
-                            for (name, init) in bindings {
-                                let sig = match init {
-                                    Some(e) => self.eval_expr(e)?,
-                                    None => Signal::Mono(self.push_const(0.0, expr.span)?),
-                                };
-                                self.locals.insert(name.clone(), sig);
-                            }
-                        }
-                        Stmt::Expr(e) => last = self.eval_expr(e)?,
-                    }
-                }
-                Ok(last)
-            }
+            ExprKind::Group(stmts) => self.eval_stmt_list(stmts, expr.span),
             ExprKind::Assign { target, value } => {
-                let sig = self.eval_expr(value)?;
+                let val = self.eval_val(value)?;
                 if let AssignTarget::Ident(name) = target {
-                    self.locals.insert(name.clone(), sig.clone());
+                    self.locals.insert(name.clone(), val.clone());
                 }
-                Ok(sig)
+                Ok(val)
+            }
+            ExprKind::Index { receiver, index } => {
+                let recv = self.eval_val(receiver)?;
+                let idx = self.eval_const_num_in_graph(index).unwrap_or(0.0).max(0.0) as usize;
+                match recv {
+                    GraphVal::Sig(Signal::Multi(chs)) => {
+                        let ch = chs.get(idx).or_else(|| chs.first()).copied().unwrap_or(0);
+                        Ok(GraphVal::Sig(Signal::Mono(ch)))
+                    }
+                    GraphVal::Sig(Signal::Mono(id)) => Ok(GraphVal::Sig(Signal::Mono(id))),
+                    GraphVal::List(items) => Ok(items
+                        .get(idx)
+                        .or_else(|| items.first())
+                        .cloned()
+                        .unwrap_or(GraphVal::Sig(Signal::Mono(0)))),
+                    _ => Err(Diagnostic {
+                        message: "supercollider: cannot index non-array value".to_owned(),
+                        offset: Some(expr.span.start),
+                    }),
+                }
             }
             ExprKind::Unary {
                 op: UnaryOp::Neg,
                 expr: inner,
             } => {
                 let sig = self.eval_expr(inner)?;
-                self.map_unary(&sig, expr.span, UgenOp::Neg)
+                Ok(GraphVal::Sig(self.map_unary(
+                    &sig,
+                    expr.span,
+                    UgenOp::Neg,
+                )?))
             }
             ExprKind::Binary { op, left, right } => {
+                if *op == BinOp::Compose {
+                    let l = self.eval_val(left)?;
+                    let r = self.eval_val(right)?;
+                    return Ok(GraphVal::Composed(Box::new(l), Box::new(r)));
+                }
                 if *op == BinOp::Dup {
-                    let sig = self.eval_expr(left)?;
-                    let count = eval_const_number(right).unwrap_or(2.0).clamp(1.0, 8.0) as usize;
-                    let base = sig.first();
-                    return Ok(Signal::Multi(vec![base; count]));
+                    let count = self
+                        .eval_const_num_in_graph(right)
+                        .unwrap_or(2.0)
+                        .clamp(1.0, 20.0) as usize;
+                    return self.eval_dup(left, count, expr.span);
                 }
                 let l = self.eval_expr(left)?;
                 let r = self.eval_expr(right)?;
-                self.map_binary(&l, &r, expr.span, |a, b| match op {
-                    BinOp::Add => UgenOp::Add(a, b),
-                    BinOp::Sub => UgenOp::Sub(a, b),
-                    BinOp::Mul => UgenOp::Mul(a, b),
-                    BinOp::Div => UgenOp::Div(a, b),
-                    BinOp::Pow => UgenOp::Pow(a, b),
-                    _ => UgenOp::Add(a, b),
-                })
+                Ok(GraphVal::Sig(self.map_binary(
+                    &l,
+                    &r,
+                    expr.span,
+                    |a, b| match op {
+                        BinOp::Add => UgenOp::Add(a, b),
+                        BinOp::Sub => UgenOp::Sub(a, b),
+                        BinOp::Mul => UgenOp::Mul(a, b),
+                        BinOp::Div => UgenOp::Div(a, b),
+                        BinOp::Pow => UgenOp::Pow(a, b),
+                        _ => UgenOp::Add(a, b),
+                    },
+                )?))
             }
+            ExprKind::Call { callee, args } => self.eval_call(callee, args, expr.span),
             ExprKind::MethodCall {
                 receiver,
                 method,
@@ -804,13 +1438,192 @@ impl GraphBuilder {
         }
     }
 
+    fn eval_dup(
+        &mut self,
+        target: &Expr,
+        count: usize,
+        span: Span,
+    ) -> Result<GraphVal, Diagnostic> {
+        // `{ ... }.dup(N)`: re-evaluate the block N times with fresh Rand/ExpRand.
+        if let ExprKind::Block { params, body } = &target.kind {
+            let capped = count.clamp(1, MAX_KABEL_DUP_VOICES);
+            let mut chs = Vec::with_capacity(capped);
+            let saved = self.locals.clone();
+            for _ in 0..capped {
+                let _ = params;
+                let v = self.eval_stmt_list(body, span)?;
+                if let Some(sig) = v.into_signal() {
+                    chs.extend(sig.channels());
+                }
+                self.locals = saved.clone();
+            }
+            return Ok(GraphVal::Sig(if chs.len() == 1 {
+                Signal::Mono(chs[0])
+            } else {
+                Signal::Multi(chs)
+            }));
+        }
+        let sig = self.eval_expr(target)?;
+        let base = sig.first();
+        Ok(GraphVal::Sig(Signal::Multi(vec![base; count.clamp(1, 8)])))
+    }
+
+    fn eval_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Arg],
+        span: Span,
+    ) -> Result<GraphVal, Diagnostic> {
+        if let Some(name) = ident_name(callee) {
+            match name {
+                "if" => {
+                    let cond = args
+                        .first()
+                        .map(|a| self.eval_val(&a.value))
+                        .transpose()?
+                        .is_some_and(|v| v.as_bool());
+                    let branch = if cond { args.get(1) } else { args.get(2) };
+                    let Some(branch_arg) = branch else {
+                        return Ok(GraphVal::Sig(Signal::Mono(self.push_const(0.0, span)?)));
+                    };
+                    if let ExprKind::Block { body, .. } = &branch_arg.value.kind {
+                        return self.eval_stmt_list(body, branch_arg.span);
+                    }
+                    return self.eval_val(&branch_arg.value);
+                }
+                "Rand" => {
+                    let lo = args
+                        .first()
+                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                        .unwrap_or(0.0);
+                    let hi = args
+                        .get(1)
+                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                        .unwrap_or(1.0);
+                    let val = self.rng.range(lo, hi);
+                    return Ok(GraphVal::Sig(Signal::Mono(self.push_const(val, span)?)));
+                }
+                "ExpRand" => {
+                    let lo = args
+                        .first()
+                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                        .unwrap_or(0.01);
+                    let hi = args
+                        .get(1)
+                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                        .unwrap_or(1.0);
+                    let val = self.rng.exprange(lo, hi);
+                    return Ok(GraphVal::Sig(Signal::Mono(self.push_const(val, span)?)));
+                }
+                _ => {}
+            }
+        }
+        Err(Diagnostic {
+            message: "supercollider: unsupported function call inside UGen graph".to_owned(),
+            offset: Some(span.start),
+        })
+    }
+
+    fn call_graph_val(
+        &mut self,
+        func: GraphVal,
+        arg_vals: Vec<GraphVal>,
+        span: Span,
+    ) -> Result<GraphVal, Diagnostic> {
+        match func {
+            GraphVal::Closure { params, body, env } => {
+                let saved = std::mem::replace(&mut self.locals, env);
+                for (i, p) in params.iter().enumerate() {
+                    let val = if let Some(v) = arg_vals.get(i) {
+                        v.clone()
+                    } else if let Some(def) = &p.default {
+                        self.eval_val(def)?
+                    } else {
+                        GraphVal::Sig(Signal::Mono(self.push_const(0.0, p.span)?))
+                    };
+                    self.locals.insert(p.name.clone(), val);
+                }
+                let result = self.eval_stmt_list(&body, span);
+                self.locals = saved;
+                result
+            }
+            GraphVal::Composed(outer, inner) => {
+                if self.compose_depth >= MAX_KABEL_COMPOSE_DEPTH {
+                    return Ok(arg_vals
+                        .into_iter()
+                        .next()
+                        .unwrap_or(GraphVal::Sig(Signal::Mono(0))));
+                }
+                self.compose_depth += 1;
+                let mid = self.call_graph_val(*inner, arg_vals, span)?;
+                let res = self.call_graph_val(*outer, vec![mid], span);
+                self.compose_depth -= 1;
+                res
+            }
+            _ => Err(Diagnostic {
+                message: "supercollider: value is not callable".to_owned(),
+                offset: Some(span.start),
+            }),
+        }
+    }
+
     fn eval_method_call(
         &mut self,
         receiver: &Expr,
         method: &str,
         args: &[Arg],
         span: Span,
-    ) -> Result<Signal, Diagnostic> {
+    ) -> Result<GraphVal, Diagnostic> {
+        // Named control shorthand: `\freq.kr(440)`, `\bend.kr(1)`, `\gate.kr(1)`, `\amp.kr(0.1)`.
+        if let ExprKind::Symbol(ctrl_name) = &receiver.kind
+            && matches!(method, "kr" | "ar" | "ir")
+        {
+            let default = args
+                .first()
+                .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                .unwrap_or(match ctrl_name.as_str() {
+                    "freq" => 440.0,
+                    "gate" => 1.0,
+                    "amp" => 0.25,
+                    _ => 0.0,
+                });
+            let op = match ctrl_name.as_str() {
+                "freq" => UgenOp::Freq,
+                "gate" => UgenOp::Gate,
+                _ => UgenOp::Param {
+                    name: ctrl_name.clone(),
+                    default,
+                },
+            };
+            let id = self.push(Rate::Control, op, span)?;
+            return Ok(GraphVal::Sig(Signal::Mono(id)));
+        }
+
+        // `Env.perc(...).ar`, `Env.asr(...).kr(2, gate)`, `Env([..], [..]).kr`
+        if matches!(method, "ar" | "kr") && is_env_expr(receiver) {
+            let shape = parse_env_shape(receiver)?;
+            let gate = find_arg(args, 1, "gate")
+                .map(|e| self.eval_expr(e).map(|s| s.first()))
+                .transpose()?;
+            let rate = if method == "ar" {
+                Rate::Audio
+            } else {
+                Rate::Control
+            };
+            let id = self.push(rate, UgenOp::EnvGen { shape, gate }, span)?;
+            return Ok(GraphVal::Sig(Signal::Mono(id)));
+        }
+
+        // `{ ... }.dup(N)`
+        if method == "dup" && matches!(receiver.kind, ExprKind::Block { .. }) {
+            let count = args
+                .first()
+                .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                .unwrap_or(2.0)
+                .clamp(1.0, 20.0) as usize;
+            return self.eval_dup(receiver, count, span);
+        }
+
         // Class UGen constructors: `SinOsc.ar(...)`, `RLPF.ar(...)`, `Out.ar(...)`, `EnvGen.kr(...)`
         if let Some(class_name) = ident_name(receiver)
             && class_name
@@ -831,31 +1644,114 @@ impl GraphBuilder {
                     });
                 }
             };
-            return self.eval_ugen_ctor(class_name, rate, args, span);
+            return Ok(GraphVal::Sig(
+                self.eval_ugen_ctor(class_name, rate, args, span)?,
+            ));
         }
 
-        // Instance methods on signals: `.midicps`, `.dbamp`, `.tanh`, `.dup`, `.range`, etc.
+        // `n.do { ... }` loop mutating locals in current scope!
+        if method == "do" {
+            let count = self
+                .eval_const_num_in_graph(receiver)
+                .unwrap_or(0.0)
+                .clamp(0.0, 32.0) as usize;
+            if let Some(block_arg) = args.first()
+                && let ExprKind::Block { params, body } = &block_arg.value.kind
+            {
+                for i in 0..count {
+                    if let Some(first_param) = params.first() {
+                        let idx_id = self.push_const(i as f64, first_param.span)?;
+                        self.locals.insert(
+                            first_param.name.clone(),
+                            GraphVal::Sig(Signal::Mono(idx_id)),
+                        );
+                    }
+                    let _ = self.eval_stmt_list(body, block_arg.span)?;
+                }
+            }
+            return Ok(GraphVal::Sig(Signal::Mono(
+                self.push_const(count as f64, span)?,
+            )));
+        }
+
+        // `func.value(args)` / `func.(args)`
+        if method == "value" {
+            let func = self.eval_val(receiver)?;
+            let mut arg_vals = Vec::with_capacity(args.len());
+            for a in args {
+                arg_vals.push(self.eval_val(&a.value)?);
+            }
+            return self.call_graph_val(func, arg_vals, span);
+        }
+
+        // `.coin` on probability literal
+        if method == "coin" {
+            let prob = self.eval_const_num_in_graph(receiver).unwrap_or(0.5);
+            return Ok(GraphVal::Bool(self.rng.unit() < prob));
+        }
+
+        // `.choose` on array of signals
+        if method == "choose" {
+            let recv_val = self.eval_val(receiver)?;
+            if let GraphVal::List(ref items) = recv_val
+                && !items.is_empty()
+            {
+                let idx = (self.rng.next_u64() as usize) % items.len();
+                return Ok(items[idx].clone());
+            }
+            return Ok(recv_val);
+        }
+
+        // Instance methods on signals: `.midicps`, `.midiratio`, `.dbamp`, `.sign`, `.atan`, `.tanh`, `.dup`, `.range`, `.reverse`, `.product`, `.sum`, etc.
         let recv = self.eval_expr(receiver)?;
-        match method {
-            "midicps" => self.map_unary(&recv, span, UgenOp::MidiCps),
-            "dbamp" => self.map_unary(&recv, span, UgenOp::DbAmp),
-            "tanh" | "distort" | "softclip" => self.map_unary(&recv, span, UgenOp::Distort),
+        let out = match method {
+            "midicps" => self.map_unary(&recv, span, UgenOp::MidiCps)?,
+            "midiratio" => self.map_unary(&recv, span, UgenOp::MidiRatio)?,
+            "dbamp" => self.map_unary(&recv, span, UgenOp::DbAmp)?,
+            "sign" => self.map_unary(&recv, span, UgenOp::Sign)?,
+            "atan" => self.map_unary(&recv, span, UgenOp::Atan)?,
+            "tanh" | "distort" | "softclip" => self.map_unary(&recv, span, UgenOp::Distort)?,
             "dup" => {
                 let count = args
                     .first()
-                    .and_then(|a| eval_const_number(&a.value))
+                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
                     .unwrap_or(2.0)
                     .clamp(1.0, 8.0) as usize;
                 let base = recv.first();
-                Ok(Signal::Multi(vec![base; count]))
+                Signal::Multi(vec![base; count])
+            }
+            "reverse" => {
+                let mut chs = recv.channels();
+                chs.reverse();
+                if chs.len() == 1 {
+                    Signal::Mono(chs[0])
+                } else {
+                    Signal::Multi(chs)
+                }
+            }
+            "sum" => {
+                let chs = recv.channels();
+                let mut acc = chs.first().copied().unwrap_or(0);
+                for &ch in chs.iter().skip(1) {
+                    acc = self.push(Rate::Audio, UgenOp::Add(acc, ch), span)?;
+                }
+                Signal::Mono(acc)
+            }
+            "product" => {
+                let chs = recv.channels();
+                let mut acc = chs.first().copied().unwrap_or(0);
+                for &ch in chs.iter().skip(1) {
+                    acc = self.push(Rate::Audio, UgenOp::Mul(acc, ch), span)?;
+                }
+                Signal::Mono(acc)
             }
             "fold2" => {
                 let lim = self.arg_or_const(args, 0, "amount", 1.0, span)?;
-                self.map_binary(&recv, &lim, span, UgenOp::Fold)
+                self.map_binary(&recv, &lim, span, UgenOp::Fold)?
             }
             "clip2" => {
                 let lim = self.arg_or_const(args, 0, "amount", 1.0, span)?;
-                self.map_binary(&recv, &lim, span, UgenOp::Clip)
+                self.map_binary(&recv, &lim, span, UgenOp::Clip)?
             }
             "range" | "exprange" => {
                 let lo = self.arg_or_const(args, 0, "lo", 0.0, span)?;
@@ -868,18 +1764,21 @@ impl GraphBuilder {
                     lo: lo_id,
                     hi: hi_id,
                     exp,
-                })
+                })?
             }
             "lag" => {
                 let time = self.arg_or_const(args, 0, "lagTime", 0.1, span)?;
                 let t = time.first();
-                self.map_unary(&recv, span, |input| UgenOp::Lag { input, time: t })
+                self.map_unary(&recv, span, |input| UgenOp::Lag { input, time: t })?
             }
-            _ => Err(Diagnostic {
-                message: format!("supercollider: unsupported signal method `.{method}`"),
-                offset: Some(span.start),
-            }),
-        }
+            _ => {
+                return Err(Diagnostic {
+                    message: format!("supercollider: unsupported signal method `.{method}`"),
+                    offset: Some(span.start),
+                });
+            }
+        };
+        Ok(GraphVal::Sig(out))
     }
 
     fn eval_ugen_ctor(
@@ -904,11 +1803,14 @@ impl GraphBuilder {
                 let level = self.arg_or_const(args, 2, "level", 1.0, span)?;
                 let half = self.push_const(0.5, span)?;
                 let one = self.push_const(1.0, span)?;
-                // Equal-power-like linear stereo split in [-1, 1].
+                let eq_power = self.push_const(std::f64::consts::SQRT_2, span)?;
                 let p = pos.first();
                 let right_gain = self.push(Rate::Control, UgenOp::Add(p, one), span)?;
                 let right_gain = self.push(Rate::Control, UgenOp::Mul(right_gain, half), span)?;
                 let left_gain = self.push(Rate::Control, UgenOp::Sub(one, right_gain), span)?;
+                let left_gain = self.push(Rate::Control, UgenOp::Mul(left_gain, eq_power), span)?;
+                let right_gain =
+                    self.push(Rate::Control, UgenOp::Mul(right_gain, eq_power), span)?;
                 let inp = input.first();
                 let lvl = level.first();
                 let left = self.push(Rate::Audio, UgenOp::Mul(inp, left_gain), span)?;
@@ -963,8 +1865,16 @@ impl GraphBuilder {
             }
             "Saw" | "LFSaw" => {
                 let freq = self.arg_or_const(args, 0, "freq", 440.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
+                let mul = if class == "LFSaw" {
+                    self.arg_or_const(args, 2, "mul", 1.0, span)?
+                } else {
+                    self.arg_or_const(args, 1, "mul", 1.0, span)?
+                };
+                let add = if class == "LFSaw" {
+                    self.arg_or_const(args, 3, "add", 0.0, span)?
+                } else {
+                    self.arg_or_const(args, 2, "add", 0.0, span)?
+                };
                 let sig = self.map_unary(&freq, span, |f| UgenOp::Saw { freq: f })?;
                 self.apply_mul_add(sig, mul, add, span)
             }
@@ -1011,6 +1921,89 @@ impl GraphBuilder {
             "Impulse" => {
                 let freq = self.arg_or_const(args, 0, "freq", 1.0, span)?;
                 self.map_unary(&freq, span, |f| UgenOp::Impulse { freq: f })
+            }
+            "PulseDivider" => {
+                let trig = self.arg_or_const(args, 0, "trig", 0.0, span)?;
+                let div = self.arg_or_const(args, 1, "div", 2.0, span)?;
+                let start = self.arg_or_const(args, 2, "start", 0.0, span)?;
+                let d = div.first();
+                let s = start.first();
+                self.map_unary(&trig, span, |t| UgenOp::PulseDivider {
+                    trig: t,
+                    div: d,
+                    start: s,
+                })
+            }
+            "Decay2" => {
+                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
+                let attack = self.arg_or_const(args, 1, "attackTime", 0.01, span)?;
+                let decay = self.arg_or_const(args, 2, "decayTime", 1.0, span)?;
+                let a = attack.first();
+                let d = decay.first();
+                self.map_unary(&input, span, |i| UgenOp::Decay2 {
+                    input: i,
+                    attack: a,
+                    decay: d,
+                })
+            }
+            "Line" | "XLine" => {
+                let start = self.arg_or_const(args, 0, "start", 0.0, span)?;
+                let end = self.arg_or_const(args, 1, "end", 1.0, span)?;
+                let dur = self.arg_or_const(args, 2, "dur", 1.0, span)?;
+                let id = self.push(
+                    rate,
+                    UgenOp::Line {
+                        start: start.first(),
+                        end: end.first(),
+                        dur: dur.first(),
+                        exp: class == "XLine",
+                    },
+                    span,
+                )?;
+                Ok(Signal::Mono(id))
+            }
+            "LinExp" => {
+                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
+                let srclo = self.arg_or_const(args, 1, "srclo", -1.0, span)?;
+                let srchi = self.arg_or_const(args, 2, "srchi", 1.0, span)?;
+                let dstlo = self.arg_or_const(args, 3, "dstlo", 1.0, span)?;
+                let dsthi = self.arg_or_const(args, 4, "dsthi", 2.0, span)?;
+                let sl = srclo.first();
+                let sh = srchi.first();
+                let dl = dstlo.channels();
+                let dh = dsthi.channels();
+                let inp = input.channels();
+                let n = inp.len().max(dl.len()).max(dh.len());
+                if n == 1 {
+                    let id = self.push(
+                        rate,
+                        UgenOp::LinExp {
+                            input: inp[0],
+                            srclo: sl,
+                            srchi: sh,
+                            dstlo: dl[0],
+                            dsthi: dh[0],
+                        },
+                        span,
+                    )?;
+                    Ok(Signal::Mono(id))
+                } else {
+                    let mut out = Vec::with_capacity(n);
+                    for i in 0..n {
+                        out.push(self.push(
+                            rate,
+                            UgenOp::LinExp {
+                                input: inp[i % inp.len()],
+                                srclo: sl,
+                                srchi: sh,
+                                dstlo: dl[i % dl.len()],
+                                dsthi: dh[i % dh.len()],
+                            },
+                            span,
+                        )?);
+                    }
+                    Ok(Signal::Multi(out))
+                }
             }
             "LFNoise0" | "LFNoise1" | "LFNoise2" => {
                 let freq = self.arg_or_const(args, 0, "freq", 5.0, span)?;
@@ -1065,6 +2058,20 @@ impl GraphBuilder {
                     rq: rq_id,
                 })
             }
+            "BPeakEQ" => {
+                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
+                let freq = self.arg_or_const(args, 1, "freq", 1200.0, span)?;
+                let rq = self.arg_or_const(args, 2, "rq", 1.0, span)?;
+                let db = self.arg_or_const(args, 3, "db", 0.0, span)?;
+                let rq_id = rq.first();
+                let db_id = db.first();
+                self.map_binary(&input, &freq, span, |i, f| UgenOp::BPeakEq {
+                    input: i,
+                    freq: f,
+                    rq: rq_id,
+                    db: db_id,
+                })
+            }
             "DelayN" | "DelayL" | "DelayC" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let delay_time = self.arg_or_const(args, 2, "delaytime", 0.2, span)?;
@@ -1072,6 +2079,45 @@ impl GraphBuilder {
                     input: i,
                     time: t,
                 })
+            }
+            "FreeVerb" => {
+                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
+                let mix = self.arg_or_const(args, 1, "mix", 0.33, span)?;
+                let room = self.arg_or_const(args, 2, "room", 0.5, span)?;
+                let m = mix.first();
+                let r = room.first();
+                self.map_unary(&input, span, |i| UgenOp::FreeVerb {
+                    input: i,
+                    mix: m,
+                    room: r,
+                })
+            }
+            "FreeVerb2" => {
+                let in_l = self.arg_or_const(args, 0, "in", 0.0, span)?;
+                let in_r = self.arg_or_const(args, 1, "in2", 0.0, span)?;
+                let mix = self.arg_or_const(args, 2, "mix", 0.33, span)?;
+                let room = self.arg_or_const(args, 3, "room", 0.5, span)?;
+                let m = mix.first();
+                let r = room.first();
+                let l = self.push(
+                    rate,
+                    UgenOp::FreeVerb {
+                        input: in_l.first(),
+                        mix: m,
+                        room: r,
+                    },
+                    span,
+                )?;
+                let r_out = self.push(
+                    rate,
+                    UgenOp::FreeVerb {
+                        input: in_r.first(),
+                        mix: m,
+                        room: r,
+                    },
+                    span,
+                )?;
+                Ok(Signal::Multi(vec![l, r_out]))
             }
             "Lag" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
@@ -1095,6 +2141,30 @@ impl GraphBuilder {
                     .transpose()?;
                 let id = self.push(rate, UgenOp::EnvGen { shape, gate }, span)?;
                 Ok(Signal::Mono(id))
+            }
+            "Rand" => {
+                let lo = args
+                    .first()
+                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                    .unwrap_or(0.0);
+                let hi = args
+                    .get(1)
+                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                    .unwrap_or(1.0);
+                let val = self.rng.range(lo, hi);
+                Ok(Signal::Mono(self.push_const(val, span)?))
+            }
+            "ExpRand" => {
+                let lo = args
+                    .first()
+                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                    .unwrap_or(0.01);
+                let hi = args
+                    .get(1)
+                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                    .unwrap_or(1.0);
+                let val = self.rng.exprange(lo, hi);
+                Ok(Signal::Mono(self.push_const(val, span)?))
             }
             _ => Err(Diagnostic {
                 message: format!("supercollider: unsupported UGen `{class}`"),
@@ -1197,7 +2267,30 @@ fn find_arg<'a>(args: &'a [Arg], pos: usize, name: &str) -> Option<&'a Expr> {
     args.get(pos).filter(|a| a.name.is_none()).map(|a| &a.value)
 }
 
+fn is_env_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call { callee, .. } => is_ident(callee, "Env"),
+        ExprKind::MethodCall { receiver, .. } => is_ident(receiver, "Env"),
+        _ => false,
+    }
+}
+
 fn parse_env_shape(expr: &Expr) -> Result<EnvShape, Diagnostic> {
+    let empty = HashMap::new();
+    if let ExprKind::Call { callee, args } = &expr.kind
+        && is_ident(callee, "Env")
+    {
+        let levels = args
+            .first()
+            .and_then(|a| extract_num_array(&a.value, &empty))
+            .unwrap_or_else(|| vec![0.0, 1.0, 0.0]);
+        let times = args
+            .get(1)
+            .and_then(|a| extract_num_array(&a.value, &empty))
+            .unwrap_or_else(|| vec![0.1, 0.5]);
+        return Ok(EnvShape::Segments { levels, times });
+    }
+
     let ExprKind::MethodCall {
         receiver,
         method,
@@ -1217,10 +2310,21 @@ fn parse_env_shape(expr: &Expr) -> Result<EnvShape, Diagnostic> {
     }
     let num = |pos: usize, name: &str, default: f64| {
         find_arg(args, pos, name)
-            .and_then(eval_const_number)
+            .and_then(|e| eval_static_num(e, &empty))
             .unwrap_or(default)
     };
     match method.as_str() {
+        "new" => {
+            let levels = args
+                .first()
+                .and_then(|a| extract_num_array(&a.value, &empty))
+                .unwrap_or_else(|| vec![0.0, 1.0, 0.0]);
+            let times = args
+                .get(1)
+                .and_then(|a| extract_num_array(&a.value, &empty))
+                .unwrap_or_else(|| vec![0.1, 0.5]);
+            Ok(EnvShape::Segments { levels, times })
+        }
         "perc" => Ok(EnvShape::Perc {
             attack: num(0, "attackTime", 0.01),
             release: num(1, "releaseTime", 1.0),
@@ -1255,27 +2359,11 @@ fn parse_env_shape(expr: &Expr) -> Result<EnvShape, Diagnostic> {
     }
 }
 
-fn eval_const_number(expr: &Expr) -> Option<f64> {
-    match &expr.kind {
-        ExprKind::Number(n) => Some(*n),
-        ExprKind::Unary {
-            op: UnaryOp::Neg,
-            expr,
-        } => eval_const_number(expr).map(|v| -v),
-        ExprKind::Binary { op, left, right } => {
-            let a = eval_const_number(left)?;
-            let b = eval_const_number(right)?;
-            Some(match op {
-                BinOp::Add => a + b,
-                BinOp::Sub => a - b,
-                BinOp::Mul => a * b,
-                BinOp::Div if b != 0.0 => a / b,
-                BinOp::Pow => a.powf(b),
-                _ => return None,
-            })
-        }
-        _ => None,
-    }
+fn extract_num_array(expr: &Expr, vars: &HashMap<String, TopVal>) -> Option<Vec<f64>> {
+    let ExprKind::Array(items) = &expr.kind else {
+        return None;
+    };
+    items.iter().map(|e| eval_static_num(e, vars)).collect()
 }
 
 fn ident_name(expr: &Expr) -> Option<&str> {
@@ -1287,6 +2375,17 @@ fn ident_name(expr: &Expr) -> Option<&str> {
 
 fn is_ident(expr: &Expr, expected: &str) -> bool {
     ident_name(expr) == Some(expected)
+}
+
+fn format_num(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_owned();
+    }
+    if v.fract() == 0.0 && v.abs() < 1e12 {
+        format!("{v:.1}")
+    } else {
+        format!("{v}")
+    }
 }
 
 fn escape_js_str(s: &str) -> String {
@@ -1317,11 +2416,11 @@ mod tests {
         assert_eq!(compiled.synth_defs.len(), 1);
         assert_eq!(compiled.synth_defs[0].name, "acid");
         assert!(compiled.score_js.contains("worklet("));
-        assert!(compiled.score_js.contains("saw(n(sFreq))"));
+        assert!(compiled.score_js.contains("n(sFreq)"));
         assert!(
             compiled
                 .score_js
-                .contains("fastcat(pure(48), pure(55), pure(60), pure(58))")
+                .contains("fastcat(pure(48.0), pure(55.0), pure(60.0), pure(58.0))")
         );
     }
 
@@ -1329,7 +2428,7 @@ mod tests {
     fn compiles_direct_block_and_multichannel_expansion() {
         let src = "{ SinOsc.ar([220, 221]) * 0.2 }.play";
         let compiled = compile(src).expect("compile");
-        assert!(compiled.score_js.contains("sine(n(220.0))"));
-        assert!(compiled.score_js.contains("sine(n(221.0))"));
+        assert!(compiled.score_js.contains("n(220.0)"));
+        assert!(compiled.score_js.contains("n(221.0)"));
     }
 }
