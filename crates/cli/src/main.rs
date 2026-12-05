@@ -2635,7 +2635,12 @@ fn run_command(
                 });
             }
             let failures = sample_import_failures(&source, &mut session);
-            check.diagnostics.extend(failures.placed);
+            // The lint may have placed the same finding already.
+            for failure in failures.placed {
+                if !check.diagnostics.contains(&failure) {
+                    check.diagnostics.push(failure);
+                }
+            }
             if !failures.unplaced.is_empty() {
                 check
                     .eval_error
