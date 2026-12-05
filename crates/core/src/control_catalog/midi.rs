@@ -12,7 +12,7 @@ pub(super) const MIDICHAN: ControlRow = ControlRow {
             ReferenceParam {
                 name: "channel",
                 r#type: "number | Pattern",
-                description: "MIDI channel number (0-15)",
+                description: "MIDI channel number (1-16)",
             },
         ],
         examples: &[
@@ -135,7 +135,7 @@ pub(super) const CCV: ControlRow = ControlRow {
             ReferenceParam {
                 name: "MIDI",
                 r#type: "number | Pattern",
-                description: "control value (0-127)",
+                description: "control value from 0 to 1. 1 sends 127",
             },
         ],
         examples: &[],
@@ -162,7 +162,7 @@ pub(super) const CTL_NUM: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"a3\").midi().ctlNum(1).ccv(\"<0 64 127>\")",
+            "note(\"a3\").midi().ctlNum(1).ccv(\"<0 0.5 1>\")",
         ],
         tags: &["control", "midi"],
         no_autocomplete: false,
@@ -327,13 +327,13 @@ pub(super) const MIDITOUCH: ControlRow = ControlRow {
     reference: ReferenceEntry {
         name: "miditouch",
         synonyms: &[],
-        summary: "MIDI key after touch: Sends a MIDI key after touch message.",
-        description: "MIDI key after touch: Sends a MIDI key after touch message.",
+        summary: "MIDI channel aftertouch: Sends a MIDI channel aftertouch message.",
+        description: "MIDI channel aftertouch: Sends a MIDI channel aftertouch message. One value covers every key of the channel.",
         params: &[
             ReferenceParam {
                 name: "miditouch",
                 r#type: "number | Pattern",
-                description: "MIDI key after touch (0-1)",
+                description: "MIDI channel aftertouch (0-1)",
             },
         ],
         examples: &[

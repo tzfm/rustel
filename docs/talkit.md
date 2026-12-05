@@ -177,8 +177,9 @@ one by one: `3.14` is `three point one four`.
 Spanish numbers follow the same engine. Up to four digits are a count:
 `2024` is `dos mil veinte y cuatro`. Five or more digits are read one by
 one, and thousands commas pause as in English. A point reads `y`, the digits
-one by one and `decimal`: `3.5` is `tres y cinco decimal`. Accented letters
-fold to their base letter before the Spanish rules run.
+one by one and `decimal`: `3.5` is `tres y cinco decimal`. An accented
+vowel takes the stress of its word. Then it folds to its base letter for the
+spelling rules.
 
 Command line playback uses the default output device and waits until the text
 has sounded. A written file is 16-bit mono WAV at 11.025 kHz. The same text and

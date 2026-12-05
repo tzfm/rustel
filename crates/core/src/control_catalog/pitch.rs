@@ -468,7 +468,7 @@ pub(super) const OFFSET: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "chord(\"<Am C D F Am E Am E>\").offset(\"<0 1 2 3 4 5>\") // alter the voicing each time",
+            "chord(\"<Am C D F Am E Am E>\").offset(\"<0 1 2 3 4 5>\").voicing() // alter the voicing each time",
         ],
         tags: &["tonal"],
         no_autocomplete: false,

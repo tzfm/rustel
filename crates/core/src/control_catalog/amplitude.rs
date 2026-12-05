@@ -378,7 +378,7 @@ pub(super) const FXRELEASE: ControlRow = ControlRow {
         name: "FXrelease",
         synonyms: &["FXrel", "FXr", "fxr"],
         summary: "how long the modulators outlive the note",
-        description: "Not the note's own release - that is release, and the envelope resolves it with a floor of 0.01 seconds. FXrelease extends how long the event's LFOs and modulators keep running after the note ends, and the two are maxed together, so a small FXrelease changes nothing. The default is 0: modulators stop with the note. Reach for it when a vibrato or a filter LFO should keep breathing after short notes.",
+        description: "Not the note's own release - that is release, and the envelope resolves it with a floor of 0.01 seconds. FXrelease extends how long the event's LFOs and modulators keep running after the note ends, and the two are maxed together, so a small FXrelease changes nothing. The default is 0: modulators stop with the note. The note itself still ends with its release, so a vibrato or a filter LFO does not sound longer. Use it when a K() graph has an envelope of its own that must finish after a short note.",
         params: &[
             ReferenceParam {
                 name: "value",
@@ -387,7 +387,7 @@ pub(super) const FXRELEASE: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 eb2 g2\").s(\"sawtooth\").vib(6).release(0.1).FXrelease(1)",
+            "note(\"c3 e3 g3\").K(sine(sFreq).mul(adsr(sGate, 0.01, 0.1, 0.5, 1)).mul(0.2).out()).dur(0.1).FXrelease(1)",
         ],
         tags: &["control", "envelope"],
         no_autocomplete: false,

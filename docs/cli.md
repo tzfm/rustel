@@ -287,8 +287,8 @@ destructive commands then require `--force`.
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Evaluation, validation, or runtime failure |
-| 2 | Invalid arguments |
+| 1 | Evaluation, validation, invalid argument, or runtime failure |
+| 2 | Command line syntax error |
 | 3 | Resource limit |
 | 4 | I/O failure |
 | 5 | Audio failure |

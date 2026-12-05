@@ -179,8 +179,8 @@ graph definitions of names such as `sine`, `seq` and `adsr`. Inside
 and `sGate` insert as values.
 
 Browsing and completion show the regular operations, such as `abs`, without
-separate bypass entries. Type `_` or search `tag:bypass` to find bypasses
-explicitly. Help on an existing bypass call still explains which operation
+separate bypass entries. A bypass is a method: type `_` after a dot, or search
+`tag:bypass`, to find bypasses. Help on an existing bypass call still explains which operation
 it disables.
 
 Settings > Reference > KabelSalat hides these entries from browsing and

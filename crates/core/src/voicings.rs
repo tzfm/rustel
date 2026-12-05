@@ -2355,7 +2355,7 @@ pub static CHORD_REFERENCE: &[ReferenceEntry] = &[
         name: "mM7",
         synonyms: &[],
         summary: "the minor major 7 chord",
-        description: "The same minor major 7 chord the panel lists as -^7 - the voicing dictionaries take both spellings. On a lead sheet: CmMaj7.",
+        description: "The minor major 7 chord in the lefthand, guidetones and legacy dictionaries. The default ireal dictionary does not know mM7: write -^7, m^7 or -M7 there, or add .dict(\"lefthand\"). On a lead sheet: CmMaj7.",
         params: &[],
         examples: &[],
         tags: &["chord"],

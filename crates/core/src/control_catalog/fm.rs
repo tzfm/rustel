@@ -141,7 +141,7 @@ pub(super) const FMH6: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2 g2\").s(\"sine\").fm6(2).fmh6(\"<1 2 1.5 1.61>\")",
+            "note(\"c2 e2 g2\").s(\"sine\").fmi60(2).fmh6(\"<1 2 1.5 1.61>\")",
         ],
         tags: &["control", "fm"],
         no_autocomplete: false,

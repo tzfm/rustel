@@ -249,6 +249,8 @@ $: s("bd sd").osc().oschost("192.168.1.10")
 ```
 
 Hostnames, multicast, broadcast, and unspecified addresses are refused.
+`localhost` and a name that ends in `.localhost` are the exception: they mean
+127.0.0.1.
 
 Each bundle is sent about half a second before its time and cannot be taken
 back. A saved edit, a moved slider, or a tempo change therefore reaches OSC
@@ -353,7 +355,7 @@ bounces in Studio do not open WebSocket connections.
 
 ## Output latency
 
-If sound crackles, increase **audio out latency** in Settings ▸ advanced,
+If sound crackles, increase **audio out latency** in Settings ▸ General ▸ Audio out,
 or set a buffer size:
 
 ```sh

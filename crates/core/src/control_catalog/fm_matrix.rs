@@ -316,7 +316,7 @@ pub(super) const FMI13: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi13(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi13(\"<0 1 4>\").fmi30(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,

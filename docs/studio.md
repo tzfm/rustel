@@ -446,7 +446,8 @@ text, including edits that are not saved yet. Studio does not merge the two.
 ### Sync with score metadata
 
 A score can name its own file. Sync with score metadata, under Settings ▸ Set,
-is on by default. An update renames the score's file to its @title field:
+is on by default. An update renames the score's file to its @title field. A
+save from another program keeps its file name until your next update:
 
 ```javascript
 /*
@@ -1387,8 +1388,8 @@ If the export cannot find or load a sound, or the engine refuses a note, the
 export fails and names the refusal. The file is still written. The check covers
 every note the export schedules, also notes after an early end.
 Use Tab and arrows to choose the length, WAV, MP3, or MIDI format, stems, and
-output path. Space moves to the next format. Left selects WAV and Right selects
-MIDI.
+output path. Space moves to the next format. Left and Right move to the format
+beside the current one.
 
 A MIDI export writes a Type 1 file with 480 ticks per quarter note and a 4/4
 meter. It needs a fixed cycle length. Until-silence and the limiter apply to

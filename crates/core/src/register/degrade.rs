@@ -70,7 +70,7 @@ const UNDEGRADE_BY: crate::reference::ReferenceEntry = crate::reference::Referen
     name: "undegradeBy",
     synonyms: &[],
     summary: "Inverse of `degradeBy`: Randomly removes events from the pattern by a given amount.",
-    description: "Inverse of `degradeBy`: Randomly removes events from the pattern by a given amount.\n0 = 100% chance of removal\n1 = 0% chance of removal\nEvents that would be removed by degradeBy are let through by undegradeBy and vice versa (see second example).",
+    description: "Inverse of `degradeBy`: Randomly removes events from the pattern by a given amount.\n0 = 0% chance of removal\n1 = 100% chance of removal\nThe events that undegradeBy(x) removes are the ones degradeBy(1 - x) keeps (see second example).",
     params: &[crate::reference::ReferenceParam {
         name: "amount",
         r#type: "number",
