@@ -108,12 +108,15 @@ pub mod midi_input;
 mod midi_onset;
 #[cfg(feature = "mqtt")]
 pub mod mqtt_bridge;
+mod native_language;
 #[cfg(feature = "osc")]
 pub mod osc_bridge;
 mod process_stats;
 mod producer;
 /// Product names shared by configuration, diagnostics, and CLI help.
 pub mod product;
+/// Unified reference catalog exposed without requiring consumers to depend on `rustel-jsruntime`.
+pub mod reference;
 mod render;
 pub mod sample_fetch;
 pub mod sample_server;
@@ -221,7 +224,7 @@ pub use render::{
     write_silent_wav,
 };
 pub use rustel_audio::TakeoverCut;
-pub use rustel_jsruntime::{forget_mini_literals, outline_node_is_native};
+pub use rustel_jsruntime::{MAX_PREBAKE_JOBS, forget_mini_literals, outline_node_is_native};
 pub use rustel_scheduler::LaneControls;
 pub use rustel_transpiler::{
     ChainStyle, DEFAULT_INDENT_WIDTH, DEFAULT_LINE_WIDTH, FormatEdit, FormatOptions, LaneSpacing,

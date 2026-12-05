@@ -19,7 +19,7 @@
 //! ```
 mod dsp;
 mod expression;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 /// Maximum graph nodes, including instructions compiled from expressions.
@@ -163,20 +163,74 @@ impl PartialEq for Program {
             && self.input_count == other.input_count
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct JsonProgram {
     nodes: Vec<JsonNode>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct JsonNode {
     #[serde(rename = "type")]
     kind: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     value: serde_json::Value,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     inputs: Vec<usize>,
+}
+
+/// Pure-Rust builder for serialized KabelSalat `workletGraph` JSON programs.
+///
+/// Native DSP frontends can emit validated `Program` graphs directly without
+/// generating JavaScript source or starting QuickJS.
+#[derive(Default)]
+pub struct GraphBuilder {
+    nodes: Vec<JsonNode>,
+}
+
+impl GraphBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Push a numeric constant node (`"n"`).
+    pub fn constant(&mut self, value: f64) -> usize {
+        let value = if value.is_finite() { value } else { 0.0 };
+        let id = self.nodes.len();
+        self.nodes.push(JsonNode {
+            kind: "n".to_owned(),
+            value: serde_json::Value::from(value),
+            inputs: Vec::new(),
+        });
+        id
+    }
+
+    /// Push an operator node with the given KabelSalat `kind` and input node indices.
+    pub fn op(&mut self, kind: &str, inputs: &[usize]) -> usize {
+        let id = self.nodes.len();
+        self.nodes.push(JsonNode {
+            kind: kind.to_owned(),
+            value: serde_json::Value::Null,
+            inputs: inputs.to_vec(),
+        });
+        id
+    }
+
+    /// Serialize and validate the graph as a `workletGraph` JSON string.
+    pub fn finish_json(self) -> Result<String, String> {
+        let json = serde_json::to_string(&JsonProgram { nodes: self.nodes })
+            .map_err(|error| format!("failed to serialize KabelSalat graph: {error}"))?;
+        Program::from_json(&json)?;
+        Ok(json)
+    }
 }
 /// Whether a node reads MIDI or other live control, which K() cannot give.
 fn reads_live_input(kind: &str) -> bool {
@@ -930,5 +984,22 @@ mod tests {
         let mut graph = Graph::new(&program, 48_000.0).unwrap();
         assert_eq!(graph.process([0.0; 2], 1.0, 0.0), [0.0; 2]);
         assert!(graph.values[3].is_nan());
+    }
+
+    #[test]
+    fn graph_builder_produces_valid_audible_program() {
+        let mut b = GraphBuilder::new();
+        let freq = b.constant(440.0);
+        let osc = b.op("sine", &[freq]);
+        let _out = b.op("output", &[osc]);
+        let json = b.finish_json().expect("valid json");
+        let program = Program::from_json(&json).expect("valid program");
+        let mut graph = Graph::new(&program, 48_000.0).expect("graph");
+        let mut peak = 0.0_f64;
+        for i in 0..256 {
+            let [l, r] = graph.process([0.0, 0.0], 1.0, i as f64 / 48_000.0);
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        assert!(peak > 0.5, "expected audible sine, got peak={peak}");
     }
 }

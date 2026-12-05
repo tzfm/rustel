@@ -345,7 +345,7 @@ impl Session {
         self.record_producer_phase(ProducerPhase::Evaluation, evaluation_started.elapsed());
         let evaluated = evaluated?;
         let wants = match &evaluated {
-            EvaluatedScore::JavaScript {
+            EvaluatedScore::Score {
                 pattern, settings, ..
             } => {
                 let cps = Self::evaluated_realtime_cps(&evaluated, self.scheduler.cps());
@@ -587,7 +587,7 @@ impl Session {
             .plugin_hold
             .take()
             .filter(|held| *held.source == *source);
-        let EvaluatedScore::JavaScript {
+        let EvaluatedScore::Score {
             pattern, settings, ..
         } = evaluated
         else {

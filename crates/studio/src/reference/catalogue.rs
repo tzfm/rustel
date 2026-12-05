@@ -210,7 +210,7 @@ impl Reference {
         };
         reference.ingest_all_natives(&known);
         reference.ingest_snippets();
-        for documented in rustel_jsruntime::kabelsalat_reference_entries() {
+        for documented in rustel_runtime::reference::kabelsalat_reference_entries() {
             let mut entry = Entry::from(documented);
             entry.origin.clear();
             let index = reference.entries.len();
@@ -229,7 +229,7 @@ impl Reference {
     /// the alpha channel, with one entry for each.
     #[cfg(feature = "hydra")]
     fn ingest_hydra(&mut self) {
-        for documented in rustel_jsruntime::hydra_reference_entries() {
+        for documented in rustel_runtime::reference::hydra_reference_entries() {
             let mut entry = Entry::from(documented);
             entry.origin.clear();
             let index = self.entries.len();
@@ -290,7 +290,7 @@ impl Reference {
         let extension_entries =
             std::iter::empty::<&'static rustel_core::reference::ReferenceEntry>();
         let control_entries = rustel_core::controls_generated::visible_reference_entries();
-        for documented in rustel_jsruntime::reference_entries() {
+        for documented in rustel_runtime::reference::reference_entries() {
             self.ingest_native(Entry::from(documented), known, true);
         }
         // Keep extension credits for grouping; other tables' origins may

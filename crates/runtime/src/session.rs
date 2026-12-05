@@ -451,15 +451,15 @@ pub(crate) enum LeadWindow {
 
 #[allow(clippy::large_enum_variant)]
 enum EvaluatedScore {
-    JavaScript {
+    Score {
         pattern: Pattern,
         effects: ScoreEffects,
         settings: RuntimeSettings,
         csound: Option<crate::csound::Candidate>,
-        /// Strudel, Mondo or Tidal: all run as JavaScript.
         language: Language,
+        source: EvaluateSource,
     },
-    /// A pattern built with no JavaScript: a mini-notation score, or the
+    /// A pattern built with no score effects: a mini-notation score, or the
     /// silence of a score that names no pattern.
     Native(Pattern, Language),
 }
@@ -493,10 +493,12 @@ impl ScheduleAttemptError {
 }
 
 /// How source was resolved into an active pattern.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EvaluateSource {
     /// Transpiled user JS via QuickJS + native pattern host bindings.
     JavaScript,
+    /// Native non-JavaScript score language frontend (no transpiler or QuickJS).
+    Native,
     /// Direct `rustel_mini` compile (Rust API fallback).
     MiniRust,
     /// Explicit Pattern installed without JS.
@@ -1864,7 +1866,7 @@ impl Session {
     }
 
     pub fn last_evaluate_source(&self) -> EvaluateSource {
-        self.last_path.clone()
+        self.last_path
     }
 
     /// Exact source text that produced the active generation, when it came

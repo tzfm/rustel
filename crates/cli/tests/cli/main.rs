@@ -3544,7 +3544,7 @@ fn musician_prebake_job_budget_is_a_typed_resource_refusal() {
         &prebake,
         format!(
             "for (let i = 0; i < {}; i++) queueMicrotask(() => {{}});",
-            rustel_jsruntime::MAX_PREBAKE_JOBS + 1
+            rustel_runtime::MAX_PREBAKE_JOBS + 1
         ),
     )
     .expect("write over-budget setup");

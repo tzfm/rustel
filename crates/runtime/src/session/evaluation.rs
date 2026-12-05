@@ -685,11 +685,21 @@ impl Session {
         {
             self.evaluated_cycle = cycle;
         }
-        let evaluated = self
-            .load_script_imports(source, Some(cancellation), ImportScope::Score)
-            .and_then(|()| {
-                self.evaluate_loaded_score(source, budget, cancellation, language, no_pattern, seed)
-            });
+        let evaluated = if crate::native_language::is_native_language(language) {
+            self.evaluate_loaded_score(source, budget, cancellation, language, no_pattern, seed)
+        } else {
+            self.load_script_imports(source, Some(cancellation), ImportScope::Score)
+                .and_then(|()| {
+                    self.evaluate_loaded_score(
+                        source,
+                        budget,
+                        cancellation,
+                        language,
+                        no_pattern,
+                        seed,
+                    )
+                })
+        };
         if evaluated.is_err() {
             // The playing score keeps the names of its own imports.
             self.js.show_last_good_imports();
@@ -714,6 +724,28 @@ impl Session {
             && (self.js.script_engine_started() || self.js.has_loaded_imports())
         {
             self.js.snapshot_active_as_last_good();
+        }
+        if let Some(native_result) = crate::native_language::evaluate(source, language) {
+            let native = native_result?;
+            #[cfg(feature = "hydra")]
+            {
+                self.staged_hydra = PendingHydra::Clear;
+            }
+            #[cfg(feature = "vst")]
+            self.keep_ran_plugins(&[]);
+            let csound = self.csound_stage(&[])?;
+            let settings = self.js.stage_native_pattern(native.pattern.clone());
+            let mut effects = rustel_jsruntime::ScoreEffects::default();
+            effects.cps = native.cps;
+            self.score_engine = Some(ScoreEngine::Native);
+            return Ok(EvaluatedScore::Score {
+                pattern: native.pattern,
+                effects,
+                settings,
+                csound,
+                language,
+                source: EvaluateSource::Native,
+            });
         }
         // A score with no form of JavaScript alone is read as written, with
         // no JavaScript parser. Any other text is the transpiler's.
@@ -758,12 +790,13 @@ impl Session {
             let csound = self.csound_stage(&[])?;
             let mut effects = rustel_jsruntime::ScoreEffects::default();
             effects.cps = cps;
-            return Ok(EvaluatedScore::JavaScript {
+            return Ok(EvaluatedScore::Score {
                 pattern,
                 effects,
                 settings,
                 csound,
                 language,
+                source: EvaluateSource::JavaScript,
             });
         }
         #[cfg_attr(not(feature = "vst"), allow(unused_mut))]
@@ -938,12 +971,13 @@ impl Session {
                     }
                 };
                 match self.js.active_pattern_for_session() {
-                    Some(pattern) => Ok(EvaluatedScore::JavaScript {
+                    Some(pattern) => Ok(EvaluatedScore::Score {
                         pattern,
                         effects,
                         settings,
                         csound,
                         language,
+                        source: EvaluateSource::JavaScript,
                     }),
                     None if no_pattern == NoPatternPolicy::Reject => Err(RuntimeError::NoPattern),
                     // Commenting out every pattern mutes the score instead of
@@ -1134,7 +1168,7 @@ impl Session {
         fallback_cps: f64,
     ) -> Option<f64> {
         let cps = match evaluated {
-            EvaluatedScore::JavaScript { effects, .. } => effects.cps.unwrap_or(fallback_cps),
+            EvaluatedScore::Score { effects, .. } => effects.cps.unwrap_or(fallback_cps),
             EvaluatedScore::Native(..) => fallback_cps,
         };
         (cps.is_finite() && cps > 0.0).then_some(cps)
@@ -1150,9 +1184,7 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::ReplacementProbe);
         let pattern = match evaluated {
-            EvaluatedScore::JavaScript { pattern, .. } | EvaluatedScore::Native(pattern, _) => {
-                pattern
-            }
+            EvaluatedScore::Score { pattern, .. } | EvaluatedScore::Native(pattern, _) => pattern,
         };
         // A fresh start normally leaves its first query to the scheduler: an
         // extra query could execute an impure callback twice. A host with a
@@ -1166,7 +1198,9 @@ impl Session {
             return Ok(());
         }
         let (settings, uses_js_host) = match evaluated {
-            EvaluatedScore::JavaScript { settings, .. } => (Some(settings), true),
+            EvaluatedScore::Score {
+                settings, source, ..
+            } => (Some(settings), *source == EvaluateSource::JavaScript),
             EvaluatedScore::Native(..) => (candidate_settings, false),
         };
         let realtime_cps = (replacing_active && enforce_realtime_throughput)
@@ -1195,7 +1229,7 @@ impl Session {
         replacement_min_headroom: Duration,
     ) -> Result<(), RuntimeError> {
         let language = match &evaluated {
-            EvaluatedScore::JavaScript { language, .. } | EvaluatedScore::Native(_, language) => {
+            EvaluatedScore::Score { language, .. } | EvaluatedScore::Native(_, language) => {
                 *language
             }
         };
@@ -1345,12 +1379,13 @@ impl Session {
             _ => None,
         };
         let accepted_sample_effects = match evaluated {
-            EvaluatedScore::JavaScript {
+            EvaluatedScore::Score {
                 pattern,
                 mut effects,
                 settings,
                 csound,
                 language: _,
+                source: eval_source,
             } => {
                 // The bounded host publishes the active graph only after
                 // construction succeeds. The scheduler generation follows
@@ -1438,7 +1473,7 @@ impl Session {
                     // is forgotten and claimed again by the incoming graph.
                     self.js.retire_midi_key_backlog(key_takeover_cycle);
                 }
-                self.last_path = EvaluateSource::JavaScript;
+                self.last_path = eval_source;
                 self.score_theme = theme;
                 #[cfg(feature = "hydra")]
                 self.promote_staged_hydra();

@@ -1048,6 +1048,25 @@ impl JsRuntime {
         self.set_native_active(Some(pattern));
     }
 
+    /// Stage a pattern produced by a native non-JavaScript language frontend
+    /// without starting QuickJS.
+    pub fn stage_native_pattern(&self, pattern: Pattern) -> rustel_core::settings::RuntimeSettings {
+        self.clear_staged_score();
+        let _ = self.native_memo.take();
+        if let Some(offsets) = self
+            .timeline_state
+            .get()
+            .map(rustel_core::TimelineState::take)
+            && !offsets.is_empty()
+        {
+            self.last_good_timeline.borrow_mut().get_or_insert(offsets);
+        }
+        self.native_left.set(None);
+        self.evaluated_natively.set(true);
+        self.publish_native(pattern.mark_walked());
+        self.core_settings.clone()
+    }
+
     /// Hand the answer tables of the outgoing active graph to the graph that
     /// replaces it. Only the new graph's nodes take over tables that still
     /// answer for them; both wrappers are left exactly as they were.
