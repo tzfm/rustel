@@ -470,16 +470,17 @@ fn a_hap_budget_refusal_discards_staged_visuals_before_a_mini_score() {
         "visuals from the refused score must not reach the window"
     );
 
-    // Explicit mini reloads do not evaluate JavaScript or replace the staged
-    // Hydra recording. A stale recording would be promoted at this commit.
+    // A mini-notation score runs no script and draws nothing: its commit
+    // closes the picture, and the refused score's camera and drawing do not
+    // leak into it.
     session
         .reload_at("bd", Language::Mini, 0.0)
         .expect("an ordinary mini score still installs");
     assert_eq!(session.generation(), 1);
-    assert!(
-        session.take_pending_hydra().is_none(),
-        "the refused score's camera and drawing must not leak into the next score"
-    );
+    let closed = session
+        .take_pending_hydra()
+        .expect("a mini score closes the picture");
+    assert!(closed.is_empty(), "the close draws nothing");
 }
 
 /// A second `initHydra()` replaces the settings rather than opening a second
@@ -497,6 +498,29 @@ fn a_later_init_replaces_the_settings() {
     assert_eq!(update.program.statements.len(), 2);
     assert!(update.program.options.feed_strudel);
     assert_eq!(update.program.options.width, 320);
+}
+
+/// The picture follows the score in play: a score with no Hydra closes the
+/// picture of the score before it, whatever its language.
+#[test]
+fn a_score_with_no_hydra_closes_the_picture_before_it() {
+    let mut session = Session::new().expect("session");
+    let visuals = "await initHydra()\nosc(10).out()\n$: s(\"bd\")";
+    for (plain, language) in [
+        ("$: s(\"hh*4\")", Language::Strudel),
+        ("bd sd", Language::Mini),
+    ] {
+        session.evaluate(visuals).expect("a score with visuals");
+        let drawn = session.take_pending_hydra().expect("its picture");
+        assert!(!drawn.is_empty());
+        session
+            .reload_at(plain, language, 0.0)
+            .expect("a score with no visuals");
+        let closed = session
+            .take_pending_hydra()
+            .unwrap_or_else(|| panic!("{plain}: the picture stays"));
+        assert!(closed.is_empty(), "{plain}: the picture stays");
+    }
 }
 
 #[test]

@@ -1504,8 +1504,16 @@ impl Session {
                 // A score that evaluated and named no pattern is a mute, not a
                 // stop - and its visuals are still its visuals. This is the
                 // arm the canonical `await initHydra(); osc().out()` file takes.
+                // A mini-notation score runs no script, so it stages nothing:
+                // it draws nothing, and the picture of a score before it, or
+                // of a refused one, must close.
                 #[cfg(feature = "hydra")]
-                self.promote_staged_hydra();
+                {
+                    if language == Language::Mini {
+                        self.staged_hydra = PendingHydra::Clear;
+                    }
+                    self.promote_staged_hydra();
+                }
                 None
             }
         };
