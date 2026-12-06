@@ -6390,6 +6390,33 @@ fn modulator_controls_with_samples(
     Ok((lfos, envs, bus_mods))
 }
 
+/// The loop points a sample voice of `value` does not play, as written:
+/// with `loop` on, a `loopBegin` below 0, or not before `loopEnd` capped at
+/// 1, loops the whole sample. See [`loop_fractions`]. A synth, a wavetable,
+/// a `gm_*` zone, which may keep a loop of its own, and a note sent out of
+/// rustel have no sample loop to judge.
+pub fn ignored_loop_points(value: &serde_json::Value) -> Option<(f64, f64)> {
+    let number = |key| value.get(key).and_then(serde_json::Value::as_f64);
+    if !number("loop").is_some_and(|on| on != 0.0) {
+        return None;
+    }
+    let sound = value.get("s").and_then(serde_json::Value::as_str)?;
+    let sound = sound.split_once(':').map_or(sound, |(name, _)| name);
+    let sent = ["midiport", "oscport", "serialport"]
+        .iter()
+        .any(|key| value.get(*key).is_some_and(|port| !port.is_null()));
+    if sent
+        || (is_native_synth_sound(sound) && !native_synth_yields_to_sample(sound))
+        || sound.starts_with("gm_")
+        || sound.starts_with("wt_")
+    {
+        return None;
+    }
+    let begin = number("loopBegin").unwrap_or(0.0);
+    let end = number("loopEnd").unwrap_or(1.0);
+    (loop_fractions(begin, end) != (begin, end.min(1.0))).then_some((begin, end))
+}
+
 /// The loop points a sample source plays, as fractions of its buffer.
 /// The end is capped at the buffer. A pair that is then negative, empty or
 /// out of order loops the whole buffer, as Web Audio's loop rule does; this

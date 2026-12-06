@@ -169,6 +169,7 @@ pub fn check_score_with(
         && let Some(report) = &first_cycle
     {
         diagnostics.extend(talkit_settings(report, source));
+        diagnostics.extend(ignored_loop_points(report, source));
     }
     // A control no voice can play, as `gain(Infinity)` or a roomsize above
     // 10, is refused by a live update, so the check says so too. It comes
@@ -356,6 +357,30 @@ fn talkit_settings(report: &crate::hap_json::QueryReport, source: &str) -> Vec<D
         }
     }
     diagnostics
+}
+
+/// A note for the first sample in the first cycle whose loop points loop
+/// the whole sample. The score plays, so it is not a refusal.
+fn ignored_loop_points(report: &crate::hap_json::QueryReport, source: &str) -> Option<Diagnostic> {
+    report
+        .haps
+        .iter()
+        .filter(|hap| hap.has_onset)
+        .find_map(|hap| {
+            let crate::hap_json::ValueJson::Raw(value) = &hap.value else {
+                return None;
+            };
+            let (begin, end) = rustel_voice::ignored_loop_points(value)?;
+            let (from, to) = hap.context.first().copied().unwrap_or((0, 0));
+            Some(Diagnostic {
+                level: Level::Note,
+                message: format!(
+                    "loopBegin {begin} and loopEnd {end} make no loop, so the whole sample loops"
+                ),
+                from: char_floor(source, from),
+                to: char_floor(source, to),
+            })
+        })
 }
 
 /// `at`, moved back to the start of the character it falls in, and no

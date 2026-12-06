@@ -158,7 +158,7 @@ pub(super) const LOOP_BEGIN: ControlRow = ControlRow {
         name: "loopBegin",
         synonyms: &["loopb"],
         summary: "Sample loop start as a fraction of the whole buffer.",
-        description: "Defaults to 0. Use with loop(1), with 0 <= loopBegin < loopEnd <= 1. The point is before loopEnd; begin still chooses where playback starts. Naming this point alone does not turn looping on. These controls operate on sample playback, not synths, wavetables, or live input. A `gm_*` zone with its own loop keeps that region; explicit loop points apply only when the zone has no built-in loop.",
+        description: "Defaults to 0. Use with loop(1), with 0 <= loopBegin < loopEnd <= 1. The point is before loopEnd; begin still chooses where playback starts. A loopBegin below 0, or at or past loopEnd, loops the whole sample, and check adds a note. Naming this point alone does not turn looping on. These controls operate on sample playback, not synths, wavetables, or live input. A `gm_*` zone with its own loop keeps that region; explicit loop points apply only when the zone has no built-in loop.",
         params: &[
             ReferenceParam {
                 name: "time",
@@ -183,7 +183,7 @@ pub(super) const LOOP_END: ControlRow = ControlRow {
         name: "loopEnd",
         synonyms: &["loope"],
         summary: "Sample loop end as a fraction of the whole buffer.",
-        description: "Defaults to 1. Use with loop(1), with 0 <= loopBegin < loopEnd <= 1. The point is after loopBegin; begin still chooses where playback starts. Naming this point alone does not turn looping on. These controls operate on sample playback, not synths, wavetables, or live input. A `gm_*` zone with its own loop keeps that region; explicit loop points apply only when the zone has no built-in loop.",
+        description: "Defaults to 1. Use with loop(1), with 0 <= loopBegin < loopEnd <= 1. The point is after loopBegin; begin still chooses where playback starts. A loopEnd above 1 ends the loop at the end of the sample. A loopEnd at or before loopBegin loops the whole sample, and check adds a note. Naming this point alone does not turn looping on. These controls operate on sample playback, not synths, wavetables, or live input. A `gm_*` zone with its own loop keeps that region; explicit loop points apply only when the zone has no built-in loop.",
         params: &[
             ReferenceParam {
                 name: "time",
