@@ -577,16 +577,6 @@ impl App {
             self.dirty_frame = true;
             return;
         }
-        self.log.push(
-            LogLevel::Debug,
-            "transport",
-            format!(
-                "{} - {} ({} bytes)",
-                update.source_kind,
-                scene_name,
-                update.source.len()
-            ),
-        );
         self.silence_preview();
         // Update is the save: the file is what you hear. The write and the
         // evaluate leave together; a rejected score is still the score on
@@ -620,6 +610,21 @@ impl App {
             }
             self.write_scene(scene, Arc::clone(&update.source));
         }
+        // After the save: an `@title` the save took renames the scene.
+        let scene_name = self
+            .scenes
+            .get(scene)
+            .map_or(scene_name, |scene| scene.name().to_owned());
+        self.log.push(
+            LogLevel::Debug,
+            "transport",
+            format!(
+                "{} - {} ({} bytes)",
+                update.source_kind,
+                scene_name,
+                update.source.len()
+            ),
+        );
         if update.explicit && !after_prebake {
             // Nothing to install: the sounding score is already this one, byte
             // for byte. Said rather than silently dropped, because pressing
