@@ -3835,21 +3835,53 @@ impl<'p> Turn<'p> {
         }
         let mut receiver = receiver;
         let mut eval_last: Option<Native<'p>> = None;
+        #[inline]
+        fn fast_pos_fraction(n: f64) -> Option<Fraction> {
+            if n.is_finite() && n > 0.0 {
+                if n.fract() == 0.0 && n <= (1i64 << 53) as f64 {
+                    Some(Fraction::int(n as i64 as i128))
+                } else {
+                    Fraction::from_f64(n)
+                }
+            } else {
+                None
+            }
+        }
         if let BuiltinMethod::Registered(registration) = &builtin
             && arguments.len() == registration.arity.saturating_sub(1)
         {
             match (registration.names.first().map(|s| &**s), arguments) {
+                (Some("fast"), [ScoreExpr::Number(n)])
+                    if let Some(factor) = fast_pos_fraction(*n) =>
+                {
+                    let steps = receiver.steps();
+                    return Some(Native::Pattern(
+                        receiver.fast_owned(factor).with_steps(steps),
+                    ));
+                }
                 (Some("slow"), [ScoreExpr::Number(n)])
-                    if *n > 0.0
-                        && n.is_finite()
-                        && let Some(factor) = Fraction::from_f64(*n) =>
+                    if let Some(factor) = fast_pos_fraction(*n) =>
                 {
                     return Some(Native::Pattern(receiver.slow_owned(factor)));
                 }
+                (Some("iter"), [ScoreExpr::Number(n)])
+                    if let Some(times) = fast_pos_fraction(*n) =>
+                {
+                    let steps = receiver.steps();
+                    return Some(Native::Pattern(
+                        rustel_core::combinators::iter(&receiver, times, false).with_steps(steps),
+                    ));
+                }
+                (Some("iterBack"), [ScoreExpr::Number(n)])
+                    if let Some(times) = fast_pos_fraction(*n) =>
+                {
+                    let steps = receiver.steps();
+                    return Some(Native::Pattern(
+                        rustel_core::combinators::iter(&receiver, times, true).with_steps(steps),
+                    ));
+                }
                 (Some("segment"), [ScoreExpr::Number(n)])
-                    if *n > 0.0
-                        && n.is_finite()
-                        && let Some(rate) = Fraction::from_f64(*n) =>
+                    if let Some(rate) = fast_pos_fraction(*n) =>
                 {
                     return Some(Native::Pattern(rustel_core::combinators::segment(
                         &receiver, rate,
