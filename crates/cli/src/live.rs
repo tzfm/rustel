@@ -2106,6 +2106,9 @@ pub(super) fn play_live(
     let mut clock_followed_at = Instant::now();
     #[cfg(feature = "midi")]
     let mut clock_locked = false;
+    // The clock has led the tempo since the score's own tempo last played.
+    #[cfg(feature = "midi")]
+    let mut clock_led = false;
     // Open the selected input on the first pass. Delay further attempts after
     // an open or stream failure. With no selection, `s("in")` stays silent.
     let mut input_recovery = LiveInputRecovery::new(Instant::now());
@@ -2691,6 +2694,21 @@ pub(super) fn play_live(
             let now_instant = Instant::now();
             let estimate = follower.estimate(now_instant);
             let running = estimate.is_some_and(|heard| heard.running);
+            clock_led |= running;
+            // A dropped clock leads no more, unless Link does. Stopped, the
+            // score's tempo waits for the next play.
+            if estimate.is_none()
+                && clock_led
+                && link_session.is_none()
+                && !session.transport().is_stopped()
+            {
+                clock_led = false;
+                if let Ok(Some((before, after))) =
+                    session.return_to_score_tempo(device.clock_seconds())
+                {
+                    producer.arm_control_requery(before, after);
+                }
+            }
             if clock_locked && !running {
                 clock_locked = false;
                 output.event(

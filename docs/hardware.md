@@ -123,7 +123,7 @@ Output sends 24 pulses per beat, plus Start, Continue, and Stop messages.
 Input follows the external tempo and overrides `setcps` while clock arrives.
 An incoming Start does not start playback. A clock without a Start message
 sets tempo without setting song position. A clock silent for half a second
-is dropped.
+is dropped, and the score's own tempo plays again.
 
 In Studio, press Ctrl+P and use Tab to select the `midi` tab. The `clock in`,
 `clock out`, and `offset` rows are below the port list. Left and Right step a

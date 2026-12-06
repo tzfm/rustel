@@ -1570,6 +1570,9 @@ pub struct StudioEngine {
     clock_followed_at: Instant,
     clock_locked: bool,
     clock_external_cps: Option<f64>,
+    /// The clock in has led the tempo since the score's own tempo last
+    /// played, so a drop of it owes the score's tempo.
+    clock_led: bool,
     link: Option<rustel_runtime::link::Link>,
     link_followed_at: Instant,
     link_playing_sent: Option<bool>,
@@ -2002,6 +2005,7 @@ impl StudioEngine {
             clock_followed_at: Instant::now(),
             clock_locked: false,
             clock_external_cps: None,
+            clock_led: false,
             link: None,
             link_followed_at: Instant::now(),
             link_playing_sent: None,

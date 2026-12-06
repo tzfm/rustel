@@ -297,6 +297,18 @@ impl Session {
         self.config.cps = self.scheduler.cps();
     }
 
+    /// Play at the score's own tempo from `now` again, once no outside clock
+    /// leads: following one bends the tempo, and nothing else undoes the
+    /// bend. Gives what [`Self::requery_active_at`] gives, or `None` when the
+    /// tempo is the score's already.
+    pub fn return_to_score_tempo(&mut self, now: f64) -> Result<Option<(u64, u64)>, RuntimeError> {
+        if (self.cps() - self.score_cps).abs() <= f64::EPSILON {
+            return Ok(None);
+        }
+        self.retime(now, self.score_cps, self.cycle_at_time(now));
+        self.requery_active_at(now)
+    }
+
     /// Let a pattern's `cps` control change the tempo, or not. An outside
     /// clock that owns the tempo turns it off, and the tempo that plays
     /// becomes the session tempo.
