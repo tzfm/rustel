@@ -11,6 +11,13 @@ use crate::ast::{Arg, AssignTarget, BinOp, Expr, ExprKind, Param, Program, Stmt,
 use crate::lexer::{Diagnostic, Span};
 use crate::ugen::{EnvShape, Rate, SynthDef, SynthGraph, UgenOp};
 
+/// `base` to the power `exponent`, the same on every platform. The C
+/// library `pow` of Windows rounds some results one bit away from Linux and
+/// macOS, and an event value must not depend on the platform.
+fn pow(base: f64, exponent: f64) -> f64 {
+    libm::pow(base, exponent)
+}
+
 /// Cap on duplicated UGen block voices when lowering to KabelSalat's 256-node pool.
 const MAX_KABEL_DUP_VOICES: usize = 4;
 /// Cap on recursive `<>` function compositions so KabelSalat stays well under 256 nodes.
@@ -66,7 +73,7 @@ impl DetRng {
 
     fn exprange(&mut self, lo: f64, hi: f64) -> f64 {
         if lo > 0.0 && hi > 0.0 {
-            lo * (hi / lo).powf(self.unit())
+            lo * pow(hi / lo, self.unit())
         } else {
             self.range(lo, hi)
         }
@@ -886,7 +893,7 @@ impl ProgramCompiler {
                         Value::F64(x) => {
                             let norm = ((x - srclo) / span).clamp(0.0, 1.0);
                             let out = if is_exp {
-                                dstlo * (dsthi / dstlo).powf(norm)
+                                dstlo * pow(dsthi / dstlo, norm)
                             } else {
                                 dstlo + norm * (dsthi - dstlo)
                             };
@@ -1089,7 +1096,7 @@ fn event_freq_hz(map: &OrderedMap) -> f64 {
     if let Some(Value::F64(midi)) = map.get("note")
         && midi.is_finite()
     {
-        return 440.0 * 2.0_f64.powf((*midi - 69.0) / 12.0);
+        return 440.0 * pow(2.0, (*midi - 69.0) / 12.0);
     }
     440.0
 }
@@ -1143,7 +1150,7 @@ fn eval_top_binary(
         (BinOp::Sub, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(a - b)),
         (BinOp::Mul, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(a * b)),
         (BinOp::Div, TopVal::Num(a), TopVal::Num(b)) if b != 0.0 => Ok(TopVal::Num(a / b)),
-        (BinOp::Pow, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(a.powf(b))),
+        (BinOp::Pow, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(pow(a, b))),
         (BinOp::Lt, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool(a < b)),
         (BinOp::Le, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool(a <= b)),
         (BinOp::Gt, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool(a > b)),
@@ -1162,9 +1169,9 @@ fn eval_top_method(
     rng: &mut DetRng,
 ) -> Result<TopVal, Diagnostic> {
     match (recv, method) {
-        (TopVal::Num(n), "dbamp") => Ok(TopVal::Num(10.0_f64.powf(n / 20.0))),
-        (TopVal::Num(n), "midicps") => Ok(TopVal::Num(440.0 * 2.0_f64.powf((n - 69.0) / 12.0))),
-        (TopVal::Num(n), "midiratio") => Ok(TopVal::Num(2.0_f64.powf(n / 12.0))),
+        (TopVal::Num(n), "dbamp") => Ok(TopVal::Num(pow(10.0, n / 20.0))),
+        (TopVal::Num(n), "midicps") => Ok(TopVal::Num(440.0 * pow(2.0, (n - 69.0) / 12.0))),
+        (TopVal::Num(n), "midiratio") => Ok(TopVal::Num(pow(2.0, n / 12.0))),
         (TopVal::Num(p), "coin") => Ok(TopVal::Bool(rng.unit() < p)),
         (TopVal::Array(items), "size") => Ok(TopVal::Num(items.len() as f64)),
         (TopVal::Array(items), "sum") => {
@@ -1232,7 +1239,7 @@ fn eval_static_num(expr: &Expr, vars: &HashMap<String, TopVal>) -> Option<f64> {
                 BinOp::Sub => a - b,
                 BinOp::Mul => a * b,
                 BinOp::Div if b != 0.0 => a / b,
-                BinOp::Pow => a.powf(b),
+                BinOp::Pow => pow(a, b),
                 _ => return None,
             })
         }
@@ -1241,9 +1248,9 @@ fn eval_static_num(expr: &Expr, vars: &HashMap<String, TopVal>) -> Option<f64> {
         } => {
             let v = eval_static_num(receiver, vars)?;
             match method.as_str() {
-                "dbamp" => Some(10.0_f64.powf(v / 20.0)),
-                "midicps" => Some(440.0 * 2.0_f64.powf((v - 69.0) / 12.0)),
-                "midiratio" => Some(2.0_f64.powf(v / 12.0)),
+                "dbamp" => Some(pow(10.0, v / 20.0)),
+                "midicps" => Some(440.0 * pow(2.0, (v - 69.0) / 12.0)),
+                "midiratio" => Some(pow(2.0, v / 12.0)),
                 _ => None,
             }
         }
