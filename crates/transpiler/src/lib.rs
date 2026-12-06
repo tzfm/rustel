@@ -1142,21 +1142,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Run `work` on `source` on the parse stack of this thread, or on the
-/// calling thread inside [`on_caller_stack`]. `None` when the host gives no
-/// thread to parse on.
-///
-/// Every parse in this crate goes through here, except `callback_ir`. That
-/// module parses on the caller's stack and bounds its input with
-/// `MAX_CALLBACK_IR_SOURCE_BYTES`. The lexical nesting limit stops deep
-/// ordinary expressions; the raw size limit also bounds recursion when the
-/// lexical scan is defeated. The stack covers the bounded depth.
-///
-/// The parse stack is one thread for each calling thread, kept from parse
-/// to parse: a new thread and its stack for each parse cost more than a
-/// small score takes to parse. The text goes to it as a copy and the answer
-/// comes back as a value, so `work` holds nothing of the caller. A panic of
-/// `work` continues on the calling thread.
+/// Enqueue a boxed parse job on the thread-local parse stack, starting or
+/// replacing the worker thread as needed.
 fn send_parse_job(job: ParseJob) -> bool {
     PARSE_STACK.with(|stack| {
         let mut stack = stack.borrow_mut();
@@ -1174,6 +1161,21 @@ fn send_parse_job(job: ParseJob) -> bool {
     })
 }
 
+/// Run `work` on `source` on the parse stack of this thread, or on the
+/// calling thread inside [`on_caller_stack`]. `None` when the host gives no
+/// thread to parse on.
+///
+/// Every parse in this crate goes through here, except `callback_ir`. That
+/// module parses on the caller's stack and bounds its input with
+/// `MAX_CALLBACK_IR_SOURCE_BYTES`. The lexical nesting limit stops deep
+/// ordinary expressions; the raw size limit also bounds recursion when the
+/// lexical scan is defeated. The stack covers the bounded depth.
+///
+/// The parse stack is one thread for each calling thread, kept from parse
+/// to parse: a new thread and its stack for each parse cost more than a
+/// small score takes to parse. The text goes to it as a copy and the answer
+/// comes back as a value, so `work` holds nothing of the caller. A panic of
+/// `work` continues on the calling thread.
 fn on_parse_stack<T: Send + 'static>(
     source: &str,
     work: impl FnOnce(&str) -> T + Send + 'static,

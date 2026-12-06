@@ -3685,7 +3685,7 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
                     max_abs_cycle.saturating_mul(16_384).saturating_add(65_536) < i32::MAX as u64;
                 let use_precut =
                     tbl.cut_bar_cycle_base.len() == tbl.bars.len() && cut_cycles && bounds_safe;
-                if tbl.equal_bars || !tbl.has_crossing_cuts {
+                if tbl.equal_bars {
                     count_t = (tbl.bars[lb - 1].atom_end - tbl.bars[fb].atom_start) as usize;
                 } else {
                     for (bi_rel, bar) in tbl.bars[fb..lb].iter().enumerate() {
@@ -8589,5 +8589,139 @@ mod sorted_fast_path_tests {
             let expected = reference_stack_query(&wide, b, e);
             assert_haps_eq(&actual, &expected, &format!("small_grids_11t [{b},{e})"));
         }
+    }
+
+    #[test]
+    fn flat_bars_multi_cycle_bar_without_crossing_cuts_bounds_count_and_multi_buf() {
+        let vals: Arc<[Value]> = Arc::from([Value::F64(1.0), Value::F64(2.0)]);
+
+        // A 2-cycle bar with two non-crossing atoms ([0,1) and [1,2)):
+        // `equal_bars == false` and `has_crossing_cuts == false`.
+        let small_multi_cut = named_n_cut(
+            sequence_of_sourced(SourcedLayer {
+                period: Fraction::int(3),
+                values: Arc::clone(&vals),
+                in_cycles: false,
+                steps: Arc::new(TestFlatSource {
+                    total_cycles: 3,
+                    equal_bars: false,
+                    dyadic_256: true,
+                    has_crossing_cuts: false,
+                    bars: vec![
+                        FlatBarSpan {
+                            start_cycle: 0,
+                            end_cycle: 2,
+                            atom_start: 0,
+                            atom_end: 2,
+                        },
+                        FlatBarSpan {
+                            start_cycle: 2,
+                            end_cycle: 3,
+                            atom_start: 2,
+                            atom_end: 3,
+                        },
+                    ],
+                    atoms: vec![
+                        flat_step(0, 1, 1, 1, 0),
+                        flat_step(1, 1, 2, 1, 1),
+                        flat_step(0, 1, 1, 1, 0),
+                    ],
+                    cut_bar_cycle_base: vec![],
+                    cut_cycle_starts: vec![],
+                    cut_atoms: vec![],
+                }),
+            })
+            .unwrap(),
+        );
+        let single_cycle = named_n(
+            sequence_of_sourced(SourcedLayer {
+                period: Fraction::int(3),
+                values: Arc::clone(&vals),
+                in_cycles: true,
+                steps: Arc::new(TestFlatSource {
+                    total_cycles: 3,
+                    equal_bars: true,
+                    dyadic_256: true,
+                    has_crossing_cuts: false,
+                    bars: vec![
+                        FlatBarSpan {
+                            start_cycle: 0,
+                            end_cycle: 1,
+                            atom_start: 0,
+                            atom_end: 1,
+                        },
+                        FlatBarSpan {
+                            start_cycle: 1,
+                            end_cycle: 2,
+                            atom_start: 1,
+                            atom_end: 2,
+                        },
+                        FlatBarSpan {
+                            start_cycle: 2,
+                            end_cycle: 3,
+                            atom_start: 2,
+                            atom_end: 3,
+                        },
+                    ],
+                    atoms: vec![
+                        flat_step(0, 2, 1, 2, 0),
+                        flat_step(1, 2, 2, 2, 1),
+                        flat_step(0, 2, 1, 2, 0),
+                    ],
+                    cut_bar_cycle_base: vec![],
+                    cut_cycle_starts: vec![],
+                    cut_atoms: vec![],
+                }),
+            })
+            .unwrap(),
+        );
+
+        let pair = vec![small_multi_cut, single_cycle];
+        for (b, e) in [(0, 1), (1, 2), (0, 2), (0, 3), (-3, -2), (-2, 0)] {
+            let (hit, actual) = run_flat_bars_fast(&pair, b, e);
+            assert!(
+                hit,
+                "expected flat_bars fast path for non-crossing multi-cycle bar [{b},{e})"
+            );
+            let expected = reference_stack_query(&pair, b, e);
+            assert_haps_eq(&actual, &expected, &format!("non_crossing_multi [{b},{e})"));
+        }
+
+        // A 2-cycle non-crossing bar with 120 atoms exceeds the 96-slot
+        // `multi_buf` and must decline the fast path rather than overrun.
+        let mut dense_atoms = Vec::with_capacity(120);
+        for i in 0..120u16 {
+            dense_atoms.push(flat_step(i, 60, i + 1, 60, i % 2));
+        }
+        let dense_multi = named_n_cut(
+            sequence_of_sourced(SourcedLayer {
+                period: Fraction::int(2),
+                values: vals,
+                in_cycles: false,
+                steps: Arc::new(TestFlatSource {
+                    total_cycles: 2,
+                    equal_bars: false,
+                    dyadic_256: false,
+                    has_crossing_cuts: false,
+                    bars: vec![FlatBarSpan {
+                        start_cycle: 0,
+                        end_cycle: 2,
+                        atom_start: 0,
+                        atom_end: 120,
+                    }],
+                    atoms: dense_atoms,
+                    cut_bar_cycle_base: vec![],
+                    cut_cycle_starts: vec![],
+                    cut_atoms: vec![],
+                }),
+            })
+            .unwrap(),
+        );
+        let dense_pair = vec![dense_multi.clone(), dense_multi];
+        let (hit, _) = run_flat_bars_fast(&dense_pair, 0, 1);
+        assert!(
+            !hit,
+            "multi-cycle bar exceeding MAX_MULTI_BAR_ATOMS must decline flat_bars fast path"
+        );
     }
 }
