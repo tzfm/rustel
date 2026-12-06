@@ -568,10 +568,13 @@ impl JsRuntime {
         &self,
         out: Result<R, String>,
     ) -> Result<R, String> {
+        // Stripped before the check logs it, so the log shows no wrong line
+        // either.
+        let out = out.map_err(crate::surface::effects::without_reported_position);
         if let Some(override_err) = self.finish_bounded_query_host_call_check(out.as_ref().err()) {
             return Err(override_err);
         }
-        out.map_err(crate::surface::effects::without_reported_position)
+        out
     }
 
     fn finish_bounded_query_host_call_check(&self, err: Option<&String>) -> Option<String> {

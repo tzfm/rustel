@@ -234,18 +234,28 @@ pub(crate) fn remap_reported_position(
     }
 }
 
-/// The text before a " - line N[, column C]" suffix, with the line and the
-/// column.
+/// The text before a " - line N[, column C]" suffix that ends `message`,
+/// with the line and the column. The same words inside the text of an error
+/// are not a suffix.
 fn reported_position(message: &str) -> Option<(&str, u32, Option<u32>)> {
     let at = message.rfind(" - line ")?;
     let (head, tail) = message.split_at(at);
     let rest = &tail[" - line ".len()..];
-    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let line = rest[..digits].parse::<u32>().ok()?;
-    let column = rest[digits..].strip_prefix(", column ").and_then(|piece| {
-        let digits = piece.len() - piece.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        piece[..digits].parse::<u32>().ok()
-    });
+    let digits =
+        |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let line_end = digits(rest);
+    let line = rest[..line_end].parse::<u32>().ok()?;
+    let column = match &rest[line_end..] {
+        "" => None,
+        after => {
+            let piece = after.strip_prefix(", column ")?;
+            let end = digits(piece);
+            if end == 0 || end != piece.len() {
+                return None;
+            }
+            piece.parse::<u32>().ok()
+        }
+    };
     Some((head, line, column))
 }
 
