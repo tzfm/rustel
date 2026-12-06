@@ -355,16 +355,22 @@ impl StudioEngine {
 
     /// Re-query the playing score as soon as a host keyboard key changes so
     /// `keyDown` and `whenKey` react immediately instead of waiting for the
-    /// scheduler lookahead frontier.
+    /// scheduler lookahead frontier. A score that reads no key is not asked
+    /// again: each ask copies its notes past the takeover, and typing in the
+    /// editor would copy them at each key.
     pub(super) fn hear_held_keys_now(&mut self) {
-        let Some(changes) = self.session.held_keys().map(|keys| keys.changes()) else {
+        let Some(keys) = self.session.held_keys() else {
             return;
         };
+        let changes = keys.changes();
         if changes == self.held_keys_seen {
             return;
         }
+        let asked = keys.take_asked();
         self.held_keys_seen = changes;
-        self.requery_live_controls_now();
+        if asked {
+            self.requery_live_controls_now();
+        }
     }
 
     /// Re-query the active score promptly when a WebSocket message updates a
@@ -902,6 +908,32 @@ mod tests {
             deliver_alerts(&mut pending, &mut log);
             assert_eq!(log.unseen(), 0);
             assert!(pending.is_empty());
+        }
+    }
+
+    /// A key press asks the playing score again only when the score reads
+    /// keys. Typing in the editor over a score that reads none asks
+    /// nothing, so its notes are not copied at each key.
+    #[test]
+    fn a_key_press_asks_again_only_a_score_that_reads_keys() {
+        for (score, reads) in [
+            ("$: s(\"bd*4\")", false),
+            ("$: s(\"bd*4\").whenKey(\"x\", x => x.fast(2))", true),
+        ] {
+            let keys = rustel_core::host_value::HeldKeys::default();
+            let mut engine = StudioEngine::new(StudioConfig {
+                output: Some(rustel_audio::SILENT_OUTPUT_NAME.to_owned()),
+                session: rustel_runtime::SessionConfig::default().with_held_keys(keys.clone()),
+                ..StudioConfig::default()
+            })
+            .expect("studio");
+            engine.session.evaluate(score).expect("score");
+            crate::engine::tests::play_silently(&mut engine);
+            engine.tick(|_| Ok(())).expect("baseline tick");
+            let before = engine.session.generation();
+            keys.press("a");
+            engine.tick(|_| Ok(())).expect("tick over the press");
+            assert_eq!(engine.session.generation() > before, reads, "{score}");
         }
     }
 
