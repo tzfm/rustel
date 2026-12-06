@@ -1871,7 +1871,7 @@ fn no_room(lane: &OwnerLane, lanes: &ScoreLanes) -> String {
         label => format!("the lane '{label}' at line {line}"),
     };
     let mut statements = lanes.lanes();
-    let lane = match lane {
+    let named = match lane {
         OwnerLane::Lane(number) => statements.find(|(at, ..)| at == number).map(statement),
         OwnerLane::Place(place) => {
             let mut labeled = statements.filter(|(_, label, ..)| !label.is_empty());
@@ -1880,7 +1880,11 @@ fn no_room(lane: &OwnerLane, lanes: &ScoreLanes) -> String {
         OwnerLane::Name(name) => Some(format!("the lane '{name}'")),
         OwnerLane::NoLane(_) => None,
     };
-    let lane = lane.unwrap_or_else(|| "a note with no lane".to_owned());
+    // A render knows no text, so a lane it cannot name is only a lane.
+    let lane = named.unwrap_or_else(|| match lane {
+        OwnerLane::NoLane(_) => "a note with no lane".to_owned(),
+        _ => "a lane".to_owned(),
+    });
     let most = rustel_audio::MAX_INSERT_BUSES;
     format!("{lane} plays with no plugin: {most} chains play at most")
 }
@@ -1936,18 +1940,35 @@ pub(crate) fn assign<'a>(
 /// generation before used. Each Csound orbit of a run takes a place of the
 /// room: see [`Batch::room`]. With no room, the chain with the oldest use
 /// that the generation does not use ends. A note with no room plays with no
-/// plugin, and gives no line.
+/// plugin. [`RenderPlan::of_chains`] gives its lane a plugin line.
 pub(crate) fn render_chains(onsets: &[&crate::OnsetEventJson]) -> Vec<NoteChain> {
+    render_chains_and_lines(onsets).0
+}
+
+/// [`render_chains`], with the plugin line of each lane that found no room.
+fn render_chains_and_lines(onsets: &[&crate::OnsetEventJson]) -> (Vec<NoteChain>, Vec<String>) {
     let (mut registry, start) = (ChainRegistry::new(), Duration::ZERO);
     let mut chains = Vec::with_capacity(onsets.len());
+    let mut lines = Vec::new();
+    let lanes = ScoreLanes::default();
     for run in onsets.chunk_by(|one, other| one.generation == other.generation) {
         registry.epoch += 1;
         let batch = Batch::of(run.iter().map(|onset| (&onset.value, true)), None);
         let room = batch.room(Vec::new());
         let assignment = registry.assign(&batch.owners, room, start, ChainRegistry::oldest_unused);
+        let owners = batch.owners.iter().zip(&assignment.seats);
+        // A chain a render ends belongs to a lane the generation does not
+        // use, so only a note with no room loses its plugin.
+        let refused = owners.filter_map(|((owner, _), seat)| seat.is_none().then_some(&owner.lane));
+        for lane in refused {
+            let line = no_room(lane, &lanes);
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
         chains.extend(batch.chains(&assignment.seats));
     }
-    chains
+    (chains, lines)
 }
 
 /// A plugin call of a render, as the score writes it.
@@ -2012,8 +2033,9 @@ impl RenderPlan {
     /// The plan of a render with no plugin copy: the chain of each onset of
     /// `ordered`, the onsets in the order of the music, and no lead.
     pub(crate) fn of_chains(ordered: &[&crate::OnsetEventJson], rate: u32) -> Self {
+        let (chains, lines) = render_chains_and_lines(ordered);
         Self {
-            chains: render_chains(ordered),
+            chains,
             keys: Vec::new(),
             plugins: HashMap::new(),
             reads: HashMap::new(),
@@ -2022,7 +2044,7 @@ impl RenderPlan {
             send_latency: 0,
             rate,
             refusals: Vec::new(),
-            lines: Vec::new(),
+            lines,
             guard: None,
         }
     }
@@ -5835,6 +5857,12 @@ mod tests {
         assert!(!first.contains(&new[0]) && !first.contains(&again[0]));
         assert_ne!(again[0], first[0], "the chain of the lane 0 ended");
         assert_eq!(chains[66 + 64], NoteChain::Refused);
+        // The refused note's lane gets a plugin line, as on the live output.
+        let (_, lines) = render_chains_and_lines(&notes.iter().collect::<Vec<_>>());
+        assert_eq!(
+            lines,
+            ["a lane plays with no plugin: 64 chains play at most"]
+        );
         // Each Csound orbit of a generation takes a place of the room.
         let csound_note = serde_json::json!({"s": "sine", "csound": "probe", "orbit": 2});
         let mut notes = vec![onset(&csound_note, 1)];
