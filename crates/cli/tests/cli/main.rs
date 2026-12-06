@@ -5176,8 +5176,8 @@ fn a_replay_export_plays_the_fader_of_its_take() {
     }
 }
 
-/// A function given more inputs than it takes says how many it takes, after
-/// strudel's own text.
+/// A function given more inputs than it takes says how many it takes, and
+/// names no internal value.
 #[test]
 fn an_over_applied_function_names_the_inputs_it_takes() {
     let out = run(&["check", "-e", r#"euclidLegato(5, 8, 2, n("0").s("sine"))"#]);
@@ -5187,6 +5187,7 @@ fn an_over_applied_function_names_the_inputs_it_takes() {
         said.contains("euclidLegato() takes 2 inputs and a pattern but got 3 inputs"),
         "{said}"
     );
+    assert!(!said.contains("hap_func"), "{said}");
 }
 
 /// A word where K() wants a number is named, with the delay form K() has.
