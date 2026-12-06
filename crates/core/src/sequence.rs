@@ -282,8 +282,12 @@ pub struct FlatBarTableRef<'a> {
     pub max_value: u16,
     pub bars: &'a [FlatBarSpan],
     pub atoms: &'a [FlatStep],
-    /// Pre-cut cycle-indexed start offsets (`total_cycles + 1`) when
-    /// `has_crossing_cuts` is true and every cut step fits `i32`.
+    /// Per-bar base offset into `cut_cycle_starts` (`bars.len()`, or empty when
+    /// absent). Single-cycle or empty bars store `u32::MAX` so they stay on the
+    /// compact 16-byte `atoms` path; multi-cycle bars store their starting cycle
+    /// index inside `cut_cycle_starts`.
+    pub cut_bar_cycle_base: &'a [u32],
+    /// Pre-cut multi-cycle bar start offsets (`total_multi_bar_cycles + 1`).
     pub cut_cycle_starts: &'a [u32],
     /// Pre-cut, per-cycle-sorted steps indexed by `cut_cycle_starts`.
     pub cut_atoms: &'a [CutFlatStep],
