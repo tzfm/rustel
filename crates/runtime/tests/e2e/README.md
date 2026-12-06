@@ -1,6 +1,6 @@
 # The corpus suite
 
-The suite evaluates and renders 1494 scores, then compares each result with a
+The suite evaluates and renders 1496 scores, then compares each result with a
 committed golden. Run it before you open a pull request:
 
 ```sh
@@ -56,7 +56,7 @@ Run it locally or dispatch Heavy CI for the current commit.
 | `scores/corpus/regressions` | 100 | one score per bug that has been fixed |
 | `scores/corpus/songs` | 186 | complete pieces, credited in `ATTRIBUTION.md` |
 | `scores/docs` | 454 | upstream documentation examples, with exact duplicates removed |
-| `scores/probes` | 66 | narrow synthesis cases - one oscillator, one filter |
+| `scores/probes` | 68 | narrow synthesis cases - one oscillator, one filter |
 
 Each score is an ordinary score file, `.strudel` for most and `.mondo` or
 `.tidal` for one in those languages. Play one, and press Ctrl+C to stop:

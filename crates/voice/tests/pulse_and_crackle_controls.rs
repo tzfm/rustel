@@ -83,7 +83,7 @@ fn density_changes_crackle_impulses_without_changing_other_sources() {
     assert!(audible(&sparse) > 0);
     assert!(audible(&dense) > audible(&sparse) * 4);
     for sound in [
-        "white", "pink", "brown", "sine", "supersaw", "pulse", "sbd", "bd",
+        "white", "pink", "blue", "brown", "sine", "supersaw", "pulse", "sbd", "bd",
     ] {
         assert_eq!(
             render(sound, json!({})),
