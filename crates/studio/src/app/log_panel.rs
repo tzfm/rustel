@@ -194,9 +194,11 @@ impl App {
 
     /// F9: the log sheet, or close it. Opening it takes the header's count
     /// down at once; what nothing resolves also leaves the count on its
-    /// own, a stay after its last word.
+    /// own, a stay after its last word. F9 on a docked log that does not
+    /// have the keys counts as opening it.
     pub(super) fn toggle_log_panel(&mut self) {
         if self.log_panel.is_some() && self.focus != Focus::Panel(PanelKind::Log) {
+            self.log.mark_seen();
             self.focus_panel(PanelKind::Log);
             return;
         }
@@ -244,6 +246,7 @@ impl App {
         if self.log_panel.is_none() {
             self.toggle_log_panel();
         } else {
+            self.log.mark_seen();
             self.focus_panel(PanelKind::Log);
             self.dirty_frame = true;
         }
