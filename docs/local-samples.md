@@ -47,9 +47,12 @@ folder and load it with `samples('local:')`; use the resulting folder bank names
 
 To delete a local sample, select it and press **Alt+D**, then **Enter**.
 Expand a multi-file bank with Right first. **Esc** or another browser action
-cancels. Deletion is permanent, including in imported local folders.
-Later indices move down: after deleting `kick:0`, the old `kick:1` becomes
-`kick:0`. Downloaded packs and score-defined sources cannot be deleted here.
+cancels. Deletion is permanent, including in imported local folders, and it
+also removes the decoded copy that rustel keeps of the sound to load it
+faster. A file you delete outside rustel keeps that copy until you clear the
+sample cache. Later indices move down: after deleting `kick:0`, the old
+`kick:1` becomes `kick:0`. Downloaded packs and score-defined sources cannot
+be deleted here.
 
 ## Imported sources: folders and packs every set sees
 
