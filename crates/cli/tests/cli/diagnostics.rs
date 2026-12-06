@@ -1,8 +1,10 @@
 use super::{run, rustel};
 
+/// Two onsets in a 2 s cycle: the one at the very end belongs to the next
+/// cycle and is not counted.
 #[test]
 fn human_trace_reports_the_scheduled_onset_count() {
-    let output = run(&["trace", "-e", "s('sine*2')", "--duration", "2"]);
+    let output = run(&["trace", "-e", "s(\"sine*2\")", "--duration", "2"]);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).expect("utf-8 output");
     assert!(text.contains(", 2 onsets"), "{text}");

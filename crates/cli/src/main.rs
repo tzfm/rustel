@@ -2945,7 +2945,11 @@ fn run_command(
                 RenderLength::Cycles(cycles) => cycles / session.config().cps,
             };
             let duration = parse_positive_seconds("duration", duration)?;
-            let report = play(&mut session, duration, device_audio)?;
+            let mut report = play(&mut session, duration, device_audio)?;
+            // An onset at the very end starts after the run, so the trace
+            // leaves it out, as export does.
+            let end = report.duration_secs;
+            report.onsets.retain(|onset| onset.target_time < end);
             if json {
                 outln!(
                     "{}",
