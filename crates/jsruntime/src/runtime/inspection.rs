@@ -571,7 +571,7 @@ impl JsRuntime {
         if let Some(override_err) = self.finish_bounded_query_host_call_check(out.as_ref().err()) {
             return Err(override_err);
         }
-        out
+        out.map_err(crate::surface::effects::without_reported_position)
     }
 
     fn finish_bounded_query_host_call_check(&self, err: Option<&String>) -> Option<String> {
