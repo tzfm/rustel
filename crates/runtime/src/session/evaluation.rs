@@ -1895,6 +1895,18 @@ impl Session {
         }
     }
 
+    /// The first audio control between `begin` and `end` that a live update
+    /// refuses, in the words of that refusal. `check` asks it, so a score
+    /// that passes the check is not refused when it is installed.
+    pub fn invalid_audio_control(
+        &self,
+        begin: rustel_fraction::Fraction,
+        end: rustel_fraction::Fraction,
+    ) -> Result<Option<String>, RuntimeError> {
+        let haps = self.query(begin, end)?;
+        Ok(self.invalid_audio_control_in_probe(&haps, self.cps()))
+    }
+
     /// Validate controls on the same first cycle used by the live query
     /// probe. Asset availability is intentionally ignored here; only a value
     /// that the scalar voice can never interpret rejects the score.

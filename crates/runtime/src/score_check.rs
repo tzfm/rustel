@@ -121,6 +121,15 @@ pub fn check_score_with(
         // A patterned argument can refuse only in a later cycle, as
         // `euclid(3, "<8 1000000>")` does in its second.
         let thrown = thrown.or_else(|| later_cycle_refusal(session, cancellation));
+        // A control no voice can play, as `gain(Infinity)` or a roomsize
+        // above 10, is refused by a live update, so the check says so too.
+        let thrown = thrown.or_else(|| {
+            session
+                .invalid_audio_control(Fraction::ZERO, Fraction::ONE)
+                .ok()
+                .flatten()
+                .map(|message| format!("the score contains an invalid audio control ({message})"))
+        });
         // A stop that lands during the query is the check's cancellation,
         // reported as such below, not a fault of the score.
         if let Some(message) = thrown.filter(|_| !cancellation.load(Ordering::Relaxed)) {

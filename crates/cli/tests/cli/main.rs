@@ -5500,15 +5500,16 @@ fn check_names_a_talkit_setting_the_render_refuses() {
         String::from_utf8_lossy(&out.stdout)
     );
     // A note another output plays speaks nothing here, and a finding marks
-    // the line of the call.
-    for score in [
-        "talkit('hello', {pitch: 49}).note('c3').midi(0)",
-        "talkit('hello', {pitch: 49}).osc()",
-        "talkit('hello', {pitch: 49}).vsti('Some Synth')",
+    // the line of the call. An `.osc()` note also speaks here, so a live
+    // update and an export refuse it, and the check says so.
+    for (score, refused) in [
+        ("talkit('hello', {pitch: 49}).note('c3').midi(0)", false),
+        ("talkit('hello', {pitch: 49}).osc()", true),
+        ("talkit('hello', {pitch: 49}).vsti('Some Synth')", false),
     ] {
         let out = run(&["check", "-e", score, "--no-samples"]);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(!stdout.contains("pitch takes"), "{score}: {stdout}");
+        assert_eq!(stdout.contains("pitch takes"), refused, "{score}: {stdout}");
     }
     let score = "// intro\n$: s('bd')\n$: talkit('hello', {pitch: 49})";
     let out = run(&["check", "-e", score, "--no-samples"]);
@@ -6569,6 +6570,11 @@ fn an_unreadable_scale_is_reported_when_its_notes_drop() {
 fn check_finds_what_only_the_query_refuses() {
     for (score, said) in [
         (r#"s("bd").euclid(3, 100000000)"#, "above the native limit"),
+        (r#"s("bd").gain(Infinity)"#, "gain must be a finite number"),
+        (
+            r#"note("c3").room(0.5).roomsize(20)"#,
+            "roomsize 20 is outside",
+        ),
         (
             r#"s("bd").fast(1e40)"#,
             "outside the native checked i128 range",
