@@ -1248,6 +1248,7 @@ mod tests {
                     launch: Launch::Quantised { unit_cycles: 1.0 },
                     rewind: false,
                     live_reinstall: false,
+                    preview: false,
                     live_numbers: None,
                 },
             );
@@ -1262,6 +1263,7 @@ mod tests {
                     launch: Launch::Now,
                     rewind: false,
                     live_reinstall: false,
+                    preview: false,
                     live_numbers: None,
                 },
             );

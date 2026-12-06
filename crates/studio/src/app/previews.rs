@@ -3665,6 +3665,29 @@ mod tests {
                 !app.next_evaluation.rewind,
                 "and no flag lingers after it either"
             );
+
+            let sent = match app.pending_evaluation.take() {
+                Some(sent) => sent,
+                None => {
+                    let id = *app.inflight.keys().next().expect("in flight");
+                    app.inflight.remove(&id).expect("in flight")
+                }
+            };
+            let (request_id, editor_revision) = (sent.request_id, sent.editor_revision.0);
+            let source_revision = source_revision(&sent.source);
+            app.inflight.insert(request_id, sent);
+            app.handle_evaluation(EvaluationOutcome {
+                request_id,
+                editor_revision,
+                result: Ok(crate::StudioInstall {
+                    generation: 2,
+                    source_revision,
+                    pending_cutover: true,
+                    answered_repeat: false,
+                    held: false,
+                }),
+            });
+            assert_eq!(app.status, "previewing the snippet under the score");
         }
 
         /// Stopping the set forgets what a preview was playing under, so

@@ -326,6 +326,7 @@ mod tests {
                     rewind: false,
                     record: true,
                     live_reinstall: false,
+                    preview: false,
                     live_numbers: None,
                 },
             );
@@ -359,6 +360,7 @@ mod tests {
                         rewind: false,
                         record: true,
                         live_reinstall: false,
+                        preview: false,
                         live_numbers: None,
                     },
                 );

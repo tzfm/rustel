@@ -640,7 +640,10 @@ In the panel, Tab goes to the next tab. The examples tab has parts, tracks,
 sound design, and Hydra visuals. The generator tab makes new music from a
 direction, such as Acid current. In both tabs, Space plays the music and `c`
 copies the code. A copy does not change the score. Paste the code into the
-score, then update the score.
+score, then update the score. In the generator tab, `g` makes new music and
+`v` makes music like it, and both play it at once. Over a playing score, the
+footer says `previewing the snippet under the score`, and generated music
+starts on the next cycle.
 
 The vst tab lists the VST3 plugins in the plugin folders. Right arrow loads a
 plugin and opens its row onto two rows under it: its presets and its

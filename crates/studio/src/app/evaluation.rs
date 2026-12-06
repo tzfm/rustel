@@ -143,6 +143,8 @@ pub(super) struct PendingEvaluation {
     /// Whether this evaluation is an in-place live-number reinstall of the
     /// already playing score rather than a newer score update.
     pub(super) live_reinstall: bool,
+    /// Whether it carries a snippet preview, which leaves the score in play.
+    pub(super) preview: bool,
     /// The live numbers carried atomically into the engine with this
     /// evaluation, when the scene has live numbers.
     pub(super) live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
@@ -876,6 +878,13 @@ impl App {
                 format!("armed for the next line of {unit_cycles} cycles"),
             );
         }
+        #[cfg(feature = "hydra")]
+        let preview = self
+            .snippet_preview
+            .as_ref()
+            .is_some_and(|preview| Arc::ptr_eq(&preview.source, &source));
+        #[cfg(not(feature = "hydra"))]
+        let preview = false;
         if let Some(pending) = &self.pending_evaluation {
             // The request it replaces is never sent, so no outcome ends an
             // arming that request carries.
@@ -891,6 +900,7 @@ impl App {
             rewind,
             record,
             live_reinstall: request.live_reinstall,
+            preview,
             live_numbers,
         });
         if !request.live_reinstall {
@@ -1440,11 +1450,16 @@ impl App {
                     } else {
                         "playing from the top"
                     };
-                    self.status = stage.to_owned();
-                    if let Some(clock) = self.snapshot.as_ref().map(|snapshot| &snapshot.clock) {
-                        let source = clock.in_port.clone();
-                        if let Some(source) = source {
-                            self.status = format!("updated - following {source} for tempo");
+                    // A preview keeps its own word, so the footer still says
+                    // what sounds over the score.
+                    if !sent.as_ref().is_some_and(|sent| sent.preview) {
+                        self.status = stage.to_owned();
+                        if let Some(clock) = self.snapshot.as_ref().map(|snapshot| &snapshot.clock)
+                        {
+                            let source = clock.in_port.clone();
+                            if let Some(source) = source {
+                                self.status = format!("updated - following {source} for tempo");
+                            }
                         }
                     }
                     self.log.push(
@@ -2225,6 +2240,7 @@ mod tests {
                     rewind: false,
                     record: true,
                     live_reinstall: false,
+                    preview: false,
                     live_numbers: None,
                 },
             );
@@ -2446,6 +2462,7 @@ mod tests {
                         rewind: true,
                         record: true,
                         live_reinstall: false,
+                        preview: false,
                         live_numbers: None,
                     },
                 );
@@ -2781,6 +2798,7 @@ mod tests {
                     rewind: false,
                     record: false,
                     live_reinstall: false,
+                    preview: false,
                     live_numbers: None,
                 },
             );
@@ -3067,6 +3085,7 @@ mod tests {
                     rewind: false,
                     record: false,
                     live_reinstall: false,
+                    preview: false,
                     live_numbers: None,
                 },
             );

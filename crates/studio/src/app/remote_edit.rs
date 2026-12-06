@@ -299,6 +299,7 @@ mod tests {
                     rewind: false,
                     record: false,
                     live_reinstall: false,
+                    preview: false,
                     live_numbers: None,
                 },
             );
