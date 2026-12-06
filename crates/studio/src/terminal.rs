@@ -503,7 +503,8 @@ pub mod profiles {
     use super::super::keybinds::KeyCombo;
     use std::sync::OnceLock;
 
-    const BUILT_IN: &str = include_str!("terminals.json");
+    const BUILT_IN_DEFLATE: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/terminals.json.deflate"));
 
     #[derive(Clone, Debug, serde::Deserialize)]
     pub struct Stolen {
@@ -612,7 +613,11 @@ pub mod profiles {
         TABLE.get_or_init(|| {
             // An unreadable table is no table. It decides defaults and
             // nothing else, so the studio starts either way.
-            serde_json::from_str(BUILT_IN).unwrap_or_default()
+            miniz_oxide::inflate::decompress_to_vec(BUILT_IN_DEFLATE)
+                .ok()
+                .and_then(|raw| String::from_utf8(raw).ok())
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default()
         })
     }
 

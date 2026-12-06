@@ -225,7 +225,7 @@ impl SynthGraph {
                 continue;
             }
             reachable[idx] = true;
-            visit_op_deps(&self.nodes[idx].op, |dep| stack.push(dep));
+            visit_op_deps(&self.nodes[idx].op, &mut |dep| stack.push(dep));
         }
 
         let mut map = vec![0usize; self.nodes.len()];
@@ -629,7 +629,7 @@ fn lower_env_segments_builder(kb: &mut KabelLower, levels: &[f64], times: &[f64]
     expr
 }
 
-fn visit_op_deps(op: &UgenOp, mut f: impl FnMut(usize)) {
+fn visit_op_deps(op: &UgenOp, f: &mut dyn FnMut(usize)) {
     match op {
         UgenOp::Const(_)
         | UgenOp::Freq

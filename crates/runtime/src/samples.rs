@@ -235,7 +235,7 @@ const MAX_QUEUED_SAMPLE_FAILURES: usize = 256;
 use crate::sample_fetch;
 
 /// Compiled-in pin of the default bank manifests.
-const PINNED_BANKS: &str = include_str!("../assets/sample-banks.json");
+const PINNED_BANKS: &str = include_str!(concat!(env!("OUT_DIR"), "/sample-banks.min.json"));
 
 #[derive(Debug, serde::Deserialize)]
 struct PinnedFonts {
@@ -244,7 +244,7 @@ struct PinnedFonts {
 }
 
 /// Compiled-in pin of the General MIDI soundfont map.
-const PINNED_GM_FONTS: &str = include_str!("../assets/gm-fonts.json");
+const PINNED_GM_FONTS: &str = include_str!(concat!(env!("OUT_DIR"), "/gm-fonts.min.json"));
 
 /// Where the pinned packs live, by base prefix: the category each pack's
 /// pin declares, lowercased with `source_prefix`'s trailing slash, longest

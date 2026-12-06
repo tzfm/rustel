@@ -1157,6 +1157,23 @@ thread_local! {
 /// small score takes to parse. The text goes to it as a copy and the answer
 /// comes back as a value, so `work` holds nothing of the caller. A panic of
 /// `work` continues on the calling thread.
+fn send_parse_job(job: ParseJob) -> bool {
+    PARSE_STACK.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        if stack.is_none() {
+            *stack = ParseStack::start();
+        }
+        let sent = stack
+            .as_ref()
+            .is_some_and(|stack| stack.jobs.send(job).is_ok());
+        if !sent {
+            // A thread that takes no job is replaced at the next parse.
+            *stack = None;
+        }
+        sent
+    })
+}
+
 fn on_parse_stack<T: Send + 'static>(
     source: &str,
     work: impl FnOnce(&str) -> T + Send + 'static,
@@ -1171,21 +1188,7 @@ fn on_parse_stack<T: Send + 'static>(
         // The caller waits for the answer. One that is gone wants none.
         let _ = answer.send(outcome);
     });
-    let sent = PARSE_STACK.with(|stack| {
-        let mut stack = stack.borrow_mut();
-        if stack.is_none() {
-            *stack = ParseStack::start();
-        }
-        let sent = stack
-            .as_ref()
-            .is_some_and(|stack| stack.jobs.send(job).is_ok());
-        if !sent {
-            // A thread that takes no job is replaced at the next parse.
-            *stack = None;
-        }
-        sent
-    });
-    if !sent {
+    if !send_parse_job(job) {
         return None;
     }
     match answered.recv().ok()? {

@@ -729,7 +729,10 @@ impl Default for StudioPrefs {
     fn default() -> Self {
         // What an empty file reads as: every key unset, and the docks in
         // their starting shape - so a missing file and an empty one agree.
-        serde_json::from_str("{}").expect("an empty preferences file reads")
+        // Deserialize from an empty JSON object value so `StudioPrefs` shares
+        // its `Value` deserializer instead of instantiating a second `str` one.
+        serde_json::from_value(serde_json::Value::Object(serde_json::Map::new()))
+            .expect("an empty preferences file reads")
     }
 }
 

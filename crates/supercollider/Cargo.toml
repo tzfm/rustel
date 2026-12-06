@@ -10,7 +10,7 @@ description = "Native SuperCollider (sclang) frontend, UGen graph compiler, and 
 
 [dependencies]
 libm = "0.2.16"
-rustel-core = { path = "../core" }
+rustel-core = { path = "../core", default-features = false }
 rustel-fraction = { path = "../fraction" }
 rustel-kabel = { path = "../kabel" }
 
