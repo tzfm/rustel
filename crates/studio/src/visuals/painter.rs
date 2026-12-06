@@ -271,17 +271,25 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "Shows each event that has sounded, with its time in cycles and its values. `print` writes the same text to the log.",
         params: &[
             ReferenceParam {
-                name: "round",
+                name: "options",
+                r#type: "Object",
+                description: "an object with the keys below, as { round: 2 }",
+            },
+            ReferenceParam {
+                name: "options.round",
                 r#type: "number",
                 description: "decimal digits for the event time. defaults to 4. `0` shows only the cycle",
             },
             ReferenceParam {
-                name: "padding",
+                name: "options.padding",
                 r#type: "number",
                 description: "integer digits reserved for the cycle. defaults to 3",
             },
         ],
-        examples: &["s(\"bd sd hh cp\")._print()"],
+        examples: &[
+            "s(\"bd sd hh cp\")._print()",
+            "s(\"bd sd hh cp\")._print({ round: 1, padding: 5 })",
+        ],
         tags: &["visualization"],
         no_autocomplete: false,
         deprecated: false,

@@ -2025,12 +2025,17 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "`pattern.print()` writes one line for each event when the event sounds. The label gives the position of the call among the `print()` calls of the score:\n\n    [print(line:1)] 0.25    : s:sd\n\nThe time is the begin of the event, in cycles. The options set how the time shows.\n\nThe line shows the event as it is at the `print()` call, so call it last in the chain. Each event keeps one line: a later `print()` or `log()` on the same events replaces it.",
         params: &[
             ReferenceParam {
-                name: "round",
+                name: "options",
+                r#type: "Object",
+                description: "an object with the keys below, as { round: 2 }",
+            },
+            ReferenceParam {
+                name: "options.round",
                 r#type: "number",
                 description: "decimal digits for the event time. defaults to 4. `0` shows only the cycle",
             },
             ReferenceParam {
-                name: "padding",
+                name: "options.padding",
                 r#type: "number",
                 description: "integer digits reserved for the cycle, so it stays aligned once cycles reach 10 or 100. defaults to 3",
             },
