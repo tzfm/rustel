@@ -3132,6 +3132,19 @@ impl Host {
         }
     }
 
+    /// Why no plugin has `name`. A bundle with no scan yet lists only its
+    /// file name, so a plugin inside it, as in a bundle of many plugins, is
+    /// not known by its own name until a scan reads the bundle.
+    fn missing(&self, name: &str) -> String {
+        match self.state().unscanned().len() {
+            0 => format!("no plugin has the name '{name}'"),
+            count => format!(
+                "no scanned plugin has the name '{name}', and {count} plugin bundle(s) have no \
+                 scan yet: `rustel vst` or the scan row in Settings scans them"
+            ),
+        }
+    }
+
     /// The plugin a score names, if the plugin is loaded. The call loads
     /// nothing.
     pub fn loaded(&self, name: &str) -> Option<Arc<Plugin>> {
@@ -3229,7 +3242,7 @@ impl Host {
         let (plugin, loaded) = match self.resolve(name, false) {
             Resolved::Ready(plugin, loaded) => (plugin, loaded),
             Resolved::Pending => return Ok(None),
-            Resolved::Missing => return Err(format!("no plugin has the name '{name}'")),
+            Resolved::Missing => return Err(self.missing(name)),
             Resolved::Failed(reason) => return Err(format!("{name} did not load: {reason}")),
         };
         let found = loaded.name();

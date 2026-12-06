@@ -94,7 +94,10 @@ install a plugin. `rustel vst --rescan`, or the rescan row in Settings,
 empties the cache and scans each bundle again. A rescan that stops before
 its end leaves each bundle it did not test with no entry, so the next scan
 tests it. `rustel play` and `rustel render` run no scan. They load the
-plugins the score names.
+plugins the score names. A bundle with no scan entry is known only by its
+file name, so a plugin inside a bundle of many plugins is not found by its own
+name. The warning then says how many bundles have no scan, and `rustel vst`
+scans them.
 
 ## Names and values
 
