@@ -362,6 +362,7 @@ fn has_output(controls: &MidiControls) -> bool {
         || (controls.ccn.and_then(rustel_midi::cc_number).is_some() && controls.ccv.is_some())
         || controls.midibend.is_some()
         || controls.miditouch.is_some()
+        || controls.nrpn.is_some()
         || controls.prog_num.is_some()
 }
 
@@ -735,6 +736,29 @@ mod tests {
         assert_eq!(report.warnings, [rustel_midi::cc_number_refused(128.0)]);
         let (_, report) = timeline(&[onset(1, 0.0, 0.5, cc(127.0))], 1.0, 0.5, options()).unwrap();
         assert!(report.warnings.is_empty());
+    }
+
+    /// `nrpnn("1:8").nrpv("123")` selects, writes and deselects the
+    /// parameter. A byte past 127 sends no NRPN.
+    #[test]
+    fn an_nrpn_goes_out_as_its_controller_messages() {
+        let controllers = |nrpnn: serde_json::Value| {
+            let value = serde_json::json!({ "note": 60, "nrpnn": nrpnn, "nrpv": 123 });
+            let (timeline, _) = exported(&[onset(1, 0.0, 0.5, value)]);
+            timeline.tracks[0]
+                .messages
+                .iter()
+                .filter_map(|message| match message.kind {
+                    MessageKind::ControlChange { controller, value } => Some((controller, value)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            controllers(serde_json::json!([1, 8])),
+            [(99, 1), (98, 8), (6, 123), (101, 127), (100, 127)]
+        );
+        assert!(controllers(serde_json::json!([1, 128])).is_empty());
     }
 
     #[test]

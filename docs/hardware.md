@@ -51,9 +51,15 @@ $: stack(note("c3 e3"), note("c3 e3").midi())
 ```
 
 Supported controls include `midichan`, `velocity`, `ccn`, `ccv`, `progNum`,
-`midibend`, `miditouch`, `midicmd`, and CC messages from `midimap`.
-SysEx (`sysex`, `sysexid`, `sysexdata`), NRPN (`nrpnn`, `nrpv`), and
-`polyTouch` are not sent. Send NRPN through CC 99, 98, 6, and 38 instead.
+`midibend`, `miditouch`, `midicmd`, NRPN (`nrpnn`, `nrpv`), and CC messages
+from `midimap`. SysEx (`sysex`, `sysexid`, `sysexdata`) and `polyTouch` are
+not sent.
+
+An NRPN needs both controls. `nrpnn("1:8")` names the parameter as two bytes,
+and `nrpv("123")` gives the value, or `nrpv("1:8")` for a value with a fine
+byte. Each byte is from 0 to 127. The NRPN goes out as CC 99 and 98 with the
+parameter, CC 6 with the value, CC 38 with the fine byte when there is one,
+then CC 101 and 100 at 127, which deselect the parameter.
 
 ### Publishing a virtual output
 

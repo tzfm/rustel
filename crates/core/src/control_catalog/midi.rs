@@ -177,13 +177,13 @@ pub(super) const NRPNN: ControlRow = ControlRow {
     reference: ReferenceEntry {
         name: "nrpnn",
         synonyms: &[],
-        summary: "MIDI NRPN non-registered parameter number: Sends a MIDI NRPN non-registered parameter number message.",
-        description: "MIDI NRPN non-registered parameter number: Sends a MIDI NRPN non-registered parameter number message.",
+        summary: "MIDI NRPN parameter number, as two bytes. Sent with nrpv.",
+        description: "MIDI NRPN parameter number, as two bytes from 0 to 127: \"1:8\" is parameter 1, 8. An event with both nrpnn and nrpv sends the NRPN as CC 99, 98 and 6, CC 38 for a fine byte, then CC 101 and 100.",
         params: &[
             ReferenceParam {
                 name: "nrpnn",
                 r#type: "number | Pattern",
-                description: "MIDI NRPN non-registered parameter number (0-127)",
+                description: "the parameter number as msb:lsb, each 0-127",
             },
         ],
         examples: &[
@@ -202,13 +202,13 @@ pub(super) const NRPV: ControlRow = ControlRow {
     reference: ReferenceEntry {
         name: "nrpv",
         synonyms: &[],
-        summary: "MIDI NRPN non-registered parameter value: Sends a MIDI NRPN non-registered parameter value message.",
-        description: "MIDI NRPN non-registered parameter value: Sends a MIDI NRPN non-registered parameter value message.",
+        summary: "MIDI NRPN value, from 0 to 127. Sent with nrpnn.",
+        description: "MIDI NRPN value, from 0 to 127, or two bytes such as \"1:8\" for a value with a fine byte. An event with both nrpnn and nrpv sends the NRPN.",
         params: &[
             ReferenceParam {
                 name: "nrpv",
                 r#type: "number | Pattern",
-                description: "MIDI NRPN non-registered parameter value (0-127)",
+                description: "the value 0-127, or value:fine",
             },
         ],
         examples: &[

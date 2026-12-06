@@ -15,7 +15,7 @@ later version.
 
 use std::borrow::Cow;
 
-use rustel_midi::MidiControls;
+use rustel_midi::{MidiControls, Nrpn};
 
 use crate::hap_json::{OnsetEventJson, ValueJson};
 
@@ -40,6 +40,35 @@ fn object(value: &ValueJson) -> Option<&serde_json::Map<String, serde_json::Valu
 
 fn number(map: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<f64> {
     map.get(key)?.as_f64()
+}
+
+/// `nrpnn` as `[msb, lsb]` and `nrpv` as a data byte or `[data, fine]`, each
+/// from 0 to 127. A data byte drops its fraction. Anything else sends no NRPN.
+fn nrpn(map: &serde_json::Map<String, serde_json::Value>) -> Option<Nrpn> {
+    let [msb, lsb] = map.get("nrpnn")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let in_range =
+        |value: &serde_json::Value| value.as_f64().filter(|value| (0.0..=127.0).contains(value));
+    let number_byte = |value| {
+        in_range(value)
+            .filter(|value| value.fract() == 0.0)
+            .map(|value| value as u8)
+    };
+    let data_byte = |value| in_range(value).map(|value| value as u8);
+    let (data, fine) = match map.get("nrpv")? {
+        serde_json::Value::Array(values) => match values.as_slice() {
+            [data] => (data_byte(data)?, None),
+            [data, fine] => (data_byte(data)?, Some(data_byte(fine)?)),
+            _ => return None,
+        },
+        value => (data_byte(value)?, None),
+    };
+    Some(Nrpn {
+        number: [number_byte(msb)?, number_byte(lsb)?],
+        data,
+        fine,
+    })
 }
 
 /// A pitch control. The score can write it as a number or as a note name.
@@ -133,6 +162,7 @@ pub fn midi_onset_with_port(onset: &OnsetEventJson, port: String) -> Option<Midi
             prog_num: number(map, "progNum"),
             midibend: number(map, "midibend"),
             miditouch: number(map, "miditouch"),
+            nrpn: nrpn(map),
             midicmd: midi_command(map),
             is_controller: options
                 .and_then(|options| options.get("isController"))

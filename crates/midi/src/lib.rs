@@ -369,6 +369,17 @@ pub struct MidiControls {
     /// Produced by the bridge from `midimaps({...})` registrations - this crate
     /// only encodes them, exactly as it encodes an explicit `ccn`/`ccv` pair.
     pub mapped_ccs: Vec<(u8, f64)>,
+    /// From `nrpnn` and `nrpv`. Absent when either is absent or invalid.
+    pub nrpn: Option<Nrpn>,
+}
+
+/// One NRPN write: the parameter number as `[msb, lsb]`, the data byte, and
+/// an optional fine data byte. Each byte is from 0 to 127.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Nrpn {
+    pub number: [u8; 2],
+    pub data: u8,
+    pub fine: Option<u8>,
 }
 
 /// Visit the messages one hap should emit, in wire order.
@@ -442,6 +453,20 @@ fn for_each_planned_message(
         );
     }
 
+    // CC 99 and 98 select the parameter, CC 6 and 38 write it, and CC 101
+    // and 100 at 127 deselect it so a later data entry changes nothing.
+    if let Some(Nrpn { number, data, fine }) = controls.nrpn {
+        let [msb, lsb] = number;
+        emit(0.0, MidiMessage::control_change(channel, 99, msb));
+        emit(0.0, MidiMessage::control_change(channel, 98, lsb));
+        emit(0.0, MidiMessage::control_change(channel, 6, data));
+        if let Some(fine) = fine {
+            emit(0.0, MidiMessage::control_change(channel, 38, fine));
+        }
+        emit(0.0, MidiMessage::control_change(channel, 101, 127));
+        emit(0.0, MidiMessage::control_change(channel, 100, 127));
+    }
+
     if let Some(bend) = controls.midibend.filter(|value| value.is_finite()) {
         emit(0.0, MidiMessage::pitch_bend(channel, bend_value(bend)));
     }
@@ -482,7 +507,8 @@ pub fn has_output(controls: &MidiControls) -> bool {
 /// from the onset.
 ///
 /// Order matches strudel.cc: mapped controls, note, program
-/// change, explicit control change, pitch bend, aftertouch, then transport.
+/// change, explicit control change, NRPN, pitch bend, aftertouch, then
+/// transport.
 /// Anything absent from the
 /// hap emits nothing, so `.midi()` on a pattern that only sets `ccv`/`ccn`
 /// sends control changes and no notes - which is how a score drives a synth's
