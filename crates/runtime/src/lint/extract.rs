@@ -430,17 +430,37 @@ pub struct NamedSound {
     pub banks: Vec<String>,
 }
 
+/// Whether the pattern `literal` builds sends its notes to an instrument
+/// outside this engine's sounds. `.osc()` sends `s` to SuperDirt verbatim,
+/// so `superzow` is the point of an example, not a slip. A Csound
+/// instrument reads `s` its own way (Meta reads `pad`, `bow`, `organ`), and
+/// a `.vsti()` plays the note with the engine's own sound silent. Only the
+/// links of the literal's own chain count, as for its bank: a sibling in a
+/// `stack` keeps its own sounds. `code` has its comments blanked, so a
+/// commented-out call exempts nothing.
+pub(crate) fn plays_elsewhere(code: &str, literal: &Literal) -> bool {
+    let head = (!literal.open).then_some(literal.content.end);
+    scan::applied_links(code, literal.content.start, head)
+        .iter()
+        .any(|link| {
+            matches!(
+                &code[link.name.clone()],
+                "osc" | "csound" | "csoundm" | "vsti"
+            )
+        })
+}
+
 /// Every sound word the live code names, in the order written. A comment,
-/// a muted lane (a label starting or ending with `_`), a statement routed
-/// through `.osc()` and a bank named by anything but a quoted string name
-/// nothing here; nor do rests, numbers and the input `in`.
+/// a muted lane (a label starting or ending with `_`), a pattern whose notes
+/// another instrument plays (see [`plays_elsewhere`]) and a bank named by
+/// anything but a quoted string name nothing here; nor do rests, numbers and the input `in`.
 pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
     let code = code_only(source);
     let mut named = Vec::new();
     for literal in string_literals(source) {
         if !matches!(literal_role(source, &literal), Some("s" | "sound"))
             || in_muted_lane(&code, literal.content.start)
-            || code[statement_around(&code, literal.content.start)].contains(".osc(")
+            || plays_elsewhere(&code, &literal)
         {
             continue;
         }

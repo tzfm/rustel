@@ -483,14 +483,9 @@ fn lint_with_scan(
         // applies to the pattern it builds, never a sibling's in a `stack`
         // and never one on another `$:`.
         let (banks, banked_opaquely) = literal_banks(source, &code, &literal);
-        // A statement routed through `.osc()` is naming SuperDirt's
-        // vocabulary, not this engine's: `s` travels verbatim in the
-        // `/dirt/play` bundle, so `superzow` and `supersquare` are the point
-        // of those examples rather than slips. Our own library is the wrong
-        // authority for a name we are only forwarding. Scoped to the
-        // statement, and read past comments so a commented-out `.osc()`
-        // exempts nothing and a comment line inside the chain ends nothing.
-        let routed_to_osc = code[statement_around(&code, literal.content.start)].contains(".osc(");
+        // A statement whose notes another instrument plays names that
+        // instrument's sounds, not this engine's: see `plays_elsewhere`.
+        let elsewhere = plays_elsewhere(&code, &literal);
         let judge = |word: &str| -> Option<(Level, String)> {
             let head = word.split(':').next().unwrap_or(word);
             let numeric = head.parse::<f64>().is_ok();
@@ -510,9 +505,7 @@ fn lint_with_scan(
                     .then(|| format!("not a note: \"{head}\"")),
                 // Native input is checked independently of sample manifests and
                 // follows its own non-wrapping, floating-point channel rule.
-                "s" | "sound" if head == "in" || numeric || registers_samples || routed_to_osc => {
-                    None
-                }
+                "s" | "sound" if head == "in" || numeric || registers_samples || elsewhere => None,
                 "s" | "sound" => {
                     return sounds.and_then(|library| {
                         // A name the score's own map brings is the score's;
@@ -1531,7 +1524,8 @@ use catalog::{
 };
 use extract::{
     clamp_boundary, ignored_midi_options, is_plain_atom, literal_banks, literal_role,
-    mini_string_offsets, next_boundary, plays_instead, push_word_diagnostics, template_tag_before,
+    mini_string_offsets, next_boundary, plays_elsewhere, plays_instead, push_word_diagnostics,
+    template_tag_before,
 };
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};

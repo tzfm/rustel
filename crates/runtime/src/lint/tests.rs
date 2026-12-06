@@ -1438,6 +1438,14 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
     assert!(checked("s(\"abcde\")\n\n  .osc()").is_empty());
     assert!(checked("s(\"abcde\")\n  // to SuperDirt\n  .osc()").is_empty());
     assert_eq!(checked("s(\"abcde\") // .osc()").len(), 1);
+    // Csound and a plugin instrument read `s` their own way, or not at all.
+    assert!(checked("note(\"c3\").csound(\"Meta\").s(\"pad\")").is_empty());
+    assert!(checked("note(\"c3\").s(\"abcde\").vsti(\"dexed\")").is_empty());
+    // A sibling in a stack keeps its own sounds.
+    assert_eq!(
+        checked("stack(s(\"abcde\"), note(\"c3\").vsti(\"dexed\"))").len(),
+        1
+    );
 
     // A bank control is a pattern: its machines alternate across the
     // haps, so a sound one machine lacks is refused on that machine's
