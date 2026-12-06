@@ -153,10 +153,11 @@ pub struct QueryReport {
     /// CLI prints the report, then exits non-zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_threw: Option<String>,
-    /// A contained failure that dropped some haps and kept others, as an
-    /// unknown scale name in one step of a sequence. The rest still plays.
+    /// A contained failure in a query that still returned haps: a callback
+    /// that threw, or an unknown scale name in one step of a sequence. The
+    /// rest plays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dropped: Option<String>,
+    pub failed_in_part: Option<String>,
 }
 
 /// A control no voice can sound: see [`non_finite_control`].
@@ -167,6 +168,13 @@ pub(crate) struct NonFiniteControl {
     /// NaN in `note` or `freq`: a synth reads it as absent, and only a
     /// sample cannot play it.
     pub(crate) sample_only: bool,
+}
+
+impl NonFiniteControl {
+    /// The refusal of the voice, the same in a render and in a live update.
+    pub(crate) fn refusal(&self) -> String {
+        format!("{} must be a finite number", self.name)
+    }
 }
 
 /// The control of `value` that stops its voice. A control other than the
@@ -185,6 +193,15 @@ pub(crate) fn non_finite_control(value: &Value) -> Option<NonFiniteControl> {
         value
     };
     let object = value.as_object()?;
+    // A rest of mini-notation carries `n: NaN`, and the scheduler drops a
+    // voice whose `n` is not finite: no voice plays it.
+    if object
+        .get("n")
+        .and_then(Value::as_f64)
+        .is_some_and(|n| !n.is_finite())
+    {
+        return None;
+    }
     let stops = |name: &str, sample_only| {
         Some(NonFiniteControl {
             name: name.into(),

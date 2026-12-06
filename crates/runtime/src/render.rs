@@ -187,20 +187,17 @@ fn tallied_scalar_event(
     let convert = || {
         let cycle = onset_cycle(onset, cps);
         let time = onset.target_time;
-        let refused = |control: &crate::hap_json::NonFiniteControl| {
-            format!("{} must be a finite number", control.name)
-        };
         if let Some(control) = onset
             .non_finite_control
             .as_ref()
             .filter(|control| !control.sample_only)
         {
-            return Err(refused(control));
+            return Err(control.refusal());
         }
         let event = scalar_event_at(onset, time, cycle, sample_rate, cps, samples, origin, 0.0)
             .map_err(|error| error.to_string())?;
         match &onset.non_finite_control {
-            Some(control) if event.sample.is_some() => Err(refused(control)),
+            Some(control) if event.sample.is_some() => Err(control.refusal()),
             _ => Ok(event),
         }
     };
