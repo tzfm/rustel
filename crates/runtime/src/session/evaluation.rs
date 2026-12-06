@@ -7,50 +7,6 @@ use rustel_jsruntime::ImportScope;
 /// the Csound state, and the cycle `getTime()` returned when it first ran.
 type ScoreSeed<'a> = (&'a RuntimeSettings, &'a crate::CsoundSnapshot, f64);
 
-#[derive(Clone, Copy, Default)]
-struct ScoreKeywords {
-    get_dur: bool,
-    load_soundfont: bool,
-    import: bool,
-    websocket: bool,
-}
-
-/// Scan `source` once for the four score-level capability keywords instead of
-/// running four separate substring searches on every evaluation.
-fn scan_score_keywords(source: &str) -> ScoreKeywords {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut flags = ScoreKeywords::default();
-    let mut i = 0usize;
-    while i < len {
-        match bytes[i] {
-            b'g' if !flags.get_dur && bytes[i..].starts_with(b"getDur") => {
-                flags.get_dur = true;
-                i += 6;
-                continue;
-            }
-            b'l' if !flags.load_soundfont && bytes[i..].starts_with(b"loadSoundfont") => {
-                flags.load_soundfont = true;
-                i += 13;
-                continue;
-            }
-            b'i' if !flags.import && bytes[i..].starts_with(b"import") => {
-                flags.import = true;
-                i += 6;
-                continue;
-            }
-            b'w' if !flags.websocket && bytes[i..].starts_with(b"websocket") => {
-                flags.websocket = true;
-                i += 9;
-                continue;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    flags
-}
-
 impl Session {
     /// Compile mini-notation via the Rust parser and install it.
     pub fn evaluate_mini(&mut self, source: &str) -> Result<(), RuntimeError> {
@@ -228,19 +184,9 @@ impl Session {
         cancellation: Option<&AtomicBool>,
         scope: ImportScope,
     ) -> Result<(), RuntimeError> {
-        self.load_script_imports_checked(source, source.contains("import"), cancellation, scope)
-    }
-
-    fn load_script_imports_checked(
-        &mut self,
-        source: &str,
-        has_import: bool,
-        cancellation: Option<&AtomicBool>,
-        scope: ImportScope,
-    ) -> Result<(), RuntimeError> {
         use crate::score_import::{ApprovedImport, ImportRefusal};
 
-        if !has_import {
+        if !source.contains("import") {
             if self.js.has_loaded_imports() {
                 self.js.show_imports(&[]);
             }
@@ -728,11 +674,8 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::Evaluation);
         self.claim_core_settings();
-        let keywords = scan_score_keywords(source);
-        if keywords.get_dur {
-            self.ensure_sample_library_for_durations(source);
-        }
-        if keywords.load_soundfont {
+        self.ensure_sample_library_for_durations(source);
+        if self.samples.is_none() && source.contains("loadSoundfont") {
             self.ensure_sample_library_for_soundfont();
         }
         // The score surface installs when JavaScript first runs: a score the
@@ -745,33 +688,19 @@ impl Session {
             self.evaluated_cycle = cycle;
         }
         let evaluated = if crate::native_language::is_native_language(language) {
-            self.evaluate_loaded_score(
-                source,
-                budget,
-                cancellation,
-                language,
-                no_pattern,
-                seed,
-                keywords.websocket,
-            )
+            self.evaluate_loaded_score(source, budget, cancellation, language, no_pattern, seed)
         } else {
-            self.load_script_imports_checked(
-                source,
-                keywords.import,
-                Some(cancellation),
-                ImportScope::Score,
-            )
-            .and_then(|()| {
-                self.evaluate_loaded_score(
-                    source,
-                    budget,
-                    cancellation,
-                    language,
-                    no_pattern,
-                    seed,
-                    keywords.websocket,
-                )
-            })
+            self.load_script_imports(source, Some(cancellation), ImportScope::Score)
+                .and_then(|()| {
+                    self.evaluate_loaded_score(
+                        source,
+                        budget,
+                        cancellation,
+                        language,
+                        no_pattern,
+                        seed,
+                    )
+                })
         };
         if evaluated.is_err() {
             // The playing score keeps the names of its own imports.
@@ -817,7 +746,6 @@ impl Session {
     }
 
     /// Evaluate a score after its imports ran.
-    #[allow(clippy::too_many_arguments)]
     fn evaluate_loaded_score(
         &mut self,
         source: &str,
@@ -826,7 +754,6 @@ impl Session {
         language: Language,
         no_pattern: NoPatternPolicy,
         seed: Option<ScoreSeed<'_>>,
-        has_websocket: bool,
     ) -> Result<EvaluatedScore, RuntimeError> {
         // A bounded first-install probe may reject the score after JavaScript
         // has published its slider and voicing candidates. Save the empty
@@ -955,7 +882,7 @@ impl Session {
             .unwrap_or(&DEFAULT_SCORE_TRANSPILE_OPTIONS);
         let program = read.as_ref().map(|read| &read.program);
         if self.websocket_hub.is_none()
-            && (read.is_none() || self.js.script_engine_started() || has_websocket)
+            && (read.is_none() || self.js.script_engine_started() || source.contains("websocket"))
         {
             self.ensure_websocket_bus();
         }

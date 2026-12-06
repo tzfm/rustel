@@ -2163,12 +2163,6 @@ fn cell_preserves_cycle_splits(cell: &NodeCell, depth: u8) -> bool {
         Node::AppWave(app) => {
             app.waves.iter().all(|w| w.steps == 0) && app.inner.preserves_cycle_splits(depth + 1)
         }
-        Node::AppLeft(app) => {
-            app.0.is_discrete()
-                && app.0.preserves_cycle_splits(depth + 1)
-                && app.1.is_pure()
-                && (!app.1.is_discrete() || app.1.span_read() == purity::SpanRead::No)
-        }
         Node::AppRight(app) => {
             app.0.is_pure() && app.1.is_discrete() && app.1.preserves_cycle_splits(depth + 1)
         }
@@ -2624,7 +2618,7 @@ fn pick_of_restart_parts_with_cache(
     from: usize,
     out: &mut Vec<Hap>,
     want_sorted: bool,
-    loc_cache: Option<&mut locations::LocMergeCache>,
+    mut loc_cache: Option<&mut locations::LocMergeCache>,
 ) -> Option<()> {
     let inner_pattern = match lookup.select(outer_value, index_mode) {
         Ok(pattern) => pattern,
@@ -2633,39 +2627,6 @@ fn pick_of_restart_parts_with_cache(
             return None;
         }
     };
-    pick_restart_inner_with_cache(
-        thread,
-        inner_pattern,
-        outer_whole,
-        outer_part,
-        cut_merged,
-        outer_context,
-        outer_keys,
-        mode,
-        state,
-        from,
-        out,
-        want_sorted,
-        loc_cache,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn pick_restart_inner_with_cache(
-    thread: &QueryThread,
-    inner_pattern: &Pattern,
-    outer_whole: TimeSpan,
-    outer_part: TimeSpan,
-    cut_merged: bool,
-    outer_context: &Locations,
-    outer_keys: &ContextKeys,
-    mode: JoinMode,
-    state: &State,
-    from: usize,
-    out: &mut Vec<Hap>,
-    want_sorted: bool,
-    mut loc_cache: Option<&mut locations::LocMergeCache>,
-) -> Option<()> {
     if cut_merged
         && !(inner_pattern.is_pure() && inner_pattern.preserves_cycle_splits(0))
         && outer_part.begin.denom() == 1
@@ -2673,139 +2634,17 @@ fn pick_restart_inner_with_cache(
     {
         let pb = outer_part.begin.numer();
         let pe = outer_part.end.numer();
-        // When a pure `Stack` / `StackPure` mixes cycle-split-preserving
-        // tracks with a few non-preserving tracks (e.g. a multi-cycle ramp),
-        // avoid shattering the preserving tracks into per-cycle queries.
-        // Iterating children in declaration order preserves tie-breaking under
-        // the stable sort below.
-        if want_sorted && inner_pattern.is_pure() && inner_pattern.same_or_no_runtime(thread) {
-            match inner_pattern.node_kind() {
-                Node::Stack(pats)
-                    if pats
-                        .iter()
-                        .any(|p| p.is_pure() && p.preserves_cycle_splits(0)) =>
-                {
-                    let picked = out.len();
-                    for child in pats.iter() {
-                        if child.is_pure() && child.preserves_cycle_splits(0) {
-                            pick_restart_inner_with_cache(
-                                thread,
-                                child,
-                                outer_whole,
-                                outer_part,
-                                false,
-                                outer_context,
-                                outer_keys,
-                                mode,
-                                state,
-                                from,
-                                out,
-                                false,
-                                loc_cache.as_deref_mut(),
-                            )?;
-                        } else {
-                            for c in pb..pe {
-                                pick_restart_inner_with_cache(
-                                    thread,
-                                    child,
-                                    outer_whole,
-                                    TimeSpan::new(Fraction::int(c), Fraction::int(c + 1)),
-                                    false,
-                                    outer_context,
-                                    outer_keys,
-                                    mode,
-                                    state,
-                                    from,
-                                    out,
-                                    false,
-                                    loc_cache.as_deref_mut(),
-                                )?;
-                                if thread.error_pending() || thread.stop_requested() {
-                                    return None;
-                                }
-                            }
-                        }
-                        if thread.error_pending() || thread.stop_requested() {
-                            return None;
-                        }
-                    }
-                    hap::sort_haps_for_query_in_place(&mut out[picked..]);
-                    return Some(());
-                }
-                Node::StackPure(cells)
-                    if cells.iter().any(|c| cell_preserves_cycle_splits(c, 0)) =>
-                {
-                    let base_flags = (inner_pattern.step_denom >> NODE_FLAGS_SHIFT) as u8;
-                    let picked = out.len();
-                    for cell in cells.iter() {
-                        if matches!(cell.kind, Node::Silence) {
-                            continue;
-                        }
-                        let preserves = cell_preserves_cycle_splits(cell, 0);
-                        let child_flags = (base_flags & !FLAG_SPAN_MASK)
-                            | if preserves {
-                                FLAG_SPAN_NO
-                            } else {
-                                FLAG_SPAN_YES
-                            };
-                        let child = plain_pattern(cell, child_flags);
-                        if preserves {
-                            pick_restart_inner_with_cache(
-                                thread,
-                                &child,
-                                outer_whole,
-                                outer_part,
-                                false,
-                                outer_context,
-                                outer_keys,
-                                mode,
-                                state,
-                                from,
-                                out,
-                                false,
-                                loc_cache.as_deref_mut(),
-                            )?;
-                        } else {
-                            for c in pb..pe {
-                                pick_restart_inner_with_cache(
-                                    thread,
-                                    &child,
-                                    outer_whole,
-                                    TimeSpan::new(Fraction::int(c), Fraction::int(c + 1)),
-                                    false,
-                                    outer_context,
-                                    outer_keys,
-                                    mode,
-                                    state,
-                                    from,
-                                    out,
-                                    false,
-                                    loc_cache.as_deref_mut(),
-                                )?;
-                                if thread.error_pending() || thread.stop_requested() {
-                                    return None;
-                                }
-                            }
-                        }
-                        if thread.error_pending() || thread.stop_requested() {
-                            return None;
-                        }
-                    }
-                    hap::sort_haps_for_query_in_place(&mut out[picked..]);
-                    return Some(());
-                }
-                _ => {}
-            }
-        }
         for c in pb..pe {
-            pick_restart_inner_with_cache(
+            pick_of_restart_parts_with_cache(
                 thread,
-                inner_pattern,
                 outer_whole,
                 TimeSpan::new(Fraction::int(c), Fraction::int(c + 1)),
                 false,
+                outer_value,
                 outer_context,
                 outer_keys,
+                lookup,
+                index_mode,
                 mode,
                 state,
                 from,
