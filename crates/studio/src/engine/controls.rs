@@ -172,9 +172,8 @@ impl StudioEngine {
 
     /// Send MIDI clock to a port, or to none.
     pub fn set_clock_out(&mut self, port: Option<&str>) -> Result<(), String> {
-        if let Some(mut previous) = self.clock_out.take() {
-            previous.advance(false, 0.0, 1.0, Instant::now());
-        }
+        // Dropping the old clock ends it with a Stop when it was playing.
+        self.clock_out = None;
         if let Some(port) = port {
             self.clock_out = Some(ClockOut::open(port)?);
         }

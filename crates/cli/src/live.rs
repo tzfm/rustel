@@ -3568,6 +3568,11 @@ pub(super) fn play_live(
         drop(midi_inputs);
         session.midi_input_bus().clear_keys();
     }
+    // The clock's Stop goes out before the process ends.
+    #[cfg(feature = "midi")]
+    if let Some(clock) = clock_out {
+        clock.close(Duration::from_millis(500));
+    }
     #[cfg(feature = "midi")]
     let midi_shutdown_complete = midi_outputs.shutdown(Duration::from_millis(500));
     #[cfg(feature = "midi")]

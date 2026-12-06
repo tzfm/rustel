@@ -1600,18 +1600,53 @@ impl MidiSender {
         if guard.stopping {
             return;
         }
-        self.replace_queue_with_silence(&mut guard, now);
+        self.replace_queue_with_silence(&mut guard, now, None);
         drop(guard);
         condvar.notify_one();
     }
 
-    /// Replace all scheduled work with the emergency messages while the
-    /// caller owns the queue lock.
-    fn replace_queue_with_silence(&self, guard: &mut Queue, now: Instant) {
+    /// Shut the port down with `last` as its final message, sent before the
+    /// emergency silence. A clock port ends with its Stop this way: queued
+    /// work is dropped at shutdown, so a Stop queued just before is lost.
+    pub fn close_with(&self, last: MidiMessage) {
+        self.shut_down(Some(last));
+    }
+
+    fn shut_down(&self, last: Option<MidiMessage>) {
+        let (lock, condvar) = &*self.queue;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.stopping {
+            return;
+        }
+        // Clearing future work, installing the emergency messages, and
+        // publishing `stopping` are one state transition. The worker can
+        // therefore never observe a shutdown with the old full queue, nor
+        // exit before all 32 emergency messages are visible.
+        self.replace_queue_with_silence(&mut guard, Instant::now(), last);
+        guard.stopping = true;
+        condvar.notify_all();
+    }
+
+    /// Replace all scheduled work with `first`, then the emergency messages,
+    /// while the caller owns the queue lock.
+    fn replace_queue_with_silence(
+        &self,
+        guard: &mut Queue,
+        now: Instant,
+        first: Option<MidiMessage>,
+    ) {
         guard.heap.clear();
         guard.batches.clear();
         guard.next_expiry_frame = None;
         guard.started.clear();
+        if let Some(message) = first {
+            guard.heap.push(Reverse(Queued {
+                due: now,
+                seq: self.seq.fetch_add(1, Ordering::Relaxed),
+                batch: None,
+                message,
+            }));
+        }
         for channel in 1..=16u8 {
             // CC 123 all-notes-off, then CC 120 all-sound-off for devices that
             // ignore the first.
@@ -1629,17 +1664,7 @@ impl MidiSender {
 
 impl Drop for MidiSender {
     fn drop(&mut self) {
-        {
-            let (lock, condvar) = &*self.queue;
-            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            // Clearing future work, installing the emergency messages, and
-            // publishing `stopping` are one state transition. The worker can
-            // therefore never observe a shutdown with the old full queue, nor
-            // exit before all 32 emergency messages are visible.
-            self.replace_queue_with_silence(&mut guard, Instant::now());
-            guard.stopping = true;
-            condvar.notify_all();
-        }
+        self.shut_down(None);
         // Dropping a JoinHandle detaches. A platform send can wedge after a
         // cable disappears; joining here placed that unbounded wait directly
         // on the live producer. The worker owns the connection, its global
