@@ -1045,22 +1045,40 @@ fn set_control<P: PatOps>(pat: &P, name: &str, value: Value) -> P {
     )
 }
 
-pub fn control<P: PatOps>(pat: &P, value: &Value) -> P {
+/// Sets two controls from the items of a pair, each a value or a pattern,
+/// as the two methods would: `control([74, "<.5 .25>"])` is
+/// `.ccn(74).ccv("<.5 .25>")`.
+fn set_pair<P: PatOps>(pat: &P, value: &Value, names: [&str; 2], refusal: &str) -> P {
     let Value::List(values) = crate::materialize_js_value(value) else {
-        return P::pat_query_error("control expects an array of [ccn, ccv]".into());
+        return P::pat_query_error(refusal.into());
     };
-    let ccn = values.first().cloned().unwrap_or(Value::Undefined);
-    let ccv = values.get(1).cloned().unwrap_or(Value::Undefined);
-    set_control(&set_control(pat, "ccn", ccn), "ccv", ccv)
+    // A missing or undefined item leaves its control unset, as the method
+    // called with `undefined` does.
+    names
+        .iter()
+        .zip(values.iter())
+        .filter(|(_, item)| !matches!(item, Value::Undefined))
+        .fold(pat.clone(), |out, (name, item)| {
+            crate::controls::apply_pattern(name, &out, &P::pat_reify(item.clone()))
+        })
+}
+
+pub fn control<P: PatOps>(pat: &P, value: &Value) -> P {
+    set_pair(
+        pat,
+        value,
+        ["ccn", "ccv"],
+        "control expects an array of [ccn, ccv]",
+    )
 }
 
 pub fn sysex<P: PatOps>(pat: &P, value: &Value) -> P {
-    let Value::List(values) = crate::materialize_js_value(value) else {
-        return P::pat_query_error("sysex expects an array of [id, data]".into());
-    };
-    let id = values.first().cloned().unwrap_or(Value::Undefined);
-    let data = values.get(1).cloned().unwrap_or(Value::Undefined);
-    set_control(&set_control(pat, "sysexid", id), "sysexdata", data)
+    set_pair(
+        pat,
+        value,
+        ["sysexid", "sysexdata"],
+        "sysex expects an array of [id, data]",
+    )
 }
 
 pub fn loop_at_cps<P: PatOps>(pat: &P, factor: Fraction, cps: f64) -> P {

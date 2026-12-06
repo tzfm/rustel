@@ -1380,3 +1380,38 @@ fn isobite_plays_the_next_cycle_on_each_structure_event() {
     assert!(report.haps.is_empty());
     assert!(report.query_threw.is_some());
 }
+
+/// A pair of controls reads each item as its own method would, so a
+/// pattern item gives one value to each note, as `.ccn().ccv()` does.
+#[test]
+fn a_control_pair_reads_a_pattern_item() {
+    let mut session = Session::new().expect("session");
+    for (score, control, wanted) in [
+        (
+            r#"note("c3").control([74, "<.5 .25>"])"#,
+            "ccv",
+            ["0.5", "0.25"],
+        ),
+        (
+            r#"note("c3").sysex(["0x77", "<0x01 0x02>"])"#,
+            "sysexdata",
+            ["1", "2"],
+        ),
+    ] {
+        session.evaluate(score).expect("evaluate");
+        let haps = session
+            .query(Fraction::ZERO, Fraction::from(2))
+            .expect("query");
+        let got: Vec<String> = haps
+            .iter()
+            .map(|hap| {
+                hap.value
+                    .as_object()
+                    .and_then(|map| map.get(control))
+                    .map(rustel_core::Value::show)
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(got, wanted, "{score}");
+    }
+}
