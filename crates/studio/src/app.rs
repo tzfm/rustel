@@ -2320,8 +2320,12 @@ impl App {
         } else {
             format!("no desktop to open it here - {name}")
         };
-        self.log
-            .push(LogLevel::Warn, "reveal", format!("{text}: {why}"));
+        let line = if copied {
+            format!("{why} - copied {text} to the clipboard")
+        } else {
+            format!("{why} - {text}")
+        };
+        self.log.push(LogLevel::Warn, "reveal", line);
         self.dirty_frame = true;
     }
 

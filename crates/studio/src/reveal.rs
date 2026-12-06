@@ -292,7 +292,17 @@ fn start(launch: Launch, sender: Sender<Result<(), String>>) -> std::io::Result<
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = command.spawn()?;
+    // The error of a missing opener names no file, so it reads as if the
+    // sample were missing. Name the opener.
+    let mut child = command.spawn().map_err(|error| {
+        let program = command.get_program().to_string_lossy();
+        let why = if error.kind() == std::io::ErrorKind::NotFound {
+            format!("{program}: not found")
+        } else {
+            format!("{program}: {error}")
+        };
+        std::io::Error::new(error.kind(), why)
+    })?;
     answer_on_thread(sender, move || match child.wait() {
         // Windows Explorer answers 1 whatever happened; only a missing
         // command is a real refusal there.
