@@ -1049,6 +1049,12 @@ fn render(
     if let Ok(mut lines) = progress.plugin_lines.lock() {
         lines.clone_from(&report.plugin_lines);
         lines.extend(report.unknown_chords.iter().cloned());
+        lines.extend(
+            report
+                .midi
+                .iter()
+                .flat_map(|midi| midi.warnings.iter().cloned()),
+        );
     }
     // Written, but not the score: see `RenderReport::failure`.
     if let Some(message) = report.failure() {

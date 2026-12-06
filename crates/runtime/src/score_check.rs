@@ -126,6 +126,20 @@ pub fn check_score_with(
             eval_error = Some(EvalError { message, line });
         }
     }
+    // A Csound note renders only with the grant, so the check refuses it as
+    // an export would.
+    if eval_error.is_none()
+        && let Some(report) = &first_cycle
+        && report.haps.iter().any(|hap| {
+            matches!(&hap.value, crate::hap_json::ValueJson::Raw(value) if crate::csound::plays_csound(value))
+        })
+        && let Err(error) = session.csound().require_permission()
+    {
+        eval_error = Some(EvalError {
+            message: error.to_string(),
+            line: None,
+        });
+    }
     if eval_error.is_none()
         && library.is_some()
         && !cancellation.load(Ordering::Relaxed)
@@ -170,6 +184,7 @@ pub fn check_score_with(
     {
         diagnostics.extend(talkit_settings(report, source));
         diagnostics.extend(ignored_loop_points(report, source));
+        diagnostics.extend(refused_cc_number(report, source));
     }
     // A control no voice can play, as `gain(Infinity)` or a roomsize above
     // 10, is refused by a live update, so the check says so too. It comes
@@ -377,6 +392,33 @@ fn ignored_loop_points(report: &crate::hap_json::QueryReport, source: &str) -> O
                 message: format!(
                     "loopBegin {begin} and loopEnd {end} make no loop, so the whole sample loops"
                 ),
+                from: char_floor(source, from),
+                to: char_floor(source, to),
+            })
+        })
+}
+
+/// A note for the first note in the first cycle whose `ccn` is no
+/// controller number. The note plays, with no controller message.
+fn refused_cc_number(report: &crate::hap_json::QueryReport, source: &str) -> Option<Diagnostic> {
+    report
+        .haps
+        .iter()
+        .filter(|hap| hap.has_onset)
+        .find_map(|hap| {
+            let crate::hap_json::ValueJson::Raw(value) = &hap.value else {
+                return None;
+            };
+            // The MIDI output reads `ccn` or `ctlNum`, and a `ccv` number.
+            let ccn = value.get("ccn").or_else(|| value.get("ctlNum"))?.as_f64()?;
+            value.get("ccv")?.as_f64()?;
+            if rustel_midi::cc_number(ccn).is_some() {
+                return None;
+            }
+            let (from, to) = hap.context.first().copied().unwrap_or((0, 0));
+            Some(Diagnostic {
+                level: Level::Note,
+                message: rustel_midi::cc_number_refused(ccn),
                 from: char_floor(source, from),
                 to: char_floor(source, to),
             })

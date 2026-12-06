@@ -362,6 +362,9 @@ pub struct MidiExportReport {
     pub skipped_unsupported: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_names: Vec<String>,
+    /// Controls the file leaves out, each said once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

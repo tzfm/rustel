@@ -2809,11 +2809,20 @@ fn resolve_voice_at(
                                     })?)?
                                 }
                                 serde_json::Value::String(note) => note_to_hz(note)?,
+                                // voicing() and note() give `{note: ...}`
+                                // already, so note() around them holds an
+                                // object.
+                                serde_json::Value::Object(inner) if inner.contains_key("note") => {
+                                    return Err(
+                                        "note() holds another note, so drop the outer note()"
+                                            .to_owned()
+                                            .into(),
+                                    );
+                                }
                                 _ => {
-                                    return Err(format!(
-                                        "onset {onset_id} has a non-scalar note control"
-                                    )
-                                    .into());
+                                    return Err("the note control is not a number or a note name"
+                                        .to_owned()
+                                        .into());
                                 }
                             }
                         }

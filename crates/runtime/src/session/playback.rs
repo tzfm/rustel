@@ -792,6 +792,7 @@ impl Session {
                 .then_with(|| a.onset_id.cmp(&b.onset_id))
         });
         onsets.dedup_by_key(|onset| onset.onset_id);
+        self.require_csound_for(&onsets)?;
         self.ensure_default_samples_for_onsets(&onsets);
         let csound = self.csound().with_render_timeline(csound_saves);
 
@@ -1009,6 +1010,7 @@ impl Session {
     /// [`RuntimeError::Cancelled`], as it ends a bounce to a file.
     pub fn render_pcm(&mut self, duration_secs: f64) -> Result<Vec<f32>, RuntimeError> {
         let play = self.play(duration_secs)?;
+        self.require_csound_for(&play.onsets)?;
         self.ensure_default_samples_for_onsets(&play.onsets);
         self.render_under_diagnostic_policy(|session| {
             crate::render::render_scalar_pcm_with_refusals(
@@ -1034,6 +1036,17 @@ impl Session {
         crate::render::RenderStop {
             transport: Some(Arc::clone(&self.transport)),
             finish,
+        }
+    }
+
+    /// A render of Csound notes needs the grant to run Csound. It is refused
+    /// before the render, with the error a front end offers the grant for,
+    /// not as a failed write.
+    fn require_csound_for(&self, onsets: &[OnsetEventJson]) -> Result<(), RuntimeError> {
+        if crate::render::has_csound(onsets) {
+            self.csound().require_permission()
+        } else {
+            Ok(())
         }
     }
 
@@ -1138,6 +1151,7 @@ impl Session {
             format,
             RenderFormat::ScalarWav | RenderFormat::ScalarF32Wav | RenderFormat::ScalarMp3
         ) {
+            self.require_csound_for(&play.onsets)?;
             self.ensure_default_samples_for_onsets(&play.onsets);
         }
         // `--until-silence` ends the file early, so the requested duration is
@@ -1267,7 +1281,13 @@ impl Session {
                 .map_err(render_error)
             }
             RenderFormat::OnsetJson => {
-                write_onset_dump_until(out_path, &play.onsets, &stop)?;
+                // The window keeps an onset at its very end for the next
+                // window. The file ends there, so the dump leaves it out.
+                // The onsets come in time order.
+                let kept = play
+                    .onsets
+                    .partition_point(|onset| onset.target_time < duration_secs);
+                write_onset_dump_until(out_path, &play.onsets[..kept], &stop)?;
                 Ok(((None, Vec::new()), Vec::new()))
             }
             RenderFormat::Midi => {
@@ -1288,23 +1308,22 @@ impl Session {
         })?;
         let ((written_bytes, plugin_lines), voices_refused) = rendered;
         self.log_sample_failures();
+        let rate = self.config.sample_rate;
+        let file_frames = written_bytes.map(|bytes| {
+            // Only the float WAV stores 4-byte samples. The mp3 stage is a
+            // 16-bit WAV.
+            let sample_bytes = if format == RenderFormat::ScalarF32Wav {
+                4
+            } else {
+                2
+            };
+            (bytes / (usize::from(self.config.channels.max(1)) * sample_bytes)) as u64
+        });
+        let file_secs = file_frames.map_or(duration_secs, |frames| frames as f64 / f64::from(rate));
         Ok(RenderReport {
             query_threw: play.query_threw.clone(),
             failed_save: None,
-            duration_secs: match written_bytes {
-                Some(bytes) => {
-                    // Only the float WAV stores 4-byte samples. The mp3 stage
-                    // is a 16-bit WAV.
-                    let sample_bytes = if format == RenderFormat::ScalarF32Wav {
-                        4
-                    } else {
-                        2
-                    };
-                    let frames = bytes / (usize::from(self.config.channels.max(1)) * sample_bytes);
-                    frames as f64 / f64::from(self.config.sample_rate)
-                }
-                None => duration_secs,
-            },
+            duration_secs: file_secs,
             cps: self.config.cps,
             sample_rate: if format == RenderFormat::Midi {
                 0
@@ -1357,7 +1376,17 @@ impl Session {
                 RenderFormat::Midi => "Type 1 MIDI file.".into(),
                 _ => "Offline render without device playback.".into(),
             },
-            onset_count: play.onsets.len(),
+            // An onset at the very end of the file starts after its last
+            // sample, so the file does not hold it. The frame is the one the
+            // render gives the onset.
+            onset_count: play
+                .onsets
+                .iter()
+                .filter(|onset| match file_frames {
+                    Some(frames) => crate::render::onset_frame_at(onset.target_time, rate) < frames,
+                    None => onset.target_time < duration_secs,
+                })
+                .count(),
             voices_refused,
             plugin_lines,
             unknown_chords,

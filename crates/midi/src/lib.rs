@@ -313,6 +313,17 @@ pub fn bend_value(value: f64) -> u16 {
     (normalised * 16383.0).round() as u16
 }
 
+/// The controller number of `ccn`: an integer from 0 to 127. Any other
+/// number sends no controller message.
+pub fn cc_number(ccn: f64) -> Option<u8> {
+    (ccn.is_finite() && ccn.fract() == 0.0 && (0.0..=127.0).contains(&ccn)).then_some(ccn as u8)
+}
+
+/// What a score is told about a `ccn` that [`cc_number`] refuses.
+pub fn cc_number_refused(ccn: f64) -> String {
+    format!("ccn {ccn} is not a controller number from 0 to 127, so no controller message is sent")
+}
+
 /// A note number, which the score may give as a float.
 pub fn note_byte(value: f64) -> Option<u8> {
     if !value.is_finite() || !(0.0..=127.0).contains(&value.round()) {
@@ -423,13 +434,11 @@ fn for_each_planned_message(
 
     // Upstream requires BOTH before sending anything.
     if let (Some(ccn), Some(ccv)) = (controls.ccn, controls.ccv)
-        && ccn.is_finite()
-        && ccn.fract() == 0.0
-        && (0.0..=127.0).contains(&ccn)
+        && let Some(number) = cc_number(ccn)
     {
         emit(
             0.0,
-            MidiMessage::control_change(channel, ccn as u8, unit_byte(ccv)),
+            MidiMessage::control_change(channel, number, unit_byte(ccv)),
         );
     }
 

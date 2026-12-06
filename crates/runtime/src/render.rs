@@ -1043,9 +1043,14 @@ pub(crate) fn render_scalar_pcm_with_refusals(
 }
 
 /// True when a note of `onsets` plays a Csound score event.
-fn has_csound<'a>(onsets: impl IntoIterator<Item = &'a OnsetEventJson>) -> bool {
-    onsets.into_iter().filter(|onset| !onset.is_group_update()).any(|onset| matches!(&onset.value,
-        crate::ValueJson::Raw(value) if value.get("csound").is_some() || value.get("csoundm").is_some()))
+pub(crate) fn has_csound<'a>(onsets: impl IntoIterator<Item = &'a OnsetEventJson>) -> bool {
+    onsets
+        .into_iter()
+        .filter(|onset| !onset.is_group_update())
+        .any(|onset| {
+            matches!(&onset.value,
+        crate::ValueJson::Raw(value) if crate::csound::plays_csound(value))
+        })
 }
 
 /// The refusals of a render, each one time: the voices it refused, then the

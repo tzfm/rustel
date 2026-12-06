@@ -62,6 +62,14 @@ fn sidecar_path(
     rate: u32,
     codec: super::Codec,
 ) -> std::path::PathBuf {
+    let mut hasher = codec_hasher(codec);
+    hasher.update(bytes);
+    let name = format!("{}.r{rate}.pcm", hex(&hasher.finalize()));
+    dir.join(DECODED_DIR).join(name)
+}
+
+/// The digest of a sidecar's name starts with its codec's tag.
+fn codec_hasher(codec: super::Codec) -> Sha256 {
     let tag = match codec {
         super::Codec::Wav => b"w",
         super::Codec::Mp3 => b"m",
@@ -71,10 +79,42 @@ fn sidecar_path(
     };
     let mut hasher = Sha256::new();
     hasher.update(tag);
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let name = format!("{}.r{rate}.pcm", hex(&digest));
-    dir.join(DECODED_DIR).join(name)
+    hasher
+}
+
+/// Remove the decoded copies of the local file at `path`, at every context
+/// rate, before the file itself is deleted: a deleted sample leaves no
+/// copy of its sound behind. Best effort, as the cache is.
+pub(super) fn forget_decoded(dir: &std::path::Path, path: &std::path::Path) {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let mut hasher = codec_hasher(super::codecs::codec_for(&format!(".{extension}")));
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return;
+    };
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        match std::io::Read::read(&mut file, &mut chunk) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&chunk[..read]),
+            Err(_) => return,
+        }
+    }
+    let stem = format!("{}.r", hex(&hasher.finalize()));
+    let Ok(entries) = std::fs::read_dir(dir.join(DECODED_DIR)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(&stem) && name.ends_with(".pcm"))
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn hex(digest: &[u8]) -> String {
@@ -273,6 +313,27 @@ mod tests {
             sidecar_path(dir.path(), b"bytes", 48_000, super::super::Codec::Wav),
             sidecar_path(dir.path(), b"bytes", 48_000, super::super::Codec::Mp3)
         );
+    }
+
+    /// A deleted local file takes its decoded copies with it, at every
+    /// rate, and leaves the copies of other files.
+    #[test]
+    fn a_deleted_file_leaves_no_decoded_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("kick.wav");
+        std::fs::write(&file, b"kick bytes").unwrap();
+        let stored = sample(48_000, 1, vec![0.25; 64]);
+        let codec = super::super::Codec::Wav;
+        let copies =
+            [48_000, 44_100].map(|rate| sidecar_path(dir.path(), b"kick bytes", rate, codec));
+        let other = sidecar_path(dir.path(), b"snare bytes", 48_000, codec);
+        for path in copies.iter().chain([&other]) {
+            write_sidecar(path, &stored, MAX_DECODED_BYTES);
+            assert!(path.exists());
+        }
+        forget_decoded(dir.path(), &file);
+        assert!(copies.iter().all(|path| !path.exists()));
+        assert!(other.exists());
     }
 
     /// A truncated or foreign file is a miss, never a panic or a wrong sound.
