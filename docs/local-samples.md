@@ -139,6 +139,9 @@ For `samples('http://localhost:5432')`, run a server and allow its address:
 rustel play song.strudel --allow-sample-origin http://localhost:5432
 ```
 
+Each run asks the server again for its map and its sounds, and rustel keeps
+no copy of them in its cache. A changed folder plays as it is now.
+
 A failed URL never grants access to local files.
 
 ## Playing local samples in a browser

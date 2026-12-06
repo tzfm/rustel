@@ -327,7 +327,40 @@ pub(super) fn read_sample_cache(path: &Path, limit: usize) -> Result<Vec<u8>, St
     Ok(bytes)
 }
 
+/// Fetch a score source through the score cache when its grant may store
+/// it. A local grant reads the file where it lies, and a server on this
+/// machine serves a folder that can change between runs. A copy of either
+/// would go stale, so both are read again each time.
 pub(super) fn fetch_score_source_cached_with_budget<T>(
+    cache: &ScoreCache,
+    url: &str,
+    access: &ScoreFetchAccess,
+    kind: ScoreCacheKind,
+    limit: usize,
+    scope: CacheFetchScope<'_>,
+    validate: impl Fn(&[u8]) -> Result<T, String>,
+) -> Result<T, String> {
+    let stored = matches!(access, ScoreFetchAccess::Remote { .. })
+        && !sample_fetch::wire_url(url)
+            .is_ok_and(|parsed| sample_fetch::url_names_loopback(&parsed));
+    if stored {
+        return fetch_score_source_stored(cache, url, access, kind, limit, scope, validate);
+    }
+    scope.budget.check()?;
+    let value = validate(&fetch_score_source_with_budget(
+        url,
+        access,
+        limit,
+        scope.budget,
+        || {},
+    )?)?;
+    scope.budget.check()?;
+    Ok(value)
+}
+
+/// Fetch a remote score source through the score cache, and store what the
+/// network gives.
+pub(super) fn fetch_score_source_stored<T>(
     cache: &ScoreCache,
     url: &str,
     access: &ScoreFetchAccess,
@@ -343,19 +376,6 @@ pub(super) fn fetch_score_source_cached_with_budget<T>(
         publication,
     } = scope;
     budget.check()?;
-    // A local grant reads the file where it lies; a copy would only go stale.
-    let ScoreFetchAccess::Remote { .. } = access else {
-        let value = validate(&fetch_score_source_with_budget(
-            url,
-            access,
-            limit,
-            budget,
-            || {},
-        )?)?;
-        budget.check()?;
-        return Ok(value);
-    };
-
     let parsed = sample_fetch::wire_url(url)?;
     if !access.allows(&parsed) {
         return Err(format!("sample URL {url:?} is outside its allowed source"));
