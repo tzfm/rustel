@@ -3124,6 +3124,12 @@ fn run_command(
                     || format!("warning: {message}"),
                 );
             }
+            for message in report.midi.iter().flat_map(|midi| &midi.warnings) {
+                notice(
+                    serde_json::json!({ "midi_warning": { "message": message } }),
+                    || format!("warning: {message}"),
+                );
+            }
             if json_asked() {
                 outln!(
                     "{}",
