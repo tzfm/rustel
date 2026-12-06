@@ -202,6 +202,8 @@ const REPLACEMENT_REFUSED: &str = "the new score could not be played";
 pub(super) struct AwaitedSwap {
     generation: u64,
     text: Option<(SceneId, Revision)>,
+    /// The request of a score update, for a re-run a permit can owe.
+    request: Option<u64>,
 }
 
 impl App {
@@ -1444,6 +1446,10 @@ impl App {
                     self.awaited_swap = install.pending_cutover.then(|| AwaitedSwap {
                         generation: install.generation,
                         text: sent.as_ref().map(|sent| (sent.scene, sent.editor_revision)),
+                        request: sent
+                            .as_ref()
+                            .filter(|sent| !sent.preview)
+                            .map(|sent| sent.request_id),
                     });
                     let stage = if install.pending_cutover {
                         UPDATE_SWAPS_IN
@@ -1505,8 +1511,13 @@ impl App {
                         .or_else(|| self.note_csound_refusal(&failure))
                         .unwrap_or_else(|| player_facing_error(&failure.message));
                     self.errors.set(ErrorOwner::Evaluation, footer);
-                    self.update_failure =
-                        sent.as_ref().map(|sent| (sent.scene, sent.editor_revision));
+                    // A refused preview owes no re-run of the score.
+                    self.update_refused(
+                        sent.as_ref().map(|sent| (sent.scene, sent.editor_revision)),
+                        sent.as_ref()
+                            .filter(|sent| !sent.preview)
+                            .map(|sent| sent.request_id),
+                    );
                     // The line that said the update was on its way is over.
                     // A status another message has already replaced stays.
                     if self.status == EVALUATING {
@@ -1534,7 +1545,7 @@ impl App {
             UPDATE_PLAYING
         } else if let Some(footer) = refused {
             self.errors.set(ErrorOwner::Evaluation, footer);
-            self.update_failure = awaited.text;
+            self.update_refused(awaited.text, awaited.request);
             UPDATE_REFUSED
         } else if audible.is_some_and(|audible| audible > awaited.generation) {
             UPDATE_PLAYING

@@ -1401,6 +1401,9 @@ struct App {
     /// It waits for the engine to hold the permission, so the re-run cannot
     /// be refused by the state it is running to use.
     refused_update_owed: bool,
+    /// The request id that was next when the last permit came. A refusal
+    /// of an update sent before it can be the state before the permit.
+    permit_request: u64,
     /// The text whose owed re-run has asked for its maps again and waits
     /// for the engine to take those look-ups. A check before that finds a
     /// map neither loaded nor on its way, and refuses the update again.
@@ -2018,6 +2021,7 @@ impl App {
             sample_grants_owed: false,
             sample_grants_sent_at: None,
             refused_update_owed: false,
+            permit_request: 0,
             refused_update_awaits_look_ups: None,
             evaluation_alerts: HashMap::new(),
             lint_status: None,
