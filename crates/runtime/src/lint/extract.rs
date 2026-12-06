@@ -974,7 +974,14 @@ pub(super) fn mini_string_offsets(transpiled: &str) -> Vec<usize> {
     let mut offsets = Vec::new();
     let mut index = 0;
     while let Some(found) = transpiled[index..].find("m('") {
-        let mut cursor = index + found + 3;
+        let call = index + found;
+        // `room('0.5', 0)` holds `m('` too: only a call named `m` alone
+        // is one the transpiler wrote.
+        if call > 0 && (scan::is_name_byte(bytes[call - 1]) || bytes[call - 1] == b'.') {
+            index = call + 3;
+            continue;
+        }
+        let mut cursor = call + 3;
         while cursor < bytes.len() && bytes[cursor] != b'\'' {
             if bytes[cursor] == b'\\' {
                 cursor += 1;
