@@ -1120,14 +1120,14 @@ const _: () = assert!(std::mem::size_of::<Patched>() <= 216);
 /// Returning entries resets all handle fields (`base`, `overlay`, `keys`,
 /// `values`, `tail`) so zero score references are retained between queries.
 struct PatchedPool {
-    slots: [Option<Arc<Patched>>; 128],
+    slots: [Option<Arc<Patched>>; 256],
     len: usize,
 }
 
 impl PatchedPool {
     const fn new() -> Self {
         Self {
-            slots: [const { None }; 128],
+            slots: [const { None }; 256],
             len: 0,
         }
     }
@@ -1286,14 +1286,14 @@ const _: () = assert!(std::mem::size_of::<StepPatchData>() <= 448);
 /// allocations. Returning entries clears `head.base` to `PatchedBase::Empty`
 /// and resets `values` so zero score references are retained.
 struct StepPatchPool {
-    slots: [Option<Arc<StepPatchData>>; 128],
+    slots: [Option<Arc<StepPatchData>>; 256],
     len: usize,
 }
 
 impl StepPatchPool {
     const fn new() -> Self {
         Self {
-            slots: [const { None }; 128],
+            slots: [const { None }; 256],
             len: 0,
         }
     }

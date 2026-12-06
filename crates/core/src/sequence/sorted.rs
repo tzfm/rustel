@@ -4606,7 +4606,7 @@ fn query_small_grids_kway_direct(
     span_e: i128,
     out: &mut Vec<Hap>,
 ) -> bool {
-    const MAX_T: usize = 8;
+    const MAX_T: usize = 12;
     const _: () = assert!(MAX_T <= 256);
     const MAX_LOC_POOL: usize = 64;
     const MAX_COMPLEX_STEPS: usize = 128;
@@ -4650,7 +4650,8 @@ fn query_small_grids_kway_direct(
         sub_ticks: u32,
         ticks_pow2: u8,
         p_i: i64,
-        reps: u8,
+        start_rep: u8,
+        end_rep: u8,
         unroll_q: u8,
         loc_base: u32,
         before_p0: u32,
@@ -4671,7 +4672,8 @@ fn query_small_grids_kway_direct(
             sub_ticks: 0,
             ticks_pow2: 0,
             p_i: 1,
-            reps: 1,
+            start_rep: 0,
+            end_rep: 1,
             unroll_q: 1,
             loc_base: 0,
             before_p0: 0,
@@ -4746,7 +4748,7 @@ fn query_small_grids_kway_direct(
     let start_rem = sb.rem_euclid(super_period);
     let end_rem = (se - 1).rem_euclid(super_period) + 1;
     let partial = start_rem != 0 || end_rem != super_period;
-    if partial && (!all_same_p || !all_unroll_1 || start_turn != last_turn) {
+    if partial && start_turn != last_turn {
         return false;
     }
     let n_periods = (last_turn - start_turn + 1) as usize;
@@ -4808,11 +4810,34 @@ fn query_small_grids_kway_direct(
         if all_steps.is_empty() {
             continue;
         }
-        let start_cut = (start_rem as u64) * u64::from(ticks);
-        let end_cut = (end_rem as u64) * u64::from(ticks);
-        let (lo, hi) = if !partial {
-            (0usize, all_steps.len())
-        } else {
+        let (lo, hi, start_rep, end_rep, bound_ticks) = if !partial {
+            (
+                0usize,
+                all_steps.len(),
+                0u8,
+                (super_period / pi) as u8,
+                if unroll_q > 1 {
+                    u64::from(sub_ticks)
+                } else {
+                    (pi as u64) * u64::from(ticks)
+                },
+            )
+        } else if start_rem % pi == 0 && end_rem % pi == 0 {
+            (
+                0usize,
+                all_steps.len(),
+                (start_rem / pi) as u8,
+                (end_rem / pi) as u8,
+                if unroll_q > 1 {
+                    u64::from(sub_ticks)
+                } else {
+                    (pi as u64) * u64::from(ticks)
+                },
+            )
+        } else if unroll_q == 1 && start_rem / pi == (end_rem - 1) / pi {
+            let r = start_rem / pi;
+            let start_cut = ((start_rem - r * pi) as u64) * u64::from(ticks);
+            let end_cut = ((end_rem - r * pi) as u64) * u64::from(ticks);
             let lo = all_steps.partition_point(|s| u64::from(s.part_begin) < start_cut);
             if all_steps[..lo]
                 .iter()
@@ -4821,7 +4846,9 @@ fn query_small_grids_kway_direct(
                 return false;
             }
             let hi = lo + all_steps[lo..].partition_point(|s| u64::from(s.part_begin) < end_cut);
-            (lo, hi)
+            (lo, hi, r as u8, (r + 1) as u8, end_cut)
+        } else {
+            return false;
         };
         let active = &all_steps[lo..hi];
         if active.is_empty() {
@@ -4883,17 +4910,9 @@ fn query_small_grids_kway_direct(
                 PackedRunsRef::None => None,
             }
         }
-        let bound_ticks = if unroll_q > 1 {
-            u64::from(sub_ticks)
-        } else if partial {
-            end_cut
-        } else {
-            (pi as u64) * u64::from(ticks)
-        };
         let track_has_cuts = cuts.len() != 0;
         let cut_base = if track_has_cuts {
             if unroll_q != 1
-                || partial
                 || ticks > 16_384
                 || sb.unsigned_abs() > 16_384
                 || se.unsigned_abs() > 16_384
@@ -5023,8 +5042,8 @@ fn query_small_grids_kway_direct(
         } else {
             u8::MAX
         };
-        let reps = (super_period / pi) as u8;
-        let track_super_haps = active.len() * usize::from(reps) * usize::from(unroll_q);
+        let n_reps = usize::from(end_rep - start_rep);
+        let track_super_haps = active.len() * n_reps * usize::from(unroll_q);
         let lptr = own_layers.raw_ptr();
         let mut found = false;
         for slot in &mut unique_ptrs[..n_unique] {
@@ -5045,7 +5064,8 @@ fn query_small_grids_kway_direct(
             sub_ticks,
             ticks_pow2,
             p_i: pi,
-            reps,
+            start_rep,
+            end_rep,
             unroll_q,
             loc_base,
             before_p0,
@@ -5284,20 +5304,21 @@ fn query_small_grids_kway_direct(
     for i in 0..active_k {
         let m = &metas[i];
         let scale = lcm_ticks / u64::from(m.ticks);
-        let k0 = pack_key(m.steps[0], 0, scale, m.ord);
+        let base_ticks0 = u64::from(m.start_rep) * (m.p_i as u64) * u64::from(m.ticks);
+        let k0 = pack_key(m.steps[0], base_ticks0, scale, m.ord);
         curs[i] = DirectCur {
             steps: m.steps,
             packed_runs: m.packed_runs,
             idx: 0,
             key: k0,
-            base_ticks: 0,
+            base_ticks: base_ticks0,
             scale,
             ticks: m.ticks,
             sub_ticks: m.sub_ticks,
             ticks_pow2: m.ticks_pow2,
             p_i: m.p_i,
-            rep: 0,
-            reps: m.reps,
+            rep: m.start_rep,
+            reps: m.end_rep,
             copy: 0,
             unroll_q: m.unroll_q,
             loc_base: m.loc_base,
@@ -5559,17 +5580,20 @@ pub(crate) fn query_stack_pure_small_grids_sorted_onto(
     {
         return false;
     }
-    let mut tracks_buf: [Option<(&SharedLayers, u16)>; 8] = [None; 8];
+    const MAX_T: usize = 12;
+    let mut tracks_buf: [Option<(&SharedLayers, u16)>; MAX_T] = [None; MAX_T];
     let mut nt = 0usize;
     for cell in cells {
         match &cell.kind {
             crate::Node::Silence => {}
-            crate::Node::Sequence(layers) if layers.len() == 1 => {
-                if nt >= 8 {
+            crate::Node::Sequence(layers) => {
+                if nt + layers.len() > MAX_T {
                     return false;
                 }
-                tracks_buf[nt] = Some((layers, 0));
-                nt += 1;
+                for li in 0..layers.len() {
+                    tracks_buf[nt] = Some((layers, li as u16));
+                    nt += 1;
+                }
             }
             _ => return false,
         }
@@ -5577,7 +5601,8 @@ pub(crate) fn query_stack_pure_small_grids_sorted_onto(
     if nt < 2 {
         return false;
     }
-    let mut tracks: [(&SharedLayers, u16); 8] = [tracks_buf[0].expect("at least 2 tracks"); 8];
+    let mut tracks: [(&SharedLayers, u16); MAX_T] =
+        [tracks_buf[0].expect("at least 2 tracks"); MAX_T];
     for (slot, src) in tracks[..nt].iter_mut().zip(&tracks_buf[..nt]) {
         *slot = src.expect("track present");
     }
@@ -5615,8 +5640,8 @@ fn query_multi_sorted_inner(
     {
         return false;
     }
-    if k <= 8 {
-        let mut tracks = [(layers, 0u16); 8];
+    if k <= 12 {
+        let mut tracks = [(layers, 0u16); 12];
         for (i, slot) in tracks[..k].iter_mut().enumerate() {
             slot.1 = i as u16;
         }
@@ -8469,11 +8494,100 @@ mod sorted_fast_path_tests {
         );
 
         let children = vec![p1, p2, p4_cut, p_half];
-        for (b, e) in [(0, 4), (0, 8), (0, 16), (-16, -8), (-8, 0), (-4, 4)] {
+        for (b, e) in [
+            (0, 4),
+            (0, 8),
+            (0, 16),
+            (0, 1),
+            (1, 2),
+            (0, 2),
+            (2, 4),
+            (-16, -8),
+            (-8, 0),
+            (-4, 4),
+            (-4, -2),
+            (-2, 0),
+        ] {
             let (hit, actual) = run_small_grids_fast(&children, b, e);
             assert!(hit, "expected small_grids fast path [{b},{e})");
             let expected = reference_stack_query(&children, b, e);
             assert_haps_eq(&actual, &expected, &format!("small_grids [{b},{e})"));
+        }
+        for (b, e) in [(1, 3), (2, 3), (3, 4)] {
+            assert!(
+                !run_small_grids_fast(&children, b, e).0,
+                "[{b},{e}) crosses a period or uncut step boundary and must decline"
+            );
+        }
+
+        // Exercise >8 flattened tracks (multi-layer Sequence inside StackPure)
+        // plus partial 4-cycle query against an 8-cycle cut track.
+        let p8_cut = named_n(
+            sequence_of_cut_ticks(
+                Fraction::int(8),
+                NonZeroU32::new(2).unwrap(),
+                Arc::clone(&vals),
+                false,
+                &[
+                    tick_step(0, 2, 0, 50, 0),
+                    tick_step(2, 4, 0, 50, 0),
+                    tick_step(4, 5, 0, 50, 0),
+                    tick_step(8, 12, 1, 55, 0),
+                    tick_step(12, 16, 2, 60, 0),
+                ],
+                &[
+                    TickCut {
+                        index: 0,
+                        whole_begin: 0,
+                        whole_end: 5,
+                    },
+                    TickCut {
+                        index: 1,
+                        whole_begin: 0,
+                        whole_end: 5,
+                    },
+                    TickCut {
+                        index: 2,
+                        whole_begin: 0,
+                        whole_end: 5,
+                    },
+                ],
+            )
+            .unwrap(),
+        );
+        let stacked_pair = <crate::Pattern as crate::ops::PatOps>::pat_stack(vec![
+            named_n(
+                sequence_of_cut_ticks(
+                    Fraction::int(1),
+                    NonZeroU32::new(4).unwrap(),
+                    Arc::clone(&vals),
+                    true,
+                    &[tick_step(0, 1, 0, 70, 0), tick_step(2, 3, 1, 75, 0)],
+                    &[],
+                )
+                .unwrap(),
+            ),
+            named_n(
+                sequence_of_cut_ticks(
+                    Fraction::int(2),
+                    NonZeroU32::new(2).unwrap(),
+                    Arc::clone(&vals),
+                    true,
+                    &[tick_step(0, 2, 2, 80, 0), tick_step(2, 4, 3, 85, 0)],
+                    &[],
+                )
+                .unwrap(),
+            ),
+        ]);
+        let mut wide = vec![p8_cut];
+        for _ in 0..5 {
+            wide.push(stacked_pair.clone());
+        }
+        for (b, e) in [(0, 4), (4, 8), (0, 8), (-8, -4)] {
+            let (hit, actual) = run_small_grids_fast(&wide, b, e);
+            assert!(hit, "expected 11-track small_grids fast path [{b},{e})");
+            let expected = reference_stack_query(&wide, b, e);
+            assert_haps_eq(&actual, &expected, &format!("small_grids_11t [{b},{e})"));
         }
     }
 }

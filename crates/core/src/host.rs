@@ -3584,7 +3584,7 @@ pub(crate) fn with_list<R>(work: impl FnOnce(&mut Vec<Hap>) -> R) -> R {
     /// The most lists that a thread keeps, and the most haps that a kept
     /// list has room for.
     const MOST_LISTS: usize = 8;
-    const MOST_ROOM: usize = 64;
+    const MOST_ROOM: usize = 256;
     // The lists are gone when the thread ends.
     let spare = SPARE_LISTS.try_with(|spare| spare.borrow_mut().pop());
     let mut list = spare

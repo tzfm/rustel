@@ -3358,17 +3358,18 @@ impl<'a> ValueSide<'a> {
             self.values
                 .answer_child_onto(thread, &state.set_span(all), values);
             let n_vals = values.len();
-            // Stack fast path for <= 32 value haps (all normal window queries):
+            // Stack fast path for <= 64 value haps (all normal window queries):
             // zero heap allocations for `by_begin`, `latest_end`, and `meeting`.
-            let mut small_by_begin = [0usize; 32];
-            let mut small_latest_end = [Fraction::ZERO; 32];
-            let mut small_meeting = [0usize; 32];
+            const SMALL_VALS: usize = 64;
+            let mut small_by_begin = [0usize; SMALL_VALS];
+            let mut small_latest_end = [Fraction::ZERO; SMALL_VALS];
+            let mut small_meeting = [0usize; SMALL_VALS];
             let heap_by_begin;
             let mut heap_latest_end = Vec::new();
             let mut heap_meeting = Vec::new();
             let values_sorted = n_vals <= 1
                 || (1..n_vals).all(|i| values[i - 1].part().begin <= values[i].part().begin);
-            let (by_begin, latest_end): (&[usize], &[Fraction]) = if n_vals <= 32 {
+            let (by_begin, latest_end): (&[usize], &[Fraction]) = if n_vals <= SMALL_VALS {
                 for (i, slot) in small_by_begin[..n_vals].iter_mut().enumerate() {
                     *slot = i;
                 }
@@ -3431,7 +3432,7 @@ impl<'a> ValueSide<'a> {
                 let after =
                     by_begin.partition_point(|index| values[*index].part().begin < span.end);
                 let slice = by_begin.get(first..after).unwrap_or_default();
-                let meeting: &[usize] = if n_vals <= 32 {
+                let meeting: &[usize] = if n_vals <= SMALL_VALS {
                     let mut m_len = 0usize;
                     for &index in slice {
                         if values[index].part().end > span.begin {
