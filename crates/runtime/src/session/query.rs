@@ -193,7 +193,7 @@ impl Session {
                 .take_query_throw()
                 .or(contained)
                 .or_else(|| callback_failure.clone().filter(|_| haps.is_empty())),
-            dropped: callback_failure.filter(|_| !haps.is_empty()),
+            failed_in_part: callback_failure.filter(|_| !haps.is_empty()),
         })
     }
 

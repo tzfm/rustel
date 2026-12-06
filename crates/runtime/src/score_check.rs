@@ -109,15 +109,7 @@ pub fn check_score_with(
     if eval_error.is_none() && !cancellation.load(Ordering::Relaxed) {
         let thrown = match session.query_report(Fraction::ZERO, Fraction::ONE) {
             Ok(report) => {
-                let thrown = report
-                    .query_threw
-                    .clone()
-                    .map(|message| format!("the pattern threw while querying: {message}"))
-                    .or_else(|| {
-                        report.dropped.clone().map(|message| {
-                            format!("the pattern dropped some notes while querying: {message}")
-                        })
-                    });
+                let thrown = query_refusal(&report);
                 first_cycle = Some(report);
                 thrown
             }
@@ -126,15 +118,6 @@ pub fn check_score_with(
         // A patterned argument can refuse only in a later cycle, as
         // `euclid(3, "<8 1000000>")` does in its second.
         let thrown = thrown.or_else(|| later_cycle_refusal(session, cancellation));
-        // A control no voice can play, as `gain(Infinity)` or a roomsize
-        // above 10, is refused by a live update, so the check says so too.
-        let thrown = thrown.or_else(|| {
-            session
-                .invalid_audio_control(Fraction::ZERO, Fraction::ONE)
-                .ok()
-                .flatten()
-                .map(|message| format!("the score contains an invalid audio control ({message})"))
-        });
         // A stop that lands during the query is the check's cancellation,
         // reported as such below, not a fault of the score.
         if let Some(message) = thrown.filter(|_| !cancellation.load(Ordering::Relaxed)) {
@@ -178,6 +161,22 @@ pub fn check_score_with(
     {
         diagnostics.extend(talkit_settings(report, source));
     }
+    // A control no voice can play, as `gain(Infinity)` or a roomsize above
+    // 10, is refused by a live update, so the check says so too. It comes
+    // after the findings above, which name their line.
+    if eval_error.is_none()
+        && first_cycle.is_some()
+        && !cancellation.load(Ordering::Relaxed)
+        && !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.level != Level::Note)
+        && let Ok(Some(message)) = session.invalid_audio_control(Fraction::ZERO, Fraction::ONE)
+    {
+        eval_error = Some(EvalError {
+            message: format!("the score contains an invalid audio control ({message})"),
+            line: None,
+        });
+    }
     if eval_error.is_none() && cancellation.load(Ordering::Relaxed) {
         eval_error = Some(EvalError {
             message: RuntimeError::Cancelled.to_string(),
@@ -189,6 +188,20 @@ pub fn check_score_with(
         eval_error,
         engine,
     }
+}
+
+/// What a query that returned says against the score: a throw, or a
+/// failure that left the rest of the cycle playing.
+fn query_refusal(report: &crate::hap_json::QueryReport) -> Option<String> {
+    let threw = report
+        .query_threw
+        .as_ref()
+        .map(|message| format!("the pattern threw while querying: {message}"));
+    threw.or_else(|| {
+        report.failed_in_part.as_ref().map(|message| {
+            format!("the pattern hit an error while querying, and the rest plays: {message}")
+        })
+    })
 }
 
 /// How many cycles a check queries for a refusal. A pattern with a longer
@@ -204,9 +217,7 @@ fn later_cycle_refusal(session: &mut Session, cancellation: &AtomicBool) -> Opti
         let begin = Fraction::from(cycle as i32);
         let end = Fraction::from(cycle as i32 + 1);
         let thrown = match session.query_report(begin, end) {
-            Ok(report) => report
-                .query_threw
-                .map(|message| format!("the pattern threw while querying: {message}")),
+            Ok(report) => query_refusal(&report),
             Err(error) => Some(error.to_string()),
         };
         if let Some(message) = thrown {

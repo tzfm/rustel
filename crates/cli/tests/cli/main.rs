@@ -6573,7 +6573,7 @@ fn check_finds_what_only_the_query_refuses() {
         (r#"s("bd").gain(Infinity)"#, "gain must be a finite number"),
         (
             r#"n("0 1 2 3").scale("C:major", "C:minr")"#,
-            "dropped some notes",
+            "the rest plays",
         ),
         (
             r#"note("c3").room(0.5).roomsize(20)"#,
