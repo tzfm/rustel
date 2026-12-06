@@ -900,7 +900,7 @@ fn run_command(
             }
             let begin = parse_fraction(&begin)?;
             let end = parse_fraction(&end)?;
-            let report = session.query_report(begin, end)?;
+            let report = session.played_query_report(begin, end)?;
             #[cfg(feature = "hydra")]
             if session
                 .take_pending_hydra()

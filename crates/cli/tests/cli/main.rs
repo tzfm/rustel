@@ -1059,6 +1059,21 @@ fn query_emits_parseable_json_for_the_documented_shape() {
     assert!(json.get("query_threw").is_none(), "{out}");
 }
 
+/// Query shows the speed the render plays: `loopAt` fits the sample at the
+/// score's tempo.
+#[test]
+fn query_fits_loop_at_to_the_score_tempo() {
+    let out = ok_stdout(&[
+        "query",
+        "--json",
+        "-e",
+        "setcpm(21)\n$: s(\"bd\").loopAt(2)",
+    ]);
+    let json: serde_json::Value = serde_json::from_str(&out).expect("query JSON");
+    let speed = json["haps"][0]["value"]["speed"].as_f64().expect("speed");
+    assert!((speed - 0.175).abs() < 1e-9, "{out}");
+}
+
 /// A thrown query prints its report and returns a failed exit status.
 #[test]
 fn a_query_whose_pattern_threw_fails_the_exit_status() {

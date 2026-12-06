@@ -874,6 +874,7 @@ fn a_cancellable_pure_query_uses_and_restores_its_hap_budget() {
         0,
         Fraction::ZERO,
         Fraction::ONE,
+        &[],
         Duration::from_secs(1),
         8,
         &cancellation,

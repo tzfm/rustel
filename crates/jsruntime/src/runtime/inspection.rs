@@ -29,10 +29,8 @@ impl JsRuntime {
         controls: &[(&str, f64)],
     ) -> Result<Vec<Hap>, String> {
         let _settings = self.core_settings.bind();
-        self.with_legacy_query_turn(|| {
-            self.query_with_controls_inner(slot, index, begin, end, controls)
-        })
-        .map_err(|error| error.to_string())
+        self.with_legacy_query_turn(|| self.query_inner(slot, index, begin, end, controls))
+            .map_err(|error| error.to_string())
     }
 
     /// Query with scheduler controls under one typed, cancellable synchronous
@@ -54,68 +52,8 @@ impl JsRuntime {
     ) -> Result<Vec<Hap>, QueryError> {
         let _settings = self.core_settings.bind();
         self.with_bounded_query_turn(budget, cancellation, true, || {
-            self.query_with_controls_inner(slot, index, begin, end, controls)
+            self.query_inner(slot, index, begin, end, controls)
         })
-    }
-
-    pub(super) fn query_with_controls_inner(
-        &self,
-        slot: Slot,
-        index: usize,
-        begin: Fraction,
-        end: Fraction,
-        controls: &[(&str, f64)],
-    ) -> Result<Vec<Hap>, QueryError> {
-        self.sync_host_voicing_default()?;
-        let mut state = State::new(rustel_core::TimeSpan::new(begin, end));
-        for (k, v) in controls {
-            state.controls.push(((*k).to_string(), Value::F64(*v)));
-        }
-        let answer = |pattern: &Pattern| {
-            rustel_core::with_callback_host(self, || {
-                // Preserve the queryArc error boundary, then order the
-                // returned haps without discarding wholeless signals across
-                // cycles.
-                let haps = pattern
-                    .try_query_state_with_budget(&state, self.hap_budget.get())
-                    .map_err(QueryError::Limit)?;
-                Ok(rustel_core::sort_haps_for_query(haps))
-            })
-        };
-        if matches!(slot, Slot::Active) {
-            // A graph of the native tier reaches no callback of a script,
-            // so no wrapper owns its query.
-            let held = self.native_active.borrow().clone();
-            if let Some(pattern) = held {
-                return answer(&pattern);
-            }
-        }
-        let (pattern, native_active) = with_ctx(self, |ctx| -> Result<_, String> {
-            if matches!(slot, Slot::Active) {
-                let value: rquickjs::Value = host_active(&ctx)
-                    .map_err(|error| error.to_string())?
-                    .get(0)
-                    .map_err(|error| error.to_string())?;
-                if let Ok(wrapper) = rquickjs::Class::<NativePatternWrapper>::from_value(&value) {
-                    let pattern = wrapper.borrow().pattern.clone();
-                    return Ok((pattern, true));
-                }
-            }
-            let wrapper = Self::wrapper_at(&ctx, slot, index)?;
-            let pattern = wrapper.borrow().pattern.clone();
-            Ok((pattern, false))
-        })
-        .map_err(QueryError::Message)?;
-        let _scope = if native_active {
-            QueryScope::push_active_native(self)
-        } else {
-            QueryScope::push(self, slot, index)
-        }
-        .map_err(QueryError::Message)?;
-        // Query-scoped bridge frame: see `query`.
-        let frame = BridgeFrame::new(Rc::clone(self.callback_ids()));
-        let _bridge = BridgeScope::push(&frame);
-        answer(&pattern)
     }
 
     /// Depth of the query stack - 0 when nothing is being queried.
