@@ -2015,9 +2015,11 @@ impl LiveFileProducer {
                     return Err(outcome);
                 }
             }
+            // The refusal that latched this was reported when it happened.
+            // Each later turn says only what the player can do about it.
             if self.generation_needs_prefill && self.prefill_candidate_committed {
                 return Err(RuntimeError::Message(
-                    "live generation prefill remains unpublished after a non-transactional scheduling or scalar-audio conversion failure; save a new score identity or restart the producer to retry".into(),
+                    "the new score could not be played - change it and update again".into(),
                 ));
             }
 

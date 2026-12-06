@@ -270,7 +270,7 @@ fn a_forced_unknown_sound_never_stops_the_set() {
     assert!(
         !errors
             .iter()
-            .any(|message| message.contains("remains unpublished")),
+            .any(|message| message.contains("change it and update again")),
         "the producer latched: {errors:?}"
     );
     assert!(
