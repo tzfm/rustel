@@ -511,8 +511,8 @@ pub fn bite<P: PatOps>(pat: &P, npat: &P, ipat: &P) -> P {
         ) else {
             return P::pat_silence();
         };
-        if n == Fraction::ZERO {
-            return P::pat_silence();
+        if n <= Fraction::ZERO {
+            return P::pat_query_error("bite needs a slice count above 0".into());
         }
         let window = || {
             let a = i.checked_div(n)?.checked_rem(Fraction::ONE)?;
@@ -651,9 +651,16 @@ pub fn when<P: PatOps>(pat: &P, on: bool, f: Option<&FunctionRef>) -> P {
     if on { call(pat, f) } else { pat.clone() }
 }
 
-/// Applies `f` to the pattern.
-pub fn apply<P: PatOps>(pat: &P, f: Option<&FunctionRef>) -> P {
-    call(pat, f)
+/// Applies `f` to the pattern. A value that is not a function is refused,
+/// named by the `operation` the score called: the pattern unchanged would
+/// hide the wrong argument.
+pub fn apply<P: PatOps>(pat: &P, f: Option<&FunctionRef>, operation: &str) -> P {
+    match f {
+        Some(f) => pat.apply_fn(f),
+        None => {
+            P::pat_query_error(format!("{operation} takes a function, as x => x.fast(2)").into())
+        }
+    }
 }
 
 /// Applies `f` `n` times.
@@ -666,6 +673,11 @@ pub fn apply_n<P: PatOps>(pat: &P, n: i64, f: Option<&FunctionRef>) -> P {
     if let Some(refused) = refuse_oversized_parts("applyN", n.max(0) as u64) {
         return refused;
     }
+    if f.is_none() {
+        return P::pat_query_error(
+            "applyN takes a count and a function, as .applyN(2, x => x.fast(2))".into(),
+        );
+    }
     let mut out = pat.clone();
     for _ in 0..n.max(0) {
         out = call_owned(out, f);
@@ -676,7 +688,7 @@ pub fn apply_n<P: PatOps>(pat: &P, n: i64, f: Option<&FunctionRef>) -> P {
 /// Applies `f` on the last of every `n` cycles.
 pub fn last_of<P: PatOps>(pat: &P, n: i64, f: Option<&FunctionRef>) -> P {
     if n < 1 {
-        return P::pat_silence();
+        return count_below_one("lastOf");
     }
     if let Some(refused) = refuse_oversized_parts("lastOf", n as u64) {
         return refused;
@@ -698,7 +710,7 @@ pub fn last_of_with(
     f: impl FnOnce(Pattern) -> Option<Pattern>,
 ) -> Option<Pattern> {
     if n < 1 {
-        return Some(Pattern::pat_silence());
+        return Some(count_below_one("lastOf"));
     }
     if let Some(refused) = refuse_oversized_parts("lastOf", n as u64) {
         return Some(refused);
@@ -721,7 +733,7 @@ pub fn first_of_with(
     f: impl FnOnce(Pattern) -> Option<Pattern>,
 ) -> Option<Pattern> {
     if n < 1 {
-        return Some(Pattern::pat_silence());
+        return Some(count_below_one("firstOf (every)"));
     }
     if let Some(refused) = refuse_oversized_parts("firstOf", n as u64) {
         return Some(refused);
@@ -739,7 +751,7 @@ pub fn first_of_with(
 /// Applies `f` on the first of every `n` cycles.
 pub fn first_of<P: PatOps>(pat: &P, n: i64, f: Option<&FunctionRef>) -> P {
     if n < 1 {
-        return P::pat_silence();
+        return count_below_one("firstOf (every)");
     }
     if let Some(refused) = refuse_oversized_parts("firstOf", n as u64) {
         return refused;
@@ -895,6 +907,11 @@ pub const MAX_ECHO_COPIES: u64 = 16_384;
 /// (`RangeError: Invalid array length`), so refusing is compatible behaviour,
 /// not a native-only restriction.
 pub const MAX_ITER_PARTS: u64 = 16_384;
+
+/// The refusal for a count below 1. Silence would hide the wrong count.
+fn count_below_one<P: PatOps>(operation: &str) -> P {
+    P::pat_query_error(format!("{operation} needs a count of 1 or more").into())
+}
 
 /// Guard for combinators that materialise one pattern per part from a
 /// caller-supplied count. Returns the refusal when `parts` is above
@@ -1294,12 +1311,6 @@ pub fn filter_when_callback<P: PatOps>(pat: &P, function: Option<&FunctionRef>) 
 /// The boolean selection is an inner join, which is why the transformed and
 /// plain branches interleave per chunk rather than per cycle.
 pub fn chunk<P: PatOps>(pat: &P, n: i64, f: Option<&FunctionRef>, back: bool, fast: bool) -> P {
-    if n < 1 {
-        return P::pat_silence();
-    }
-    // Refuse before `binary` is sized from `n`. `iter` guards itself too, but
-    // this vector is built first, so the abort happened here before `iter` was
-    // ever reached.
     let operation = if fast {
         "fastchunk"
     } else if back {
@@ -1307,6 +1318,12 @@ pub fn chunk<P: PatOps>(pat: &P, n: i64, f: Option<&FunctionRef>, back: bool, fa
     } else {
         "chunk"
     };
+    if n < 1 {
+        return count_below_one(operation);
+    }
+    // Refuse before `binary` is sized from `n`. `iter` guards itself too, but
+    // this vector is built first, so the abort happened here before `iter` was
+    // ever reached.
     if let Some(refused) = refuse_oversized_parts(operation, n as u64) {
         return refused;
     }

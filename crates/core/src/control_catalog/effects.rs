@@ -192,7 +192,7 @@ pub(super) const DISTORT: ControlRow = ControlRow {
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
             ReferenceParam {
                 name: "type",
@@ -224,7 +224,7 @@ pub(super) const DISTORTVOL: ControlRow = ControlRow {
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
         ],
         examples: &[
@@ -254,7 +254,7 @@ pub(super) const DIODE: ControlRow = ControlRow {
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
         ],
         examples: &["s(\"sawtooth\").diode(2)"],

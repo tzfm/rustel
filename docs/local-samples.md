@@ -127,7 +127,8 @@ my-samples/
 ```
 
 The parent folder names the bank. Files sort by filename, so `kick:1` is
-`k1.wav`. Scans use `.wav`, `.mp3`, and `.ogg`; hidden folders are skipped.
+`k1.wav`. Scans use `.wav`, `.mp3`, `.ogg`, `.oga`, and the sound of `.mp4`,
+`.m4v`, `.mov`, `.mkv` and `.webm` video files. Hidden folders are skipped.
 Local files stay on disk and are not copied to the remote cache.
 
 ## A score that uses a local sample server
@@ -153,7 +154,8 @@ Use `samples('http://localhost:5432')` in the browser. The default listener is
 `127.0.0.1:5432`. `--port` changes the port. `--host 0.0.0.0` exposes it to
 other machines.
 
-Only WAV, MP3, and OGG files are served. The default browser grant is exactly
+Only the file types a scan uses are served: WAV, MP3, OGG, and the video
+types above. The default browser grant is exactly
 `https://strudel.cc`. `--allow-origin` replaces that default; repeat it for
 each required origin:
 

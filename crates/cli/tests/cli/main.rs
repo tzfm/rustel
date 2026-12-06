@@ -6570,6 +6570,22 @@ fn check_finds_what_only_the_query_refuses() {
     for (score, said) in [
         (r#"s("bd").euclid(3, 100000000)"#, "above the native limit"),
         (
+            r#"s("bd").fast(1e40)"#,
+            "outside the native checked i128 range",
+        ),
+        (r#"s("bd").fastGap(0)"#, "fastGap needs a factor above 0"),
+        (r#"s("bd").apply(42)"#, "apply takes a function"),
+        (
+            r#"s("bd").every(0, x => x.fast(2))"#,
+            "needs a count of 1 or more",
+        ),
+        (
+            r#"n("0 1").bite(-4, 0)"#,
+            "bite needs a slice count above 0",
+        ),
+        (r#"s("bd").fastGap(-1)"#, "fastGap needs a factor above 0"),
+        (r#"s("bd").always(42)"#, "always takes a function"),
+        (
             r#"note("c3 g3").K(sine(sFreq).mul(0.15).out(16))"#,
             "output channel from 0 to 15",
         ),

@@ -75,6 +75,9 @@ impl StudioEngine {
         audio: Option<&rustel_runtime::ui_analysis::UiAudioAnalysisFrame>,
     ) -> Option<StudioDiagnostic> {
         let mut note = None;
+        // Each slot that comes up says so: one line per turn would hide all
+        // but the first.
+        let mut inputs = Vec::new();
         let mut trouble = Vec::new();
         let mut failure = |message: String| {
             if !trouble.contains(&message) {
@@ -130,7 +133,7 @@ impl StudioEngine {
                     if failed {
                         failure(message);
                     } else {
-                        note.get_or_insert(message);
+                        inputs.push(message);
                     }
                 }
                 _ => {}
@@ -173,6 +176,12 @@ impl StudioEngine {
         }
         for message in trouble {
             queue_diagnostic(&mut self.pending_diagnostics, hydra_diagnostic(message));
+        }
+        for message in inputs {
+            queue_diagnostic(
+                &mut self.pending_diagnostics,
+                StudioDiagnostic::info("hydra", message),
+            );
         }
         settle_camera_alert(&mut self.pending_diagnostics, &hydra.input_policy());
         note.map(|message| StudioDiagnostic::info("hydra", message))

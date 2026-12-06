@@ -1566,8 +1566,9 @@ struct SampleAccessArgs {
     )]
     sources: Vec<String>,
     /// Do not allow the built-in sources (raw.githubusercontent.com,
-    /// strudel.b-cdn.net, shabda.ndre.gr and cdn.freesound.org). Scores
-    /// then load only from the sources given above.
+    /// strudel.b-cdn.net, shabda.ndre.gr and cdn.freesound.org) for what a
+    /// score asks for. Scores then load only from the sources given above.
+    /// The default banks still load.
     #[arg(long = "strict-sample-origins", help_heading = "Sample access")]
     strict_origins: bool,
     /// Permit samples('local:...') beneath this directory.
@@ -2635,7 +2636,12 @@ fn run_command(
                 });
             }
             let failures = sample_import_failures(&source, &mut session);
-            check.diagnostics.extend(failures.placed);
+            // The lint may have placed the same finding already.
+            for failure in failures.placed {
+                if !check.diagnostics.contains(&failure) {
+                    check.diagnostics.push(failure);
+                }
+            }
             if !failures.unplaced.is_empty() {
                 check
                     .eval_error

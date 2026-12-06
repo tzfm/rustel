@@ -162,7 +162,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
         ],
         examples: &[],
@@ -442,7 +442,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
         ],
         examples: &[],
@@ -624,7 +624,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
         ],
         examples: &[],
@@ -676,7 +676,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
         ],
         examples: &[],
@@ -892,7 +892,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
         ],
         examples: &[],
@@ -967,7 +967,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
         ],
         examples: &[],
@@ -2477,7 +2477,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
         ],
         examples: &[],
@@ -2538,7 +2538,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
             ReferenceParam {
                 name: "volume",
                 r#type: "number | Pattern",
-                description: "linear postgain of the distortion",
+                description: "linear postgain of the distortion, clamped to 0.001..1",
             },
         ],
         examples: &[],

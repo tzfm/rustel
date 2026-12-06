@@ -5,7 +5,7 @@ use rustel_core::reference::{ReferenceEntry, ReferenceParam};
 pub(crate) const BIND_FUNC: &[ReferenceParam] = &[ReferenceParam {
     name: "func",
     r#type: "Function",
-    description: "receives each value, returns a value or a pattern.",
+    description: "receives each value and returns a pattern. Wrap a value in pure().",
 }];
 
 /// Compatibility methods that leave the pattern unchanged.

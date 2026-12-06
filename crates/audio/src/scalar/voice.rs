@@ -488,7 +488,7 @@ pub(super) fn fm_advance(
                     let crate::backend::FmWave::Noise(kind) = op.waveform else {
                         unreachable!("only a noise shape has no oscillator")
                     };
-                    noise[slot].next(kind, 0.0)
+                    noise[slot].next(kind, FM_NOISE_DENSITY)
                 }
             };
         }
@@ -514,6 +514,10 @@ pub(super) fn fm_advance(
         }
     }
 }
+
+/// The density an FM operator draws its noise with. Only crackle reads it:
+/// at 0 a crackle operator never fires.
+const FM_NOISE_DENSITY: f32 = 2.0;
 
 impl NoiseGen {
     /// Buffer length is `2 * sampleRate`, and the seed is fixed so renders
@@ -1980,7 +1984,7 @@ impl ScalarBackend {
                     let crate::backend::FmWave::Noise(kind) = op.waveform else {
                         unreachable!("only a noise shape has no oscillator")
                     };
-                    noise[slot].next(kind, 0.0)
+                    noise[slot].next(kind, FM_NOISE_DENSITY)
                 }
             };
             signal[slot + 1] = shape * depth_env(op.env, op.env_exponential);

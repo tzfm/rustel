@@ -201,8 +201,9 @@ Use a musical pattern to change a shader value:
 osc(20, 0.05, H("<3 4 5 6>")).kaleid(H(sine.range(2, 8))).out()
 ```
 
-`H` accepts patterns the native engine can query, including signals and
-sliders. Patterns containing JavaScript callbacks are refused. One program
+`H` accepts patterns the native engine can query, including signals.
+Patterns containing JavaScript callbacks are refused. A slider is one of
+them: write a number or a signal in `H` instead. One program
 can use at most 64 signals.
 
 ## `feedStrudel` in a terminal
@@ -220,8 +221,8 @@ other characters contribute their background colour.
 
 Settings has three controls, each from 0-100%:
 
-- **visuals opacity**, default 55: picture strength. Zero hides all visuals.
-- **editor opacity**, default 25: code background. Higher hides more picture.
+- **visuals opacity**, default 50: picture strength. Zero hides all visuals.
+- **editor opacity**, default 50: code background. Higher hides more picture.
 - **ui opacity**, default 50: panels and other interface backgrounds.
 
 Selections keep a contrast limit for readable text. A
