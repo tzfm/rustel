@@ -1919,17 +1919,33 @@ pub fn pace<P: PatOps>(pat: &P, target: Fraction) -> P {
 /// Concatenates patterns with explicit weights; no step metadata, unlike
 /// [`stepcat`]. Zero total weight is silence.
 pub fn time_cat<P: PatOps>(items: &[(Fraction, P)]) -> P {
-    let total = items
-        .iter()
-        .fold(Fraction::ZERO, |acc, (weight, _)| acc.add(*weight));
+    let mut total = Fraction::ZERO;
+    for (weight, _) in items {
+        let Some(next) = total.checked_add(*weight) else {
+            return P::pat_query_limit(crate::QueryLimit::NativeFraction {
+                operation: "timeCat",
+            });
+        };
+        total = next;
+    }
     if total == Fraction::ZERO {
         return P::pat_silence();
     }
     let mut begin = Fraction::ZERO;
     let mut pats = Vec::with_capacity(items.len());
     for (weight, pat) in items {
-        let end = begin.add(*weight);
-        pats.push(pat.compress(begin.div(total), end.div(total)));
+        let Some(end) = begin.checked_add(*weight) else {
+            return P::pat_query_limit(crate::QueryLimit::NativeFraction {
+                operation: "timeCat",
+            });
+        };
+        let (Some(start_f), Some(end_f)) = (begin.checked_div(total), end.checked_div(total))
+        else {
+            return P::pat_query_limit(crate::QueryLimit::NativeFraction {
+                operation: "timeCat",
+            });
+        };
+        pats.push(pat.compress(start_f, end_f));
         begin = end;
     }
     P::pat_stack(pats)

@@ -12,6 +12,7 @@ use crate::RuntimeError;
 /// Output of a native non-JavaScript language evaluation.
 pub(crate) struct NativeLanguageScore {
     pub(crate) pattern: Pattern,
+    pub(crate) has_pattern: bool,
     pub(crate) cps: Option<f64>,
 }
 
@@ -38,6 +39,7 @@ pub(crate) fn evaluate(
             rustel_supercollider::compile(source)
                 .map(|compiled| NativeLanguageScore {
                     pattern: compiled.pattern,
+                    has_pattern: compiled.has_pattern,
                     cps: compiled.cps,
                 })
                 .map_err(|err| RuntimeError::Js(err.message)),

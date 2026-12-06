@@ -129,6 +129,8 @@ impl Parser {
         res
     }
 
+    const MAX_BINARY_CHAIN: usize = 256;
+
     fn parse_assign(&mut self) -> Result<Expr, Diagnostic> {
         let left = self.parse_comparison()?;
         if matches!(self.peek().kind, TokenKind::Assign) {
@@ -142,8 +144,11 @@ impl Parser {
                     });
                 }
             };
-            self.advance();
-            let value = self.parse_assign()?;
+            let op_start = self.advance().span.start;
+            self.enter(op_start)?;
+            let value = self.parse_assign();
+            self.leave();
+            let value = value?;
             let span = Span {
                 start: left.span.start,
                 end: value.span.end,
@@ -161,6 +166,7 @@ impl Parser {
 
     fn parse_comparison(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_range()?;
+        let mut chain = 0usize;
         loop {
             let op = match self.peek().kind {
                 TokenKind::Compose => BinOp::Compose,
@@ -172,6 +178,13 @@ impl Parser {
                 TokenKind::Ge => BinOp::Ge,
                 _ => break,
             };
+            chain += 1;
+            if chain > Self::MAX_BINARY_CHAIN {
+                return Err(Diagnostic {
+                    message: "supercollider: expression chain too long".to_owned(),
+                    offset: Some(self.peek().span.start),
+                });
+            }
             self.advance();
             let right = self.parse_range()?;
             let span = Span {
@@ -192,7 +205,15 @@ impl Parser {
 
     fn parse_range(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_additive()?;
+        let mut chain = 0usize;
         while matches!(self.peek().kind, TokenKind::DotDot) {
+            chain += 1;
+            if chain > Self::MAX_BINARY_CHAIN {
+                return Err(Diagnostic {
+                    message: "supercollider: expression chain too long".to_owned(),
+                    offset: Some(self.peek().span.start),
+                });
+            }
             self.advance();
             let right = self.parse_additive()?;
             let span = Span {
@@ -213,12 +234,20 @@ impl Parser {
 
     fn parse_additive(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_multiplicative()?;
+        let mut chain = 0usize;
         loop {
             let op = match self.peek().kind {
                 TokenKind::Plus => BinOp::Add,
                 TokenKind::Minus => BinOp::Sub,
                 _ => break,
             };
+            chain += 1;
+            if chain > Self::MAX_BINARY_CHAIN {
+                return Err(Diagnostic {
+                    message: "supercollider: expression chain too long".to_owned(),
+                    offset: Some(self.peek().span.start),
+                });
+            }
             self.advance();
             let right = self.parse_multiplicative()?;
             let span = Span {
@@ -239,6 +268,7 @@ impl Parser {
 
     fn parse_multiplicative(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_dup()?;
+        let mut chain = 0usize;
         loop {
             let op = match self.peek().kind {
                 TokenKind::Star => BinOp::Mul,
@@ -247,6 +277,13 @@ impl Parser {
                 TokenKind::Pow => BinOp::Pow,
                 _ => break,
             };
+            chain += 1;
+            if chain > Self::MAX_BINARY_CHAIN {
+                return Err(Diagnostic {
+                    message: "supercollider: expression chain too long".to_owned(),
+                    offset: Some(self.peek().span.start),
+                });
+            }
             self.advance();
             let right = self.parse_dup()?;
             let span = Span {
@@ -267,7 +304,15 @@ impl Parser {
 
     fn parse_dup(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_unary()?;
+        let mut chain = 0usize;
         while matches!(self.peek().kind, TokenKind::Bang) {
+            chain += 1;
+            if chain > Self::MAX_BINARY_CHAIN {
+                return Err(Diagnostic {
+                    message: "supercollider: expression chain too long".to_owned(),
+                    offset: Some(self.peek().span.start),
+                });
+            }
             self.advance();
             let right = self.parse_unary()?;
             let span = Span {
@@ -291,7 +336,10 @@ impl Parser {
             && !matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::Number(_)))
         {
             let start = self.advance().span.start;
-            let inner = self.parse_unary()?;
+            self.enter(start)?;
+            let inner = self.parse_unary();
+            self.leave();
+            let inner = inner?;
             let span = Span {
                 start,
                 end: inner.span.end,
@@ -306,7 +354,10 @@ impl Parser {
         }
         if matches!(self.peek().kind, TokenKind::Star) {
             let start = self.advance().span.start;
-            let inner = self.parse_unary()?;
+            self.enter(start)?;
+            let inner = self.parse_unary();
+            self.leave();
+            let inner = inner?;
             let span = Span {
                 start,
                 end: inner.span.end,
@@ -773,5 +824,17 @@ Ppar([
             let ctx = &src[off.saturating_sub(20)..(off + 40).min(src.len())];
             panic!("parse failed at {off}: {} near {ctx:?}", err.message);
         }
+    }
+
+    #[test]
+    fn rejects_deep_assignment_unary_and_binary_chains() {
+        let assigns = format!("{}1", "a=".repeat(200));
+        assert!(parse(&assigns).is_err());
+        let unaries = format!("{}a", "-".repeat(200));
+        assert!(parse(&unaries).is_err());
+        let splats = format!("{}a", "*".repeat(200));
+        assert!(parse(&splats).is_err());
+        let adds = format!("{}1", "1+".repeat(300));
+        assert!(parse(&adds).is_err());
     }
 }

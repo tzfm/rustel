@@ -729,6 +729,9 @@ impl Session {
         }
         if let Some(native_result) = crate::native_language::evaluate(source, language) {
             let native = native_result?;
+            if !native.has_pattern && no_pattern == NoPatternPolicy::Reject {
+                return Err(RuntimeError::NoPattern);
+            }
             #[cfg(feature = "hydra")]
             {
                 self.staged_hydra = PendingHydra::Clear;
@@ -4661,5 +4664,20 @@ endin`";
                 "the orchestra of the seed was dropped for {source:?} ({language:?})"
             );
         }
+    }
+
+    #[cfg(feature = "supercollider")]
+    #[test]
+    fn supercollider_without_play_is_rejected_by_playable_evaluation() {
+        let mut session = Session::new().expect("session");
+        let cancelled = AtomicBool::new(false);
+        let err = session
+            .evaluate_playable_cancellable(
+                "SynthDef(\\a, { SinOsc.ar(220) }).add;",
+                Language::SuperCollider,
+                &cancelled,
+            )
+            .expect_err("pattern-less .scd should fail playable evaluation");
+        assert!(matches!(err, RuntimeError::NoPattern), "got {err:?}");
     }
 }
