@@ -1477,12 +1477,11 @@ impl Session {
     }
 
     /// A score recovered from a failed evaluation draws nothing of its
-    /// own: close the picture, unless the evaluation already recorded one.
+    /// own: close the picture. A failed evaluation records none, so what is
+    /// staged here is left from an earlier score and must not draw.
     #[cfg(feature = "hydra")]
     pub(crate) fn stage_hydra_close_when_unstaged(&mut self) {
-        if matches!(self.staged_hydra, PendingHydra::None) {
-            self.staged_hydra = PendingHydra::Clear;
-        }
+        self.staged_hydra = PendingHydra::Clear;
     }
 
     /// The visuals program a committed score installed, if there is a new one.
