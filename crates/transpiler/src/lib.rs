@@ -3360,6 +3360,19 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
         mut diagnostics,
         map: mini_map,
     } = rewrite_mini_literals(source, options, &regexes, &ordinary_strings);
+    // An object is not graph code: printed as a statement it is a block, and
+    // the graph has no output, so it would play silence with no word.
+    diagnostics.extend(
+        kabelsalat
+            .iter()
+            .filter(|call| call.graph().is_some_and(opens_an_object))
+            .map(|call| ParseDiagnostic {
+                message:
+                    "K() takes graph code, not an object: chain it, as in K(sine(sFreq).out())"
+                        .into(),
+                offset: Some(call.name),
+            }),
+    );
     // The splices run while their sites are one map from the source, before
     // `rewrite_kabelsalat` moves them.
     let mut splices = widget_splices(&mini, &mini_map, &widgets, &sites);
@@ -4000,6 +4013,23 @@ fn rewrite_kabelsalat(source: &str, regexes_are_present: bool) -> String {
     }
     output.push_str(&source[cursor..]);
     output
+}
+
+/// Whether a K() graph is an object literal, past comments and parentheses.
+fn opens_an_object(graph: &str) -> bool {
+    let mut rest = graph;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("//") {
+            rest = after.split_once('\n').map_or("", |(_, next)| next);
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, next)| next);
+        } else if let Some(after) = rest.strip_prefix('(') {
+            rest = after;
+        } else {
+            return rest.starts_with('{');
+        }
+    }
 }
 
 /// Calls lifted into worklet inputs, paired with their pattern expressions.
@@ -7112,6 +7142,30 @@ mod tests {
             transpile("foo.K(osc(2), .5)", &simple).output,
             "foo.worklet('osc(2)', 0.5);"
         );
+    }
+
+    #[test]
+    fn an_object_in_kabelsalat_is_refused() {
+        for source in [
+            "note('c3').K({out: sine(sFreq)})",
+            "K( { a: 1, b: 2 } )",
+            "K(/* graph */ ({ out: sine(sFreq) }))",
+        ] {
+            let result = transpile(source, &TranspileOptions::default());
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.message.contains("not an object")),
+                "{source}: {:?}",
+                result.diagnostics
+            );
+        }
+        let chained = transpile(
+            "note('c3').K(sine(sFreq).out())",
+            &TranspileOptions::default(),
+        );
+        assert!(chained.diagnostics.is_empty(), "{:?}", chained.diagnostics);
     }
 
     #[test]
