@@ -177,6 +177,37 @@ fn frequency<'js>(ctx: &Ctx<'js>, object: &rquickjs::Object<'js>) -> rquickjs::R
     ))
 }
 
+/// Whether `input` is an argument of a `delay` call in the graph template
+/// `source`, in the chained form `x.delay(input, 0.1)` or the call form
+/// `delay(x, input, 0.1)`.
+fn is_delay_argument(source: &str, input: &str) -> bool {
+    let bytes = source.as_bytes();
+    source.match_indices("delay(").any(|(at, call)| {
+        let named = at == 0
+            || !matches!(bytes[at - 1], b'_' | b'$' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9');
+        let mut depth = 0usize;
+        let mut start = at + call.len();
+        for (offset, byte) in source[start..].bytes().enumerate() {
+            let here = at + call.len() + offset;
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth > 0 => depth -= 1,
+                b',' | b')' if depth == 0 => {
+                    if source[start..here].trim() == input {
+                        return named;
+                    }
+                    if byte == b')' {
+                        return false;
+                    }
+                    start = here + 1;
+                }
+                _ => {}
+            }
+        }
+        false
+    })
+}
+
 fn compile_stage<'js>(
     ctx: &Ctx<'js>,
     value: rquickjs::Value<'js>,
@@ -199,16 +230,23 @@ fn compile_stage<'js>(
                 "KabelSalat pattern inputs exceed 1024 values",
             ));
         }
-        for value in array.iter::<rquickjs::Value>() {
+        for (index, value) in array.iter::<rquickjs::Value>().enumerate() {
             let value = value?;
             let number = rquickjs::Coerced::<f64>::from_js(ctx, value.clone())?.0;
-            // A word where a number belongs is most often a persistent delay
-            // ID, which K() does not have: name it rather than a bare NaN.
+            // A word where a number belongs: name it rather than a bare NaN.
+            // In a delay it is most often a persistent delay ID, which K()
+            // does not have. Elsewhere it most often came from a
+            // double-quoted string.
             if let Some(text) = value.as_string().filter(|_| !number.is_finite()) {
+                let hint = if is_delay_argument(&source, &format!("pat[{index}]")) {
+                    "K() has no persistent delay IDs, use delay(input, seconds)"
+                } else {
+                    "a double-quoted string in K() is a mini pattern of numbers"
+                };
                 return Err(rquickjs::Exception::throw_type(
                     ctx,
                     &format!(
-                        "KabelSalat input {:?} is not a number; K() has no persistent delay IDs, use delay(input, seconds)",
+                        "KabelSalat input {:?} is not a number; {hint}",
                         text.to_string()?
                     ),
                 ));

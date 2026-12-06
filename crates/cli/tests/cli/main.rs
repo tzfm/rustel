@@ -5190,21 +5190,37 @@ fn an_over_applied_function_names_the_inputs_it_takes() {
     assert!(!said.contains("hap_func"), "{said}");
 }
 
-/// A word where K() wants a number is named, with the delay form K() has.
+/// A word where K() wants a number is named: in a delay, with the delay
+/// form K() has, and elsewhere as a double-quoted string.
 #[test]
 fn a_word_in_a_kabelsalat_graph_is_named() {
-    let out = run(&[
-        "check",
-        "-e",
-        r#"note("c3").s("sine").K(sine(sFreq).mul(0.2).delay("d1", 0.1).out())"#,
-    ]);
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(!out.status.success(), "{said}");
-    assert!(
-        said.contains(r#"KabelSalat input "d1" is not a number"#),
-        "{said}"
-    );
-    assert!(said.contains("use delay(input, seconds)"), "{said}");
+    for (graph, word, hint) in [
+        (
+            r#"sine(sFreq).mul(0.2).delay("d1", 0.1).out()"#,
+            "d1",
+            "use delay(input, seconds)",
+        ),
+        (
+            r#"delay(sine(sFreq), "d1", 0.1).out()"#,
+            "d1",
+            "use delay(input, seconds)",
+        ),
+        (
+            r#"() => { const voice = module("voice", f => f.saw()); voice(n(sFreq)).out(); }"#,
+            "voice",
+            "a double-quoted string in K() is a mini pattern",
+        ),
+    ] {
+        let score = format!(r#"note("c3").s("sine").K({graph})"#);
+        let out = run(&["check", "-e", &score]);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{said}");
+        assert!(
+            said.contains(&format!(r#"KabelSalat input "{word}" is not a number"#)),
+            "{said}"
+        );
+        assert!(said.contains(hint), "{said}");
+    }
 }
 
 /// The line bash completions ask for is a line: a source of the file
