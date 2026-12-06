@@ -71,22 +71,26 @@ Use these alternatives if the terminal or operating system takes a shortcut.
 | New scene / duplicate | ^N / F3 |
 | Rename scene | ^R; Scene > Rename scene |
 | Close scene | ^W |
-| Record a take | ^⇧R or Shift+F11 |
+| Record a take | ^⇧R; Shift+F11 |
 | Record an input sample | ^H |
 | Log | F9; Shift+F9 docks it, Ctrl+F9 where the terminal keeps it |
 | Mixer | F4 |
-| Export | ^⇧X |
+| Export | ^⇧X; Shift+F12 |
 | Set panel | ^B |
-| Open a set | ^⇧O |
+| Open a set | ^⇧O; Shift+F6 |
 | Theme | ^T |
 | Settings | ^O |
-| Learn a pad / forget it | ^L / ^⇧L |
+| Learn a pad / forget it | ^L / ^⇧L; Shift+F8 forgets |
 | Values for the argument at the caret; the reference | ^F or Ctrl+Space |
 | Docs for the function at the caret | ^D |
 | Piano mode | F12 |
 | Split / close the split | ^E |
 | Focus the other pane | F10 or ^⇧E |
 | Quit | ^Q twice |
+
+A legacy terminal, such as tmux without extended keys, cannot send Ctrl+Shift
+with a letter. There the key after the `;` takes its place, and ^⇧U becomes
+Shift+F7. The menus and Settings ▸ Keybinds show the key your terminal gets.
 
 Ctrl+Shift+Y opens a find bar for the score. It starts empty. Type a
 regular expression; the bar selects the first match as you type. Enter moves
@@ -397,8 +401,8 @@ cycles, four cycles, or eight cycles. It applies to updates and pad launches.
 Choose the setting before you launch the next scene.
 
 To start the score at cycle zero, use Ctrl+Shift+S or Shift+F5. To make this the
-scene default, enable Rewind on Play with Ctrl+Shift+U. The scene strip marks
-this setting with `⟲`.
+scene default, enable Rewind on Play with Ctrl+Shift+U, or Shift+F7 in a legacy
+terminal. The scene strip marks this setting with `⟲`.
 
 ### Auto evaluate
 
@@ -1361,9 +1365,9 @@ starts a new tape without interrupting the playing score.
 
 ### Takes
 
-Press Ctrl+Shift+R or Shift+F11 to record a take. Press it again to finish. A
-take is a 24-bit stereo WAV of the final master mix at the device sample rate.
-Studio saves it in the recordings folder. The default folder is
+Press Ctrl+Shift+R, or Shift+F11 in a legacy terminal, to record a take. Press
+it again to finish. A take is a 24-bit stereo WAV of the final master mix at
+the device sample rate. Studio saves it in the recordings folder. The default folder is
 `<rustel-config>/recordings/`. Use the **recordings folder** row in Settings
 to change it. With the default folder, a finished take also appears in the
 `recordings` bank.
@@ -1379,9 +1383,9 @@ at the same time.
 
 ## Export
 
-Press Ctrl+Shift+X to render the focused score offline. Export uses the text
-currently in the editor, including unsaved changes. The global and local
-prebakes run first, as they do before a score in play, so a name a setup
+Press Ctrl+Shift+X, or Shift+F12 in a legacy terminal, to render the focused
+score offline. Export uses the text currently in the editor, including unsaved
+changes. The global and local prebakes run first, as they do before a score in play, so a name a setup
 defines is there for the bounce. The bounce also uses the same samples as
 play: the folders and packs in Settings ▸ Samples, the audio in the set
 folder, and your bank renames. Live playback continues.
