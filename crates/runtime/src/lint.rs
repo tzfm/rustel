@@ -376,6 +376,7 @@ fn lint_with_scan(
     // only exist for strings that parsed, so they cannot be the signal.
     let mini_quotes = mini_string_offsets(&output.output);
     let code = code_only(source);
+    let helpers = helper_arguments(&code, known_names());
     for literal in string_literals(source) {
         if diagnostics.len() >= MAX_DIAGNOSTICS {
             break;
@@ -484,8 +485,12 @@ fn lint_with_scan(
         // and never one on another `$:`.
         let (banks, banked_opaquely) = literal_banks(source, &code, &literal);
         // A statement whose notes another instrument plays names that
-        // instrument's sounds, not this engine's: see `plays_elsewhere`.
-        let elsewhere = plays_elsewhere(&code, &literal);
+        // instrument's sounds, not this engine's: see `plays_elsewhere`. So
+        // may a pattern handed to a helper: see `helper_arguments`.
+        let elsewhere = plays_elsewhere(&code, &literal)
+            || helpers
+                .iter()
+                .any(|call| call.contains(&literal.content.start));
         let judge = |word: &str| -> Option<(Level, String)> {
             let head = word.split(':').next().unwrap_or(word);
             let numeric = head.parse::<f64>().is_ok();
@@ -1523,9 +1528,9 @@ use catalog::{
     replaced_engine_names, unknown_calls,
 };
 use extract::{
-    clamp_boundary, ignored_midi_options, is_plain_atom, literal_banks, literal_role,
-    mini_string_offsets, next_boundary, plays_elsewhere, plays_instead, push_word_diagnostics,
-    template_tag_before,
+    clamp_boundary, helper_arguments, ignored_midi_options, is_plain_atom, literal_banks,
+    literal_role, mini_string_offsets, next_boundary, plays_elsewhere, plays_instead,
+    push_word_diagnostics, template_tag_before,
 };
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};

@@ -450,6 +450,39 @@ pub(crate) fn plays_elsewhere(code: &str, literal: &Literal) -> bool {
         })
 }
 
+/// The argument lists of the calls to functions this engine does not
+/// define: a prebake's, an import's or the score's own. Such a helper
+/// decides where a pattern handed to it plays, so `ghost(s("supersquare"))`
+/// may send it to SuperDirt through an `.osc()` this text does not show.
+/// One pass over `code`, which has its comments and strings blanked.
+pub(crate) fn helper_arguments(code: &str, known: &HashSet<String>) -> Vec<std::ops::Range<usize>> {
+    const KEYWORDS: &[&str] = &["if", "for", "while", "switch", "catch", "return", "await"];
+    let is_helper = |name: &str| {
+        !known.contains(name)
+            && !KEYWORDS.contains(&name)
+            && !super::catalog::JAVASCRIPT_GLOBALS.contains(&name)
+            && !super::catalog::JAVASCRIPT_METHODS.contains(&name)
+            && !name.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
+    };
+    let mut open = Vec::new();
+    let mut helpers = Vec::new();
+    for (index, byte) in code.bytes().enumerate() {
+        match byte {
+            b'(' => open.push((
+                index,
+                scan::name_before(code, index).is_some_and(|name| is_helper(&code[name])),
+            )),
+            b')' => {
+                if let Some((from, true)) = open.pop() {
+                    helpers.push(from..index);
+                }
+            }
+            _ => {}
+        }
+    }
+    helpers
+}
+
 /// Every sound word the live code names, in the order written. A comment,
 /// a muted lane (a label starting or ending with `_`), a pattern whose notes
 /// another instrument plays (see [`plays_elsewhere`]) and a bank named by
