@@ -2340,16 +2340,3 @@ fn found_preset_at(score: &str, plugin: &str) -> Option<String> {
         .preset_at
         .map(|at| score[at].to_owned())
 }
-
-/// Each double-quoted string calls `m`, so a score variable of that name
-/// is named where it is declared, not only as a bare TypeError. A method
-/// whose name ends in `m`, as `room('0.5')`, is no such call.
-#[test]
-fn a_variable_named_m_is_named_at_its_declaration() {
-    let found = check("const m = 1\n$: s(\"bd\")");
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].level, Level::Note, "{found:?}");
-    assert!(found[0].message.contains("`m` is the name"), "{found:?}");
-    assert!(check("const m = 1\n$: s('bd')").is_empty());
-    assert!(check("const m = 1\n$: s('bd').room('0.5', 0)").is_empty());
-}

@@ -1020,7 +1020,9 @@ impl Session {
             }
             Err(rustel_jsruntime::QueryError::Policy(message)) => Err(RuntimeError::Js(message)),
             Err(rustel_jsruntime::QueryError::Limit(limit)) => Err(limit.into()),
-            Err(rustel_jsruntime::QueryError::Message(message)) => Err(RuntimeError::Js(message)),
+            Err(rustel_jsruntime::QueryError::Message(message)) => {
+                Err(RuntimeError::Js(name_a_shadowed_mini(source, message)))
+            }
         }
     }
 
@@ -2596,6 +2598,25 @@ fn mini_score(source: &str) -> Result<Pattern, rustel_mini::ParseError> {
     Ok(sound.pattern(&pattern))
 }
 
+/// `m` is the function that reads mini-notation. The transpiler turns each
+/// double-quoted string into a call to it, so `s("bd sd")` runs as
+/// `s(m('bd sd', 2))`, where 2 is where the string starts in the score. A
+/// score may define its own `m`, and the engine honors it. One that is not a
+/// function makes each of those strings fail with a bare "not a function",
+/// so the error names the clash.
+fn name_a_shadowed_mini(source: &str, message: String) -> String {
+    let shadowed = message.contains("not a function")
+        && source.contains('"')
+        && rustel_transpiler::setup_definitions(source)
+            .top_level_declarations
+            .iter()
+            .any(|declaration| declaration.name == "m");
+    if shadowed {
+        format!("the name m is reserved: {message}")
+    } else {
+        message
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

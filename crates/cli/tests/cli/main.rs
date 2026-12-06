@@ -5190,6 +5190,16 @@ fn an_over_applied_function_names_the_inputs_it_takes() {
     assert!(!said.contains("hap_func"), "{said}");
 }
 
+/// A score variable named `m` that breaks the double-quoted strings is
+/// named in the error.
+#[test]
+fn a_variable_named_m_is_named_in_the_error() {
+    let out = run(&["check", "-e", "const m = 1\n$: s(\"bd\")"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("the name m is reserved"), "{said}");
+}
+
 /// A word where K() wants a number is named: in a delay, with the delay
 /// form K() has, and elsewhere as a double-quoted string.
 #[test]

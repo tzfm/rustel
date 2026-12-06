@@ -179,7 +179,7 @@ impl NonFiniteControl {
 
 /// The control of `value` that stops its voice. A control other than the
 /// pitch that is not a finite number stops it, as a live update refuses it.
-/// `n` carries NaN for a rest. The pitch follows strudel.cc. An infinite
+/// `n` carries NaN for a rest. For the pitch, an infinite
 /// `freq` stops every voice, and a finite one other than 0 leaves `note`
 /// unread. An infinite `note` stops every voice. NaN is falsy to a synth,
 /// which takes its default, and reaches a sample's playback rate, which
@@ -465,7 +465,7 @@ mod tests {
         Value::Object(map)
     }
 
-    /// The pitch follows strudel.cc, for a synth and for a sample.
+    /// Which control stops a voice, for a synth and for a sample.
     #[test]
     fn the_control_that_stops_a_voice() {
         let nan = Value::F64(f64::NAN);

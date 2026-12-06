@@ -375,26 +375,6 @@ fn lint_with_scan(
     // way the engine will parse it. The transpiler's own per-word locations
     // only exist for strings that parsed, so they cannot be the signal.
     let mini_quotes = mini_string_offsets(&output.output);
-    // Each of those strings calls `m`, as on strudel.cc, so a variable of
-    // that name that is not a pattern function breaks every one of them
-    // with a bare "not a function". A note: `const m = mini` still plays.
-    if !mini_quotes.is_empty() {
-        let shadows = rustel_transpiler::setup_definitions(source)
-            .top_level_declarations
-            .into_iter()
-            .filter(|declaration| declaration.name == "m");
-        for declaration in shadows {
-            diagnostics.push(Diagnostic {
-                level: Level::Note,
-                message: "`m` is the name each double-quoted string calls: a variable named \
-                          m that is not a pattern function breaks them with \"not a function\", \
-                          so pick another name"
-                    .into(),
-                from: declaration.from.min(source.len()),
-                to: declaration.to.min(source.len()),
-            });
-        }
-    }
     let code = code_only(source);
     for literal in string_literals(source) {
         if diagnostics.len() >= MAX_DIAGNOSTICS {
