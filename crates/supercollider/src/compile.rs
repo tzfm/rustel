@@ -1,5 +1,15 @@
 //! Compiler from SuperCollider AST to `SynthDef` UGen graphs and native
 //! `rustel_core::Pattern` values (zero JavaScript, zero QuickJS).
+//!
+//! ```text
+//!  .scd source ──▶ Lexer ──▶ Parser (AST) ──▶ compile::compile()
+//!                                                ├──▶ SynthDef UGen graphs ──▶ KabelSalat DSP
+//!                                                └──▶ Pbind / .play lanes  ──▶ rustel_core::Pattern
+//! ```
+//!
+//! Compile-time evaluation is strictly bounded by `MAX_PLAYABLE_DEPTH`,
+//! `MAX_CLOSURE_CALL_DEPTH`, and `MAX_EVAL_VALUES` so hostile or cyclic scripts
+//! fail cleanly without runaway memory or recursion.
 
 use std::collections::HashMap;
 use std::sync::Arc;

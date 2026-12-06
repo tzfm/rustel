@@ -1702,6 +1702,52 @@ impl Deduper {
         canon
     }
 
+    fn dedup_dress_builtin(
+        builtins: &mut InternTable<Arc<dyn BuiltinEntries>>,
+        pooled_builtins: &PtrMap<Arc<dyn BuiltinEntries>>,
+        builtins_pre_deduped: bool,
+        entries: &Arc<dyn BuiltinEntries>,
+        known_data: bool,
+    ) -> Option<Arc<dyn BuiltinEntries>> {
+        if !pooled_builtins.is_empty() {
+            let ptr = Arc::as_ptr(entries) as *const () as usize;
+            if let Some(pooled) = pooled_builtins.get(ptr) {
+                return Some(Arc::clone(pooled));
+            }
+        }
+        if builtins_pre_deduped
+            && matches!(entries.as_slice(), Slice::Builtin(k, _) if k.len() >= 2 && k.len() <= MAX_BUILTIN_MAP_LEN)
+        {
+            return None;
+        }
+        if !known_data && !entries.as_slice().all_values_data() {
+            return None;
+        }
+        let h = hash_builtin_entries(entries.as_ref());
+        let (canon, existed) = builtins.intern(
+            h,
+            |other| {
+                Arc::ptr_eq(other, entries)
+                    || same_builtin_entries(other.as_ref(), entries.as_ref())
+            },
+            || Arc::clone(entries),
+        );
+        (existed && !Arc::ptr_eq(canon, entries)).then(|| Arc::clone(canon))
+    }
+
+    fn dedup_dress_keys(keys: &mut InternTable<Arc<Keys>>, k: &Arc<Keys>) -> Option<Arc<Keys>> {
+        if k.scale_definition.is_some() || k.pick_lookup.is_some() {
+            return None;
+        }
+        let h = hash_keys(k);
+        let (canon, existed) = keys.intern(
+            h,
+            |other| Arc::ptr_eq(other, k) || same_keys(other, k),
+            || Arc::clone(k),
+        );
+        (existed && !Arc::ptr_eq(canon, k)).then(|| Arc::clone(canon))
+    }
+
     fn dedup_dress_mut(&mut self, dress: &mut Arc<Dress>) {
         if let Some(inner) = Arc::get_mut(dress) {
             let Self {
@@ -1713,43 +1759,9 @@ impl Deduper {
             } = self;
             let pre = *builtins_pre_deduped;
             let mut dedup_builtin = |entries: &Arc<dyn BuiltinEntries>, known_data: bool| {
-                if !pooled_builtins.is_empty() {
-                    let ptr = Arc::as_ptr(entries) as *const () as usize;
-                    if let Some(pooled) = pooled_builtins.get(ptr) {
-                        return Some(Arc::clone(pooled));
-                    }
-                }
-                if pre
-                    && matches!(entries.as_slice(), Slice::Builtin(k, _) if k.len() >= 2 && k.len() <= MAX_BUILTIN_MAP_LEN)
-                {
-                    return None;
-                }
-                if !known_data && !entries.as_slice().all_values_data() {
-                    return None;
-                }
-                let h = hash_builtin_entries(entries.as_ref());
-                let (canon, existed) = builtins.intern(
-                    h,
-                    |other| {
-                        Arc::ptr_eq(other, entries)
-                            || same_builtin_entries(other.as_ref(), entries.as_ref())
-                    },
-                    || Arc::clone(entries),
-                );
-                (existed && !Arc::ptr_eq(canon, entries)).then(|| Arc::clone(canon))
+                Self::dedup_dress_builtin(builtins, pooled_builtins, pre, entries, known_data)
             };
-            let mut dedup_keys = |k: &Arc<Keys>| {
-                if k.scale_definition.is_some() || k.pick_lookup.is_some() {
-                    return None;
-                }
-                let h = hash_keys(k);
-                let (canon, existed) = keys.intern(
-                    h,
-                    |other| Arc::ptr_eq(other, k) || same_keys(other, k),
-                    || Arc::clone(k),
-                );
-                (existed && !Arc::ptr_eq(canon, k)).then(|| Arc::clone(canon))
-            };
+            let mut dedup_keys = |k: &Arc<Keys>| Self::dedup_dress_keys(keys, k);
             inner.dedup_inner_mut(&mut dedup_builtin, &mut dedup_keys);
             if dress.can_intern() && dress.can_alias() {
                 let h = hash_with(|st| dress.hash_intern(st));
@@ -1817,43 +1829,9 @@ impl Deduper {
         } = self;
         let pre = *builtins_pre_deduped;
         let mut dedup_builtin = |entries: &Arc<dyn BuiltinEntries>, known_data: bool| {
-            if !pooled_builtins.is_empty() {
-                let ptr = Arc::as_ptr(entries) as *const () as usize;
-                if let Some(pooled) = pooled_builtins.get(ptr) {
-                    return Some(Arc::clone(pooled));
-                }
-            }
-            if pre
-                && matches!(entries.as_slice(), Slice::Builtin(k, _) if k.len() >= 2 && k.len() <= MAX_BUILTIN_MAP_LEN)
-            {
-                return None;
-            }
-            if !known_data && !entries.as_slice().all_values_data() {
-                return None;
-            }
-            let h = hash_builtin_entries(entries.as_ref());
-            let (canon, existed) = builtins.intern(
-                h,
-                |other| {
-                    Arc::ptr_eq(other, entries)
-                        || same_builtin_entries(other.as_ref(), entries.as_ref())
-                },
-                || Arc::clone(entries),
-            );
-            (existed && !Arc::ptr_eq(canon, entries)).then(|| Arc::clone(canon))
+            Self::dedup_dress_builtin(builtins, pooled_builtins, pre, entries, known_data)
         };
-        let mut dedup_keys = |k: &Arc<Keys>| {
-            if k.scale_definition.is_some() || k.pick_lookup.is_some() {
-                return None;
-            }
-            let h = hash_keys(k);
-            let (canon, existed) = keys.intern(
-                h,
-                |other| Arc::ptr_eq(other, k) || same_keys(other, k),
-                || Arc::clone(k),
-            );
-            (existed && !Arc::ptr_eq(canon, k)).then(|| Arc::clone(canon))
-        };
+        let mut dedup_keys = |k: &Arc<Keys>| Self::dedup_dress_keys(keys, k);
         dress.dedup_inner(&mut dedup_builtin, &mut dedup_keys)
     }
 

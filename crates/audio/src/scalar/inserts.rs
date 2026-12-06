@@ -1,3 +1,17 @@
+//! Audio-thread insert bus routing, plugin worker-pool dispatch, and
+//! latency-compensated mixdown for VST3 effects and instruments.
+//!
+//! ```text
+//!  Voices ──▶ insert_buses[0..INSERT_SLOTS] ──▶ worker pool (block process)
+//!                                                      │
+//!  Dry/orbit buses ──▶ delay-line compensation ────────┴──▶ master mixdown
+//! ```
+//!
+//! Each active insert chain claims a stereo bus slot, submits lock-free audio
+//! blocks to the plugin pool without allocating on the callback thread, sanitizes
+//! non-finite outputs via [`settle_insert_block`], and releases idle slots once
+//! their serviced marks clear.
+
 use super::*;
 use crate::pool::{JobKind, PoolHandle};
 
