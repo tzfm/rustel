@@ -251,7 +251,7 @@ impl State {
             .allowed = allowed;
     }
 
-    fn require_permission(&self) -> Result<(), RuntimeError> {
+    pub(crate) fn require_permission(&self) -> Result<(), RuntimeError> {
         if self
             .0
             .lock()
@@ -802,6 +802,12 @@ fn control_number(value: &Value) -> Option<f64> {
         }
         Value::Object(_) => None,
     }
+}
+
+/// Whether a note value plays a Csound instrument, built in or from an
+/// orchestra.
+pub(crate) fn plays_csound(value: &serde_json::Value) -> bool {
+    value.get("csound").is_some() || value.get("csoundm").is_some()
 }
 
 #[cfg(test)]

@@ -5190,6 +5190,31 @@ fn an_over_applied_function_names_the_inputs_it_takes() {
     assert!(!said.contains("hap_func"), "{said}");
 }
 
+/// A Csound note needs the grant: check refuses it as export does, and the
+/// export ends on the grant's refusal, not on a failed write.
+#[test]
+fn a_csound_note_without_the_grant_is_refused_in_check_and_export() {
+    let score = r#"note("c3").csound("triangle")"#;
+    let check = run(&["check", "-e", score]);
+    let said = String::from_utf8_lossy(&check.stdout);
+    assert!(!check.status.success(), "{said}");
+    assert!(said.contains("Csound is not permitted"), "{said}");
+    let directory = tempfile::tempdir().expect("temp directory");
+    let out = directory.path().join("csound.wav");
+    let export = run(&[
+        "export",
+        "-e",
+        score,
+        "--cycles",
+        "1",
+        "-o",
+        out.to_str().expect("the path is UTF-8"),
+    ]);
+    let said = String::from_utf8_lossy(&export.stderr);
+    assert_eq!(export.status.code(), Some(1), "{said}");
+    assert!(said.contains("csound-permission"), "{said}");
+}
+
 /// A score variable named `m` that breaks the double-quoted strings is
 /// named in the error.
 #[test]

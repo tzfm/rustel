@@ -792,6 +792,7 @@ impl Session {
                 .then_with(|| a.onset_id.cmp(&b.onset_id))
         });
         onsets.dedup_by_key(|onset| onset.onset_id);
+        self.require_csound_for(&onsets)?;
         self.ensure_default_samples_for_onsets(&onsets);
         let csound = self.csound().with_render_timeline(csound_saves);
 
@@ -1009,6 +1010,7 @@ impl Session {
     /// [`RuntimeError::Cancelled`], as it ends a bounce to a file.
     pub fn render_pcm(&mut self, duration_secs: f64) -> Result<Vec<f32>, RuntimeError> {
         let play = self.play(duration_secs)?;
+        self.require_csound_for(&play.onsets)?;
         self.ensure_default_samples_for_onsets(&play.onsets);
         self.render_under_diagnostic_policy(|session| {
             crate::render::render_scalar_pcm_with_refusals(
@@ -1034,6 +1036,17 @@ impl Session {
         crate::render::RenderStop {
             transport: Some(Arc::clone(&self.transport)),
             finish,
+        }
+    }
+
+    /// A render of Csound notes needs the grant to run Csound. It is refused
+    /// before the render, with the error a front end offers the grant for,
+    /// not as a failed write.
+    fn require_csound_for(&self, onsets: &[OnsetEventJson]) -> Result<(), RuntimeError> {
+        if crate::render::has_csound(onsets) {
+            self.csound().require_permission()
+        } else {
+            Ok(())
         }
     }
 
@@ -1138,6 +1151,7 @@ impl Session {
             format,
             RenderFormat::ScalarWav | RenderFormat::ScalarF32Wav | RenderFormat::ScalarMp3
         ) {
+            self.require_csound_for(&play.onsets)?;
             self.ensure_default_samples_for_onsets(&play.onsets);
         }
         // `--until-silence` ends the file early, so the requested duration is

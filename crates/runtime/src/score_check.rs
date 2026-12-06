@@ -126,6 +126,20 @@ pub fn check_score_with(
             eval_error = Some(EvalError { message, line });
         }
     }
+    // A Csound note renders only with the grant, so the check refuses it as
+    // an export would.
+    if eval_error.is_none()
+        && let Some(report) = &first_cycle
+        && report.haps.iter().any(|hap| {
+            matches!(&hap.value, crate::hap_json::ValueJson::Raw(value) if crate::csound::plays_csound(value))
+        })
+        && let Err(error) = session.csound().require_permission()
+    {
+        eval_error = Some(EvalError {
+            message: error.to_string(),
+            line: None,
+        });
+    }
     if eval_error.is_none()
         && library.is_some()
         && !cancellation.load(Ordering::Relaxed)
