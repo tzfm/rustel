@@ -89,14 +89,15 @@ pub fn check_score_with(
     cancellation: &AtomicBool,
     context: &lint::LintContext,
 ) -> ScoreCheck {
-    let mut eval_error = session
-        .evaluate_cancellable(source, language, cancellation)
-        .err()
-        .map(|error| {
-            let message = error.to_string();
-            let line = extract_reported_line(&message);
-            EvalError { message, line }
-        });
+    // Evaluated as play and export do. A score that defines no pattern plays
+    // nothing: a note, not a refusal, since a score of visuals alone is right.
+    let evaluated = session.evaluate_playable_cancellable(source, language, cancellation);
+    let no_pattern = matches!(evaluated, Err(RuntimeError::NoPattern));
+    let mut eval_error = evaluated.err().filter(|_| !no_pattern).map(|error| {
+        let message = error.to_string();
+        let line = extract_reported_line(&message);
+        EvalError { message, line }
+    });
     let engine = eval_error
         .is_none()
         .then(|| session.score_engine())
@@ -106,7 +107,7 @@ pub fn check_score_with(
     // not build. Query its first cycle, as the first update would, so the
     // check reports what query and export would.
     let mut first_cycle = None;
-    if eval_error.is_none() && !cancellation.load(Ordering::Relaxed) {
+    if eval_error.is_none() && !no_pattern && !cancellation.load(Ordering::Relaxed) {
         let thrown = match session.query_report(Fraction::ZERO, Fraction::ONE) {
             Ok(report) => {
                 let thrown = query_refusal(&report);
@@ -143,6 +144,14 @@ pub fn check_score_with(
     // Evaluation queues imports under the session's existing sample grants.
     // The linter judges only the sources the loader has finished publishing.
     let mut diagnostics = lint::lint_with(source, language, library, context);
+    if no_pattern {
+        diagnostics.push(Diagnostic {
+            level: Level::Note,
+            message: "the score defines no pattern, so it plays nothing".into(),
+            from: 0,
+            to: 0,
+        });
+    }
     if eval_error.is_none()
         && library.is_some()
         && !cancellation.load(Ordering::Relaxed)

@@ -748,7 +748,7 @@ impl std::fmt::Display for RuntimeError {
             Self::Js(e) => write!(f, "javascript: {e}"),
             Self::Mini(e) => write!(f, "mini: {e}"),
             Self::Io(e) => write!(f, "io: {e}"),
-            Self::NoPattern => write!(f, "no active pattern; evaluate or set_pattern first"),
+            Self::NoPattern => write!(f, "the score defines no pattern to play"),
             Self::ResourceLimit(e) => write!(f, "{e}"),
             Self::Audio(e) => write!(f, "audio: {e}"),
             Self::Unsupported(e) => write!(f, "{e}"),

@@ -3078,7 +3078,16 @@ fn run_command(
                 let source = read_bounded_file(path, "prebake")?;
                 session.evaluate_prebake_cancellable(&source, &EVALUATION_CANCELLED)?;
             }
-            load_source(&mut session, &input, &EVALUATION_CANCELLED)?;
+            // A score that defines no pattern is refused, as play refuses it,
+            // rather than written as a silent file.
+            let score = read_source(&input)?;
+            #[cfg(feature = "device-audio")]
+            session.consume_audio_confirmations();
+            session.evaluate_playable_cancellable(
+                &score,
+                input.language(),
+                &EVALUATION_CANCELLED,
+            )?;
             if let Some(options) = midi_options {
                 session.set_midi_export_options(options)?;
             }

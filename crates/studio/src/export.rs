@@ -956,8 +956,14 @@ fn render(
         .merge(&score.csound)
         .map_err(|error| error.to_string())?;
     session.restore_csound_snapshot(&csound);
+    // A score that defines no pattern is refused, as the CLI export refuses
+    // it, rather than written as a silent file.
     session
-        .evaluate_as(&score.source, score.language)
+        .evaluate_playable_cancellable(
+            &score.source,
+            score.language,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
         .map_err(|error| error.to_string())?;
     if audio {
         let sounds = rustel_runtime::sounds::in_score(&score.source);
