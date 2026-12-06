@@ -411,6 +411,17 @@ impl SessionSave {
     }
 }
 
+/// The set whose `sessions` folder holds `tape`, which may be relative to
+/// the working folder. A tape outside a set has none.
+pub fn tape_set(tape: &Path) -> Option<PathBuf> {
+    let tape = std::path::absolute(tape).ok()?;
+    let sessions = tape.parent()?;
+    if sessions.file_name()? != "sessions" {
+        return None;
+    }
+    sessions.parent().map(Path::to_path_buf)
+}
+
 /// A recorded set, ready to replay.
 #[derive(Debug, Clone)]
 pub struct SessionScript {

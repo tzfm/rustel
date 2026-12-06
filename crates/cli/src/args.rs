@@ -1072,6 +1072,9 @@ pub(crate) struct SampleAccessArgs {
     /// Permit samples('local:...') beneath this directory.
     #[arg(long = "allow-local-samples", value_name = "DIR")]
     pub(crate) local_root: Option<PathBuf>,
+    /// The set whose own audio plays by name: a replay of its tape sets it.
+    #[arg(skip)]
+    pub(crate) set_folder: Option<PathBuf>,
     /// Trust this exact https origin for `await import('https://...')`. The
     /// script runs as setup code before the score. Repeatable. By default
     /// no script loads.
@@ -1118,6 +1121,7 @@ pub(crate) fn with_sample_access(
             .map_err(RuntimeError::Message)?;
     }
     config.score_sample_access = access;
+    config.set_folder.clone_from(&args.set_folder);
     if args.csound {
         config.score_import_access.permit_csound();
     }

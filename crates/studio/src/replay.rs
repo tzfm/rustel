@@ -31,11 +31,8 @@ use rustel_runtime::session_log::{STOP_SOURCE, SaveStatus, SessionMode, SessionS
 /// one of the set whose `sessions` folder holds it, or the studio's for a set
 /// that defers to it. A tape outside a set has none.
 pub fn tape_limiter(tape: &Path) -> Option<rustel_audio::RenderLimiter> {
-    let sessions = tape.parent()?;
-    if sessions.file_name()? != "sessions" {
-        return None;
-    }
-    let stored = SetManifest::load(sessions.parent()?).and_then(|manifest| manifest.limiter);
+    let set = rustel_runtime::session_log::tape_set(tape)?;
+    let stored = SetManifest::load(&set).and_then(|manifest| manifest.limiter);
     let settings = StudioPrefs::read_only().ui_settings();
     let limiter = SetLimiter::read(stored.as_deref())
         .resolve()

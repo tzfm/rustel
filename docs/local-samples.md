@@ -25,7 +25,8 @@ stay.
 ## In the studio: the set's own folder
 
 Audio in the set folder appears under `set` in the Samples browser.
-No `samples()` call or flag is needed.
+No `samples()` call or flag is needed. `rustel replay` of a tape in the set's
+`sessions` folder plays these samples too.
 
 | File | Score |
 | --- | --- |

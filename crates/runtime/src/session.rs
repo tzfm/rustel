@@ -576,6 +576,9 @@ pub struct SessionConfig {
     /// The host's live held keys, which `keyDown`, `_keyDown`, and `whenKey`
     /// read at query time. Without one every key reads as not held.
     pub held_keys: Option<HeldKeys>,
+    /// A set folder whose own audio plays by name with no `samples()` call,
+    /// as the open set's does in Studio. A replay of the set's tape sets it.
+    pub set_folder: Option<std::path::PathBuf>,
 }
 
 impl Default for SessionConfig {
@@ -596,6 +599,7 @@ impl Default for SessionConfig {
             score_websocket_access: ScoreWebSocketAccess::denied(),
             pointer: None,
             held_keys: None,
+            set_folder: None,
         }
     }
 }
