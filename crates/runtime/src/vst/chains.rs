@@ -3372,7 +3372,7 @@ mod tests {
             cps: None,
             value: crate::ValueJson::Raw(value.clone()),
             value_show: String::new(),
-            non_finite_pitch: None,
+            non_finite_control: None,
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,

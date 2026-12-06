@@ -238,7 +238,7 @@ impl Session {
                     cps: None,
                     value: ValueJson::from_value(&hap.value),
                     value_show: String::new(),
-                    non_finite_pitch: None,
+                    non_finite_control: None,
                     ui_visuals: hap.ui_visuals_context(),
                     log_line: None,
                     suppress_local_audio: hap
@@ -956,7 +956,7 @@ impl Session {
                     cps: event.cps,
                     value: ValueJson::from_value(&event.value),
                     value_show: event.value_show.to_string(),
-                    non_finite_pitch: None,
+                    non_finite_control: None,
                     live_controls: event.live_controls,
                     ui_visuals: event.ui_visuals,
                     log_line: event.log_line.as_deref().map(str::to_owned),

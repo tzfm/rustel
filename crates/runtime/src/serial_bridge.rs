@@ -1058,7 +1058,7 @@ mod tests {
             cps: None,
             value: ValueJson::Raw(value),
             value_show: String::new(),
-            non_finite_pitch: None,
+            non_finite_control: None,
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,

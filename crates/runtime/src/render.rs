@@ -187,16 +187,20 @@ fn tallied_scalar_event(
     let convert = || {
         let cycle = onset_cycle(onset, cps);
         let time = onset.target_time;
-        let refused = |pitch: crate::hap_json::NonFinitePitch| {
-            format!("{} must be a finite number", pitch.name)
+        let refused = |control: &crate::hap_json::NonFiniteControl| {
+            format!("{} must be a finite number", control.name)
         };
-        if let Some(pitch) = onset.non_finite_pitch.filter(|pitch| !pitch.sample_only) {
-            return Err(refused(pitch));
+        if let Some(control) = onset
+            .non_finite_control
+            .as_ref()
+            .filter(|control| !control.sample_only)
+        {
+            return Err(refused(control));
         }
         let event = scalar_event_at(onset, time, cycle, sample_rate, cps, samples, origin, 0.0)
             .map_err(|error| error.to_string())?;
-        match onset.non_finite_pitch {
-            Some(pitch) if event.sample.is_some() => Err(refused(pitch)),
+        match &onset.non_finite_control {
+            Some(control) if event.sample.is_some() => Err(refused(control)),
             _ => Ok(event),
         }
     };
@@ -2065,7 +2069,7 @@ mod stretch_chain_tests {
                 cps: None,
                 value: crate::ValueJson::Raw(value),
                 value_show: String::new(),
-                non_finite_pitch: None,
+                non_finite_control: None,
                 log_line: None,
                 suppress_local_audio: false,
                 is_part_update: false,
@@ -2580,7 +2584,7 @@ mod tests {
             cps: None,
             value: crate::ValueJson::Raw(value),
             value_show: String::new(),
-            non_finite_pitch: None,
+            non_finite_control: None,
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,

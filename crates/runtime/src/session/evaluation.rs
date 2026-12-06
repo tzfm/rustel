@@ -1996,7 +1996,7 @@ impl Session {
                     cps: None,
                     value: ValueJson::from_value(&hap.value),
                     value_show: String::new(),
-                    non_finite_pitch: None,
+                    non_finite_control: None,
                     ui_visuals: hap.ui_visuals_context(),
                     log_line: None,
                     suppress_local_audio: hap
