@@ -112,7 +112,12 @@ pub fn check_score_with(
                 let thrown = report
                     .query_threw
                     .clone()
-                    .map(|message| format!("the pattern threw while querying: {message}"));
+                    .map(|message| format!("the pattern threw while querying: {message}"))
+                    .or_else(|| {
+                        report.dropped.clone().map(|message| {
+                            format!("the pattern dropped some notes while querying: {message}")
+                        })
+                    });
                 first_cycle = Some(report);
                 thrown
             }

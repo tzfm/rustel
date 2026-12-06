@@ -153,6 +153,10 @@ pub struct QueryReport {
     /// CLI prints the report, then exits non-zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_threw: Option<String>,
+    /// A contained failure that dropped some haps and kept others, as an
+    /// unknown scale name in one step of a sequence. The rest still plays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<String>,
 }
 
 /// A control no voice can sound: see [`non_finite_control`].
