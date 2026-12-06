@@ -86,6 +86,7 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::Evaluation);
         self.claim_core_settings();
+        self.ensure_sample_library_for_durations(source);
         if source.contains("loadSoundfont") {
             self.ensure_sample_library_for_soundfont();
         }
@@ -673,6 +674,7 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::Evaluation);
         self.claim_core_settings();
+        self.ensure_sample_library_for_durations(source);
         if source.contains("loadSoundfont") {
             self.ensure_sample_library_for_soundfont();
         }

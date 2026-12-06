@@ -71,6 +71,9 @@ pub(super) fn run_musician(
     )?)?;
     session.set_direct_diagnostic_logging(output.structured());
     session.set_lane_tracking_enabled(ui_events);
+    // The library starts after the first evaluation, or at a getDuration
+    // call in it.
+    session.enable_default_samples_on_demand();
     // Only a replay sets `anchored`. A replay plays each save at its time
     // on the tape.
     #[cfg(all(feature = "vst", feature = "device-audio"))]

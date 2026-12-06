@@ -1047,8 +1047,15 @@ impl Session {
                 self.config.sample_rate,
                 self.config.cps,
             )
-            && let Err(error) = self.enable_default_samples()
         {
+            self.start_default_samples_on_demand();
+        }
+    }
+
+    /// Start the default sample library that waits for its first use, and
+    /// report once when it cannot start.
+    pub(super) fn start_default_samples_on_demand(&mut self) {
+        if let Err(error) = self.enable_default_samples() {
             let message = error.to_string();
             let record = serde_json::json!({
                 "sample_library": { "status": "unavailable", "message": message }

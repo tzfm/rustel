@@ -2826,6 +2826,9 @@ fn run_command(
                 &input.sample_access,
             )?)?;
             let _watcher = watch_for_interrupt(session.transport());
+            // A query plays nothing, so the library starts only for a
+            // getDuration call.
+            session.enable_default_samples_on_demand();
             let source = read_source(&input)?;
             if !rustel_runtime::sounds::samples_imports(&source).is_empty() {
                 session.set_direct_diagnostic_logging(false);
@@ -3066,6 +3069,11 @@ fn run_command(
                 &input.sample_access,
             )?)?;
             let _watcher = watch_for_interrupt(session.transport());
+            // Armed before the score runs, so a getDuration call starts the
+            // library as a sound does.
+            if midi_options.is_none() {
+                session.enable_default_samples_on_demand();
+            }
             if let Some(path) = &prebake {
                 let source = read_bounded_file(path, "prebake")?;
                 session.evaluate_prebake_cancellable(&source, &EVALUATION_CANCELLED)?;
@@ -3073,8 +3081,6 @@ fn run_command(
             load_source(&mut session, &input, &EVALUATION_CANCELLED)?;
             if let Some(options) = midi_options {
                 session.set_midi_export_options(options)?;
-            } else {
-                session.enable_default_samples_on_demand();
             }
             let score_cps = session.config().cps;
             let (mut duration, whole_cycles) = length.on_a_cycle(score_cps);
@@ -3208,6 +3214,7 @@ fn run_command(
                 &input.sample_access,
             )?)?;
             let _watcher = watch_for_interrupt(session.transport());
+            session.enable_default_samples_on_demand();
             load_source(&mut session, &input, &EVALUATION_CANCELLED)?;
             let source_name = match &input.file {
                 Some(path) => path.display().to_string(),

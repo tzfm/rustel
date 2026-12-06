@@ -399,6 +399,16 @@ impl Session {
             })));
     }
 
+    /// Start the default sample library that waits for its first use before
+    /// a score that asks `getDuration` or `getDur` runs, as its first sound
+    /// would after it, so each command reads the same durations. Without a
+    /// library the lookup knows only the bundled `bd`.
+    pub(super) fn ensure_sample_library_for_durations(&mut self, source: &str) {
+        if self.default_samples_on_demand && self.samples.is_none() && source.contains("getDur") {
+            self.start_default_samples_on_demand();
+        }
+    }
+
     /// Lazily attach an empty sample library when a score calls
     /// `loadSoundfont(...)` on a session that has not enabled default samples.
     pub(super) fn ensure_sample_library_for_soundfont(&mut self) {
