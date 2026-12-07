@@ -25,6 +25,7 @@
 use rustel_transpiler::Language;
 use std::collections::VecDeque;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{
     Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
@@ -218,6 +219,8 @@ enum EngineCommand {
     },
     /// Play one sound once, outside the score.
     Audition(String, f32),
+    /// Play one local audio file directly, outside the score.
+    AuditionFile(PathBuf, f32),
     /// Play several notes at once on one sound: a chord from the browser.
     AuditionNotes(Vec<f32>, String, f32),
     /// The same, one note after another: a scale as it is heard.
@@ -888,6 +891,15 @@ impl StudioWorker {
             && self
                 .commands
                 .try_send(EngineCommand::Audition(sound.to_owned(), gain))
+                .is_ok()
+    }
+
+    /// Play one local audio file directly (used by the file explorer's manual `Space` audition).
+    pub fn try_audition_file(&self, path: &Path, gain: f32) -> bool {
+        !self.shutdown_requested.load(Ordering::Acquire)
+            && self
+                .commands
+                .try_send(EngineCommand::AuditionFile(path.to_path_buf(), gain))
                 .is_ok()
     }
 
@@ -1850,6 +1862,18 @@ fn process_command(
                     StudioControlEvent::Diagnostic(StudioDiagnostic::message(
                         "preview",
                         format!("could not preview {sound}: {error}"),
+                    )),
+                );
+            }
+            false
+        }
+        EngineCommand::AuditionFile(path, gain) => {
+            if let Err(error) = engine.audition_file(&path, gain) {
+                push_control(
+                    pending,
+                    StudioControlEvent::Diagnostic(StudioDiagnostic::message(
+                        "preview",
+                        format!("could not preview {}: {error}", path.display()),
                     )),
                 );
             }

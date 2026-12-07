@@ -7,11 +7,14 @@
 //! previews never collide with score voices or alter transport state.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rustel_audio::{
-    AudioEvent, BUNDLED_BD_SAMPLE_ID, DecodedSample, LiveReverbBatch, LiveScalarDevice, SampleId,
+    AudioEvent, BUNDLED_BD_SAMPLE_ID, DecodedSample, LiveReverbBatch, LiveScalarDevice,
+    OscillatorControls, SampleControls, SampleHold, SampleId,
 };
+use rustel_voice::SampleResolution;
 
 use crate::RuntimeError;
 use crate::samples::{SampleLibrary, ScoreSampleAccess, SourceState};
@@ -179,6 +182,20 @@ pub fn prepare_audition(
     generation: u64,
     cps: f64,
 ) -> Result<AuditionOutcome, RuntimeError> {
+    if request.notes.is_empty()
+        && let Some(raw_path) = request.sound.strip_prefix("file://")
+    {
+        return prepare_local_file_audition(
+            Path::new(raw_path),
+            request,
+            library,
+            retained_samples,
+            sample_rate,
+            clock_seconds,
+            generation,
+        );
+    }
+
     let (name, index) = parse_sound_spec(&request.sound, request.variant);
     let build_value = |note: Option<f32>| {
         let mut map = serde_json::Map::new();
@@ -294,6 +311,74 @@ pub fn prepare_audition(
         horizon_frame,
         used_samples,
         clear_tail_from,
+    }))
+}
+
+fn prepare_local_file_audition(
+    path: &Path,
+    request: &AuditionRequest,
+    library: &SampleLibrary,
+    retained_samples: &HashMap<SampleId, DecodedSample>,
+    sample_rate: u32,
+    clock_seconds: f64,
+    generation: u64,
+) -> Result<AuditionOutcome, RuntimeError> {
+    let (id, duration_secs) = match library.resolve_local_file(path) {
+        SampleResolution::Found {
+            id, duration_secs, ..
+        } => (id, duration_secs),
+        SampleResolution::Loading => return Ok(AuditionOutcome::Loading),
+        SampleResolution::Failed | SampleResolution::Unknown => {
+            return Err(RuntimeError::Message(format!(
+                "could not decode local sample '{}'",
+                path.display()
+            )));
+        }
+    };
+    if id != BUNDLED_BD_SAMPLE_ID && !retained_samples.contains_key(&id) {
+        return Ok(AuditionOutcome::Loading);
+    }
+    let earliest = clock_seconds + AUDITION_LEAD_SECS;
+    let first_time = request.at.map_or(earliest, |at| at.max(earliest));
+    let rate_u64 = u64::from(sample_rate);
+    let target_frame = (first_time.max(0.0) * rate_u64 as f64).round() as u64;
+    let dur = request
+        .duration_secs
+        .unwrap_or_else(|| duration_secs.max(0.05));
+    let duration_frames = (dur.max(0.0) * rate_u64 as f64).ceil() as u64;
+    let event = AudioEvent {
+        onset_id: u64::MAX,
+        generation,
+        target_frame,
+        onset_lead: 0.0,
+        freq_hz: 440.0,
+        gain: request.gain.clamp(0.0, MAX_AUDITION_GAIN),
+        duration_secs: dur as f32,
+        ui_visuals: request.ui_visuals,
+        controls: OscillatorControls::default(),
+        sample: Some(SampleControls {
+            sample: id,
+            playback_rate: 1.0,
+            begin: 0.0,
+            end: 1.0,
+            hold: SampleHold::Slice,
+            muted: false,
+            loop_secs: None,
+            envelope_peak: 1.0,
+            reversed: false,
+            nudge_secs: 0.0,
+            cut: None,
+        }),
+        wavetable: None,
+        synth: None,
+        cut: Some(audition_cut_group(request.slot)),
+    };
+    Ok(AuditionOutcome::Ready(PreparedAudition {
+        events: vec![event],
+        first_time,
+        horizon_frame: target_frame.saturating_add(duration_frames),
+        used_samples: vec![id],
+        clear_tail_from: 1,
     }))
 }
 
@@ -718,5 +803,69 @@ mod tests {
         assert!(!tracker.is_pending());
 
         device.stop_and_wait(Duration::from_millis(200));
+    }
+
+    #[test]
+    fn local_file_audition_decodes_and_prepares_wav_without_manifest() {
+        let dir =
+            std::env::temp_dir().join(format!("rustel-local-audition-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let wav_path = dir.join("kick.wav");
+        // Write a tiny valid 48kHz mono 16-bit PCM WAV (480 samples = 10ms).
+        let num_samples: u32 = 480;
+        let data_bytes: u32 = num_samples * 2;
+        let riff_size: u32 = 36 + data_bytes;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&riff_size.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&(48_000u32 * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..num_samples {
+            let sample = if i < 64 { 12_000i16 } else { 0i16 };
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        std::fs::write(&wav_path, &wav).expect("write temp wav");
+
+        let facts = crate::samples::local_file_facts(&wav_path);
+        let sound = facts.sound.expect("wav sound facts");
+        assert_eq!(sound.rate, Some(48_000));
+        assert_eq!(sound.channels, Some(1));
+        assert_eq!(sound.bits, Some(16));
+        assert!(sound.seconds.is_some_and(|d| (d - 0.01).abs() < 0.002));
+
+        let library = SampleLibrary::empty();
+        let mut retained = HashMap::new();
+        let req = AuditionRequest::sound(crate::samples::local_file_url(&wav_path));
+
+        // Poll decode worker until sample is decoded and installed.
+        let mut ready = None;
+        for _ in 0..100 {
+            match prepare_audition(&req, &library, &retained, 48_000, 1.0, 3, 0.5).unwrap() {
+                AuditionOutcome::Ready(prepared) => {
+                    ready = Some(prepared);
+                    break;
+                }
+                AuditionOutcome::Loading => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    for (id, decoded) in library.take_ready() {
+                        retained.insert(id, decoded);
+                    }
+                }
+            }
+        }
+        let prepared = ready.expect("local wav should decode and prepare");
+        assert_eq!(prepared.events.len(), 1);
+        assert!(prepared.events[0].sample.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

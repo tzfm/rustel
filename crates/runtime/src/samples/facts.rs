@@ -34,6 +34,16 @@ pub struct SoundFacts {
     pub seconds: Option<f64>,
 }
 
+/// Read bounded header facts for one local audio file without decoding the
+/// whole file. Returns default facts if the path is not a regular file.
+pub fn local_file_facts(path: &Path) -> SampleFacts {
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return SampleFacts::default();
+    }
+    let url = super::folders::local_file_url(path);
+    facts_of(path, &url)
+}
+
 impl SampleLibrary {
     /// The facts of the file at `url`: a local file where it lies, a remote
     /// one from the cache a load filled. Reads the length and the header

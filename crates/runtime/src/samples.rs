@@ -64,13 +64,14 @@ mod codecs;
 pub(crate) use codecs::container_video_track_ids;
 mod decode_cache;
 mod facts;
-pub use facts::{SampleFacts, SoundFacts};
+pub use facts::{SampleFacts, SoundFacts, local_file_facts};
 mod file_limit;
 pub(crate) use file_limit::FileLimit;
 pub use file_limit::{
     DEFAULT_VIDEO_FILE_BYTES, MAX_VIDEO_FILE_BYTES, set_video_file_ceiling, video_file_ceiling,
 };
 mod folders;
+pub use folders::local_file_url;
 mod font_queue;
 mod local_names;
 mod manifest_queue;
@@ -86,7 +87,7 @@ use folders::{
     PendingSampleDirectory, sample_scan_entry_bytes, sample_scan_path_bytes,
     sample_scan_stack_slots,
 };
-use folders::{folder_banks, local_file_url, scan_score_sample_folder, set_folder_banks};
+use folders::{folder_banks, scan_score_sample_folder, set_folder_banks};
 pub use folders::{is_sample_audio, scan_sample_folder};
 pub(crate) use folders::{sample_audio_kind, scan_sample_folder_with_limits};
 use font_queue::FontQueue;
@@ -2530,6 +2531,16 @@ fn queue_font(shared: &Shared, font: &Arc<str>, priority: LoadPriority) {
 }
 
 impl SampleLibrary {
+    /// Start or check loading for one local audio file outside any registered
+    /// sample bank, for explicit user-triggered audition in the file explorer.
+    pub fn resolve_local_file(&self, path: &Path) -> SampleResolution {
+        if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+            return SampleResolution::Failed;
+        }
+        let url: Arc<str> = Arc::from(folders::local_file_url(path));
+        ensure_loading_shared(&self.shared, &url, DecodeRate::Context, LoadPriority::Now)
+    }
+
     /// The lookup behind [`SampleLookup::resolve`], with a say in where a
     /// fetch it starts joins the loader's line.
     fn resolve_with_priority(

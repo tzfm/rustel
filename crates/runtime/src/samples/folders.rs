@@ -104,7 +104,7 @@ pub(super) fn folder_banks(root: &Path, skip: &[&str]) -> Result<Vec<(String, Ba
 /// found no extension, and sent every imported `.mp3` and `.ogg` to the WAV
 /// decoder, which refused them as "not a RIFF/WAVE file". `File::open`
 /// takes either spelling, so the plain one is the one that travels.
-pub(super) fn local_file_url(path: &Path) -> String {
+pub fn local_file_url(path: &Path) -> String {
     format!(
         "file://{}",
         without_verbatim_prefix(&path.display().to_string())

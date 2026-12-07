@@ -23,6 +23,12 @@ impl StudioEngine {
         })
     }
 
+    /// Play one local audio file directly (from the file explorer's manual preview).
+    pub fn audition_file(&mut self, path: &std::path::Path, gain: f32) -> Result<(), RuntimeError> {
+        let url = rustel_runtime::samples::local_file_url(path);
+        self.audition(&url, gain)
+    }
+
     /// Play notes one after another, `step_secs` apart, outside the score:
     /// a scale as it is heard, not as a cluster. At most
     /// [`MAX_AUDITION_RUN_NOTES`] notes sound; the rest are dropped.
