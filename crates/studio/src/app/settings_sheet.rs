@@ -1734,24 +1734,16 @@ mod tests {
             app.focus = Focus::Panel(PanelKind::Settings);
 
             assert!(app.handle_settings_key(KeyCode::Enter, false, false));
-            assert!(app.set_prompt.is_some(), "the path picker is open");
-            assert_eq!(app.focus, Focus::Panel(PanelKind::Set));
+            assert!(app.file_explorer_open(), "the path explorer modal is open");
 
-            // A press on a tab of the page behind the picker.
-            let (panel, _) =
-                crate::settings::SettingsSheetView::geometry(app.settings_sheet_frame())
-                    .expect("settings geometry");
-            let tab = (panel.x..panel.right())
-                .find(|x| SettingsSheet::tab_at(app.settings_sheet_frame(), *x, panel.y).is_some())
-                .expect("a settings tab");
-            mouse(
-                &mut app,
-                MouseEventKind::Down(MouseButton::Left),
-                tab,
-                panel.y,
+            // A click on the dimmed backdrop outside the centered modal (top-left corner).
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 0, 0);
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 0, 0);
+
+            assert!(
+                !app.file_explorer_open(),
+                "the backdrop click puts the modal away"
             );
-
-            assert!(app.set_prompt.is_none(), "the press puts the picker away");
             assert!(app.settings_sheet.is_some(), "the sheet stays");
             assert_eq!(app.focus, Focus::Panel(PanelKind::Settings));
             press(&mut app, KeyCode::Esc, KeyModifiers::NONE);

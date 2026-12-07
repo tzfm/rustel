@@ -122,6 +122,9 @@ impl App {
         const POINTER: &str = SHAPE_POINTER;
         const TEXT: &str = SHAPE_TEXT;
         const DEFAULT: &str = SHAPE_DEFAULT;
+        if let Some(shape) = self.file_explorer_pointer_shape(x, y) {
+            return shape;
+        }
         #[cfg(feature = "remote-control")]
         if let Some(shape) = self.remote_panel_pointer_shape(x, y) {
             return shape;

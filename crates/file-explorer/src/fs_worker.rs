@@ -289,6 +289,7 @@ pub fn read_directory_bounded(
     let cap = max_entries.max(1);
     let mut entries = Vec::new();
     let mut truncated = false;
+    let mut set_peek_budget: usize = 64;
 
     for raw in read {
         let Ok(entry) = raw else { continue };
@@ -329,7 +330,8 @@ pub fn read_directory_bounded(
         };
 
         let is_dir = kind.is_dir();
-        let is_set_folder = is_dir && path.join(RUSTEL_SET_MANIFEST).is_file();
+        let is_set_folder =
+            is_dir && !is_hidden && detect_rustel_set_folder(&path, &mut set_peek_budget);
         let item_kind = ExplorerItemKind::classify(&path, is_dir, is_set_folder);
         let size = if is_dir {
             None
@@ -358,6 +360,40 @@ pub fn read_directory_bounded(
     }
 
     (entries, truncated, None)
+}
+
+fn detect_rustel_set_folder(path: &Path, peek_budget: &mut usize) -> bool {
+    if path.join(RUSTEL_SET_MANIFEST).is_file() {
+        return true;
+    }
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
+    {
+        return false;
+    }
+    if *peek_budget == 0 {
+        return false;
+    }
+    *peek_budget -= 1;
+    let Ok(read) = std::fs::read_dir(path) else {
+        return false;
+    };
+    for child in read.take(32).flatten() {
+        let p = child.path();
+        if p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            e.eq_ignore_ascii_case("strudel")
+                || e.eq_ignore_ascii_case("tidal")
+                || e.eq_ignore_ascii_case("mondo")
+                || e.eq_ignore_ascii_case("mini")
+                || e.eq_ignore_ascii_case("scd")
+        }) && p.is_file()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_hidden_entry(name: &str, path: &Path) -> bool {

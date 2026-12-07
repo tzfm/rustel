@@ -1437,10 +1437,19 @@ mod tests {
             let kit = kit.display().to_string();
             app.add_sample_source(&kit);
             app.open_set_prompt(SetPrompt::EditSampleSource(0));
-            if let Some((_, picker)) = app.set_prompt.as_mut() {
-                picker.offer(&sessions.display().to_string());
-            }
-            assert!(app.handle_set_prompt_key(KeyCode::Enter, false, false));
+            app.handle_terminal_event(Event::Paste(sessions.display().to_string()))
+                .unwrap();
+            app.handle_terminal_event(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            )))
+            .unwrap();
+            app.settle_file_explorer();
+            app.handle_terminal_event(Event::Key(KeyEvent::new(
+                KeyCode::Char('O'),
+                KeyModifiers::SHIFT,
+            )))
+            .unwrap();
             assert_eq!(
                 app.prefs.sample_sources[0].spec, kit,
                 "the edit prompt keeps the source it had"
@@ -1469,10 +1478,19 @@ mod tests {
                 app.add_sample_source(spec);
             }
             app.open_set_prompt(SetPrompt::EditSampleSource(1));
-            if let Some((_, picker)) = app.set_prompt.as_mut() {
-                picker.offer(&specs[0]);
-            }
-            assert!(app.handle_set_prompt_key(KeyCode::Enter, false, false));
+            app.handle_terminal_event(Event::Paste(specs[0].clone()))
+                .unwrap();
+            app.handle_terminal_event(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            )))
+            .unwrap();
+            app.settle_file_explorer();
+            app.handle_terminal_event(Event::Key(KeyEvent::new(
+                KeyCode::Char('O'),
+                KeyModifiers::SHIFT,
+            )))
+            .unwrap();
             let now: Vec<&str> = app
                 .prefs
                 .sample_sources
@@ -1493,10 +1511,19 @@ mod tests {
             for spelling in [slashed, inside.display().to_string()] {
                 app.status.clear();
                 app.open_set_prompt(SetPrompt::EditSampleSource(1));
-                if let Some((_, picker)) = app.set_prompt.as_mut() {
-                    picker.offer(&spelling);
-                }
-                assert!(app.handle_set_prompt_key(KeyCode::Enter, false, false));
+                app.handle_terminal_event(Event::Paste(spelling.clone()))
+                    .unwrap();
+                app.handle_terminal_event(Event::Key(KeyEvent::new(
+                    KeyCode::Enter,
+                    KeyModifiers::NONE,
+                )))
+                .unwrap();
+                app.settle_file_explorer();
+                app.handle_terminal_event(Event::Key(KeyEvent::new(
+                    KeyCode::Char('O'),
+                    KeyModifiers::SHIFT,
+                )))
+                .unwrap();
                 assert_eq!(app.prefs.sample_sources[1].spec, specs[1], "{spelling}");
                 assert!(
                     app.status.contains("overlaps another sample source"),

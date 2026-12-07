@@ -46,6 +46,9 @@ pub enum MenuAction {
     NewSet,
     NewSession,
     OpenSet,
+    OpenScore,
+    SaveScoreAs,
+    ImportSample,
     OpenRecent,
     /// The header of the File menu's Strudel patterns group. Choosing it
     /// opens and closes the group in place, so the menu stays up rather
@@ -1484,7 +1487,15 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             'o',
             hint(BindAction::OpenSet),
         ),
+        MenuItem::action(MenuAction::OpenScore, "Open score\u{2026}", 'c', ""),
+        MenuItem::action(MenuAction::SaveScoreAs, "Save score as\u{2026}", 'v', ""),
         MenuItem::action(MenuAction::OpenRecent, "Open recent\u{2026}", 'r', ""),
+        MenuItem::action(
+            MenuAction::ImportSample,
+            "Import sample / folder\u{2026}",
+            'f',
+            "",
+        ),
         MenuItem::new(
             MenuItemKind::Group {
                 id: MenuAction::StrudelPatterns,

@@ -111,6 +111,9 @@ impl App {
         {
             covered.push(sheet);
         }
+        if let Some(area) = self.file_explorer_modal_rect() {
+            covered.push(area);
+        }
         if self
             .viz_docks
             .iter()
@@ -196,6 +199,9 @@ impl App {
             .as_ref()
             .and_then(|(_, picker)| picker.geometry(self.frame))
         {
+            covered.push(area);
+        }
+        if let Some(area) = self.file_explorer_modal_rect() {
             covered.push(area);
         }
         for panel in self.viz_docks.iter().flatten() {

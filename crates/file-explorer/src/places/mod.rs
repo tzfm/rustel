@@ -37,7 +37,7 @@ impl PlaceSection {
                 Some(label) => format!("PINNED ({label})"),
                 None => "PINNED".to_owned(),
             },
-            Self::Standard => "PLACES".to_owned(),
+            Self::Standard => "FOLDERS".to_owned(),
             Self::Drives => {
                 if cfg!(windows) {
                     "DRIVES".to_owned()

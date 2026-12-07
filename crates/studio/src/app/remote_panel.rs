@@ -325,7 +325,8 @@ impl App {
     }
 
     fn remote_panel_unobstructed(&self) -> bool {
-        self.help.is_none()
+        !self.file_explorer_open()
+            && self.help.is_none()
             && self.panel.is_none()
             && self.set_prompt.is_none()
             && self.export_sheet.is_none()

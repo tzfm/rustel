@@ -127,7 +127,7 @@ impl TextInput {
         self.caret += ch.len_utf8();
     }
 
-    fn delete_selection(&mut self) -> bool {
+    pub fn delete_selection(&mut self) -> bool {
         let Some((a, b)) = self.selection_range() else {
             return false;
         };

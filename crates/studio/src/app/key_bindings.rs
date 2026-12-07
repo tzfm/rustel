@@ -1259,9 +1259,7 @@ mod tests {
                         BindAction::ThemePicker => app.theme_picker.is_some(),
                         BindAction::Export => app.export_sheet.is_some(),
                         BindAction::Devices => app.panel.is_some(),
-                        BindAction::OpenSet => {
-                            matches!(app.set_prompt, Some((SetPrompt::OpenSet, _)))
-                        }
+                        BindAction::OpenSet => app.file_explorer_open(),
                         BindAction::Log => app.log_panel.is_some(),
                         _ => unreachable!(),
                     };

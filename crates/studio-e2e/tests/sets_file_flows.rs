@@ -397,7 +397,7 @@ fn export_patterns_writes_the_sets_scores_beside_the_sets() {
     );
     assert_eq!(rows["spare"].as_str(), Some("$: s(\"cp\")\n"));
 
-    // The open-set prompt offers the export beside the sets.
+    // The open-set explorer offers the export beside the sets, with its preview summary.
     drop_file_menu(&mut studio);
     studio.press(KeyCode::Char('o'), KeyModifiers::NONE); // Open set…
     studio.settle();

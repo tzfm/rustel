@@ -331,7 +331,7 @@ mod tests {
                         app.help = Some(HelpState::default());
                     }
                     5 => {
-                        app.open_set_prompt(SetPrompt::OpenSet);
+                        app.open_set_prompt(SetPrompt::RenameSet);
                     }
                     6 => {
                         app.begin_rename();

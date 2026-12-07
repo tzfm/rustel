@@ -566,6 +566,15 @@ impl WindowsInput {
                     });
                 }
             }
+            // Hardware side buttons (XButton1 = Back / XButton2 = Forward, e.g. Logitech G203).
+            const XBUTTON1_MASK: u32 = 0x0008; // FROM_LEFT_3RD_BUTTON_PRESSED
+            const XBUTTON2_MASK: u32 = 0x0010; // FROM_LEFT_4TH_BUTTON_PRESSED
+            if (buttons & XBUTTON1_MASK != 0) && (previous & XBUTTON1_MASK == 0) {
+                super::push_mouse_nav(false);
+            }
+            if (buttons & XBUTTON2_MASK != 0) && (previous & XBUTTON2_MASK == 0) {
+                super::push_mouse_nav(true);
+            }
         }
         if kinds.is_empty() {
             return Ok(());
@@ -708,9 +717,13 @@ impl WindowsInput {
                 && !packet.starts_with(b"\x1b_")
                 && !packet.starts_with(b"\x1b^")
             {
-                // Termina's SGR parser subtracts one without checking zero.
-                // Reject malformed coordinates before calling it.
-                if !packet.starts_with(b"\x1b[<") || valid_sgr_coordinates(packet) {
+                // Intercept SGR extended mouse side buttons 8 (Back, cb=128) and
+                // 9 (Forward, cb=129) before termina's 3-button mouse parser drops them.
+                if let Some(forward) = parse_sgr_mouse_nav(packet) {
+                    super::push_mouse_nav(forward);
+                } else if !packet.starts_with(b"\x1b[<") || valid_sgr_coordinates(packet) {
+                    // Termina's SGR parser subtracts one without checking zero.
+                    // Reject malformed coordinates before calling it.
                     self.parser.parse(packet, false);
                     self.drain_parser();
                     // Framing is complete here. Unknown terminal controls
@@ -882,6 +895,22 @@ fn is_query_reply(packet: &[u8]) -> bool {
             && [b"\x1b[4;".as_slice(), b"\x1b[6;", b"\x1b[8;"]
                 .iter()
                 .any(|prefix| packet.starts_with(prefix)))
+}
+
+/// Parse SGR mouse side-button packets (`\x1b[<128;x;yM` = Back, `129` = Forward).
+/// Returns `Some(false)` for Back press and `Some(true)` for Forward press.
+fn parse_sgr_mouse_nav(packet: &[u8]) -> Option<bool> {
+    if !packet.starts_with(b"\x1b[<") || packet.last() != Some(&b'M') {
+        return None;
+    }
+    let body = std::str::from_utf8(&packet[3..packet.len() - 1]).ok()?;
+    let cb: u8 = body.split(';').next()?.parse().ok()?;
+    // Ignore shift/alt/ctrl modifier bits (0x04 | 0x08 | 0x10 = 0x1c).
+    match cb & !0x1c {
+        128 => Some(false),
+        129 => Some(true),
+        _ => None,
+    }
 }
 
 fn valid_sgr_coordinates(packet: &[u8]) -> bool {

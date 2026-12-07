@@ -169,6 +169,7 @@ mod evaluation_flash;
 mod event_loop;
 mod export_sheet;
 mod external_changes;
+mod file_explorer;
 mod find;
 mod fine_drag;
 mod focus;
@@ -1110,6 +1111,13 @@ struct App {
     set_panel: Option<SetPanel>,
     /// A set being chosen or renamed from the menu, while it is.
     set_prompt: Option<(SetPrompt, FilePicker)>,
+    /// Centered 3-pane modal File Explorer when open.
+    file_explorer: Option<file_explorer::ActiveFileExplorer>,
+    /// Whether the host terminal window currently has OS focus.
+    terminal_focused: bool,
+    /// Poll OS mouse side buttons (XButton1/2) on Windows when interactively running.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    poll_os_mouse_nav: bool,
     /// The surface that opened the prompt, retained through nested pickers.
     set_prompt_return_focus: Option<Focus>,
     /// The visuals docks that are open, and which of them has the keyboard.
@@ -1927,6 +1935,9 @@ impl App {
             memory_closed_files: 0,
             set_panel: None,
             set_prompt: None,
+            file_explorer: None,
+            terminal_focused: true,
+            poll_os_mouse_nav: !cfg!(test),
             set_prompt_return_focus: None,
             viz_docks: [None, None],
             viz_focus: 0,
@@ -2225,6 +2236,9 @@ impl App {
     }
 
     fn editor_accepts_raw_paste(&self) -> bool {
+        if self.file_explorer_open() {
+            return false;
+        }
         #[cfg(feature = "remote-control")]
         if self.remote_panel_open {
             return false;

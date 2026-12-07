@@ -912,7 +912,7 @@ impl PreviewProvider for SetFolderPreviewProvider {
                         .count();
                 }
             }
-            extra_scores.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+            extra_scores.sort_by_key(|a| a.0.to_lowercase());
             for (name, p) in extra_scores {
                 let lang = Language::of_path(&p).unwrap_or_default();
                 scene_items.push(PreviewSelectableItem {
@@ -1184,7 +1184,7 @@ impl PreviewProvider for AudioSamplePreviewProvider {
             body_header: (!body.is_empty()).then(|| "Sample Info".to_owned()),
             body,
             action_hint: Some(if playable {
-                "Manual preview only: press Space or click [ ▶ Play ]".to_owned()
+                "Space or click [ ▶ Play ] to audition".to_owned()
             } else {
                 "Header inspected (format not supported for live audition)".to_owned()
             }),
@@ -1254,7 +1254,7 @@ impl PreviewProvider for SampleFolderPreviewProvider {
         if audio_files.is_empty() {
             return None;
         }
-        audio_files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        audio_files.sort_by_key(|a| a.0.to_lowercase());
         let total_audio = audio_files.len();
         audio_files.truncate(40);
 

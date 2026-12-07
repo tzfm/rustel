@@ -8,6 +8,9 @@ use super::*;
 
 impl App {
     pub(super) fn accepts_raw_paste_burst(&self) -> bool {
+        if self.file_explorer_open() {
+            return self.file_explorer_text_focused();
+        }
         // The find prompt takes a pasted pattern whole, including any Enter
         // the terminal sends as part of it.
         if self.editor_accepts_raw_paste() && self.editor().find_open() {
@@ -30,6 +33,9 @@ impl App {
     /// Legacy terminals (including Windows key records) can send a paste
     /// as ordinary keys. Collect it before Enter reaches a prompt handler.
     pub(super) fn accepts_raw_paste(&self) -> bool {
+        if self.file_explorer_open() {
+            return self.file_explorer_text_focused();
+        }
         if self.piano.open || self.help.is_some() || self.menu.is_some() {
             return false;
         }
@@ -428,7 +434,7 @@ mod tests {
             app.editor_mut().set_selection(score_selection).unwrap();
             app.settings_sheet = Some(SettingsSheet::default());
             app.focus = Focus::Panel(PanelKind::Settings);
-            app.open_set_prompt(SetPrompt::VimMappingsPath);
+            app.open_set_prompt(SetPrompt::EditSource);
             let path = "maps/λ猫/keys.json";
             app.set_prompt.as_mut().unwrap().1.set_path(path);
             let mut terminal =
@@ -567,15 +573,13 @@ mod tests {
             }
 
             app.open_set_prompt(SetPrompt::OpenSet);
-            app.set_prompt.as_mut().unwrap().1.offer("λ猫");
-            press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-            assert!(app.set_prompt.as_ref().unwrap().1.browsing());
+            assert!(app.file_explorer_open());
             for code in [KeyCode::F(2), KeyCode::F(3)] {
                 press(&mut app, code, KeyModifiers::CONTROL);
             }
             assert_eq!(app.clipboard.get_text().unwrap(), "kept");
-            assert_eq!(field(&app), "λ猫");
             assert_eq!(app.editor().source(), score);
+            app.close_file_explorer(false);
         }
 
         /// Copying from the score and pasting into a panel search edits the
@@ -1132,7 +1136,8 @@ mod tests {
                     let mut app = app_over(directory.path());
                     let before = app.editor().source();
                     app.open_set_prompt(prompt);
-                    app.set_prompt.as_mut().unwrap().1.offer("replace this");
+                    press(&mut app, KeyCode::Char('l'), KeyModifiers::CONTROL);
+                    press(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
 
                     raw_windows_paste(
                         &mut app,
@@ -1141,8 +1146,16 @@ mod tests {
                         MAX_RAW_PASTE_TERMINAL_EVENTS_PER_TURN,
                     );
 
-                    assert_eq!(app.set_prompt.as_ref().unwrap().1.path, text);
-                    assert_eq!(app.focus, Focus::Panel(PanelKind::Set));
+                    assert_eq!(
+                        app.file_explorer
+                            .as_ref()
+                            .unwrap()
+                            .state
+                            .path_input()
+                            .text(),
+                        text
+                    );
+                    assert!(app.file_explorer_open());
                     assert!(app.prefs.sample_sources.is_empty());
                     assert_eq!(app.editor().source(), before);
                 }
@@ -1232,19 +1245,28 @@ mod tests {
                     SetPrompt::AddSampleSource,
                 ] {
                     app.open_set_prompt(prompt);
-                    app.set_prompt.as_mut().unwrap().1.offer("replace this");
+                    press(&mut app, KeyCode::Char('l'), KeyModifiers::CONTROL);
+                    press(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
                     if raw {
                         raw_windows_paste(&mut app, &text, 4096, 8192);
                     } else {
                         app.handle_terminal_event(Event::Paste(text.clone()))
                             .unwrap();
                     }
-                    assert_eq!(app.set_prompt.as_ref().unwrap().1.path, text);
-                    assert_eq!(app.focus, Focus::Panel(PanelKind::Set));
+                    assert_eq!(
+                        app.file_explorer
+                            .as_ref()
+                            .unwrap()
+                            .state
+                            .path_input()
+                            .text(),
+                        text
+                    );
+                    assert!(app.file_explorer_open());
                     assert!(app.prefs.sample_sources.is_empty());
                     assert_eq!(app.editor().source(), before);
                 }
-                app.set_prompt = None;
+                app.close_file_explorer(false);
                 art_prompt(&mut app);
                 if raw {
                     raw_windows_paste(&mut app, &text, 4096, 8192);

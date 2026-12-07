@@ -471,6 +471,9 @@ impl App {
             Do::NewSet => self.new_set(),
             Do::NewSession => self.new_session(),
             Do::OpenSet => self.open_set_prompt(SetPrompt::OpenSet),
+            Do::OpenScore => self.open_score_explorer(),
+            Do::SaveScoreAs => self.open_save_score_as_explorer(),
+            Do::ImportSample => self.open_import_sample_explorer(),
             Do::OpenRecent => self.open_set_prompt(SetPrompt::OpenRecent),
             // The group header's own choice: turn the Strudel patterns
             // rows of the File menu in or out. The menu stays open and

@@ -18,8 +18,11 @@ fn external_mappings_reload_and_survive_mode_changes_and_reopening() {
     std::fs::write(&custom, "nnoremap Q dd\n").expect("custom mappings");
     open_keybinding(&mut studio, "Vim mappings path");
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    studio.settle();
     studio.paste(custom.to_str().expect("mapping path"));
+    studio.settle();
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    studio.settle();
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
     let source = "// first\n// second";
     studio.set_score(source);

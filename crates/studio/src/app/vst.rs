@@ -583,9 +583,7 @@ impl App {
     /// folders again. The cursor goes to the new row.
     pub(super) fn add_vst_folder(&mut self, path: &std::path::Path) {
         if !path.is_dir() {
-            if let Some((_, picker)) = self.set_prompt.as_mut() {
-                picker.error = Some(format!("cannot use {}: not a folder", path.display()));
-            }
+            self.report_dialog_error(format!("cannot use {}: not a folder", path.display()));
             return;
         }
         self.close_set_prompt();
@@ -630,9 +628,7 @@ impl App {
     /// preset folders again. The cursor goes to the new row.
     pub(super) fn add_preset_folder(&mut self, path: &std::path::Path) {
         if !path.is_dir() {
-            if let Some((_, picker)) = self.set_prompt.as_mut() {
-                picker.error = Some(format!("cannot use {}: not a folder", path.display()));
-            }
+            self.report_dialog_error(format!("cannot use {}: not a folder", path.display()));
             return;
         }
         self.close_set_prompt();

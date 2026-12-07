@@ -1107,7 +1107,7 @@ mod tests {
             app.open_set_prompt(SetPrompt::OpenSet);
             press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
             assert!(app.recorder.is_none());
-            app.set_prompt = None;
+            app.close_file_explorer(false);
             app.focus = Focus::Panel(PanelKind::Set);
             press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
             assert!(app.recorder.is_some());

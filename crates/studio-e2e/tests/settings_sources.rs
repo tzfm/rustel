@@ -142,13 +142,11 @@ fn a_source_added_from_the_sheet_lists_and_can_be_removed() {
 
     studio.press(KeyCode::Char('a'), KeyModifiers::NONE);
     studio.settle();
-    assert_eq!(
-        studio.status(),
-        "import samples - a folder, a URL, or github:user/repo · Enter imports · Esc back"
-    );
+    assert!(studio.file_explorer_open());
 
     studio.paste(&folder.display().to_string());
-    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    studio.settle();
+    studio.press(KeyCode::Char('O'), KeyModifiers::SHIFT);
     studio.settle();
     wait_for_source(&mut studio, &folder);
     let rows = studio.rows();
@@ -306,13 +304,13 @@ fn e_opens_the_source_for_editing_and_esc_keeps_it() {
 
     studio.press(KeyCode::Char('e'), KeyModifiers::NONE);
     studio.settle();
-    assert_eq!(
-        studio.status(),
-        "edit sample source - change the folder or URL · Enter keeps · Esc back"
-    );
+    assert!(studio.file_explorer_open());
 
+    // First Esc leaves PathBar, second Esc closes the explorer cleanly.
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
     studio.settle();
+    assert!(!studio.file_explorer_open());
     assert_eq!(studio.status(), "import cancelled");
     let rows = studio.rows();
     assert!(

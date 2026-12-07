@@ -85,11 +85,9 @@ fn a_plugin_folder_added_on_the_sheet_reaches_the_host_and_can_be_removed() {
 
     studio.press(KeyCode::Char('a'), KeyModifiers::NONE);
     studio.settle();
-    assert_eq!(
-        studio.status(),
-        "plugin folder - type a path, or Tab to browse and Enter on . · Esc back"
-    );
+    assert!(studio.file_explorer_open());
     studio.paste(&path);
+    studio.settle();
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
     studio.settle();
     assert_eq!(studio.status(), format!("{name} added"));

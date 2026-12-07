@@ -135,6 +135,7 @@ impl App {
     /// musician would.
     pub(super) fn pump_turn(&mut self) -> (bool, Instant) {
         self.pump_piano(Instant::now());
+        self.pump_file_explorer();
         // This turn drains the pads below; see `pads_drained_at`.
         self.pads_drained_at = Instant::now();
         self.flush_pending_prebake();

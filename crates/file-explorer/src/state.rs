@@ -449,6 +449,60 @@ impl ExplorerState {
             || matches!(self.sub_dialog, SubDialog::NewFolder)
     }
 
+    /// Return the selected text (or full field text if nothing selected) of the
+    /// currently focused text field for host clipboard copy (`Ctrl+C`).
+    pub fn copy_active_text(&self) -> Option<String> {
+        let input = if matches!(self.sub_dialog, SubDialog::NewFolder) {
+            &self.mkdir_input
+        } else {
+            match self.focus {
+                ExplorerFocus::TextEdit(TextField::Filter) => &self.filter_input,
+                ExplorerFocus::TextEdit(TextField::PathBar) => &self.path_input,
+                ExplorerFocus::TextEdit(TextField::Filename) => &self.filename_input,
+                ExplorerFocus::Navigation(_) => return None,
+            }
+        };
+        if let Some(sel) = input.selected_text() {
+            Some(sel.to_owned())
+        } else if !input.is_empty() {
+            Some(input.text().to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// Cut the selected text (or full field text if nothing selected) of the
+    /// currently focused text field for host clipboard cut (`Ctrl+X`).
+    pub fn cut_active_text(&mut self) -> Option<String> {
+        let is_filter = !matches!(self.sub_dialog, SubDialog::NewFolder)
+            && self.focus == ExplorerFocus::TextEdit(TextField::Filter);
+        let input = if matches!(self.sub_dialog, SubDialog::NewFolder) {
+            &mut self.mkdir_input
+        } else {
+            match self.focus {
+                ExplorerFocus::TextEdit(TextField::Filter) => &mut self.filter_input,
+                ExplorerFocus::TextEdit(TextField::PathBar) => &mut self.path_input,
+                ExplorerFocus::TextEdit(TextField::Filename) => &mut self.filename_input,
+                ExplorerFocus::Navigation(_) => return None,
+            }
+        };
+        let cut = if let Some(sel) = input.selected_text().map(str::to_owned) {
+            input.delete_selection();
+            Some(sel)
+        } else if !input.is_empty() {
+            let all = input.text().to_owned();
+            input.clear();
+            Some(all)
+        } else {
+            None
+        };
+        if cut.is_some() && is_filter {
+            self.rebuild_visible_rows();
+            self.request_preview_for_selection(true);
+        }
+        cut
+    }
+
     pub fn filter_query(&self) -> &str {
         self.filter_input.text()
     }
@@ -2191,6 +2245,9 @@ impl ExplorerState {
         }
 
         let Some(entry) = self.selected_entry().cloned() else {
+            if matches!(self.mode, ExplorerMode::SelectFolder) {
+                return self.confirm_current_dir();
+            }
             return ExplorerOutcome::None;
         };
 
@@ -2238,13 +2295,11 @@ impl ExplorerState {
                 }
             }
             ExplorerMode::SelectFolder => {
-                if entry.is_dir() {
+                if entry.is_dir() && entry.matches_filter {
                     self.navigate_to(entry.path, true);
                     self.stop_audition_or_dirty()
                 } else {
-                    self.status_hint =
-                        Some("Select a folder with Ctrl+Enter / o or the button below".to_owned());
-                    ExplorerOutcome::Dirty
+                    self.confirm_current_dir()
                 }
             }
             ExplorerMode::SaveAs { .. } => {
@@ -2303,7 +2358,7 @@ impl ExplorerState {
                     }
                 }
                 ExplorerMode::SelectFolder => {
-                    if entry.is_dir() {
+                    if entry.is_dir() && entry.matches_filter {
                         return self.finalize_confirm(vec![entry.path], true);
                     }
                     return self.confirm_current_dir();
@@ -2378,6 +2433,12 @@ impl ExplorerState {
                 self.back_stack.remove(0);
             }
             self.forward_stack.clear();
+        }
+        if target != self.current_dir {
+            self.raw_entries.clear();
+            self.visible_rows.clear();
+            self.preview_path = None;
+            self.preview_doc = PreviewDocument::default();
         }
         self.current_dir = target;
         self.path_input

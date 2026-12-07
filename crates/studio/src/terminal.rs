@@ -28,6 +28,43 @@ mod windows_input;
 
 pub use backend::StudioBackend;
 
+/// Pending hardware mouse Back/Forward side-button clicks (Logitech G203 /
+/// XButton1/2 / SGR buttons 8 & 9). Stored as a tiny lock-free bitmask so
+/// `windows_input` and the harness can hand them directly to the modal file
+/// explorer without perturbing ordinary editor keys.
+static PENDING_MOUSE_NAV: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const MOUSE_NAV_BACK: u8 = 0b01;
+const MOUSE_NAV_FORWARD: u8 = 0b10;
+
+pub(crate) fn push_mouse_nav(forward: bool) {
+    let bit = if forward {
+        MOUSE_NAV_FORWARD
+    } else {
+        MOUSE_NAV_BACK
+    };
+    PENDING_MOUSE_NAV.fetch_or(bit, std::sync::atomic::Ordering::Release);
+}
+
+pub(crate) fn take_mouse_nav() -> Option<bool> {
+    let cur = PENDING_MOUSE_NAV.load(std::sync::atomic::Ordering::Acquire);
+    if cur == 0 {
+        return None;
+    }
+    if cur & MOUSE_NAV_BACK != 0 {
+        PENDING_MOUSE_NAV.fetch_and(!MOUSE_NAV_BACK, std::sync::atomic::Ordering::AcqRel);
+        Some(false)
+    } else if cur & MOUSE_NAV_FORWARD != 0 {
+        PENDING_MOUSE_NAV.fetch_and(!MOUSE_NAV_FORWARD, std::sync::atomic::Ordering::AcqRel);
+        Some(true)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn clear_mouse_nav() {
+    PENDING_MOUSE_NAV.store(0, std::sync::atomic::Ordering::Release);
+}
+
 // Crossterm formats each changed cell through many small writes. Batch them
 // before each write lands on the interface stream; draw and end_frame retain
 // their explicit flushes, including the boundary before pointer-shape output.

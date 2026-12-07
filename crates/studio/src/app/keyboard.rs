@@ -467,7 +467,11 @@ impl App {
         &mut self,
         terminal_event: Event,
     ) -> Result<(), RuntimeError> {
-        let terminal_event = self.option_panel_spelling(terminal_event);
+        let terminal_event = if self.file_explorer_open() {
+            terminal_event
+        } else {
+            self.option_panel_spelling(terminal_event)
+        };
         let terminal_event = composed_text_event(terminal_event);
         // An armed quit waits for the next press, click or paste. It is
         // answered after the routing, so a surface that takes the event
@@ -576,6 +580,13 @@ impl App {
         self.sync_editor_keybindings();
         self.latch_keyboard_capabilities(&terminal_event);
         if is_stray_control_key(&terminal_event) {
+            return Ok(());
+        }
+        // Exclusive centered File Explorer modal: captures 100% of keyboard,
+        // mouse, and paste input while open so no Studio shortcut (F1..F12,
+        // score evaluation, transport, Vim, or live keys) can leak underneath.
+        if self.file_explorer_event(&terminal_event)? {
+            self.note_pointer_shape_event(&terminal_event);
             return Ok(());
         }
         self.cancel_sample_delete_for_event(&terminal_event);
@@ -2622,9 +2633,9 @@ mod tests {
             assert!(app.menu.is_some());
             app.menu = None;
             app.open_set_prompt(SetPrompt::OpenSet);
-            let path = app.set_prompt.as_ref().unwrap().1.path.clone();
+            assert!(app.file_explorer_open());
             press(&mut app, KeyCode::F(3), KeyModifiers::NONE);
-            assert_eq!(app.set_prompt.as_ref().unwrap().1.path, path);
+            assert!(app.file_explorer_open());
             assert_eq!(
                 app.scenes.score_count(),
                 before,
@@ -3634,8 +3645,8 @@ mod tests {
                 "shift+f6"
             );
             press(&mut app, KeyCombo::parse("f14").unwrap());
-            assert!(matches!(app.set_prompt, Some((SetPrompt::OpenSet, _))));
-            app.set_prompt = None;
+            assert!(app.file_explorer_open());
+            app.close_file_explorer(false);
             app.scenes.learn_pad(Pad {
                 note: 60,
                 channel: 0,
@@ -3695,7 +3706,7 @@ mod tests {
                 action(&mut app, command);
                 match command {
                     BindAction::OpenSet => {
-                        assert!(matches!(app.set_prompt, Some((SetPrompt::OpenSet, _))))
+                        assert!(app.file_explorer_open())
                     }
                     BindAction::Export => assert!(app.export_sheet.is_some()),
                     BindAction::SceneRewind => assert_eq!(app.scenes.current().rewind, !rewind),
@@ -4008,7 +4019,7 @@ mod tests {
                 action(&mut app, command);
                 assert_eq!(app.editor().source(), source, "{command:?}");
                 assert_eq!(app.scenes.current_index(), scene, "{command:?}");
-                assert!(app.set_prompt.is_some(), "{command:?}");
+                assert!(app.file_explorer_open(), "{command:?}");
             }
         }
 

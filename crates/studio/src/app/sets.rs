@@ -816,6 +816,9 @@ impl App {
 
     /// Close a picker and return to the surface that opened it.
     pub(super) fn close_set_prompt(&mut self) {
+        if self.file_explorer.is_some() {
+            self.close_file_explorer(false);
+        }
         self.set_prompt = None;
         self.renaming_sample = None;
         self.renaming_session = None;
@@ -831,6 +834,10 @@ impl App {
     /// Open a set or source picker, retaining the initiating focus even
     /// when a bank chooser leads into another naming prompt.
     pub(super) fn open_set_prompt(&mut self, prompt: SetPrompt) {
+        if let Some(purpose) = super::file_explorer::ExplorerPurpose::from_set_prompt(prompt) {
+            self.open_file_explorer(purpose);
+            return;
+        }
         // A prompt is the panel's next question, and it takes the
         // keyboard: the search box stands down, and its vim modes with
         // it, so a letter the prompt is waiting for cannot land in the
@@ -1218,7 +1225,7 @@ impl App {
     }
 
     /// Open another set: a folder, or a score and its folder.
-    fn open_set_at(&mut self, path: &std::path::Path) {
+    pub(super) fn open_set_at(&mut self, path: &std::path::Path) {
         // A Strudel pattern export - a .json object of scores - is not a
         // set on disk but the makings of one. The set's own file is a .json
         // too, and stays a refusal.
@@ -1240,9 +1247,7 @@ impl App {
                 self.switch_set(set, "opened set");
             }
             Err(error) => {
-                if let Some((_, picker)) = self.set_prompt.as_mut() {
-                    picker.error = Some(error.to_string());
-                }
+                self.report_dialog_error(error.to_string());
             }
         }
     }
@@ -1255,9 +1260,7 @@ impl App {
     /// taken up, and the panel lists the scores it made.
     fn import_strudel_set(&mut self, path: &std::path::Path) {
         let report = |app: &mut Self, error: String| {
-            if let Some((_, picker)) = app.set_prompt.as_mut() {
-                picker.error = Some(error);
-            }
+            app.report_dialog_error(error);
         };
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -1292,11 +1295,9 @@ impl App {
     /// `name 2`, `name 3` and so on, the way the folder import keeps two
     /// names apart, and nothing is overwritten. So does a name a score in
     /// another language holds: a name is one score's.
-    fn import_strudel_into_current(&mut self, path: &std::path::Path) {
+    pub(super) fn import_strudel_into_current(&mut self, path: &std::path::Path) {
         let report = |app: &mut Self, error: String| {
-            if let Some((_, picker)) = app.set_prompt.as_mut() {
-                picker.error = Some(error);
-            }
+            app.report_dialog_error(error);
         };
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -1511,9 +1512,7 @@ impl App {
     /// The settings sheet's sets folder row: where new sets are made.
     pub(super) fn choose_sets_folder(&mut self, path: &std::path::Path) {
         if let Err(error) = std::fs::create_dir_all(path) {
-            if let Some((_, picker)) = self.set_prompt.as_mut() {
-                picker.error = Some(format!("cannot use {}: {error}", path.display()));
-            }
+            self.report_dialog_error(format!("cannot use {}: {error}", path.display()));
             return;
         }
         self.prefs.sets_directory = Some(path.to_string_lossy().into_owned());
@@ -1531,19 +1530,15 @@ impl App {
     /// become samples.
     pub(super) fn choose_recordings_folder(&mut self, path: &std::path::Path) {
         if let Some(folder) = self.set_output_folder(path) {
-            if let Some((_, picker)) = self.set_prompt.as_mut() {
-                picker.error = Some(format!(
-                    "cannot use {}: {}",
-                    path.display(),
-                    set_output_reason(&folder)
-                ));
-            }
+            self.report_dialog_error(format!(
+                "cannot use {}: {}",
+                path.display(),
+                set_output_reason(&folder)
+            ));
             return;
         }
         if let Err(error) = std::fs::create_dir_all(path) {
-            if let Some((_, picker)) = self.set_prompt.as_mut() {
-                picker.error = Some(format!("cannot use {}: {error}", path.display()));
-            }
+            self.report_dialog_error(format!("cannot use {}: {error}", path.display()));
             return;
         }
         self.prefs.recordings_directory = Some(path.to_string_lossy().into_owned());
@@ -2685,46 +2680,19 @@ mod tests {
             app.prefs.sets_directory = Some(sets.display().to_string());
 
             app.open_set_prompt(SetPrompt::OpenSet);
-            let (prompt, picker) = app.set_prompt.as_ref().expect("the prompt is up");
-            assert_eq!(*prompt, SetPrompt::OpenSet);
+            app.settle_file_explorer();
+            let explorer = app.file_explorer.as_ref().expect("explorer is open");
+            assert_eq!(explorer.state.current_dir(), sets.as_path());
             assert_eq!(
-                picker
-                    .candidates
-                    .iter()
-                    .map(|candidate| (candidate.label.as_str(), candidate.detail.as_str()))
+                (0..explorer.state.visible_row_count())
+                    .filter_map(|i| explorer.state.entry_at_visible(i).map(|e| e.name.as_str()))
                     .collect::<Vec<_>>(),
-                [("other", "2 scores")],
-                "folders with scores, not empty ones"
+                ["other", "empty"],
+                "Rustel Set folders float above ordinary non-set folders"
             );
-            press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-            let browser = app
-                .set_prompt
-                .as_ref()
-                .and_then(|(_, picker)| picker.browser.as_ref())
-                .expect("browsing");
-            assert_eq!(browser.dir, sets);
-            assert_eq!(
-                browser
-                    .entries
-                    .iter()
-                    .map(|entry| entry.name.as_str())
-                    .collect::<Vec<_>>(),
-                ["..", ".", "empty", "other"]
-            );
-            press(&mut app, KeyCode::End, KeyModifiers::NONE);
+            // `other` (marked as a Set folder) is selected first and opens immediately on Enter.
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-            let browser = app
-                .set_prompt
-                .as_ref()
-                .and_then(|(_, picker)| picker.browser.as_ref())
-                .expect("browsing");
-            assert_eq!(browser.dir, other, "Enter went into the folder");
-            assert_eq!(
-                browser.entries[browser.selected].name, ".",
-                "the folder itself is on offer"
-            );
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-            assert!(app.set_prompt.is_none());
+            assert!(!app.file_explorer_open());
             assert_eq!(app.scenes.directory(), other);
             assert_eq!(app.scenes.score_count(), 2);
             assert_eq!(app.focus, Focus::Editor);
@@ -2732,27 +2700,30 @@ mod tests {
             assert_eq!(app.prefs.recent_sets[0], other.display().to_string());
             assert!(app.status.starts_with("opened set"), "{}", app.status);
 
-            // A set file is not a set.
+            // A set file (`rustel-set.json`) is not a set.
             app.open_set_prompt(SetPrompt::OpenSet);
-            for character in other.join("rustel-set.json").display().to_string().chars() {
-                press(&mut app, KeyCode::Char(character), KeyModifiers::NONE);
-            }
+            app.settle_file_explorer();
+            app.handle_terminal_event(Event::Paste(
+                other.join("rustel-set.json").display().to_string(),
+            ))
+            .unwrap();
+            app.settle_file_explorer();
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             assert!(
-                app.set_prompt
+                app.file_explorer
                     .as_ref()
-                    .and_then(|(_, picker)| picker.error.as_deref())
+                    .and_then(|e| e.state.error_message())
                     .is_some_and(|error| error.contains("set file")),
                 "{:?}",
-                app.set_prompt
+                app.file_explorer
                     .as_ref()
-                    .and_then(|(_, picker)| picker.error.clone())
+                    .and_then(|e| e.state.error_message().map(str::to_owned))
             );
         }
 
         /// File > Open set… offers the sets root's Strudel pattern
         /// exports beside its sets, so an export opens with Enter the way
-        /// a set does. A json that is not an export is not offered.
+        /// a set does. A json that is not an export is refused cleanly.
         #[test]
         fn open_set_offers_the_strudel_exports_beside_the_sets() {
             let directory = tempfile::tempdir().expect("temp dir");
@@ -2776,25 +2747,13 @@ mod tests {
             app.prefs.sets_directory = Some(sets.display().to_string());
 
             app.open_set_prompt(SetPrompt::OpenSet);
-            let (_, picker) = app.set_prompt.as_ref().expect("the prompt is up");
-            assert_eq!(picker.title, "open a set or a Strudel export");
-            assert_eq!(
-                picker
-                    .candidates
-                    .iter()
-                    .map(|candidate| (candidate.label.as_str(), candidate.detail.as_str()))
-                    .collect::<Vec<_>>(),
-                [
-                    ("guest", "1 score"),
-                    ("gig.json", "Strudel export - 1 pattern"),
-                ],
-                "sets first, then the exports; a json that is not one stays out"
-            );
+            app.settle_file_explorer();
+            assert!(app.file_explorer_open());
 
-            // Enter opens the export as a set, as the typed path always did.
+            // Enter on `gig.json` opens the export as a set.
             press(&mut app, KeyCode::Down, KeyModifiers::NONE);
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-            assert!(app.set_prompt.is_none(), "the prompt closed");
+            assert!(!app.file_explorer_open(), "the explorer closed");
             assert!(
                 app.status.starts_with("imported gig - 1 scene(s)"),
                 "{}",
@@ -2818,15 +2777,16 @@ mod tests {
             std::fs::write(sets.join("bad.mid"), b"nope").expect("fixture");
 
             app.open_set_prompt(SetPrompt::ImportMidi);
+            app.settle_file_explorer();
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 
             assert_eq!(app.scenes.score_count(), 1, "nothing was created");
-            let (_, picker) = app.set_prompt.as_ref().expect("the prompt stands");
+            let explorer = app.file_explorer.as_ref().expect("the explorer stands");
             assert_eq!(
-                picker.error.as_deref(),
+                explorer.state.error_message(),
                 Some("bad.mid - could not import; see Log"),
-                "the refusal is said at the prompt: {:?}",
-                picker.error
+                "the refusal is said inline: {:?}",
+                explorer.state.error_message()
             );
         }
 
@@ -2847,6 +2807,7 @@ mod tests {
             let import = |app: &mut App, export: &str| {
                 std::fs::write(sets.join("gig.json"), export).expect("export");
                 app.open_set_prompt(SetPrompt::ImportStrudel);
+                app.settle_file_explorer();
                 press(app, KeyCode::Enter, KeyModifiers::NONE);
             };
             let read = |name: &str| {
@@ -3022,12 +2983,13 @@ mod tests {
             )
             .expect("export");
             app.open_set_prompt(SetPrompt::OpenSet);
-            for character in export.display().to_string().chars() {
-                press(&mut app, KeyCode::Char(character), KeyModifiers::NONE);
-            }
+            app.settle_file_explorer();
+            app.handle_terminal_event(Event::Paste(export.display().to_string()))
+                .unwrap();
+            app.settle_file_explorer();
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 
-            assert!(app.set_prompt.is_none(), "the prompt closed");
+            assert!(!app.file_explorer_open(), "the explorer closed");
             assert!(
                 app.status.starts_with("imported gig - 2 scene(s)"),
                 "{}",
@@ -3053,24 +3015,25 @@ mod tests {
             let not_an_export = directory.path().join("solo.json");
             std::fs::write(&not_an_export, "[1, 2, 3]").expect("not an export");
             app.open_set_prompt(SetPrompt::OpenSet);
-            for character in not_an_export.display().to_string().chars() {
-                press(&mut app, KeyCode::Char(character), KeyModifiers::NONE);
-            }
+            app.settle_file_explorer();
+            app.handle_terminal_event(Event::Paste(not_an_export.display().to_string()))
+                .unwrap();
+            app.settle_file_explorer();
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             assert!(
-                app.set_prompt
+                app.file_explorer
                     .as_ref()
-                    .and_then(|(_, picker)| picker.error.as_deref())
+                    .and_then(|e| e.state.error_message())
                     .is_some_and(|error| error.contains("not a Strudel pattern export")),
                 "{:?}",
-                app.set_prompt
+                app.file_explorer
                     .as_ref()
-                    .and_then(|(_, picker)| picker.error.clone())
+                    .and_then(|e| e.state.error_message().map(str::to_owned))
             );
             assert_eq!(app.scenes.directory(), sets.join("gig"), "still in the set");
         }
 
-        /// The set list starts with the set changed last, whatever its name.
+        /// The set candidate helper leads with the set changed last, whatever its name.
         /// The newest file in a set gives the set its time. Sets with the
         /// same time stay in name order.
         #[test]
@@ -3079,8 +3042,6 @@ mod tests {
             let sets = directory.path().join("sets");
             let home = directory.path().join("home");
             std::fs::create_dir_all(&home).expect("home");
-            let mut app = app_over(&home);
-            app.prefs.sets_directory = Some(sets.display().to_string());
             // The score times are ahead of the clock, so each one is newer
             // than the folder's own time.
             let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(3_600);
@@ -3097,11 +3058,9 @@ mod tests {
                     })
                     .expect("score time");
             }
-            app.open_set_prompt(SetPrompt::OpenSet);
-            let picker = &app.set_prompt.as_ref().expect("prompt").1;
+            let candidates = set_candidates(&sets, &home);
             assert_eq!(
-                picker
-                    .candidates
+                candidates
                     .iter()
                     .map(|candidate| candidate.label.as_str())
                     .collect::<Vec<_>>(),
@@ -3111,60 +3070,58 @@ mod tests {
 
         #[test]
         fn double_clicking_a_set_picker_row_opens_the_clicked_set() {
-            for prompt in [SetPrompt::OpenRecent, SetPrompt::OpenSet] {
-                let directory = tempfile::tempdir().expect("temp dir");
-                let sets = directory.path().join("sets");
-                let home = directory.path().join("home");
-                std::fs::create_dir_all(&home).expect("home");
-                let mut app = app_over(&home);
-                app.frame = Rect::new(0, 0, 120, 40);
-                app.prefs.sets_directory = Some(sets.display().to_string());
-                app.prefs.recent_sets.clear();
-                for name in ["first", "second"] {
-                    let path = sets.join(name);
-                    std::fs::create_dir_all(&path).expect("set folder");
-                    std::fs::write(path.join("a.strudel"), "$: s(\"oh\")\n").expect("score");
-                    app.prefs.remember_set(&path);
-                }
-                app.open_set_prompt(prompt);
-                let picker = &app.set_prompt.as_ref().expect("prompt").1;
-                let (_, list) = picker.geometry(app.frame).expect("list");
-                let chosen = picker.candidates[1].path.clone();
-                let click = MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: list.x + 3,
-                    row: list.y,
-                    modifiers: KeyModifiers::NONE,
-                };
-                app.handle_mouse(click).expect("first row click");
-                let click = MouseEvent {
-                    row: list.y + 1,
-                    ..click
-                };
-                app.handle_mouse(click).expect("second row click");
-                assert_eq!(app.scenes.directory(), home, "different rows only select");
-                assert_eq!(app.set_prompt.as_ref().expect("still open").1.selected, 1);
-
-                // Moving away and back by keyboard breaks the pending click pair.
-                press(&mut app, KeyCode::Up, KeyModifiers::NONE);
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE);
-                app.handle_mouse(click).expect("first click after keys");
-                app.handle_mouse(MouseEvent {
-                    kind: MouseEventKind::Up(MouseButton::Left),
-                    ..click
-                })
-                .expect("release");
-                assert_eq!(app.scenes.directory(), home, "one click only selects");
-                assert!(app.set_prompt.is_some());
-
-                app.handle_mouse(click).expect("double click");
-                assert!(app.set_prompt.is_none(), "opening closes the picker");
-                assert_eq!(app.scenes.directory(), chosen);
-                assert_eq!(app.scenes.current().name(), "a");
-                assert_eq!(app.focus, Focus::Editor);
-                assert_eq!(app.prefs.last_set.as_deref(), chosen.to_str());
-                assert!(app.status.starts_with("opened set"), "{}", app.status);
+            let directory = tempfile::tempdir().expect("temp dir");
+            let sets = directory.path().join("sets");
+            let home = directory.path().join("home");
+            std::fs::create_dir_all(&home).expect("home");
+            let mut app = app_over(&home);
+            app.frame = Rect::new(0, 0, 120, 40);
+            app.prefs.sets_directory = Some(sets.display().to_string());
+            app.prefs.recent_sets.clear();
+            for name in ["first", "second"] {
+                let path = sets.join(name);
+                std::fs::create_dir_all(&path).expect("set folder");
+                std::fs::write(path.join("a.strudel"), "$: s(\"oh\")\n").expect("score");
+                app.prefs.remember_set(&path);
             }
+            app.open_set_prompt(SetPrompt::OpenRecent);
+            let picker = &app.set_prompt.as_ref().expect("prompt").1;
+            let (_, list) = picker.geometry(app.frame).expect("list");
+            let chosen = picker.candidates[1].path.clone();
+            let click = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: list.x + 3,
+                row: list.y,
+                modifiers: KeyModifiers::NONE,
+            };
+            app.handle_mouse(click).expect("first row click");
+            let click = MouseEvent {
+                row: list.y + 1,
+                ..click
+            };
+            app.handle_mouse(click).expect("second row click");
+            assert_eq!(app.scenes.directory(), home, "different rows only select");
+            assert_eq!(app.set_prompt.as_ref().expect("still open").1.selected, 1);
+
+            // Moving away and back by keyboard breaks the pending click pair.
+            press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+            app.handle_mouse(click).expect("first click after keys");
+            app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                ..click
+            })
+            .expect("release");
+            assert_eq!(app.scenes.directory(), home, "one click only selects");
+            assert!(app.set_prompt.is_some());
+
+            app.handle_mouse(click).expect("double click");
+            assert!(app.set_prompt.is_none(), "opening closes the picker");
+            assert_eq!(app.scenes.directory(), chosen);
+            assert_eq!(app.scenes.current().name(), "a");
+            assert_eq!(app.focus, Focus::Editor);
+            assert_eq!(app.prefs.last_set.as_deref(), chosen.to_str());
+            assert!(app.status.starts_with("opened set"), "{}", app.status);
         }
 
         /// File > New set makes a folder named after the day under the sets
@@ -3623,12 +3580,14 @@ mod tests {
             sources.selected = 3;
             app.settings_sheet = Some(sources);
             app.open_set_prompt(SetPrompt::EditSampleSource(0));
+            assert!(app.file_explorer_open());
             assert_eq!(
                 app.settings_sheet.unwrap().page(),
                 crate::settings::SettingsPage::Sources
             );
             assert_eq!(app.settings_sheet.unwrap().selected, 3);
-            assert!(app.handle_set_prompt_key(KeyCode::Esc, false, false));
+            press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            assert!(!app.file_explorer_open());
             assert_eq!(app.focus, Focus::Panel(PanelKind::Settings));
             assert_eq!(
                 app.settings_sheet.unwrap().page(),
@@ -3641,11 +3600,7 @@ mod tests {
             settings.selected = 4;
             app.settings_sheet = Some(settings);
             app.open_set_prompt(SetPrompt::SetsFolder);
-            assert_eq!(
-                app.set_prompt.as_ref().unwrap().1.path,
-                shorten_home(&app.sets_root()),
-                "the current folder is ready to keep or replace"
-            );
+            assert!(app.file_explorer_open());
             let chosen = directory.path().join("sets");
             app.choose_sets_folder(&chosen);
             assert_eq!(app.focus, Focus::Panel(PanelKind::Settings));
@@ -3660,11 +3615,7 @@ mod tests {
             settings.selected = 5;
             app.settings_sheet = Some(settings);
             app.open_set_prompt(SetPrompt::RecordingsFolder);
-            assert_eq!(
-                app.set_prompt.as_ref().unwrap().1.path,
-                shorten_home(&app.recordings_directory()),
-                "the current folder is ready to keep or replace"
-            );
+            assert!(app.file_explorer_open());
             let recordings = directory.path().join("my recordings");
             app.choose_recordings_folder(&recordings);
             assert_eq!(app.focus, Focus::Panel(PanelKind::Settings));
@@ -3678,7 +3629,7 @@ mod tests {
         }
 
         /// The recordings picker refuses a set's own output folder: takes there
-        /// would never become samples. The picker stays up and says why.
+        /// would never become samples. The explorer stays up and says why.
         #[test]
         fn the_recordings_picker_refuses_a_sets_output_folder() {
             let directory = tempfile::tempdir().expect("temp dir");
@@ -3694,9 +3645,9 @@ mod tests {
                 app.open_set_prompt(SetPrompt::RecordingsFolder);
                 app.choose_recordings_folder(&folder);
                 let error = app
-                    .set_prompt
+                    .file_explorer
                     .as_ref()
-                    .and_then(|(_, picker)| picker.error.clone())
+                    .and_then(|e| e.state.error_message().map(str::to_owned))
                     .unwrap_or_else(|| panic!("{} was taken", folder.display()));
                 assert!(error.contains("a set's own"), "{error}");
                 assert_eq!(app.prefs.recordings_directory, before);

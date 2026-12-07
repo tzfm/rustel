@@ -346,28 +346,29 @@ fn folder_rows_open_their_picker_and_esc_returns_to_the_sheet() {
     select_row(&mut studio, "▸ sets folder");
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
     studio.settle();
-    assert_eq!(
-        studio.status(),
-        "sets folder - type a path, or Tab to browse and Enter on . · Esc back"
+    assert!(
+        studio.file_explorer_open(),
+        "sets folder opens file explorer"
     );
     assert!(
         studio
             .rows()
             .iter()
-            .any(|row| row.contains("keeps new sets there")),
-        "the picker is up with its own promise:\n{}",
+            .any(|row| row.contains("Choose Sets Folder")),
+        "the explorer shows its title:\n{}",
         studio.rows().join("\n")
     );
 
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
     studio.settle();
-    assert_eq!(studio.status(), "set prompt closed");
+    assert!(!studio.file_explorer_open());
+    assert_eq!(studio.status(), "file explorer closed");
     assert_eq!(
         studio.focus(),
         Some(PanelKind::Settings),
-        "the Esc came back to the sheet that opened the picker"
+        "the Esc came back to the sheet that opened the explorer"
     );
-    // The sheet keeps its scroll where the picker left it, and the first
+    // The sheet keeps its scroll where the explorer left it, and the first
     // page now scrolls, so the row still standing is the one selected, not
     // the sheet's first row.
     assert!(
@@ -379,13 +380,18 @@ fn folder_rows_open_their_picker_and_esc_returns_to_the_sheet() {
     select_row(&mut studio, "▸ recordings folder");
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
     studio.settle();
-    assert_eq!(
-        studio.status(),
-        "recordings folder - type a path, or Tab to browse and Enter on . · Esc back"
+    assert!(studio.file_explorer_open());
+    assert!(
+        studio
+            .rows()
+            .iter()
+            .any(|row| row.contains("Choose Recordings Folder")),
+        "recordings explorer title:\n{}",
+        studio.rows().join("\n")
     );
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
     studio.settle();
-    assert_eq!(studio.status(), "set prompt closed");
+    assert_eq!(studio.status(), "file explorer closed");
 }
 
 /// The About page reports on the current terminal: its name (`rustel-e2e`

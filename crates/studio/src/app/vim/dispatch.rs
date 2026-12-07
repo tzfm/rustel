@@ -12,7 +12,7 @@ use super::super::*;
 type Bypass = fn(&App, &KeyEvent) -> bool;
 
 /// Keys another surface owns before mappings are considered.
-const BEFORE_MAPPINGS: &[Bypass] = &[remote_control_key, remote_sheet_key];
+const BEFORE_MAPPINGS: &[Bypass] = &[file_explorer_key, remote_control_key, remote_sheet_key];
 
 /// Keys that fall through after mappings had their chance.
 const AFTER_MAPPINGS: &[Bypass] = &[learned_layer_shortcut, panel_escape];
@@ -38,6 +38,11 @@ pub(crate) fn dispatch(app: &mut App, key: KeyEvent) -> Result<bool, RuntimeErro
         return Ok(false);
     }
     dispatch_builtin(app, key)
+}
+
+/// The centered modal File Explorer owns every key while open.
+fn file_explorer_key(app: &App, _key: &KeyEvent) -> bool {
+    app.file_explorer_open()
 }
 
 /// A machine sends normal keys, not Vim modes.

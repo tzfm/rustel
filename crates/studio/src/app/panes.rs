@@ -1136,8 +1136,8 @@ mod tests {
             app.open_set_prompt(SetPrompt::OpenSet);
             press(&mut app, KeyCode::F(7), KeyModifiers::NONE);
             assert_eq!(app.scenes.current_index(), 0);
-            assert!(app.set_prompt.is_some());
-            app.set_prompt = None;
+            assert!(app.file_explorer_open());
+            app.close_file_explorer(false);
             app.prefs.sample_sources = ["first", "second"]
                 .into_iter()
                 .map(|spec| SampleSourcePref {

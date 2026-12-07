@@ -256,6 +256,8 @@ impl Studio {
         if let Some(dir) = &record_dir {
             std::fs::create_dir_all(dir).expect("the recording directory opens");
         }
+        let mut app = app;
+        app.poll_os_mouse_nav = false;
         let mut studio = Self {
             app,
             size: (150, 40),
@@ -334,6 +336,19 @@ impl Studio {
             row,
             KeyModifiers::NONE,
         );
+    }
+
+    /// Deliver a hardware mouse Back (`forward = false`) or Forward (`forward = true`)
+    /// side-button press (Logitech G203 / XButton1/2 / SGR 128/129).
+    pub fn mouse_nav(&mut self, forward: bool) {
+        crate::terminal::push_mouse_nav(forward);
+        self.app.pump_turn();
+        self.paint_once();
+    }
+
+    /// Whether the centered modal File Explorer is currently open.
+    pub fn file_explorer_open(&self) -> bool {
+        self.app.file_explorer_open()
     }
 
     /// Resize the frame the next render paints. The app also learns of the
@@ -416,7 +431,11 @@ impl Studio {
                 && app.pending_evaluation.is_none()
                 && app.inflight.is_empty()
                 && !app.lint_pending
-                && app.save_worker.idle();
+                && app.save_worker.idle()
+                && !app
+                    .file_explorer
+                    .as_ref()
+                    .is_some_and(|e| e.state.dir_loading());
             if quiet {
                 return;
             }

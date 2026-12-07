@@ -403,6 +403,9 @@ impl App {
         if !keep.contains(&PanelKind::Set) && self.set_prompt.is_some() {
             self.close_set_prompt();
         }
+        if !keep.contains(&PanelKind::Set) && self.file_explorer.is_some() {
+            self.close_file_explorer(false);
+        }
         // The visuals docks' add list and text sheet are popups of their
         // own.
         if !keep.contains(&PanelKind::Viz) {

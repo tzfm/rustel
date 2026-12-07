@@ -245,23 +245,30 @@ fn a_set_prompt_replaces_the_sheets_and_keeps_the_panel() {
     studio.chord("ctrl+o");
     assert_eq!(studio.focus(), Some(PanelKind::Settings));
 
-    // ^⇧O opens a set: the settings sheet is put away, the prompt is the
-    // one thing on top.
+    // ^⇧O opens a set: the settings sheet is put away, the centered explorer
+    // modal is the one thing on top.
     studio.chord("ctrl+shift+o");
-    assert_eq!(studio.focus(), Some(PanelKind::Set));
+    studio.settle();
+    assert!(studio.file_explorer_open());
     assert!(
         !studio.rows().iter().any(|row| row.contains("╭─ settings ")),
-        "the prompt replaced the sheet:\n{}",
+        "the explorer replaced the sheet:\n{}",
         studio.rows().join("\n")
     );
-    assert_eq!(
-        studio.status(),
-        "open a set or a Strudel export - Enter opens the chosen one · Tab browses · type a path · Esc back"
+    assert!(
+        studio
+            .rows()
+            .iter()
+            .any(|row| row.contains("Open Rustel Set")),
+        "the explorer modal is rendered:\n{}",
+        studio.rows().join("\n")
     );
 
-    // The prompt's Esc is not the score's: it closes only the prompt.
+    // The explorer's Esc is not the score's: it closes only the explorer.
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
-    assert_eq!(studio.status(), "set prompt closed");
+    studio.settle();
+    assert!(!studio.file_explorer_open());
+    assert_eq!(studio.status(), "file explorer closed");
     assert_eq!(studio.focus(), None);
     assert!(
         !studio.rows().iter().any(|row| row.contains("╭─ settings ")),

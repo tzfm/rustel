@@ -648,9 +648,7 @@ impl App {
     /// set read. The picker stays open on a folder that does not open.
     pub(super) fn choose_local_sample_folder(&mut self, path: &std::path::Path) {
         if let Err(why) = rustel_runtime::ScoreSampleAccess::denied().permit_local_root(path) {
-            if let Some((_, picker)) = self.set_prompt.as_mut() {
-                picker.error = Some(format!("cannot use {}: {why}", path.display()));
-            }
+            self.report_dialog_error(format!("cannot use {}: {why}", path.display()));
             return;
         }
         self.prefs.local_sample_root = Some(path.to_string_lossy().into_owned());

@@ -482,6 +482,7 @@ impl App {
         }
         #[cfg(feature = "remote-control")]
         self.paint_remote_panel(frame);
+        self.paint_file_explorer(frame);
         // Every widget shares control-character filtering and the terminal's
         // decorative-glyph fallback before the completed frame is emitted.
         super::super::terminal::sanitize_buffer(frame.buffer_mut());
@@ -1462,6 +1463,9 @@ impl App {
             && let Some(sheet) = HelpView::geometry(self.frame)
         {
             native_keep.push(sheet);
+        }
+        if let Some(area) = self.file_explorer_modal_rect() {
+            native_keep.push(area);
         }
         let mut stage_keep = self.stage_exclusions(maps);
         stage_keep.extend_from_slice(&chrome_rects);
