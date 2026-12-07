@@ -87,6 +87,15 @@ fn tidal_evaluates_lanes_operators_sections_lambdas_bindings_and_offsets() {
         "{notes:?}"
     );
 
+    // `superimpose` takes one function, Haskell-style.
+    session
+        .evaluate(r#"tidal`superimpose (fast 2 . rev) $ s "bd sn hh cp"`"#)
+        .expect("evaluate superimpose");
+    let layered = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query superimpose");
+    assert_eq!(layered.len(), 12, "4 sounds plus 8 from the fast layer");
+
     // Source locations inside tagged `tidal` template point into the original score.
     let source = "// café\ntidal`s \"bd sd\"`";
     session
