@@ -18,6 +18,7 @@ use rquickjs::function::{Args, Rest, This};
 use rustel_core::{Pattern, Value};
 use rustel_transpiler::{MAX_MONDO_SOURCE_BYTES, MondoExpr, parse_mondo};
 
+use super::native_surface::plugin_from_words;
 use super::*;
 
 const MAX_MONDO_EVAL_DEPTH: usize = 128;
@@ -652,26 +653,18 @@ fn mondo_plugin<'js>(
     call: &'static str,
     mut args: Vec<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
+    // An even count: the name is out, and so is a piped pattern.
     let pattern = if args.len().is_multiple_of(2) {
         args.pop()
     } else {
         None
     };
-    let mut args = args.into_iter();
-    let Some(name) = args.next() else {
-        return Err(throw_type_error(
-            ctx,
-            &format!("mondo: {call} takes the name of a plugin"),
-        ));
-    };
-    let mut call_args = vec![name];
-    // An even count: the name is out, and so is a piped pattern.
-    let pairs: Vec<_> = args.collect();
     // A pipe whose last key has no value makes the count odd, as a call
     // on its own: the pattern then stands where that value would, and a
     // pattern of controls is never the value of a parameter.
     if pattern.is_none()
-        && let Some(last) = pairs.last()
+        && args.len() > 1
+        && let Some(last) = args.last()
         && holds_controls(last)?
     {
         return Err(throw_type_error(
@@ -679,33 +672,10 @@ fn mondo_plugin<'js>(
             &format!("mondo: each parameter of {call} needs a value"),
         ));
     }
-    if !pairs.is_empty() {
-        let config = rquickjs::Object::new(ctx.clone())?;
-        let mut pairs = pairs.into_iter();
-        while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
-            let key = text_of(&key).ok_or_else(|| {
-                throw_type_error(
-                    ctx,
-                    &format!("mondo: a parameter of {call} is named by a word"),
-                )
-            })?;
-            config.set(key, value)?;
-        }
-        call_args.push(config.into_value());
-    }
-    match pattern {
-        None => call_global_variadic(ctx, call, call_args),
-        Some(pattern) => {
-            let pattern = reify_js(ctx, pattern)?.into_object().ok_or_else(|| {
-                throw_type_error(ctx, &format!("mondo: {call} expects a pattern"))
-            })?;
-            let method: Function = pattern.get(call)?;
-            let mut method_args = Args::new(ctx.clone(), call_args.len());
-            method_args.this(pattern)?;
-            method_args.push_args(call_args)?;
-            method_args.apply(&method)
-        }
-    }
+    let onto = pattern
+        .map(|pattern| reify_native(ctx, pattern))
+        .transpose()?;
+    Ok(plugin_from_words(ctx.clone(), call, "mondo", args, onto)?.into_value())
 }
 
 /// Whether `value` is a pattern whose first note is a set of controls, as
