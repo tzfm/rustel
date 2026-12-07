@@ -5,7 +5,7 @@
 - Studio copies reach your computer's clipboard over SSH and in the browser VM, through OSC 52 in terminals that support it.
 - Scores in Mondo (`.mondo`), Tidal (`.tidal`) and mini-notation (`.mini`) files. In Studio, the Scene menu switches a scene's language, a new scene takes the current one's language, Settings picks the language of a new set, and a `@lang` field names it in the score.
 - `rustel studio --lang` replaces `--mini`.
-- Plugins in a Tidal score, with their parameters: `vst "ott" "depth" 0.6`.
+- Plugins in a Tidal score, with their parameters: `vst "ott" "depth" 0.6`. In Mondo and Tidal, Studio completes plugin names, keys and presets.
 - A Strudel score that fails is no longer retried as mini-notation.
 - Vim mode: a yank or delete stays in Vim's register, which every scene shares, and leaves the system clipboard alone. Turn on Vim system clipboard in Settings > Keybinds to share them again.
 - Fixed: Tidal's `superimpose` with one function, and the number of a new scene after a scene closes. In Mondo, a syntax error marks its place, and a `#` pipe calls a method-only function such as `sc`.

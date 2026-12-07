@@ -195,14 +195,17 @@ impl App {
         };
         // The pick of a plugin name keeps the panel: it reopens on the
         // presets of the plugin the pick wrote, one Enter from a choice.
+        // A call written as words, in Mondo or Tidal, takes no Strudel call
+        // from the presets of the vst tab.
         #[cfg(feature = "vst")]
-        let preset_pick =
-            self.reference_panel
-                .as_ref()
-                .and_then(|panel| match panel.plugin_words() {
-                    Some(crate::reference::PluginWords::Names { .. }) => Some(name.clone()),
-                    _ => None,
-                });
+        let preset_pick = self
+            .reference_panel
+            .as_ref()
+            .filter(|_| self.scenes.current().language() == Language::Strudel)
+            .and_then(|panel| match panel.plugin_words() {
+                Some(crate::reference::PluginWords::Names { .. }) => Some(name.clone()),
+                _ => None,
+            });
         let entry = self.reference_panel.as_ref().and_then(|panel| {
             (panel.tab == Tab::Reference && panel.vocabulary.is_none())
                 .then(|| match panel.mode {

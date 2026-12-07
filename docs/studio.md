@@ -665,6 +665,11 @@ plugin of a known kind shows only for its own call. The object lists the
 parameter keys of the plugin, each with its title and default, when the plugin
 has loaded.
 The string of `preset` lists the preset files of the plugin.
+In Mondo and Tidal the same lists follow the words of the call: the word
+after `vst` or `vsti` lists the names, a key place lists the keys, and the
+word after `preset` lists the presets. A picked name or preset goes in
+quotes, and a picked key takes its default value, as `depth 0.5` in Mondo
+and `"depth" 0.5` in Tidal.
 Type to search the plugins by name. In the view of a half, the search finds
 its rows: parameters by name, title or group, presets by name. Enter on a
 plugin writes
