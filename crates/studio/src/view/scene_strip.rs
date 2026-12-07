@@ -274,6 +274,13 @@ impl Widget for SceneStrip<'_> {
                 usize::from(area.right().saturating_sub(hit.x).min(width)),
                 style,
             );
+            // The number is dimmed so it reads apart from a name that ends
+            // in one, as in `1 scene 1`. It follows the one-cell marker.
+            if chip.prebake.is_none() && !chip.replay {
+                let digits = (index + 1).ilog10() as u16 + 1;
+                let number = Rect::new(hit.x + 1, hit.y, digits, 1).intersection(area);
+                buffer.set_style(number, style.add_modifier(Modifier::DIM));
+            }
         }
         let used = hits
             .iter()
@@ -509,6 +516,16 @@ mod tests {
         };
         assert_eq!(read(hits[0]).trim(), "▶1 intro ♪c1/10");
         assert_eq!(read(hits[1]).trim(), "2 drop ● ✗");
+        let dimmed = |x| {
+            buffer
+                .cell((x, 1))
+                .is_some_and(|cell| cell.modifier.contains(Modifier::DIM))
+        };
+        assert!(
+            dimmed(hits[1].x + 1),
+            "the number reads apart from the name"
+        );
+        assert!(!dimmed(hits[1].x + 3), "the name keeps its style");
         assert!(!hits[0].intersects(hits[1]));
         assert_eq!(buffer.cell((hits[1].x, 1)).unwrap().bg, theme.accent);
         // At rest the strip advertises nothing: those chords live in the
