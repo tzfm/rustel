@@ -1,0 +1,32 @@
+[package]
+name = "rustel-file-explorer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Cross-platform modal TUI file explorer with OS sidebar discovery and extensible previews"
+
+[dependencies]
+crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = [
+  "crossterm_0_29",
+  "underline-color",
+] }
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_UI_Shell",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

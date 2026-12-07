@@ -1,0 +1,511 @@
+//! Cross-platform centered modal TUI file explorer with OS sidebar discovery,
+//! 100% GUI mouse parity, Neovim + everyday keyboard ergonomics, and an
+//! open-closed preview registry.
+
+pub mod config;
+pub mod filter;
+pub mod fs_worker;
+pub mod input;
+pub mod layout;
+pub mod places;
+pub mod preview;
+pub mod render;
+pub mod state;
+pub mod text_input;
+
+pub use config::{
+    ExplorerConfig, ExplorerItemKind, ExplorerMode, ExplorerPalette, ExtensionOption, SortColumn,
+    SortDirection, SortSpec,
+};
+pub use filter::{ConfirmTarget, DirEntry, EntryFilter, EntryKind, FilterPolicy, fuzzy_match};
+pub use input::{
+    ExplorerInput, ExplorerMouseButton, ExplorerMouseEvent, ExplorerMouseKind, ExplorerOutcome,
+    ExplorerPointerShape,
+};
+pub use layout::{ExplorerLayout, HitTarget, LayoutTier};
+pub use places::{
+    DiscoveredPlaces, PlaceIcon, PlaceItem, PlaceProvider, PlaceSection, collect_places,
+    detected_environment, expand_tilde, home_dir,
+};
+pub use preview::{
+    BadgeTone, PreviewAudioAction, PreviewBadge, PreviewContext, PreviewDocument, PreviewProvider,
+    PreviewRegistry, PreviewSelectableItem, WaveformPreview,
+};
+pub use render::render;
+pub use state::{ExplorerFocus, ExplorerState, Pane, PendingPrefix, SubDialog, TextField};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    fn key(code: KeyCode) -> ExplorerInput {
+        ExplorerInput::Key(KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        })
+    }
+
+    fn key_mod(code: KeyCode, modifiers: KeyModifiers) -> ExplorerInput {
+        ExplorerInput::Key(KeyEvent {
+            code,
+            modifiers,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        })
+    }
+
+    fn key_repeat(code: KeyCode) -> ExplorerInput {
+        ExplorerInput::Key(KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Repeat,
+            state: KeyEventState::NONE,
+        })
+    }
+
+    fn mouse_click(x: u16, y: u16) -> (ExplorerInput, ExplorerInput) {
+        (
+            ExplorerInput::Mouse(ExplorerMouseEvent {
+                kind: ExplorerMouseKind::Down(ExplorerMouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            }),
+            ExplorerInput::Mouse(ExplorerMouseEvent {
+                kind: ExplorerMouseKind::Up(ExplorerMouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            }),
+        )
+    }
+
+    #[test]
+    fn linux_parsers_handle_xdg_gtk_kde_and_mountinfo() {
+        let home = Path::new("/home/alex");
+        let xdg = r#"
+# comment
+XDG_MUSIC_DIR="$HOME/My Music"
+XDG_DOCUMENTS_DIR="${HOME}/Docs"
+XDG_DESKTOP_DIR="$HOME"
+"#;
+        let dirs = places::linux_parsers::parse_xdg_user_dirs(xdg, home);
+        assert_eq!(dirs.len(), 2);
+        assert_eq!(dirs[0].label, "Documents");
+        assert_eq!(dirs[0].path, PathBuf::from("/home/alex/Docs"));
+        assert_eq!(dirs[1].label, "Music");
+        assert_eq!(dirs[1].path, PathBuf::from("/home/alex/My Music"));
+
+        let gtk = "\
+file:///home/alex/Sample%20Packs Packs\n\
+smb://nas/audio NAS\n\
+file:///home/alex/Beats\n";
+        let g = places::linux_parsers::parse_gtk_bookmarks(gtk);
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[0].label, "Packs");
+        assert_eq!(g[0].path, PathBuf::from("/home/alex/Sample Packs"));
+        assert_eq!(g[1].label, "Beats");
+
+        let xbel = r#"<xbel>
+<bookmark href="file:///home/alex/Club%20Sets"><title>Club &amp; Live</title></bookmark>
+<bookmark href="file:///home/alex/Secret"><title>Hidden</title><info><metadata><IsHidden>true</IsHidden></metadata></info></bookmark>
+<bookmark href="trash:/"><title>Trash</title></bookmark>
+</xbel>"#;
+        let k = places::linux_parsers::parse_kde_xbel(xbel);
+        assert_eq!(k.len(), 1);
+        assert_eq!(k[0].label, "Club & Live");
+        assert_eq!(k[0].path, PathBuf::from("/home/alex/Club Sets"));
+
+        let mountinfo = "\
+42 1 8:17 / /run/media/alex/Audio\\040SSD rw - ext4 /dev/sdb1 rw\n\
+43 1 0:44 / /mnt/nas rw - cifs //nas/share rw\n";
+        let m = places::linux_parsers::parse_linux_mountinfo(mountinfo, Some("alex"));
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0].path, PathBuf::from("/run/media/alex/Audio SSD"));
+        assert!(!m[0].is_network);
+        assert!(m[1].is_network);
+    }
+
+    #[test]
+    fn windows_cfb_and_macos_sfl_parsers_survive_malformed_input() {
+        // Truncated / garbage / cyclic inputs must never panic.
+        for bad in [
+            &[][..],
+            b"not a cfb",
+            b"bplist00short",
+            &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0, 0, 0],
+        ] {
+            assert!(places::win_cfb_lnk::parse_quick_access_pins(bad).is_empty());
+            assert!(places::mac_sfl::parse_finder_favorites(bad).is_empty());
+        }
+
+        // Valid synthetic ShellLink (.lnk) with ASCII LinkInfo LocalBasePath.
+        let mut lnk = vec![0u8; 76];
+        lnk[0..4].copy_from_slice(&76u32.to_le_bytes());
+        lnk[4..20].copy_from_slice(&[
+            0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x46,
+        ]);
+        lnk[0x14..0x18].copy_from_slice(&0x02u32.to_le_bytes()); // HasLinkInfo
+        let path_bytes = b"D:\\Samples\\909\0";
+        let info_hdr = 28u32;
+        let info_size = info_hdr + path_bytes.len() as u32 + 1;
+        let mut info = vec![0u8; info_size as usize];
+        info[0..4].copy_from_slice(&info_size.to_le_bytes());
+        info[4..8].copy_from_slice(&info_hdr.to_le_bytes());
+        info[8..12].copy_from_slice(&1u32.to_le_bytes()); // VolumeIDAndLocalBasePath
+        info[0x10..0x14].copy_from_slice(&info_hdr.to_le_bytes());
+        let suffix_off = info_hdr + path_bytes.len() as u32;
+        info[0x18..0x1C].copy_from_slice(&suffix_off.to_le_bytes());
+        info[info_hdr as usize..info_hdr as usize + path_bytes.len()].copy_from_slice(path_bytes);
+        lnk.extend_from_slice(&info);
+        assert_eq!(
+            places::win_cfb_lnk::parse_lnk_target_path(&lnk).as_deref(),
+            Some(r"D:\Samples\909")
+        );
+
+        // Valid synthetic macOS `book` blob with path components ["Users", "alex", "Beats"].
+        let mut blob = vec![0u8; 48];
+        blob[0..4].copy_from_slice(b"book");
+        blob[12..16].copy_from_slice(&48u32.to_le_bytes()); // header_size = 48
+        let mut body = Vec::new();
+        body.extend_from_slice(&0u32.to_le_bytes()); // placeholder for first_toc_rel
+        let mut str_offs = Vec::new();
+        for comp in ["Users", "alex", "Beats"] {
+            let off = body.len() as u32;
+            str_offs.push(off);
+            body.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            body.extend_from_slice(&0x0101u32.to_le_bytes());
+            body.extend_from_slice(comp.as_bytes());
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+        }
+        let arr_off = body.len() as u32;
+        body.extend_from_slice(&((str_offs.len() * 4) as u32).to_le_bytes());
+        body.extend_from_slice(&0x0601u32.to_le_bytes());
+        for off in &str_offs {
+            body.extend_from_slice(&off.to_le_bytes());
+        }
+        let toc_off = body.len() as u32;
+        body[0..4].copy_from_slice(&toc_off.to_le_bytes());
+        body.extend_from_slice(&32u32.to_le_bytes()); // toc size
+        body.extend_from_slice(&0xFFFF_FFFEu32.to_le_bytes()); // toc type
+        body.extend_from_slice(&0u32.to_le_bytes()); // flags
+        body.extend_from_slice(&0u32.to_le_bytes()); // next_rel
+        body.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+        body.extend_from_slice(&0x1004u32.to_le_bytes()); // kBookmarkPath
+        body.extend_from_slice(&arr_off.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        blob.extend_from_slice(&body);
+        assert_eq!(
+            places::mac_sfl::parse_macos_bookmark_path(&blob),
+            Some(PathBuf::from("/Users/alex/Beats"))
+        );
+    }
+
+    #[test]
+    fn layered_esc_and_multi_pass_import_sample_workflow() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("kick_01.wav"), b"RIFF").expect("write");
+        std::fs::write(dir.path().join("snare_01.wav"), b"RIFF").expect("write");
+        std::fs::write(dir.path().join("notes.txt"), b"hi").expect("write");
+
+        let mut cfg = ExplorerConfig::new(
+            "Import Sample",
+            "Import",
+            ExplorerMode::ImportSample,
+            dir.path().to_path_buf(),
+        );
+        cfg.include_os_places = false;
+        cfg.filter = EntryFilter::extensions("Audio", &["wav"]).with_policy(FilterPolicy::Dim);
+
+        let frame = Rect::new(0, 0, 120, 36);
+        let mut state = ExplorerState::open_sync(cfg);
+
+        // Press `/` -> type "kick" -> Enter commits filter -> `m` marks kick_01.wav!
+        state.handle_input(key(KeyCode::Char('/')), frame, 10);
+        for c in "kick".chars() {
+            state.handle_input(key(KeyCode::Char(c)), frame, 20);
+        }
+        state.handle_input(key(KeyCode::Enter), frame, 30);
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::List));
+        state.handle_input(key(KeyCode::Char('m')), frame, 40);
+        assert_eq!(state.marked_count(), 1);
+
+        // Esc Layer 3 clears filter while RETAINING the marked kick!
+        let out = state.handle_input(key(KeyCode::Esc), frame, 50);
+        assert_eq!(out, ExplorerOutcome::Dirty);
+        assert!(state.filter_query().is_empty());
+        assert_eq!(state.marked_count(), 1);
+
+        // Second pass: `/` -> "snare" -> Enter -> `m` marks snare too -> Enter imports BOTH!
+        state.handle_input(key(KeyCode::Char('/')), frame, 60);
+        for c in "snare".chars() {
+            state.handle_input(key(KeyCode::Char(c)), frame, 70);
+        }
+        state.handle_input(key(KeyCode::Enter), frame, 80);
+        state.handle_input(key(KeyCode::Char('m')), frame, 90);
+        assert_eq!(state.marked_count(), 2);
+
+        let out = state.handle_input(key(KeyCode::Enter), frame, 100);
+        match out {
+            ExplorerOutcome::Confirmed(paths) => assert_eq!(paths.len(), 2),
+            other => panic!("expected Confirmed(2 paths), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_set_enter_vs_l_and_mouse_back_forward_side_buttons() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let set_dir = dir.path().join("club-night");
+        std::fs::create_dir(&set_dir).expect("mkdir");
+        std::fs::write(set_dir.join("rustel-set.json"), b"{}").expect("manifest");
+        std::fs::write(set_dir.join("01-intro.strudel"), b"s(\"bd\")").expect("score");
+
+        let mut cfg = ExplorerConfig::new(
+            "Open Set",
+            "Open Set",
+            ExplorerMode::OpenSet,
+            dir.path().to_path_buf(),
+        );
+        cfg.include_os_places = false;
+
+        let frame = Rect::new(0, 0, 120, 36);
+        let mut state = ExplorerState::open_sync(cfg);
+
+        // `l` ALWAYS browses inside even a Rustel Set folder!
+        assert_eq!(
+            state.handle_input(key(KeyCode::Char('l')), frame, 10),
+            ExplorerOutcome::Dirty
+        );
+        assert_eq!(state.current_dir(), set_dir.as_path());
+
+        // Hardware Mouse Back side button (Logitech G203 XButton1) returns to parent!
+        state.handle_input(
+            ExplorerInput::Mouse(ExplorerMouseEvent {
+                kind: ExplorerMouseKind::Down(ExplorerMouseButton::Back),
+                column: 50,
+                row: 15,
+                modifiers: KeyModifiers::NONE,
+            }),
+            frame,
+            20,
+        );
+        assert_eq!(state.current_dir(), dir.path());
+
+        // Hardware Mouse Forward side button returns into `club-night`!
+        state.handle_input(
+            ExplorerInput::Mouse(ExplorerMouseEvent {
+                kind: ExplorerMouseKind::Down(ExplorerMouseButton::Forward),
+                column: 50,
+                row: 15,
+                modifiers: KeyModifiers::NONE,
+            }),
+            frame,
+            30,
+        );
+        assert_eq!(state.current_dir(), set_dir.as_path());
+
+        // Go back with `H`, then Enter on `[SET] club-night` opens the Set immediately!
+        state.handle_input(key(KeyCode::Char('H')), frame, 40);
+        assert_eq!(state.current_dir(), dir.path());
+        assert_eq!(
+            state.handle_input(key(KeyCode::Enter), frame, 50),
+            ExplorerOutcome::Confirmed(vec![set_dir])
+        );
+    }
+
+    #[test]
+    fn save_as_auto_extension_overwrite_confirm_defaults_to_cancel_and_backdrop_click() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let existing = dir.path().join("groove.strudel");
+        std::fs::write(&existing, b"s(\"bd\")").expect("write");
+
+        let mut cfg = ExplorerConfig::new(
+            "Save Score As",
+            "Save",
+            ExplorerMode::SaveAs {
+                default_name: "groove.strudel".to_owned(),
+                extensions: vec![
+                    ExtensionOption::new(".strudel", "Strudel (.strudel)"),
+                    ExtensionOption::new(".tidal", "Tidal (.tidal)"),
+                ],
+                selected_extension: 0,
+                confirm_overwrite: true,
+            },
+            dir.path().to_path_buf(),
+        );
+        cfg.include_os_places = false;
+
+        let frame = Rect::new(0, 0, 120, 36);
+        let mut state = ExplorerState::open_sync(cfg);
+
+        // Press Enter -> triggers OverwriteConfirm with Cancel focused by default!
+        assert_eq!(
+            state.handle_input(key(KeyCode::Enter), frame, 10),
+            ExplorerOutcome::Dirty
+        );
+        assert!(matches!(
+            state.sub_dialog(),
+            SubDialog::OverwriteConfirm {
+                focus_replace: false,
+                ..
+            }
+        ));
+
+        // Accidental second Enter cancels overwrite safely!
+        assert_eq!(
+            state.handle_input(key(KeyCode::Enter), frame, 20),
+            ExplorerOutcome::Dirty
+        );
+        assert_eq!(state.sub_dialog(), &SubDialog::None);
+
+        // Clicking dimmed backdrop at (0, 0) dismisses cleanly; drag-out release does NOT!
+        let mut buf = Buffer::empty(frame);
+        let (modal_rect, _) = render(&mut state, frame, &mut buf);
+        assert!(modal_rect.x > 0 && modal_rect.y > 0);
+
+        // Press inside modal, release on backdrop (0, 0) -> MUST NOT close!
+        state.handle_input(
+            ExplorerInput::Mouse(ExplorerMouseEvent {
+                kind: ExplorerMouseKind::Down(ExplorerMouseButton::Left),
+                column: modal_rect.x + 2,
+                row: modal_rect.y + 2,
+                modifiers: KeyModifiers::NONE,
+            }),
+            frame,
+            30,
+        );
+        assert_eq!(
+            state.handle_input(
+                ExplorerInput::Mouse(ExplorerMouseEvent {
+                    kind: ExplorerMouseKind::Up(ExplorerMouseButton::Left),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                frame,
+                40,
+            ),
+            ExplorerOutcome::None
+        );
+
+        // Fresh click directly on backdrop (0, 0) -> closes immediately!
+        let (down, _up) = mouse_click(0, 0);
+        assert_eq!(
+            state.handle_input(down, frame, 50),
+            ExplorerOutcome::Dismissed
+        );
+    }
+
+    #[test]
+    fn manual_audition_never_auto_plays_and_ignores_space_repeat() {
+        struct MockAudioPreview;
+        impl PreviewProvider for MockAudioPreview {
+            fn name(&self) -> &'static str {
+                "mock-audio"
+            }
+            fn priority(&self) -> i32 {
+                100
+            }
+            fn supports(&self, path: &Path, is_dir: bool, _: bool) -> bool {
+                !is_dir && path.extension().and_then(|e| e.to_str()) == Some("wav")
+            }
+            fn load(&self, ctx: &PreviewContext<'_>) -> Option<PreviewDocument> {
+                Some(PreviewDocument {
+                    title: "kick.wav".to_owned(),
+                    audio_action: Some(PreviewAudioAction {
+                        path: ctx.path.to_path_buf(),
+                        summary: "0.4s".to_owned(),
+                    }),
+                    ..PreviewDocument::default()
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let a = dir.path().join("a_kick.wav");
+        let b = dir.path().join("b_snare.wav");
+        std::fs::write(&a, b"RIFF").expect("write");
+        std::fs::write(&b, b"RIFF").expect("write");
+
+        let mut reg = PreviewRegistry::with_builtins();
+        reg.register(Arc::new(MockAudioPreview));
+
+        let mut cfg = ExplorerConfig::new(
+            "Import Sample",
+            "Import",
+            ExplorerMode::ImportSample,
+            dir.path().to_path_buf(),
+        );
+        cfg.include_os_places = false;
+        cfg.previews = Arc::new(reg);
+
+        let frame = Rect::new(0, 0, 120, 36);
+        let mut state = ExplorerState::open_sync(cfg);
+
+        // Moving with `j` MUST NOT trigger audition!
+        assert_eq!(
+            state.handle_input(key(KeyCode::Char('j')), frame, 10),
+            ExplorerOutcome::Dirty
+        );
+        // Pressing `Space` triggers manual audition for b_snare.wav.
+        assert_eq!(
+            state.handle_input(key(KeyCode::Char(' ')), frame, 20),
+            ExplorerOutcome::AuditionToggle(b.clone())
+        );
+        // KeyRepeat on `Space` is swallowed (never stutters/stops!).
+        assert_eq!(
+            state.handle_input(key_repeat(KeyCode::Char(' ')), frame, 30),
+            ExplorerOutcome::None
+        );
+        // Moving cursor with `k` immediately stops audition (does NOT auto-play `a`!).
+        assert_eq!(
+            state.handle_input(key(KeyCode::Char('k')), frame, 40),
+            ExplorerOutcome::AuditionStop
+        );
+        // Pressing Ctrl+L / FocusLost never closes modal.
+        assert_eq!(
+            state.handle_input(ExplorerInput::FocusLost, frame, 50),
+            ExplorerOutcome::Dirty
+        );
+        assert_eq!(
+            state.handle_input(
+                key_mod(KeyCode::Char('l'), KeyModifiers::CONTROL),
+                frame,
+                60
+            ),
+            ExplorerOutcome::Dirty
+        );
+        assert!(state.is_editing_path());
+    }
+
+    #[test]
+    fn renders_cleanly_at_wide_medium_narrow_and_tiny_sizes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("demo.strudel"), b"s(\"bd\")").expect("write");
+        let mut cfg = ExplorerConfig::new(
+            "Open Score",
+            "Open",
+            ExplorerMode::OpenFile,
+            dir.path().to_path_buf(),
+        );
+        cfg.include_os_places = false;
+        let mut state = ExplorerState::open_sync(cfg);
+
+        for (w, h) in [(140, 40), (84, 28), (60, 22), (20, 8)] {
+            let frame = Rect::new(0, 0, w, h);
+            let mut buf = Buffer::empty(frame);
+            let (modal, _) = render(&mut state, frame, &mut buf);
+            assert!(modal.width <= w && modal.height <= h);
+        }
+    }
+}

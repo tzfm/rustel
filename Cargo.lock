@@ -4394,6 +4394,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustel-file-explorer"
+version = "0.1.13"
+dependencies = [
+ "crossterm",
+ "ratatui",
+ "tempfile",
+ "unicode-segmentation",
+ "unicode-width",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rustel-fraction"
 version = "0.1.13"
 dependencies = [
