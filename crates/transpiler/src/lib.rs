@@ -58,7 +58,7 @@ pub use format::{
 pub use frequency_sliders::is_frequency_control;
 pub use lane_stack::{LaneStackAction, LaneStackKind, has_lane_stack_action, lane_stack_actions};
 pub use live_numbers::{LIVE_NUMBER_WIDGET, live_number_id, live_number_range};
-pub use mondo::{MAX_MONDO_SOURCE_BYTES, MondoExpr, mondo_locations, parse_mondo};
+pub use mondo::{MAX_MONDO_SOURCE_BYTES, MondoError, MondoExpr, mondo_locations, parse_mondo};
 pub use outline::{OutlineForm, OutlineNode, outline};
 pub use prebake_bundle::{PrebakeBundle, bundle_score_with_prebakes};
 pub use rustel_score::{

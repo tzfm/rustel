@@ -1066,6 +1066,13 @@ pub(super) fn clamp_boundary(source: &str, offset: usize) -> usize {
     at
 }
 
+/// The character a syntax error at `offset` marks. An error at the end of
+/// the text marks its last character, so the mark is never empty.
+pub(super) fn character_at(source: &str, offset: usize) -> (usize, usize) {
+    let from = clamp_boundary(source, offset.min(source.len().saturating_sub(1)));
+    (from, next_boundary(source, from))
+}
+
 pub(super) fn next_boundary(source: &str, from: usize) -> usize {
     if from >= source.len() {
         return source.len();

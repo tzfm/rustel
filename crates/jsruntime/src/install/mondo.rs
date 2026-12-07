@@ -729,7 +729,7 @@ fn run_mondo<'js>(
     let (source, offset) =
         super::extract_tagged_source_and_offset(ctx, args, "mondo", MAX_MONDO_SOURCE_BYTES)?;
     let root = parse_mondo(&source, offset, wrap_square)
-        .map_err(|msg| rquickjs::Exception::throw_syntax(ctx, &msg))?;
+        .map_err(|error| rquickjs::Exception::throw_syntax(ctx, &error.message))?;
     let scope = new_scope(ctx)?;
     eval_expr(ctx, &root, &scope, 0)
 }

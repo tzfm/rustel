@@ -19,6 +19,48 @@ const MAX_MONDO_TOKENS: usize = 8_192;
 const MAX_MONDO_DEPTH: usize = 64;
 const MAX_MONDO_NODES: usize = 4_096;
 
+/// A Mondo syntax error, and the byte of the snippet where it was found
+/// when the parser knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MondoError {
+    pub message: String,
+    pub offset: Option<usize>,
+}
+
+impl MondoError {
+    fn at(offset: usize, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            offset: Some(offset),
+        }
+    }
+}
+
+/// A message with no place: the error is about the whole snippet.
+impl From<&str> for MondoError {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.to_owned(),
+            offset: None,
+        }
+    }
+}
+
+impl From<String> for MondoError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            offset: None,
+        }
+    }
+}
+
+impl std::fmt::Display for MondoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum TokenKind {
     DoubleQuoted(String),
@@ -57,7 +99,7 @@ fn is_single_op(b: u8) -> bool {
     )
 }
 
-fn tokenize(source: &str) -> Result<Vec<Token>, String> {
+fn tokenize(source: &str) -> Result<Vec<Token>, MondoError> {
     let bytes = source.as_bytes();
     let mut pos = 0usize;
     let mut tokens = Vec::new();
@@ -85,7 +127,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
         }
 
         if tokens.len() >= MAX_MONDO_TOKENS {
-            return Err("mondo: source exceeds token limit".into());
+            return Err(MondoError::at(pos, "mondo: source exceeds token limit"));
         }
 
         let start = pos;
@@ -99,7 +141,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
                     pos += 1;
                 }
                 if pos >= bytes.len() || bytes[pos] != quote {
-                    return Err("mondo: unterminated string literal".into());
+                    return Err(MondoError::at(start, "mondo: unterminated string literal"));
                 }
                 let content = source[content_start..pos].to_owned();
                 pos += 1;
@@ -168,7 +210,10 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
                     TokenKind::Plain(source[start..pos].to_owned())
                 } else {
                     let ch = source[pos..].chars().next().unwrap_or('?');
-                    return Err(format!("mondo: unexpected character '{ch}'"));
+                    return Err(MondoError::at(
+                        pos,
+                        format!("mondo: unexpected character '{ch}'"),
+                    ));
                 }
             }
         };
@@ -256,15 +301,18 @@ const OP_PRECEDENCE: &[&[&str]] = &[&["*", "/", ":", "!", "@", "%", "?", "+", "-
 
 struct Parser {
     tokens: Vec<Token>,
+    /// The snippet's length: where an error at the end of input points.
+    end: usize,
     pos: usize,
     depth: usize,
     nodes: usize,
 }
 
 impl Parser {
-    fn new(tokens: Vec<Token>) -> Self {
+    fn new(tokens: Vec<Token>, end: usize) -> Self {
         Self {
             tokens,
+            end,
             pos: 0,
             depth: 0,
             nodes: 0,
@@ -281,10 +329,18 @@ impl Parser {
         Some(tok)
     }
 
-    fn enter(&mut self) -> Result<(), String> {
+    /// Where the cursor is: the next token, or the end of input.
+    fn here(&self) -> usize {
+        self.peek().map_or(self.end, |token| token.start)
+    }
+
+    fn enter(&mut self) -> Result<(), MondoError> {
         self.depth += 1;
         if self.depth > MAX_MONDO_DEPTH {
-            return Err("mondo: expression nesting exceeds limit".into());
+            return Err(MondoError::at(
+                self.here(),
+                "mondo: expression nesting exceeds limit",
+            ));
         }
         Ok(())
     }
@@ -293,15 +349,18 @@ impl Parser {
         self.depth = self.depth.saturating_sub(1);
     }
 
-    fn count_node(&mut self) -> Result<(), String> {
+    fn count_node(&mut self) -> Result<(), MondoError> {
         self.nodes += 1;
         if self.nodes > MAX_MONDO_NODES {
-            return Err("mondo: expression exceeds AST node limit".into());
+            return Err(MondoError::at(
+                self.here(),
+                "mondo: expression exceeds AST node limit",
+            ));
         }
         Ok(())
     }
 
-    fn parse_program(&mut self) -> Result<Node, String> {
+    fn parse_program(&mut self) -> Result<Node, MondoError> {
         let mut exprs = Vec::new();
         while self.peek().is_some() {
             exprs.push(self.parse_expr()?);
@@ -318,9 +377,9 @@ impl Parser {
         Ok(exprs.into_iter().next().expect("single root"))
     }
 
-    fn parse_expr(&mut self) -> Result<Node, String> {
+    fn parse_expr(&mut self) -> Result<Node, MondoError> {
         let Some(tok) = self.peek().cloned() else {
-            return Err("mondo: unexpected end of input".into());
+            return Err(MondoError::at(self.end, "mondo: unexpected end of input"));
         };
         match tok.kind {
             TokenKind::OpenParen => self.parse_pair(TokenKind::CloseParen, None),
@@ -330,7 +389,10 @@ impl Parser {
             TokenKind::CloseParen
             | TokenKind::CloseAngle
             | TokenKind::CloseSquare
-            | TokenKind::CloseCurly => Err("mondo: unexpected closing delimiter".into()),
+            | TokenKind::CloseCurly => Err(MondoError::at(
+                tok.start,
+                "mondo: unexpected closing delimiter",
+            )),
             TokenKind::DoubleQuoted(value) | TokenKind::SingleQuoted(value) => {
                 self.bump();
                 self.count_node()?;
@@ -382,9 +444,10 @@ impl Parser {
         &mut self,
         close: TokenKind,
         bracket_head: Option<&'static str>,
-    ) -> Result<Node, String> {
+    ) -> Result<Node, MondoError> {
         self.enter()?;
-        self.bump(); // consume opener
+        let opener = self.here();
+        self.bump();
         let mut children = Vec::new();
         while let Some(tok) = self.peek() {
             if tok.kind == close {
@@ -396,12 +459,16 @@ impl Parser {
             Some(tok) if tok.kind == close => {}
             _ => {
                 self.leave();
-                return Err("mondo: unclosed delimiter".into());
+                return Err(MondoError::at(opener, "mondo: unclosed delimiter"));
             }
         }
         let desugared = self.desugar(children, bracket_head);
         self.leave();
-        let children = desugared?;
+        // A list's own shape error points at the list.
+        let children = desugared.map_err(|error| MondoError {
+            offset: error.offset.or(Some(opener)),
+            ..error
+        })?;
         self.count_node()?;
         Ok(Node::List { children })
     }
@@ -410,7 +477,7 @@ impl Parser {
         &mut self,
         children: Vec<Node>,
         bracket_head: Option<&'static str>,
-    ) -> Result<Vec<Node>, String> {
+    ) -> Result<Vec<Node>, MondoError> {
         self.enter()?;
         let result = self.desugar_split(children, SplitKind::Stack, |this, chunk| {
             this.desugar_split(chunk, SplitKind::Or, |this, mut chunk| {
@@ -438,9 +505,9 @@ impl Parser {
         children: Vec<Node>,
         split_kind: SplitKind,
         mut next: F,
-    ) -> Result<Vec<Node>, String>
+    ) -> Result<Vec<Node>, MondoError>
     where
-        F: FnMut(&mut Self, Vec<Node>) -> Result<Vec<Node>, String>,
+        F: FnMut(&mut Self, Vec<Node>) -> Result<Vec<Node>, MondoError>,
     {
         let mut chunks: Vec<Vec<Node>> = Vec::new();
         let mut current = Vec::new();
@@ -482,7 +549,7 @@ impl Parser {
         &mut self,
         mut children: Vec<Node>,
         group: &[&str],
-    ) -> Result<Vec<Node>, String> {
+    ) -> Result<Vec<Node>, MondoError> {
         while let Some(op_index) = children
             .iter()
             .position(|node| matches!(node, Node::Op { value } if group.contains(&value.as_str())))
@@ -505,10 +572,10 @@ impl Parser {
                 continue;
             }
             if let Node::Op { value: left_op } = &children[op_index - 1] {
-                return Err(format!("mondo: got 2 ops in a row: \"{left_op}{op_sym}\""));
+                return Err(format!("mondo: got 2 ops in a row: \"{left_op}{op_sym}\"").into());
             }
             if let Node::Op { value: right_op } = &children[op_index + 1] {
-                return Err(format!("mondo: got 2 ops in a row: \"{op_sym}{right_op}\""));
+                return Err(format!("mondo: got 2 ops in a row: \"{op_sym}{right_op}\"").into());
             }
 
             let right = children.remove(op_index + 1);
@@ -530,7 +597,7 @@ impl Parser {
         Ok(children)
     }
 
-    fn desugar_pipes(&mut self, children: Vec<Node>) -> Result<Vec<Node>, String> {
+    fn desugar_pipes(&mut self, children: Vec<Node>) -> Result<Vec<Node>, MondoError> {
         if !children.iter().any(|node| matches!(node, Node::Pipe)) {
             return Ok(children);
         }
@@ -847,16 +914,15 @@ impl Lowerer {
 /// Parse and desugar a bounded Mondo snippet into a native Rust [`MondoExpr`].
 ///
 /// When `wrap_square` is true (`mondi`), wraps the snippet in `[...]` and shifts
-/// byte offsets back by 1 so locations still match the caller's source.
+/// byte offsets back by 1 so locations still match the caller's source. An
+/// error's offset is a byte of `source`, whatever `base_offset` is.
 pub fn parse_mondo(
     source: &str,
     base_offset: Option<usize>,
     wrap_square: bool,
-) -> Result<MondoExpr, String> {
+) -> Result<MondoExpr, MondoError> {
     if source.len() > MAX_MONDO_SOURCE_BYTES {
-        return Err(format!(
-            "mondo: source exceeds {MAX_MONDO_SOURCE_BYTES} bytes"
-        ));
+        return Err(format!("mondo: source exceeds {MAX_MONDO_SOURCE_BYTES} bytes").into());
     }
     let owned;
     let effective = if wrap_square {
@@ -865,15 +931,23 @@ pub fn parse_mondo(
     } else {
         source
     };
-    let tokens = tokenize(effective)?;
-    let mut parser = Parser::new(tokens);
-    let root = parser.parse_program()?;
+    let root = tokenize(effective)
+        .and_then(|tokens| Parser::new(tokens, effective.len()).parse_program())
+        .map_err(|error| MondoError {
+            // Back from the wrapped text to the caller's. The added brackets
+            // are not in the caller's text, so an error on one has no place.
+            offset: error.offset.and_then(|offset| match wrap_square {
+                false => Some(offset),
+                true => (1..=source.len()).contains(&offset).then(|| offset - 1),
+            }),
+            ..error
+        })?;
     let lowerer = Lowerer {
         base_offset,
         strip_first_byte: wrap_square,
         limit: base_offset.map_or(usize::MAX, |base| base.saturating_add(source.len())),
     };
-    lowerer.lower(&root)
+    Ok(lowerer.lower(&root)?)
 }
 
 /// Playable leaf byte spans inside a Mondo snippet for editor highlighting.
