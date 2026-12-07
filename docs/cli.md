@@ -144,9 +144,11 @@ rustel bench song.strudel
 ```
 
 `check` checks syntax, mini-notation, names, and arguments without playback.
-It reports whether the score runs natively or needs the script engine, with the
-line that needs it. Pass `--outline` to print the statement and call tree with
-each node marked `native` or `script`. With `--json`, the final `check` object
+It loads each plugin a lane names, as an export does, and reports a plugin,
+preset or parameter name that the export skips. It reports whether the
+score runs natively or needs the script engine, with the line that needs it.
+Pass `--outline` to print the statement and call tree with each node marked
+`native` or `script`. With `--json`, the final `check` object
 carries `status`, `engine`, `script_line`, and `outline` when `--outline` is
 set.
 `query` prints pattern events; JSON uses exact fractions. Query errors and

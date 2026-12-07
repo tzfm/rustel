@@ -359,6 +359,84 @@ pub(super) fn refusal(call: &RenderCall, reason: &str) -> String {
     format!("{kind} skipped: {reason}")
 }
 
+/// The key of a call and its plugin, or the reason the host does not serve
+/// the call.
+type Served = Result<(InsertKey, Arc<rustel_vst3::Plugin>), String>;
+
+/// What the host serves for `call`. The host loads the plugin, and the ask
+/// comes again after a wait while the host loads it or reads its preset
+/// folders. `stop` is read before each ask, and its error ends the wait.
+fn call_key(
+    host: &Host,
+    call: &RenderCall,
+    stop: &dyn Fn() -> std::io::Result<()>,
+) -> std::io::Result<Served> {
+    loop {
+        stop()?;
+        // The read comes first: a read that ends before the answer asks
+        // one more time.
+        let reading = host.presets_reading();
+        match host.key(&call.name, call.preset.as_deref(), call.instrument) {
+            Ok(Some(found)) => return Ok(Ok(found)),
+            Err(reason) if !reading => return Ok(Err(reason)),
+            _ => {
+                host.wait_idle_within(Duration::MAX, || stop().is_err());
+            }
+        }
+    }
+}
+
+/// Loads the plugin of each call of `calls`, a name and whether the call is
+/// `.vsti()`, as a render does, with the presets of the plugin read. Gives
+/// the reason the host refuses a call for its name or its kind, by the
+/// place of the call in `calls`. The lint judges the keys and the preset of
+/// a loaded plugin. `stopped` ends the wait, and the reasons found before
+/// it stay.
+pub(crate) fn refused_calls(
+    calls: &[(&str, bool)],
+    stopped: impl Fn() -> bool,
+) -> Vec<(usize, String)> {
+    if calls.is_empty() {
+        return Vec::new();
+    }
+    let host = host();
+    for (name, _) in calls {
+        host.resolve(name, false);
+    }
+    host.wait_idle_within(Duration::MAX, &stopped);
+    let stop = || {
+        if stopped() {
+            Err(std::io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(())
+        }
+    };
+    let mut answers: Vec<(&(&str, bool), Option<String>)> = Vec::new();
+    let mut refused = Vec::new();
+    for (at, named) in calls.iter().enumerate() {
+        let index = match answers.iter().position(|(known, _)| *known == named) {
+            Some(index) => index,
+            None => {
+                let (name, instrument) = *named;
+                let call = RenderCall {
+                    name: name.to_owned(),
+                    preset: None,
+                    instrument,
+                };
+                let Ok(served) = call_key(host, &call, &stop) else {
+                    break;
+                };
+                answers.push((named, served.err()));
+                answers.len() - 1
+            }
+        };
+        if let Some(reason) = &answers[index].1 {
+            refused.push((at, reason.clone()));
+        }
+    }
+    refused
+}
+
 /// The plan of the plugin copies of a render to a file, before its first
 /// note. `ordered` are the onsets of the render in the order of the music,
 /// at the rate `sample_rate`. Each onset takes its chain: see
@@ -424,32 +502,18 @@ pub(super) fn plan_render_inner(
         caller: new_caller(),
         chains,
     });
-    let wait = || {
-        host.wait_idle_within(Duration::MAX, || stop.stopped());
-        stop.check()
-    };
     for (_, call, _) in &wants {
         host.resolve(&call.name, false);
     }
-    wait()?;
+    host.wait_idle_within(Duration::MAX, || stop.stopped());
     for (_, call, _) in &wants {
         if plan.keys.iter().any(|(known, _)| known == call) {
             continue;
         }
-        let key = loop {
-            stop.check()?;
-            // The read comes first: a read that ends before the answer asks
-            // one more time.
-            let reading = host.presets_reading();
-            match host.key(&call.name, call.preset.as_deref(), call.instrument) {
-                Ok(Some((key, plugin))) => {
-                    plan.plugins.insert(key.plugin, plugin);
-                    break Ok(key);
-                }
-                Err(reason) if !reading => break Err(reason),
-                _ => wait()?,
-            }
-        };
+        let key = call_key(host, call, &|| stop.check())?.map(|(key, plugin)| {
+            plan.plugins.insert(key.plugin, plugin);
+            key
+        });
         if let Err(reason) = &key {
             plan.refusals.push(refusal(call, reason));
         }

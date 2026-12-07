@@ -2281,8 +2281,16 @@ fn live_sound_names_read_only_what_plays() {
                  _$: note(\"c\").vsti(\"muted synth\")\n\
                  $: note(\"c\").vsti('serum 2').vst(name).vst(\"\")\n\
                  $: s(\"hh\").vst(\"ott\")";
-    let plugin = |name: &str, instrument, preset: Option<&str>| NamedPlugin {
+    // `nth` counts the earlier calls with the same name.
+    let plugin = |name: &str, nth: usize, instrument, preset: Option<&str>| NamedPlugin {
         name: name.to_owned(),
+        name_at: {
+            let (at, _) = score
+                .match_indices(name)
+                .nth(nth)
+                .expect("the name in the score");
+            at..at + name.len()
+        },
         instrument,
         preset: preset.map(str::to_owned),
         preset_at: preset.map(|word| {
@@ -2296,9 +2304,9 @@ fn live_sound_names_read_only_what_plays() {
     assert_eq!(
         found,
         [
-            plugin("ott", false, Some("Loud")),
-            plugin("serum 2", true, None),
-            plugin("ott", false, None),
+            plugin("ott", 0, false, Some("Loud")),
+            plugin("serum 2", 0, true, None),
+            plugin("ott", 1, false, None),
         ]
     );
     // The keys of the object, each at its place in the text. A key in
@@ -2333,6 +2341,18 @@ fn live_sound_names_read_only_what_plays() {
     assert!(words("s(\"bd\").vst('a').fm({ depth: 1 })").is_empty());
     // The first line of a call in a comment leaves a text with no call.
     assert!(live_plugins("// $: s(\"bd\").vst(\n  \"ott\", { depth: 1 })").is_empty());
+    // A name or a preset the code builds is no name of the text.
+    for score in [
+        "s(\"bd\").vsti(\"serum\" + \" 2\")",
+        "s(\"bd\").vst(`${name}`)",
+        "s(\"bd\").vst(\"x_ott\".slice(2))",
+    ] {
+        assert!(live_plugins(score).is_empty(), "{score}");
+    }
+    assert_eq!(
+        found_preset_at("s(\"bd\").vst(\"ott\", { preset: \"a\" + b })", "ott"),
+        None
+    );
 }
 
 /// The text the place of the preset of the first call of `plugin` holds.

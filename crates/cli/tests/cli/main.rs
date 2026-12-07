@@ -258,7 +258,7 @@ fn a_render_goes_through_the_plugin_a_score_names() {
         rustel_vst3_fixture::preset(0.5, 0.0),
     )
     .expect("the file operation succeeds");
-    let invoke = |args: &[&str]| {
+    let run = |args: &[&str]| {
         let child = rustel()
             .args(args)
             .env("RUSTEL_VST3_PATH", &plugins)
@@ -267,7 +267,10 @@ fn a_render_goes_through_the_plugin_a_score_names() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("the child starts");
-        let output = wait_for_output(child, args);
+        wait_for_output(child, args)
+    };
+    let invoke = |args: &[&str]| {
+        let output = run(args);
         assert!(output.status.success(), "{output:?}");
         output
     };
@@ -426,6 +429,29 @@ fn a_render_goes_through_the_plugin_a_score_names() {
         notice.contains("Rustel Fixture Tone is an instrument: use .vsti()"),
         "{notice}"
     );
+    // Check fails a plugin, a preset or a parameter the render skips.
+    let check = |call: &str| {
+        let output = run(&["check", "-e", &format!(r#"note("c3").s("sine"){call}"#)]);
+        let report = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.success(), report)
+    };
+    let (passed, report) = check(r#".vst("rustel fixture", { gain: 0.25 })"#);
+    assert!(passed, "{report}");
+    for (call, line) in [
+        (r#".vst("nope verb")"#, "has the name 'nope verb'"),
+        (r#".vsti("rustel fixture")"#, "Rustel Fixture is an effect"),
+        (
+            r#".vst("rustel fixture", { mix: 0.9 })"#,
+            r#"Rustel Fixture has no parameter "mix""#,
+        ),
+        (
+            r#".vst("rustel fixture", { preset: "Nowhere" })"#,
+            r#"Rustel Fixture has no preset "Nowhere""#,
+        ),
+    ] {
+        let (passed, report) = check(call);
+        assert!(!passed && report.contains(line), "{call}: {report}");
+    }
 
     let listed = invoke(&["vst"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains(rustel_vst3_fixture::NAME));
@@ -467,6 +493,10 @@ fn a_render_goes_through_the_plugin_a_score_names() {
     ]);
     let report = String::from_utf8_lossy(&report);
     assert!(report.contains("printed.wav"), "{report}");
+    assert!(!report.contains("fixture prints"), "{report}");
+    let report = printing(&["check", "-e", score]);
+    let report = String::from_utf8_lossy(&report);
+    assert!(report.contains("no issues found"), "{report}");
     assert!(!report.contains("fixture prints"), "{report}");
 
     // With no scan cache, the list command tests the bundle in a process

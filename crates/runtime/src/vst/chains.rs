@@ -32,7 +32,7 @@ mod wants;
 use registry::*;
 #[cfg(test)]
 use render::*;
-pub(crate) use render::{RenderPlan, plan_render, render_chains};
+pub(crate) use render::{RenderPlan, plan_render, refused_calls, render_chains};
 use wants::{MAX_LEAD_SECS, late_line, notes, wants_of};
 pub(crate) use wants::{Want, ensure, latencies, lead, load, returning, wants};
 

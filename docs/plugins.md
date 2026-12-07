@@ -154,6 +154,10 @@ gives one warning for each evaluation. The warning shows in the Studio log,
 and as a `warning:` line of `rustel play`. A muted lane and a lane a solo
 drops give the warning of a plugin name or a preset name too.
 
+`rustel check` loads each plugin a lane names, as an export does. It reports a
+plugin name with no plugin, a preset name with no file, and a parameter name
+the plugin does not have. A muted lane is not checked.
+
 ## Presets
 
 `preset` names a `.vstpreset` file in `~/.rustel/vst/<plugin name>/`. Save the

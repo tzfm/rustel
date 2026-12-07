@@ -355,6 +355,7 @@ fn run_command(
     let command = if matches!(
         command,
         Command::Play(_)
+            | Command::Check { .. }
             | Command::Render { .. }
             | Command::Trace { .. }
             | Command::Replay { .. }

@@ -531,6 +531,8 @@ pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
 pub struct NamedPlugin {
     /// The name as written.
     pub name: String,
+    /// The place of the name in the text, between its quotes.
+    pub name_at: std::ops::Range<usize>,
     /// True for `.vsti()`.
     pub instrument: bool,
     /// The `preset` of the call, when a quoted string gives the name.
@@ -707,7 +709,7 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
             _ => continue,
         };
         let name = &source[literal.content.clone()];
-        if name.trim().is_empty() {
+        if name.trim().is_empty() || !taken_as_written(source, &code, literal, b')') {
             continue;
         }
         // The call runs from its open bracket to its close bracket, or to
@@ -719,9 +721,11 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
             let key = key.strip_suffix(':').map(str::trim_end);
             (open..close).contains(&value.content.start)
                 && key.is_some_and(|key| &key[scan::name_ending_at(key, key.len())] == "preset")
+                && taken_as_written(source, &code, value, b'}')
         });
         let plugin = NamedPlugin {
             name: name.to_owned(),
+            name_at: literal.content.clone(),
             instrument,
             preset: preset.map(|value| source[value.content.clone()].to_owned()),
             preset_at: preset.map(|value| value.content.clone()),
@@ -733,6 +737,21 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
         });
     }
     plugins
+}
+
+/// Whether the code takes `literal` as it is written: no `${}` fills the
+/// template, and a `,` or `closer` follows the text. A text the code builds,
+/// as `"serum" + " 2"`, gives no name. A text still being typed counts as
+/// written. `code` is the score with comments and strings blank.
+fn taken_as_written(source: &str, code: &str, literal: &Literal, closer: u8) -> bool {
+    let quote = source.as_bytes()[literal.content.start - 1];
+    if quote == b'`' && source[literal.content.clone()].contains("${") {
+        return false;
+    }
+    let next = code
+        .as_bytes()
+        .get(scan::space_after(code, literal.content.end + 1));
+    literal.open || next.is_some_and(|byte| *byte == b',' || *byte == closer)
 }
 
 /// The enclosing lane's label, after any indent or alone on the line

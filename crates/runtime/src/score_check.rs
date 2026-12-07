@@ -155,9 +155,18 @@ pub fn check_score_with(
             cancellation.load(Ordering::Relaxed)
         });
     }
+    // The lint reads plugin calls in a score of JavaScript only.
+    #[cfg(feature = "vst")]
+    let refused = if language == Language::Strudel && !cancellation.load(Ordering::Relaxed) {
+        refused_plugins(source, cancellation)
+    } else {
+        Vec::new()
+    };
     // Evaluation queues imports under the session's existing sample grants.
     // The linter judges only the sources the loader has finished publishing.
     let mut diagnostics = lint::lint_with(source, language, library, context);
+    #[cfg(feature = "vst")]
+    diagnostics.extend(refused);
     if no_pattern {
         diagnostics.push(Diagnostic {
             level: Level::Note,
@@ -171,12 +180,12 @@ pub fn check_score_with(
         && !cancellation.load(Ordering::Relaxed)
         && let Some(report) = &first_cycle
     {
-        diagnostics.extend(notes_outside_their_fonts(
-            report,
-            session,
-            source,
-            cancellation,
-        ));
+        // A resolve says why a note skips a plugin or a value as a notice.
+        // The check gives findings, so it keeps no notice.
+        let (outside, _notices) = rustel_voice::with_diagnostic_policy(false, || {
+            notes_outside_their_fonts(report, session, source, cancellation)
+        });
+        diagnostics.extend(outside);
     }
     if eval_error.is_none()
         && !cancellation.load(Ordering::Relaxed)
@@ -253,11 +262,11 @@ fn later_cycle_refusal(session: &mut Session, cancellation: &AtomicBool) -> Opti
 }
 
 /// The notes of the first cycle that a soundfont has no zone for: they play
-/// as silence, as on strudel.cc, and the check says so with the words a
-/// render uses. Each note is resolved as a voice resolves it, so the sound
-/// is the one that plays. The fonts the cycle names are fetched first, for
-/// at most a few seconds; a font that does not come in, or a `samples()`
-/// still on its way that may name the sound, is not judged.
+/// as silence, and the check says so with the words a render uses. Each
+/// note is resolved as a voice resolves it, so the sound is the one that
+/// plays. The fonts the cycle names are fetched first, for at most a few
+/// seconds; a font that does not come in, or a `samples()` still on its way
+/// that may name the sound, is not judged.
 fn notes_outside_their_fonts(
     report: &crate::hap_json::QueryReport,
     session: &Session,
@@ -423,6 +432,28 @@ fn refused_cc_number(report: &crate::hap_json::QueryReport, source: &str) -> Opt
                 to: char_floor(source, to),
             })
         })
+}
+
+/// The plugin calls of the live code that the plugin host refuses for
+/// their name or their kind, as a render skips them. The host loads each
+/// plugin the code names, as an export does, so the lint then judges the
+/// keys and the preset of each call.
+#[cfg(feature = "vst")]
+fn refused_plugins(source: &str, cancellation: &AtomicBool) -> Vec<Diagnostic> {
+    let plugins = lint::live_plugins(source);
+    let calls: Vec<_> = plugins
+        .iter()
+        .map(|plugin| (plugin.name.as_str(), plugin.instrument))
+        .collect();
+    crate::vst::refused_calls(&calls, || cancellation.load(Ordering::Relaxed))
+        .into_iter()
+        .map(|(at, message)| Diagnostic {
+            level: Level::Value,
+            message,
+            from: plugins[at].name_at.start,
+            to: plugins[at].name_at.end,
+        })
+        .collect()
 }
 
 /// `at`, moved back to the start of the character it falls in, and no
