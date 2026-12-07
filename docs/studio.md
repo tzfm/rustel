@@ -1145,9 +1145,9 @@ Vim supports `hjkl`, word motions (`w`, `b`, `e`), `0`, `^`, `$`, `gg`, and `G`.
 Use `dd` to delete a line or `:42` then Enter to go to line 42. Counts work
 with motions and edits, such as `3j` and `2dd`. Use `a`, `I`, `A`, `o`, and `O`
 to enter Insert mode, `d`, `c`, and `y` with a motion to delete, change, or
-copy text, and `p` or `P` to put it back. A yank or delete fills the
-register and the system clipboard, so `p` pastes the newest copy from any
-surface. `r` then a character replaces the character under the cursor, and
+copy text, and `p` or `P` to put it back. A yank or delete fills Vim's
+register, which every scene shares, and leaves the system clipboard alone.
+`r` then a character replaces the character under the cursor, and
 a count replaces that many. `J` joins the next line with one space, `gJ`
 joins it as it is, and a count joins that many lines. `gcc` comments or
 uncomments the line, and `gc` with a motion or text object, such as `gc3j` or
@@ -1180,6 +1180,14 @@ surrounding blank lines, such as `va(` or `dap`. These objects also work with
 paragraph. Supported separators are `()`, `[]`, `{}`, `<>`, single quotes,
 double quotes, and backticks.
 
+The Vim system clipboard row in the Vim section of Settings > Keybinds is
+off by default. Turn it on to share the register with the system clipboard,
+as Vim's `set clipboard=unnamedplus` does. A yank or delete then also fills
+the system clipboard, and `p` puts the newest copy from any app. With the row
+off, Edit > Copy and Edit > Paste still use the system clipboard. A map
+reaches them from Vim keys, such as `vnoremap <Space>y <Action:copy>` and
+`nnoremap <Space>p <Action:paste>`.
+
 Vim keys take priority while the editor has focus. Unclaimed keys keep their
 Studio action. A pending Vim command or mapping owns the next key. While Vim
 keys are on, Docs answers to `gd` through a default mapping, and Wrap has no
@@ -1208,7 +1216,7 @@ starts in Insert mode.
 The theme picker and the export sheet use the same modes. `j` and `k` move
 the list or the form, `i` or `a` type, and Esc returns to Command. On the
 export sheet, `h` and `l` change a choice or a number, and Space toggles a
-choice. In Command mode, `p` pastes the clipboard into the search or form
+choice. In Command mode, `p` puts Vim's register into the search or form
 and enters Insert. Insert types every letter at once, `j` and `k` included,
 as Vim's own command line does. The insert mappings of the score, such as the
 shipped `jk`, do not reach these fields. Esc leaves Insert.

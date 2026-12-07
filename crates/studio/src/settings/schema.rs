@@ -1268,6 +1268,9 @@ pub struct UiSettings {
     /// Whether plain j k h l move lists and menus while Vim editor keys
     /// are on. The arrows always work.
     pub vim_list_navigation: bool,
+    /// Whether Vim yanks and deletes also fill the system clipboard, and
+    /// `p` puts a newer copy from it. Off keeps them in Vim's register.
+    pub vim_clipboard: bool,
     pub rendering: RenderingMode,
     /// How often the screen is repainted while something moves.
     pub frame_rate: FrameRate,
@@ -1471,6 +1474,7 @@ impl Default for UiSettings {
             editor_keybindings: EditorKeybindings::Default,
             vim_mappings_path: None,
             vim_list_navigation: true,
+            vim_clipboard: false,
             rendering: RenderingMode::Automatic,
             frame_rate: FrameRate::default(),
             show_full_paths: false,

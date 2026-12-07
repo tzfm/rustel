@@ -114,7 +114,7 @@ pub(in crate::editor) enum InsertStep {
 
 impl Editor {
     /// Whether the last repeatable Vim change was a `p` or `P` put.
-    pub(crate) fn vim_last_change_is_put(&self) -> bool {
+    pub(super) fn vim_last_change_is_put(&self) -> bool {
         self.vim.last_change.as_ref().is_some_and(|change| {
             matches!(
                 change.action,

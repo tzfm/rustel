@@ -59,6 +59,10 @@ pub struct StudioPrefs {
     /// means on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vim_list_navigation: Option<bool>,
+    /// Whether Vim yanks and deletes also fill the system clipboard.
+    /// Absent means off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vim_clipboard: Option<bool>,
     /// How often the screen repaints while a set plays: `60`, `30`, `15`
     /// or `8`. Absent is sixty, which is what a machine with cores to
     /// spare should have.
@@ -1005,6 +1009,7 @@ impl StudioPrefs {
             vim_list_navigation: self
                 .vim_list_navigation
                 .unwrap_or(defaults.vim_list_navigation),
+            vim_clipboard: self.vim_clipboard.unwrap_or(defaults.vim_clipboard),
             show_full_paths: self.show_full_paths.unwrap_or(defaults.show_full_paths),
             rendering: self
                 .rendering
@@ -1245,6 +1250,7 @@ impl StudioPrefs {
         self.editor_keybindings = Some(settings.editor_keybindings.key().to_owned());
         self.vim_mappings_path = settings.vim_mappings_path.clone();
         self.vim_list_navigation = Some(settings.vim_list_navigation);
+        self.vim_clipboard = Some(settings.vim_clipboard);
         self.frame_rate = Some(settings.frame_rate.key().to_owned());
         self.clock_out = settings.clock_out.clone();
         self.clock_in = settings.clock_in.clone();

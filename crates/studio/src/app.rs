@@ -920,6 +920,8 @@ struct App {
     /// `Box<dyn Clipboard>` so a harness can keep copies in memory; the
     /// product always constructs a `PlatformClipboard` here.
     clipboard: Box<dyn Clipboard>,
+    /// Vim's register, shared by every scene.
+    vim_register: vim::VimRegister,
     worker: StudioWorker,
     save_worker: SaveWorker,
     visual: VisualState,
@@ -1816,6 +1818,7 @@ impl App {
             theme_visual: ThemeVisualEngine::default(),
             scenes,
             clipboard,
+            vim_register: vim::VimRegister::default(),
             worker,
             save_worker,
             visual,
