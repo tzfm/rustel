@@ -109,6 +109,34 @@ fn mondo_evaluates_brackets_ops_pipes_special_forms_and_offsets() {
 }
 
 #[test]
+fn a_method_only_function_is_piped_in_mondo() {
+    let notes = |source: &str| {
+        let mut session = Session::new().expect("session");
+        session
+            .evaluate(source)
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        session
+            .query(Fraction::ZERO, Fraction::ONE)
+            .expect("query")
+            .iter()
+            .map(|hap| hap.value.show())
+            .collect::<Vec<_>>()
+    };
+    for (strudel, mondo) in [
+        (r#"n("0 2 4").sc()"#, "mondo`n [0 2 4] # sc`"),
+        (r#"n("0 2 4").nsc()"#, "mondo`n [0 2 4] # nsc`"),
+    ] {
+        let scale = "setScale('d:dorian')\n";
+        let expected = notes(&format!("{scale}{strudel}"));
+        assert_eq!(expected.len(), 3, "{strudel}");
+        assert_eq!(notes(&format!("{scale}{mondo}")), expected, "{mondo}");
+    }
+    // Only a pattern lends its methods: a function's `call` is not one.
+    let mut session = Session::new().expect("session");
+    assert!(session.evaluate("mondo`setcpm # call 0 120`").is_err());
+}
+
+#[test]
 fn mondo_renders_audio_and_supports_mondolang_and_patterned_functions() {
     let mut session = Session::with_config(SessionConfig::default()).expect("session");
     session

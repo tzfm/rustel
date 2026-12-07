@@ -422,6 +422,15 @@ fn mondo_lib_lookup<'js>(
     Ok(Some(value))
 }
 
+/// What a name outside the score's own bindings means: one of Mondo's own
+/// words, else a global, else undefined.
+fn global_binding<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<rquickjs::Value<'js>> {
+    match mondo_lib_lookup(ctx, name)? {
+        Some(found) => Ok(found),
+        None => ctx.globals().get(name),
+    }
+}
+
 fn eval_symbol<'js>(
     ctx: &Ctx<'js>,
     name: &str,
@@ -434,10 +443,7 @@ fn eval_symbol<'js>(
             return reify_js(ctx, local);
         }
     }
-    let variable = match mondo_lib_lookup(ctx, name)? {
-        Some(found) => found,
-        None => ctx.globals().get(name)?,
-    };
+    let variable = global_binding(ctx, name)?;
     let pat = if !variable.is_undefined() {
         if UNREIFIED.contains(&name) {
             return Ok(variable);
@@ -450,6 +456,36 @@ fn eval_symbol<'js>(
         )?
     };
     with_span(ctx, pat, loc)
+}
+
+/// A name no function holds, called as a method of the pattern a pipe adds
+/// last. Switch Angel's `sc` is only a method, so `n [0 2 4] # sc` is
+/// `n("0 2 4").sc()`.
+fn call_method<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    scope: &rquickjs::Object<'js>,
+    args: &[rquickjs::Value<'js>],
+) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
+    let Some((receiver, rest)) = args.split_last() else {
+        return Ok(None);
+    };
+    if scope.contains_key(name)? || !global_binding(ctx, name)?.is_undefined() {
+        return Ok(None);
+    }
+    let Some(receiver) = receiver
+        .as_object()
+        .filter(|_| unwrap_pattern(receiver).is_some())
+    else {
+        return Ok(None);
+    };
+    let Some(method) = receiver.get::<_, rquickjs::Value>(name)?.into_function() else {
+        return Ok(None);
+    };
+    let mut call = Args::new(ctx.clone(), rest.len());
+    call.this(receiver.clone())?;
+    call.push_args(rest.iter().cloned())?;
+    call.apply(&method).map(Some)
 }
 
 fn eval_call<'js>(
@@ -549,6 +585,12 @@ fn eval_expr<'js>(
                     None => eval_expr(ctx, arg, scope, next)?,
                 };
                 eval_args.push(arg);
+            }
+            if !func.is_function()
+                && let MondoExpr::Symbol { name, .. } = callee.as_ref()
+                && let Some(called) = call_method(ctx, name, scope, &eval_args)?
+            {
+                return Ok(called);
             }
             eval_call(ctx, func, eval_args)
         }
