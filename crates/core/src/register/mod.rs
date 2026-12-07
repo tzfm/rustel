@@ -492,10 +492,10 @@ impl Registration {
             // allows, the curry chain ends up applying a Pattern as if it
             // were a function, and the query fails with this exact error.
             // `echoWith(..., fast(2))` reaches it; absorbing the extra
-            // argument instead would produce plausible-but-wrong haps.
-            // strudel's own text, with the count that explains it.
+            // argument instead would produce plausible-but-wrong haps. The
+            // count explains it, without strudel's internal name.
             crate::query_error_pattern(format!(
-                "{}() takes {} inputs and a pattern but got {} inputs (hap_func.value is not a function)",
+                "{}() takes {} inputs and a pattern but got {} inputs",
                 self.reference.name,
                 self.arity.saturating_sub(1),
                 args.len()

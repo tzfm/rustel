@@ -576,6 +576,9 @@ pub struct SessionConfig {
     /// The host's live held keys, which `keyDown`, `_keyDown`, and `whenKey`
     /// read at query time. Without one every key reads as not held.
     pub held_keys: Option<HeldKeys>,
+    /// A set folder whose own audio plays by name with no `samples()` call,
+    /// as the open set's does in Studio. A replay of the set's tape sets it.
+    pub set_folder: Option<std::path::PathBuf>,
 }
 
 impl Default for SessionConfig {
@@ -596,6 +599,7 @@ impl Default for SessionConfig {
             score_websocket_access: ScoreWebSocketAccess::denied(),
             pointer: None,
             held_keys: None,
+            set_folder: None,
         }
     }
 }
@@ -748,7 +752,7 @@ impl std::fmt::Display for RuntimeError {
             Self::Js(e) => write!(f, "javascript: {e}"),
             Self::Mini(e) => write!(f, "mini: {e}"),
             Self::Io(e) => write!(f, "io: {e}"),
-            Self::NoPattern => write!(f, "no active pattern; evaluate or set_pattern first"),
+            Self::NoPattern => write!(f, "the score defines no pattern to play"),
             Self::ResourceLimit(e) => write!(f, "{e}"),
             Self::Audio(e) => write!(f, "audio: {e}"),
             Self::Unsupported(e) => write!(f, "{e}"),
@@ -1256,30 +1260,6 @@ fn render_error(error: std::io::Error) -> RuntimeError {
     }
 }
 
-/// Name a top-level audio control whose numeric expression produced NaN or
-/// infinity before JSON's required null conversion can erase the distinction.
-fn non_finite_audio_control(value: &rustel_core::Value) -> Option<String> {
-    let materialized;
-    let value = if matches!(value, rustel_core::Value::JsValue(_)) {
-        materialized = rustel_core::materialize_js_value(value);
-        &materialized
-    } else {
-        value
-    };
-    value.as_object()?.iter().find_map(|(name, value)| {
-        // Mini-notation rests carry `n: NaN` as an internal no-note
-        // sentinel. It is not a malformed user control and the scheduler
-        // deliberately drops that voice.
-        if name == "n" {
-            return None;
-        }
-        value
-            .as_f64()
-            .filter(|number| !number.is_finite())
-            .map(|_| format!("{name} must be a finite number"))
-    })
-}
-
 impl Session {
     pub fn new() -> Result<Self, RuntimeError> {
         Self::with_config(SessionConfig::default())
@@ -1501,12 +1481,11 @@ impl Session {
     }
 
     /// A score recovered from a failed evaluation draws nothing of its
-    /// own: close the picture, unless the evaluation already recorded one.
+    /// own: close the picture. A failed evaluation records none, so what is
+    /// staged here is left from an earlier score and must not draw.
     #[cfg(feature = "hydra")]
     pub(crate) fn stage_hydra_close_when_unstaged(&mut self) {
-        if matches!(self.staged_hydra, PendingHydra::None) {
-            self.staged_hydra = PendingHydra::Clear;
-        }
+        self.staged_hydra = PendingHydra::Clear;
     }
 
     /// The visuals program a committed score installed, if there is a new one.
@@ -2649,7 +2628,7 @@ pub(crate) mod tests {
             cps: None,
             value: ValueJson::Raw(value),
             value_show: String::new(),
-            non_finite_pitch: None,
+            non_finite_control: None,
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,

@@ -153,23 +153,38 @@ pub struct QueryReport {
     /// CLI prints the report, then exits non-zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_threw: Option<String>,
+    /// A contained failure in a query that still returned haps: a callback
+    /// that threw, or an unknown scale name in one step of a sequence. The
+    /// rest plays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_in_part: Option<String>,
 }
 
-/// A `note` or `freq` no voice can sound: see [`non_finite_pitch`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct NonFinitePitch {
-    /// The control, `note` or `freq`.
-    pub(crate) name: &'static str,
-    /// NaN: a synth reads it as absent, and only a sample cannot play it.
+/// A control no voice can sound: see [`non_finite_control`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NonFiniteControl {
+    /// The control, as `note`, `freq` or `gain`.
+    pub(crate) name: Box<str>,
+    /// NaN in `note` or `freq`: a synth reads it as absent, and only a
+    /// sample cannot play it.
     pub(crate) sample_only: bool,
 }
 
-/// The pitch control of `value` that stops its voice, as on strudel.cc. An
-/// infinite `freq` stops every voice, and a finite one other than 0 leaves
-/// `note` unread. An infinite `note` stops every voice. NaN is falsy to a
-/// synth, which takes its default, and reaches a sample's playback rate,
-/// which refuses it. A talkit voice reads its own pitch.
-pub(crate) fn non_finite_pitch(value: &Value) -> Option<NonFinitePitch> {
+impl NonFiniteControl {
+    /// The refusal of the voice, the same in a render and in a live update.
+    pub(crate) fn refusal(&self) -> String {
+        format!("{} must be a finite number", self.name)
+    }
+}
+
+/// The control of `value` that stops its voice. A control other than the
+/// pitch that is not a finite number stops it, as a live update refuses it.
+/// `n` carries NaN for a rest. For the pitch, an infinite
+/// `freq` stops every voice, and a finite one other than 0 leaves `note`
+/// unread. An infinite `note` stops every voice. NaN is falsy to a synth,
+/// which takes its default, and reaches a sample's playback rate, which
+/// refuses it. A talkit voice reads its own pitch.
+pub(crate) fn non_finite_control(value: &Value) -> Option<NonFiniteControl> {
     let materialized;
     let value = if matches!(value, Value::JsValue(_)) {
         materialized = rustel_core::materialize_js_value(value);
@@ -178,10 +193,31 @@ pub(crate) fn non_finite_pitch(value: &Value) -> Option<NonFinitePitch> {
         value
     };
     let object = value.as_object()?;
+    // A rest of mini-notation carries `n: NaN`, and the scheduler drops a
+    // voice whose `n` is not finite: no voice plays it.
+    if object
+        .get("n")
+        .and_then(Value::as_f64)
+        .is_some_and(|n| !n.is_finite())
+    {
+        return None;
+    }
+    let stops = |name: &str, sample_only| {
+        Some(NonFiniteControl {
+            name: name.into(),
+            sample_only,
+        })
+    };
+    let other = object.iter().find(|(name, value)| {
+        !matches!(*name, "note" | "freq" | "n")
+            && value.as_f64().is_some_and(|number| !number.is_finite())
+    });
+    if let Some((name, _)) = other {
+        return stops(name, false);
+    }
     if object.get("talkit").is_some() {
         return None;
     }
-    let stops = |name, sample_only| Some(NonFinitePitch { name, sample_only });
     let freq = object.get("freq").and_then(Value::as_f64);
     let note = object.get("note").and_then(Value::as_f64);
     match freq {
@@ -235,12 +271,12 @@ pub struct OnsetEventJson {
     pub cps: Option<f64>,
     pub value: ValueJson,
     pub value_show: String,
-    /// The `note` or `freq` that stops this onset's voice in a render. JSON
-    /// writes NaN and infinities as null, which a voice reads as no pitch.
+    /// The control that stops this onset's voice in a render. JSON writes
+    /// NaN and infinities as null, which a voice reads as an absent control.
     /// A live update refuses such a score before it plays, and outputs that
     /// are no voice read the value as JSON writes it.
     #[serde(skip)]
-    pub(crate) non_finite_pitch: Option<NonFinitePitch>,
+    pub(crate) non_finite_control: Option<NonFiniteControl>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ui_visuals: u64,
     /// `.log()`'s text, printed when this onset fires. Absent for the events
@@ -326,6 +362,9 @@ pub struct MidiExportReport {
     pub skipped_unsupported: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_names: Vec<String>,
+    /// Controls the file leaves out, each said once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -429,13 +468,18 @@ mod tests {
         Value::Object(map)
     }
 
-    /// The rules of strudel.cc, for a synth and for a sample.
+    /// Which control stops a voice, for a synth and for a sample.
     #[test]
-    fn the_pitch_that_stops_a_voice_follows_strudel() {
+    fn the_control_that_stops_a_voice() {
         let nan = Value::F64(f64::NAN);
         let inf = Value::F64(f64::INFINITY);
         let low = Value::F64(f64::NEG_INFINITY);
-        let stops = |name, sample_only| Some(NonFinitePitch { name, sample_only });
+        let stops = |name: &str, sample_only| {
+            Some(NonFiniteControl {
+                name: name.into(),
+                sample_only,
+            })
+        };
         for (entries, judged) in [
             (vec![("note", nan.clone())], stops("note", true)),
             (vec![("note", low)], stops("note", false)),
@@ -456,9 +500,20 @@ mod tests {
                 vec![("note", nan.clone()), ("talkit", Value::Str("la".into()))],
                 None,
             ),
-            (vec![("note", Value::F64(60.0)), ("gain", inf)], None),
+            (
+                vec![("note", Value::F64(60.0)), ("gain", inf)],
+                stops("gain", false),
+            ),
+            (
+                vec![("n", nan.clone()), ("s", Value::Str("bd".into()))],
+                None,
+            ),
         ] {
-            assert_eq!(non_finite_pitch(&controls(&entries)), judged, "{entries:?}");
+            assert_eq!(
+                non_finite_control(&controls(&entries)),
+                judged,
+                "{entries:?}"
+            );
         }
     }
 

@@ -313,6 +313,17 @@ pub fn bend_value(value: f64) -> u16 {
     (normalised * 16383.0).round() as u16
 }
 
+/// The controller number of `ccn`: an integer from 0 to 127. Any other
+/// number sends no controller message.
+pub fn cc_number(ccn: f64) -> Option<u8> {
+    (ccn.is_finite() && ccn.fract() == 0.0 && (0.0..=127.0).contains(&ccn)).then_some(ccn as u8)
+}
+
+/// What a score is told about a `ccn` that [`cc_number`] refuses.
+pub fn cc_number_refused(ccn: f64) -> String {
+    format!("ccn {ccn} is not a controller number from 0 to 127, so no controller message is sent")
+}
+
 /// A note number, which the score may give as a float.
 pub fn note_byte(value: f64) -> Option<u8> {
     if !value.is_finite() || !(0.0..=127.0).contains(&value.round()) {
@@ -358,6 +369,17 @@ pub struct MidiControls {
     /// Produced by the bridge from `midimaps({...})` registrations - this crate
     /// only encodes them, exactly as it encodes an explicit `ccn`/`ccv` pair.
     pub mapped_ccs: Vec<(u8, f64)>,
+    /// From `nrpnn` and `nrpv`. Absent when either is absent or invalid.
+    pub nrpn: Option<Nrpn>,
+}
+
+/// One NRPN write: the parameter number as `[msb, lsb]`, the data byte, and
+/// an optional fine data byte. Each byte is from 0 to 127.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Nrpn {
+    pub number: [u8; 2],
+    pub data: u8,
+    pub fine: Option<u8>,
 }
 
 /// Visit the messages one hap should emit, in wire order.
@@ -423,14 +445,26 @@ fn for_each_planned_message(
 
     // Upstream requires BOTH before sending anything.
     if let (Some(ccn), Some(ccv)) = (controls.ccn, controls.ccv)
-        && ccn.is_finite()
-        && ccn.fract() == 0.0
-        && (0.0..=127.0).contains(&ccn)
+        && let Some(number) = cc_number(ccn)
     {
         emit(
             0.0,
-            MidiMessage::control_change(channel, ccn as u8, unit_byte(ccv)),
+            MidiMessage::control_change(channel, number, unit_byte(ccv)),
         );
+    }
+
+    // CC 99 and 98 select the parameter, CC 6 and 38 write it, and CC 101
+    // and 100 at 127 deselect it so a later data entry changes nothing.
+    if let Some(Nrpn { number, data, fine }) = controls.nrpn {
+        let [msb, lsb] = number;
+        emit(0.0, MidiMessage::control_change(channel, 99, msb));
+        emit(0.0, MidiMessage::control_change(channel, 98, lsb));
+        emit(0.0, MidiMessage::control_change(channel, 6, data));
+        if let Some(fine) = fine {
+            emit(0.0, MidiMessage::control_change(channel, 38, fine));
+        }
+        emit(0.0, MidiMessage::control_change(channel, 101, 127));
+        emit(0.0, MidiMessage::control_change(channel, 100, 127));
     }
 
     if let Some(bend) = controls.midibend.filter(|value| value.is_finite()) {
@@ -473,7 +507,8 @@ pub fn has_output(controls: &MidiControls) -> bool {
 /// from the onset.
 ///
 /// Order matches strudel.cc: mapped controls, note, program
-/// change, explicit control change, pitch bend, aftertouch, then transport.
+/// change, explicit control change, NRPN, pitch bend, aftertouch, then
+/// transport.
 /// Anything absent from the
 /// hap emits nothing, so `.midi()` on a pattern that only sets `ccv`/`ccn`
 /// sends control changes and no notes - which is how a score drives a synth's
@@ -1591,18 +1626,53 @@ impl MidiSender {
         if guard.stopping {
             return;
         }
-        self.replace_queue_with_silence(&mut guard, now);
+        self.replace_queue_with_silence(&mut guard, now, None);
         drop(guard);
         condvar.notify_one();
     }
 
-    /// Replace all scheduled work with the emergency messages while the
-    /// caller owns the queue lock.
-    fn replace_queue_with_silence(&self, guard: &mut Queue, now: Instant) {
+    /// Shut the port down with `last` as its final message, sent before the
+    /// emergency silence. A clock port ends with its Stop this way: queued
+    /// work is dropped at shutdown, so a Stop queued just before is lost.
+    pub fn close_with(&self, last: MidiMessage) {
+        self.shut_down(Some(last));
+    }
+
+    fn shut_down(&self, last: Option<MidiMessage>) {
+        let (lock, condvar) = &*self.queue;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.stopping {
+            return;
+        }
+        // Clearing future work, installing the emergency messages, and
+        // publishing `stopping` are one state transition. The worker can
+        // therefore never observe a shutdown with the old full queue, nor
+        // exit before all 32 emergency messages are visible.
+        self.replace_queue_with_silence(&mut guard, Instant::now(), last);
+        guard.stopping = true;
+        condvar.notify_all();
+    }
+
+    /// Replace all scheduled work with `first`, then the emergency messages,
+    /// while the caller owns the queue lock.
+    fn replace_queue_with_silence(
+        &self,
+        guard: &mut Queue,
+        now: Instant,
+        first: Option<MidiMessage>,
+    ) {
         guard.heap.clear();
         guard.batches.clear();
         guard.next_expiry_frame = None;
         guard.started.clear();
+        if let Some(message) = first {
+            guard.heap.push(Reverse(Queued {
+                due: now,
+                seq: self.seq.fetch_add(1, Ordering::Relaxed),
+                batch: None,
+                message,
+            }));
+        }
         for channel in 1..=16u8 {
             // CC 123 all-notes-off, then CC 120 all-sound-off for devices that
             // ignore the first.
@@ -1620,17 +1690,7 @@ impl MidiSender {
 
 impl Drop for MidiSender {
     fn drop(&mut self) {
-        {
-            let (lock, condvar) = &*self.queue;
-            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            // Clearing future work, installing the emergency messages, and
-            // publishing `stopping` are one state transition. The worker can
-            // therefore never observe a shutdown with the old full queue, nor
-            // exit before all 32 emergency messages are visible.
-            self.replace_queue_with_silence(&mut guard, Instant::now());
-            guard.stopping = true;
-            condvar.notify_all();
-        }
+        self.shut_down(None);
         // Dropping a JoinHandle detaches. A platform send can wedge after a
         // cable disappears; joining here placed that unbounded wait directly
         // on the live producer. The worker owns the connection, its global

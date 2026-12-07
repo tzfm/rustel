@@ -24,6 +24,16 @@ impl Drop for QueryTurnGuard<'_, '_> {
     }
 }
 
+/// The state of a query over `[begin, end)` with the scheduler controls it
+/// carries, such as `_cps`.
+fn query_state(begin: Fraction, end: Fraction, controls: &[(&str, f64)]) -> State {
+    let mut state = State::new(rustel_core::TimeSpan::new(begin, end));
+    for (key, value) in controls {
+        state.controls.push(((*key).to_owned(), Value::F64(*value)));
+    }
+    state
+}
+
 impl JsRuntime {
     /// A runtime with its script engine started.
     pub fn new() -> rquickjs::Result<Self> {
@@ -1793,7 +1803,7 @@ impl JsRuntime {
         end: Fraction,
     ) -> Result<Vec<Hap>, QueryError> {
         let _settings = self.core_settings.bind();
-        self.with_legacy_query_turn(|| self.query_inner(slot, index, begin, end))
+        self.with_legacy_query_turn(|| self.query_inner(slot, index, begin, end, &[]))
     }
 
     /// Query under one monotonic elapsed-time QuickJS interrupt boundary and a
@@ -1817,6 +1827,7 @@ impl JsRuntime {
             index,
             begin,
             end,
+            &[],
             budget,
             self.hap_budget.get(),
             cancellation,
@@ -1847,6 +1858,7 @@ impl JsRuntime {
         query_class: u8,
         begin: Fraction,
         end: Fraction,
+        controls: &[(&str, f64)],
         budget: std::time::Duration,
         hap_budget: u64,
         cancellation: &std::sync::atomic::AtomicBool,
@@ -1864,7 +1876,7 @@ impl JsRuntime {
             bridge.cancelled.set(false);
             bridge.interrupted.set(false);
         }
-        let state = State::new(rustel_core::TimeSpan::new(begin, end));
+        let state = query_state(begin, end, controls);
         let outcome = if query_class == 3 {
             let _rt = self.core_settings.bind_runtime_ptr_fast();
             pattern.query_native_independent_sorted_bounded(
@@ -1920,7 +1932,8 @@ impl JsRuntime {
         }
     }
 
-    /// Cancellable query with a caller-specific hap cap. The previous cap is
+    /// Cancellable query with a caller-specific hap cap and the scheduler
+    /// controls the query carries, such as `_cps`. The previous cap is
     /// restored so unrelated queries retain the runtime default.
     #[allow(clippy::too_many_arguments)] // Mirrors query_cancellable plus the caller's hap cap.
     pub fn query_cancellable_with_hap_budget(
@@ -1929,6 +1942,7 @@ impl JsRuntime {
         index: usize,
         begin: Fraction,
         end: Fraction,
+        controls: &[(&str, f64)],
         budget: std::time::Duration,
         hap_budget: u64,
         cancellation: &std::sync::atomic::AtomicBool,
@@ -1945,6 +1959,7 @@ impl JsRuntime {
                     self.native_active_query_class.get(),
                     begin,
                     end,
+                    controls,
                     budget,
                     hap_budget,
                     cancellation,
@@ -1954,7 +1969,7 @@ impl JsRuntime {
         let previous = self.hap_budget.replace(hap_budget);
         let _settings = self.core_settings.bind();
         let out = self.with_bounded_query_turn(budget, cancellation, true, || {
-            self.query_inner(slot, index, begin, end)
+            self.query_inner(slot, index, begin, end, controls)
         });
         self.hap_budget.set(previous);
         out
@@ -1966,8 +1981,10 @@ impl JsRuntime {
         index: usize,
         begin: Fraction,
         end: Fraction,
+        controls: &[(&str, f64)],
     ) -> Result<Vec<Hap>, QueryError> {
         self.sync_host_voicing_default()?;
+        let state = query_state(begin, end, controls);
         if matches!(slot, Slot::Active) {
             // The handle of the native graph in play, so the cell is free
             // while the query runs. Such a graph reaches no callback of a
@@ -1975,7 +1992,7 @@ impl JsRuntime {
             let held = self.native_active.borrow().clone();
             if let Some(pattern) = held {
                 return rustel_core::with_callback_host(self, || {
-                    self.query_sorted_recording_throw(&pattern, begin, end)
+                    self.query_sorted_recording_throw(&pattern, &state)
                 })
                 .map_err(QueryError::from);
             }
@@ -2006,7 +2023,7 @@ impl JsRuntime {
                     // Pure graphs can still report contained semantic errors
                     // from stacked children through the runtime's logger.
                     return rustel_core::with_callback_host(self, || {
-                        self.query_sorted_recording_throw(&pattern, begin, end)
+                        self.query_sorted_recording_throw(&pattern, &state)
                     })
                     .map_err(QueryError::from);
                 }
@@ -2023,7 +2040,7 @@ impl JsRuntime {
                     let frame = BridgeFrame::new(Rc::clone(self.callback_ids()));
                     let _bridge = BridgeScope::push(&frame);
                     rustel_core::with_callback_host(self, || {
-                        self.query_sorted_recording_throw(&pattern, begin, end)
+                        self.query_sorted_recording_throw(&pattern, &state)
                     })
                 })
                 .map_err(QueryError::from);
@@ -2039,7 +2056,7 @@ impl JsRuntime {
             let frame = BridgeFrame::new(Rc::clone(self.callback_ids()));
             let _bridge = BridgeScope::push(&frame);
             rustel_core::with_callback_host(self, || {
-                self.query_sorted_recording_throw(&pattern, begin, end)
+                self.query_sorted_recording_throw(&pattern, &state)
             })
         })
         .map_err(QueryError::from)?;
@@ -2102,7 +2119,7 @@ impl JsRuntime {
             let frame = BridgeFrame::new(Rc::clone(self.callback_ids()));
             let _bridge = BridgeScope::push(&frame);
             rustel_core::with_callback_host(self, || {
-                self.query_sorted_recording_throw(&pattern, begin, end)
+                self.query_sorted_recording_throw(&pattern, &query_state(begin, end, &[]))
             })
             .map_err(QueryError::from)
         })
@@ -2114,12 +2131,9 @@ impl JsRuntime {
     fn query_sorted_recording_throw(
         &self,
         pattern: &Pattern,
-        begin: Fraction,
-        end: Fraction,
+        state: &State,
     ) -> Result<Vec<Hap>, rustel_core::QueryLimit> {
-        let state = State::new(rustel_core::TimeSpan::new(begin, end));
-        let outcome =
-            pattern.query_arc_outcome_sorted_with_budget(&state, self.hap_budget.get())?;
+        let outcome = pattern.query_arc_outcome_sorted_with_budget(state, self.hap_budget.get())?;
         let threw = match &outcome {
             rustel_core::QueryArcOutcome::Thrown(message) => Some(message.clone()),
             rustel_core::QueryArcOutcome::Haps(_) => None,

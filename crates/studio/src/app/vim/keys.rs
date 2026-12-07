@@ -275,8 +275,8 @@ enum TextAction {
     Command,
 }
 
-/// The modal keys of a search box. `i`, `a`, and `/` enter Insert, `p` pastes the
-/// clipboard, Esc returns to Command, and Command keeps j k h l for the
+/// The modal keys of a search box. `i`, `a`, and `/` enter Insert, `p` puts
+/// Vim's register, Esc returns to Command, and Command keeps j k h l for the
 /// list and every other letter out of the query. Insert types every letter
 /// at once, the way Vim's command line does: the score's insert mappings
 /// never reach a search box, so `jk` stays two letters rather than
@@ -376,11 +376,17 @@ pub(crate) fn handle_text_key(app: &mut App, key: &KeyEvent) -> VimTextKey {
             VimTextKey::Consumed
         }
         TextAction::Paste => {
-            let text = app.clipboard.get_text().unwrap_or_default();
-            if text.is_empty() {
-                app.status = "the clipboard has no text".into();
-            } else if !app.paste_to_prompt(&text) {
-                app.status = "nothing to paste here".into();
+            if let Some(text) = super::register::text_for_put(app) {
+                if !app.paste_to_prompt(&text) {
+                    app.status = "nothing to paste here".into();
+                }
+            } else {
+                app.status = if app.ui_settings.vim_clipboard {
+                    "the clipboard has no text"
+                } else {
+                    "nothing yanked yet"
+                }
+                .into();
             }
             app.dirty_frame = true;
             VimTextKey::Consumed
@@ -733,12 +739,19 @@ mod tests {
     }
 
     #[test]
-    fn p_pastes_the_clipboard_into_the_search() {
+    fn p_puts_the_register_into_the_search() {
         let (_directory, mut app) = vim_app();
         let source = app.editor().source();
         app.clipboard
             .set_text("maj".into())
             .expect("clipboard holds text");
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::NONE);
+        assert_eq!(
+            app.status, "nothing yanked yet",
+            "the clipboard is not the register"
+        );
+
+        app.ui_settings.vim_clipboard = true;
         press(&mut app, KeyCode::Char('p'), KeyModifiers::NONE);
         let panel = app.reference_panel.as_ref().expect("panel");
         assert_eq!(panel.chord_query, "maj", "p pasted the search");

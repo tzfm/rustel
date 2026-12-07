@@ -113,6 +113,18 @@ impl Session {
         end: Fraction,
         budget: Duration,
     ) -> Result<Vec<Hap>, RuntimeError> {
+        self.query_with_controls(begin, end, &[], budget)
+    }
+
+    /// [`Self::query_with_js_budget`] with the scheduler controls the query
+    /// carries.
+    fn query_with_controls(
+        &self,
+        begin: Fraction,
+        end: Fraction,
+        controls: &[(&str, f64)],
+        budget: Duration,
+    ) -> Result<Vec<Hap>, RuntimeError> {
         // A panic in this query is a query panic of the score in play.
         self.panic_is_query.set(true);
         let haps = self.query_bounded(|cancellation| {
@@ -121,6 +133,7 @@ impl Session {
                 0,
                 begin,
                 end,
+                controls,
                 budget,
                 self.scheduler.query_hap_budget(),
                 cancellation,
@@ -172,13 +185,32 @@ impl Session {
         end: Fraction,
     ) -> Result<QueryReport, RuntimeError> {
         let haps = self.query(begin, end)?;
+        Ok(self.report(begin, end, haps))
+    }
+
+    /// [`Self::query_report`] at the tempo the score plays. The query carries
+    /// `_cps`, as each scheduler fill does, so `loopAt`, `fit` and `splice`
+    /// show the speed the render plays. `_cps` also marks a played query, so
+    /// a `glide` moves its memory: use this only on a session that does not
+    /// play.
+    pub fn played_query_report(
+        &self,
+        begin: Fraction,
+        end: Fraction,
+    ) -> Result<QueryReport, RuntimeError> {
+        let haps =
+            self.query_with_controls(begin, end, &[("_cps", self.cps())], QUERY_JS_CPU_BUDGET)?;
+        Ok(self.report(begin, end, haps))
+    }
+
+    fn report(&self, begin: Fraction, end: Fraction, haps: Vec<Hap>) -> QueryReport {
         // A stack contains a lane's throw and keeps the other lanes' haps.
         // The report still says that the score threw.
         let contained = rustel_core::take_query_contained_throw();
         // Taken whether or not it is reported, so a following query starts
         // clean.
         let callback_failure = rustel_core::take_query_callback_failure();
-        Ok(QueryReport {
+        QueryReport {
             begin: fraction_label(begin),
             end: fraction_label(end),
             source: self.last_text().unwrap_or_default().to_owned(),
@@ -192,8 +224,9 @@ impl Session {
                 .js
                 .take_query_throw()
                 .or(contained)
-                .or_else(|| callback_failure.filter(|_| haps.is_empty())),
-        })
+                .or_else(|| callback_failure.clone().filter(|_| haps.is_empty())),
+            failed_in_part: callback_failure.filter(|_| !haps.is_empty()),
+        }
     }
 
     /// Microbench query throughput for the active pattern.

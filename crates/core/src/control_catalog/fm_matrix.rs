@@ -266,7 +266,7 @@ pub(super) const FMI11: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi11(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi11(\"<0 1 4>\").fm(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -291,7 +291,7 @@ pub(super) const FMI12: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi12(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi12(\"<0 1 4>\").fmi20(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -341,7 +341,7 @@ pub(super) const FMI14: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi14(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi14(\"<0 1 4>\").fmi40(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -366,7 +366,7 @@ pub(super) const FMI15: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi15(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi15(\"<0 1 4>\").fmi50(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -391,7 +391,7 @@ pub(super) const FMI16: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi16(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi16(\"<0 1 4>\").fmi60(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -416,7 +416,7 @@ pub(super) const FMI17: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi17(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi17(\"<0 1 4>\").fmi70(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -441,7 +441,7 @@ pub(super) const FMI18: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi18(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi18(\"<0 1 4>\").fmi80(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -491,7 +491,7 @@ pub(super) const FMI21: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi2(\"<0 2 4 8>\")",
+            "note(\"c2 e2\").s(\"sine\").fm(2).fmi2(\"<0 2 4 8>\")",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -516,7 +516,7 @@ pub(super) const FMI22: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi22(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi22(\"<0 1 4>\").fmi20(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -541,7 +541,7 @@ pub(super) const FMI23: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi23(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi23(\"<0 1 4>\").fmi30(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -566,7 +566,7 @@ pub(super) const FMI24: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi24(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi24(\"<0 1 4>\").fmi40(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -591,7 +591,7 @@ pub(super) const FMI25: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi25(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi25(\"<0 1 4>\").fmi50(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -616,7 +616,7 @@ pub(super) const FMI26: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi26(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi26(\"<0 1 4>\").fmi60(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -641,7 +641,7 @@ pub(super) const FMI27: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi27(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi27(\"<0 1 4>\").fmi70(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -666,7 +666,7 @@ pub(super) const FMI28: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi28(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi28(\"<0 1 4>\").fmi80(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -716,7 +716,7 @@ pub(super) const FMI31: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi31(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi31(\"<0 1 4>\").fm(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -741,7 +741,7 @@ pub(super) const FMI32: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi3(\"<0 2 4 8>\")",
+            "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fmi3(\"<0 2 4 8>\")",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -766,7 +766,7 @@ pub(super) const FMI33: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi33(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi33(\"<0 1 4>\").fmi30(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -791,7 +791,7 @@ pub(super) const FMI34: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi34(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi34(\"<0 1 4>\").fmi40(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -816,7 +816,7 @@ pub(super) const FMI35: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi35(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi35(\"<0 1 4>\").fmi50(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -841,7 +841,7 @@ pub(super) const FMI36: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi36(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi36(\"<0 1 4>\").fmi60(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -866,7 +866,7 @@ pub(super) const FMI37: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi37(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi37(\"<0 1 4>\").fmi70(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -891,7 +891,7 @@ pub(super) const FMI38: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi38(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi38(\"<0 1 4>\").fmi80(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -941,7 +941,7 @@ pub(super) const FMI41: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi41(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi41(\"<0 1 4>\").fm(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -966,7 +966,7 @@ pub(super) const FMI42: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi42(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi42(\"<0 1 4>\").fmi20(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -991,7 +991,7 @@ pub(super) const FMI43: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi4(\"<0 2 4 8>\")",
+            "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fmi4(\"<0 2 4 8>\")",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1016,7 +1016,7 @@ pub(super) const FMI44: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi44(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi44(\"<0 1 4>\").fmi40(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1041,7 +1041,7 @@ pub(super) const FMI45: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi45(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi45(\"<0 1 4>\").fmi50(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1066,7 +1066,7 @@ pub(super) const FMI46: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi46(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi46(\"<0 1 4>\").fmi60(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1091,7 +1091,7 @@ pub(super) const FMI47: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi47(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi47(\"<0 1 4>\").fmi70(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1116,7 +1116,7 @@ pub(super) const FMI48: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi48(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi48(\"<0 1 4>\").fmi80(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1166,7 +1166,7 @@ pub(super) const FMI51: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi51(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi51(\"<0 1 4>\").fm(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1191,7 +1191,7 @@ pub(super) const FMI52: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi52(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi52(\"<0 1 4>\").fmi20(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1216,7 +1216,7 @@ pub(super) const FMI53: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi53(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi53(\"<0 1 4>\").fmi30(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1241,7 +1241,7 @@ pub(super) const FMI54: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi5(\"<0 2 4 8>\")",
+            "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fmi5(\"<0 2 4 8>\")",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1266,7 +1266,7 @@ pub(super) const FMI55: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi55(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi55(\"<0 1 4>\").fmi50(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1291,7 +1291,7 @@ pub(super) const FMI56: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi56(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi56(\"<0 1 4>\").fmi60(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1316,7 +1316,7 @@ pub(super) const FMI57: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi57(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi57(\"<0 1 4>\").fmi70(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1341,7 +1341,7 @@ pub(super) const FMI58: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi58(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi58(\"<0 1 4>\").fmi80(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1391,7 +1391,7 @@ pub(super) const FMI61: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi61(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi61(\"<0 1 4>\").fm(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1416,7 +1416,7 @@ pub(super) const FMI62: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi62(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi62(\"<0 1 4>\").fmi20(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1441,7 +1441,7 @@ pub(super) const FMI63: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi63(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi63(\"<0 1 4>\").fmi30(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1466,7 +1466,7 @@ pub(super) const FMI64: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi64(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi64(\"<0 1 4>\").fmi40(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1491,7 +1491,7 @@ pub(super) const FMI65: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi6(\"<0 2 4 8>\")",
+            "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fm5(1).fmi6(\"<0 2 4 8>\")",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1516,7 +1516,7 @@ pub(super) const FMI66: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi66(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi66(\"<0 1 4>\").fmi60(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1541,7 +1541,7 @@ pub(super) const FMI67: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi67(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi67(\"<0 1 4>\").fmi70(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1566,7 +1566,7 @@ pub(super) const FMI68: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi68(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi68(\"<0 1 4>\").fmi80(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1616,7 +1616,7 @@ pub(super) const FMI71: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi71(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi71(\"<0 1 4>\").fm(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1641,7 +1641,7 @@ pub(super) const FMI72: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi72(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi72(\"<0 1 4>\").fmi20(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1666,7 +1666,7 @@ pub(super) const FMI73: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi73(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi73(\"<0 1 4>\").fmi30(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1691,7 +1691,7 @@ pub(super) const FMI74: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi74(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi74(\"<0 1 4>\").fmi40(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1716,7 +1716,7 @@ pub(super) const FMI75: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi75(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi75(\"<0 1 4>\").fmi50(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1741,7 +1741,7 @@ pub(super) const FMI76: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi7(\"<0 2 4 8>\")",
+            "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fm5(1).fm6(1).fmi7(\"<0 2 4 8>\")",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1766,7 +1766,7 @@ pub(super) const FMI77: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi77(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi77(\"<0 1 4>\").fmi70(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1791,7 +1791,7 @@ pub(super) const FMI78: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi78(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi78(\"<0 1 4>\").fmi80(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1841,7 +1841,7 @@ pub(super) const FMI81: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi81(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi81(\"<0 1 4>\").fm(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1866,7 +1866,7 @@ pub(super) const FMI82: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi82(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi82(\"<0 1 4>\").fmi20(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1891,7 +1891,7 @@ pub(super) const FMI83: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi83(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi83(\"<0 1 4>\").fmi30(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1916,7 +1916,7 @@ pub(super) const FMI84: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi84(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi84(\"<0 1 4>\").fmi40(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1941,7 +1941,7 @@ pub(super) const FMI85: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi85(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi85(\"<0 1 4>\").fmi50(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1966,7 +1966,7 @@ pub(super) const FMI86: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi86(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi86(\"<0 1 4>\").fmi60(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -1991,7 +1991,7 @@ pub(super) const FMI87: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi8(\"<0 2 4 8>\")",
+            "note(\"c2 e2\").s(\"sine\").fm(2).fm2(1).fm3(1).fm4(1).fm5(1).fm6(1).fm7(1).fmi8(\"<0 2 4 8>\")",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,
@@ -2016,7 +2016,7 @@ pub(super) const FMI88: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"c2 e2\").s(\"sine\").fmi88(\"<0 1 4>\")",
+            "note(\"c2 e2\").s(\"sine\").fmi88(\"<0 1 4>\").fmi80(.8)",
         ],
         tags: &["control", "fm", "fm_matrix"],
         no_autocomplete: false,

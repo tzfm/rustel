@@ -91,6 +91,7 @@ pub(crate) fn timeline(
     let mut notes = 0usize;
     let mut skipped_unsupported = 0usize;
     let mut skipped_names: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
 
     for onset in sorted {
         let Some(intent) = intent(onset) else {
@@ -114,6 +115,14 @@ pub(crate) fn timeline(
             });
         }
 
+        if let (Some(ccn), Some(_)) = (intent.controls.ccn, intent.controls.ccv)
+            && rustel_midi::cc_number(ccn).is_none()
+        {
+            let warning = rustel_midi::cc_number_refused(ccn);
+            if warnings.len() < MAX_SKIPPED_NAMES && !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
         // The non-note controls go out once, so a chord does not repeat them.
         let mut common = intent.controls.clone();
         common.note = None;
@@ -172,10 +181,14 @@ pub(crate) fn timeline(
         .collect();
     let message_count: usize = tracks.iter().map(|track| track.messages.len()).sum();
     if message_count == 0 {
-        let detail = if skipped_names.is_empty() {
+        let mut why: Vec<String> = warnings;
+        if !skipped_names.is_empty() {
+            why.insert(0, format!("no MIDI note for {}", skipped_names.join(", ")));
+        }
+        let detail = if why.is_empty() {
             String::new()
         } else {
-            format!(" (no MIDI note for {})", skipped_names.join(", "))
+            format!(" ({})", why.join(" · "))
         };
         return Err(format!("the score has no MIDI events{detail}"));
     }
@@ -188,6 +201,7 @@ pub(crate) fn timeline(
         messages: message_count,
         skipped_unsupported,
         skipped_names,
+        warnings,
     };
     Ok((
         Timeline {
@@ -345,9 +359,10 @@ fn desired_program(controls: &MidiControls, sound: Option<&str>) -> Option<u8> {
 
 fn has_output(controls: &MidiControls) -> bool {
     !controls.mapped_ccs.is_empty()
-        || (controls.ccn.is_some() && controls.ccv.is_some())
+        || (controls.ccn.and_then(rustel_midi::cc_number).is_some() && controls.ccv.is_some())
         || controls.midibend.is_some()
         || controls.miditouch.is_some()
+        || controls.nrpn.is_some()
         || controls.prog_num.is_some()
 }
 
@@ -442,7 +457,7 @@ mod tests {
             cps: None,
             value: ValueJson::Raw(value),
             value_show: String::new(),
-            non_finite_pitch: None,
+            non_finite_control: None,
             ui_visuals: 0,
             log_line: None,
             suppress_local_audio: false,
@@ -708,6 +723,42 @@ mod tests {
         ];
         let (_, report) = timeline(&onsets, 1.0, 0.5, options()).unwrap();
         assert_eq!(report.notes, 1);
+    }
+
+    /// A controller number outside 0 to 127 sends no message, and the
+    /// report says so once. The note still plays.
+    #[test]
+    fn a_controller_number_out_of_range_is_said() {
+        let cc = |ccn: f64| serde_json::json!({ "note": 60, "ccn": ccn, "ccv": 0.5 });
+        let onsets = [onset(1, 0.0, 0.5, cc(128.0)), onset(2, 0.5, 0.5, cc(128.0))];
+        let (_, report) = timeline(&onsets, 1.0, 0.5, options()).unwrap();
+        assert_eq!(report.notes, 2);
+        assert_eq!(report.warnings, [rustel_midi::cc_number_refused(128.0)]);
+        let (_, report) = timeline(&[onset(1, 0.0, 0.5, cc(127.0))], 1.0, 0.5, options()).unwrap();
+        assert!(report.warnings.is_empty());
+    }
+
+    /// `nrpnn("1:8").nrpv("123")` selects, writes and deselects the
+    /// parameter. A byte past 127 sends no NRPN.
+    #[test]
+    fn an_nrpn_goes_out_as_its_controller_messages() {
+        let controllers = |nrpnn: serde_json::Value| {
+            let value = serde_json::json!({ "note": 60, "nrpnn": nrpnn, "nrpv": 123 });
+            let (timeline, _) = exported(&[onset(1, 0.0, 0.5, value)]);
+            timeline.tracks[0]
+                .messages
+                .iter()
+                .filter_map(|message| match message.kind {
+                    MessageKind::ControlChange { controller, value } => Some((controller, value)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            controllers(serde_json::json!([1, 8])),
+            [(99, 1), (98, 8), (6, 123), (101, 127), (100, 127)]
+        );
+        assert!(controllers(serde_json::json!([1, 128])).is_empty());
     }
 
     #[test]

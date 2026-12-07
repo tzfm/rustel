@@ -82,7 +82,7 @@ arboard = { version = "3.6", default-features = false }
 crossterm = "0.29"
 # zlib for the kitty graphics protocol: a frame of pixels is a few hundred
 # kilobytes raw and a few tens compressed, forty times a second.
-miniz_oxide = "0.8"
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 # `underline-color` lets an active event outline its source range instead
 # of filling the cell background behind it.
 ratatui = { version = "0.30", default-features = false, features = [
@@ -124,6 +124,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
 [dev-dependencies]
 # Without `default-features = false` a test build would unify the runtime's

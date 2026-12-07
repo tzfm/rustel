@@ -3508,6 +3508,7 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
     out: &mut Vec<Hap>,
 ) -> bool {
     const MAX_T: usize = 8;
+    const _: () = assert!(MAX_T <= 16);
     const MAX_MULTI_BAR_ATOMS: usize = 32;
     const MULTI_BUF_CAP: usize = 96;
     if state.span.begin >= state.span.end
@@ -3577,6 +3578,7 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
         max_value: 0,
         bars: &[],
         atoms: &[],
+        cut_bar_cycle_base: &[],
         cut_cycle_starts: &[],
         cut_atoms: &[],
     };
@@ -3681,16 +3683,12 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
                     .saturating_add(u64::from(tbl.total_cycles));
                 let bounds_safe =
                     max_abs_cycle.saturating_mul(16_384).saturating_add(65_536) < i32::MAX as u64;
-                let use_precut = !tbl.cut_cycle_starts.is_empty() && cut_cycles && bounds_safe;
-                if use_precut {
-                    let s0 = tbl.cut_cycle_starts[rel_b as usize];
-                    let s1 =
-                        tbl.cut_cycle_starts[(rel_e as usize).min(tbl.cut_cycle_starts.len() - 1)];
-                    count_t = (s1 - s0) as usize;
-                } else if tbl.equal_bars || !tbl.has_crossing_cuts {
+                let use_precut =
+                    tbl.cut_bar_cycle_base.len() == tbl.bars.len() && cut_cycles && bounds_safe;
+                if tbl.equal_bars {
                     count_t = (tbl.bars[lb - 1].atom_end - tbl.bars[fb].atom_start) as usize;
                 } else {
-                    for bar in &tbl.bars[fb..lb] {
+                    for (bi_rel, bar) in tbl.bars[fb..lb].iter().enumerate() {
                         if bar.atom_start == bar.atom_end {
                             continue;
                         }
@@ -3698,23 +3696,45 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
                         if bar.end_cycle - bar.start_cycle == 1 {
                             count_t += bar_len;
                         } else {
-                            if !cut_cycles || !bounds_safe || bar_len > MAX_MULTI_BAR_ATOMS {
-                                return false;
-                            }
-                            track_max_multi = track_max_multi.max(bar_len);
-                            let atoms = &tbl.atoms[bar.atom_start as usize..bar.atom_end as usize];
-                            for s in atoms {
-                                if s.en == 0 || s.bd.get() > 16_384 || s.ed.get() > 16_384 {
+                            let base = if use_precut {
+                                tbl.cut_bar_cycle_base[fb + bi_rel]
+                            } else {
+                                u32::MAX
+                            };
+                            if base != u32::MAX {
+                                let base = base as usize;
+                                let span = (bar.end_cycle - bar.start_cycle) as usize;
+                                if base + span >= tbl.cut_cycle_starts.len() {
                                     return false;
                                 }
-                                let bd = u32::from(s.bd.get());
-                                let ed = u32::from(s.ed.get());
-                                let a_c0 = bar.start_cycle + u32::from(s.bn) / bd;
-                                let a_c1 = bar.start_cycle + (u32::from(s.en) - 1) / ed;
-                                let lo_c = a_c0.max(rel_b);
-                                let hi_c = (a_c1 + 1).min(rel_e);
-                                if lo_c < hi_c {
-                                    count_t += (hi_c - lo_c) as usize;
+                                let lo_rel = rel_b.saturating_sub(bar.start_cycle) as usize;
+                                let hi_rel = (rel_e.min(bar.end_cycle) - bar.start_cycle) as usize;
+                                let s0 = tbl.cut_cycle_starts[base + lo_rel];
+                                let s1 = tbl.cut_cycle_starts[base + hi_rel];
+                                if s1 < s0 || (s1 as usize) > tbl.cut_atoms.len() {
+                                    return false;
+                                }
+                                count_t += (s1 - s0) as usize;
+                            } else {
+                                if !cut_cycles || !bounds_safe || bar_len > MAX_MULTI_BAR_ATOMS {
+                                    return false;
+                                }
+                                track_max_multi = track_max_multi.max(bar_len);
+                                let atoms =
+                                    &tbl.atoms[bar.atom_start as usize..bar.atom_end as usize];
+                                for s in atoms {
+                                    if s.en == 0 || s.bd.get() > 16_384 || s.ed.get() > 16_384 {
+                                        return false;
+                                    }
+                                    let bd = u32::from(s.bd.get());
+                                    let ed = u32::from(s.ed.get());
+                                    let a_c0 = bar.start_cycle + u32::from(s.bn) / bd;
+                                    let a_c1 = bar.start_cycle + (u32::from(s.en) - 1) / ed;
+                                    let lo_c = a_c0.max(rel_b);
+                                    let hi_c = (a_c1 + 1).min(rel_e);
+                                    if lo_c < hi_c {
+                                        count_t += (hi_c - lo_c) as usize;
+                                    }
                                 }
                             }
                         }
@@ -4037,18 +4057,57 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
             let mut cycle_has_cuts = false;
             for ti in 0..nt {
                 let rel_c = (c - tracks[ti].shift) as u32;
-                let cand = if tracks[ti].use_precut {
-                    let starts = tracks[ti].tbl.cut_cycle_starts;
-                    let ci = rel_c as usize;
-                    if ci + 1 >= starts.len() {
+                let t = &mut tracks[ti];
+                let (bi, bar) = if t.tbl.equal_bars {
+                    let bi = rel_c as usize;
+                    if bi >= t.lb {
                         continue;
                     }
-                    let s0 = *starts.get_unchecked(ci);
-                    let s1 = *starts.get_unchecked(ci + 1);
+                    (bi, *t.tbl.bars.get_unchecked(bi))
+                } else {
+                    while t.bar_pos < t.lb && t.tbl.bars.get_unchecked(t.bar_pos).end_cycle <= rel_c
+                    {
+                        t.bar_pos += 1;
+                    }
+                    if t.bar_pos >= t.lb {
+                        continue;
+                    }
+                    let b = *t.tbl.bars.get_unchecked(t.bar_pos);
+                    if b.start_cycle > rel_c {
+                        continue;
+                    }
+                    (t.bar_pos, b)
+                };
+                if bar.atom_start == bar.atom_end {
+                    continue;
+                }
+                let cand = if bar.end_cycle - bar.start_cycle == 1 {
+                    let s0 = *t.tbl.atoms.get_unchecked(bar.atom_start as usize);
+                    CycleRun {
+                        pbn: s0.bn,
+                        pbd: s0.bd,
+                        pen: s0.en,
+                        ped: s0.ed,
+                        cur: bar.atom_start,
+                        end: bar.atom_end,
+                        key: if all_dyadic_256 {
+                            dyadic_key(s0.bn, s0.bd, s0.en, s0.ed, ti as u8)
+                        } else {
+                            0
+                        },
+                        track: ti as u8,
+                        kind: 0,
+                        is_cut: false,
+                    }
+                } else if t.use_precut && *t.tbl.cut_bar_cycle_base.get_unchecked(bi) != u32::MAX {
+                    let base = *t.tbl.cut_bar_cycle_base.get_unchecked(bi) as usize;
+                    let ci = base + (rel_c - bar.start_cycle) as usize;
+                    let s0 = *t.tbl.cut_cycle_starts.get_unchecked(ci);
+                    let s1 = *t.tbl.cut_cycle_starts.get_unchecked(ci + 1);
                     if s0 == s1 {
                         continue;
                     }
-                    let cs = *tracks[ti].tbl.cut_atoms.get_unchecked(s0 as usize);
+                    let cs = *t.tbl.cut_atoms.get_unchecked(s0 as usize);
                     cycle_has_cuts = true;
                     CycleRun {
                         pbn: cs.pbn,
@@ -4067,126 +4126,81 @@ pub(crate) fn query_stack_pure_flat_bars_sorted_onto(
                         is_cut: cs.is_cut,
                     }
                 } else {
-                    let t = &mut tracks[ti];
-                    let bar = if t.tbl.equal_bars {
-                        let bi = rel_c as usize;
-                        if bi >= t.lb {
-                            continue;
-                        }
-                        *t.tbl.bars.get_unchecked(bi)
-                    } else {
-                        while t.bar_pos < t.lb
-                            && t.tbl.bars.get_unchecked(t.bar_pos).end_cycle <= rel_c
+                    let bar_rel_c = rel_c - bar.start_cycle;
+                    let bar_abs_start = t.shift + i64::from(bar.start_cycle);
+                    let m_start = multi_len;
+                    for ai in bar.atom_start as usize..bar.atom_end as usize {
+                        let s = *t.tbl.atoms.get_unchecked(ai);
+                        let bd = u32::from(s.bd.get());
+                        let ed = u32::from(s.ed.get());
+                        if u32::from(s.bn) >= (bar_rel_c + 1) * bd
+                            || u32::from(s.en) <= bar_rel_c * ed
                         {
-                            t.bar_pos += 1;
-                        }
-                        if t.bar_pos >= t.lb {
                             continue;
                         }
-                        let b = *t.tbl.bars.get_unchecked(t.bar_pos);
-                        if b.start_cycle > rel_c {
-                            continue;
-                        }
-                        b
-                    };
-                    if bar.atom_start == bar.atom_end {
+                        let clip_lo = u32::from(s.bn) < bar_rel_c * bd;
+                        let clip_hi = u32::from(s.en) > (bar_rel_c + 1) * ed;
+                        let (pbn, pbd) = if clip_lo {
+                            (0u16, std::num::NonZeroU16::MIN)
+                        } else {
+                            ((u32::from(s.bn) - bar_rel_c * bd) as u16, s.bd)
+                        };
+                        let (pen, ped) = if clip_hi {
+                            (1u16, std::num::NonZeroU16::MIN)
+                        } else {
+                            ((u32::from(s.en) - bar_rel_c * ed) as u16, s.ed)
+                        };
+                        let wbn = (i64::from(s.bn) + bar_abs_start * i64::from(bd)) as i32;
+                        let wen = (i64::from(s.en) + bar_abs_start * i64::from(ed)) as i32;
+                        multi_buf.get_unchecked_mut(multi_len).write(MultiCutAtom {
+                            pbn,
+                            pbd,
+                            pen,
+                            ped,
+                            wbn,
+                            wbd: s.bd,
+                            wen,
+                            wed: s.ed,
+                            value: s.value,
+                            loc_packed: s.loc_packed,
+                            is_cut: clip_lo || clip_hi,
+                        });
+                        multi_len += 1;
+                    }
+                    if multi_len == m_start {
                         continue;
                     }
-                    if bar.end_cycle - bar.start_cycle == 1 {
-                        let s0 = *t.tbl.atoms.get_unchecked(bar.atom_start as usize);
-                        CycleRun {
-                            pbn: s0.bn,
-                            pbd: s0.bd,
-                            pen: s0.en,
-                            ped: s0.ed,
-                            cur: bar.atom_start,
-                            end: bar.atom_end,
-                            key: if all_dyadic_256 {
-                                dyadic_key(s0.bn, s0.bd, s0.en, s0.ed, ti as u8)
-                            } else {
-                                0
-                            },
-                            track: ti as u8,
-                            kind: 0,
-                            is_cut: false,
+                    let slice = std::slice::from_raw_parts_mut(
+                        multi_buf.as_mut_ptr().cast::<MultiCutAtom>(),
+                        multi_len,
+                    );
+                    // Keep the track's per-cycle cut atoms strictly sorted.
+                    for i in (m_start + 1)..multi_len {
+                        let key = slice[i];
+                        let mut j = i;
+                        while j > m_start && multi_atom_less(&key, &slice[j - 1]) {
+                            slice[j] = slice[j - 1];
+                            j -= 1;
                         }
-                    } else {
-                        let bar_rel_c = rel_c - bar.start_cycle;
-                        let bar_abs_start = t.shift + i64::from(bar.start_cycle);
-                        let m_start = multi_len;
-                        for ai in bar.atom_start as usize..bar.atom_end as usize {
-                            let s = *t.tbl.atoms.get_unchecked(ai);
-                            let bd = u32::from(s.bd.get());
-                            let ed = u32::from(s.ed.get());
-                            if u32::from(s.bn) >= (bar_rel_c + 1) * bd
-                                || u32::from(s.en) <= bar_rel_c * ed
-                            {
-                                continue;
-                            }
-                            let clip_lo = u32::from(s.bn) < bar_rel_c * bd;
-                            let clip_hi = u32::from(s.en) > (bar_rel_c + 1) * ed;
-                            let (pbn, pbd) = if clip_lo {
-                                (0u16, std::num::NonZeroU16::MIN)
-                            } else {
-                                ((u32::from(s.bn) - bar_rel_c * bd) as u16, s.bd)
-                            };
-                            let (pen, ped) = if clip_hi {
-                                (1u16, std::num::NonZeroU16::MIN)
-                            } else {
-                                ((u32::from(s.en) - bar_rel_c * ed) as u16, s.ed)
-                            };
-                            let wbn = (i64::from(s.bn) + bar_abs_start * i64::from(bd)) as i32;
-                            let wen = (i64::from(s.en) + bar_abs_start * i64::from(ed)) as i32;
-                            multi_buf.get_unchecked_mut(multi_len).write(MultiCutAtom {
-                                pbn,
-                                pbd,
-                                pen,
-                                ped,
-                                wbn,
-                                wbd: s.bd,
-                                wen,
-                                wed: s.ed,
-                                value: s.value,
-                                loc_packed: s.loc_packed,
-                                is_cut: clip_lo || clip_hi,
-                            });
-                            multi_len += 1;
-                        }
-                        if multi_len == m_start {
-                            continue;
-                        }
-                        let slice = std::slice::from_raw_parts_mut(
-                            multi_buf.as_mut_ptr().cast::<MultiCutAtom>(),
-                            multi_len,
-                        );
-                        // Keep the track's per-cycle cut atoms strictly sorted.
-                        for i in (m_start + 1)..multi_len {
-                            let key = slice[i];
-                            let mut j = i;
-                            while j > m_start && multi_atom_less(&key, &slice[j - 1]) {
-                                slice[j] = slice[j - 1];
-                                j -= 1;
-                            }
-                            slice[j] = key;
-                        }
-                        let m0 = slice[m_start];
-                        cycle_has_cuts = true;
-                        CycleRun {
-                            pbn: m0.pbn,
-                            pbd: m0.pbd,
-                            pen: m0.pen,
-                            ped: m0.ped,
-                            cur: m_start as u32,
-                            end: multi_len as u32,
-                            key: if all_dyadic_256 {
-                                dyadic_key(m0.pbn, m0.pbd, m0.pen, m0.ped, ti as u8)
-                            } else {
-                                0
-                            },
-                            track: ti as u8,
-                            kind: 2,
-                            is_cut: m0.is_cut,
-                        }
+                        slice[j] = key;
+                    }
+                    let m0 = slice[m_start];
+                    cycle_has_cuts = true;
+                    CycleRun {
+                        pbn: m0.pbn,
+                        pbd: m0.pbd,
+                        pen: m0.pen,
+                        ped: m0.ped,
+                        cur: m_start as u32,
+                        end: multi_len as u32,
+                        key: if all_dyadic_256 {
+                            dyadic_key(m0.pbn, m0.pbd, m0.pen, m0.ped, ti as u8)
+                        } else {
+                            0
+                        },
+                        track: ti as u8,
+                        kind: 2,
+                        is_cut: m0.is_cut,
                     }
                 };
                 let multi_slice = std::slice::from_raw_parts(
@@ -4592,7 +4606,8 @@ fn query_small_grids_kway_direct(
     span_e: i128,
     out: &mut Vec<Hap>,
 ) -> bool {
-    const MAX_T: usize = 8;
+    const MAX_T: usize = 12;
+    const _: () = assert!(MAX_T <= 256);
     const MAX_LOC_POOL: usize = 64;
     const MAX_COMPLEX_STEPS: usize = 128;
     const MAX_CUT_STEPS: usize = 128;
@@ -4635,7 +4650,8 @@ fn query_small_grids_kway_direct(
         sub_ticks: u32,
         ticks_pow2: u8,
         p_i: i64,
-        reps: u8,
+        start_rep: u8,
+        end_rep: u8,
         unroll_q: u8,
         loc_base: u32,
         before_p0: u32,
@@ -4656,7 +4672,8 @@ fn query_small_grids_kway_direct(
             sub_ticks: 0,
             ticks_pow2: 0,
             p_i: 1,
-            reps: 1,
+            start_rep: 0,
+            end_rep: 1,
             unroll_q: 1,
             loc_base: 0,
             before_p0: 0,
@@ -4731,7 +4748,7 @@ fn query_small_grids_kway_direct(
     let start_rem = sb.rem_euclid(super_period);
     let end_rem = (se - 1).rem_euclid(super_period) + 1;
     let partial = start_rem != 0 || end_rem != super_period;
-    if partial && (!all_same_p || !all_unroll_1 || start_turn != last_turn) {
+    if partial && start_turn != last_turn {
         return false;
     }
     let n_periods = (last_turn - start_turn + 1) as usize;
@@ -4793,11 +4810,34 @@ fn query_small_grids_kway_direct(
         if all_steps.is_empty() {
             continue;
         }
-        let start_cut = (start_rem as u64) * u64::from(ticks);
-        let end_cut = (end_rem as u64) * u64::from(ticks);
-        let (lo, hi) = if !partial {
-            (0usize, all_steps.len())
-        } else {
+        let (lo, hi, start_rep, end_rep, bound_ticks) = if !partial {
+            (
+                0usize,
+                all_steps.len(),
+                0u8,
+                (super_period / pi) as u8,
+                if unroll_q > 1 {
+                    u64::from(sub_ticks)
+                } else {
+                    (pi as u64) * u64::from(ticks)
+                },
+            )
+        } else if start_rem % pi == 0 && end_rem % pi == 0 {
+            (
+                0usize,
+                all_steps.len(),
+                (start_rem / pi) as u8,
+                (end_rem / pi) as u8,
+                if unroll_q > 1 {
+                    u64::from(sub_ticks)
+                } else {
+                    (pi as u64) * u64::from(ticks)
+                },
+            )
+        } else if unroll_q == 1 && start_rem / pi == (end_rem - 1) / pi {
+            let r = start_rem / pi;
+            let start_cut = ((start_rem - r * pi) as u64) * u64::from(ticks);
+            let end_cut = ((end_rem - r * pi) as u64) * u64::from(ticks);
             let lo = all_steps.partition_point(|s| u64::from(s.part_begin) < start_cut);
             if all_steps[..lo]
                 .iter()
@@ -4806,7 +4846,9 @@ fn query_small_grids_kway_direct(
                 return false;
             }
             let hi = lo + all_steps[lo..].partition_point(|s| u64::from(s.part_begin) < end_cut);
-            (lo, hi)
+            (lo, hi, r as u8, (r + 1) as u8, end_cut)
+        } else {
+            return false;
         };
         let active = &all_steps[lo..hi];
         if active.is_empty() {
@@ -4868,17 +4910,9 @@ fn query_small_grids_kway_direct(
                 PackedRunsRef::None => None,
             }
         }
-        let bound_ticks = if unroll_q > 1 {
-            u64::from(sub_ticks)
-        } else if partial {
-            end_cut
-        } else {
-            (pi as u64) * u64::from(ticks)
-        };
         let track_has_cuts = cuts.len() != 0;
         let cut_base = if track_has_cuts {
             if unroll_q != 1
-                || partial
                 || ticks > 16_384
                 || sb.unsigned_abs() > 16_384
                 || se.unsigned_abs() > 16_384
@@ -5008,8 +5042,8 @@ fn query_small_grids_kway_direct(
         } else {
             u8::MAX
         };
-        let reps = (super_period / pi) as u8;
-        let track_super_haps = active.len() * usize::from(reps) * usize::from(unroll_q);
+        let n_reps = usize::from(end_rep - start_rep);
+        let track_super_haps = active.len() * n_reps * usize::from(unroll_q);
         let lptr = own_layers.raw_ptr();
         let mut found = false;
         for slot in &mut unique_ptrs[..n_unique] {
@@ -5030,7 +5064,8 @@ fn query_small_grids_kway_direct(
             sub_ticks,
             ticks_pow2,
             p_i: pi,
-            reps,
+            start_rep,
+            end_rep,
             unroll_q,
             loc_base,
             before_p0,
@@ -5269,20 +5304,21 @@ fn query_small_grids_kway_direct(
     for i in 0..active_k {
         let m = &metas[i];
         let scale = lcm_ticks / u64::from(m.ticks);
-        let k0 = pack_key(m.steps[0], 0, scale, m.ord);
+        let base_ticks0 = u64::from(m.start_rep) * (m.p_i as u64) * u64::from(m.ticks);
+        let k0 = pack_key(m.steps[0], base_ticks0, scale, m.ord);
         curs[i] = DirectCur {
             steps: m.steps,
             packed_runs: m.packed_runs,
             idx: 0,
             key: k0,
-            base_ticks: 0,
+            base_ticks: base_ticks0,
             scale,
             ticks: m.ticks,
             sub_ticks: m.sub_ticks,
             ticks_pow2: m.ticks_pow2,
             p_i: m.p_i,
-            rep: 0,
-            reps: m.reps,
+            rep: m.start_rep,
+            reps: m.end_rep,
             copy: 0,
             unroll_q: m.unroll_q,
             loc_base: m.loc_base,
@@ -5544,17 +5580,20 @@ pub(crate) fn query_stack_pure_small_grids_sorted_onto(
     {
         return false;
     }
-    let mut tracks_buf: [Option<(&SharedLayers, u16)>; 8] = [None; 8];
+    const MAX_T: usize = 12;
+    let mut tracks_buf: [Option<(&SharedLayers, u16)>; MAX_T] = [None; MAX_T];
     let mut nt = 0usize;
     for cell in cells {
         match &cell.kind {
             crate::Node::Silence => {}
-            crate::Node::Sequence(layers) if layers.len() == 1 => {
-                if nt >= 8 {
+            crate::Node::Sequence(layers) => {
+                if nt + layers.len() > MAX_T {
                     return false;
                 }
-                tracks_buf[nt] = Some((layers, 0));
-                nt += 1;
+                for li in 0..layers.len() {
+                    tracks_buf[nt] = Some((layers, li as u16));
+                    nt += 1;
+                }
             }
             _ => return false,
         }
@@ -5562,7 +5601,8 @@ pub(crate) fn query_stack_pure_small_grids_sorted_onto(
     if nt < 2 {
         return false;
     }
-    let mut tracks: [(&SharedLayers, u16); 8] = [tracks_buf[0].expect("at least 2 tracks"); 8];
+    let mut tracks: [(&SharedLayers, u16); MAX_T] =
+        [tracks_buf[0].expect("at least 2 tracks"); MAX_T];
     for (slot, src) in tracks[..nt].iter_mut().zip(&tracks_buf[..nt]) {
         *slot = src.expect("track present");
     }
@@ -5600,8 +5640,8 @@ fn query_multi_sorted_inner(
     {
         return false;
     }
-    if k <= 8 {
-        let mut tracks = [(layers, 0u16); 8];
+    if k <= 12 {
+        let mut tracks = [(layers, 0u16); 12];
         for (i, slot) in tracks[..k].iter_mut().enumerate() {
             slot.1 = i as u16;
         }
@@ -7897,4 +7937,791 @@ fn query_multi_sorted_with_scratch(
         thread.note_materialised(added);
     }
     true
+}
+
+#[cfg(test)]
+mod sorted_fast_path_tests {
+    use super::*;
+    use crate::{
+        CutFlatStep, FlatBarSpan, FlatBarTableRef, FlatStep, Locations, Pattern, SourceStep,
+        SourcedLayer, State, StepSource, TickCut, TickStep, TimeSpan, Value, sequence_of_cut_ticks,
+        sequence_of_sourced,
+    };
+    use rustel_fraction::Fraction;
+    use std::num::{NonZeroU16, NonZeroU32};
+    use std::sync::Arc;
+
+    fn reference_stack_query(children: &[Pattern], begin: i128, end: i128) -> Vec<Hap> {
+        let state = State::new(TimeSpan::new(Fraction::int(begin), Fraction::int(end)));
+        let mut haps = Vec::new();
+        for p in children {
+            haps.extend(p.query_state(&state));
+        }
+        crate::hap::sort_haps_for_query_in_place(&mut haps);
+        haps
+    }
+
+    fn assert_haps_eq(actual: &[Hap], expected: &[Hap], label: &str) {
+        assert_eq!(actual.len(), expected.len(), "{label}: hap count mismatch");
+        for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+            assert_eq!(a.whole(), e.whole(), "{label}[{i}]: whole mismatch");
+            assert_eq!(a.part(), e.part(), "{label}[{i}]: part mismatch");
+            assert!(a.value.same_data(&e.value), "{label}[{i}]: value mismatch");
+            assert_eq!(a.context, e.context, "{label}[{i}]: context mismatch");
+        }
+    }
+
+    struct TestFlatSource {
+        total_cycles: u32,
+        equal_bars: bool,
+        dyadic_256: bool,
+        has_crossing_cuts: bool,
+        bars: Vec<FlatBarSpan>,
+        atoms: Vec<FlatStep>,
+        cut_bar_cycle_base: Vec<u32>,
+        cut_cycle_starts: Vec<u32>,
+        cut_atoms: Vec<CutFlatStep>,
+    }
+
+    impl StepSource for TestFlatSource {
+        fn count(&self) -> usize {
+            self.atoms.len()
+        }
+
+        fn steps(
+            &self,
+            begin: Fraction,
+            end: Fraction,
+            each: &mut dyn FnMut(SourceStep),
+        ) -> Option<()> {
+            for bar in &self.bars {
+                let sc = i128::from(bar.start_cycle);
+                for s in &self.atoms[bar.atom_start as usize..bar.atom_end as usize] {
+                    let wb = Fraction::new(
+                        i128::from(s.bn) + sc * i128::from(s.bd.get()),
+                        i128::from(s.bd.get()),
+                    );
+                    let we = Fraction::new(
+                        i128::from(s.en) + sc * i128::from(s.ed.get()),
+                        i128::from(s.ed.get()),
+                    );
+                    let hits = if begin == end {
+                        wb <= begin && begin < we
+                    } else {
+                        we > begin && wb < end
+                    };
+                    if hits {
+                        let loc = Locations::from_packed_u32s(&[s.loc_packed]);
+                        each(SourceStep {
+                            begin: wb,
+                            end: we,
+                            value: u32::from(s.value),
+                            locations: loc,
+                        });
+                    }
+                }
+            }
+            Some(())
+        }
+
+        fn flat_bar_table(&self, _begin: Fraction, _end: Fraction) -> Option<FlatBarTableRef<'_>> {
+            Some(FlatBarTableRef {
+                total_cycles: self.total_cycles,
+                equal_bars: self.equal_bars,
+                sorted: true,
+                cut_sorted: !self.has_crossing_cuts,
+                has_crossing_cuts: self.has_crossing_cuts,
+                dyadic_256: self.dyadic_256,
+                max_value: self.atoms.iter().map(|a| a.value).max().unwrap_or(0),
+                bars: &self.bars,
+                atoms: &self.atoms,
+                cut_bar_cycle_base: &self.cut_bar_cycle_base,
+                cut_cycle_starts: &self.cut_cycle_starts,
+                cut_atoms: &self.cut_atoms,
+            })
+        }
+    }
+
+    fn nz16(n: u16) -> NonZeroU16 {
+        NonZeroU16::new(n).unwrap()
+    }
+
+    fn reduce_u16(n: u16, d: u16) -> (u16, NonZeroU16) {
+        let f = Fraction::new(i128::from(n), i128::from(d));
+        (f.numer() as u16, nz16(f.denom() as u16))
+    }
+
+    fn reduce_i32(n: i32, d: u16) -> (i32, NonZeroU16) {
+        let f = Fraction::new(i128::from(n), i128::from(d));
+        (f.numer() as i32, nz16(f.denom() as u16))
+    }
+
+    fn flat_step(bn: u16, bd: u16, en: u16, ed: u16, value: u16) -> FlatStep {
+        let (bn, bd) = reduce_u16(bn, bd);
+        let (en, ed) = reduce_u16(en, ed);
+        FlatStep {
+            bn,
+            en,
+            bd,
+            ed,
+            value,
+            loc_packed: Locations::pack_small(1, 2).unwrap(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cut_step(
+        pbn: u16,
+        pbd: u16,
+        pen: u16,
+        ped: u16,
+        wbn: i32,
+        wbd: u16,
+        wen: i32,
+        wed: u16,
+        value: u16,
+        is_cut: bool,
+    ) -> CutFlatStep {
+        let (pbn, pbd) = reduce_u16(pbn, pbd);
+        let (pen, ped) = reduce_u16(pen, ped);
+        let (wbn, wbd) = reduce_i32(wbn, wbd);
+        let (wen, wed) = reduce_i32(wen, wed);
+        CutFlatStep {
+            pbn,
+            pen,
+            pbd,
+            ped,
+            wbn,
+            wen,
+            wbd,
+            wed,
+            value,
+            is_cut,
+            loc_packed: Locations::pack_small(1, 2).unwrap(),
+        }
+    }
+
+    fn run_flat_bars_fast(children: &[Pattern], begin: i128, end: i128) -> (bool, Vec<Hap>) {
+        let state = State::new(TimeSpan::new(Fraction::int(begin), Fraction::int(end)));
+        let cells: Vec<Arc<crate::NodeCell>> =
+            children.iter().map(|p| Arc::clone(&p.node)).collect();
+        let mut out = Vec::new();
+        let hit = crate::QUERY_THREAD.with(|thread| {
+            query_stack_pure_flat_bars_sorted_onto(thread, &cells, &state, &mut out)
+        });
+        (hit, out)
+    }
+
+    fn run_small_grids_fast(children: &[Pattern], begin: i128, end: i128) -> (bool, Vec<Hap>) {
+        let state = State::new(TimeSpan::new(Fraction::int(begin), Fraction::int(end)));
+        let cells: Vec<Arc<crate::NodeCell>> =
+            children.iter().map(|p| Arc::clone(&p.node)).collect();
+        let mut out = Vec::new();
+        let hit = crate::QUERY_THREAD.with(|thread| {
+            query_stack_pure_small_grids_sorted_onto(thread, &cells, &state, &mut out)
+        });
+        (hit, out)
+    }
+
+    fn named_n(pat: Pattern) -> Pattern {
+        crate::controls::ControlSpec::new(["n"]).pattern(&pat)
+    }
+
+    fn named_n_cut(pat: Pattern) -> Pattern {
+        crate::controls::ControlSpec::new(["gain"]).apply_value(named_n(pat), Value::F64(0.5))
+    }
+
+    #[test]
+    fn flat_bars_crossing_cuts_precut_and_inline_match_reference() {
+        for dyadic in [true, false] {
+            let d = if dyadic { 2u16 } else { 3u16 };
+            let vals: Arc<[Value]> = Arc::from([
+                Value::F64(1.0),
+                Value::F64(2.0),
+                Value::F64(3.0),
+                Value::F64(4.0),
+            ]);
+            let track_a = named_n_cut(
+                sequence_of_sourced(SourcedLayer {
+                    period: Fraction::int(4),
+                    values: Arc::clone(&vals),
+                    in_cycles: true,
+                    steps: Arc::new(TestFlatSource {
+                        total_cycles: 4,
+                        equal_bars: true,
+                        dyadic_256: dyadic,
+                        has_crossing_cuts: false,
+                        bars: vec![
+                            FlatBarSpan {
+                                start_cycle: 0,
+                                end_cycle: 1,
+                                atom_start: 0,
+                                atom_end: 2,
+                            },
+                            FlatBarSpan {
+                                start_cycle: 1,
+                                end_cycle: 2,
+                                atom_start: 2,
+                                atom_end: 3,
+                            },
+                            FlatBarSpan {
+                                start_cycle: 2,
+                                end_cycle: 3,
+                                atom_start: 3,
+                                atom_end: 5,
+                            },
+                            FlatBarSpan {
+                                start_cycle: 3,
+                                end_cycle: 4,
+                                atom_start: 5,
+                                atom_end: 6,
+                            },
+                        ],
+                        atoms: vec![
+                            flat_step(0, d, 1, d, 0),
+                            flat_step(0, d, 1, d, 1),
+                            flat_step(1, d, d, d, 2),
+                            flat_step(0, d, 1, d, 3),
+                            flat_step(1, d, d, d, 0),
+                            flat_step(0, 1, 1, 1, 1),
+                        ],
+                        cut_bar_cycle_base: vec![],
+                        cut_cycle_starts: vec![],
+                        cut_atoms: vec![],
+                    }),
+                })
+                .unwrap(),
+            );
+
+            let b_atoms = vec![
+                flat_step(0, 1, 1, 1, 0),
+                flat_step(0, d, d + 1, d, 1),
+                flat_step(1, d, 2 * d, d, 2),
+                flat_step(0, 1, 1, 1, 3),
+            ];
+            let b_cut_atoms = vec![
+                cut_step(
+                    0,
+                    1,
+                    1,
+                    1,
+                    i32::from(d),
+                    d,
+                    i32::from(2 * d + 1),
+                    d,
+                    1,
+                    true,
+                ),
+                cut_step(
+                    1,
+                    d,
+                    1,
+                    1,
+                    i32::from(d + 1),
+                    d,
+                    i32::from(3 * d),
+                    d,
+                    2,
+                    true,
+                ),
+                cut_step(
+                    0,
+                    1,
+                    1,
+                    d,
+                    i32::from(d),
+                    d,
+                    i32::from(2 * d + 1),
+                    d,
+                    1,
+                    true,
+                ),
+                cut_step(
+                    0,
+                    1,
+                    1,
+                    1,
+                    i32::from(d + 1),
+                    d,
+                    i32::from(3 * d),
+                    d,
+                    2,
+                    true,
+                ),
+            ];
+            let track_b = named_n_cut(
+                sequence_of_sourced(SourcedLayer {
+                    period: Fraction::int(4),
+                    values: Arc::clone(&vals),
+                    in_cycles: false,
+                    steps: Arc::new(TestFlatSource {
+                        total_cycles: 4,
+                        equal_bars: false,
+                        dyadic_256: dyadic,
+                        has_crossing_cuts: true,
+                        bars: vec![
+                            FlatBarSpan {
+                                start_cycle: 0,
+                                end_cycle: 1,
+                                atom_start: 0,
+                                atom_end: 1,
+                            },
+                            FlatBarSpan {
+                                start_cycle: 1,
+                                end_cycle: 3,
+                                atom_start: 1,
+                                atom_end: 3,
+                            },
+                            FlatBarSpan {
+                                start_cycle: 3,
+                                end_cycle: 4,
+                                atom_start: 3,
+                                atom_end: 4,
+                            },
+                        ],
+                        atoms: b_atoms.clone(),
+                        cut_bar_cycle_base: vec![u32::MAX, 0, u32::MAX],
+                        cut_cycle_starts: vec![0, 2, 4],
+                        cut_atoms: b_cut_atoms,
+                    }),
+                })
+                .unwrap(),
+            );
+
+            let track_c = named_n_cut(
+                sequence_of_sourced(SourcedLayer {
+                    period: Fraction::int(4),
+                    values: Arc::clone(&vals),
+                    in_cycles: false,
+                    steps: Arc::new(TestFlatSource {
+                        total_cycles: 4,
+                        equal_bars: false,
+                        dyadic_256: dyadic,
+                        has_crossing_cuts: true,
+                        bars: vec![
+                            FlatBarSpan {
+                                start_cycle: 0,
+                                end_cycle: 1,
+                                atom_start: 0,
+                                atom_end: 1,
+                            },
+                            FlatBarSpan {
+                                start_cycle: 1,
+                                end_cycle: 3,
+                                atom_start: 1,
+                                atom_end: 3,
+                            },
+                            FlatBarSpan {
+                                start_cycle: 3,
+                                end_cycle: 4,
+                                atom_start: 3,
+                                atom_end: 4,
+                            },
+                        ],
+                        atoms: b_atoms,
+                        cut_bar_cycle_base: vec![],
+                        cut_cycle_starts: vec![],
+                        cut_atoms: vec![],
+                    }),
+                })
+                .unwrap(),
+            );
+
+            let children = vec![track_a, track_b, track_c];
+            for (b, e) in [(0, 4), (1, 3), (0, 2), (2, 4), (-4, 0), (-3, -1)] {
+                let (hit, actual) = run_flat_bars_fast(&children, b, e);
+                assert!(
+                    hit,
+                    "expected flat_bars fast path for dyadic={dyadic} [{b},{e})"
+                );
+                let expected = reference_stack_query(&children, b, e);
+                assert_haps_eq(
+                    &actual,
+                    &expected,
+                    &format!("flat_bars dyadic={dyadic} [{b},{e})"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flat_bars_dressed_locations_partial_and_negative_cycles() {
+        let vals: Arc<[Value]> = Arc::from([Value::F64(10.0), Value::F64(20.0)]);
+        let make = |loc_begin: u32| {
+            crate::controls::ControlSpec::new(["gain"]).apply_constant(
+                named_n(
+                    sequence_of_sourced(SourcedLayer {
+                        period: Fraction::int(4),
+                        values: Arc::clone(&vals),
+                        in_cycles: true,
+                        steps: Arc::new(TestFlatSource {
+                            total_cycles: 4,
+                            equal_bars: true,
+                            dyadic_256: true,
+                            has_crossing_cuts: false,
+                            bars: vec![
+                                FlatBarSpan {
+                                    start_cycle: 0,
+                                    end_cycle: 1,
+                                    atom_start: 0,
+                                    atom_end: 2,
+                                },
+                                FlatBarSpan {
+                                    start_cycle: 1,
+                                    end_cycle: 2,
+                                    atom_start: 2,
+                                    atom_end: 3,
+                                },
+                                FlatBarSpan {
+                                    start_cycle: 2,
+                                    end_cycle: 3,
+                                    atom_start: 3,
+                                    atom_end: 4,
+                                },
+                                FlatBarSpan {
+                                    start_cycle: 3,
+                                    end_cycle: 4,
+                                    atom_start: 4,
+                                    atom_end: 5,
+                                },
+                            ],
+                            atoms: vec![
+                                flat_step(0, 2, 1, 2, 0),
+                                flat_step(1, 2, 2, 2, 1),
+                                flat_step(0, 1, 1, 1, 0),
+                                flat_step(0, 4, 3, 4, 1),
+                                flat_step(0, 1, 1, 1, 0),
+                            ],
+                            cut_bar_cycle_base: vec![],
+                            cut_cycle_starts: vec![],
+                            cut_atoms: vec![],
+                        }),
+                    })
+                    .unwrap(),
+                ),
+                Value::F64(0.5),
+                Locations::one(loc_begin, 4),
+            )
+        };
+        let children = vec![make(10), make(20)];
+        for (b, e) in [(0, 4), (1, 3), (-4, -1), (-8, -4)] {
+            let (hit, actual) = run_flat_bars_fast(&children, b, e);
+            assert!(hit, "expected dressed flat_bars fast path [{b},{e})");
+            let expected = reference_stack_query(&children, b, e);
+            assert_haps_eq(&actual, &expected, &format!("dressed flat_bars [{b},{e})"));
+        }
+    }
+
+    fn tick_step(pb: u16, pe: u16, value: u16, loc0_begin: u32, loc1_len: u16) -> TickStep {
+        TickStep {
+            part_begin: pb,
+            part_end: pe,
+            value,
+            loc0_begin,
+            loc0_len: 2,
+            loc1_begin: loc0_begin + 4,
+            loc1_len,
+        }
+    }
+
+    #[test]
+    fn small_grids_kway_crossing_cuts_mixed_periods_and_locations() {
+        let vals: Arc<[Value]> = Arc::from([
+            Value::F64(60.0),
+            Value::F64(64.0),
+            Value::F64(67.0),
+            Value::F64(72.0),
+        ]);
+        let p1 = named_n(
+            sequence_of_cut_ticks(
+                Fraction::int(1),
+                NonZeroU32::new(4).unwrap(),
+                Arc::clone(&vals),
+                true,
+                &[tick_step(0, 2, 0, 1, 0), tick_step(2, 4, 1, 5, 0)],
+                &[],
+            )
+            .unwrap(),
+        );
+        let p2 = named_n(
+            sequence_of_cut_ticks(
+                Fraction::int(2),
+                NonZeroU32::new(2).unwrap(),
+                Arc::clone(&vals),
+                true,
+                &[tick_step(0, 1, 2, 10, 2), tick_step(2, 4, 3, 20, 2)],
+                &[],
+            )
+            .unwrap(),
+        )
+        .with_added_context_slice(&[(1, 3), (4, 6)]);
+        let p4_cut = named_n(
+            sequence_of_cut_ticks(
+                Fraction::int(4),
+                NonZeroU32::new(2).unwrap(),
+                Arc::clone(&vals),
+                false,
+                &[
+                    tick_step(0, 2, 0, 30, 0),
+                    tick_step(2, 3, 0, 30, 0),
+                    tick_step(4, 8, 1, 35, 0),
+                ],
+                &[
+                    TickCut {
+                        index: 0,
+                        whole_begin: 0,
+                        whole_end: 3,
+                    },
+                    TickCut {
+                        index: 1,
+                        whole_begin: 0,
+                        whole_end: 3,
+                    },
+                ],
+            )
+            .unwrap(),
+        );
+        let p_half = named_n(
+            sequence_of_cut_ticks(
+                Fraction::new(1, 2),
+                NonZeroU32::new(2).unwrap(),
+                Arc::clone(&vals),
+                true,
+                &[tick_step(0, 1, 2, 40, 0)],
+                &[],
+            )
+            .unwrap(),
+        );
+
+        let children = vec![p1, p2, p4_cut, p_half];
+        for (b, e) in [
+            (0, 4),
+            (0, 8),
+            (0, 16),
+            (0, 1),
+            (1, 2),
+            (0, 2),
+            (2, 4),
+            (-16, -8),
+            (-8, 0),
+            (-4, 4),
+            (-4, -2),
+            (-2, 0),
+        ] {
+            let (hit, actual) = run_small_grids_fast(&children, b, e);
+            assert!(hit, "expected small_grids fast path [{b},{e})");
+            let expected = reference_stack_query(&children, b, e);
+            assert_haps_eq(&actual, &expected, &format!("small_grids [{b},{e})"));
+        }
+        for (b, e) in [(1, 3), (2, 3), (3, 4)] {
+            assert!(
+                !run_small_grids_fast(&children, b, e).0,
+                "[{b},{e}) crosses a period or uncut step boundary and must decline"
+            );
+        }
+
+        // Exercise >8 flattened tracks (multi-layer Sequence inside StackPure)
+        // plus partial 4-cycle query against an 8-cycle cut track.
+        let p8_cut = named_n(
+            sequence_of_cut_ticks(
+                Fraction::int(8),
+                NonZeroU32::new(2).unwrap(),
+                Arc::clone(&vals),
+                false,
+                &[
+                    tick_step(0, 2, 0, 50, 0),
+                    tick_step(2, 4, 0, 50, 0),
+                    tick_step(4, 5, 0, 50, 0),
+                    tick_step(8, 12, 1, 55, 0),
+                    tick_step(12, 16, 2, 60, 0),
+                ],
+                &[
+                    TickCut {
+                        index: 0,
+                        whole_begin: 0,
+                        whole_end: 5,
+                    },
+                    TickCut {
+                        index: 1,
+                        whole_begin: 0,
+                        whole_end: 5,
+                    },
+                    TickCut {
+                        index: 2,
+                        whole_begin: 0,
+                        whole_end: 5,
+                    },
+                ],
+            )
+            .unwrap(),
+        );
+        let stacked_pair = <crate::Pattern as crate::ops::PatOps>::pat_stack(vec![
+            named_n(
+                sequence_of_cut_ticks(
+                    Fraction::int(1),
+                    NonZeroU32::new(4).unwrap(),
+                    Arc::clone(&vals),
+                    true,
+                    &[tick_step(0, 1, 0, 70, 0), tick_step(2, 3, 1, 75, 0)],
+                    &[],
+                )
+                .unwrap(),
+            ),
+            named_n(
+                sequence_of_cut_ticks(
+                    Fraction::int(2),
+                    NonZeroU32::new(2).unwrap(),
+                    Arc::clone(&vals),
+                    true,
+                    &[tick_step(0, 2, 2, 80, 0), tick_step(2, 4, 3, 85, 0)],
+                    &[],
+                )
+                .unwrap(),
+            ),
+        ]);
+        let mut wide = vec![p8_cut];
+        for _ in 0..5 {
+            wide.push(stacked_pair.clone());
+        }
+        for (b, e) in [(0, 4), (4, 8), (0, 8), (-8, -4)] {
+            let (hit, actual) = run_small_grids_fast(&wide, b, e);
+            assert!(hit, "expected 11-track small_grids fast path [{b},{e})");
+            let expected = reference_stack_query(&wide, b, e);
+            assert_haps_eq(&actual, &expected, &format!("small_grids_11t [{b},{e})"));
+        }
+    }
+
+    #[test]
+    fn flat_bars_multi_cycle_bar_without_crossing_cuts_bounds_count_and_multi_buf() {
+        let vals: Arc<[Value]> = Arc::from([Value::F64(1.0), Value::F64(2.0)]);
+
+        // A 2-cycle bar with two non-crossing atoms ([0,1) and [1,2)):
+        // `equal_bars == false` and `has_crossing_cuts == false`.
+        let small_multi_cut = named_n_cut(
+            sequence_of_sourced(SourcedLayer {
+                period: Fraction::int(3),
+                values: Arc::clone(&vals),
+                in_cycles: false,
+                steps: Arc::new(TestFlatSource {
+                    total_cycles: 3,
+                    equal_bars: false,
+                    dyadic_256: true,
+                    has_crossing_cuts: false,
+                    bars: vec![
+                        FlatBarSpan {
+                            start_cycle: 0,
+                            end_cycle: 2,
+                            atom_start: 0,
+                            atom_end: 2,
+                        },
+                        FlatBarSpan {
+                            start_cycle: 2,
+                            end_cycle: 3,
+                            atom_start: 2,
+                            atom_end: 3,
+                        },
+                    ],
+                    atoms: vec![
+                        flat_step(0, 1, 1, 1, 0),
+                        flat_step(1, 1, 2, 1, 1),
+                        flat_step(0, 1, 1, 1, 0),
+                    ],
+                    cut_bar_cycle_base: vec![],
+                    cut_cycle_starts: vec![],
+                    cut_atoms: vec![],
+                }),
+            })
+            .unwrap(),
+        );
+        let single_cycle = named_n(
+            sequence_of_sourced(SourcedLayer {
+                period: Fraction::int(3),
+                values: Arc::clone(&vals),
+                in_cycles: true,
+                steps: Arc::new(TestFlatSource {
+                    total_cycles: 3,
+                    equal_bars: true,
+                    dyadic_256: true,
+                    has_crossing_cuts: false,
+                    bars: vec![
+                        FlatBarSpan {
+                            start_cycle: 0,
+                            end_cycle: 1,
+                            atom_start: 0,
+                            atom_end: 1,
+                        },
+                        FlatBarSpan {
+                            start_cycle: 1,
+                            end_cycle: 2,
+                            atom_start: 1,
+                            atom_end: 2,
+                        },
+                        FlatBarSpan {
+                            start_cycle: 2,
+                            end_cycle: 3,
+                            atom_start: 2,
+                            atom_end: 3,
+                        },
+                    ],
+                    atoms: vec![
+                        flat_step(0, 2, 1, 2, 0),
+                        flat_step(1, 2, 2, 2, 1),
+                        flat_step(0, 2, 1, 2, 0),
+                    ],
+                    cut_bar_cycle_base: vec![],
+                    cut_cycle_starts: vec![],
+                    cut_atoms: vec![],
+                }),
+            })
+            .unwrap(),
+        );
+
+        let pair = vec![small_multi_cut, single_cycle];
+        for (b, e) in [(0, 1), (1, 2), (0, 2), (0, 3), (-3, -2), (-2, 0)] {
+            let (hit, actual) = run_flat_bars_fast(&pair, b, e);
+            assert!(
+                hit,
+                "expected flat_bars fast path for non-crossing multi-cycle bar [{b},{e})"
+            );
+            let expected = reference_stack_query(&pair, b, e);
+            assert_haps_eq(&actual, &expected, &format!("non_crossing_multi [{b},{e})"));
+        }
+
+        // A 2-cycle non-crossing bar with 120 atoms exceeds the 96-slot
+        // `multi_buf` and must decline the fast path rather than overrun.
+        let mut dense_atoms = Vec::with_capacity(120);
+        for i in 0..120u16 {
+            dense_atoms.push(flat_step(i, 60, i + 1, 60, i % 2));
+        }
+        let dense_multi = named_n_cut(
+            sequence_of_sourced(SourcedLayer {
+                period: Fraction::int(2),
+                values: vals,
+                in_cycles: false,
+                steps: Arc::new(TestFlatSource {
+                    total_cycles: 2,
+                    equal_bars: false,
+                    dyadic_256: false,
+                    has_crossing_cuts: false,
+                    bars: vec![FlatBarSpan {
+                        start_cycle: 0,
+                        end_cycle: 2,
+                        atom_start: 0,
+                        atom_end: 120,
+                    }],
+                    atoms: dense_atoms,
+                    cut_bar_cycle_base: vec![],
+                    cut_cycle_starts: vec![],
+                    cut_atoms: vec![],
+                }),
+            })
+            .unwrap(),
+        );
+        let dense_pair = vec![dense_multi.clone(), dense_multi];
+        let (hit, _) = run_flat_bars_fast(&dense_pair, 0, 1);
+        assert!(
+            !hit,
+            "multi-cycle bar exceeding MAX_MULTI_BAR_ATOMS must decline flat_bars fast path"
+        );
+    }
 }

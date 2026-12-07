@@ -181,10 +181,27 @@ impl ClockOut {
     }
 }
 
+impl ClockOut {
+    /// End the clock, with a Stop when it was playing, and wait up to
+    /// `timeout` for the port to send it. Returns whether it did.
+    pub fn close(self, timeout: Duration) -> bool {
+        let done = self.sender.completion();
+        drop(self);
+        let deadline = Instant::now() + timeout;
+        while !done.is_finished() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+}
+
 impl Drop for ClockOut {
     fn drop(&mut self) {
         if matches!(self.transport, OutTransport::Playing) {
-            let _ = self.sender.send_at(Instant::now(), MidiMessage::stop());
+            self.sender.close_with(MidiMessage::stop());
         }
     }
 }
@@ -863,6 +880,22 @@ mod tests {
         let before = zero.next_tick;
         zero.advance_with_offset(true, -0.05, 0.5, t0, -0.030);
         assert!(zero.next_tick > before);
+
+        // A clock dropped while playing ends with a Stop on the wire.
+        let (mut ending, ending_cap) = open("ending");
+        ending.advance(true, 0.0, 0.5, Instant::now());
+        drop(ending);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ending_cap
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, bytes)| bytes == MidiMessage::stop().as_slice())
+        {
+            assert!(Instant::now() < deadline, "no Stop after the clock ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
 
         // A Stop before a delayed Start is due, then a Start with no delay:
         // the hardware gets the three in order.

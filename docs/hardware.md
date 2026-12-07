@@ -33,7 +33,7 @@ sudo usermod -aG audio "$USER"
 
 ## MIDI output
 
-`.midi()` sends a pattern to MIDI in place of local audio, as on strudel.cc:
+`.midi()` sends a pattern to MIDI in place of local audio:
 
 ```javascript
 $: note("c3 e3 g3 b3").midi('IAC Bus 1')
@@ -51,9 +51,15 @@ $: stack(note("c3 e3"), note("c3 e3").midi())
 ```
 
 Supported controls include `midichan`, `velocity`, `ccn`, `ccv`, `progNum`,
-`midibend`, `miditouch`, `midicmd`, and CC messages from `midimap`.
-SysEx (`sysex`, `sysexid`, `sysexdata`), NRPN (`nrpnn`, `nrpv`), and
-`polyTouch` are not sent. Send NRPN through CC 99, 98, 6, and 38 instead.
+`midibend`, `miditouch`, `midicmd`, NRPN (`nrpnn`, `nrpv`), and CC messages
+from `midimap`. SysEx (`sysex`, `sysexid`, `sysexdata`) and `polyTouch` are
+not sent.
+
+An NRPN needs both controls. `nrpnn("1:8")` names the parameter as two bytes,
+and `nrpv("123")` gives the value, or `nrpv("1:8")` for a value with a fine
+byte. Each byte is from 0 to 127. The NRPN goes out as CC 99 and 98 with the
+parameter, CC 6 with the value, CC 38 with the fine byte when there is one,
+then CC 101 and 100 at 127, which deselect the parameter.
 
 ### Publishing a virtual output
 
@@ -117,7 +123,7 @@ Output sends 24 pulses per beat, plus Start, Continue, and Stop messages.
 Input follows the external tempo and overrides `setcps` while clock arrives.
 An incoming Start does not start playback. A clock without a Start message
 sets tempo without setting song position. A clock silent for half a second
-is dropped.
+is dropped, and the score's own tempo plays again.
 
 In Studio, press Ctrl+P and use Tab to select the `midi` tab. The `clock in`,
 `clock out`, and `offset` rows are below the port list. Left and Right step a

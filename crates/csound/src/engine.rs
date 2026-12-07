@@ -113,6 +113,7 @@ fn library_candidates(
                 "/opt/homebrew/lib/libcsound64.dylib".into(),
             ));
             candidates.push(Candidate::Direct("/usr/local/lib/libcsound64.dylib".into()));
+            candidates.push(Candidate::Direct("/opt/local/lib/libcsound64.dylib".into()));
             candidates
         }
         TargetPlatform::Windows => {
@@ -509,19 +510,23 @@ mod tests {
                 "Linux candidate must be a bare SONAME: {text}"
             );
         }
-        for candidate in library_candidates(
+        let macos = library_candidates(
             TargetPlatform::MacOs,
             None,
             Some("/Users/tester".into()),
             None,
             None,
-        ) {
+        );
+        for candidate in &macos {
             assert!(
                 is_posix_absolute(candidate.path()),
                 "macOS candidate must be absolute: {:?}",
                 candidate.path()
             );
         }
+        assert!(macos.contains(&Candidate::Direct(
+            "/opt/local/lib/libcsound64.dylib".into()
+        )));
         let win_path = OsString::from(r"relative_dir;.;C:\Tools\Csound");
         let win = library_candidates(
             TargetPlatform::Windows,

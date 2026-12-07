@@ -225,7 +225,7 @@ impl SynthGraph {
                 continue;
             }
             reachable[idx] = true;
-            visit_op_deps(&self.nodes[idx].op, |dep| stack.push(dep));
+            visit_op_deps(&self.nodes[idx].op, &mut |dep| stack.push(dep));
         }
 
         let mut map = vec![0usize; self.nodes.len()];
@@ -629,7 +629,7 @@ fn lower_env_segments_builder(kb: &mut KabelLower, levels: &[f64], times: &[f64]
     expr
 }
 
-fn visit_op_deps(op: &UgenOp, mut f: impl FnMut(usize)) {
+fn visit_op_deps(op: &UgenOp, f: &mut dyn FnMut(usize)) {
     match op {
         UgenOp::Const(_)
         | UgenOp::Freq
@@ -828,15 +828,18 @@ impl DspGraph {
                 UgenOp::Distort(a) => self.values[*a].tanh(),
                 UgenOp::Fold(a, b) => {
                     let lim = self.values[*b].abs().max(1e-6);
-                    let mut x = self.values[*a];
-                    while x > lim || x < -lim {
-                        if x > lim {
-                            x = 2.0 * lim - x;
-                        } else if x < -lim {
-                            x = -2.0 * lim - x;
+                    let x = self.values[*a];
+                    if !x.is_finite() || !lim.is_finite() {
+                        0.0
+                    } else {
+                        let period = 4.0 * lim;
+                        let shifted = (x + lim).rem_euclid(period);
+                        if shifted <= 2.0 * lim {
+                            shifted - lim
+                        } else {
+                            3.0 * lim - shifted
                         }
                     }
-                    x
                 }
                 UgenOp::Clip(a, b) => {
                     let lim = self.values[*b].abs();
@@ -1086,10 +1089,14 @@ fn eval_env(shape: &EnvShape, t: f64, gate: f64) -> f64 {
                 return 0.0;
             }
             let mut acc = 0.0;
-            for (i, &dur) in times.iter().enumerate() {
+            for (i, &dur) in times
+                .iter()
+                .take(levels.len().saturating_sub(1))
+                .enumerate()
+            {
                 let d = dur.max(1e-4);
                 let l0 = levels[i];
-                let l1 = *levels.get(i + 1).unwrap_or(&l0);
+                let l1 = levels[i + 1];
                 if t < acc + d {
                     return l0 + (l1 - l0) * ((t - acc) / d);
                 }
@@ -1137,5 +1144,40 @@ mod tests {
             peak = peak.max(l.abs());
         }
         assert!(peak > 0.1);
+    }
+
+    #[test]
+    fn fold_handles_extreme_inputs_and_segments_ignore_extra_times() {
+        for x in [1e18_f64, -1e18_f64, f64::INFINITY, f64::NAN] {
+            let mut graph = SynthGraph::new();
+            let a = graph.push(Rate::Scalar, UgenOp::Const(x)).expect("x");
+            let lim = graph.push(Rate::Scalar, UgenOp::Const(1.0)).expect("lim");
+            let folded = graph.push(Rate::Audio, UgenOp::Fold(a, lim)).expect("fold");
+            graph.outputs.push(folded);
+            let mut dsp = DspGraph::new(graph, 48_000.0);
+            let [l, _] = dsp.tick(440.0, 1.0);
+            assert!(l.is_finite() && (-1.0..=1.0).contains(&l), "x={x} -> {l}");
+        }
+
+        let mut env_graph = SynthGraph::new();
+        let gate = env_graph.push(Rate::Control, UgenOp::Gate).expect("gate");
+        let env = env_graph
+            .push(
+                Rate::Audio,
+                UgenOp::EnvGen {
+                    shape: EnvShape::Segments {
+                        levels: vec![0.0, 1.0],
+                        times: vec![0.01, 0.02, 0.03],
+                    },
+                    gate: Some(gate),
+                },
+            )
+            .expect("env");
+        env_graph.outputs.push(env);
+        let mut dsp = DspGraph::new(env_graph, 1_000.0);
+        for _ in 0..100 {
+            let [l, _] = dsp.tick(440.0, 1.0);
+            assert!(l.is_finite());
+        }
     }
 }

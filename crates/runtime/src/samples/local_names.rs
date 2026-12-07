@@ -263,6 +263,7 @@ impl SampleLibrary {
         if path != expected {
             return Err("sample changed - reopen Delete".into());
         }
+        super::decode_cache::forget_decoded(&self.shared.host_cache, &path);
         std::fs::remove_file(&path).map_err(|error| format!("cannot delete sample: {error}"))?;
         // A later file of the same name must not inherit this one's place.
         // The file is already gone, so a failed write only leaves that entry.

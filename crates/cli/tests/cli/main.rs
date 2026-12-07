@@ -258,7 +258,7 @@ fn a_render_goes_through_the_plugin_a_score_names() {
         rustel_vst3_fixture::preset(0.5, 0.0),
     )
     .expect("the file operation succeeds");
-    let invoke = |args: &[&str]| {
+    let run = |args: &[&str]| {
         let child = rustel()
             .args(args)
             .env("RUSTEL_VST3_PATH", &plugins)
@@ -267,7 +267,10 @@ fn a_render_goes_through_the_plugin_a_score_names() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("the child starts");
-        let output = wait_for_output(child, args);
+        wait_for_output(child, args)
+    };
+    let invoke = |args: &[&str]| {
+        let output = run(args);
         assert!(output.status.success(), "{output:?}");
         output
     };
@@ -426,6 +429,29 @@ fn a_render_goes_through_the_plugin_a_score_names() {
         notice.contains("Rustel Fixture Tone is an instrument: use .vsti()"),
         "{notice}"
     );
+    // Check fails a plugin, a preset or a parameter the render skips.
+    let check = |call: &str| {
+        let output = run(&["check", "-e", &format!(r#"note("c3").s("sine"){call}"#)]);
+        let report = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.success(), report)
+    };
+    let (passed, report) = check(r#".vst("rustel fixture", { gain: 0.25 })"#);
+    assert!(passed, "{report}");
+    for (call, line) in [
+        (r#".vst("nope verb")"#, "has the name 'nope verb'"),
+        (r#".vsti("rustel fixture")"#, "Rustel Fixture is an effect"),
+        (
+            r#".vst("rustel fixture", { mix: 0.9 })"#,
+            r#"Rustel Fixture has no parameter "mix""#,
+        ),
+        (
+            r#".vst("rustel fixture", { preset: "Nowhere" })"#,
+            r#"Rustel Fixture has no preset "Nowhere""#,
+        ),
+    ] {
+        let (passed, report) = check(call);
+        assert!(!passed && report.contains(line), "{call}: {report}");
+    }
 
     let listed = invoke(&["vst"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains(rustel_vst3_fixture::NAME));
@@ -467,6 +493,10 @@ fn a_render_goes_through_the_plugin_a_score_names() {
     ]);
     let report = String::from_utf8_lossy(&report);
     assert!(report.contains("printed.wav"), "{report}");
+    assert!(!report.contains("fixture prints"), "{report}");
+    let report = printing(&["check", "-e", score]);
+    let report = String::from_utf8_lossy(&report);
+    assert!(report.contains("no issues found"), "{report}");
     assert!(!report.contains("fixture prints"), "{report}");
 
     // With no scan cache, the list command tests the bundle in a process
@@ -1057,6 +1087,21 @@ fn query_emits_parseable_json_for_the_documented_shape() {
     assert_eq!(haps[0]["value"]["s"], "bd");
     // Nothing threw, so the field stays out of the documented shape.
     assert!(json.get("query_threw").is_none(), "{out}");
+}
+
+/// Query shows the speed the render plays: `loopAt` fits the sample at the
+/// score's tempo.
+#[test]
+fn query_fits_loop_at_to_the_score_tempo() {
+    let out = ok_stdout(&[
+        "query",
+        "--json",
+        "-e",
+        "setcpm(21)\n$: s(\"bd\").loopAt(2)",
+    ]);
+    let json: serde_json::Value = serde_json::from_str(&out).expect("query JSON");
+    let speed = json["haps"][0]["value"]["speed"].as_f64().expect("speed");
+    assert!((speed - 0.175).abs() < 1e-9, "{out}");
 }
 
 /// A thrown query prints its report and returns a failed exit status.
@@ -5176,8 +5221,8 @@ fn a_replay_export_plays_the_fader_of_its_take() {
     }
 }
 
-/// A function given more inputs than it takes says how many it takes, after
-/// strudel's own text.
+/// A function given more inputs than it takes says how many it takes, and
+/// names no internal value.
 #[test]
 fn an_over_applied_function_names_the_inputs_it_takes() {
     let out = run(&["check", "-e", r#"euclidLegato(5, 8, 2, n("0").s("sine"))"#]);
@@ -5187,23 +5232,75 @@ fn an_over_applied_function_names_the_inputs_it_takes() {
         said.contains("euclidLegato() takes 2 inputs and a pattern but got 3 inputs"),
         "{said}"
     );
+    assert!(!said.contains("hap_func"), "{said}");
 }
 
-/// A word where K() wants a number is named, with the delay form K() has.
+/// A Csound note needs the grant: check refuses it as export does, and the
+/// export ends on the grant's refusal, not on a failed write.
 #[test]
-fn a_word_in_a_kabelsalat_graph_is_named() {
-    let out = run(&[
-        "check",
+fn a_csound_note_without_the_grant_is_refused_in_check_and_export() {
+    let score = r#"note("c3").csound("triangle")"#;
+    let check = run(&["check", "-e", score]);
+    let said = String::from_utf8_lossy(&check.stdout);
+    assert!(!check.status.success(), "{said}");
+    assert!(said.contains("Csound is not permitted"), "{said}");
+    let directory = tempfile::tempdir().expect("temp directory");
+    let out = directory.path().join("csound.wav");
+    let export = run(&[
+        "export",
         "-e",
-        r#"note("c3").s("sine").K(sine(sFreq).mul(0.2).delay("d1", 0.1).out())"#,
+        score,
+        "--cycles",
+        "1",
+        "-o",
+        out.to_str().expect("the path is UTF-8"),
     ]);
+    let said = String::from_utf8_lossy(&export.stderr);
+    assert_eq!(export.status.code(), Some(1), "{said}");
+    assert!(said.contains("csound-permission"), "{said}");
+}
+
+/// A score variable named `m` that breaks the double-quoted strings is
+/// named in the error.
+#[test]
+fn a_variable_named_m_is_named_in_the_error() {
+    let out = run(&["check", "-e", "const m = 1\n$: s(\"bd\")"]);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(!out.status.success(), "{said}");
-    assert!(
-        said.contains(r#"KabelSalat input "d1" is not a number"#),
-        "{said}"
-    );
-    assert!(said.contains("use delay(input, seconds)"), "{said}");
+    assert!(said.contains("the name m is reserved"), "{said}");
+}
+
+/// A word where K() wants a number is named: in a delay, with the delay
+/// form K() has, and elsewhere as a double-quoted string.
+#[test]
+fn a_word_in_a_kabelsalat_graph_is_named() {
+    for (graph, word, hint) in [
+        (
+            r#"sine(sFreq).mul(0.2).delay("d1", 0.1).out()"#,
+            "d1",
+            "use delay(input, seconds)",
+        ),
+        (
+            r#"delay(sine(sFreq), "d1", 0.1).out()"#,
+            "d1",
+            "use delay(input, seconds)",
+        ),
+        (
+            r#"() => { const voice = module("voice", f => f.saw()); voice(n(sFreq)).out(); }"#,
+            "voice",
+            "a double-quoted string in K() is a mini pattern",
+        ),
+    ] {
+        let score = format!(r#"note("c3").s("sine").K({graph})"#);
+        let out = run(&["check", "-e", &score]);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{said}");
+        assert!(
+            said.contains(&format!(r#"KabelSalat input "{word}" is not a number"#)),
+            "{said}"
+        );
+        assert!(said.contains(hint), "{said}");
+    }
 }
 
 /// The line bash completions ask for is a line: a source of the file
@@ -5500,15 +5597,16 @@ fn check_names_a_talkit_setting_the_render_refuses() {
         String::from_utf8_lossy(&out.stdout)
     );
     // A note another output plays speaks nothing here, and a finding marks
-    // the line of the call.
-    for score in [
-        "talkit('hello', {pitch: 49}).note('c3').midi(0)",
-        "talkit('hello', {pitch: 49}).osc()",
-        "talkit('hello', {pitch: 49}).vsti('Some Synth')",
+    // the line of the call. An `.osc()` note also speaks here, so a live
+    // update and an export refuse it, and the check says so.
+    for (score, refused) in [
+        ("talkit('hello', {pitch: 49}).note('c3').midi(0)", false),
+        ("talkit('hello', {pitch: 49}).osc()", true),
+        ("talkit('hello', {pitch: 49}).vsti('Some Synth')", false),
     ] {
         let out = run(&["check", "-e", score, "--no-samples"]);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(!stdout.contains("pitch takes"), "{score}: {stdout}");
+        assert_eq!(stdout.contains("pitch takes"), refused, "{score}: {stdout}");
     }
     let score = "// intro\n$: s('bd')\n$: talkit('hello', {pitch: 49})";
     let out = run(&["check", "-e", score, "--no-samples"]);
@@ -6569,6 +6667,15 @@ fn an_unreadable_scale_is_reported_when_its_notes_drop() {
 fn check_finds_what_only_the_query_refuses() {
     for (score, said) in [
         (r#"s("bd").euclid(3, 100000000)"#, "above the native limit"),
+        (r#"s("bd").gain(Infinity)"#, "gain must be a finite number"),
+        (
+            r#"n("0 1 2 3").scale("C:major", "C:minr")"#,
+            "the rest plays",
+        ),
+        (
+            r#"note("c3").room(0.5).roomsize(20)"#,
+            "roomsize 20 is outside",
+        ),
         (
             r#"s("bd").fast(1e40)"#,
             "outside the native checked i128 range",

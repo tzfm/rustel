@@ -561,11 +561,17 @@ pub fn import_smf_file(path: &Path, options: &ImportOptions) -> Result<Imported,
     let file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     let limit = (options.max_bytes as u64).saturating_add(1);
-    file.take(limit).read_to_end(&mut bytes)?;
+    (&file).take(limit).read_to_end(&mut bytes)?;
     if bytes.len() > options.max_bytes {
+        let size = file
+            .metadata()
+            .ok()
+            .and_then(|meta| usize::try_from(meta.len()).ok())
+            .filter(|&len| len > bytes.len())
+            .unwrap_or(bytes.len());
         return Err(SmfError::TooLarge {
             limit: options.max_bytes,
-            size: bytes.len(),
+            size,
         });
     }
     import_smf(&bytes, options)
@@ -829,5 +835,36 @@ mod tests {
             import_smf(&bytes, &options),
             Err(SmfError::TooManyEvents { .. })
         ));
+    }
+
+    #[test]
+    fn oversized_file_reports_actual_file_size() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustel-smf-size-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("big.mid");
+        std::fs::write(&path, vec![0u8; 564]).expect("write big.mid");
+        let options = ImportOptions {
+            max_bytes: 64,
+            ..ImportOptions::default()
+        };
+        let err = import_smf_file(&path, &options);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+        assert!(
+            matches!(
+                err,
+                Err(SmfError::TooLarge {
+                    limit: 64,
+                    size: 564
+                })
+            ),
+            "expected actual file size 564, got {err:?}"
+        );
     }
 }

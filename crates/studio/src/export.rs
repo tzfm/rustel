@@ -956,8 +956,14 @@ fn render(
         .merge(&score.csound)
         .map_err(|error| error.to_string())?;
     session.restore_csound_snapshot(&csound);
+    // A score that defines no pattern is refused, as the CLI export refuses
+    // it, rather than written as a silent file.
     session
-        .evaluate_as(&score.source, score.language)
+        .evaluate_playable_cancellable(
+            &score.source,
+            score.language,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
         .map_err(|error| error.to_string())?;
     if audio {
         let sounds = rustel_runtime::sounds::in_score(&score.source);
@@ -1043,6 +1049,12 @@ fn render(
     if let Ok(mut lines) = progress.plugin_lines.lock() {
         lines.clone_from(&report.plugin_lines);
         lines.extend(report.unknown_chords.iter().cloned());
+        lines.extend(
+            report
+                .midi
+                .iter()
+                .flat_map(|midi| midi.warnings.iter().cloned()),
+        );
     }
     // Written, but not the score: see `RenderReport::failure`.
     if let Some(message) = report.failure() {

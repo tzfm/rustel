@@ -4623,6 +4623,7 @@ dependencies = [
 name = "rustel-supercollider"
 version = "0.1.13"
 dependencies = [
+ "libm",
  "rustel-core",
  "rustel-fraction",
  "rustel-kabel",

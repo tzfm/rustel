@@ -851,7 +851,10 @@ impl SceneSet {
     /// beside it. A missing score file becomes an unsaved starter. Any
     /// other missing path becomes a new set folder, and its parent must exist.
     pub fn open<'a>(path: &Path, starter: impl Into<Starter<'a>>) -> Result<Self, SceneError> {
-        let starter = starter.into();
+        Self::open_inner(path, starter.into())
+    }
+
+    fn open_inner(path: &Path, starter: Starter<'_>) -> Result<Self, SceneError> {
         let score = Language::of_path(path).is_some();
         if !score && !path.exists() {
             std::fs::create_dir(path).map_err(|error| {

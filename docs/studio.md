@@ -71,22 +71,26 @@ Use these alternatives if the terminal or operating system takes a shortcut.
 | New scene / duplicate | ^N / F3 |
 | Rename scene | ^R; Scene > Rename scene |
 | Close scene | ^W |
-| Record a take | ^⇧R or Shift+F11 |
+| Record a take | ^⇧R; Shift+F11 |
 | Record an input sample | ^H |
 | Log | F9; Shift+F9 docks it, Ctrl+F9 where the terminal keeps it |
 | Mixer | F4 |
-| Export | ^⇧X |
+| Export | ^⇧X; Shift+F12 |
 | Set panel | ^B |
-| Open a set | ^⇧O |
+| Open a set | ^⇧O; Shift+F6 |
 | Theme | ^T |
 | Settings | ^O |
-| Learn a pad / forget it | ^L / ^⇧L |
+| Learn a pad / forget it | ^L / ^⇧L; Shift+F8 forgets |
 | Values for the argument at the caret; the reference | ^F or Ctrl+Space |
 | Docs for the function at the caret | ^D |
 | Piano mode | F12 |
 | Split / close the split | ^E |
 | Focus the other pane | F10 or ^⇧E |
 | Quit | ^Q twice |
+
+A legacy terminal, such as tmux without extended keys, cannot send Ctrl+Shift
+with a letter. There the key after the `;` takes its place, and ^⇧U becomes
+Shift+F7. The menus and Settings ▸ Keybinds show the key your terminal gets.
 
 Ctrl+Shift+Y opens a find bar for the score. It starts empty. Type a
 regular expression; the bar selects the first match as you type. Enter moves
@@ -397,8 +401,8 @@ cycles, four cycles, or eight cycles. It applies to updates and pad launches.
 Choose the setting before you launch the next scene.
 
 To start the score at cycle zero, use Ctrl+Shift+S or Shift+F5. To make this the
-scene default, enable Rewind on Play with Ctrl+Shift+U. The scene strip marks
-this setting with `⟲`.
+scene default, enable Rewind on Play with Ctrl+Shift+U, or Shift+F7 in a legacy
+terminal. The scene strip marks this setting with `⟲`.
 
 ### Auto evaluate
 
@@ -636,7 +640,10 @@ In the panel, Tab goes to the next tab. The examples tab has parts, tracks,
 sound design, and Hydra visuals. The generator tab makes new music from a
 direction, such as Acid current. In both tabs, Space plays the music and `c`
 copies the code. A copy does not change the score. Paste the code into the
-score, then update the score.
+score, then update the score. In the generator tab, `g` makes new music and
+`v` makes music like it, and both play it at once. Over a playing score, the
+footer says `previewing the snippet under the score`, and generated music
+starts on the next cycle.
 
 The vst tab lists the VST3 plugins in the plugin folders. Right arrow loads a
 plugin and opens its row onto two rows under it: its presets and its
@@ -1138,9 +1145,9 @@ Vim supports `hjkl`, word motions (`w`, `b`, `e`), `0`, `^`, `$`, `gg`, and `G`.
 Use `dd` to delete a line or `:42` then Enter to go to line 42. Counts work
 with motions and edits, such as `3j` and `2dd`. Use `a`, `I`, `A`, `o`, and `O`
 to enter Insert mode, `d`, `c`, and `y` with a motion to delete, change, or
-copy text, and `p` or `P` to put it back. A yank or delete fills the
-register and the system clipboard, so `p` pastes the newest copy from any
-surface. `r` then a character replaces the character under the cursor, and
+copy text, and `p` or `P` to put it back. A yank or delete fills Vim's
+register, which every scene shares, and leaves the system clipboard alone.
+`r` then a character replaces the character under the cursor, and
 a count replaces that many. `J` joins the next line with one space, `gJ`
 joins it as it is, and a count joins that many lines. `gcc` comments or
 uncomments the line, and `gc` with a motion or text object, such as `gc3j` or
@@ -1173,6 +1180,14 @@ surrounding blank lines, such as `va(` or `dap`. These objects also work with
 paragraph. Supported separators are `()`, `[]`, `{}`, `<>`, single quotes,
 double quotes, and backticks.
 
+The Vim system clipboard row in the Vim section of Settings > Keybinds is
+off by default. Turn it on to share the register with the system clipboard,
+as Vim's `set clipboard=unnamedplus` does. A yank or delete then also fills
+the system clipboard, and `p` puts the newest copy from any app. With the row
+off, Edit > Copy and Edit > Paste still use the system clipboard. A map
+reaches them from Vim keys, such as `vnoremap <Space>y <Action:copy>` and
+`nnoremap <Space>p <Action:paste>`.
+
 Vim keys take priority while the editor has focus. Unclaimed keys keep their
 Studio action. A pending Vim command or mapping owns the next key. While Vim
 keys are on, Docs answers to `gd` through a default mapping, and Wrap has no
@@ -1201,7 +1216,7 @@ starts in Insert mode.
 The theme picker and the export sheet use the same modes. `j` and `k` move
 the list or the form, `i` or `a` type, and Esc returns to Command. On the
 export sheet, `h` and `l` change a choice or a number, and Space toggles a
-choice. In Command mode, `p` pastes the clipboard into the search or form
+choice. In Command mode, `p` puts Vim's register into the search or form
 and enters Insert. Insert types every letter at once, `j` and `k` included,
 as Vim's own command line does. The insert mappings of the score, such as the
 shipped `jk`, do not reach these fields. Esc leaves Insert.
@@ -1361,9 +1376,9 @@ starts a new tape without interrupting the playing score.
 
 ### Takes
 
-Press Ctrl+Shift+R or Shift+F11 to record a take. Press it again to finish. A
-take is a 24-bit stereo WAV of the final master mix at the device sample rate.
-Studio saves it in the recordings folder. The default folder is
+Press Ctrl+Shift+R, or Shift+F11 in a legacy terminal, to record a take. Press
+it again to finish. A take is a 24-bit stereo WAV of the final master mix at
+the device sample rate. Studio saves it in the recordings folder. The default folder is
 `<rustel-config>/recordings/`. Use the **recordings folder** row in Settings
 to change it. With the default folder, a finished take also appears in the
 `recordings` bank.
@@ -1379,9 +1394,9 @@ at the same time.
 
 ## Export
 
-Press Ctrl+Shift+X to render the focused score offline. Export uses the text
-currently in the editor, including unsaved changes. The global and local
-prebakes run first, as they do before a score in play, so a name a setup
+Press Ctrl+Shift+X, or Shift+F12 in a legacy terminal, to render the focused
+score offline. Export uses the text currently in the editor, including unsaved
+changes. The global and local prebakes run first, as they do before a score in play, so a name a setup
 defines is there for the bounce. The bounce also uses the same samples as
 play: the folders and packs in Settings ▸ Samples, the audio in the set
 folder, and your bank renames. Live playback continues.

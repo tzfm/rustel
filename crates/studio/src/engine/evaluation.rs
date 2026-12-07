@@ -268,6 +268,9 @@ impl StudioEngine {
         // that asked for it: a fired rewind remembered for the grace no
         // longer speaks for what sounds.
         self.recent_rewind = None;
+        // A launch and a held edit install here too, not only an edit
+        // played now: the Link session hears each one's tempo.
+        self.publish_link_tempo();
         Ok(Some(StudioInstall {
             generation: generation_after,
             source_revision: source_revision(source),

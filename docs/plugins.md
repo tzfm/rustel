@@ -94,7 +94,10 @@ install a plugin. `rustel vst --rescan`, or the rescan row in Settings,
 empties the cache and scans each bundle again. A rescan that stops before
 its end leaves each bundle it did not test with no entry, so the next scan
 tests it. `rustel play` and `rustel render` run no scan. They load the
-plugins the score names.
+plugins the score names. A bundle with no scan entry is known only by its
+file name, so a plugin inside a bundle of many plugins is not found by its own
+name. The warning then says how many bundles have no scan, and `rustel vst`
+scans them.
 
 ## Names and values
 
@@ -150,6 +153,10 @@ A plugin name with no plugin, a preset name with no file, or a dropped value
 gives one warning for each evaluation. The warning shows in the Studio log,
 and as a `warning:` line of `rustel play`. A muted lane and a lane a solo
 drops give the warning of a plugin name or a preset name too.
+
+`rustel check` loads each plugin a lane names, as an export does. It reports a
+plugin name with no plugin, a preset name with no file, and a parameter name
+the plugin does not have. A muted lane is not checked.
 
 ## Presets
 

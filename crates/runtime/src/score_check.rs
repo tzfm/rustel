@@ -89,14 +89,15 @@ pub fn check_score_with(
     cancellation: &AtomicBool,
     context: &lint::LintContext,
 ) -> ScoreCheck {
-    let mut eval_error = session
-        .evaluate_cancellable(source, language, cancellation)
-        .err()
-        .map(|error| {
-            let message = error.to_string();
-            let line = extract_reported_line(&message);
-            EvalError { message, line }
-        });
+    // Evaluated as play and export do. A score that defines no pattern plays
+    // nothing: a note, not a refusal, since a score of visuals alone is right.
+    let evaluated = session.evaluate_playable_cancellable(source, language, cancellation);
+    let no_pattern = matches!(evaluated, Err(RuntimeError::NoPattern));
+    let mut eval_error = evaluated.err().filter(|_| !no_pattern).map(|error| {
+        let message = error.to_string();
+        let line = extract_reported_line(&message);
+        EvalError { message, line }
+    });
     let engine = eval_error
         .is_none()
         .then(|| session.score_engine())
@@ -106,13 +107,10 @@ pub fn check_score_with(
     // not build. Query its first cycle, as the first update would, so the
     // check reports what query and export would.
     let mut first_cycle = None;
-    if eval_error.is_none() && !cancellation.load(Ordering::Relaxed) {
+    if eval_error.is_none() && !no_pattern && !cancellation.load(Ordering::Relaxed) {
         let thrown = match session.query_report(Fraction::ZERO, Fraction::ONE) {
             Ok(report) => {
-                let thrown = report
-                    .query_threw
-                    .clone()
-                    .map(|message| format!("the pattern threw while querying: {message}"));
+                let thrown = query_refusal(&report);
                 first_cycle = Some(report);
                 thrown
             }
@@ -127,6 +125,20 @@ pub fn check_score_with(
             let line = extract_reported_line(&message);
             eval_error = Some(EvalError { message, line });
         }
+    }
+    // A Csound note renders only with the grant, so the check refuses it as
+    // an export would.
+    if eval_error.is_none()
+        && let Some(report) = &first_cycle
+        && report.haps.iter().any(|hap| {
+            matches!(&hap.value, crate::hap_json::ValueJson::Raw(value) if crate::csound::plays_csound(value))
+        })
+        && let Err(error) = session.csound().require_permission()
+    {
+        eval_error = Some(EvalError {
+            message: error.to_string(),
+            line: None,
+        });
     }
     if eval_error.is_none()
         && library.is_some()
@@ -143,26 +155,61 @@ pub fn check_score_with(
             cancellation.load(Ordering::Relaxed)
         });
     }
+    // The lint reads plugin calls in a score of JavaScript only.
+    #[cfg(feature = "vst")]
+    let refused = if language == Language::Strudel && !cancellation.load(Ordering::Relaxed) {
+        refused_plugins(source, cancellation)
+    } else {
+        Vec::new()
+    };
     // Evaluation queues imports under the session's existing sample grants.
     // The linter judges only the sources the loader has finished publishing.
     let mut diagnostics = lint::lint_with(source, language, library, context);
+    #[cfg(feature = "vst")]
+    diagnostics.extend(refused);
+    if no_pattern {
+        diagnostics.push(Diagnostic {
+            level: Level::Note,
+            message: "the score defines no pattern, so it plays nothing".into(),
+            from: 0,
+            to: 0,
+        });
+    }
     if eval_error.is_none()
         && library.is_some()
         && !cancellation.load(Ordering::Relaxed)
         && let Some(report) = &first_cycle
     {
-        diagnostics.extend(notes_outside_their_fonts(
-            report,
-            session,
-            source,
-            cancellation,
-        ));
+        // A resolve says why a note skips a plugin or a value as a notice.
+        // The check gives findings, so it keeps no notice.
+        let (outside, _notices) = rustel_voice::with_diagnostic_policy(false, || {
+            notes_outside_their_fonts(report, session, source, cancellation)
+        });
+        diagnostics.extend(outside);
     }
     if eval_error.is_none()
         && !cancellation.load(Ordering::Relaxed)
         && let Some(report) = &first_cycle
     {
         diagnostics.extend(talkit_settings(report, source));
+        diagnostics.extend(ignored_loop_points(report, source));
+        diagnostics.extend(refused_cc_number(report, source));
+    }
+    // A control no voice can play, as `gain(Infinity)` or a roomsize above
+    // 10, is refused by a live update, so the check says so too. It comes
+    // after the findings above, which name their line.
+    if eval_error.is_none()
+        && first_cycle.is_some()
+        && !cancellation.load(Ordering::Relaxed)
+        && !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.level != Level::Note)
+        && let Ok(Some(message)) = session.invalid_audio_control(Fraction::ZERO, Fraction::ONE)
+    {
+        eval_error = Some(EvalError {
+            message: format!("the score contains an invalid audio control ({message})"),
+            line: None,
+        });
     }
     if eval_error.is_none() && cancellation.load(Ordering::Relaxed) {
         eval_error = Some(EvalError {
@@ -175,6 +222,20 @@ pub fn check_score_with(
         eval_error,
         engine,
     }
+}
+
+/// What a query that returned says against the score: a throw, or a
+/// failure that left the rest of the cycle playing.
+fn query_refusal(report: &crate::hap_json::QueryReport) -> Option<String> {
+    let threw = report
+        .query_threw
+        .as_ref()
+        .map(|message| format!("the pattern threw while querying: {message}"));
+    threw.or_else(|| {
+        report.failed_in_part.as_ref().map(|message| {
+            format!("the pattern hit an error while querying, and the rest plays: {message}")
+        })
+    })
 }
 
 /// How many cycles a check queries for a refusal. A pattern with a longer
@@ -190,9 +251,7 @@ fn later_cycle_refusal(session: &mut Session, cancellation: &AtomicBool) -> Opti
         let begin = Fraction::from(cycle as i32);
         let end = Fraction::from(cycle as i32 + 1);
         let thrown = match session.query_report(begin, end) {
-            Ok(report) => report
-                .query_threw
-                .map(|message| format!("the pattern threw while querying: {message}")),
+            Ok(report) => query_refusal(&report),
             Err(error) => Some(error.to_string()),
         };
         if let Some(message) = thrown {
@@ -203,11 +262,11 @@ fn later_cycle_refusal(session: &mut Session, cancellation: &AtomicBool) -> Opti
 }
 
 /// The notes of the first cycle that a soundfont has no zone for: they play
-/// as silence, as on strudel.cc, and the check says so with the words a
-/// render uses. Each note is resolved as a voice resolves it, so the sound
-/// is the one that plays. The fonts the cycle names are fetched first, for
-/// at most a few seconds; a font that does not come in, or a `samples()`
-/// still on its way that may name the sound, is not judged.
+/// as silence, and the check says so with the words a render uses. Each
+/// note is resolved as a voice resolves it, so the sound is the one that
+/// plays. The fonts the cycle names are fetched first, for at most a few
+/// seconds; a font that does not come in, or a `samples()` still on its way
+/// that may name the sound, is not judged.
 fn notes_outside_their_fonts(
     report: &crate::hap_json::QueryReport,
     session: &Session,
@@ -322,6 +381,79 @@ fn talkit_settings(report: &crate::hap_json::QueryReport, source: &str) -> Vec<D
         }
     }
     diagnostics
+}
+
+/// A note for the first sample in the first cycle whose loop points loop
+/// the whole sample. The score plays, so it is not a refusal.
+fn ignored_loop_points(report: &crate::hap_json::QueryReport, source: &str) -> Option<Diagnostic> {
+    report
+        .haps
+        .iter()
+        .filter(|hap| hap.has_onset)
+        .find_map(|hap| {
+            let crate::hap_json::ValueJson::Raw(value) = &hap.value else {
+                return None;
+            };
+            let (begin, end) = rustel_voice::ignored_loop_points(value)?;
+            let (from, to) = hap.context.first().copied().unwrap_or((0, 0));
+            Some(Diagnostic {
+                level: Level::Note,
+                message: format!(
+                    "loopBegin {begin} and loopEnd {end} make no loop, so the whole sample loops"
+                ),
+                from: char_floor(source, from),
+                to: char_floor(source, to),
+            })
+        })
+}
+
+/// A note for the first note in the first cycle whose `ccn` is no
+/// controller number. The note plays, with no controller message.
+fn refused_cc_number(report: &crate::hap_json::QueryReport, source: &str) -> Option<Diagnostic> {
+    report
+        .haps
+        .iter()
+        .filter(|hap| hap.has_onset)
+        .find_map(|hap| {
+            let crate::hap_json::ValueJson::Raw(value) = &hap.value else {
+                return None;
+            };
+            // The MIDI output reads `ccn` or `ctlNum`, and a `ccv` number.
+            let ccn = value.get("ccn").or_else(|| value.get("ctlNum"))?.as_f64()?;
+            value.get("ccv")?.as_f64()?;
+            if rustel_midi::cc_number(ccn).is_some() {
+                return None;
+            }
+            let (from, to) = hap.context.first().copied().unwrap_or((0, 0));
+            Some(Diagnostic {
+                level: Level::Note,
+                message: rustel_midi::cc_number_refused(ccn),
+                from: char_floor(source, from),
+                to: char_floor(source, to),
+            })
+        })
+}
+
+/// The plugin calls of the live code that the plugin host refuses for
+/// their name or their kind, as a render skips them. The host loads each
+/// plugin the code names, as an export does, so the lint then judges the
+/// keys and the preset of each call.
+#[cfg(feature = "vst")]
+fn refused_plugins(source: &str, cancellation: &AtomicBool) -> Vec<Diagnostic> {
+    let plugins = lint::live_plugins(source);
+    let calls: Vec<_> = plugins
+        .iter()
+        .map(|plugin| (plugin.name.as_str(), plugin.instrument))
+        .collect();
+    crate::vst::refused_calls(&calls, || cancellation.load(Ordering::Relaxed))
+        .into_iter()
+        .map(|(at, message)| Diagnostic {
+            level: Level::Value,
+            message,
+            from: plugins[at].name_at.start,
+            to: plugins[at].name_at.end,
+        })
+        .collect()
 }
 
 /// `at`, moved back to the start of the character it falls in, and no

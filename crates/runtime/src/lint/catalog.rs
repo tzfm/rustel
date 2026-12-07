@@ -464,10 +464,14 @@ pub(super) fn pattern_methods_on_value_callbacks(
     let mut found = Vec::new();
     let mut index = 0usize;
     while index < bytes.len() {
-        let Some((start, end)) = ident_at(&code, index) else {
-            index += 1;
+        // Past the whitespace for good: a string reads as spaces here, so
+        // stepping one byte at a time would scan it again at each byte.
+        let at = scan::space_after(&code, index);
+        let Some(ident) = scan::identifier_at(&code, at) else {
+            index = at + 1;
             continue;
         };
+        let (start, end) = (ident.start, ident.end);
         let name = &code[start..end];
         index = end;
         if !VALUE_CALLBACKS.contains(&name) {
@@ -523,10 +527,12 @@ fn scan_param_pattern_methods(
     let mut index = body.start;
     let end = body.end.min(bytes.len());
     while index < end {
-        let Some((from, to)) = ident_at(code, index) else {
-            index += 1;
+        let at = scan::space_after(code, index);
+        let Some(ident) = scan::identifier_at(code, at) else {
+            index = at + 1;
             continue;
         };
+        let (from, to) = (ident.start, ident.end);
         if from >= end || to > end {
             break;
         }

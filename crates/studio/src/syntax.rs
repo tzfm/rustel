@@ -120,10 +120,15 @@ pub fn classify_from_for_language<'a>(
 
 #[cfg(feature = "supercollider")]
 fn classify_supercollider<'a>(
-    mut lexer: Lexer,
+    lexer: Lexer,
     clusters: impl IntoIterator<Item = &'a str>,
 ) -> Vec<Token> {
     let clusters: Vec<&str> = clusters.into_iter().collect();
+    classify_supercollider_slice(lexer, &clusters)
+}
+
+#[cfg(feature = "supercollider")]
+fn classify_supercollider_slice(mut lexer: Lexer, clusters: &[&str]) -> Vec<Token> {
     let mut tokens: Vec<Token> = (0..clusters.len())
         .map(|index| lexer.next(clusters[index], clusters.get(index + 1).copied()))
         .collect();
@@ -219,7 +224,10 @@ fn classify_supercollider<'a>(
 /// caller primes, this resolves.
 pub fn classify_from<'a>(lexer: Lexer, clusters: impl IntoIterator<Item = &'a str>) -> Vec<Token> {
     let clusters: Vec<&str> = clusters.into_iter().collect();
-    let mut lexer = lexer;
+    classify_from_slice(lexer, &clusters)
+}
+
+fn classify_from_slice(mut lexer: Lexer, clusters: &[&str]) -> Vec<Token> {
     let mut tokens: Vec<Token> = (0..clusters.len())
         .map(|index| lexer.next(clusters[index], clusters.get(index + 1).copied()))
         .collect();

@@ -143,6 +143,8 @@ pub(super) struct PendingEvaluation {
     /// Whether this evaluation is an in-place live-number reinstall of the
     /// already playing score rather than a newer score update.
     pub(super) live_reinstall: bool,
+    /// Whether it carries a snippet preview, which leaves the score in play.
+    pub(super) preview: bool,
     /// The live numbers carried atomically into the engine with this
     /// evaluation, when the scene has live numbers.
     pub(super) live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
@@ -200,6 +202,8 @@ const REPLACEMENT_REFUSED: &str = "the new score could not be played";
 pub(super) struct AwaitedSwap {
     generation: u64,
     text: Option<(SceneId, Revision)>,
+    /// The request of a score update, for a re-run a permit can owe.
+    request: Option<u64>,
 }
 
 impl App {
@@ -577,16 +581,6 @@ impl App {
             self.dirty_frame = true;
             return;
         }
-        self.log.push(
-            LogLevel::Debug,
-            "transport",
-            format!(
-                "{} - {} ({} bytes)",
-                update.source_kind,
-                scene_name,
-                update.source.len()
-            ),
-        );
         self.silence_preview();
         // Update is the save: the file is what you hear. The write and the
         // evaluate leave together; a rejected score is still the score on
@@ -620,6 +614,21 @@ impl App {
             }
             self.write_scene(scene, Arc::clone(&update.source));
         }
+        // After the save: an `@title` the save took renames the scene.
+        let scene_name = self
+            .scenes
+            .get(scene)
+            .map_or(scene_name, |scene| scene.name().to_owned());
+        self.log.push(
+            LogLevel::Debug,
+            "transport",
+            format!(
+                "{} - {} ({} bytes)",
+                update.source_kind,
+                scene_name,
+                update.source.len()
+            ),
+        );
         if update.explicit && !after_prebake {
             // Nothing to install: the sounding score is already this one, byte
             // for byte. Said rather than silently dropped, because pressing
@@ -871,6 +880,13 @@ impl App {
                 format!("armed for the next line of {unit_cycles} cycles"),
             );
         }
+        #[cfg(feature = "hydra")]
+        let preview = self
+            .snippet_preview
+            .as_ref()
+            .is_some_and(|preview| Arc::ptr_eq(&preview.source, &source));
+        #[cfg(not(feature = "hydra"))]
+        let preview = false;
         if let Some(pending) = &self.pending_evaluation {
             // The request it replaces is never sent, so no outcome ends an
             // arming that request carries.
@@ -886,6 +902,7 @@ impl App {
             rewind,
             record,
             live_reinstall: request.live_reinstall,
+            preview,
             live_numbers,
         });
         if !request.live_reinstall {
@@ -1429,17 +1446,26 @@ impl App {
                     self.awaited_swap = install.pending_cutover.then(|| AwaitedSwap {
                         generation: install.generation,
                         text: sent.as_ref().map(|sent| (sent.scene, sent.editor_revision)),
+                        request: sent
+                            .as_ref()
+                            .filter(|sent| !sent.preview)
+                            .map(|sent| sent.request_id),
                     });
                     let stage = if install.pending_cutover {
                         UPDATE_SWAPS_IN
                     } else {
                         "playing from the top"
                     };
-                    self.status = stage.to_owned();
-                    if let Some(clock) = self.snapshot.as_ref().map(|snapshot| &snapshot.clock) {
-                        let source = clock.in_port.clone();
-                        if let Some(source) = source {
-                            self.status = format!("updated - following {source} for tempo");
+                    // A preview keeps its own word, so the footer still says
+                    // what sounds over the score.
+                    if !sent.as_ref().is_some_and(|sent| sent.preview) {
+                        self.status = stage.to_owned();
+                        if let Some(clock) = self.snapshot.as_ref().map(|snapshot| &snapshot.clock)
+                        {
+                            let source = clock.in_port.clone();
+                            if let Some(source) = source {
+                                self.status = format!("updated - following {source} for tempo");
+                            }
                         }
                     }
                     self.log.push(
@@ -1485,8 +1511,13 @@ impl App {
                         .or_else(|| self.note_csound_refusal(&failure))
                         .unwrap_or_else(|| player_facing_error(&failure.message));
                     self.errors.set(ErrorOwner::Evaluation, footer);
-                    self.update_failure =
-                        sent.as_ref().map(|sent| (sent.scene, sent.editor_revision));
+                    // A refused preview owes no re-run of the score.
+                    self.update_refused(
+                        sent.as_ref().map(|sent| (sent.scene, sent.editor_revision)),
+                        sent.as_ref()
+                            .filter(|sent| !sent.preview)
+                            .map(|sent| sent.request_id),
+                    );
                     // The line that said the update was on its way is over.
                     // A status another message has already replaced stays.
                     if self.status == EVALUATING {
@@ -1514,7 +1545,7 @@ impl App {
             UPDATE_PLAYING
         } else if let Some(footer) = refused {
             self.errors.set(ErrorOwner::Evaluation, footer);
-            self.update_failure = awaited.text;
+            self.update_refused(awaited.text, awaited.request);
             UPDATE_REFUSED
         } else if audible.is_some_and(|audible| audible > awaited.generation) {
             UPDATE_PLAYING
@@ -2220,6 +2251,7 @@ mod tests {
                     rewind: false,
                     record: true,
                     live_reinstall: false,
+                    preview: false,
                     live_numbers: None,
                 },
             );
@@ -2441,6 +2473,7 @@ mod tests {
                         rewind: true,
                         record: true,
                         live_reinstall: false,
+                        preview: false,
                         live_numbers: None,
                     },
                 );
@@ -2776,6 +2809,7 @@ mod tests {
                     rewind: false,
                     record: false,
                     live_reinstall: false,
+                    preview: false,
                     live_numbers: None,
                 },
             );
@@ -3062,6 +3096,7 @@ mod tests {
                     rewind: false,
                     record: false,
                     live_reinstall: false,
+                    preview: false,
                     live_numbers: None,
                 },
             );

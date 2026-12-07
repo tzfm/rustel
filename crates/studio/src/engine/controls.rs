@@ -172,9 +172,8 @@ impl StudioEngine {
 
     /// Send MIDI clock to a port, or to none.
     pub fn set_clock_out(&mut self, port: Option<&str>) -> Result<(), String> {
-        if let Some(mut previous) = self.clock_out.take() {
-            previous.advance(false, 0.0, 1.0, Instant::now());
-        }
+        // Dropping the old clock ends it with a Stop when it was playing.
+        self.clock_out = None;
         if let Some(port) = port {
             self.clock_out = Some(ClockOut::open(port)?);
         }
@@ -222,6 +221,7 @@ impl StudioEngine {
         let released = self.clock_in.take().is_some();
         self.clock_locked = false;
         self.clock_external_cps = None;
+        self.clock_led = false;
         self.update_pattern_tempo();
         if let Some(port) = port {
             match ClockIn::open(port) {
@@ -251,19 +251,21 @@ impl StudioEngine {
         if self.link.is_some() || self.clock_in.is_some() {
             return;
         }
-        let cps = self.session.score_cps();
-        if (self.session.cps() - cps).abs() <= f64::EPSILON {
-            return;
-        }
+        self.play_score_tempo();
+    }
+
+    /// Play at the score's own tempo.
+    fn play_score_tempo(&mut self) {
         let Some(live) = self.live.as_mut() else {
-            self.session
-                .retime(0.0, cps, self.session.cycle_at_time(0.0));
+            let cps = self.session.score_cps();
+            if (self.session.cps() - cps).abs() > f64::EPSILON {
+                self.session
+                    .retime(0.0, cps, self.session.cycle_at_time(0.0));
+            }
             return;
         };
         let now = live.device.clock_seconds();
-        self.session
-            .retime(now, cps, self.session.cycle_at_time(now));
-        if let Ok(Some((before, after))) = self.session.requery_active_at(now) {
+        if let Ok(Some((before, after))) = self.session.return_to_score_tempo(now) {
             live.producer.arm_control_requery(before, after);
         }
     }
@@ -320,8 +322,19 @@ impl StudioEngine {
         let Some(estimate) = clock.estimate(now_instant) else {
             self.clock_locked = false;
             self.clock_external_cps = None;
+            // A dropped clock leads no more, unless Link does. Stopped, the
+            // score's tempo waits for the next play.
+            if self.clock_led
+                && self.link.is_none()
+                && !self.is_stopping()
+                && !self.session.transport().is_stopped()
+            {
+                self.clock_led = false;
+                self.play_score_tempo();
+            }
             return;
         };
+        self.clock_led |= estimate.running;
         self.clock_external_cps = Some(estimate.cps);
         self.steer_to(estimate, now_instant);
     }

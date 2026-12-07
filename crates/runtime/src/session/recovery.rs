@@ -509,6 +509,12 @@ impl Session {
         }
         let dirty = std::mem::replace(self, fresh);
         drop_caught(dirty);
+        // The fresh session draws nothing until its replay commits a score.
+        // A close the dirty one held for the window goes on to it.
+        #[cfg(feature = "hydra")]
+        {
+            self.pending_hydra = PendingHydra::Clear;
+        }
 
         // Reconstruction must not recursively recover the same failing source.
         // A failed replay leaves another empty, clean Session for future edits.

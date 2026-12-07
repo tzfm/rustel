@@ -22,7 +22,7 @@ later version.
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,6 +33,9 @@ use url::{Host, Url};
 
 const MAX_WEBSOCKET_URL_BYTES: usize = 2048;
 const MAX_WEBSOCKET_CONNECTIONS: usize = 8;
+/// Cap on concurrent live + retiring OS worker threads so rapid LRU churn
+/// cannot spawn unbounded background threads while evicted workers wind down.
+const MAX_LIVE_WEBSOCKET_WORKERS: usize = MAX_WEBSOCKET_CONNECTIONS * 2;
 const MAX_REQUESTED_ADDRESSES: usize = 32;
 const MAX_WS_HANDSHAKE_BYTES: usize = 8 * 1024;
 const MAX_WS_FRAME_BYTES: usize = 64 * 1024;
@@ -284,6 +287,14 @@ impl ConnectionSlot {
     }
 }
 
+struct WorkerGuard(Arc<AtomicUsize>);
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Session-owned WebSocket connection pool behind `websocket(url)`.
 pub(crate) struct WebSocketHub {
     access: RwLock<ScoreWebSocketAccess>,
@@ -291,6 +302,7 @@ pub(crate) struct WebSocketHub {
     connections: RwLock<HashMap<String, Arc<ConnectionSlot>>>,
     access_seq: AtomicU64,
     changes: Arc<AtomicU64>,
+    live_workers: Arc<AtomicUsize>,
 }
 
 impl WebSocketHub {
@@ -301,7 +313,26 @@ impl WebSocketHub {
             connections: RwLock::new(HashMap::new()),
             access_seq: AtomicU64::new(1),
             changes: Arc::new(AtomicU64::new(0)),
+            live_workers: Arc::new(AtomicUsize::new(0)),
         })
+    }
+
+    fn try_acquire_worker(&self) -> Option<WorkerGuard> {
+        let mut current = self.live_workers.load(Ordering::Acquire);
+        loop {
+            if current >= MAX_LIVE_WEBSOCKET_WORKERS {
+                return None;
+            }
+            match self.live_workers.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(WorkerGuard(Arc::clone(&self.live_workers))),
+                Err(observed) => current = observed,
+            }
+        }
     }
 
     fn next_access_seq(&self) -> u64 {
@@ -384,6 +415,9 @@ impl WebSocketHub {
             existing.touch(seq);
             return;
         }
+        let Some(worker_guard) = self.try_acquire_worker() else {
+            return;
+        };
         let mut evicted_any = false;
         let slot = {
             let mut connections = self
@@ -417,7 +451,10 @@ impl WebSocketHub {
         let worker_slot = Arc::clone(&slot);
         if std::thread::Builder::new()
             .name("rustel-ws".into())
-            .spawn(move || run_connection_worker(url, worker_slot, changes))
+            .spawn(move || {
+                let _guard = worker_guard;
+                run_connection_worker(url, worker_slot, changes);
+            })
             .is_err()
         {
             let mut connections = self
@@ -1358,5 +1395,19 @@ mod tests {
         assert!(connections.contains_key("ws://127.0.0.1:9/s0"));
         assert!(!connections.contains_key("ws://127.0.0.1:9/s1"));
         assert!(connections.contains_key("ws://127.0.0.1:9/newest"));
+    }
+
+    #[test]
+    fn hub_caps_live_and_retiring_workers_under_lru_churn() {
+        let mut access = ScoreWebSocketAccess::denied();
+        access.permit_address("ws://127.0.0.1:9").unwrap();
+        let hub = WebSocketHub::new(access);
+        for i in 0..64 {
+            hub.request(&format!("ws://127.0.0.1:9/churn/{i}")).unwrap();
+            assert!(
+                hub.live_workers.load(Ordering::Acquire) <= MAX_LIVE_WEBSOCKET_WORKERS,
+                "live worker count exceeded cap on churn step {i}"
+            );
+        }
     }
 }

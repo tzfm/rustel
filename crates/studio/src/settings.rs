@@ -422,9 +422,20 @@ pub(super) const KEYBIND_ACTION_START: usize = 2;
 pub(super) const RESET_KEYBINDS_ROW: usize = KEYBIND_ACTION_START + BindAction::ALL.len();
 pub(super) const VIM_MAPPINGS_PATH_ROW: usize = RESET_KEYBINDS_ROW + 1;
 pub(super) const LIST_NAVIGATION_ROW: usize = VIM_MAPPINGS_PATH_ROW + 1;
+pub(super) const VIM_CLIPBOARD_ROW: usize = LIST_NAVIGATION_ROW + 1;
 
 pub(super) fn keybind_count(settings: &UiSettings) -> usize {
-    RESET_KEYBINDS_ROW + 1 + 2 * usize::from(settings.editor_keybindings == EditorKeybindings::Vim)
+    if settings.editor_keybindings == EditorKeybindings::Vim {
+        VIM_CLIPBOARD_ROW + 1
+    } else {
+        RESET_KEYBINDS_ROW + 1
+    }
+}
+
+/// A keybinds row that holds a setting, not a shortcut: the rows above the
+/// shortcuts and the Vim rows after the reset.
+pub(super) fn keybind_value_row(row: usize) -> bool {
+    !(KEYBIND_ACTION_START..=RESET_KEYBINDS_ROW).contains(&row)
 }
 
 pub(super) fn keybind_action_at(row: usize) -> Option<BindAction> {
@@ -824,16 +835,12 @@ fn grouped_rows(rows: &[Row]) -> Vec<DisplayRow> {
 fn keybind_lines(count: usize) -> Vec<DisplayRow> {
     let mut lines = Vec::with_capacity(count + 1);
     for index in 0..count {
+        // The Vim rows come first, under Editor keybindings.
         if index == KEYBIND_ACTION_START {
-            if count > VIM_MAPPINGS_PATH_ROW {
-                lines.push(DisplayRow::Control(VIM_MAPPINGS_PATH_ROW));
-            }
-            if count > LIST_NAVIGATION_ROW {
-                lines.push(DisplayRow::Control(LIST_NAVIGATION_ROW));
-            }
+            lines.extend((VIM_MAPPINGS_PATH_ROW..count).map(DisplayRow::Control));
             lines.push(DisplayRow::Gap);
         }
-        if index != VIM_MAPPINGS_PATH_ROW && index != LIST_NAVIGATION_ROW {
+        if index <= RESET_KEYBINDS_ROW {
             lines.push(DisplayRow::Control(index));
         }
     }
@@ -1556,6 +1563,20 @@ impl SettingsSheet {
                 } else {
                     settings.vim_list_navigation = true;
                     SettingsAction::Changed
+                }
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ')
+                if at == VIM_CLIPBOARD_ROW && len > at =>
+            {
+                settings.vim_clipboard = !settings.vim_clipboard;
+                SettingsAction::Changed
+            }
+            KeyCode::Delete | KeyCode::Backspace if at == VIM_CLIPBOARD_ROW && len > at => {
+                if settings.vim_clipboard {
+                    settings.vim_clipboard = false;
+                    SettingsAction::Changed
+                } else {
+                    SettingsAction::Nothing
                 }
             }
             KeyCode::Enter if len > 0 => match action {

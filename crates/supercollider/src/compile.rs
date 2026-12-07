@@ -1,5 +1,15 @@
 //! Compiler from SuperCollider AST to `SynthDef` UGen graphs and native
 //! `rustel_core::Pattern` values (zero JavaScript, zero QuickJS).
+//!
+//! ```text
+//!  .scd source ──▶ Lexer ──▶ Parser (AST) ──▶ compile::compile()
+//!                                                ├──▶ SynthDef UGen graphs ──▶ KabelSalat DSP
+//!                                                └──▶ Pbind / .play lanes  ──▶ rustel_core::Pattern
+//! ```
+//!
+//! Compile-time evaluation is strictly bounded by `MAX_PLAYABLE_DEPTH`,
+//! `MAX_CLOSURE_CALL_DEPTH`, and `MAX_EVAL_VALUES` so hostile or cyclic scripts
+//! fail cleanly without runaway memory or recursion.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,16 +21,31 @@ use crate::ast::{Arg, AssignTarget, BinOp, Expr, ExprKind, Param, Program, Stmt,
 use crate::lexer::{Diagnostic, Span};
 use crate::ugen::{EnvShape, Rate, SynthDef, SynthGraph, UgenOp};
 
+/// `base` to the power `exponent`, the same on every platform. The C
+/// library `pow` of Windows rounds some results one bit away from Linux and
+/// macOS, and an event value must not depend on the platform.
+fn pow(base: f64, exponent: f64) -> f64 {
+    libm::pow(base, exponent)
+}
+
 /// Cap on duplicated UGen block voices when lowering to KabelSalat's 256-node pool.
 const MAX_KABEL_DUP_VOICES: usize = 4;
 /// Cap on recursive `<>` function compositions so KabelSalat stays well under 256 nodes.
 const MAX_KABEL_COMPOSE_DEPTH: usize = 3;
+/// Cap on recursive playable-expression resolution (`a = a; a.play`, `Pdef` chains).
+const MAX_PLAYABLE_DEPTH: usize = 32;
+/// Cap on recursive closure calls inside a UGen graph.
+const MAX_CLOSURE_CALL_DEPTH: usize = 32;
+/// Cap on cumulative array/list elements built during compile-time evaluation.
+const MAX_EVAL_VALUES: usize = 4096;
 
 #[derive(Clone)]
 pub struct CompiledProgram {
     pub synth_defs: Vec<SynthDef>,
     /// Native Rustel `Pattern` that plays this SuperCollider program directly.
     pub pattern: Pattern,
+    /// Whether the program scheduled at least one playable lane.
+    pub has_pattern: bool,
     /// Optional score tempo in cycles per second.
     pub cps: Option<f64>,
     /// Source byte ranges of playable items for Studio highlight feedback.
@@ -66,7 +91,7 @@ impl DetRng {
 
     fn exprange(&mut self, lo: f64, hi: f64) -> f64 {
         if lo > 0.0 && hi > 0.0 {
-            lo * (hi / lo).powf(self.unit())
+            lo * pow(hi / lo, self.unit())
         } else {
             self.range(lo, hi)
         }
@@ -85,6 +110,7 @@ pub fn compile_program(program: &Program) -> Result<CompiledProgram, Diagnostic>
         compiler.eval_top_stmt(stmt)?;
     }
 
+    let has_pattern = !compiler.lanes.is_empty();
     let pattern = match compiler.lanes.len() {
         0 => rustel_core::silence(),
         1 => compiler.lanes.remove(0),
@@ -94,6 +120,7 @@ pub fn compile_program(program: &Program) -> Result<CompiledProgram, Diagnostic>
     Ok(CompiledProgram {
         synth_defs: compiler.synth_def_list,
         pattern,
+        has_pattern,
         cps: None,
         source_spans: compiler.source_spans,
     })
@@ -107,12 +134,24 @@ enum TopVal {
     Sym,
     Array(Vec<TopVal>),
     Closure {
-        params: Vec<Param>,
-        body: Vec<Stmt>,
-        env: HashMap<String, TopVal>,
+        params: Arc<[Param]>,
+        body: Arc<[Stmt]>,
+        env: Arc<HashMap<String, TopVal>>,
     },
     Composed(Box<TopVal>, Box<TopVal>),
     Expr(Expr),
+}
+
+fn top_val_weight(val: &TopVal) -> usize {
+    match val {
+        TopVal::Array(items) => items
+            .iter()
+            .fold(1usize, |acc, item| acc.saturating_add(top_val_weight(item))),
+        TopVal::Composed(a, b) => 1usize
+            .saturating_add(top_val_weight(a))
+            .saturating_add(top_val_weight(b)),
+        _ => 1,
+    }
 }
 
 struct ProgramCompiler {
@@ -227,14 +266,23 @@ impl ProgramCompiler {
                 .cloned()
                 .unwrap_or_else(|| TopVal::Expr(expr.clone()))),
             ExprKind::Block { params, body } => Ok(TopVal::Closure {
-                params: params.clone(),
-                body: body.clone(),
-                env: self.vars.clone(),
+                params: Arc::from(params.as_slice()),
+                body: Arc::from(body.as_slice()),
+                env: Arc::new(self.vars.clone()),
             }),
             ExprKind::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
+                let mut weight = 1usize;
                 for item in items {
-                    out.push(self.eval_top_value(item)?);
+                    let val = self.eval_top_value(item)?;
+                    weight = weight.saturating_add(top_val_weight(&val));
+                    if weight > MAX_EVAL_VALUES {
+                        return Err(Diagnostic {
+                            message: "supercollider: expression value limit exceeded".to_owned(),
+                            offset: Some(expr.span.start),
+                        });
+                    }
+                    out.push(val);
                 }
                 Ok(TopVal::Array(out))
             }
@@ -275,7 +323,7 @@ impl ProgramCompiler {
         span: Span,
         tempo_bps: Option<f64>,
     ) -> Result<(), Diagnostic> {
-        let mut lane = self.compile_playable_expr(receiver)?;
+        let mut lane = self.compile_playable_expr(receiver, 0)?;
         if let Some(bps) = tempo_bps
             && bps > 0.0
         {
@@ -290,7 +338,17 @@ impl ProgramCompiler {
         Ok(())
     }
 
-    fn compile_playable_expr(&mut self, receiver: &Expr) -> Result<Pattern, Diagnostic> {
+    fn compile_playable_expr(
+        &mut self,
+        receiver: &Expr,
+        depth: usize,
+    ) -> Result<Pattern, Diagnostic> {
+        if depth >= MAX_PLAYABLE_DEPTH {
+            return Err(Diagnostic {
+                message: "supercollider: playable expression nesting limit exceeded".to_owned(),
+                offset: Some(receiver.span.start),
+            });
+        }
         match &receiver.kind {
             // `{ SinOsc.ar(220) * 0.2 }.play`
             ExprKind::Block { params, body } => {
@@ -325,7 +383,7 @@ impl ProgramCompiler {
                         offset: Some(receiver.span.start),
                     });
                 };
-                self.compile_playable_expr(&inner.value)
+                self.compile_playable_expr(&inner.value, depth + 1)
             }
             // `Ppar([Pbind(...), Pbind(...)]).play`
             ExprKind::Call { callee, args } if is_ident(callee, "Ppar") => {
@@ -336,11 +394,11 @@ impl ProgramCompiler {
                     });
                 };
                 let ExprKind::Array(items) = &list_arg.value.kind else {
-                    return self.compile_playable_expr(&list_arg.value);
+                    return self.compile_playable_expr(&list_arg.value, depth + 1);
                 };
                 let mut parts = Vec::with_capacity(items.len());
                 for item in items {
-                    parts.push(self.compile_playable_expr(item)?);
+                    parts.push(self.compile_playable_expr(item, depth + 1)?);
                 }
                 Ok(match parts.len() {
                     0 => rustel_core::silence(),
@@ -361,7 +419,7 @@ impl ProgramCompiler {
             }
             // `~pat.play` or `pat.play`
             ExprKind::Ident(name) => match self.vars.get(name).cloned() {
-                Some(TopVal::Expr(bound)) => self.compile_playable_expr(&bound),
+                Some(TopVal::Expr(bound)) => self.compile_playable_expr(&bound, depth + 1),
                 Some(TopVal::Closure { params, body, .. }) => {
                     let graph = compile_ugen_block(
                         &params,
@@ -378,7 +436,7 @@ impl ProgramCompiler {
                 }),
             },
             ExprKind::EnvVar(name) => match self.env_vars.get(name).cloned() {
-                Some(TopVal::Expr(bound)) => self.compile_playable_expr(&bound),
+                Some(TopVal::Expr(bound)) => self.compile_playable_expr(&bound, depth + 1),
                 Some(TopVal::Closure { params, body, .. }) => {
                     let graph = compile_ugen_block(
                         &params,
@@ -556,6 +614,7 @@ impl ProgramCompiler {
         let mut chain = if user_def.is_some()
             && let Some(durs) = &dur_list
             && durs.len() > 1
+            && durs.iter().all(|d| d.is_finite() && *d > 0.0)
         {
             let entries: Vec<(Fraction, Pattern)> = durs
                 .iter()
@@ -886,7 +945,7 @@ impl ProgramCompiler {
                         Value::F64(x) => {
                             let norm = ((x - srclo) / span).clamp(0.0, 1.0);
                             let out = if is_exp {
-                                dstlo * (dsthi / dstlo).powf(norm)
+                                dstlo * pow(dsthi / dstlo, norm)
                             } else {
                                 dstlo + norm * (dsthi - dstlo)
                             };
@@ -1089,17 +1148,20 @@ fn event_freq_hz(map: &OrderedMap) -> f64 {
     if let Some(Value::F64(midi)) = map.get("note")
         && midi.is_finite()
     {
-        return 440.0 * 2.0_f64.powf((*midi - 69.0) / 12.0);
+        return 440.0 * pow(2.0, (*midi - 69.0) / 12.0);
     }
     440.0
 }
 
 fn major_scale_degree_to_midi(deg: f64) -> f64 {
-    const MAJOR: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
-    let d = deg.round() as i32;
+    const MAJOR: [i64; 7] = [0, 2, 4, 5, 7, 9, 11];
+    if !deg.is_finite() {
+        return 60.0;
+    }
+    let d = deg.round().clamp(-1000.0, 1000.0) as i64;
     let octave = d.div_euclid(7);
     let step = d.rem_euclid(7) as usize;
-    f64::from(60 + octave * 12 + MAJOR[step])
+    (60 + octave * 12 + MAJOR[step]) as f64
 }
 
 fn fraction_from_f64(value: f64) -> Fraction {
@@ -1128,14 +1190,14 @@ fn eval_top_binary(
 ) -> Result<TopVal, Diagnostic> {
     match (op, left, right) {
         (BinOp::Compose, a, b) => Ok(TopVal::Composed(Box::new(a), Box::new(b))),
-        (BinOp::Range, TopVal::Num(a), TopVal::Num(b)) => {
+        (BinOp::Range, TopVal::Num(a), TopVal::Num(b)) if a.is_finite() && b.is_finite() => {
             let start = a.round() as i64;
             let end = b.round() as i64;
-            let len = (end - start).unsigned_abs().min(256) as usize + 1;
-            let step = if end >= start { 1 } else { -1 };
+            let len = end.abs_diff(start).min(256) as usize + 1;
+            let step = if end >= start { 1i64 } else { -1i64 };
             let mut out = Vec::with_capacity(len);
             for i in 0..len {
-                out.push(TopVal::Num((start + step * i as i64) as f64));
+                out.push(TopVal::Num(start.saturating_add(step * i as i64) as f64));
             }
             Ok(TopVal::Array(out))
         }
@@ -1143,7 +1205,7 @@ fn eval_top_binary(
         (BinOp::Sub, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(a - b)),
         (BinOp::Mul, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(a * b)),
         (BinOp::Div, TopVal::Num(a), TopVal::Num(b)) if b != 0.0 => Ok(TopVal::Num(a / b)),
-        (BinOp::Pow, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(a.powf(b))),
+        (BinOp::Pow, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Num(pow(a, b))),
         (BinOp::Lt, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool(a < b)),
         (BinOp::Le, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool(a <= b)),
         (BinOp::Gt, TopVal::Num(a), TopVal::Num(b)) => Ok(TopVal::Bool(a > b)),
@@ -1162,9 +1224,9 @@ fn eval_top_method(
     rng: &mut DetRng,
 ) -> Result<TopVal, Diagnostic> {
     match (recv, method) {
-        (TopVal::Num(n), "dbamp") => Ok(TopVal::Num(10.0_f64.powf(n / 20.0))),
-        (TopVal::Num(n), "midicps") => Ok(TopVal::Num(440.0 * 2.0_f64.powf((n - 69.0) / 12.0))),
-        (TopVal::Num(n), "midiratio") => Ok(TopVal::Num(2.0_f64.powf(n / 12.0))),
+        (TopVal::Num(n), "dbamp") => Ok(TopVal::Num(pow(10.0, n / 20.0))),
+        (TopVal::Num(n), "midicps") => Ok(TopVal::Num(440.0 * pow(2.0, (n - 69.0) / 12.0))),
+        (TopVal::Num(n), "midiratio") => Ok(TopVal::Num(pow(2.0, n / 12.0))),
         (TopVal::Num(p), "coin") => Ok(TopVal::Bool(rng.unit() < p)),
         (TopVal::Array(items), "size") => Ok(TopVal::Num(items.len() as f64)),
         (TopVal::Array(items), "sum") => {
@@ -1232,7 +1294,7 @@ fn eval_static_num(expr: &Expr, vars: &HashMap<String, TopVal>) -> Option<f64> {
                 BinOp::Sub => a - b,
                 BinOp::Mul => a * b,
                 BinOp::Div if b != 0.0 => a / b,
-                BinOp::Pow => a.powf(b),
+                BinOp::Pow => pow(a, b),
                 _ => return None,
             })
         }
@@ -1241,9 +1303,9 @@ fn eval_static_num(expr: &Expr, vars: &HashMap<String, TopVal>) -> Option<f64> {
         } => {
             let v = eval_static_num(receiver, vars)?;
             match method.as_str() {
-                "dbamp" => Some(10.0_f64.powf(v / 20.0)),
-                "midicps" => Some(440.0 * 2.0_f64.powf((v - 69.0) / 12.0)),
-                "midiratio" => Some(2.0_f64.powf(v / 12.0)),
+                "dbamp" => Some(pow(10.0, v / 20.0)),
+                "midicps" => Some(440.0 * pow(2.0, (v - 69.0) / 12.0)),
+                "midiratio" => Some(pow(2.0, v / 12.0)),
                 _ => None,
             }
         }
@@ -1326,11 +1388,23 @@ enum GraphVal {
     Bool(bool),
     List(Vec<GraphVal>),
     Closure {
-        params: Vec<Param>,
-        body: Vec<Stmt>,
-        env: HashMap<String, GraphVal>,
+        params: Arc<[Param]>,
+        body: Arc<[Stmt]>,
+        env: Arc<HashMap<String, GraphVal>>,
     },
     Composed(Box<GraphVal>, Box<GraphVal>),
+}
+
+fn graph_val_weight(val: &GraphVal) -> usize {
+    match val {
+        GraphVal::List(items) => items.iter().fold(1usize, |acc, item| {
+            acc.saturating_add(graph_val_weight(item))
+        }),
+        GraphVal::Composed(a, b) => 1usize
+            .saturating_add(graph_val_weight(a))
+            .saturating_add(graph_val_weight(b)),
+        _ => 1,
+    }
 }
 
 impl GraphVal {
@@ -1369,6 +1443,8 @@ struct GraphBuilder<'r> {
     locals: HashMap<String, GraphVal>,
     rng: &'r mut DetRng,
     compose_depth: usize,
+    call_depth: usize,
+    imported_envs: HashMap<usize, Arc<HashMap<String, GraphVal>>>,
 }
 
 impl<'r> GraphBuilder<'r> {
@@ -1382,6 +1458,8 @@ impl<'r> GraphBuilder<'r> {
             locals: HashMap::new(),
             rng,
             compose_depth: 0,
+            call_depth: 0,
+            imported_envs: HashMap::new(),
         };
         let empty = HashMap::new();
         for (name, val) in outer_vars {
@@ -1431,15 +1509,23 @@ impl<'r> GraphBuilder<'r> {
                 Some(GraphVal::List(out))
             }
             TopVal::Closure { params, body, env } => {
-                let mut captured = HashMap::new();
-                for (k, v) in env {
-                    if let Some(gv) = self.import_top_val(v)? {
-                        captured.insert(k.clone(), gv);
+                let ptr = Arc::as_ptr(env) as usize;
+                let captured = if let Some(cached) = self.imported_envs.get(&ptr) {
+                    Arc::clone(cached)
+                } else {
+                    let mut map = HashMap::with_capacity(env.len());
+                    for (k, v) in env.as_ref() {
+                        if let Some(gv) = self.import_top_val(v)? {
+                            map.insert(k.clone(), gv);
+                        }
                     }
-                }
+                    let arc = Arc::new(map);
+                    self.imported_envs.insert(ptr, Arc::clone(&arc));
+                    arc
+                };
                 Some(GraphVal::Closure {
-                    params: params.clone(),
-                    body: body.clone(),
+                    params: Arc::clone(params),
+                    body: Arc::clone(body),
                     env: captured,
                 })
             }
@@ -1534,14 +1620,23 @@ impl<'r> GraphBuilder<'r> {
                 }
             }
             ExprKind::Block { params, body } => Ok(GraphVal::Closure {
-                params: params.clone(),
-                body: body.clone(),
-                env: self.locals.clone(),
+                params: Arc::from(params.as_slice()),
+                body: Arc::from(body.as_slice()),
+                env: Arc::new(self.locals.clone()),
             }),
             ExprKind::Array(items) => {
                 let mut vals = Vec::with_capacity(items.len());
+                let mut weight = 1usize;
                 for item in items {
-                    vals.push(self.eval_val(item)?);
+                    let val = self.eval_val(item)?;
+                    weight = weight.saturating_add(graph_val_weight(&val));
+                    if weight > MAX_EVAL_VALUES {
+                        return Err(Diagnostic {
+                            message: "supercollider: expression value limit exceeded".to_owned(),
+                            offset: Some(expr.span.start),
+                        });
+                    }
+                    vals.push(val);
                 }
                 Ok(GraphVal::List(vals))
             }
@@ -1593,6 +1688,7 @@ impl<'r> GraphBuilder<'r> {
                 if *op == BinOp::Dup {
                     let count = self
                         .eval_const_num_in_graph(right)
+                        .filter(|n| n.is_finite())
                         .unwrap_or(2.0)
                         .clamp(1.0, 20.0) as usize;
                     return self.eval_dup(left, count, expr.span);
@@ -1644,6 +1740,12 @@ impl<'r> GraphBuilder<'r> {
                     chs.extend(sig.channels());
                 }
                 self.locals = saved.clone();
+            }
+            if chs.is_empty() {
+                return Err(Diagnostic {
+                    message: "supercollider: dup block produced no signal".to_owned(),
+                    offset: Some(span.start),
+                });
             }
             return Ok(GraphVal::Sig(if chs.len() == 1 {
                 Signal::Mono(chs[0])
@@ -1720,19 +1822,29 @@ impl<'r> GraphBuilder<'r> {
     ) -> Result<GraphVal, Diagnostic> {
         match func {
             GraphVal::Closure { params, body, env } => {
-                let saved = std::mem::replace(&mut self.locals, env);
-                for (i, p) in params.iter().enumerate() {
-                    let val = if let Some(v) = arg_vals.get(i) {
-                        v.clone()
-                    } else if let Some(def) = &p.default {
-                        self.eval_val(def)?
-                    } else {
-                        GraphVal::Sig(Signal::Mono(self.push_const(0.0, p.span)?))
-                    };
-                    self.locals.insert(p.name.clone(), val);
+                if self.call_depth >= MAX_CLOSURE_CALL_DEPTH {
+                    return Err(Diagnostic {
+                        message: "supercollider: closure call depth limit exceeded".to_owned(),
+                        offset: Some(span.start),
+                    });
                 }
-                let result = self.eval_stmt_list(&body, span);
+                self.call_depth += 1;
+                let saved = std::mem::replace(&mut self.locals, env.as_ref().clone());
+                let result = (|| {
+                    for (i, p) in params.iter().enumerate() {
+                        let val = if let Some(v) = arg_vals.get(i) {
+                            v.clone()
+                        } else if let Some(def) = &p.default {
+                            self.eval_val(def)?
+                        } else {
+                            GraphVal::Sig(Signal::Mono(self.push_const(0.0, p.span)?))
+                        };
+                        self.locals.insert(p.name.clone(), val);
+                    }
+                    self.eval_stmt_list(&body, span)
+                })();
                 self.locals = saved;
+                self.call_depth -= 1;
                 result
             }
             GraphVal::Composed(outer, inner) => {
@@ -1903,6 +2015,7 @@ impl<'r> GraphBuilder<'r> {
                 let count = args
                     .first()
                     .and_then(|a| self.eval_const_num_in_graph(&a.value))
+                    .filter(|n| n.is_finite())
                     .unwrap_or(2.0)
                     .clamp(1.0, 8.0) as usize;
                 let base = recv.first();
@@ -2161,6 +2274,12 @@ impl<'r> GraphBuilder<'r> {
                 let dl = dstlo.channels();
                 let dh = dsthi.channels();
                 let inp = input.channels();
+                if inp.is_empty() || dl.is_empty() || dh.is_empty() {
+                    return Err(Diagnostic {
+                        message: "supercollider: empty signal channel list in LinExp".to_owned(),
+                        offset: Some(span.start),
+                    });
+                }
                 let n = inp.len().max(dl.len()).max(dh.len());
                 if n == 1 {
                     let id = self.push(
@@ -2430,6 +2549,12 @@ impl<'r> GraphBuilder<'r> {
     ) -> Result<Signal, Diagnostic> {
         let l = left.channels();
         let r = right.channels();
+        if l.is_empty() || r.is_empty() {
+            return Err(Diagnostic {
+                message: "supercollider: empty signal channel list".to_owned(),
+                offset: Some(span.start),
+            });
+        }
         let n = l.len().max(r.len());
         if n == 1 {
             return Ok(Signal::Mono(self.push(
@@ -2624,5 +2749,71 @@ mod tests {
         assert!(graph_json.contains("220"));
         assert!(graph_json.contains("221"));
         rustel_kabel::Program::from_json(graph_json).expect("valid kabel program");
+    }
+
+    #[test]
+    fn bounds_closures_arrays_cycles_dup_and_extreme_numbers() {
+        // Sequential closures share Arc env without exponential blowup.
+        let mut closures = String::new();
+        for i in 1..=30 {
+            closures.push_str(&format!("var f{i} = {{ {i} }};\n"));
+        }
+        closures.push_str("{ SinOsc.ar(220) * 0.1 }.play;");
+        assert!(compile(&closures).is_ok());
+
+        // Exponential array doubling is rejected cleanly at top level and in graphs.
+        let mut top_double = String::from("a = [1, 1];\n");
+        for _ in 0..25 {
+            top_double.push_str("a = [a, a];\n");
+        }
+        assert!(compile(&top_double).is_err());
+        let mut graph_double = String::from("{\nvar a = [1, 1];\n");
+        for _ in 0..25 {
+            graph_double.push_str("a = [a, a];\n");
+        }
+        graph_double.push_str("SinOsc.ar(220)\n}.play;");
+        assert!(compile(&graph_double).is_err());
+
+        // Self-referential / mutual cycles and recursive closures fail cleanly.
+        assert!(compile("a = a; a.play").is_err());
+        assert!(compile("~a = ~a; ~a.play").is_err());
+        assert!(compile("~a = ~b; ~b = ~a; ~a.play").is_err());
+        assert!(compile("{ var f = { |g| g.(g) }; f.(f) }.play").is_err());
+
+        // Empty dup blocks and NaN dup counts never panic.
+        assert!(compile("{ { true }.dup(2) + 1 }.play").is_err());
+        assert!(compile("{ { true }.dup(2) + [1, 2] }.play").is_err());
+        let nan_dup = "var x = 1e308 * 10 - (1e308 * 10); { SinOsc.ar(220).dup(x) + 1 }.play";
+        assert!(compile(nan_dup).is_ok());
+
+        // Extreme Pbind durations, ranges, and degrees never overflow or panic.
+        let extreme_dur = "SynthDef(\\a, { SinOsc.ar(220) }).add; Pbind(\\instrument, \\a, \\dur, Pseq([1e38, 1e38], inf)).play;";
+        let compiled = compile(extreme_dur).expect("compile extreme dur");
+        assert!(matches!(
+            compiled
+                .pattern
+                .query_arc_outcome(&State::new(TimeSpan::new(
+                    Fraction::new(0, 1),
+                    Fraction::new(1, 1),
+                ))),
+            Err(rustel_core::QueryLimit::NativeFraction {
+                operation: "timeCat"
+            })
+        ));
+        let zero_dur = "SynthDef(\\a, { SinOsc.ar(220) }).add; Pbind(\\instrument, \\a, \\dur, Pseq([0, 1], inf)).play;";
+        assert!(compile(zero_dur).is_ok());
+        assert!(compile("(-1e20..1e20)").is_ok());
+        for src in ["Pbind(\\degree, 1e10).play", "Pbind(\\degree, -1e10).play"] {
+            let compiled = compile(src).expect("compile extreme degree");
+            let haps = compiled.pattern.query(&State::new(TimeSpan::new(
+                Fraction::new(0, 1),
+                Fraction::new(1, 1),
+            )));
+            assert!(!haps.is_empty());
+        }
+
+        // Pattern-less score reports has_pattern == false.
+        let no_play = compile("SynthDef(\\a, { SinOsc.ar(220) }).add;").expect("synthdef only");
+        assert!(!no_play.has_pattern);
     }
 }

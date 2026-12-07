@@ -15,6 +15,8 @@
 //! folder are kept in the settings, while the orchestra switch lasts one
 //! run.
 
+use super::super::editor::Revision;
+use super::super::scenes::SceneId;
 use super::super::settings::PermissionRow;
 use super::super::worker::EngineFailure;
 use super::App;
@@ -598,6 +600,9 @@ impl App {
     /// is gone, and the update it refused runs again by itself once the
     /// engine holds the permission. The answer says whether one was owed.
     fn rerun_refused(&mut self, names: impl Fn(&str) -> bool) -> bool {
+        // An update on its way was checked before this permit: its refusal
+        // owes the re-run when it lands. See `update_refused`.
+        self.permit_request = self.next_request_id;
         let mut unblocked = false;
         for owner in [ErrorOwner::Evaluation, ErrorOwner::Setup] {
             if self.errors.get(owner).is_some_and(&names) {
@@ -619,6 +624,24 @@ impl App {
             self.refused_update_owed = true;
         }
         unblocked
+    }
+
+    /// The engine refused the update of `text`, sent as `request`. An
+    /// update sent before the last permit, and still in front of the
+    /// player, runs again.
+    pub(super) fn update_refused(
+        &mut self,
+        text: Option<(SceneId, Revision)>,
+        request: Option<u64>,
+    ) {
+        self.update_failure = text;
+        let current = self.scenes.current();
+        let in_front = current.is_score() && text == Some((current.id, current.editor.revision()));
+        if in_front && request.is_some_and(|request| request < self.permit_request) {
+            self.refused_update_owed = true;
+            self.clear_error(ErrorOwner::Evaluation);
+            self.status = "updating the score again with the new permission".into();
+        }
     }
 
     /// Choose the folder `samples('local:')` and a Hydra file outside the
@@ -819,6 +842,43 @@ mod tests {
                 .expect("an edit");
             app.allow_source("http://localhost:5433");
             assert!(!app.refused_update_owed);
+        }
+
+        /// A source allowed while its update is on its way re-runs that
+        /// update when the refusal lands. An update sent after the permit
+        /// owes nothing.
+        #[test]
+        fn a_source_allowed_while_its_update_is_on_its_way_reruns_it() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            for sent_first in [true, false] {
+                let mut app = app_over(directory.path());
+                let scene = app.scenes.current().id;
+                let revision = app.editor().revision();
+                let source = std::sync::Arc::from(app.editor().source());
+                if !sent_first {
+                    app.allow_source("http://localhost:5432");
+                }
+                app.queue_evaluation_for(scene, revision, source, false);
+                if sent_first {
+                    app.allow_source("http://localhost:5432");
+                }
+                assert!(!app.refused_update_owed, "nothing was refused yet");
+                let sent = match app.pending_evaluation.take() {
+                    Some(sent) => sent,
+                    None => {
+                        let id = *app.inflight.keys().next().expect("in flight");
+                        app.inflight.remove(&id).expect("in flight")
+                    }
+                };
+                let request_id = sent.request_id;
+                app.inflight.insert(request_id, sent);
+                app.handle_evaluation(crate::worker::EvaluationOutcome {
+                    request_id,
+                    editor_revision: revision.0,
+                    result: Err(refusal()),
+                });
+                assert_eq!(app.refused_update_owed, sent_first, "{}", app.status);
+            }
         }
 
         /// Enter on the switch after a refusal re-runs the refused update by

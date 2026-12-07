@@ -430,17 +430,70 @@ pub struct NamedSound {
     pub banks: Vec<String>,
 }
 
+/// Whether the pattern `literal` builds sends its notes to an instrument
+/// outside this engine's sounds. `.osc()` sends `s` to SuperDirt verbatim,
+/// so `superzow` is the point of an example, not a slip. A Csound
+/// instrument reads `s` its own way (Meta reads `pad`, `bow`, `organ`), and
+/// a `.vsti()` plays the note with the engine's own sound silent. Only the
+/// links of the literal's own chain count, as for its bank: a sibling in a
+/// `stack` keeps its own sounds. `code` has its comments blanked, so a
+/// commented-out call exempts nothing.
+pub(crate) fn plays_elsewhere(code: &str, literal: &Literal) -> bool {
+    let head = (!literal.open).then_some(literal.content.end);
+    scan::applied_links(code, literal.content.start, head)
+        .iter()
+        .any(|link| {
+            matches!(
+                &code[link.name.clone()],
+                "osc" | "csound" | "csoundm" | "vsti"
+            )
+        })
+}
+
+/// The argument lists of the calls to functions this engine does not
+/// define: a prebake's, an import's or the score's own. Such a helper
+/// decides where a pattern handed to it plays, so `ghost(s("supersquare"))`
+/// may send it to SuperDirt through an `.osc()` this text does not show.
+/// One pass over `code`, which has its comments and strings blanked.
+pub(crate) fn helper_arguments(code: &str, known: &HashSet<String>) -> Vec<std::ops::Range<usize>> {
+    const KEYWORDS: &[&str] = &["if", "for", "while", "switch", "catch", "return", "await"];
+    let is_helper = |name: &str| {
+        !known.contains(name)
+            && !KEYWORDS.contains(&name)
+            && !super::catalog::JAVASCRIPT_GLOBALS.contains(&name)
+            && !super::catalog::JAVASCRIPT_METHODS.contains(&name)
+            && !name.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
+    };
+    let mut open = Vec::new();
+    let mut helpers = Vec::new();
+    for (index, byte) in code.bytes().enumerate() {
+        match byte {
+            b'(' => open.push((
+                index,
+                scan::name_before(code, index).is_some_and(|name| is_helper(&code[name])),
+            )),
+            b')' => {
+                if let Some((from, true)) = open.pop() {
+                    helpers.push(from..index);
+                }
+            }
+            _ => {}
+        }
+    }
+    helpers
+}
+
 /// Every sound word the live code names, in the order written. A comment,
-/// a muted lane (a label starting or ending with `_`), a statement routed
-/// through `.osc()` and a bank named by anything but a quoted string name
-/// nothing here; nor do rests, numbers and the input `in`.
+/// a muted lane (a label starting or ending with `_`), a pattern whose notes
+/// another instrument plays (see [`plays_elsewhere`]) and a bank named by
+/// anything but a quoted string name nothing here; nor do rests, numbers and the input `in`.
 pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
     let code = code_only(source);
     let mut named = Vec::new();
     for literal in string_literals(source) {
         if !matches!(literal_role(source, &literal), Some("s" | "sound"))
             || in_muted_lane(&code, literal.content.start)
-            || code[statement_around(&code, literal.content.start)].contains(".osc(")
+            || plays_elsewhere(&code, &literal)
         {
             continue;
         }
@@ -478,6 +531,8 @@ pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
 pub struct NamedPlugin {
     /// The name as written.
     pub name: String,
+    /// The place of the name in the text, between its quotes.
+    pub name_at: std::ops::Range<usize>,
     /// True for `.vsti()`.
     pub instrument: bool,
     /// The `preset` of the call, when a quoted string gives the name.
@@ -654,7 +709,7 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
             _ => continue,
         };
         let name = &source[literal.content.clone()];
-        if name.trim().is_empty() {
+        if name.trim().is_empty() || !taken_as_written(source, &code, literal, b')') {
             continue;
         }
         // The call runs from its open bracket to its close bracket, or to
@@ -666,9 +721,11 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
             let key = key.strip_suffix(':').map(str::trim_end);
             (open..close).contains(&value.content.start)
                 && key.is_some_and(|key| &key[scan::name_ending_at(key, key.len())] == "preset")
+                && taken_as_written(source, &code, value, b'}')
         });
         let plugin = NamedPlugin {
             name: name.to_owned(),
+            name_at: literal.content.clone(),
             instrument,
             preset: preset.map(|value| source[value.content.clone()].to_owned()),
             preset_at: preset.map(|value| value.content.clone()),
@@ -680,6 +737,21 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
         });
     }
     plugins
+}
+
+/// Whether the code takes `literal` as it is written: no `${}` fills the
+/// template, and a `,` or `closer` follows the text. A text the code builds,
+/// as `"serum" + " 2"`, gives no name. A text still being typed counts as
+/// written. `code` is the score with comments and strings blank.
+fn taken_as_written(source: &str, code: &str, literal: &Literal, closer: u8) -> bool {
+    let quote = source.as_bytes()[literal.content.start - 1];
+    if quote == b'`' && source[literal.content.clone()].contains("${") {
+        return false;
+    }
+    let next = code
+        .as_bytes()
+        .get(scan::space_after(code, literal.content.end + 1));
+    literal.open || next.is_some_and(|byte| *byte == b',' || *byte == closer)
 }
 
 /// The enclosing lane's label, after any indent or alone on the line
@@ -954,7 +1026,14 @@ pub(super) fn mini_string_offsets(transpiled: &str) -> Vec<usize> {
     let mut offsets = Vec::new();
     let mut index = 0;
     while let Some(found) = transpiled[index..].find("m('") {
-        let mut cursor = index + found + 3;
+        let call = index + found;
+        // `room('0.5', 0)` holds `m('` too: only a call named `m` alone
+        // is one the transpiler wrote.
+        if call > 0 && (scan::is_name_byte(bytes[call - 1]) || bytes[call - 1] == b'.') {
+            index = call + 3;
+            continue;
+        }
+        let mut cursor = call + 3;
         while cursor < bytes.len() && bytes[cursor] != b'\'' {
             if bytes[cursor] == b'\\' {
                 cursor += 1;

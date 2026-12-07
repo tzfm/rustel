@@ -542,6 +542,7 @@ mod tests {
                 rewind: false,
                 record: true,
                 live_reinstall: false,
+                preview: false,
                 live_numbers: None,
             };
             let pending = request(2);
@@ -922,6 +923,7 @@ mod tests {
                         rewind: false,
                         record: true,
                         live_reinstall: false,
+                        preview: false,
                         live_numbers: None,
                     },
                 );

@@ -130,6 +130,9 @@ impl App {
     /// the theme landed on rather than every one passed over, and one apply
     /// is one compile. Nothing is deferred behind a timer of its own.
     pub(super) fn preview_theme(&mut self) {
+        if let Some(picker) = self.theme_picker.as_mut() {
+            picker.failed = None;
+        }
         let Some(name) = self
             .theme_picker
             .as_ref()
@@ -173,7 +176,12 @@ impl App {
                 self.sync_theme_sketch();
                 self.status = format!("theme - {name}");
             }
-            Err(error) => self.status = format!("theme {name}: {error}"),
+            Err(error) => {
+                self.status = format!("theme {name}: {error}");
+                if let Some(picker) = self.theme_picker.as_mut() {
+                    picker.failed = Some(self.status.clone());
+                }
+            }
         }
         self.invalidate_maps();
         self.dirty_frame = true;
@@ -1112,8 +1120,8 @@ impl App {
         if self.theme_apply_due.take().is_some() {
             self.preview_theme();
         }
+        let failed = self.theme_picker.take().and_then(|picker| picker.failed);
         self.user_theme_before_score = None;
-        self.theme_picker = None;
         // The keys go back to the score: the picker is gone.
         self.settle_focus();
         self.adopt_theme_opacity();
@@ -1127,6 +1135,11 @@ impl App {
         }
         self.prefs.theme = Some(self.theme.name.clone());
         self.save_prefs_soon();
+        if let Some(failed) = failed {
+            self.status = format!("{failed} - kept {}", self.theme.name);
+            self.dirty_frame = true;
+            return;
+        }
         self.set_notice(match super::super::prefs::StudioPrefs::path() {
             Some(path) => format!(
                 "theme {} - remembered in {}",
@@ -1870,6 +1883,7 @@ mod tests {
                 scroll: std::cell::Cell::new(0),
                 hold_scroll: false,
                 vim_insert: false,
+                failed: None,
             });
             app.focus = Focus::Panel(PanelKind::Theme);
             press(&mut app, KeyCode::Down, KeyModifiers::NONE);
@@ -1921,6 +1935,7 @@ mod tests {
                 scroll: std::cell::Cell::new(0),
                 hold_scroll: false,
                 vim_insert: false,
+                failed: None,
             });
             let (_, list) = mouse_app
                 .theme_picker
@@ -2051,6 +2066,38 @@ mod tests {
             // A theme without a camera says nothing of the kind.
             app.theme = Theme::built_in_default();
             assert_eq!(app.theme_camera_note(None), None);
+        }
+
+        /// Enter on a theme that cannot load says why, as the preview did.
+        #[test]
+        fn keeping_a_theme_that_cannot_load_says_why() {
+            let _theme_dir = THEME_DIR_LOCK
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let directory = tempfile::tempdir().expect("temp dir");
+            let themes = directory.path().join("themes");
+            std::fs::create_dir_all(&themes).expect("theme directory");
+            std::fs::write(
+                themes.join("badcol.json"),
+                r#"{ "name": "badcol", "background": "notacolor" }"#,
+            )
+            .expect("theme file");
+            let _scoped = ScopedThemeDir::set(&themes);
+            let mut app = app_over(directory.path());
+            let kept = app.theme.name.clone();
+            app.toggle_theme_picker();
+            for letter in "badcol".chars() {
+                press(&mut app, KeyCode::Char(letter), KeyModifiers::NONE);
+            }
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(app.theme_picker.is_none());
+            assert_eq!(app.theme.name, kept);
+            assert!(
+                app.status.starts_with("theme badcol: ")
+                    && app.status.ends_with(&format!(" - kept {kept}")),
+                "{}",
+                app.status
+            );
         }
 
         /// The wheel over the picker walks its list, like the arrows.

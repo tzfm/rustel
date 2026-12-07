@@ -444,10 +444,7 @@ impl App {
                 sheet.select(row);
                 sheet.hold_scroll = true;
             }
-            if row < super::super::settings::KEYBIND_ACTION_START
-                || row == super::super::settings::VIM_MAPPINGS_PATH_ROW
-                || row == super::super::settings::LIST_NAVIGATION_ROW
-            {
+            if super::super::settings::keybind_value_row(row) {
                 self.keybind_learn = None;
                 self.handle_settings_key(KeyCode::Enter, false, false);
             } else if row == super::super::settings::RESET_KEYBINDS_ROW {
@@ -1455,26 +1452,30 @@ impl App {
             ..Default::default()
         }))
         .chain(
-            (self.ui_settings.editor_keybindings == crate::editor::EditorKeybindings::Vim).then(
-                || super::super::settings::KeybindRow {
-                    action: "Vim mappings path",
-                    chord: self.vim_mappings_path_label(),
-                    ..Default::default()
-                },
-            ),
-        )
-        .chain(
-            (self.ui_settings.editor_keybindings == crate::editor::EditorKeybindings::Vim).then(
-                || super::super::settings::KeybindRow {
-                    action: "Vim list keys",
-                    chord: if self.ui_settings.vim_list_navigation {
-                        "On".into()
-                    } else {
-                        "Off".into()
-                    },
-                    ..Default::default()
-                },
-            ),
+            (self.ui_settings.editor_keybindings == crate::editor::EditorKeybindings::Vim)
+                .then(|| {
+                    let switch = |on: bool| if on { "On" } else { "Off" }.to_owned();
+                    [
+                        ("Vim mappings path", self.vim_mappings_path_label()),
+                        (
+                            "Vim list keys",
+                            switch(self.ui_settings.vim_list_navigation),
+                        ),
+                        (
+                            "Vim system clipboard",
+                            switch(self.ui_settings.vim_clipboard),
+                        ),
+                    ]
+                    .map(|(action, chord)| {
+                        super::super::settings::KeybindRow {
+                            action,
+                            chord,
+                            ..Default::default()
+                        }
+                    })
+                })
+                .into_iter()
+                .flatten(),
         )
         .collect()
     }

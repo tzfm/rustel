@@ -213,10 +213,24 @@ impl Editor {
         !self.uses_modal_keys()
     }
 
-    /// A mode where `p` puts text: Normal or Visual.
-    pub(crate) fn vim_accepts_put(&self) -> bool {
-        self.vim.keybindings == EditorKeybindings::Vim
-            && matches!(self.vim.mode, Mode::Normal | Mode::Visual { .. })
+    /// Whether this key puts the unnamed register: `p` or `P` in Normal or
+    /// Visual, or `.` that repeats a put, after any count.
+    pub(crate) fn vim_key_puts(&self, key: &KeyEvent) -> bool {
+        let pending = &self.vim.pending;
+        if self.vim.keybindings != EditorKeybindings::Vim
+            || key.kind != KeyEventKind::Press
+            || !key.modifiers.is_empty()
+            || pending.operator.is_some()
+            || pending.awaiting.is_some()
+            || self.find_open()
+        {
+            return false;
+        }
+        match key.code {
+            KeyCode::Char('p' | 'P') => matches!(self.vim.mode, Mode::Normal | Mode::Visual { .. }),
+            KeyCode::Char('.') => self.vim.mode == Mode::Normal && self.vim_last_change_is_put(),
+            _ => false,
+        }
     }
 
     /// The unnamed register, when it holds text.
@@ -224,11 +238,22 @@ impl Editor {
         (!self.vim.register.is_empty()).then_some(self.vim.register.as_str())
     }
 
-    /// Fill the unnamed register with text copied elsewhere. Text that
-    /// ends in a line break is linewise, as Vim reads a clipboard.
-    pub(crate) fn set_vim_register(&mut self, text: String) {
-        self.vim.linewise_register = text.ends_with(['\n', '\r']);
+    /// Whether the unnamed register holds whole lines.
+    pub(crate) fn vim_register_is_linewise(&self) -> bool {
+        self.vim.linewise_register
+    }
+
+    /// Fill the unnamed register with text yanked in another scene or
+    /// copied elsewhere.
+    pub(crate) fn set_vim_register(&mut self, text: String, linewise: bool) {
         self.vim.register = text;
+        self.vim.linewise_register = linewise;
+    }
+
+    /// Whether text copied outside Vim puts as whole lines: it ends in a
+    /// line break, as Vim reads a clipboard.
+    pub(crate) fn copied_text_is_linewise(text: &str) -> bool {
+        text.ends_with(['\n', '\r'])
     }
 
     /// Visual's two ends after `transaction`, the later one still

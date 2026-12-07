@@ -25,7 +25,8 @@ stay.
 ## In the studio: the set's own folder
 
 Audio in the set folder appears under `set` in the Samples browser.
-No `samples()` call or flag is needed.
+No `samples()` call or flag is needed. `rustel replay` of a tape in the set's
+`sessions` folder plays these samples too.
 
 | File | Score |
 | --- | --- |
@@ -47,9 +48,12 @@ folder and load it with `samples('local:')`; use the resulting folder bank names
 
 To delete a local sample, select it and press **Alt+D**, then **Enter**.
 Expand a multi-file bank with Right first. **Esc** or another browser action
-cancels. Deletion is permanent, including in imported local folders.
-Later indices move down: after deleting `kick:0`, the old `kick:1` becomes
-`kick:0`. Downloaded packs and score-defined sources cannot be deleted here.
+cancels. Deletion is permanent, including in imported local folders, and it
+also removes the decoded copy that rustel keeps of the sound to load it
+faster. A file you delete outside rustel keeps that copy until you clear the
+sample cache. Later indices move down: after deleting `kick:0`, the old
+`kick:1` becomes `kick:0`. Downloaded packs and score-defined sources cannot
+be deleted here.
 
 ## Imported sources: folders and packs every set sees
 
@@ -84,8 +88,8 @@ downloads used samples before playback. **cache all** downloads all remote
 packs; **refresh all** refreshes their lists. **clear cache** needs Enter
 twice. Click the `⇣` chip to see download jobs.
 
-Set folders and Studio imports are not available on strudel.cc. To use local
-audio there, [serve the sample folder](#playing-local-samples-in-a-browser).
+Set folders and Studio imports work only in rustel. To use local audio in a
+browser, [serve the sample folder](#playing-local-samples-in-a-browser).
 
 ## Why `local:` and not a path
 
@@ -138,6 +142,9 @@ For `samples('http://localhost:5432')`, run a server and allow its address:
 ```sh
 rustel play song.strudel --allow-sample-origin http://localhost:5432
 ```
+
+Each run asks the server again for its map and its sounds, and rustel keeps
+no copy of them in its cache. A changed folder plays as it is now.
 
 A failed URL never grants access to local files.
 

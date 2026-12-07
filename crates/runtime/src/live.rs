@@ -5,6 +5,13 @@
 //! file, install its generation on the consumer before any new events cross,
 //! discard producer-side backlog from the old generation, transfer one
 //! scheduler horizon, and retain back-pressure without growing another batch.
+//!
+//! ```text
+//!  FileWatch / Host edit ──▶ Session evaluate & prefill ──▶ pending VecDeque
+//!                                  │  (on refusal: rollback       │
+//!                                  │   to last audible score)     ▼
+//!                            generation cutover ─────────▶ LiveScalarDevice ring
+//! ```
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -402,10 +409,9 @@ impl LiveFileProducer {
         )
     }
 
-    pub fn new_with_prebake_floor(
-        path: impl Into<PathBuf>,
-        language: Language,
-        debounce: Duration,
+    fn from_watches(
+        score_watch: FileWatch,
+        prebake_watch: Option<FileWatch>,
         watch_poll: Duration,
         evaluation_continuation_floor: Duration,
     ) -> Result<Self, RuntimeError> {
@@ -420,8 +426,8 @@ impl LiveFileProducer {
             ));
         }
         Ok(Self {
-            score_watch: FileWatch::new(path, language, debounce),
-            prebake_watch: None,
+            score_watch,
+            prebake_watch,
             watch_poll,
             next_watch_poll: Duration::ZERO,
             evaluation_continuation_floor,
@@ -461,6 +467,21 @@ impl LiveFileProducer {
             #[cfg(feature = "vst")]
             audible: false,
         })
+    }
+
+    pub fn new_with_prebake_floor(
+        path: impl Into<PathBuf>,
+        language: Language,
+        debounce: Duration,
+        watch_poll: Duration,
+        evaluation_continuation_floor: Duration,
+    ) -> Result<Self, RuntimeError> {
+        Self::from_watches(
+            FileWatch::new(path, language, debounce),
+            None,
+            watch_poll,
+            evaluation_continuation_floor,
+        )
     }
 
     /// Product constructor using the exact score/setup bytes that were
@@ -494,65 +515,19 @@ impl LiveFileProducer {
         watch_poll: Duration,
         evaluation_continuation_floor: Duration,
     ) -> Result<Self, RuntimeError> {
-        if watch_poll.is_zero() {
-            return Err(RuntimeError::Message(
-                "live file poll interval must be greater than zero".into(),
-            ));
-        }
-        if evaluation_continuation_floor.is_zero() {
-            return Err(RuntimeError::Message(
-                "live evaluation continuation reserve must be greater than zero".into(),
-            ));
-        }
-        Ok(Self {
-            score_watch: FileWatch::from_loaded_source(
+        Self::from_watches(
+            FileWatch::from_loaded_source(
                 score_path,
                 WatchTarget::Score(language),
                 loaded_score,
                 debounce,
             ),
-            prebake_watch: prebake.map(|(path, source)| {
+            prebake.map(|(path, source)| {
                 FileWatch::from_loaded_source(path, WatchTarget::Prebake, source, debounce)
             }),
             watch_poll,
-            next_watch_poll: Duration::ZERO,
             evaluation_continuation_floor,
-            continuation_window: ContinuationWindow::default(),
-            replacement_window: ContinuationWindow::default(),
-            starving_since: None,
-            backlog_dropped_reported: false,
-            query_tail_window: ContinuationWindow::default(),
-            prebake_state: PrebakeState::Ready,
-            pending: VecDeque::new(),
-            csound: None,
-            queued_through: 0.0,
-            pending_publication: None,
-            scheduled_through_frame: 0,
-            generation_needs_prefill: true,
-            pending_generation: None,
-            pending_reload_event: None,
-            pending_reload_visible: false,
-            pending_score_report: None,
-            pending_prebake_report: None,
-            prefill_candidate_committed: false,
-            prefill_waiting_for_progress: false,
-            rollback_pending: None,
-            rolled_back_to: None,
-            unwatched_cutover_allowed: false,
-            control_requery_pending: false,
-            check_takeover_freshness: false,
-            cut_takeover_deferred_for_loading: false,
-            parked_hold: None,
-            abandoned_generation: None,
-            recovery_epoch: 0,
-            load_meter: ProducerLoadMeter::default(),
-            completed_turn: None,
-            turn_rollbacks: 0,
-            #[cfg(feature = "vst")]
-            plugin_turns: None,
-            #[cfg(feature = "vst")]
-            audible: false,
-        })
+        )
     }
 
     pub fn path(&self) -> &std::path::Path {
@@ -2040,9 +2015,11 @@ impl LiveFileProducer {
                     return Err(outcome);
                 }
             }
+            // The refusal that latched this was reported when it happened.
+            // Each later turn says only what the player can do about it.
             if self.generation_needs_prefill && self.prefill_candidate_committed {
                 return Err(RuntimeError::Message(
-                    "live generation prefill remains unpublished after a non-transactional scheduling or scalar-audio conversion failure; save a new score identity or restart the producer to retry".into(),
+                    "the new score could not be played - change it and update again".into(),
                 ));
             }
 

@@ -14,6 +14,7 @@ use super::*;
 mod config;
 mod dispatch;
 mod keys;
+mod register;
 
 pub(super) use dispatch::{
     dispatch, flush_pending, flush_timeout, interrupt, learned_layer_shortcut, mappings,
@@ -22,6 +23,7 @@ pub(super) use keys::{
     VimTextKey, enter_insert, focus_changed, handle_text_key, panel_takes_list_navigation,
     surface_typing,
 };
+pub(super) use register::VimRegister;
 
 /// Vim list keys are on, and the editor uses Vim keys.
 pub(super) fn enabled(app: &App) -> bool {

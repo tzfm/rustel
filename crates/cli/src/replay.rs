@@ -33,8 +33,11 @@ pub(super) fn run_replay(
         duration,
         follow,
         score_events,
-        sample_access,
+        mut sample_access,
     } = run;
+    // A tape in a set's `sessions` folder plays that set's own samples, as
+    // Studio did when it was recorded.
+    sample_access.set_folder = rustel_runtime::session_log::tape_set(session_path);
     let output = LiveOutput::new(verbosity, false, json_asked());
 
     if !(speed.is_finite() && speed > 0.0) {

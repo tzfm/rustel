@@ -1045,22 +1045,40 @@ fn set_control<P: PatOps>(pat: &P, name: &str, value: Value) -> P {
     )
 }
 
-pub fn control<P: PatOps>(pat: &P, value: &Value) -> P {
+/// Sets two controls from the items of a pair, each a value or a pattern,
+/// as the two methods would: `control([74, "<.5 .25>"])` is
+/// `.ccn(74).ccv("<.5 .25>")`.
+fn set_pair<P: PatOps>(pat: &P, value: &Value, names: [&str; 2], refusal: &str) -> P {
     let Value::List(values) = crate::materialize_js_value(value) else {
-        return P::pat_query_error("control expects an array of [ccn, ccv]".into());
+        return P::pat_query_error(refusal.into());
     };
-    let ccn = values.first().cloned().unwrap_or(Value::Undefined);
-    let ccv = values.get(1).cloned().unwrap_or(Value::Undefined);
-    set_control(&set_control(pat, "ccn", ccn), "ccv", ccv)
+    // A missing or undefined item leaves its control unset, as the method
+    // called with `undefined` does.
+    names
+        .iter()
+        .zip(values.iter())
+        .filter(|(_, item)| !matches!(item, Value::Undefined))
+        .fold(pat.clone(), |out, (name, item)| {
+            crate::controls::apply_pattern(name, &out, &P::pat_reify(item.clone()))
+        })
+}
+
+pub fn control<P: PatOps>(pat: &P, value: &Value) -> P {
+    set_pair(
+        pat,
+        value,
+        ["ccn", "ccv"],
+        "control expects an array of [ccn, ccv]",
+    )
 }
 
 pub fn sysex<P: PatOps>(pat: &P, value: &Value) -> P {
-    let Value::List(values) = crate::materialize_js_value(value) else {
-        return P::pat_query_error("sysex expects an array of [id, data]".into());
-    };
-    let id = values.first().cloned().unwrap_or(Value::Undefined);
-    let data = values.get(1).cloned().unwrap_or(Value::Undefined);
-    set_control(&set_control(pat, "sysexid", id), "sysexdata", data)
+    set_pair(
+        pat,
+        value,
+        ["sysexid", "sysexdata"],
+        "sysex expects an array of [id, data]",
+    )
 }
 
 pub fn loop_at_cps<P: PatOps>(pat: &P, factor: Fraction, cps: f64) -> P {
@@ -1901,17 +1919,33 @@ pub fn pace<P: PatOps>(pat: &P, target: Fraction) -> P {
 /// Concatenates patterns with explicit weights; no step metadata, unlike
 /// [`stepcat`]. Zero total weight is silence.
 pub fn time_cat<P: PatOps>(items: &[(Fraction, P)]) -> P {
-    let total = items
-        .iter()
-        .fold(Fraction::ZERO, |acc, (weight, _)| acc.add(*weight));
+    let mut total = Fraction::ZERO;
+    for (weight, _) in items {
+        let Some(next) = total.checked_add(*weight) else {
+            return P::pat_query_limit(crate::QueryLimit::NativeFraction {
+                operation: "timeCat",
+            });
+        };
+        total = next;
+    }
     if total == Fraction::ZERO {
         return P::pat_silence();
     }
     let mut begin = Fraction::ZERO;
     let mut pats = Vec::with_capacity(items.len());
     for (weight, pat) in items {
-        let end = begin.add(*weight);
-        pats.push(pat.compress(begin.div(total), end.div(total)));
+        let Some(end) = begin.checked_add(*weight) else {
+            return P::pat_query_limit(crate::QueryLimit::NativeFraction {
+                operation: "timeCat",
+            });
+        };
+        let (Some(start_f), Some(end_f)) = (begin.checked_div(total), end.checked_div(total))
+        else {
+            return P::pat_query_limit(crate::QueryLimit::NativeFraction {
+                operation: "timeCat",
+            });
+        };
+        pats.push(pat.compress(start_f, end_f));
         begin = end;
     }
     P::pat_stack(pats)

@@ -693,6 +693,15 @@ impl VstTab {
     /// plugin by name, or by bundle after the load gave the plugin its own
     /// name, and the same row under the open plugin.
     fn keeping_place(&mut self, change: impl FnOnce(&mut Self)) {
+        let mut change = Some(change);
+        self.keeping_place_dyn(&mut |me| {
+            if let Some(f) = change.take() {
+                f(me);
+            }
+        });
+    }
+
+    fn keeping_place_dyn(&mut self, change: &mut dyn FnMut(&mut Self)) {
         let row = self.rows.get(self.selected).copied();
         let plugin = match row {
             Some(PluginRow::Plugin(index)) => self.plugins.get(index),

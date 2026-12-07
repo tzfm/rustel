@@ -217,24 +217,9 @@ pub(crate) fn remap_reported_position(
     lines_above_score: u32,
     line_map: &rustel_transpiler::LineMap,
 ) -> String {
-    let Some(at) = message.rfind(" - line ") else {
+    let Some((head, line, column)) = reported_position(&message) else {
         return message;
     };
-    let (head, tail) = message.split_at(at);
-    let rest = &tail[" - line ".len()..];
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    let Ok(line) = digits.parse::<u32>() else {
-        return message;
-    };
-    let column = rest[digits.len()..]
-        .strip_prefix(", column ")
-        .map(|piece| {
-            piece
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect::<String>()
-        })
-        .and_then(|digits| digits.parse::<u32>().ok());
     if line <= lines_above_score || line_map.is_empty() {
         return head.to_owned();
     }
@@ -246,6 +231,42 @@ pub(crate) fn remap_reported_position(
     match line_map.original_position(printed_line, printed_column) {
         Some((source_line, _)) => format!("{head} - line {}", source_line + 1),
         None => head.to_owned(),
+    }
+}
+
+/// The text before a " - line N[, column C]" suffix that ends `message`,
+/// with the line and the column. The same words inside the text of an error
+/// are not a suffix.
+fn reported_position(message: &str) -> Option<(&str, u32, Option<u32>)> {
+    let at = message.rfind(" - line ")?;
+    let (head, tail) = message.split_at(at);
+    let rest = &tail[" - line ".len()..];
+    let digits =
+        |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let line_end = digits(rest);
+    let line = rest[..line_end].parse::<u32>().ok()?;
+    let column = match &rest[line_end..] {
+        "" => None,
+        after => {
+            let piece = after.strip_prefix(", column ")?;
+            let end = digits(piece);
+            if end == 0 || end != piece.len() {
+                return None;
+            }
+            piece.parse::<u32>().ok()
+        }
+    };
+    Some((head, line, column))
+}
+
+/// `message` without its " - line N" suffix. A callback runs when the score
+/// is queried, and its line names the text it was compiled from, which is
+/// not always the score: a K() body is compiled on its own. No line is
+/// better than a wrong one.
+pub(crate) fn without_reported_position(message: String) -> String {
+    match reported_position(&message) {
+        Some((head, ..)) => head.to_owned(),
+        None => message,
     }
 }
 

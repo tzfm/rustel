@@ -13,8 +13,16 @@ use serde::Deserialize;
 /// Version of the on-disk catalogue contract.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// The catalogue is compiled into the binary.
-pub const EMBEDDED_JSON: &str = include_str!("../assets/examples.json");
+/// The deflate-compressed catalogue compiled into the binary.
+const EMBEDDED_JSON_DEFLATE: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/examples.json.deflate"));
+
+/// Decompress and return the embedded examples catalogue JSON.
+pub fn embedded_json() -> String {
+    let raw = miniz_oxide::inflate::decompress_to_vec(EMBEDDED_JSON_DEFLATE)
+        .expect("compressed embedded examples catalogue must inflate");
+    String::from_utf8(raw).expect("embedded examples catalogue must be valid UTF-8")
+}
 
 /// Whether an example is a playable Rustel score or a Hydra visual sketch.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -202,7 +210,8 @@ impl ExampleCatalogue {
 pub fn embedded() -> &'static ExampleCatalogue {
     static CATALOGUE: OnceLock<ExampleCatalogue> = OnceLock::new();
     CATALOGUE.get_or_init(|| {
-        let mut catalogue = ExampleCatalogue::parse(EMBEDDED_JSON)
+        let json = embedded_json();
+        let mut catalogue = ExampleCatalogue::parse(&json)
             .expect("the embedded examples catalogue must be valid schema v1");
         catalogue
             .entries
@@ -223,7 +232,8 @@ mod tests {
 
     #[test]
     fn extension_examples_are_only_offered_when_available() {
-        let source = ExampleCatalogue::parse(EMBEDDED_JSON).expect("catalogue");
+        let json = embedded_json();
+        let source = ExampleCatalogue::parse(&json).expect("catalogue");
         for id in [
             "music-parts-melody-arpeggios-strummed-chords",
             "music-parts-melody-arpeggios-trance-arpeggio",

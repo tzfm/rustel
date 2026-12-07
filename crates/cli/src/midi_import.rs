@@ -19,6 +19,14 @@ pub(super) fn import_midi(
     force: bool,
     json: bool,
 ) -> Result<(), RuntimeError> {
+    // A folder has no name to give the output, so `.` would read as its
+    // own output.
+    if input.is_dir() {
+        return Err(RuntimeError::Message(format!(
+            "{} is a folder; name a .mid file",
+            input.display()
+        )));
+    }
     let output = output.unwrap_or_else(|| input.with_extension("strudel"));
     if same_path(&input, &output) {
         return Err(RuntimeError::Message(

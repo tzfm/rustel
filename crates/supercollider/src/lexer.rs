@@ -328,17 +328,19 @@ fn scan_quoted(source: &str, start: usize, quote: u8) -> Result<(String, usize),
             return Ok((out, i + 1));
         }
         if b == b'\\' && i + 1 < len {
-            let escaped = bytes[i + 1];
+            let Some(escaped) = source[i + 1..].chars().next() else {
+                break;
+            };
             match escaped {
-                b'n' => out.push('\n'),
-                b't' => out.push('\t'),
-                b'r' => out.push('\r'),
-                b'\\' => out.push('\\'),
-                b'"' => out.push('"'),
-                b'\'' => out.push('\''),
-                other => out.push(other as char),
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                '\'' => out.push('\''),
+                other => out.push(other),
             }
-            i += 2;
+            i += 1 + escaped.len_utf8();
             continue;
         }
         let Some(ch) = source[i..].chars().next() else {
@@ -394,5 +396,13 @@ mod tests {
     fn reports_unterminated_string() {
         let err = tokenize("\"hello").expect_err("unterminated");
         assert_eq!(err.offset, Some(0));
+    }
+
+    #[test]
+    fn escaped_non_ascii_chars_in_quotes_do_not_panic() {
+        let str_toks = tokenize("\"\\é\"").expect("escaped utf8 string");
+        assert!(matches!(str_toks[0].kind, TokenKind::String(ref s) if s == "é"));
+        let sym_toks = tokenize("'\\é'").expect("escaped utf8 symbol");
+        assert!(matches!(sym_toks[0].kind, TokenKind::Symbol(ref s) if s == "é"));
     }
 }

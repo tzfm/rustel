@@ -3336,8 +3336,190 @@ struct FlatBarTable {
     max_value: u16,
     bars: Box<[FlatBarSpan]>,
     atoms: Box<[FlatStep]>,
-    cut_cycle_starts: Box<[u32]>,
-    cut_atoms: Box<[CutFlatStep]>,
+}
+
+/// Lazily built pre-cut step table covering multi-cycle bars only.
+///
+/// Single-cycle bars remain on the compact 16-byte `FlatBarTable::atoms` slice
+/// (preserving chord batching and zero-cut merge loops), and total pre-cut
+/// entries are capped at [`MAX_PRE_CUT_ATOMS`] so wide multi-cycle bars cannot
+/// cause unbounded memory growth.
+struct PreCutTable {
+    bar_cycle_base: Box<[u32]>,
+    cycle_starts: Box<[u32]>,
+    atoms: Box<[CutFlatStep]>,
+}
+
+/// Hard cap on pre-cut entries per layer (~57 KB worst case at 28 B/entry).
+const MAX_PRE_CUT_ATOMS: usize = 2048;
+
+fn cut_step_cmp(a: &CutFlatStep, b: &CutFlatStep) -> std::cmp::Ordering {
+    let ab = u32::from(a.pbn) * u32::from(b.pbd.get());
+    let bb = u32::from(b.pbn) * u32::from(a.pbd.get());
+    if ab != bb {
+        return ab.cmp(&bb);
+    }
+    let ae = u32::from(a.pen) * u32::from(b.ped.get());
+    let be = u32::from(b.pen) * u32::from(a.ped.get());
+    if ae != be {
+        return ae.cmp(&be);
+    }
+    let awb = i64::from(a.wbn) * i64::from(b.wbd.get());
+    let bwb = i64::from(b.wbn) * i64::from(a.wbd.get());
+    if awb != bwb {
+        return awb.cmp(&bwb);
+    }
+    (i64::from(a.wen) * i64::from(b.wed.get())).cmp(&(i64::from(b.wen) * i64::from(a.wed.get())))
+}
+
+fn build_precut_table(table: &FlatBarTable) -> Option<Box<PreCutTable>> {
+    if !table.has_crossing_cuts
+        || !table.sorted
+        || table.total_cycles > 4096
+        || u64::from(table.total_cycles)
+            .saturating_mul(16_384)
+            .saturating_add(65_536)
+            >= i32::MAX as u64
+    {
+        return None;
+    }
+
+    // Pass 1: validate and count exact pre-cut output size in O(multi-bar atoms)
+    // before allocating anything.
+    let mut total_cut_cycles = 0usize;
+    let mut total_cut_atoms = 0usize;
+    for bar in &table.bars {
+        let span = bar.end_cycle - bar.start_cycle;
+        if span <= 1 || bar.atom_start == bar.atom_end {
+            continue;
+        }
+        total_cut_cycles += span as usize;
+        for s in &table.atoms[bar.atom_start as usize..bar.atom_end as usize] {
+            if s.en == 0 || s.bd.get() > 16_384 || s.ed.get() > 16_384 {
+                return None;
+            }
+            let bd = u32::from(s.bd.get());
+            let ed = u32::from(s.ed.get());
+            let c0 = u32::from(s.bn) / bd;
+            let c1 = (u32::from(s.en) - 1) / ed;
+            if c0 > c1 || c1 >= span {
+                return None;
+            }
+            total_cut_atoms = total_cut_atoms.saturating_add((c1 - c0 + 1) as usize);
+            if total_cut_atoms > MAX_PRE_CUT_ATOMS {
+                return None;
+            }
+        }
+    }
+    if total_cut_atoms == 0 {
+        return None;
+    }
+
+    // Pass 2: counting-sort prefix sums + direct bucket scatter in O(atoms + cycles).
+    let mut bar_cycle_base = vec![u32::MAX; table.bars.len()];
+    let mut cycle_starts = vec![0u32; total_cut_cycles + 1];
+    let mut cycle_cursor = 0usize;
+    for (bi, bar) in table.bars.iter().enumerate() {
+        let span = bar.end_cycle - bar.start_cycle;
+        if span <= 1 || bar.atom_start == bar.atom_end {
+            continue;
+        }
+        bar_cycle_base[bi] = cycle_cursor as u32;
+        for s in &table.atoms[bar.atom_start as usize..bar.atom_end as usize] {
+            let bd = u32::from(s.bd.get());
+            let ed = u32::from(s.ed.get());
+            let c0 = u32::from(s.bn) / bd;
+            let c1 = (u32::from(s.en) - 1) / ed;
+            for rc in c0..=c1 {
+                cycle_starts[cycle_cursor + rc as usize + 1] += 1;
+            }
+        }
+        cycle_cursor += span as usize;
+    }
+    for i in 1..=total_cut_cycles {
+        cycle_starts[i] += cycle_starts[i - 1];
+    }
+    debug_assert_eq!(cycle_starts[total_cut_cycles] as usize, total_cut_atoms);
+
+    let dummy = CutFlatStep {
+        pbn: 0,
+        pen: 0,
+        pbd: std::num::NonZeroU16::MIN,
+        ped: std::num::NonZeroU16::MIN,
+        wbn: 0,
+        wen: 0,
+        wbd: std::num::NonZeroU16::MIN,
+        wed: std::num::NonZeroU16::MIN,
+        value: 0,
+        is_cut: false,
+        loc_packed: 0,
+    };
+    let mut atoms = vec![dummy; total_cut_atoms];
+    let mut write_pos = cycle_starts[..total_cut_cycles].to_vec();
+    for (bi, bar) in table.bars.iter().enumerate() {
+        let base = bar_cycle_base[bi];
+        if base == u32::MAX {
+            continue;
+        }
+        let base = base as usize;
+        let sc = bar.start_cycle as i32;
+        for &s in &table.atoms[bar.atom_start as usize..bar.atom_end as usize] {
+            let bd = u32::from(s.bd.get());
+            let ed = u32::from(s.ed.get());
+            let c0 = u32::from(s.bn) / bd;
+            let c1 = (u32::from(s.en) - 1) / ed;
+            let wbn = sc * (bd as i32) + i32::from(s.bn);
+            let wen = sc * (ed as i32) + i32::from(s.en);
+            for rel_c in c0..=c1 {
+                let clip_lo = u32::from(s.bn) < rel_c * bd;
+                let clip_hi = u32::from(s.en) > (rel_c + 1) * ed;
+                let (pbn, pbd) = if clip_lo {
+                    (0u16, std::num::NonZeroU16::MIN)
+                } else {
+                    ((u32::from(s.bn) - rel_c * bd) as u16, s.bd)
+                };
+                let (pen, ped) = if clip_hi {
+                    (1u16, std::num::NonZeroU16::MIN)
+                } else {
+                    ((u32::from(s.en) - rel_c * ed) as u16, s.ed)
+                };
+                let ci = base + rel_c as usize;
+                let idx = write_pos[ci] as usize;
+                write_pos[ci] += 1;
+                atoms[idx] = CutFlatStep {
+                    pbn,
+                    pen,
+                    pbd,
+                    ped,
+                    wbn,
+                    wen,
+                    wbd: s.bd,
+                    wed: s.ed,
+                    value: s.value,
+                    is_cut: clip_lo || clip_hi,
+                    loc_packed: s.loc_packed,
+                };
+            }
+        }
+    }
+
+    // Pass 3: keep each cycle bucket stably sorted in O(k log k).
+    for ci in 0..total_cut_cycles {
+        let s0 = cycle_starts[ci] as usize;
+        let s1 = cycle_starts[ci + 1] as usize;
+        let slice = &mut atoms[s0..s1];
+        if slice.len() > 1
+            && !slice.is_sorted_by(|a, b| cut_step_cmp(a, b) != std::cmp::Ordering::Greater)
+        {
+            slice.sort_by(cut_step_cmp);
+        }
+    }
+
+    Some(Box::new(PreCutTable {
+        bar_cycle_base: bar_cycle_base.into_boxed_slice(),
+        cycle_starts: cycle_starts.into_boxed_slice(),
+        atoms: atoms.into_boxed_slice(),
+    }))
 }
 
 /// One layer of a plan as a [`StepSource`]: a query walks the plan over
@@ -3352,6 +3534,9 @@ struct PlanLayer {
     max_bar_parts: u32,
     /// Lazily materialized flat bar table populated only on multi-cycle queries.
     flat: OnceLock<Option<FlatBarTable>>,
+    /// Lazily materialized multi-cycle pre-cut table populated only when
+    /// `flat_bar_table()` is requested by stack-merge queries.
+    precut: OnceLock<Option<Box<PreCutTable>>>,
 }
 
 impl PlanLayer {
@@ -3467,125 +3652,6 @@ impl PlanLayer {
                 }
             }
         }
-        let (cut_cycle_starts, cut_atoms) = if has_crossing_cuts
-            && sorted
-            && total <= 4096
-            && u64::from(total)
-                .saturating_mul(16_384)
-                .saturating_add(65_536)
-                < i32::MAX as u64
-            && atoms
-                .iter()
-                .all(|s| s.en > 0 && s.bd.get() <= 16_384 && s.ed.get() <= 16_384)
-        {
-            #[inline]
-            fn cut_step_less(a: &CutFlatStep, b: &CutFlatStep) -> bool {
-                let ab = u32::from(a.pbn) * u32::from(b.pbd.get());
-                let bb = u32::from(b.pbn) * u32::from(a.pbd.get());
-                if ab != bb {
-                    return ab < bb;
-                }
-                let ae = u32::from(a.pen) * u32::from(b.ped.get());
-                let be = u32::from(b.pen) * u32::from(a.ped.get());
-                if ae != be {
-                    return ae < be;
-                }
-                let awb = i64::from(a.wbn) * i64::from(b.wbd.get());
-                let bwb = i64::from(b.wbn) * i64::from(a.wbd.get());
-                if awb != bwb {
-                    return awb < bwb;
-                }
-                i64::from(a.wen) * i64::from(b.wed.get())
-                    < i64::from(b.wen) * i64::from(a.wed.get())
-            }
-            let mut starts = Vec::with_capacity(total as usize + 1);
-            let mut cut = Vec::with_capacity(atoms.len());
-            let mut cursor_cycle = 0u32;
-            for bar in &bars {
-                while cursor_cycle < bar.start_cycle {
-                    starts.push(cut.len() as u32);
-                    cursor_cycle += 1;
-                }
-                let slice = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                if bar.end_cycle - bar.start_cycle == 1 {
-                    starts.push(cut.len() as u32);
-                    let sc = bar.start_cycle as i32;
-                    for &s in slice {
-                        cut.push(CutFlatStep {
-                            pbn: s.bn,
-                            pen: s.en,
-                            pbd: s.bd,
-                            ped: s.ed,
-                            wbn: sc * i32::from(s.bd.get()) + i32::from(s.bn),
-                            wen: sc * i32::from(s.ed.get()) + i32::from(s.en),
-                            wbd: s.bd,
-                            wed: s.ed,
-                            value: s.value,
-                            is_cut: false,
-                            loc_packed: s.loc_packed,
-                        });
-                    }
-                    cursor_cycle += 1;
-                } else {
-                    let sc = bar.start_cycle as i32;
-                    for c in bar.start_cycle..bar.end_cycle {
-                        let start_idx = cut.len();
-                        starts.push(start_idx as u32);
-                        let rel_c = c - bar.start_cycle;
-                        for &s in slice {
-                            let bd = u32::from(s.bd.get());
-                            let ed = u32::from(s.ed.get());
-                            if u32::from(s.bn) >= (rel_c + 1) * bd || u32::from(s.en) <= rel_c * ed
-                            {
-                                continue;
-                            }
-                            let clip_lo = u32::from(s.bn) < rel_c * bd;
-                            let clip_hi = u32::from(s.en) > (rel_c + 1) * ed;
-                            let (pbn, pbd) = if clip_lo {
-                                (0u16, std::num::NonZeroU16::MIN)
-                            } else {
-                                ((u32::from(s.bn) - rel_c * bd) as u16, s.bd)
-                            };
-                            let (pen, ped) = if clip_hi {
-                                (1u16, std::num::NonZeroU16::MIN)
-                            } else {
-                                ((u32::from(s.en) - rel_c * ed) as u16, s.ed)
-                            };
-                            cut.push(CutFlatStep {
-                                pbn,
-                                pen,
-                                pbd,
-                                ped,
-                                wbn: sc * (bd as i32) + i32::from(s.bn),
-                                wen: sc * (ed as i32) + i32::from(s.en),
-                                wbd: s.bd,
-                                wed: s.ed,
-                                value: s.value,
-                                is_cut: clip_lo || clip_hi,
-                                loc_packed: s.loc_packed,
-                            });
-                        }
-                        for i in (start_idx + 1)..cut.len() {
-                            let key = cut[i];
-                            let mut j = i;
-                            while j > start_idx && cut_step_less(&key, &cut[j - 1]) {
-                                cut[j] = cut[j - 1];
-                                j -= 1;
-                            }
-                            cut[j] = key;
-                        }
-                        cursor_cycle += 1;
-                    }
-                }
-            }
-            while cursor_cycle <= total {
-                starts.push(cut.len() as u32);
-                cursor_cycle += 1;
-            }
-            (starts.into_boxed_slice(), cut.into_boxed_slice())
-        } else {
-            (Box::from([]), Box::from([]))
-        };
         Some(FlatBarTable {
             total_cycles: total,
             equal_bars: steps.equal,
@@ -3596,8 +3662,6 @@ impl PlanLayer {
             max_value,
             bars: bars.into_boxed_slice(),
             atoms: atoms.into_boxed_slice(),
-            cut_cycle_starts,
-            cut_atoms,
         })
     }
 
@@ -3803,6 +3867,24 @@ impl StepSource for PlanLayer {
         } else {
             return None;
         };
+        let (cut_bar_cycle_base, cut_cycle_starts, cut_atoms) =
+            if table.has_crossing_cuts && table.sorted {
+                if let Some(precut) = self
+                    .precut
+                    .get_or_init(|| build_precut_table(table))
+                    .as_deref()
+                {
+                    (
+                        precut.bar_cycle_base.as_ref(),
+                        precut.cycle_starts.as_ref(),
+                        precut.atoms.as_ref(),
+                    )
+                } else {
+                    (&[][..], &[][..], &[][..])
+                }
+            } else {
+                (&[][..], &[][..], &[][..])
+            };
         Some(FlatBarTableRef {
             total_cycles: table.total_cycles,
             equal_bars: table.equal_bars,
@@ -3813,8 +3895,9 @@ impl StepSource for PlanLayer {
             max_value: table.max_value,
             bars: &table.bars,
             atoms: &table.atoms,
-            cut_cycle_starts: &table.cut_cycle_starts,
-            cut_atoms: &table.cut_atoms,
+            cut_bar_cycle_base,
+            cut_cycle_starts,
+            cut_atoms,
         })
     }
 
@@ -4233,6 +4316,7 @@ impl<'r> Planned<'r> {
                         count: u32::try_from(count).ok()?,
                         max_bar_parts,
                         flat: OnceLock::new(),
+                        precut: OnceLock::new(),
                     }),
                 })?
             };
@@ -4272,6 +4356,7 @@ impl<'r> Planned<'r> {
                             count: u32::try_from(count).ok()?,
                             max_bar_parts,
                             flat: OnceLock::new(),
+                            precut: OnceLock::new(),
                         }),
                     });
                 }
@@ -5882,4 +5967,87 @@ fn lcm(left: i128, right: i128) -> Option<i128> {
         .checked_lcm(Fraction::int(right))?
         .numer();
     (multiple <= MAX_PERIOD_TERM).then_some(multiple)
+}
+
+#[cfg(test)]
+mod precut_tests {
+    use super::*;
+
+    fn nz16(n: u16) -> std::num::NonZeroU16 {
+        std::num::NonZeroU16::new(n).unwrap()
+    }
+
+    #[test]
+    fn precut_table_skips_single_cycle_bars_and_caps_total_entries() {
+        let single_atom = FlatStep {
+            bn: 0,
+            en: 1,
+            bd: nz16(1),
+            ed: nz16(1),
+            value: 0,
+            loc_packed: 0,
+        };
+        let crossing_atom = FlatStep {
+            bn: 0,
+            en: 3,
+            bd: nz16(2),
+            ed: nz16(2),
+            value: 1,
+            loc_packed: 0,
+        };
+        let table = FlatBarTable {
+            total_cycles: 3,
+            equal_bars: false,
+            sorted: true,
+            cut_sorted: false,
+            has_crossing_cuts: true,
+            dyadic_256: true,
+            max_value: 1,
+            bars: Box::from([
+                FlatBarSpan {
+                    start_cycle: 0,
+                    end_cycle: 1,
+                    atom_start: 0,
+                    atom_end: 1,
+                },
+                FlatBarSpan {
+                    start_cycle: 1,
+                    end_cycle: 3,
+                    atom_start: 1,
+                    atom_end: 2,
+                },
+            ]),
+            atoms: Box::from([single_atom, crossing_atom]),
+        };
+        let precut = build_precut_table(&table).expect("bounded multi-cycle bar precut");
+        assert_eq!(precut.bar_cycle_base.as_ref(), &[u32::MAX, 0]);
+        assert_eq!(precut.atoms.len(), 2, "only the 2-cycle bar is pre-cut");
+
+        // Adversarial bar exceeding MAX_PRE_CUT_ATOMS returns None instead of huge allocation.
+        let wide_atom = FlatStep {
+            bn: 0,
+            en: 1000,
+            bd: nz16(1),
+            ed: nz16(1),
+            value: 0,
+            loc_packed: 0,
+        };
+        let huge = FlatBarTable {
+            total_cycles: 1000,
+            equal_bars: false,
+            sorted: true,
+            cut_sorted: false,
+            has_crossing_cuts: true,
+            dyadic_256: true,
+            max_value: 0,
+            bars: Box::from([FlatBarSpan {
+                start_cycle: 0,
+                end_cycle: 1000,
+                atom_start: 0,
+                atom_end: 4,
+            }]),
+            atoms: Box::from([wide_atom; 4]),
+        };
+        assert!(build_precut_table(&huge).is_none());
+    }
 }

@@ -47,6 +47,9 @@ pub trait PatOps: Clone + Sized + Send + Sync + 'static {
         Self::pat_pure(Value::Bool(true)).fast(rate)
     }
     fn pat_silence() -> Self;
+    /// A value as a pattern: a pattern value as itself, any other value as
+    /// one event per cycle, as a method argument reads it.
+    fn pat_reify(value: Value) -> Self;
     fn pat_query_error(message: std::sync::Arc<str>) -> Self;
     fn pat_query_limit(limit: crate::QueryLimit) -> Self;
     fn pat_stack(pats: Vec<Self>) -> Self;
@@ -362,6 +365,12 @@ pub trait PatOps: Clone + Sized + Send + Sync + 'static {
 impl PatOps for Pattern {
     fn pat_pure(value: Value) -> Self {
         crate::pure(value)
+    }
+    fn pat_reify(value: Value) -> Self {
+        match value {
+            Value::Pattern(pattern) => pattern.pattern().clone(),
+            value => crate::pure(value),
+        }
     }
     fn pat_pulse(rate: Fraction) -> Self {
         if rate.denom() == 1
@@ -790,6 +799,19 @@ impl PatOps for Pattern {
 impl PatOps for PurePattern {
     fn pat_pure(value: Value) -> Self {
         PurePattern::assert_pure(crate::pure(value))
+    }
+    fn pat_reify(value: Value) -> Self {
+        // An argument holding a pattern keeps a call off the pure view, so
+        // only a pure pattern can arrive here.
+        match value {
+            Value::Pattern(pattern) if pattern.pattern().is_pure() => {
+                PurePattern::assert_pure(pattern.pattern().clone())
+            }
+            Value::Pattern(_) => {
+                Self::pat_query_error("a pattern with callbacks reached a pure pattern".into())
+            }
+            value => Self::pat_pure(value),
+        }
     }
     fn pat_silence() -> Self {
         PurePattern::assert_pure(crate::silence())

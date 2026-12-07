@@ -127,7 +127,7 @@ pub(crate) const PAINTER_TERMINAL: &[PainterTerminal] = &[
                 "ignored: the playhead is a tick across the track, which at this size a dash could not be",
             ),
             ("playheadThickness", "ignored: see playheadLength"),
-            ("logSpiral", "ignored, as on strudel.cc"),
+            ("logSpiral", "ignored"),
         ],
         numbers: &[
             number("stretch", 1.0, 0.1, 4.0),
@@ -189,7 +189,7 @@ pub(crate) const PAINTER_TERMINAL: &[PainterTerminal] = &[
         painter: "spectrum",
         entry: "In the terminal this is an analyser by default, not a scrolling spectrogram: log-spaced bars across the width of the pane, low frequencies at the left, each bar the loudest band in its slice, rising at once and falling smoothly, with a peak mark that holds a moment and 100/1k/10k marks underneath when the pane is five rows or taller. scroll: 1 draws the spectrogram instead - time across with the newest frame at the right edge, frequency up the rows, level as colour over the ground - on half blocks on either glyph tier, and on real pixels where the terminal has them.",
         options: &[
-            ("thickness", "ignored, as on strudel.cc"),
+            ("thickness", "ignored"),
             ("speed", "columns a frame, with scroll: 1"),
             ("scroll", "only here"),
             ("color", "only here"),
@@ -271,17 +271,25 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "Shows each event that has sounded, with its time in cycles and its values. `print` writes the same text to the log.",
         params: &[
             ReferenceParam {
-                name: "round",
+                name: "options",
+                r#type: "Object",
+                description: "an object with the keys below, as { round: 2 }",
+            },
+            ReferenceParam {
+                name: "options.round",
                 r#type: "number",
                 description: "decimal digits for the event time. defaults to 4. `0` shows only the cycle",
             },
             ReferenceParam {
-                name: "padding",
+                name: "options.padding",
                 r#type: "number",
                 description: "integer digits reserved for the cycle. defaults to 3",
             },
         ],
-        examples: &["s(\"bd sd hh cp\")._print()"],
+        examples: &[
+            "s(\"bd sd hh cp\")._print()",
+            "s(\"bd sd hh cp\")._print({ round: 1, padding: 5 })",
+        ],
         tags: &["visualization"],
         no_autocomplete: false,
         deprecated: false,

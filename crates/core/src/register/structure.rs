@@ -235,7 +235,7 @@ const CONTROL: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     name: "control",
     synonyms: &[],
     summary: "MIDI control: Sends a MIDI control change message.",
-    description: "MIDI control: Sends a MIDI control change message.\nThe control number and the controller value go in one list, `[ccn, ccv]`; two separate numbers are refused, as on strudel.cc.",
+    description: "MIDI control: Sends a MIDI control change message.\nThe control number and the controller value go in one list, `[ccn, ccv]`; two separate numbers are refused.",
     params: &[crate::reference::ReferenceParam {
         name: "[ccn, ccv]",
         r#type: "number[] | Pattern",

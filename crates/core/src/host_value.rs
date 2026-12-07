@@ -17,7 +17,7 @@ later version.
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -105,6 +105,8 @@ struct HeldKeysInner {
     keys: RwLock<BTreeMap<String, Option<Instant>>>,
     /// Monotonic counter incremented whenever the held key set changes.
     changes: AtomicU64,
+    /// Whether a query asked for a key since [`HeldKeys::take_asked`].
+    asked: AtomicBool,
 }
 
 /// Normalize a Strudel / MDN `KeyboardEvent.key` name into a canonical
@@ -302,10 +304,20 @@ impl HeldKeys {
         self.0.changes.load(Ordering::Relaxed)
     }
 
+    /// Whether a query asked for a key since the last call, which clears
+    /// it. A host asks the playing score again on a key change only when
+    /// the score reads keys.
+    pub fn take_asked(&self) -> bool {
+        self.0.asked.swap(false, Ordering::Relaxed)
+    }
+
     /// Whether every canonical key in `chord` is currently held.
     pub fn is_chord_down(&self, chord: &[String]) -> bool {
         if chord.is_empty() {
             return false;
+        }
+        if !self.0.asked.load(Ordering::Relaxed) {
+            self.0.asked.store(true, Ordering::Relaxed);
         }
         let now = Instant::now();
         let keys = self

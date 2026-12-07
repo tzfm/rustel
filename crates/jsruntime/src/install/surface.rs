@@ -995,7 +995,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "inhabit",
         synonyms: &["pickSqueeze"],
         summary: "Picks patterns (or plain values) either from a list (by index) or a lookup table (by name).",
-        description: "Picks patterns (or plain values) either from a list (by index) or a lookup table (by name).\nSimilar to `pick`, but cycles are squeezed into the target ('inhabited') pattern.\nCalled as a function, it takes the list first, as on strudel.cc: `inhabit([a, b], \"0 1\")`.",
+        description: "Picks patterns (or plain values) either from a list (by index) or a lookup table (by name).\nSimilar to `pick`, but cycles are squeezed into the target ('inhabited') pattern.\nCalled as a function, it takes the list first: `inhabit([a, b], \"0 1\")`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1021,7 +1021,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "inhabitmod",
         synonyms: &["pickmodSqueeze"],
         summary: "The same as `inhabit`, but if you pick a number greater than the size of the list, it wraps around, rather than sticking at the maximum value.",
-        description: "The same as `inhabit`, but if you pick a number greater than the size of the list,\nit wraps around, rather than sticking at the maximum value.\nFor example, if you pick the fifth pattern of a list of three, you'll get the\nsecond one.\nCalled as a function, it takes the list first, as on strudel.cc: `inhabitmod([a, b], \"0 1\")`.",
+        description: "The same as `inhabit`, but if you pick a number greater than the size of the list,\nit wraps around, rather than sticking at the maximum value.\nFor example, if you pick the fifth pattern of a list of three, you'll get the\nsecond one.\nCalled as a function, it takes the list first: `inhabitmod([a, b], \"0 1\")`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1690,7 +1690,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "pick",
         synonyms: &[],
         summary: "Picks patterns (or plain values) either from a list (by index) or a lookup table (by name).",
-        description: "Picks patterns (or plain values) either from a list (by index) or a lookup table (by name).\nSimilar to `inhabit`, but maintains the structure of the original patterns.\nCalled as a function, it takes the list or table first, as on strudel.cc: `pick({a: x, b: y}, \"<a b>\")`. A list given second is taken the other way round.",
+        description: "Picks patterns (or plain values) either from a list (by index) or a lookup table (by name).\nSimilar to `inhabit`, but maintains the structure of the original patterns.\nCalled as a function, it takes the list or table first: `pick({a: x, b: y}, \"<a b>\")`. A list given second is taken the other way round.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1718,7 +1718,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "pickF",
         synonyms: &[],
         summary: "pickF lets you use a pattern of numbers to pick which function to apply to another pattern.",
-        description: "pickF lets you use a pattern of numbers to pick which function to apply to another pattern.\nCalled as a function, it takes the pattern last, as on strudel.cc: `pickF(\"<0 1>\", [rev, fast(2)], s(\"bd sd\"))`.",
+        description: "pickF lets you use a pattern of numbers to pick which function to apply to another pattern.\nCalled as a function, it takes the pattern last: `pickF(\"<0 1>\", [rev, fast(2)], s(\"bd sd\"))`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1750,7 +1750,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "pickmod",
         synonyms: &[],
         summary: "The same as `pick`, but if you pick a number greater than the size of the list, it wraps around, rather than sticking at the maximum value.",
-        description: "The same as `pick`, but if you pick a number greater than the size of the list,\nit wraps around, rather than sticking at the maximum value.\nFor example, if you pick the fifth pattern of a list of three, you'll get the\nsecond one.\nCalled as a function, it takes the list first, as on strudel.cc: `pickmod([a, b], \"0 1\")`.",
+        description: "The same as `pick`, but if you pick a number greater than the size of the list,\nit wraps around, rather than sticking at the maximum value.\nFor example, if you pick the fifth pattern of a list of three, you'll get the\nsecond one.\nCalled as a function, it takes the list first: `pickmod([a, b], \"0 1\")`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1773,7 +1773,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "pickmodF",
         synonyms: &[],
         summary: "The same as `pickF`, but if you pick a number greater than the size of the functions list, it wraps around, rather than sticking at the maximum value.",
-        description: "The same as `pickF`, but if you pick a number greater than the size of the functions list,\nit wraps around, rather than sticking at the maximum value.\nCalled as a function, it takes the pattern last, as on strudel.cc: `pickmodF(\"<0 1>\", [rev, fast(2)], s(\"bd sd\"))`.",
+        description: "The same as `pickF`, but if you pick a number greater than the size of the functions list,\nit wraps around, rather than sticking at the maximum value.\nCalled as a function, it takes the pattern last: `pickmodF(\"<0 1>\", [rev, fast(2)], s(\"bd sd\"))`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1801,7 +1801,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "pickmodOut",
         synonyms: &[],
         summary: "The same as `pickOut`, but if you pick a number greater than the size of the list, it wraps around, rather than sticking at the maximum value.",
-        description: "The same as `pickOut`, but if you pick a number greater than the size of the list,\nit wraps around, rather than sticking at the maximum value.\nCalled as a function, it takes the list first, as on strudel.cc: `pickmodOut([a, b], \"0 1\")`.",
+        description: "The same as `pickOut`, but if you pick a number greater than the size of the list,\nit wraps around, rather than sticking at the maximum value.\nCalled as a function, it takes the list first: `pickmodOut([a, b], \"0 1\")`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1824,7 +1824,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "pickmodReset",
         synonyms: &[],
         summary: "The same as `pickReset`, but if you pick a number greater than the size of the list, it wraps around, rather than sticking at the maximum value.",
-        description: "The same as `pickReset`, but if you pick a number greater than the size of the list,\nit wraps around, rather than sticking at the maximum value.\nCalled as a function, it takes the list first, as on strudel.cc: `pickmodReset([a, b], \"0 1\")`.",
+        description: "The same as `pickReset`, but if you pick a number greater than the size of the list,\nit wraps around, rather than sticking at the maximum value.\nCalled as a function, it takes the list first: `pickmodReset([a, b], \"0 1\")`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1847,7 +1847,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "pickmodRestart",
         synonyms: &[],
         summary: "The same as `pickRestart`, but if you pick a number greater than the size of the list, it wraps around, rather than sticking at the maximum value.",
-        description: "The same as `pickRestart`, but if you pick a number greater than the size of the list,\nit wraps around, rather than sticking at the maximum value.\nCalled as a function, it takes the list first, as on strudel.cc: `pickmodRestart([a, b], \"0 1\")`.",
+        description: "The same as `pickRestart`, but if you pick a number greater than the size of the list,\nit wraps around, rather than sticking at the maximum value.\nCalled as a function, it takes the list first: `pickmodRestart([a, b], \"0 1\")`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1872,7 +1872,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "pickOut",
         synonyms: &[],
         summary: "Similar to `pick`, but it applies an outerJoin instead of an innerJoin.",
-        description: "Similar to `pick`, but it applies an outerJoin instead of an innerJoin.\nCalled as a function, it takes the list first, as on strudel.cc: `pickOut([a, b], \"0 1\")`.",
+        description: "Similar to `pick`, but it applies an outerJoin instead of an innerJoin.\nCalled as a function, it takes the list first: `pickOut([a, b], \"0 1\")`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1895,7 +1895,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "pickReset",
         synonyms: &[],
         summary: "Similar to `pick`, but the choosen pattern is reset when its index is triggered.",
-        description: "Similar to `pick`, but the choosen pattern is reset when its index is triggered.\nCalled as a function, it takes the list first, as on strudel.cc: `pickReset([a, b], \"0 1\")`.",
+        description: "Similar to `pick`, but the choosen pattern is reset when its index is triggered.\nCalled as a function, it takes the list first: `pickReset([a, b], \"0 1\")`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -1918,7 +1918,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "pickRestart",
         synonyms: &[],
         summary: "Similar to `pick`, but the choosen pattern is restarted when its index is triggered.",
-        description: "Similar to `pick`, but the choosen pattern is restarted when its index is triggered.\nCalled as a function, it takes the list first, as on strudel.cc: `pickRestart([a, b], \"0 1\")`.",
+        description: "Similar to `pick`, but the choosen pattern is restarted when its index is triggered.\nCalled as a function, it takes the list first: `pickRestart([a, b], \"0 1\")`.",
         params: &[
             ReferenceParam {
                 name: "pat",
@@ -2025,12 +2025,17 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "`pattern.print()` writes one line for each event when the event sounds. The label gives the position of the call among the `print()` calls of the score:\n\n    [print(line:1)] 0.25    : s:sd\n\nThe time is the begin of the event, in cycles. The options set how the time shows.\n\nThe line shows the event as it is at the `print()` call, so call it last in the chain. Each event keeps one line: a later `print()` or `log()` on the same events replaces it.",
         params: &[
             ReferenceParam {
-                name: "round",
+                name: "options",
+                r#type: "Object",
+                description: "an object with the keys below, as { round: 2 }",
+            },
+            ReferenceParam {
+                name: "options.round",
                 r#type: "number",
                 description: "decimal digits for the event time. defaults to 4. `0` shows only the cycle",
             },
             ReferenceParam {
-                name: "padding",
+                name: "options.padding",
                 r#type: "number",
                 description: "integer digits reserved for the cycle, so it stays aligned once cycles reach 10 or 100. defaults to 3",
             },
@@ -2179,7 +2184,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "removeUndefineds",
         synonyms: &[],
         summary: "Returns an array without its undefined values.",
-        description: "Takes an array and returns it without its undefined values, as strudel does, for example removeUndefineds([s(\"bd\"), undefined]).",
+        description: "Takes an array and returns it without its undefined values, for example removeUndefineds([s(\"bd\"), undefined]).",
         params: &[],
         examples: &[],
         tags: &["internals"],

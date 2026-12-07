@@ -2129,6 +2129,7 @@ mod tests {
             let (mut app, _scene) = plain_app(directory.path(), "// one\n");
             app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
             app.sync_editor_keybindings();
+            app.ui_settings.vim_clipboard = true;
             app.focus = Focus::Editor;
             app.clipboard
                 .set_text("// two\n".into())
@@ -2224,9 +2225,10 @@ mod tests {
             );
         }
 
-        /// A newer copy from another surface is put by Vim's rules: after
-        /// the caret, a copied line below the current one, and over a
-        /// Visual selection, which ends Visual. V keeps the line break.
+        /// With the Vim system clipboard on, a newer copy from another
+        /// surface is put by Vim's rules: after the caret, a copied line
+        /// below the current one, and over a Visual selection, which ends
+        /// Visual. V keeps the line break.
         #[test]
         fn vim_p_puts_a_newer_copy_by_vim_rules() {
             let directory = tempfile::tempdir().expect("temp dir");
@@ -2235,6 +2237,7 @@ mod tests {
                 crate::editor::Editor::new("one two\nthree\n").expect("editor");
             app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
             app.sync_editor_keybindings();
+            app.ui_settings.vim_clipboard = true;
             app.focus = Focus::Editor;
             let copy = |app: &mut App, text: &str| {
                 app.clipboard.set_text(text.into()).expect("newer copy");

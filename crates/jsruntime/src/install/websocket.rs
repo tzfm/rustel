@@ -72,7 +72,11 @@ pub(super) fn install<'js>(
                     "websocket() URL exceeds 2048 bytes",
                 ));
             }
-            if trimmed.len() < 5 || !trimmed[..5].eq_ignore_ascii_case("ws://") {
+            if !trimmed
+                .as_bytes()
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"ws://"))
+            {
                 return Err(throw_type_error(
                     &ctx,
                     "websocket() supports ws:// URLs only",
@@ -113,4 +117,22 @@ pub(super) fn install<'js>(
         .set("websocket", func)
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::JsRuntime;
+
+    #[test]
+    fn non_ascii_urls_splitting_byte_five_return_type_error_without_panicking() {
+        let rt = JsRuntime::new().expect("js runtime");
+        let opts = rustel_transpiler::TranspileOptions::default();
+        for src in [r#"websocket("aaaaé")"#, r#"websocket("ééé")"#] {
+            let err = rt
+                .evaluate_score(src, &opts)
+                .expect_err("non-ws url must fail");
+            assert!(err.contains("ws://"), "unexpected error for {src}: {err}");
+            rt.raise_caught_native_panic();
+        }
+    }
 }

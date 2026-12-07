@@ -14,7 +14,20 @@ impl Session {
                 .map_err(RuntimeError::Message)?;
             library.set_direct_diagnostic_logging(self.direct_diagnostic_logging);
             library.set_render_rate(self.config.sample_rate);
+            let set_read = self
+                .config
+                .set_folder
+                .as_deref()
+                .map(|folder| library.adopt_set_folder(folder));
             self.samples = Some(std::sync::Arc::new(library));
+            if let Some(Err(error)) = set_read {
+                let message = format!("this set's folder was not read for samples: {error}");
+                self.report_diagnostic(
+                    "set-samples",
+                    message.clone(),
+                    serde_json::json!({ "set_samples": { "status": "unread", "message": message } }),
+                );
+            }
             self.sync_sample_duration_lookup();
             self.sync_soundfont_loader();
         }
@@ -397,6 +410,16 @@ impl Session {
                 };
                 lib.load_custom_soundfont(url, &access)
             })));
+    }
+
+    /// Start the default sample library that waits for its first use before
+    /// a score that asks `getDuration` or `getDur` runs, as its first sound
+    /// would after it, so each command reads the same durations. Without a
+    /// library the lookup knows only the bundled `bd`.
+    pub(super) fn ensure_sample_library_for_durations(&mut self, source: &str) {
+        if self.default_samples_on_demand && self.samples.is_none() && source.contains("getDur") {
+            self.start_default_samples_on_demand();
+        }
     }
 
     /// Lazily attach an empty sample library when a score calls

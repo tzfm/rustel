@@ -1133,18 +1133,20 @@ fn fetch_score_source_cached<T>(
 ) -> Result<T, String> {
     let publication = PublicationGate::new();
     let budget = sample_fetch::FetchBudget::for_one_fetch();
-    fetch_score_source_cached_with_budget(
-        cache,
-        url,
-        access,
-        kind,
-        limit,
-        CacheFetchScope {
-            budget: &budget,
-            publication: &publication,
-        },
-        validate,
-    )
+    let scope = CacheFetchScope {
+        budget: &budget,
+        publication: &publication,
+    };
+    // The test servers listen on loopback and stand in for remote sources,
+    // so a remote grant goes through the store here.
+    match access {
+        ScoreFetchAccess::Remote { .. } => {
+            fetch_score_source_stored(cache, url, access, kind, limit, scope, validate)
+        }
+        _ => {
+            fetch_score_source_cached_with_budget(cache, url, access, kind, limit, scope, validate)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1207,7 +1209,10 @@ mod tests {
 
         /// Answer one request per body, in order, each with a 200, at a url ending
         /// in `name` that no earlier process can have cached.
-        fn serve(name: &str, bodies: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<()>) {
+        pub(super) fn serve(
+            name: &str,
+            bodies: Vec<Vec<u8>>,
+        ) -> (String, std::thread::JoinHandle<()>) {
             let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
             let unique = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2518,6 +2523,43 @@ mod tests {
                 b"seeded bytes",
             );
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A server on this machine serves a folder that can change, so each
+        /// read asks it again and nothing is stored.
+        #[test]
+        fn a_loopback_server_is_asked_again_and_never_stored() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let cache = ScoreCache::new(dir.path().to_path_buf());
+            let (url, server) = super::host_cache_eviction_tests::serve(
+                "strudel.json",
+                vec![b"old".to_vec(), b"new".to_vec()],
+            );
+            let origin = url.split('/').take(3).collect::<Vec<_>>().join("/");
+            let access = ScoreFetchAccess::Remote {
+                sources: [SourceRule::parse(&origin).expect("a test source")].into(),
+            };
+            let publication = PublicationGate::new();
+            let read = || {
+                let budget = sample_fetch::FetchBudget::for_one_fetch();
+                let scope = CacheFetchScope {
+                    budget: &budget,
+                    publication: &publication,
+                };
+                fetch_score_source_cached_with_budget(
+                    &cache,
+                    &url,
+                    &access,
+                    ScoreCacheKind::Manifest,
+                    1024,
+                    scope,
+                    |bytes| Ok(bytes.to_vec()),
+                )
+            };
+            assert_eq!(read().expect("first read"), b"old");
+            assert_eq!(read().expect("second read"), b"new");
+            server.join().expect("server");
+            assert!(!cache.path(&url, ScoreCacheKind::Manifest).exists());
         }
 
         /// A miss fetches once and writes, so the NEXT run needs no server. Both

@@ -801,7 +801,7 @@ mod tests {
                 cps: None,
                 value: ValueJson::Raw(serde_json::json!({"note": note, "s": "tri"})),
                 value_show: String::new(),
-                non_finite_pitch: None,
+                non_finite_control: None,
                 ui_visuals: 0,
                 log_line: None,
                 suppress_local_audio: false,

@@ -920,6 +920,8 @@ struct App {
     /// `Box<dyn Clipboard>` so a harness can keep copies in memory; the
     /// product always constructs a `PlatformClipboard` here.
     clipboard: Box<dyn Clipboard>,
+    /// Vim's register, shared by every scene.
+    vim_register: vim::VimRegister,
     worker: StudioWorker,
     save_worker: SaveWorker,
     visual: VisualState,
@@ -1401,6 +1403,9 @@ struct App {
     /// It waits for the engine to hold the permission, so the re-run cannot
     /// be refused by the state it is running to use.
     refused_update_owed: bool,
+    /// The request id that was next when the last permit came. A refusal
+    /// of an update sent before it can be the state before the permit.
+    permit_request: u64,
     /// The text whose owed re-run has asked for its maps again and waits
     /// for the engine to take those look-ups. A check before that finds a
     /// map neither loaded nor on its way, and refuses the update again.
@@ -1813,6 +1818,7 @@ impl App {
             theme_visual: ThemeVisualEngine::default(),
             scenes,
             clipboard,
+            vim_register: vim::VimRegister::default(),
             worker,
             save_worker,
             visual,
@@ -2018,6 +2024,7 @@ impl App {
             sample_grants_owed: false,
             sample_grants_sent_at: None,
             refused_update_owed: false,
+            permit_request: 0,
             refused_update_awaits_look_ups: None,
             evaluation_alerts: HashMap::new(),
             lint_status: None,
@@ -2320,8 +2327,12 @@ impl App {
         } else {
             format!("no desktop to open it here - {name}")
         };
-        self.log
-            .push(LogLevel::Warn, "reveal", format!("{text}: {why}"));
+        let line = if copied {
+            format!("{why} - copied {text} to the clipboard")
+        } else {
+            format!("{why} - {text}")
+        };
+        self.log.push(LogLevel::Warn, "reveal", line);
         self.dirty_frame = true;
     }
 

@@ -7131,13 +7131,35 @@ fn flat_range(src: &str, offset: usize) -> Option<Pattern> {
     if b_end != limit {
         return None;
     }
-    let start_f = js_atom_number(&src[start..a_end])
-        .and_then(Fraction::from_f64)?
-        .to_f64();
-    let end_f = js_atom_number(&src[b_start..b_end])
-        .and_then(Fraction::from_f64)?
-        .to_f64();
-    checked_range_count(start_f, end_f).ok()?;
+    let a_str = &src[start..a_end];
+    let b_str = &src[b_start..b_end];
+    if let (Ok(a), Ok(b)) = (a_str.parse::<i32>(), b_str.parse::<i32>())
+        && !(a == 0 && bytes[start] == b'-')
+        && !(b == 0 && bytes[b_start] == b'-')
+    {
+        let count = u64::from(a.abs_diff(b)) + 1;
+        if count > MAX_MINI_RANGE as u64 {
+            return None;
+        }
+        let count_u32 = u32::try_from(count).ok()?;
+        let spans = [
+            leaf_place(
+                src,
+                offset,
+                &Span {
+                    start: b_start,
+                    end: b_end,
+                },
+            ),
+            leaf_place(src, offset, &Span { start, end: a_end }),
+        ];
+        return Some(
+            rustel_core::int_range_at(a, count_u32, a > b, &spans).with_steps(Some(Fraction::ONE)),
+        );
+    }
+    let start_f = js_atom_number(a_str).and_then(Fraction::from_f64)?.to_f64();
+    let end_f = js_atom_number(b_str).and_then(Fraction::from_f64)?.to_f64();
+    let count = checked_range_count(start_f, end_f).ok()?;
     let spans = [
         leaf_place(
             src,
@@ -7154,7 +7176,6 @@ fn flat_range(src: &str, offset: usize) -> Option<Pattern> {
         && (!start_f.is_sign_negative() || start_f != 0.0)
         && start_f >= f64::from(i32::MIN)
         && start_f <= f64::from(i32::MAX)
-        && let Ok(count) = checked_range_count(start_f, end_f)
         && let Ok(count_u32) = u32::try_from(count)
     {
         return Some(

@@ -144,29 +144,10 @@ fn dispatch_builtin(app: &mut App, key: KeyEvent) -> Result<bool, RuntimeError> 
     let mut key = crate::vim_config::canonical_key(key);
     key.kind = kind;
     let pending = app.editor().vim_has_pending_command();
-    // Vim p puts what was copied last. The clipboard answers the key, and
-    // a yank or delete writes the register there, so a copied score and a
-    // yanked line take the same road.
-    let syncs_put_clipboard = !pending
-        && key.kind == KeyEventKind::Press
-        && key.modifiers.is_empty()
-        && ((matches!(key.code, KeyCode::Char('p' | 'P')) && app.editor().vim_accepts_put())
-            || (key.code == KeyCode::Char('.')
-                && app.editor().vim_is_normal()
-                && app.editor().vim_last_change_is_put()));
-    if syncs_put_clipboard {
-        let register = app.editor().vim_register().map(str::to_owned);
-        let clipboard = app
-            .clipboard
-            .get_text()
-            .ok()
-            .filter(|text| !text.is_empty());
-        // A copy from another surface is newer than the register, so it
-        // becomes the register. Vim's own put then keeps its linewise and
-        // visual rules for it.
-        if let Some(text) = clipboard.filter(|text| register.as_deref() != Some(text.as_str())) {
-            app.editor_mut().set_vim_register(text);
-        }
+    // A put reads the register every scene shares. Vim's own put then keeps
+    // its linewise and Visual rules for it.
+    if app.editor().vim_key_puts(&key) {
+        super::register::load_for_put(app);
     }
     let register_writes = app.editor().vim_register_writes();
     let before = app.editor().revision();
@@ -218,13 +199,10 @@ fn dispatch_builtin(app: &mut App, key: KeyEvent) -> Result<bool, RuntimeError> 
         return Ok(true);
     }
     if handled {
-        // A yank or delete fills the register. Keep the clipboard in step,
-        // so p pastes the newest copy from any surface, even when the same
-        // text was yanked before.
-        if app.editor().vim_register_writes() != register_writes
-            && let Some(text) = app.editor().vim_register().map(str::to_owned)
-        {
-            let _ = app.clipboard.set_text(text);
+        // A yank or delete fills the register. It is the newest copy, even
+        // when the same text was yanked before.
+        if app.editor().vim_register_writes() != register_writes {
+            super::register::keep_yank(app);
         }
         if app.editor().revision() != before || app.editor().vim_needs_escape() {
             app.focus = Focus::Editor;
@@ -467,8 +445,30 @@ mod tests {
         }
     }
 
-    /// A yank is the newest copy even when the register already holds the
-    /// same text: a copy made elsewhere in between must not win the put.
+    /// A yank stays out of the system clipboard, and it puts in another
+    /// scene by its own rules: `y2$` is characterwise though it ends in a
+    /// line break.
+    #[test]
+    fn a_yank_keeps_the_clipboard_and_puts_in_any_scene() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut app = vim_app(directory.path(), "abc\n\nxyz\n", "");
+        app.clipboard
+            .set_text("from another app".into())
+            .expect("a copy elsewhere");
+        typed(&mut app, "y2$");
+        assert_eq!(
+            app.clipboard.get_text().expect("clipboard"),
+            "from another app"
+        );
+        app.new_scene(true);
+        app.focus = Focus::Editor;
+        typed(&mut app, "2p");
+        assert_eq!(app.editor().source(), "aabc\nabc\nbc\n\nxyz\n");
+    }
+
+    /// With the system clipboard shared, a yank is the newest copy even
+    /// when the register already holds the same text: a copy made elsewhere
+    /// in between must not win the put.
     #[test]
     fn the_same_yank_again_is_the_newest_copy() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -479,6 +479,7 @@ y
 ",
             "",
         );
+        app.ui_settings.vim_clipboard = true;
         typed(&mut app, "yy");
         assert_eq!(app.clipboard.get_text().expect("yank"), "x\n");
         app.clipboard
@@ -492,6 +493,11 @@ y
         );
         typed(&mut app, "p");
         assert_eq!(app.editor().source(), "x\nx\ny\n");
+
+        // Turned off, the register keeps the newest yank.
+        app.ui_settings.vim_clipboard = false;
+        typed(&mut app, "p");
+        assert_eq!(app.editor().source(), "x\nx\nx\ny\n");
     }
 
     #[test]

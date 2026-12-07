@@ -238,7 +238,7 @@ impl Session {
                     cps: None,
                     value: ValueJson::from_value(&hap.value),
                     value_show: String::new(),
-                    non_finite_pitch: None,
+                    non_finite_control: None,
                     ui_visuals: hap.ui_visuals_context(),
                     log_line: None,
                     suppress_local_audio: hap
@@ -295,6 +295,18 @@ impl Session {
     pub fn retime(&mut self, now: f64, cps: f64, cycle: f64) {
         self.scheduler.retime(now, cps, cycle);
         self.config.cps = self.scheduler.cps();
+    }
+
+    /// Play at the score's own tempo from `now` again, once no outside clock
+    /// leads: following one bends the tempo, and nothing else undoes the
+    /// bend. Gives what [`Self::requery_active_at`] gives, or `None` when the
+    /// tempo is the score's already.
+    pub fn return_to_score_tempo(&mut self, now: f64) -> Result<Option<(u64, u64)>, RuntimeError> {
+        if (self.cps() - self.score_cps).abs() <= f64::EPSILON {
+            return Ok(None);
+        }
+        self.retime(now, self.score_cps, self.cycle_at_time(now));
+        self.requery_active_at(now)
     }
 
     /// Let a pattern's `cps` control change the tempo, or not. An outside
@@ -956,7 +968,7 @@ impl Session {
                     cps: event.cps,
                     value: ValueJson::from_value(&event.value),
                     value_show: event.value_show.to_string(),
-                    non_finite_pitch: None,
+                    non_finite_control: None,
                     live_controls: event.live_controls,
                     ui_visuals: event.ui_visuals,
                     log_line: event.log_line.as_deref().map(str::to_owned),

@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 
 use crate::value::{OrderedMap, SharedStr, Value};
 
-const PINNED_REGISTRY: &str = include_str!("../assets/voicing-registry.json");
+const PINNED_REGISTRY: &str = include_str!(concat!(env!("OUT_DIR"), "/voicing-registry.min.json"));
 
 mod pinned_dicts {
     include!(concat!(env!("OUT_DIR"), "/voicing_dicts_table.rs"));

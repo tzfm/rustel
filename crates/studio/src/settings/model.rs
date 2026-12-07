@@ -508,6 +508,10 @@ pub(super) fn keybinds_footer_hint(
     if sheet.selected == LIST_NAVIGATION_ROW {
         return "j k h l as arrows · Left/Right or Enter: on/off · Del: on".to_owned();
     }
+    if sheet.selected == VIM_CLIPBOARD_ROW {
+        return "yanks and deletes fill the system clipboard · Left/Right or Enter: on/off · Del: off"
+            .to_owned();
+    }
     if sheet.selected == RESET_KEYBINDS_ROW {
         let profile = terminal_profile_label(settings, features);
         if sheet.confirm_reset_keybinds {

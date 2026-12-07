@@ -1864,6 +1864,9 @@ pub struct ThemePicker {
     pub hold_scroll: bool,
     /// Vim Command mode until `i` or `a` asks to type in the search.
     pub(crate) vim_insert: bool,
+    /// Why the theme under the cursor could not load. Enter keeps the theme
+    /// on screen and says this.
+    pub(crate) failed: Option<String>,
 }
 
 impl ThemePicker {
@@ -1884,6 +1887,7 @@ impl ThemePicker {
             scroll: std::cell::Cell::new(0),
             hold_scroll: false,
             vim_insert: false,
+            failed: None,
         }
     }
 
@@ -3222,6 +3226,7 @@ mod tests {
             scroll: std::cell::Cell::new(0),
             hold_scroll: false,
             vim_insert: false,
+            failed: None,
         };
         assert!(picker.on_randomize());
         let start = picker.randomize_seed;
@@ -3865,6 +3870,7 @@ mod confinement_tests {
             scroll: std::cell::Cell::new(0),
             hold_scroll: false,
             vim_insert: false,
+            failed: None,
         };
         let shown = 12;
         let margin = crate::scroll::margin(shown);

@@ -1438,6 +1438,17 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
     assert!(checked("s(\"abcde\")\n\n  .osc()").is_empty());
     assert!(checked("s(\"abcde\")\n  // to SuperDirt\n  .osc()").is_empty());
     assert_eq!(checked("s(\"abcde\") // .osc()").len(), 1);
+    // A helper may route what it is handed, past what this text shows.
+    assert!(checked("const ghost = p => p.osc()\n$: ghost(s(\"abcde\"))").is_empty());
+    assert_eq!(checked("$: stack(s(\"abcde\"))").len(), 1);
+    // Csound and a plugin instrument read `s` their own way, or not at all.
+    assert!(checked("note(\"c3\").csound(\"Meta\").s(\"pad\")").is_empty());
+    assert!(checked("note(\"c3\").s(\"abcde\").vsti(\"dexed\")").is_empty());
+    // A sibling in a stack keeps its own sounds.
+    assert_eq!(
+        checked("stack(s(\"abcde\"), note(\"c3\").vsti(\"dexed\"))").len(),
+        1
+    );
 
     // A bank control is a pattern: its machines alternate across the
     // haps, so a sound one machine lacks is refused on that machine's
@@ -2270,8 +2281,16 @@ fn live_sound_names_read_only_what_plays() {
                  _$: note(\"c\").vsti(\"muted synth\")\n\
                  $: note(\"c\").vsti('serum 2').vst(name).vst(\"\")\n\
                  $: s(\"hh\").vst(\"ott\")";
-    let plugin = |name: &str, instrument, preset: Option<&str>| NamedPlugin {
+    // `nth` counts the earlier calls with the same name.
+    let plugin = |name: &str, nth: usize, instrument, preset: Option<&str>| NamedPlugin {
         name: name.to_owned(),
+        name_at: {
+            let (at, _) = score
+                .match_indices(name)
+                .nth(nth)
+                .expect("the name in the score");
+            at..at + name.len()
+        },
         instrument,
         preset: preset.map(str::to_owned),
         preset_at: preset.map(|word| {
@@ -2285,9 +2304,9 @@ fn live_sound_names_read_only_what_plays() {
     assert_eq!(
         found,
         [
-            plugin("ott", false, Some("Loud")),
-            plugin("serum 2", true, None),
-            plugin("ott", false, None),
+            plugin("ott", 0, false, Some("Loud")),
+            plugin("serum 2", 0, true, None),
+            plugin("ott", 1, false, None),
         ]
     );
     // The keys of the object, each at its place in the text. A key in
@@ -2322,6 +2341,18 @@ fn live_sound_names_read_only_what_plays() {
     assert!(words("s(\"bd\").vst('a').fm({ depth: 1 })").is_empty());
     // The first line of a call in a comment leaves a text with no call.
     assert!(live_plugins("// $: s(\"bd\").vst(\n  \"ott\", { depth: 1 })").is_empty());
+    // A name or a preset the code builds is no name of the text.
+    for score in [
+        "s(\"bd\").vsti(\"serum\" + \" 2\")",
+        "s(\"bd\").vst(`${name}`)",
+        "s(\"bd\").vst(\"x_ott\".slice(2))",
+    ] {
+        assert!(live_plugins(score).is_empty(), "{score}");
+    }
+    assert_eq!(
+        found_preset_at("s(\"bd\").vst(\"ott\", { preset: \"a\" + b })", "ott"),
+        None
+    );
 }
 
 /// The text the place of the preset of the first call of `plugin` holds.

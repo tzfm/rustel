@@ -11,7 +11,36 @@ fn main() {
     let out = Path::new(&out_dir);
 
     emit_voicing_dicts(manifest, out);
+    emit_voicing_registry(manifest, out);
     emit_scale_index(manifest, out);
+}
+
+fn emit_voicing_registry(manifest: &Path, out: &Path) {
+    let path = manifest.join("assets/voicing-registry.json");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let src = fs::read(&path).expect("read assets/voicing-registry.json");
+    let mut minified = Vec::with_capacity(src.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for &b in &src {
+        if in_string {
+            minified.push(b);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+        } else if b == b'"' {
+            in_string = true;
+            minified.push(b);
+        } else if !matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            minified.push(b);
+        }
+    }
+    fs::write(out.join("voicing-registry.min.json"), minified)
+        .expect("write voicing-registry.min.json");
 }
 
 fn emit_voicing_dicts(manifest: &Path, out: &Path) {

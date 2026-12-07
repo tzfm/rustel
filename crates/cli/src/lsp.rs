@@ -92,9 +92,13 @@ pub(crate) fn serve<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
 ) -> Result<(), RuntimeError> {
+    serve_dyn(&mut reader, &mut writer)
+}
+
+fn serve_dyn(reader: &mut dyn BufRead, writer: &mut dyn Write) -> Result<(), RuntimeError> {
     let mut server = LspServer::new();
-    while let Some(message) = read_message(&mut reader)? {
-        match server.handle_message(&message, &mut writer)? {
+    while let Some(message) = read_message(reader)? {
+        match server.handle_message(&message, writer)? {
             LoopAction::Continue => {}
             LoopAction::Exit { clean: true } => return Ok(()),
             LoopAction::Exit { clean: false } => {
@@ -124,10 +128,10 @@ impl LspServer {
         }
     }
 
-    fn handle_message<W: Write>(
+    fn handle_message(
         &mut self,
         message: &Value,
-        writer: &mut W,
+        writer: &mut dyn Write,
     ) -> Result<LoopAction, RuntimeError> {
         let id = message.get("id");
         let method = message.get("method").and_then(Value::as_str);
@@ -1229,7 +1233,7 @@ fn offset_to_utf16_position(text: &str, offset: usize) -> (u32, u32) {
     (line, character)
 }
 
-fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<Value>, RuntimeError> {
+fn read_message(reader: &mut dyn BufRead) -> Result<Option<Value>, RuntimeError> {
     let mut content_length: Option<usize> = None;
     let mut headers = 0usize;
     let mut line = String::new();
@@ -1282,7 +1286,7 @@ fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<Value>, RuntimeErro
     Ok(Some(value))
 }
 
-fn read_bounded_line<R: BufRead>(reader: &mut R, line: &mut String) -> Result<usize, RuntimeError> {
+fn read_bounded_line(reader: &mut dyn BufRead, line: &mut String) -> Result<usize, RuntimeError> {
     let mut bytes = Vec::new();
     let mut total = 0usize;
     loop {
@@ -1318,8 +1322,8 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, line: &mut String) -> Result<us
     Ok(total)
 }
 
-fn publish_diagnostics<W: Write>(
-    writer: &mut W,
+fn publish_diagnostics(
+    writer: &mut dyn Write,
     uri: &str,
     diagnostics: Vec<Value>,
 ) -> Result<(), RuntimeError> {
@@ -1336,7 +1340,7 @@ fn publish_diagnostics<W: Write>(
     )
 }
 
-fn write_result<W: Write>(writer: &mut W, id: &Value, result: Value) -> Result<(), RuntimeError> {
+fn write_result(writer: &mut dyn Write, id: &Value, result: Value) -> Result<(), RuntimeError> {
     write_message(
         writer,
         &json!({
@@ -1347,8 +1351,8 @@ fn write_result<W: Write>(writer: &mut W, id: &Value, result: Value) -> Result<(
     )
 }
 
-fn write_error<W: Write>(
-    writer: &mut W,
+fn write_error(
+    writer: &mut dyn Write,
     id: &Value,
     code: i64,
     message: &str,
@@ -1366,7 +1370,7 @@ fn write_error<W: Write>(
     )
 }
 
-fn write_message<W: Write>(writer: &mut W, payload: &Value) -> Result<(), RuntimeError> {
+fn write_message(writer: &mut dyn Write, payload: &Value) -> Result<(), RuntimeError> {
     let body =
         serde_json::to_vec(payload).map_err(|error| RuntimeError::Message(error.to_string()))?;
     write!(writer, "Content-Length: {}\r\n\r\n", body.len())?;
