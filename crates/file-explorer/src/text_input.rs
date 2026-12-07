@@ -301,24 +301,31 @@ impl TextInput {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let super_key = key.modifiers.contains(KeyModifiers::SUPER);
+        // Windows and legacy terminals encode European AltGr (`@`, `\`, `[`, `]`, `~`)
+        // as `CONTROL | ALT`; allow those printable characters to type normally.
+        let altgr = ctrl && alt;
         match key.code {
-            KeyCode::Char('a') if ctrl && !alt => {
-                self.select_all();
-                true
-            }
-            KeyCode::Char('w') if ctrl && !alt => {
-                self.delete_word_backward();
-                true
-            }
-            KeyCode::Char('u') if ctrl && !alt => {
-                self.kill_to_start();
-                true
-            }
-            KeyCode::Char('k') if ctrl && !alt => {
-                self.kill_to_end();
-                true
-            }
-            KeyCode::Backspace if ctrl || alt => {
+            KeyCode::Char(c) if ctrl && !alt && !super_key => match c.to_ascii_lowercase() {
+                'a' => {
+                    self.select_all();
+                    true
+                }
+                'w' => {
+                    self.delete_word_backward();
+                    true
+                }
+                'u' => {
+                    self.kill_to_start();
+                    true
+                }
+                'k' => {
+                    self.kill_to_end();
+                    true
+                }
+                _ => false,
+            },
+            KeyCode::Backspace if (ctrl || alt) && !altgr => {
                 self.delete_word_backward();
                 true
             }
@@ -330,11 +337,11 @@ impl TextInput {
                 self.delete();
                 true
             }
-            KeyCode::Left if ctrl => {
+            KeyCode::Left if ctrl && !alt => {
                 self.move_word_left(shift);
                 true
             }
-            KeyCode::Right if ctrl => {
+            KeyCode::Right if ctrl && !alt => {
                 self.move_word_right(shift);
                 true
             }
@@ -354,7 +361,7 @@ impl TextInput {
                 self.move_end(shift);
                 true
             }
-            KeyCode::Char(ch) if !ctrl && !alt && !key.modifiers.contains(KeyModifiers::SUPER) => {
+            KeyCode::Char(ch) if ((!ctrl && !alt) || altgr) && !super_key => {
                 self.insert_char(ch);
                 true
             }

@@ -753,6 +753,7 @@ fn language_short_badge(lang: Language) -> &'static str {
         Language::Tidal => "TDL",
         Language::Mondo => "MND",
         Language::Mini => "MIN",
+        #[cfg(feature = "supercollider")]
         Language::SuperCollider => "SCD",
     }
 }
@@ -763,6 +764,7 @@ fn language_display_name(lang: Language) -> &'static str {
         Language::Tidal => "TIDAL",
         Language::Mondo => "MONDO",
         Language::Mini => "MINI",
+        #[cfg(feature = "supercollider")]
         Language::SuperCollider => "SUPERCOLLIDER",
     }
 }
@@ -1138,7 +1140,7 @@ impl PreviewProvider for AudioSamplePreviewProvider {
         }
 
         let waveform = if ext == "WAV" {
-            extract_wav_waveform(ctx.path, 48)
+            extract_wav_waveform(ctx.path, 48, ctx.cancelled)
         } else {
             None
         };
@@ -1289,7 +1291,7 @@ impl PreviewProvider for SampleFolderPreviewProvider {
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
             })
-            .and_then(|p| extract_wav_waveform(p, 48));
+            .and_then(|p| extract_wav_waveform(p, 48, ctx.cancelled));
         let audio_action = active_path
             .filter(|p| is_sample_audio(p))
             .map(|p| PreviewAudioAction {
@@ -1585,7 +1587,13 @@ impl PreviewProvider for StrudelExportPreviewProvider {
     }
 
     fn load(&self, ctx: &PreviewContext<'_>) -> Option<PreviewDocument> {
-        let (text, truncated) = read_bounded_utf8(ctx.path, ctx.max_bytes.max(256 * 1024))?;
+        if ctx.is_cancelled() {
+            return None;
+        }
+        let (text, truncated) = read_bounded_utf8(ctx.path, ctx.max_bytes)?;
+        if ctx.is_cancelled() {
+            return None;
+        }
         let value: serde_json::Value = serde_json::from_str(&text).ok()?;
         let object = value.as_object()?;
 
@@ -1669,14 +1677,28 @@ impl PreviewProvider for StrudelExportPreviewProvider {
 // Bounded WAV peak waveform extraction (no full-file decode)
 // ---------------------------------------------------------------------------
 
+const KSDATAFORMAT_SUBTYPE_PCM: [u8; 16] = [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+];
+const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: [u8; 16] = [
+    0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+];
+
 /// Extract a normalized peak waveform envelope (`buckets` points in `0.0..=1.0`)
 /// directly from a WAV `data` chunk using bounded reads (at most 512 KiB of
 /// sample windows regardless of file length).
-fn extract_wav_waveform(path: &Path, buckets: usize) -> Option<WaveformPreview> {
-    if buckets == 0 {
+fn extract_wav_waveform(
+    path: &Path,
+    buckets: usize,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Option<WaveformPreview> {
+    use std::sync::atomic::Ordering;
+
+    if buckets == 0 || cancelled.load(Ordering::Relaxed) {
         return None;
     }
     let mut file = File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
     let mut header = [0u8; 12];
     file.read_exact(&mut header).ok()?;
     if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
@@ -1691,6 +1713,9 @@ fn extract_wav_waveform(path: &Path, buckets: usize) -> Option<WaveformPreview> 
 
     let mut pos = 12u64;
     for _ in 0..32 {
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
         file.seek(SeekFrom::Start(pos)).ok()?;
         let mut chunk_hdr = [0u8; 8];
         if file.read_exact(&mut chunk_hdr).is_err() {
@@ -1704,52 +1729,82 @@ fn extract_wav_waveform(path: &Path, buckets: usize) -> Option<WaveformPreview> 
             chunk_hdr[7],
         ]));
         if id == b"fmt " && size >= 16 {
-            let mut fmt = [0u8; 16];
-            file.read_exact(&mut fmt).ok()?;
-            audio_format = u16::from_le_bytes([fmt[0], fmt[1]]);
+            let read_len = (size as usize).min(40);
+            let mut fmt = [0u8; 40];
+            file.read_exact(&mut fmt[..read_len]).ok()?;
+            let raw_format = u16::from_le_bytes([fmt[0], fmt[1]]);
             channels = u16::from_le_bytes([fmt[2], fmt[3]]);
             bits_per_sample = u16::from_le_bytes([fmt[14], fmt[15]]);
+            audio_format = if raw_format == 0xFFFE {
+                if read_len >= 40 {
+                    let sub = &fmt[24..40];
+                    if sub == KSDATAFORMAT_SUBTYPE_PCM {
+                        1
+                    } else if sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT {
+                        3
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
+            } else {
+                raw_format
+            };
         } else if id == b"data" {
             data_offset = Some(pos + 8);
             data_size = size;
             break;
         }
-        let step = size + (size & 1);
+        let step = size.checked_add(size & 1)?;
         pos = pos.checked_add(8)?.checked_add(step)?;
     }
 
     let data_offset = data_offset?;
-    if channels == 0 || data_size == 0 {
+    let clamped_size = data_size.min(file_len.saturating_sub(data_offset));
+    if channels == 0
+        || clamped_size == 0
+        || bits_per_sample == 0
+        || !bits_per_sample.is_multiple_of(8)
+    {
         return None;
     }
     let bytes_per_sample = usize::from(bits_per_sample / 8);
-    if !matches!(
-        (audio_format, bytes_per_sample),
-        (1, 1..=4) | (3, 4) | (0xFFFE, 2..=4)
-    ) {
+    if !matches!((audio_format, bytes_per_sample), (1, 1..=4) | (3, 4)) {
         return None;
     }
-    let frame_bytes = bytes_per_sample.checked_mul(usize::from(channels))?;
-    let total_frames = (data_size as usize) / frame_bytes;
+    let frame_bytes = u64::try_from(bytes_per_sample.checked_mul(usize::from(channels))?).ok()?;
+    let total_frames = clamped_size / frame_bytes;
     if total_frames == 0 {
         return None;
     }
 
-    let frames_per_bucket = (total_frames / buckets).max(1);
-    let max_window_frames = 256usize.min(frames_per_bucket);
-    let window_bytes = max_window_frames.saturating_mul(frame_bytes).min(8192);
-    let mut buf = vec![0u8; window_bytes];
+    let buckets_u64 = buckets as u64;
+    let frames_per_bucket = (total_frames / buckets_u64).max(1);
+    let max_window_frames = 256u64.min(frames_per_bucket);
+    let window_bytes = max_window_frames.saturating_mul(frame_bytes).min(8192) as usize;
+    let mut buf = vec![0u8; window_bytes.max(bytes_per_sample)];
     let mut peaks = Vec::with_capacity(buckets);
     let mut global_peak = 0.0_f32;
 
     for b in 0..buckets {
-        let start_frame = (b * total_frames) / buckets;
-        let byte_pos = data_offset.saturating_add((start_frame * frame_bytes) as u64);
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let start_frame = ((b as u64).saturating_mul(total_frames)) / buckets_u64;
+        let rel_offset = start_frame.saturating_mul(frame_bytes);
+        if rel_offset >= clamped_size {
+            peaks.push(0.0);
+            continue;
+        }
+        let remaining = (clamped_size - rel_offset) as usize;
+        let to_read = buf.len().min(remaining);
+        let byte_pos = data_offset.saturating_add(rel_offset);
         if file.seek(SeekFrom::Start(byte_pos)).is_err() {
             peaks.push(0.0);
             continue;
         }
-        let Ok(n) = file.read(&mut buf) else {
+        let Ok(n) = file.read(&mut buf[..to_read]) else {
             peaks.push(0.0);
             continue;
         };
@@ -1778,13 +1833,13 @@ fn extract_wav_waveform(path: &Path, buckets: usize) -> Option<WaveformPreview> 
 fn decode_wav_sample(audio_format: u16, bytes: &[u8]) -> f32 {
     match (audio_format, bytes.len()) {
         (1, 1) => (f32::from(bytes[0]) - 128.0) / 128.0,
-        (1 | 0xFFFE, 2) => f32::from(i16::from_le_bytes([bytes[0], bytes[1]])) / 32_768.0,
-        (1 | 0xFFFE, 3) => {
+        (1, 2) => f32::from(i16::from_le_bytes([bytes[0], bytes[1]])) / 32_768.0,
+        (1, 3) => {
             let sign = if bytes[2] & 0x80 != 0 { 0xFF } else { 0x00 };
             let val = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], sign]);
             val as f32 / 8_388_608.0
         }
-        (1 | 0xFFFE, 4) => {
+        (1, 4) => {
             let val = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             val as f32 / 2_147_483_648.0
         }

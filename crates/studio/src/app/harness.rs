@@ -351,6 +351,16 @@ impl Studio {
         self.app.file_explorer_open()
     }
 
+    /// Deliver terminal focus-lost (`Event::FocusLost`) to the app.
+    pub fn focus_lost(&mut self) {
+        self.handle(Event::FocusLost);
+    }
+
+    /// Deliver terminal focus-gained (`Event::FocusGained`) to the app.
+    pub fn focus_gained(&mut self) {
+        self.handle(Event::FocusGained);
+    }
+
     /// Resize the frame the next render paints. The app also learns of the
     /// resize through the event a real terminal sends, so both sides of the
     /// terminal's behaviour are covered.

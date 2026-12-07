@@ -28,7 +28,10 @@ pub fn render(
 ) -> (Rect, Option<(u16, u16)>) {
     let layout = layout::compute(frame, state);
     state.ensure_list_selection_visible(layout.list_rows.height as usize);
-    // Recompute once if scroll shifted list rows.
+    if let Some(sb_list) = layout.sidebar_list {
+        state.ensure_sidebar_selection_visible(sb_list.height as usize);
+    }
+    // Recompute once if scroll shifted list or sidebar rows.
     let layout = layout::compute(frame, state);
     let p = *state.palette();
 
@@ -278,7 +281,7 @@ fn draw_modal_frame(
 
 fn draw_nav_bar(
     layout: &ExplorerLayout,
-    state: &ExplorerState,
+    state: &mut ExplorerState,
     p: &ExplorerPalette,
     buf: &mut Buffer,
 ) -> Option<(u16, u16)> {
@@ -329,7 +332,7 @@ fn draw_nav_bar(
                 buf,
             );
             let inner = Rect::new(pb.x + 1, pb.y, pb.width.saturating_sub(1), 1);
-            cursor = draw_text_input(state.path_input(), inner, true, "", p, buf);
+            cursor = draw_text_input(state.path_input_mut(), inner, true, "", p, buf);
         } else {
             let segs = state.breadcrumb_segments();
             if layout.breadcrumbs.len() < segs.len() {
@@ -407,7 +410,14 @@ fn draw_nav_bar(
             2
         };
         let field_r = Rect::new(sb.x + 2, sb.y, sb.width.saturating_sub(2 + clear_w), 1);
-        let c = draw_text_input(state.filter_input(), field_r, focused, "Filter…", p, buf);
+        let c = draw_text_input(
+            state.filter_input_mut(),
+            field_r,
+            focused,
+            "Filter…",
+            p,
+            buf,
+        );
         if focused {
             cursor = c;
         }
@@ -687,7 +697,7 @@ fn draw_file_list(
         let is_hovered = state.hovered() == Some(HitTarget::FileListRow(idx));
         let is_marked = state.is_marked(&entry.path) || state.in_visual_range(idx);
         let is_auditioning = state.auditioning_path() == Some(entry.path.as_path());
-        let is_dimmed = !entry.is_dir() && !entry.matches_filter;
+        let is_dimmed = !entry.matches_filter;
 
         let (row_bg, base_fg, row_mods) = if is_selected && focused {
             (p.selected_bg, p.selected_fg, Modifier::BOLD)
@@ -1164,7 +1174,7 @@ fn draw_preview_pane(
 fn draw_save_bar(
     layout: &ExplorerLayout,
     sb: Rect,
-    state: &ExplorerState,
+    state: &mut ExplorerState,
     p: &ExplorerPalette,
     buf: &mut Buffer,
 ) -> Option<(u16, u16)> {
@@ -1185,7 +1195,14 @@ fn draw_save_bar(
     if let Some(inp) = layout.save_input {
         let focused = state.focus() == ExplorerFocus::TextEdit(TextField::Filename);
         fill_rect(inp, Style::default().fg(p.input_text).bg(p.input_bg), buf);
-        let c = draw_text_input(state.filename_input(), inp, focused, "filename…", p, buf);
+        let c = draw_text_input(
+            state.filename_input_mut(),
+            inp,
+            focused,
+            "filename…",
+            p,
+            buf,
+        );
         if focused {
             cursor = c;
         }
@@ -1326,11 +1343,11 @@ fn draw_footer(
 
 fn draw_sub_dialogs(
     layout: &ExplorerLayout,
-    state: &ExplorerState,
+    state: &mut ExplorerState,
     p: &ExplorerPalette,
     buf: &mut Buffer,
 ) -> Option<(u16, u16)> {
-    match state.sub_dialog() {
+    match state.sub_dialog().clone() {
         SubDialog::None => None,
         SubDialog::ExtensionDropdown => {
             let drop = layout.ext_dropdown_rect?;
@@ -1399,7 +1416,7 @@ fn draw_sub_dialogs(
                         put_str(h.rect.x, h.rect.y, "[ Cancel ]", h.rect.width, style, buf);
                     }
                     HitTarget::OverwriteConfirm => {
-                        let active = *focus_replace || state.hovered() == Some(h.target);
+                        let active = focus_replace || state.hovered() == Some(h.target);
                         let style = if active {
                             Style::default()
                                 .fg(p.cta_warn_fg)
@@ -1420,31 +1437,35 @@ fn draw_sub_dialogs(
             draw_box(r, " New Folder ", p.modal_border, p.list_bg, buf);
             let inp = Rect::new(r.x + 2, r.y + 2, r.width.saturating_sub(4), 1);
             fill_rect(inp, Style::default().fg(p.input_text).bg(p.input_bg), buf);
-            let cursor = draw_text_input(state.mkdir_input(), inp, true, "folder name…", p, buf);
+            let hovered = state.hovered();
+            let cursor =
+                draw_text_input(state.mkdir_input_mut(), inp, true, "folder name…", p, buf);
             for h in &layout.overlay_hits {
                 match h.target {
                     HitTarget::NewFolderCancel => {
-                        put_str(
-                            h.rect.x,
-                            h.rect.y,
-                            "[ Cancel ]",
-                            h.rect.width,
-                            Style::default().fg(p.cancel_fg).bg(p.cancel_bg),
-                            buf,
-                        );
+                        let style = if hovered == Some(HitTarget::NewFolderCancel) {
+                            Style::default()
+                                .fg(p.cancel_fg)
+                                .bg(p.hover_bg)
+                                .add_modifier(Modifier::UNDERLINED)
+                        } else {
+                            Style::default().fg(p.cancel_fg).bg(p.cancel_bg)
+                        };
+                        put_str(h.rect.x, h.rect.y, "[ Cancel ]", h.rect.width, style, buf);
                     }
                     HitTarget::NewFolderConfirm => {
-                        put_str(
-                            h.rect.x,
-                            h.rect.y,
-                            "[ Create ]",
-                            h.rect.width,
+                        let style = if hovered == Some(HitTarget::NewFolderConfirm) {
                             Style::default()
                                 .fg(p.cta_fg)
                                 .bg(p.cta_bg)
-                                .add_modifier(Modifier::BOLD),
-                            buf,
-                        );
+                                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                        } else {
+                            Style::default()
+                                .fg(p.cta_fg)
+                                .bg(p.cta_bg)
+                                .add_modifier(Modifier::BOLD)
+                        };
+                        put_str(h.rect.x, h.rect.y, "[ Create ]", h.rect.width, style, buf);
                     }
                     _ => {}
                 }
@@ -1494,7 +1515,7 @@ fn draw_pane_header(
 }
 
 fn draw_text_input(
-    input: &TextInput,
+    input: &mut TextInput,
     rect: Rect,
     focused: bool,
     placeholder: &str,
@@ -1516,8 +1537,7 @@ fn draw_text_input(
         return focused.then_some((rect.x, rect.y));
     }
 
-    let mut copy = input.clone();
-    let (scroll_cols, caret_rel) = copy.ensure_visible(rect.width as usize);
+    let (scroll_cols, caret_rel) = input.ensure_visible(rect.width as usize);
     let sel = input.selection_range();
 
     let mut col = 0usize;

@@ -508,4 +508,195 @@ file:///home/alex/Beats\n";
             assert!(modal.width <= w && modal.height <= h);
         }
     }
+
+    #[test]
+    fn wheel_scroll_persists_across_render_and_sub_dialog_blocks_click_through() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..30 {
+            std::fs::write(
+                dir.path().join(format!("track_{i:02}.strudel")),
+                b"s(\"bd\")",
+            )
+            .expect("write");
+        }
+
+        let mut cfg = ExplorerConfig::new(
+            "Save Score As",
+            "Save",
+            ExplorerMode::SaveAs {
+                default_name: "track_00.strudel".to_owned(),
+                extensions: vec![ExtensionOption::new(".strudel", "Strudel (.strudel)")],
+                selected_extension: 0,
+                confirm_overwrite: true,
+            },
+            dir.path().to_path_buf(),
+        );
+        cfg.include_os_places = false;
+
+        let frame = Rect::new(0, 0, 120, 24);
+        let mut state = ExplorerState::open_sync(cfg);
+        let mut buf = Buffer::empty(frame);
+        let _ = render(&mut state, frame, &mut buf);
+        let lay = layout::compute(frame, &state);
+        assert_eq!(state.list_scroll(), 0);
+
+        // Scroll wheel down over the file list -> must stay scrolled even after render()!
+        state.handle_input(
+            ExplorerInput::Mouse(ExplorerMouseEvent {
+                kind: ExplorerMouseKind::ScrollDown,
+                column: lay.list_rows.x + 2,
+                row: lay.list_rows.y + 1,
+                modifiers: KeyModifiers::NONE,
+            }),
+            frame,
+            10,
+        );
+        assert!(state.list_scroll() > 0, "wheel scrolled list down");
+        let scrolled = state.list_scroll();
+        let _ = render(&mut state, frame, &mut buf);
+        assert_eq!(
+            state.list_scroll(),
+            scrolled,
+            "render() must NOT snap wheel scroll back to list_selected"
+        );
+
+        // Trigger OverwriteConfirm -> hit_test must block click-through to list rows behind it!
+        state.handle_input(key(KeyCode::Enter), frame, 20);
+        assert!(matches!(
+            state.sub_dialog(),
+            SubDialog::OverwriteConfirm { .. }
+        ));
+        let sub_lay = layout::compute(frame, &state);
+        let sub_rect = sub_lay.sub_dialog_rect.expect("sub dialog rect");
+        assert_eq!(
+            sub_lay.hit_test(sub_rect.x + 1, sub_rect.y + 1),
+            layout::HitTarget::SubDialogBody
+        );
+        // Outside sub-dialog (even over file list behind it) must map to Backdrop, never FileListRow.
+        assert_eq!(
+            sub_lay.hit_test(lay.list_rows.x + 1, lay.list_rows.y),
+            layout::HitTarget::Backdrop
+        );
+    }
+
+    #[test]
+    fn neovim_kitty_modifier_chord_alt_preview_scroll_and_altgr_input() {
+        use crossterm::event::ModifierKeyCode;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let big = (0..60)
+            .map(|i| format!("line {i:02} hello world"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(dir.path().join("long.txt"), big).expect("write");
+
+        let mut cfg = ExplorerConfig::new(
+            "Open File",
+            "Open",
+            ExplorerMode::OpenFile,
+            dir.path().to_path_buf(),
+        );
+        cfg.include_os_places = false;
+
+        let wide = Rect::new(0, 0, 120, 32);
+        let mut state = ExplorerState::open_sync(cfg);
+
+        // Ctrl+W followed by Kitty standalone Modifier event then `l` cleanly focuses Preview!
+        state.handle_input(key_mod(KeyCode::Char('w'), KeyModifiers::CONTROL), wide, 10);
+        assert_eq!(state.pending_prefix(), state::PendingPrefix::CtrlW);
+        state.handle_input(
+            key(KeyCode::Modifier(ModifierKeyCode::LeftControl)),
+            wide,
+            12,
+        );
+        assert_eq!(state.pending_prefix(), state::PendingPrefix::CtrlW);
+        state.handle_input(key(KeyCode::Char('l')), wide, 15);
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::Preview));
+
+        // Alt+Down and Alt+Up scroll preview symmetrically without ascending out of current_dir!
+        let start_dir = state.current_dir().to_path_buf();
+        state.handle_input(key_mod(KeyCode::Down, KeyModifiers::ALT), wide, 20);
+        assert!(state.preview_body_scroll() > 0);
+        state.handle_input(key_mod(KeyCode::Up, KeyModifiers::ALT), wide, 25);
+        assert_eq!(state.preview_body_scroll(), 0);
+        assert_eq!(state.current_dir(), start_dir.as_path());
+
+        // On Narrow tier, Tab must NEVER focus hidden Sidebar or Preview!
+        let narrow = Rect::new(0, 0, 60, 22);
+        state.handle_input(key(KeyCode::Tab), narrow, 30);
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::List));
+
+        // Windows/EU AltGr (`CONTROL | ALT`) printable symbols type normally into Filter!
+        state.handle_input(key(KeyCode::Char('/')), wide, 40);
+        state.handle_input(
+            key_mod(
+                KeyCode::Char('@'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            ),
+            wide,
+            45,
+        );
+        assert_eq!(state.filter_query(), "@");
+    }
+
+    #[test]
+    fn os_parsers_utf8_truncation_and_folder_cta_edge_cases() {
+        // KDE XBEL with <bookmarks> wrapper and self-closing <bookmark .../>
+        let xbel = r#"<xbel><bookmarks>
+<bookmark href="file:///home/alex/SelfClosed"/>
+<bookmark href="file:///home/alex/Named"><title>My Packs</title></bookmark>
+</bookmarks></xbel>"#;
+        let kde = places::linux_parsers::parse_kde_xbel(xbel);
+        assert_eq!(kde.len(), 2);
+        assert_eq!(kde[0].path, PathBuf::from("/home/alex/SelfClosed"));
+        assert_eq!(kde[1].label, "My Packs");
+
+        // PlainTextPreviewProvider truncating in the middle of multi-byte UTF-8 must stay valid!
+        let dir = tempfile::tempdir().expect("tempdir");
+        let utf8_file = dir.path().join("emoji.txt");
+        let content = "a".repeat(60) + "🎵🎵🎵🎵";
+        std::fs::write(&utf8_file, content.as_bytes()).expect("write");
+        let reg = PreviewRegistry::with_builtins();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let ctx = PreviewContext {
+            path: &utf8_file,
+            is_dir: false,
+            is_set_folder: false,
+            file_size: Some(content.len() as u64),
+            max_bytes: 62, // lands right inside the first 4-byte 🎵
+            selected_sub_item: 0,
+            palette: ExplorerPalette::default(),
+            cancelled: &cancel,
+        };
+        let doc = reg.load(&ctx);
+        assert!(doc.truncated);
+        let rendered: String = doc
+            .body
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
+            .collect();
+        assert!(
+            !rendered.contains('\u{FFFD}'),
+            "must not split UTF-8 codepoint: {rendered:?}"
+        );
+
+        // OpenSet mode must NOT confirm a regular non-set subfolder on `o` / CTA!
+        let regular_sub = dir.path().join("regular-folder");
+        std::fs::create_dir(&regular_sub).expect("mkdir");
+        let mut cfg = ExplorerConfig::new(
+            "Open Set",
+            "Open Set",
+            ExplorerMode::OpenSet,
+            dir.path().to_path_buf(),
+        );
+        cfg.include_os_places = false;
+        let frame = Rect::new(0, 0, 120, 32);
+        let mut state = ExplorerState::open_sync(cfg);
+        assert!(!state.primary_button_enabled());
+        assert_eq!(
+            state.handle_input(key(KeyCode::Char('o')), frame, 10),
+            ExplorerOutcome::Dirty
+        );
+        assert!(state.error_message().is_some());
+    }
 }

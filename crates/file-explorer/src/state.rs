@@ -113,6 +113,7 @@ pub struct ExplorerState {
     hidden_by_filter: usize,
     dir_truncated: bool,
     dir_loading: bool,
+    current_dir_is_set: bool,
     dir_error: Option<String>,
     dir_gen: u64,
 
@@ -120,12 +121,14 @@ pub struct ExplorerState {
     places: DiscoveredPlaces,
     sidebar_selected: usize,
     sidebar_scroll: usize,
+    follow_sidebar_selection: bool,
     sidebar_visible: bool,
     sidebar_drawer_open: bool,
 
     // List selection, scroll & multi-select
     list_selected: usize,
     list_scroll: usize,
+    follow_list_selection: bool,
     marked_paths: BTreeSet<PathBuf>,
     visual_anchor: Option<usize>,
 
@@ -245,15 +248,18 @@ impl ExplorerState {
             hidden_by_filter: 0,
             dir_truncated: false,
             dir_loading: false,
+            current_dir_is_set: false,
             dir_error: None,
             dir_gen: 0,
             places: initial_places,
             sidebar_selected: 0,
             sidebar_scroll: 0,
+            follow_sidebar_selection: true,
             sidebar_visible: true,
             sidebar_drawer_open: false,
             list_selected: 0,
             list_scroll: 0,
+            follow_list_selection: true,
             marked_paths: BTreeSet::new(),
             visual_anchor: None,
             preview_visible: true,
@@ -511,16 +517,32 @@ impl ExplorerState {
         &self.filter_input
     }
 
+    pub(crate) fn filter_input_mut(&mut self) -> &mut TextInput {
+        &mut self.filter_input
+    }
+
     pub fn path_input(&self) -> &TextInput {
         &self.path_input
+    }
+
+    pub(crate) fn path_input_mut(&mut self) -> &mut TextInput {
+        &mut self.path_input
     }
 
     pub fn filename_input(&self) -> &TextInput {
         &self.filename_input
     }
 
+    pub(crate) fn filename_input_mut(&mut self) -> &mut TextInput {
+        &mut self.filename_input
+    }
+
     pub fn mkdir_input(&self) -> &TextInput {
         &self.mkdir_input
+    }
+
+    pub(crate) fn mkdir_input_mut(&mut self) -> &mut TextInput {
+        &mut self.mkdir_input
     }
 
     pub fn error_message(&self) -> Option<&str> {
@@ -587,33 +609,53 @@ impl ExplorerState {
         if let Some(hint) = &self.status_hint {
             return hint.clone();
         }
-        if let Some(default_hint) = &self.default_hint {
-            return default_hint.clone();
+        if let Some(tooltip) = self.hovered.and_then(|t| self.hover_tooltip(t)) {
+            return tooltip.to_owned();
         }
         match self.focus {
             ExplorerFocus::TextEdit(TextField::Filter) => {
-                "Type to filter · ↑↓ move · Enter keep · Esc clear".to_owned()
+                return "Type to filter · ↑↓ move · Enter keep · Esc list".to_owned();
             }
             ExplorerFocus::TextEdit(TextField::PathBar) => {
-                "Enter go · Tab complete · Esc cancel".to_owned()
+                return "Enter go · Tab complete · Esc cancel".to_owned();
             }
             ExplorerFocus::TextEdit(TextField::Filename) => {
-                "Enter save · ↑ browse folders · Esc list".to_owned()
+                return "Enter save · ↑ browse folders · Esc list".to_owned();
             }
-            ExplorerFocus::Navigation(_) => {
-                let mut parts = vec!["↑↓/jk move", "/ filter", "Ctrl+L path"];
-                if self.preview_doc.audio_action.is_some() {
-                    parts.push("Space play");
-                }
-                if !self.preview_doc.items.is_empty() {
-                    parts.push("[/] preview");
-                }
-                if self.mode.allows_multi_select() {
-                    parts.push("m mark");
-                }
-                parts.push("Esc close");
-                parts.join(" · ")
+            ExplorerFocus::Navigation(_) => {}
+        }
+        if let Some(default_hint) = &self.default_hint {
+            return default_hint.clone();
+        }
+        let mut parts = vec!["↑↓/jk move", "/ filter", "Ctrl+L path"];
+        if self.preview_doc.audio_action.is_some() {
+            parts.push("Space play");
+        }
+        if !self.preview_doc.items.is_empty() {
+            parts.push("[/] preview");
+        }
+        if self.mode.allows_multi_select() {
+            parts.push("m mark");
+        }
+        parts.push("Esc close");
+        parts.join(" · ")
+    }
+
+    fn hover_tooltip(&self, target: HitTarget) -> Option<&'static str> {
+        match target {
+            HitTarget::NavBack => Some("Go Back (Alt+← / Mouse Back)"),
+            HitTarget::NavForward => Some("Go Forward (Alt+→ / Mouse Forward)"),
+            HitTarget::NavUp => Some("Parent Folder (Backspace / h)"),
+            HitTarget::ToggleHidden => Some("Toggle hidden dotfiles (.)"),
+            HitTarget::ToggleSidebar => Some("Toggle Places sidebar (b)"),
+            HitTarget::TogglePreview => Some("Toggle Preview pane (p)"),
+            HitTarget::FilterBadge if !self.filter.locked => Some("Click to toggle All Files"),
+            HitTarget::SearchClear => Some("Clear filter"),
+            HitTarget::NewFolderButton => Some("Create new folder (Ctrl+N)"),
+            HitTarget::PreviewAudioToggle => {
+                Some("Manual audio preview (Space) — never auto-plays")
             }
+            _ => None,
         }
     }
 
@@ -690,11 +732,7 @@ impl ExplorerState {
                         return format!("Open \"{}\"", truncate_label(&entry.name, 16));
                     }
                 }
-                if self
-                    .current_dir
-                    .join(crate::fs_worker::RUSTEL_SET_MANIFEST)
-                    .is_file()
-                {
+                if self.current_dir_is_set {
                     return format!("Open Set \"{}\"", truncate_label(&cur_name, 16));
                 }
                 self.primary_verb.clone()
@@ -726,6 +764,7 @@ impl ExplorerState {
             ExplorerMode::SelectFolder => {
                 if let Some(entry) = self.selected_entry()
                     && entry.is_dir()
+                    && entry.matches_filter
                 {
                     return format!("Use \"{}\"", truncate_label(&entry.name, 16));
                 }
@@ -743,10 +782,7 @@ impl ExplorerState {
                 {
                     return true;
                 }
-                self.current_dir
-                    .join(crate::fs_worker::RUSTEL_SET_MANIFEST)
-                    .is_file()
-                    || self.allow_raw_spec
+                self.current_dir_is_set || self.allow_raw_spec
             }
             ExplorerMode::OpenFile => self
                 .selected_entry()
@@ -884,10 +920,11 @@ impl ExplorerState {
                     path,
                     entries,
                     truncated,
+                    dir_is_set,
                     error,
                 } => {
                     if generation == self.dir_gen && path == self.current_dir {
-                        self.apply_loaded_dir(entries, truncated, error);
+                        self.apply_loaded_dir(entries, truncated, dir_is_set, error);
                         dirty = true;
                     }
                 }
@@ -995,8 +1032,9 @@ impl ExplorerState {
     // -----------------------------------------------------------------------
 
     fn handle_key(&mut self, key: KeyEvent, frame: Rect) -> ExplorerOutcome {
-        // Ignore key releases completely.
-        if key.kind == KeyEventKind::Release {
+        // Ignore key releases and standalone modifier keys (Kitty enhanced protocol
+        // sends standalone Modifier events between prefix keys like `Ctrl+W` and `l`).
+        if key.kind == KeyEventKind::Release || matches!(key.code, KeyCode::Modifier(_)) {
             return ExplorerOutcome::None;
         }
         let is_repeat = key.kind == KeyEventKind::Repeat;
@@ -1016,18 +1054,18 @@ impl ExplorerState {
                 self.status_hint = None;
                 return ExplorerOutcome::Dirty;
             }
-            return self.handle_prefix_key(prefix, key);
+            return self.handle_prefix_key(prefix, key, frame);
         }
 
         // 3. Global modal shortcuts that work from anywhere (even TextEdit):
         //    Ctrl+L = Edit Path Bar, Ctrl+F = Filter, Alt+Left/Right = Back/Forward.
         if ctrl && !alt {
             match key.code {
-                KeyCode::Char('l') | KeyCode::Char('L') => {
+                KeyCode::Char(c) if c.eq_ignore_ascii_case(&'l') => {
                     self.enter_path_bar();
                     return ExplorerOutcome::Dirty;
                 }
-                KeyCode::Char('f') | KeyCode::Char('F') => {
+                KeyCode::Char(c) if c.eq_ignore_ascii_case(&'f') => {
                     self.focus = ExplorerFocus::TextEdit(TextField::Filter);
                     self.status_hint = None;
                     return ExplorerOutcome::Dirty;
@@ -1038,7 +1076,11 @@ impl ExplorerState {
                     }
                     return ExplorerOutcome::None;
                 }
-                KeyCode::Char('n') | KeyCode::Char('N') if self.mode.is_save_as() => {
+                KeyCode::Char(c)
+                    if c.eq_ignore_ascii_case(&'n')
+                        && self.mode.is_save_as()
+                        && !matches!(self.focus, ExplorerFocus::TextEdit(TextField::Filter)) =>
+                {
                     if !is_repeat {
                         self.open_new_folder_dialog();
                         return ExplorerOutcome::Dirty;
@@ -1062,13 +1104,10 @@ impl ExplorerState {
                     }
                     return ExplorerOutcome::None;
                 }
-                KeyCode::Up => {
-                    if !is_repeat && self.go_up() {
-                        return self.stop_audition_or_dirty();
-                    }
-                    return ExplorerOutcome::None;
-                }
-                KeyCode::Char('d') | KeyCode::Char('D') => {
+                KeyCode::Char(c)
+                    if c.eq_ignore_ascii_case(&'d')
+                        && matches!(self.focus, ExplorerFocus::Navigation(_)) =>
+                {
                     self.enter_path_bar();
                     return ExplorerOutcome::Dirty;
                 }
@@ -1098,29 +1137,29 @@ impl ExplorerState {
         // Pane switching: Tab / Shift+Tab / Ctrl+w / Ctrl+Left / Ctrl+Right
         if key.code == KeyCode::Tab && !ctrl && !alt {
             if !is_repeat {
-                self.cycle_pane(if shift { -1 } else { 1 });
+                self.cycle_pane(frame, if shift { -1 } else { 1 });
                 return ExplorerOutcome::Dirty;
             }
             return ExplorerOutcome::None;
         }
         if key.code == KeyCode::BackTab && !ctrl && !alt {
             if !is_repeat {
-                self.cycle_pane(-1);
+                self.cycle_pane(frame, -1);
                 return ExplorerOutcome::Dirty;
             }
             return ExplorerOutcome::None;
         }
-        if ctrl && !alt && matches!(key.code, KeyCode::Char('w') | KeyCode::Char('W')) {
+        if ctrl && !alt && matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'w')) {
             self.pending_prefix = PendingPrefix::CtrlW;
             self.status_hint = Some("Ctrl+W … (h left · l right · w cycle)".to_owned());
             return ExplorerOutcome::Dirty;
         }
         if ctrl && !alt && key.code == KeyCode::Left {
-            self.step_pane(-1);
+            self.step_pane(frame, -1);
             return ExplorerOutcome::Dirty;
         }
         if ctrl && !alt && key.code == KeyCode::Right {
-            self.step_pane(1);
+            self.step_pane(frame, 1);
             return ExplorerOutcome::Dirty;
         }
 
@@ -1148,13 +1187,13 @@ impl ExplorerState {
         }
 
         // Preview body scroll from anywhere in Navigation: Ctrl+j/k or Alt+Down/Up
-        if (ctrl && !alt && matches!(key.code, KeyCode::Char('j')))
+        if (ctrl && !alt && matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'j')))
             || (alt && !ctrl && key.code == KeyCode::Down)
         {
             self.scroll_preview_body(3);
             return ExplorerOutcome::Dirty;
         }
-        if (ctrl && !alt && matches!(key.code, KeyCode::Char('k')))
+        if (ctrl && !alt && matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'k')))
             || (alt && !ctrl && key.code == KeyCode::Up)
         {
             self.scroll_preview_body(-3);
@@ -1184,6 +1223,7 @@ impl ExplorerState {
                     let idx = (d as usize) - ('1' as usize);
                     if let Some(place) = self.places.items.get(idx).cloned() {
                         self.sidebar_selected = idx;
+                        self.follow_sidebar_selection = true;
                         self.navigate_to(place.path, true);
                         self.focus = ExplorerFocus::Navigation(Pane::List);
                         return self.stop_audition_or_dirty();
@@ -1216,15 +1256,16 @@ impl ExplorerState {
                 _ => {}
             }
         }
-        if ctrl && !alt && matches!(key.code, KeyCode::Char('h')) {
+        if ctrl && !alt && matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'h')) {
             if !is_repeat {
                 self.show_hidden = !self.show_hidden;
                 self.rebuild_visible_rows();
-                return ExplorerOutcome::Dirty;
+                self.request_preview_for_selection(true);
+                return self.stop_audition_or_dirty();
             }
             return ExplorerOutcome::None;
         }
-        if ctrl && !alt && matches!(key.code, KeyCode::Char('r')) {
+        if ctrl && !alt && matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'r')) {
             if !is_repeat {
                 self.reload_current_dir();
                 return ExplorerOutcome::Dirty;
@@ -1240,12 +1281,18 @@ impl ExplorerState {
         }
     }
 
-    fn handle_prefix_key(&mut self, prefix: PendingPrefix, key: KeyEvent) -> ExplorerOutcome {
+    fn handle_prefix_key(
+        &mut self,
+        prefix: PendingPrefix,
+        key: KeyEvent,
+        frame: Rect,
+    ) -> ExplorerOutcome {
         self.status_hint = None;
         match (prefix, key.code) {
             (PendingPrefix::G, KeyCode::Char('g')) => match self.focus {
                 ExplorerFocus::Navigation(Pane::Sidebar) => {
                     self.sidebar_selected = 0;
+                    self.follow_sidebar_selection = true;
                     ExplorerOutcome::Dirty
                 }
                 ExplorerFocus::Navigation(Pane::List) => {
@@ -1258,16 +1305,16 @@ impl ExplorerState {
                 }
                 ExplorerFocus::TextEdit(_) => ExplorerOutcome::None,
             },
-            (PendingPrefix::CtrlW, KeyCode::Char('h') | KeyCode::Left) => {
-                self.step_pane(-1);
+            (PendingPrefix::CtrlW, KeyCode::Char('h' | 'H') | KeyCode::Left) => {
+                self.step_pane(frame, -1);
                 ExplorerOutcome::Dirty
             }
-            (PendingPrefix::CtrlW, KeyCode::Char('l') | KeyCode::Right) => {
-                self.step_pane(1);
+            (PendingPrefix::CtrlW, KeyCode::Char('l' | 'L') | KeyCode::Right) => {
+                self.step_pane(frame, 1);
                 ExplorerOutcome::Dirty
             }
-            (PendingPrefix::CtrlW, KeyCode::Char('w')) => {
-                self.cycle_pane(1);
+            (PendingPrefix::CtrlW, KeyCode::Char('w' | 'W')) => {
+                self.cycle_pane(frame, 1);
                 ExplorerOutcome::Dirty
             }
             _ => ExplorerOutcome::Dirty,
@@ -1368,10 +1415,11 @@ impl ExplorerState {
         &mut self,
         field: TextField,
         key: KeyEvent,
-        _frame: Rect,
+        frame: Rect,
     ) -> ExplorerOutcome {
         let is_repeat = key.kind == KeyEventKind::Repeat;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
         match field {
@@ -1390,11 +1438,19 @@ impl ExplorerState {
                     self.focus = ExplorerFocus::Navigation(Pane::List);
                     ExplorerOutcome::Dirty
                 }
-                KeyCode::Down | KeyCode::Char('n') if key.code == KeyCode::Down || ctrl => {
+                KeyCode::Down => {
                     self.move_list_by(1);
                     self.stop_audition_or_dirty()
                 }
-                KeyCode::Up | KeyCode::Char('p') if key.code == KeyCode::Up || ctrl => {
+                KeyCode::Char(c) if ctrl && !alt && c.eq_ignore_ascii_case(&'n') => {
+                    self.move_list_by(1);
+                    self.stop_audition_or_dirty()
+                }
+                KeyCode::Up => {
+                    self.move_list_by(-1);
+                    self.stop_audition_or_dirty()
+                }
+                KeyCode::Char(c) if ctrl && !alt && c.eq_ignore_ascii_case(&'p') => {
                     self.move_list_by(-1);
                     self.stop_audition_or_dirty()
                 }
@@ -1415,6 +1471,7 @@ impl ExplorerState {
                     self.path_completions.clear();
                     self.path_completion_idx = None;
                     self.error_message = None;
+                    self.status_hint = None;
                     self.focus = ExplorerFocus::Navigation(Pane::List);
                     ExplorerOutcome::Dirty
                 }
@@ -1429,6 +1486,7 @@ impl ExplorerState {
                         self.path_completions.clear();
                         self.path_completion_idx = None;
                         self.error_message = None;
+                        self.status_hint = None;
                         ExplorerOutcome::Dirty
                     } else {
                         ExplorerOutcome::None
@@ -1438,8 +1496,9 @@ impl ExplorerState {
             TextField::Filename => match key.code {
                 KeyCode::Esc => {
                     self.focus = ExplorerFocus::Navigation(Pane::List);
-                    self.status_hint =
-                        Some("Esc again to close · i or Tab to edit file name".to_owned());
+                    self.status_hint = Some(
+                        "Esc again to close · Click file name or press Tab to edit".to_owned(),
+                    );
                     ExplorerOutcome::Dirty
                 }
                 KeyCode::Up => {
@@ -1448,12 +1507,12 @@ impl ExplorerState {
                     ExplorerOutcome::Dirty
                 }
                 KeyCode::Tab | KeyCode::BackTab if !is_repeat => {
-                    self.focus =
-                        ExplorerFocus::Navigation(if key.code == KeyCode::BackTab || shift {
-                            Pane::Preview
-                        } else {
-                            Pane::Sidebar
-                        });
+                    let dir = if key.code == KeyCode::BackTab || shift {
+                        -1
+                    } else {
+                        1
+                    };
+                    self.cycle_pane(frame, dir);
                     self.status_hint = None;
                     ExplorerOutcome::Dirty
                 }
@@ -1501,25 +1560,34 @@ impl ExplorerState {
     }
 
     fn handle_sidebar_key(&mut self, key: KeyEvent, is_repeat: bool) -> ExplorerOutcome {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if ctrl || alt {
+            return ExplorerOutcome::None;
+        }
         let len = self.places.items.len();
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => {
                 if len > 0 && self.sidebar_selected + 1 < len {
                     self.sidebar_selected += 1;
+                    self.follow_sidebar_selection = true;
                 }
                 ExplorerOutcome::Dirty
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.sidebar_selected = self.sidebar_selected.saturating_sub(1);
+                self.follow_sidebar_selection = true;
                 ExplorerOutcome::Dirty
             }
             KeyCode::Home => {
                 self.sidebar_selected = 0;
+                self.follow_sidebar_selection = true;
                 ExplorerOutcome::Dirty
             }
             KeyCode::End | KeyCode::Char('G') => {
                 if len > 0 {
                     self.sidebar_selected = len - 1;
+                    self.follow_sidebar_selection = true;
                 }
                 ExplorerOutcome::Dirty
             }
@@ -1530,6 +1598,7 @@ impl ExplorerState {
             }
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') if !is_repeat => {
                 if let Some(place) = self.places.items.get(self.sidebar_selected).cloned() {
+                    self.follow_sidebar_selection = true;
                     self.navigate_to(place.path, true);
                     self.focus = ExplorerFocus::Navigation(Pane::List);
                     return self.stop_audition_or_dirty();
@@ -1548,27 +1617,31 @@ impl ExplorerState {
 
         if ctrl && !alt {
             match key.code {
-                KeyCode::Char('d') => {
+                KeyCode::Char(c) if c.eq_ignore_ascii_case(&'d') => {
                     self.move_list_by((page / 2).max(1));
                     return self.stop_audition_or_dirty();
                 }
-                KeyCode::Char('u') => {
+                KeyCode::Char(c) if c.eq_ignore_ascii_case(&'u') => {
                     self.move_list_by(-((page / 2).max(1)));
                     return self.stop_audition_or_dirty();
                 }
-                KeyCode::Char('o') if !is_repeat => {
+                KeyCode::Char(c) if !is_repeat && c.eq_ignore_ascii_case(&'o') => {
                     if self.go_back() {
                         return self.stop_audition_or_dirty();
                     }
                     return ExplorerOutcome::None;
                 }
-                KeyCode::Char('i') if !is_repeat => {
+                KeyCode::Char(c) if !is_repeat && c.eq_ignore_ascii_case(&'i') => {
                     if self.go_forward() {
                         return self.stop_audition_or_dirty();
                     }
                     return ExplorerOutcome::None;
                 }
-                KeyCode::Char('a') if !is_repeat && self.mode.allows_multi_select() => {
+                KeyCode::Char(c)
+                    if !is_repeat
+                        && c.eq_ignore_ascii_case(&'a')
+                        && self.mode.allows_multi_select() =>
+                {
                     self.toggle_mark_all_visible();
                     return ExplorerOutcome::Dirty;
                 }
@@ -1682,10 +1755,12 @@ impl ExplorerState {
                 }
                 if self.visual_anchor.is_some() {
                     self.commit_visual_range();
+                    ExplorerOutcome::Dirty
+                } else if self.toggle_mark_selected() {
+                    self.stop_audition_or_dirty()
                 } else {
-                    self.toggle_mark_selected();
+                    ExplorerOutcome::Dirty
                 }
-                ExplorerOutcome::Dirty
             }
             KeyCode::Char('v') | KeyCode::Char('V') if !is_repeat => {
                 if !self.mode.allows_multi_select() {
@@ -1740,6 +1815,23 @@ impl ExplorerState {
 
     fn handle_preview_key(&mut self, key: KeyEvent, is_repeat: bool) -> ExplorerOutcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if alt {
+            return ExplorerOutcome::None;
+        }
+        if ctrl {
+            return match key.code {
+                KeyCode::Char(c) if c.eq_ignore_ascii_case(&'d') => {
+                    self.scroll_preview_body(10);
+                    ExplorerOutcome::Dirty
+                }
+                KeyCode::Char(c) if c.eq_ignore_ascii_case(&'u') => {
+                    self.scroll_preview_body(-10);
+                    ExplorerOutcome::Dirty
+                }
+                _ => ExplorerOutcome::None,
+            };
+        }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => {
                 self.scroll_preview_body(1);
@@ -1749,11 +1841,11 @@ impl ExplorerState {
                 self.scroll_preview_body(-1);
                 ExplorerOutcome::Dirty
             }
-            KeyCode::PageDown | KeyCode::Char('d') if key.code == KeyCode::PageDown || ctrl => {
+            KeyCode::PageDown => {
                 self.scroll_preview_body(10);
                 ExplorerOutcome::Dirty
             }
-            KeyCode::PageUp | KeyCode::Char('u') if key.code == KeyCode::PageUp || ctrl => {
+            KeyCode::PageUp => {
                 self.scroll_preview_body(-10);
                 ExplorerOutcome::Dirty
             }
@@ -1802,16 +1894,24 @@ impl ExplorerState {
         let x = mouse.column;
         let y = mouse.row;
         let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
+        let ctrl = mouse.modifiers.contains(KeyModifiers::CONTROL)
+            || mouse.modifiers.contains(KeyModifiers::SUPER);
 
         match mouse.kind {
             // Hardware Mouse Back / Forward side buttons (Logitech G203 XButton1/2, SGR 8/9)!
             ExplorerMouseKind::Down(ExplorerMouseButton::Back) => {
+                if !matches!(self.sub_dialog, SubDialog::None) {
+                    return ExplorerOutcome::None;
+                }
                 if self.go_back() {
                     return self.stop_audition_or_dirty();
                 }
                 ExplorerOutcome::None
             }
             ExplorerMouseKind::Down(ExplorerMouseButton::Forward) => {
+                if !matches!(self.sub_dialog, SubDialog::None) {
+                    return ExplorerOutcome::None;
+                }
                 if self.go_forward() {
                     return self.stop_audition_or_dirty();
                 }
@@ -1824,12 +1924,13 @@ impl ExplorerState {
             // Hover highlight tracking (NEVER moves keyboard selection or triggers audio!)
             ExplorerMouseKind::Moved => {
                 let target = layout.hit_test(x, y);
-                let new_hover =
-                    if matches!(target, HitTarget::Backdrop) || !self.is_target_enabled(target) {
-                        None
-                    } else {
-                        Some(target)
-                    };
+                let new_hover = if matches!(target, HitTarget::Backdrop | HitTarget::SubDialogBody)
+                    || !self.is_target_enabled(target)
+                {
+                    None
+                } else {
+                    Some(target)
+                };
                 if new_hover != self.hovered {
                     self.hovered = new_hover;
                     return ExplorerOutcome::Dirty;
@@ -1839,6 +1940,9 @@ impl ExplorerState {
 
             // Hover-based per-pane scroll wheel
             ExplorerMouseKind::ScrollUp | ExplorerMouseKind::ScrollDown => {
+                if !matches!(self.sub_dialog, SubDialog::None) {
+                    return ExplorerOutcome::None;
+                }
                 let down = matches!(mouse.kind, ExplorerMouseKind::ScrollDown);
                 if layout.is_over_sidebar(x, y) {
                     let max_scroll = self
@@ -1850,6 +1954,7 @@ impl ExplorerState {
                     } else {
                         self.sidebar_scroll.saturating_sub(WHEEL_LINES)
                     };
+                    self.follow_sidebar_selection = false;
                     return ExplorerOutcome::Dirty;
                 }
                 if layout.is_over_list(x, y) {
@@ -1859,6 +1964,22 @@ impl ExplorerState {
                         (self.list_scroll + WHEEL_LINES).min(max_scroll)
                     } else {
                         self.list_scroll.saturating_sub(WHEEL_LINES)
+                    };
+                    self.follow_list_selection = false;
+                    return ExplorerOutcome::Dirty;
+                }
+                if let Some(items_r) = layout.preview_items
+                    && layout::rect_contains(items_r, x, y)
+                {
+                    let max_scroll = self
+                        .preview_doc
+                        .items
+                        .len()
+                        .saturating_sub(items_r.height.max(1) as usize);
+                    self.preview_items_scroll = if down {
+                        (self.preview_items_scroll + 1).min(max_scroll)
+                    } else {
+                        self.preview_items_scroll.saturating_sub(1)
                     };
                     return ExplorerOutcome::Dirty;
                 }
@@ -1875,12 +1996,18 @@ impl ExplorerState {
             }
 
             ExplorerMouseKind::ScrollLeft => {
+                if !matches!(self.sub_dialog, SubDialog::None) {
+                    return ExplorerOutcome::None;
+                }
                 if layout::rect_contains(layout.nav_bar, x, y) && self.go_back() {
                     return self.stop_audition_or_dirty();
                 }
                 ExplorerOutcome::None
             }
             ExplorerMouseKind::ScrollRight => {
+                if !matches!(self.sub_dialog, SubDialog::None) {
+                    return ExplorerOutcome::None;
+                }
                 if layout::rect_contains(layout.nav_bar, x, y) && self.go_forward() {
                     return self.stop_audition_or_dirty();
                 }
@@ -1928,10 +2055,19 @@ impl ExplorerState {
                         ExplorerOutcome::Dirty
                     }
                     HitTarget::PathBarInput => {
+                        let was_editing = self.is_editing_path();
                         self.enter_path_bar();
-                        let rel = x.saturating_sub(layout.path_bar_rect.x + 1) as usize;
-                        self.path_input.click_at(rel, shift);
-                        self.dragging_input = Some(TextField::PathBar);
+                        // First click selects the full path (standard browser/Finder UX);
+                        // clicking again places the caret or starts a drag selection.
+                        if was_editing {
+                            let rel = x.saturating_sub(layout.path_bar_rect.x + 1) as usize;
+                            if self.is_double_click(target, now_ms) {
+                                self.path_input.select_all();
+                            } else {
+                                self.path_input.click_at(rel, shift);
+                            }
+                            self.dragging_input = Some(TextField::PathBar);
+                        }
                         ExplorerOutcome::Dirty
                     }
                     HitTarget::SearchInput => {
@@ -1951,7 +2087,7 @@ impl ExplorerState {
                             self.focus == ExplorerFocus::TextEdit(TextField::Filename);
                         self.focus = ExplorerFocus::TextEdit(TextField::Filename);
                         if let Some(r) = layout.save_input {
-                            let rel = x.saturating_sub(r.x + 1) as usize;
+                            let rel = x.saturating_sub(r.x) as usize;
                             if self.is_double_click(target, now_ms) && was_focused {
                                 self.filename_input.select_all();
                             } else {
@@ -1964,6 +2100,7 @@ impl ExplorerState {
                     HitTarget::SidebarRow(place_idx) => {
                         if let Some(place) = self.places.items.get(place_idx).cloned() {
                             self.sidebar_selected = place_idx;
+                            self.follow_sidebar_selection = true;
                             self.navigate_to(place.path, true);
                             self.focus = ExplorerFocus::Navigation(Pane::List);
                             return self.stop_audition_or_dirty();
@@ -1973,13 +2110,47 @@ impl ExplorerState {
                     HitTarget::FileListRow(vis_idx) => {
                         self.focus = ExplorerFocus::Navigation(Pane::List);
                         let is_dbl = self.is_double_click(target, now_ms);
-                        // Hold current scroll so the clicked row never jumps out from under the cursor!
-                        self.list_selected = vis_idx.min(self.visible_rows.len().saturating_sub(1));
+                        let prev_selected = self.list_selected;
+                        let target_idx = vis_idx.min(self.visible_rows.len().saturating_sub(1));
+                        self.list_selected = target_idx;
+                        self.follow_list_selection = true;
+
+                        // Desktop multi-select (`Ctrl/Cmd+Click` toggles, `Shift+Click` ranges).
+                        if self.mode.allows_multi_select() && !is_dbl {
+                            if ctrl {
+                                if let Some(entry) = self.entry_at_visible(target_idx).cloned()
+                                    && (entry.is_dir() || entry.matches_filter)
+                                {
+                                    if !self.marked_paths.remove(&entry.path) {
+                                        self.marked_paths.insert(entry.path);
+                                    }
+                                    self.visual_anchor = None;
+                                }
+                            } else if shift {
+                                let lo = prev_selected.min(target_idx);
+                                let hi = prev_selected.max(target_idx);
+                                for idx in lo..=hi {
+                                    if let Some(entry) = self.entry_at_visible(idx)
+                                        && (entry.is_dir() || entry.matches_filter)
+                                    {
+                                        self.marked_paths.insert(entry.path.clone());
+                                    }
+                                }
+                                self.visual_anchor = None;
+                            }
+                        }
+
                         if self.mode.is_save_as()
-                            && let Some(entry) = self.selected_entry()
+                            && let Some(entry) = self.selected_entry().cloned()
                             && !entry.is_dir()
                         {
                             self.filename_input.set_text(entry.name.clone());
+                            self.sync_extension_from_filename(&entry.name);
+                            self.request_preview_for_selection(true);
+                            if is_dbl {
+                                return self.confirm_save_as();
+                            }
+                            return self.stop_audition_or_dirty();
                         }
                         self.request_preview_for_selection(true);
                         if is_dbl {
@@ -2030,7 +2201,7 @@ impl ExplorerState {
                         }
                         TextField::Filename => {
                             if let Some(r) = layout.save_input {
-                                let rel = x.saturating_sub(r.x + 1) as usize;
+                                let rel = x.saturating_sub(r.x) as usize;
                                 self.filename_input.click_at(rel, true);
                             }
                         }
@@ -2225,6 +2396,7 @@ impl ExplorerState {
         let max_scroll = self.visible_rows.len().saturating_sub(view_h);
         let rel = y.saturating_sub(sb.y).min(sb.height - 1) as usize;
         self.list_scroll = (rel * max_scroll) / (sb.height as usize - 1);
+        self.follow_list_selection = false;
     }
 
     // -----------------------------------------------------------------------
@@ -2342,12 +2514,18 @@ impl ExplorerState {
                     return ExplorerOutcome::Dirty;
                 }
                 ExplorerMode::OpenSet => {
-                    if entry.is_dir() {
+                    if entry.is_set_folder {
                         return self.finalize_confirm(vec![entry.path], true);
                     }
-                    if entry.matches_filter {
+                    if !entry.is_dir() && entry.matches_filter {
                         return self.finalize_confirm(vec![entry.path], false);
                     }
+                    if self.current_dir_is_set {
+                        return self.finalize_confirm(vec![self.current_dir.clone()], true);
+                    }
+                    self.error_message =
+                        Some("Select a folder marked [SET] or a supported score/export".to_owned());
+                    return ExplorerOutcome::Dirty;
                 }
                 ExplorerMode::ImportSample => {
                     if entry.is_dir() {
@@ -2447,6 +2625,8 @@ impl ExplorerState {
         self.visual_anchor = None;
         self.list_selected = 0;
         self.list_scroll = 0;
+        self.follow_list_selection = true;
+        self.current_dir_is_set = false;
         self.preview_sub_index = 0;
         self.preview_items_scroll = 0;
         self.preview_body_scroll = 0;
@@ -2499,13 +2679,19 @@ impl ExplorerState {
                 self.filter.clone(),
             );
         } else {
-            let (entries, truncated, error) =
+            let (entries, truncated, dir_is_set, error) =
                 read_directory_bounded(&self.current_dir, self.max_dir_entries, &self.filter);
-            self.apply_loaded_dir(entries, truncated, error);
+            self.apply_loaded_dir(entries, truncated, dir_is_set, error);
         }
     }
 
-    fn apply_loaded_dir(&mut self, entries: Vec<DirEntry>, truncated: bool, error: Option<String>) {
+    fn apply_loaded_dir(
+        &mut self,
+        entries: Vec<DirEntry>,
+        truncated: bool,
+        dir_is_set: bool,
+        error: Option<String>,
+    ) {
         let keep_path = self
             .pending_highlight
             .take()
@@ -2513,6 +2699,7 @@ impl ExplorerState {
         self.raw_entries = entries;
         self.dir_truncated = truncated;
         self.dir_loading = false;
+        self.current_dir_is_set = dir_is_set;
         self.dir_error = error;
         self.rebuild_visible_rows();
         if let Some(path) = keep_path {
@@ -2613,6 +2800,7 @@ impl ExplorerState {
         } else {
             self.list_selected = self.list_selected.min(self.visible_rows.len() - 1);
         }
+        self.follow_list_selection = true;
     }
 
     fn select_path_if_visible(&mut self, path: &Path) {
@@ -2622,17 +2810,52 @@ impl ExplorerState {
                 .is_some_and(|e| e.path == path)
         }) {
             self.list_selected = pos;
+            self.follow_list_selection = true;
         }
     }
 
-    /// Keep `list_scroll` adjusted so `list_selected` stays inside `view_height`.
+    /// Keep `list_scroll` clamped and adjusted to `list_selected` when keyboard-following.
     pub fn ensure_list_selection_visible(&mut self, view_height: usize) {
         let h = view_height.max(1);
+        let max_scroll = self.visible_rows.len().saturating_sub(h);
+        if !self.follow_list_selection {
+            self.list_scroll = self.list_scroll.min(max_scroll);
+            return;
+        }
         if self.list_selected < self.list_scroll {
             self.list_scroll = self.list_selected;
         } else if self.list_selected >= self.list_scroll + h {
             self.list_scroll = self.list_selected.saturating_sub(h - 1);
         }
+        self.list_scroll = self.list_scroll.min(max_scroll);
+    }
+
+    /// Keep `sidebar_scroll` clamped and adjusted to `sidebar_selected` when keyboard-following.
+    pub fn ensure_sidebar_selection_visible(&mut self, view_height: usize) {
+        let h = view_height.max(1);
+        let rows = self.sidebar_visual_rows();
+        let max_scroll = rows.len().saturating_sub(h);
+        if !self.follow_sidebar_selection {
+            self.sidebar_scroll = self.sidebar_scroll.min(max_scroll);
+            return;
+        }
+        if let Some(vis_pos) = rows
+            .iter()
+            .position(|row| *row == Err(self.sidebar_selected))
+        {
+            if vis_pos < self.sidebar_scroll {
+                // If navigating up to the first item of a section, include its section header too.
+                let target = if vis_pos > 0 && rows[vis_pos - 1].is_ok() {
+                    vis_pos - 1
+                } else {
+                    vis_pos
+                };
+                self.sidebar_scroll = target;
+            } else if vis_pos >= self.sidebar_scroll + h {
+                self.sidebar_scroll = vis_pos.saturating_sub(h - 1);
+            }
+        }
+        self.sidebar_scroll = self.sidebar_scroll.min(max_scroll);
     }
 
     fn move_list_by(&mut self, delta: isize) {
@@ -2649,6 +2872,7 @@ impl ExplorerState {
             return;
         }
         let clamped = next.min(self.visible_rows.len() - 1);
+        self.follow_list_selection = true;
         if clamped != self.list_selected {
             self.list_selected = clamped;
             self.request_preview_for_selection(true);
@@ -2673,11 +2897,12 @@ impl ExplorerState {
                 entry.size,
             )
         } else {
-            let is_set = self
-                .current_dir
-                .join(crate::fs_worker::RUSTEL_SET_MANIFEST)
-                .is_file();
-            (self.current_dir.clone(), true, is_set, None)
+            (
+                self.current_dir.clone(),
+                true,
+                self.current_dir_is_set,
+                None,
+            )
         };
 
         self.preview_gen = self.preview_gen.wrapping_add(1);
@@ -2820,19 +3045,31 @@ impl ExplorerState {
             self.path_completion_idx = Some(next);
             self.path_input
                 .set_text(self.path_completions[next].clone());
+            self.status_hint = Some(format!(
+                "Completion {}/{} · Tab next · Shift+Tab prev",
+                next + 1,
+                len
+            ));
             return;
         }
 
         let raw = self.path_input.text().trim().to_owned();
         let expanded = expand_tilde(&raw);
-        let (parent, prefix) = if raw.ends_with('/') || raw.ends_with('\\') {
-            (expanded, String::new())
+        let resolved = if expanded.is_absolute() {
+            expanded
         } else {
-            let p = expanded
+            self.current_dir.join(&expanded)
+        };
+        let resolved_len = resolved.display().to_string().len();
+        let (parent, prefix) = if raw.is_empty() || raw.ends_with('/') || raw.ends_with('\\') {
+            (resolved, String::new())
+        } else {
+            let p = resolved
                 .parent()
+                .filter(|p| !p.as_os_str().is_empty())
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| self.current_dir.clone());
-            let stem = expanded
+            let stem = resolved
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
@@ -2844,7 +3081,7 @@ impl ExplorerState {
         };
         let prefix_lower = prefix.to_ascii_lowercase();
         let mut matches = Vec::new();
-        for entry in read.take(256).flatten() {
+        for entry in read.take(8_192).flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.to_ascii_lowercase().starts_with(&prefix_lower) {
                 let mut full = parent.join(&name).display().to_string();
@@ -2852,6 +3089,9 @@ impl ExplorerState {
                     full.push(std::path::MAIN_SEPARATOR);
                 }
                 matches.push(full);
+                if matches.len() >= 256 {
+                    break;
+                }
             }
         }
         matches.sort_by_key(|a| a.to_ascii_lowercase());
@@ -2860,20 +3100,26 @@ impl ExplorerState {
         }
         if matches.len() == 1 {
             self.path_input.set_text(matches[0].clone());
+            self.status_hint = None;
         } else {
             let lcp = longest_common_prefix(&matches);
+            let total = matches.len();
             self.path_completions = matches;
-            if lcp.len() > raw.len() {
+            if lcp.len() > resolved_len {
                 self.path_input.set_text(lcp);
                 self.path_completion_idx = None;
+                self.status_hint = Some(format!("{total} completions · Tab to cycle"));
             } else {
                 self.path_completion_idx = Some(0);
                 self.path_input.set_text(self.path_completions[0].clone());
+                self.status_hint =
+                    Some(format!("Completion 1/{total} · Tab next · Shift+Tab prev"));
             }
         }
     }
 
-    fn toggle_mark_selected(&mut self) {
+    fn toggle_mark_selected(&mut self) -> bool {
+        let mut moved = false;
         if let Some(entry) = self.selected_entry().cloned() {
             if entry.is_dir() || entry.matches_filter {
                 if !self.marked_paths.remove(&entry.path) {
@@ -2882,7 +3128,9 @@ impl ExplorerState {
                 // Auto-advance cursor down 1 row for rapid `m m m` tagging!
                 if self.list_selected + 1 < self.visible_rows.len() {
                     self.list_selected += 1;
+                    self.follow_list_selection = true;
                     self.request_preview_for_selection(true);
+                    moved = true;
                 }
             } else {
                 self.status_hint = Some(format!(
@@ -2891,6 +3139,7 @@ impl ExplorerState {
                 ));
             }
         }
+        moved
     }
 
     fn commit_visual_range(&mut self) {
@@ -2928,6 +3177,23 @@ impl ExplorerState {
         } else {
             for p in selectable {
                 self.marked_paths.insert(p);
+            }
+        }
+    }
+
+    fn sync_extension_from_filename(&mut self, name: &str) {
+        if let ExplorerMode::SaveAs {
+            extensions,
+            selected_extension,
+            ..
+        } = &mut self.mode
+        {
+            let lower = name.to_ascii_lowercase();
+            if let Some(idx) = extensions
+                .iter()
+                .position(|opt| lower.ends_with(&opt.ext.to_ascii_lowercase()))
+            {
+                *selected_extension = idx;
             }
         }
     }
@@ -2983,15 +3249,44 @@ impl ExplorerState {
         }
     }
 
-    fn cycle_pane(&mut self, dir: i8) {
-        let mut ring: Vec<ExplorerFocus> = Vec::new();
-        if self.sidebar_visible || self.sidebar_drawer_open {
-            ring.push(ExplorerFocus::Navigation(Pane::Sidebar));
+    fn visible_panes(&self, frame: Rect) -> Vec<Pane> {
+        let layout = layout::compute(frame, self);
+        let mut panes = Vec::with_capacity(3);
+        if layout.sidebar.is_some() {
+            panes.push(Pane::Sidebar);
         }
-        ring.push(ExplorerFocus::Navigation(Pane::List));
-        if self.preview_visible || self.preview_drawer_open {
-            ring.push(ExplorerFocus::Navigation(Pane::Preview));
+        if layout.list_pane.width > 0 {
+            panes.push(Pane::List);
         }
+        if layout.preview_pane.is_some() {
+            panes.push(Pane::Preview);
+        }
+        if panes.is_empty() {
+            panes.push(Pane::List);
+        }
+        panes
+    }
+
+    fn ensure_focus_visible(&mut self, frame: Rect) {
+        if let ExplorerFocus::Navigation(cur) = self.focus {
+            let visible = self.visible_panes(frame);
+            if !visible.contains(&cur) {
+                let fallback = if visible.contains(&Pane::List) {
+                    Pane::List
+                } else {
+                    visible[0]
+                };
+                self.focus = ExplorerFocus::Navigation(fallback);
+            }
+        }
+    }
+
+    fn cycle_pane(&mut self, frame: Rect, dir: i8) {
+        let mut ring: Vec<ExplorerFocus> = self
+            .visible_panes(frame)
+            .into_iter()
+            .map(ExplorerFocus::Navigation)
+            .collect();
         if self.mode.is_save_as() {
             ring.push(ExplorerFocus::TextEdit(TextField::Filename));
         }
@@ -3003,14 +3298,17 @@ impl ExplorerState {
         self.focus = ring[next];
     }
 
-    fn step_pane(&mut self, dir: i8) {
-        let order = [Pane::Sidebar, Pane::List, Pane::Preview];
+    fn step_pane(&mut self, frame: Rect, dir: i8) {
+        let visible = self.visible_panes(frame);
         let cur = match self.focus {
-            ExplorerFocus::Navigation(p) => order.iter().position(|x| *x == p).unwrap_or(1),
-            ExplorerFocus::TextEdit(_) => 1,
+            ExplorerFocus::Navigation(p) => visible.iter().position(|x| *x == p).unwrap_or(0),
+            ExplorerFocus::TextEdit(_) => {
+                visible.iter().position(|x| *x == Pane::List).unwrap_or(0)
+            }
         };
-        let next = (cur as isize + isize::from(dir)).clamp(0, 2) as usize;
-        self.focus = ExplorerFocus::Navigation(order[next]);
+        let max_idx = visible.len().saturating_sub(1) as isize;
+        let next = (cur as isize + isize::from(dir)).clamp(0, max_idx) as usize;
+        self.focus = ExplorerFocus::Navigation(visible[next]);
     }
 
     fn toggle_sidebar(&mut self, frame: Rect) {
@@ -3024,6 +3322,7 @@ impl ExplorerState {
                 }
             }
         }
+        self.ensure_focus_visible(frame);
     }
 
     fn toggle_preview(&mut self, frame: Rect) {
@@ -3039,6 +3338,7 @@ impl ExplorerState {
                 }
             }
         }
+        self.ensure_focus_visible(frame);
     }
 }
 

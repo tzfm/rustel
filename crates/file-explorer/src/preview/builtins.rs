@@ -210,7 +210,7 @@ impl PreviewProvider for PlainTextPreviewProvider {
             }
         };
 
-        let limit = ctx.max_bytes.max(1024);
+        let limit = ctx.max_bytes.max(1);
         let mut buf = Vec::with_capacity(limit.min(8192));
         if file.take((limit + 1) as u64).read_to_end(&mut buf).is_err() {
             return None;
@@ -228,8 +228,14 @@ impl PreviewProvider for PlainTextPreviewProvider {
             return None;
         }
 
-        let Ok(text) = std::str::from_utf8(&buf) else {
-            return None;
+        // When truncation splits a multi-byte UTF-8 sequence, trim the trailing
+        // incomplete bytes rather than misclassifying valid UTF-8 as binary.
+        let text = match std::str::from_utf8(&buf) {
+            Ok(s) => s,
+            Err(err) if truncated && err.error_len().is_none() => {
+                std::str::from_utf8(&buf[..err.valid_up_to()]).ok()?
+            }
+            Err(_) => return None,
         };
 
         let mut body = Vec::new();

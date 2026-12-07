@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 /// Hard safety caps preventing OOM or infinite FAT cycles on malformed input.
 pub const MAX_CFB_BYTES: usize = 2 * 1024 * 1024;
-const MAX_STREAMS: usize = 256;
+const MAX_STREAMS: usize = 1024;
 const MAX_CHAIN_HOPS: usize = 4_096;
 const MAX_STREAM_READ: usize = 256 * 1024;
 const MAX_DEST_ENTRIES: usize = 256;
@@ -239,7 +239,8 @@ impl<'a> CfbFile<'a> {
             .iter()
             .find(|d| d.obj_type == 5)
             .and_then(|root| {
-                let want = usize::try_from(root.stream_size).ok()?.min(MAX_STREAM_READ);
+                // MiniStream holds nearly every `<4 KiB` `.lnk` entry; bound by `MAX_CFB_BYTES`.
+                let want = usize::try_from(root.stream_size).ok()?.min(MAX_CFB_BYTES);
                 read_fat_chain(data, &fat, root.start_sector, sector_size, want)
             })
             .unwrap_or_default();
@@ -380,9 +381,11 @@ fn parse_dest_list(data: &[u8]) -> Vec<DestEntry> {
     let Some(total_entries) = u32_le(data, 4) else {
         return Vec::new();
     };
+    // Windows 10/11 DestList v3/v4 stores `pin_status` at +108, `char_count: u16`
+    // at +128..130, and UTF-16LE path starting at +130, followed by a 4-byte trailer.
     let (fixed_len, trailer_len) = match version {
         1 => (114usize, 0usize),
-        3 | 4 => (128usize, 4usize),
+        3 | 4 => (130usize, 4usize),
         _ => return Vec::new(),
     };
 

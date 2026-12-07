@@ -48,19 +48,53 @@ pub fn parse_finder_favorites(data: &[u8]) -> Vec<FinderFavorite> {
         let mut bookmark_blob: Option<&[u8]> = None;
         let mut explicit_name: Option<String> = None;
 
+        // Handle both direct bplist Dict entries and NSKeyedArchiver `NSDictionary`
+        // (`NS.keys` / `NS.objects` parallel arrays), plus `NSMutableData` (`NS.data`).
+        let mut ns_keys_idx: Option<usize> = None;
+        let mut ns_vals_idx: Option<usize> = None;
+
         for &(k_idx, v_idx) in entries {
             let Some(BplistVal::Str(key)) = plist.get(k_idx) else {
                 continue;
             };
             if key == "Bookmark" {
-                if let Some(BplistVal::Data(blob)) = plist.resolve_uid(v_idx, objects, 0) {
+                if let Some(blob) = extract_bookmark_blob(&plist, objects, v_idx) {
                     bookmark_blob = Some(blob);
                 }
-            } else if key == "Name"
-                && let Some(BplistVal::Str(name)) = plist.resolve_uid(v_idx, objects, 0)
-                && !name.is_empty()
-            {
-                explicit_name = Some(name.clone());
+            } else if key == "Name" {
+                if let Some(BplistVal::Str(name)) = plist.resolve_uid(v_idx, objects, 0)
+                    && !name.is_empty()
+                {
+                    explicit_name = Some(name.clone());
+                }
+            } else if key == "NS.keys" {
+                ns_keys_idx = Some(v_idx);
+            } else if key == "NS.objects" {
+                ns_vals_idx = Some(v_idx);
+            }
+        }
+
+        if bookmark_blob.is_none()
+            && let (Some(k_arr_idx), Some(v_arr_idx)) = (ns_keys_idx, ns_vals_idx)
+            && let (Some(BplistVal::Array(ks)), Some(BplistVal::Array(vs))) = (
+                plist.resolve_uid(k_arr_idx, objects, 0),
+                plist.resolve_uid(v_arr_idx, objects, 0),
+            )
+        {
+            for (&k_uid, &v_uid) in ks.iter().zip(vs.iter()) {
+                let Some(BplistVal::Str(key)) = plist.resolve_uid(k_uid, objects, 0) else {
+                    continue;
+                };
+                if key == "Bookmark" {
+                    if let Some(blob) = extract_bookmark_blob(&plist, objects, v_uid) {
+                        bookmark_blob = Some(blob);
+                    }
+                } else if key == "Name"
+                    && let Some(BplistVal::Str(name)) = plist.resolve_uid(v_uid, objects, 0)
+                    && !name.is_empty()
+                {
+                    explicit_name = Some(name.clone());
+                }
             }
         }
 
@@ -79,6 +113,25 @@ pub fn parse_finder_favorites(data: &[u8]) -> Vec<FinderFavorite> {
         out.push(FinderFavorite { label, path });
     }
     out
+}
+
+fn extract_bookmark_blob<'a>(
+    plist: &Bplist<'a>,
+    objects: &[usize],
+    idx: usize,
+) -> Option<&'a [u8]> {
+    match plist.resolve_uid(idx, objects, 0)? {
+        BplistVal::Data(blob) => Some(blob),
+        BplistVal::Dict(sub) => sub.iter().find_map(|&(sk, sv)| {
+            matches!(plist.get(sk), Some(BplistVal::Str(s)) if s == "NS.data")
+                .then(|| match plist.resolve_uid(sv, objects, 0) {
+                    Some(BplistVal::Data(b)) => Some(*b),
+                    _ => None,
+                })
+                .flatten()
+        }),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -368,14 +421,28 @@ pub fn parse_macos_bookmark_path(blob: &[u8]) -> Option<PathBuf> {
     if components.is_empty() {
         return None;
     }
-    let mut path = match volume_path {
-        Some(vol) if vol.starts_with('/') && vol != "/" => PathBuf::from(vol),
-        _ => PathBuf::from("/"),
+    let (mut path, vol_parts): (PathBuf, Vec<&str>) = match volume_path.as_deref() {
+        Some(vol) if vol.starts_with('/') && vol != "/" => (
+            PathBuf::from(vol),
+            vol.split('/').filter(|s| !s.is_empty()).collect(),
+        ),
+        _ => (PathBuf::from("/"), Vec::new()),
     };
-    for comp in components {
-        if comp.is_empty() || comp == "." || comp == ".." {
-            continue;
-        }
+    let clean: Vec<&str> = components
+        .iter()
+        .map(String::as_str)
+        .filter(|c| !c.is_empty() && *c != "." && *c != "..")
+        .collect();
+    // Avoid `/Volumes/Ext/Volumes/Ext/...` when kBookmarkPath already includes volume prefix.
+    let skip = if !vol_parts.is_empty()
+        && clean.len() >= vol_parts.len()
+        && clean[..vol_parts.len()] == vol_parts[..]
+    {
+        vol_parts.len()
+    } else {
+        0
+    };
+    for comp in &clean[skip..] {
         path.push(comp);
     }
     Some(path)

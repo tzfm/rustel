@@ -101,15 +101,51 @@ impl ExplorerPurpose {
     }
 }
 
+/// Theme fingerprint used to avoid recomputing the contrast-adapted explorer
+/// palette every frame unless the active theme actually changed.
+#[derive(Clone, Eq, PartialEq)]
+struct PaletteCacheKey {
+    name: String,
+    background: ratatui::style::Color,
+    surface: ratatui::style::Color,
+    overlay: ratatui::style::Color,
+    foreground: ratatui::style::Color,
+    accent: ratatui::style::Color,
+    selection: ratatui::style::Color,
+    ok: ratatui::style::Color,
+    warn: ratatui::style::Color,
+    error: ratatui::style::Color,
+}
+
+impl PaletteCacheKey {
+    fn from_theme(theme: &crate::theme::Theme) -> Self {
+        Self {
+            name: theme.name.clone(),
+            background: theme.background,
+            surface: theme.surface,
+            overlay: theme.overlay,
+            foreground: theme.foreground,
+            accent: theme.accent,
+            selection: theme.selection,
+            ok: theme.ok,
+            warn: theme.warn,
+            error: theme.error,
+        }
+    }
+}
+
 /// Active modal File Explorer state owned by [`App`].
 pub(super) struct ActiveFileExplorer {
     pub(super) purpose: ExplorerPurpose,
     pub(super) state: ExplorerState,
     pub(super) return_focus: Focus,
+    palette_key: PaletteCacheKey,
     #[cfg(windows)]
     xbutton_back_down: bool,
     #[cfg(windows)]
     xbutton_fwd_down: bool,
+    #[cfg(windows)]
+    native_mouse_nav_seen: bool,
 }
 
 fn now_ms() -> u64 {
@@ -165,6 +201,7 @@ fn extension_index_for_language(lang: Language) -> usize {
         Language::Tidal => 1,
         Language::Mondo => 2,
         Language::Mini => 3,
+        #[cfg(feature = "supercollider")]
         Language::SuperCollider => 4,
     }
 }
@@ -202,12 +239,22 @@ impl App {
 
     /// Open the centered 3-pane modal File Explorer for `purpose`.
     pub(super) fn open_file_explorer(&mut self, purpose: ExplorerPurpose) {
-        // Stand down any set-panel search box or preview audio first.
+        // Stand down every competing modal, piano, slider, Vim prefix, or preview audio
+        // so opening the centered File Explorer leaves zero stale background state.
         if let Some(panel) = self.set_panel.as_mut() {
             panel.search = None;
             panel.vim_insert = false;
             panel.refilter();
         }
+        self.help = None;
+        self.close_piano_mode();
+        self.armed_slider = None;
+        self.slider_precision = None;
+        self.smart_action = None;
+        self.quit_armed = false;
+        self.pointer = None;
+        self.score_held_keys.clear();
+        let _ = super::vim::interrupt(self);
         self.worker.try_stop_audition();
         crate::terminal::clear_mouse_nav();
 
@@ -602,14 +649,24 @@ impl App {
             }
         };
 
+        #[cfg(windows)]
+        let (init_back_down, init_fwd_down) = if self.poll_os_mouse_nav {
+            windows_xbutton_state()
+        } else {
+            (false, false)
+        };
+
         self.file_explorer = Some(ActiveFileExplorer {
             purpose,
             state: ExplorerState::open(config),
             return_focus,
+            palette_key: PaletteCacheKey::from_theme(&self.theme),
             #[cfg(windows)]
-            xbutton_back_down: false,
+            xbutton_back_down: init_back_down,
             #[cfg(windows)]
-            xbutton_fwd_down: false,
+            xbutton_fwd_down: init_fwd_down,
+            #[cfg(windows)]
+            native_mouse_nav_seen: false,
         });
         self.status = status.into();
         self.dirty_frame = true;
@@ -714,6 +771,14 @@ impl App {
             }
             Event::FocusGained => {
                 self.terminal_focused = true;
+                #[cfg(windows)]
+                if self.poll_os_mouse_nav
+                    && let Some(explorer) = self.file_explorer.as_mut()
+                {
+                    let (back_down, fwd_down) = windows_xbutton_state();
+                    explorer.xbutton_back_down = back_down;
+                    explorer.xbutton_fwd_down = fwd_down;
+                }
                 if let Some(explorer) = self.file_explorer.as_mut() {
                     let _ = explorer.state.handle_input(
                         ExplorerInput::FocusGained,
@@ -816,13 +881,29 @@ impl App {
 
         // Drain hardware mouse nav side buttons decoded by terminal input or test harness.
         while let Some(forward) = crate::terminal::take_mouse_nav() {
+            #[cfg(windows)]
+            if let Some(explorer) = self.file_explorer.as_mut() {
+                explorer.native_mouse_nav_seen = true;
+                if forward {
+                    explorer.xbutton_fwd_down = true;
+                } else {
+                    explorer.xbutton_back_down = true;
+                }
+            }
             self.deliver_explorer_mouse_nav(forward);
         }
 
         // Windows focus-gated XButton1/XButton2 fallback for ConPTY/Windows Terminal
         // where ConPTY strips mouse side buttons before console input arrives.
+        // Skipped once native terminal mouse-nav input has been observed to prevent double-firing.
         #[cfg(windows)]
-        if self.poll_os_mouse_nav && self.terminal_focused {
+        if self.poll_os_mouse_nav
+            && self.terminal_focused
+            && self
+                .file_explorer
+                .as_ref()
+                .is_some_and(|e| !e.native_mouse_nav_seen)
+        {
             self.poll_windows_mouse_nav_buttons();
         }
     }
@@ -851,16 +932,18 @@ impl App {
 
     #[cfg(windows)]
     fn poll_windows_mouse_nav_buttons(&mut self) {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            GetAsyncKeyState, VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_XBUTTON1, VK_XBUTTON2,
-        };
+        let (back_now, fwd_now) = windows_xbutton_state();
+        if !windows_console_is_foreground_if_visible() {
+            if let Some(explorer) = self.file_explorer.as_mut() {
+                explorer.xbutton_back_down = back_now;
+                explorer.xbutton_fwd_down = fwd_now;
+            }
+            return;
+        }
         let (back_edge, fwd_edge) = {
             let Some(explorer) = self.file_explorer.as_mut() else {
                 return;
             };
-            let down = |vk: u16| unsafe { (GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000) != 0 };
-            let back_now = down(VK_XBUTTON1) || down(VK_BROWSER_BACK);
-            let fwd_now = down(VK_XBUTTON2) || down(VK_BROWSER_FORWARD);
             let back_edge = back_now && !explorer.xbutton_back_down;
             let fwd_edge = fwd_now && !explorer.xbutton_fwd_down;
             explorer.xbutton_back_down = back_now;
@@ -1173,9 +1256,10 @@ impl App {
         let Some(explorer) = self.file_explorer.as_mut() else {
             return;
         };
-        let palette = palette_from_theme(&self.theme);
-        if *explorer.state.palette() != palette {
-            explorer.state.set_palette(palette);
+        let current_key = PaletteCacheKey::from_theme(&self.theme);
+        if explorer.palette_key != current_key {
+            explorer.state.set_palette(palette_from_theme(&self.theme));
+            explorer.palette_key = current_key;
         }
         let area = frame.area();
         let (modal_rect, cursor) =
@@ -1184,6 +1268,43 @@ impl App {
         if let Some((cx, cy)) = cursor {
             frame.set_cursor_position((cx, cy));
         }
+    }
+}
+
+#[cfg(windows)]
+fn windows_xbutton_state() -> (bool, bool) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_XBUTTON1, VK_XBUTTON2,
+    };
+    let down = |vk: u16| unsafe { (GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000) != 0 };
+    (
+        down(VK_XBUTTON1) || down(VK_BROWSER_BACK),
+        down(VK_XBUTTON2) || down(VK_BROWSER_FORWARD),
+    )
+}
+
+/// On classic visible `conhost.exe` consoles (which may not deliver DECSET 1004
+/// FocusLost), verify our console window is actually the OS foreground window.
+/// On ConPTY/Windows Terminal, `GetConsoleWindow()` is hidden or null and focus
+/// is already tracked by `self.terminal_focused`.
+#[cfg(windows)]
+fn windows_console_is_foreground_if_visible() -> bool {
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GA_ROOTOWNER, GetAncestor, GetForegroundWindow, IsWindowVisible,
+    };
+    unsafe {
+        let console = GetConsoleWindow();
+        if console.is_null() || IsWindowVisible(console) == 0 {
+            return true;
+        }
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return false;
+        }
+        let console_root = GetAncestor(console, GA_ROOTOWNER);
+        let fg_root = GetAncestor(fg, GA_ROOTOWNER);
+        fg == console || (!console_root.is_null() && fg_root == console_root)
     }
 }
 

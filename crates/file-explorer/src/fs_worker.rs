@@ -26,6 +26,7 @@ pub enum WorkerEvent {
         path: PathBuf,
         entries: Vec<DirEntry>,
         truncated: bool,
+        dir_is_set: bool,
         error: Option<String>,
     },
     PreviewLoaded {
@@ -36,17 +37,11 @@ pub enum WorkerEvent {
     },
 }
 
-enum DirJob {
-    LoadPlaces {
-        app_places: Option<Arc<dyn PlaceProvider>>,
-        include_os: bool,
-    },
-    ReadDir {
-        generation: u64,
-        path: PathBuf,
-        max_entries: usize,
-        filter: EntryFilter,
-    },
+struct DirJob {
+    generation: u64,
+    path: PathBuf,
+    max_entries: usize,
+    filter: EntryFilter,
 }
 
 struct PreviewJob {
@@ -70,6 +65,8 @@ struct PreviewSlot {
 /// Handle owning both worker lanes; stops cleanly on `Drop`.
 pub struct FsWorker {
     dir_tx: Option<mpsc::Sender<DirJob>>,
+    places_out: mpsc::Sender<WorkerEvent>,
+    latest_dir_gen: Arc<AtomicU64>,
     preview_slot: Arc<PreviewSlot>,
     latest_preview_gen: Arc<AtomicU64>,
     active_preview_cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -79,45 +76,42 @@ pub struct FsWorker {
 impl FsWorker {
     pub fn spawn(previews: Arc<PreviewRegistry>) -> Self {
         let (tx, rx) = mpsc::channel();
+        let places_out = tx.clone();
 
-        // Lane 1: directory reads & OS sidebar places.
+        // Lane 1: directory reads with latest-generation skipping so rapid
+        // folder clicks/Backspaces never execute a FIFO backlog of stale dirs.
         let (dir_tx, dir_rx) = mpsc::channel::<DirJob>();
+        let latest_dir_gen = Arc::new(AtomicU64::new(0));
+        let dir_gen_bg = Arc::clone(&latest_dir_gen);
         let dir_out = tx.clone();
         let _ = thread::Builder::new()
             .name("explorer-dir".to_owned())
             .spawn(move || {
                 while let Ok(job) = dir_rx.recv() {
-                    match job {
-                        DirJob::LoadPlaces {
-                            app_places,
-                            include_os,
-                        } => {
-                            let discovered = collect_places(app_places.as_deref(), include_os);
-                            if dir_out.send(WorkerEvent::PlacesLoaded(discovered)).is_err() {
-                                break;
-                            }
-                        }
-                        DirJob::ReadDir {
-                            generation,
-                            path,
-                            max_entries,
-                            filter,
-                        } => {
-                            let (entries, truncated, error) =
-                                read_directory_bounded(&path, max_entries, &filter);
-                            if dir_out
-                                .send(WorkerEvent::DirLoaded {
-                                    generation,
-                                    path,
-                                    entries,
-                                    truncated,
-                                    error,
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
+                    if job.generation != dir_gen_bg.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let (entries, truncated, dir_is_set, error) = read_directory_bounded_cancel(
+                        &job.path,
+                        job.max_entries,
+                        &job.filter,
+                        Some((&dir_gen_bg, job.generation)),
+                    );
+                    if job.generation != dir_gen_bg.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    if dir_out
+                        .send(WorkerEvent::DirLoaded {
+                            generation: job.generation,
+                            path: job.path,
+                            entries,
+                            truncated,
+                            dir_is_set,
+                            error,
+                        })
+                        .is_err()
+                    {
+                        break;
                     }
                 }
             });
@@ -189,6 +183,8 @@ impl FsWorker {
 
         Self {
             dir_tx: Some(dir_tx),
+            places_out,
+            latest_dir_gen,
             preview_slot,
             latest_preview_gen,
             active_preview_cancel: Mutex::new(None),
@@ -196,13 +192,16 @@ impl FsWorker {
         }
     }
 
+    /// Discover OS sidebar places on a dedicated one-shot thread so slow mounts
+    /// or shell queries never delay initial directory listing.
     pub fn request_places(&self, app_places: Option<Arc<dyn PlaceProvider>>, include_os: bool) {
-        if let Some(tx) = &self.dir_tx {
-            let _ = tx.send(DirJob::LoadPlaces {
-                app_places,
-                include_os,
+        let out = self.places_out.clone();
+        let _ = thread::Builder::new()
+            .name("explorer-places".to_owned())
+            .spawn(move || {
+                let discovered = collect_places(app_places.as_deref(), include_os);
+                let _ = out.send(WorkerEvent::PlacesLoaded(discovered));
             });
-        }
     }
 
     pub fn request_dir(
@@ -212,8 +211,9 @@ impl FsWorker {
         max_entries: usize,
         filter: EntryFilter,
     ) {
+        self.latest_dir_gen.store(generation, Ordering::Release);
         if let Some(tx) = &self.dir_tx {
-            let _ = tx.send(DirJob::ReadDir {
+            let _ = tx.send(DirJob {
                 generation,
                 path,
                 max_entries,
@@ -276,22 +276,38 @@ impl Drop for FsWorker {
 }
 
 /// Synchronously read a directory with strict entry caps and symlink safety.
+/// Returns `(entries, truncated, dir_is_set, error)`.
 pub fn read_directory_bounded(
     dir: &Path,
     max_entries: usize,
     filter: &EntryFilter,
-) -> (Vec<DirEntry>, bool, Option<String>) {
+) -> (Vec<DirEntry>, bool, bool, Option<String>) {
+    read_directory_bounded_cancel(dir, max_entries, filter, None)
+}
+
+fn read_directory_bounded_cancel(
+    dir: &Path,
+    max_entries: usize,
+    filter: &EntryFilter,
+    cancel: Option<(&AtomicU64, u64)>,
+) -> (Vec<DirEntry>, bool, bool, Option<String>) {
     let read = match std::fs::read_dir(dir) {
         Ok(r) => r,
-        Err(err) => return (Vec::new(), false, Some(err.to_string())),
+        Err(err) => return (Vec::new(), false, false, Some(err.to_string())),
     };
 
     let cap = max_entries.max(1);
     let mut entries = Vec::new();
     let mut truncated = false;
+    let mut dir_is_set = false;
     let mut set_peek_budget: usize = 64;
 
     for raw in read {
+        if let Some((latest, my_gen)) = cancel
+            && latest.load(Ordering::Relaxed) != my_gen
+        {
+            return (Vec::new(), false, false, None);
+        }
         let Ok(entry) = raw else { continue };
         if entries.len() >= cap {
             truncated = true;
@@ -299,9 +315,9 @@ pub fn read_directory_bounded(
         }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_hidden = is_hidden_entry(&name, &path);
 
         let sym_meta = std::fs::symlink_metadata(&path).ok();
+        let is_hidden = is_hidden_entry(&name, sym_meta.as_ref());
         let is_symlink = sym_meta
             .as_ref()
             .is_some_and(|m| m.file_type().is_symlink());
@@ -330,6 +346,9 @@ pub fn read_directory_bounded(
         };
 
         let is_dir = kind.is_dir();
+        if !is_dir && (name.eq_ignore_ascii_case(RUSTEL_SET_MANIFEST) || is_score_ext(&path)) {
+            dir_is_set = true;
+        }
         let is_set_folder =
             is_dir && !is_hidden && detect_rustel_set_folder(&path, &mut set_peek_budget);
         let item_kind = ExplorerItemKind::classify(&path, is_dir, is_set_folder);
@@ -359,13 +378,20 @@ pub fn read_directory_bounded(
         entries.push(dir_entry);
     }
 
-    (entries, truncated, None)
+    (entries, truncated, dir_is_set, None)
+}
+
+fn is_score_ext(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        e.eq_ignore_ascii_case("strudel")
+            || e.eq_ignore_ascii_case("tidal")
+            || e.eq_ignore_ascii_case("mondo")
+            || e.eq_ignore_ascii_case("mini")
+            || e.eq_ignore_ascii_case("scd")
+    })
 }
 
 fn detect_rustel_set_folder(path: &Path, peek_budget: &mut usize) -> bool {
-    if path.join(RUSTEL_SET_MANIFEST).is_file() {
-        return true;
-    }
     if path
         .extension()
         .and_then(|e| e.to_str())
@@ -377,26 +403,22 @@ fn detect_rustel_set_folder(path: &Path, peek_budget: &mut usize) -> bool {
         return false;
     }
     *peek_budget -= 1;
+    if path.join(RUSTEL_SET_MANIFEST).is_file() {
+        return true;
+    }
     let Ok(read) = std::fs::read_dir(path) else {
         return false;
     };
     for child in read.take(32).flatten() {
         let p = child.path();
-        if p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-            e.eq_ignore_ascii_case("strudel")
-                || e.eq_ignore_ascii_case("tidal")
-                || e.eq_ignore_ascii_case("mondo")
-                || e.eq_ignore_ascii_case("mini")
-                || e.eq_ignore_ascii_case("scd")
-        }) && p.is_file()
-        {
+        if is_score_ext(&p) && p.is_file() {
             return true;
         }
     }
     false
 }
 
-fn is_hidden_entry(name: &str, path: &Path) -> bool {
+fn is_hidden_entry(name: &str, sym_meta: Option<&std::fs::Metadata>) -> bool {
     if name.starts_with('.') {
         return true;
     }
@@ -405,7 +427,7 @@ fn is_hidden_entry(name: &str, path: &Path) -> bool {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
         const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if let Some(meta) = sym_meta {
             let attrs = meta.file_attributes();
             if (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0 {
                 return true;
@@ -413,6 +435,6 @@ fn is_hidden_entry(name: &str, path: &Path) -> bool {
         }
     }
     #[cfg(not(windows))]
-    let _ = path;
+    let _ = sym_meta;
     false
 }

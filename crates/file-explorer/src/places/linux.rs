@@ -161,10 +161,12 @@ pub(super) fn discover() -> Vec<PlaceItem> {
         PlaceIcon::Drive,
     ));
     let user = std::env::var("USER").ok();
+    let mut found_mounts = false;
     if let Ok(bytes) = read_bounded(Path::new("/proc/self/mountinfo"), 128 * 1024)
         && let Ok(text) = std::str::from_utf8(&bytes)
     {
         for m in parse_linux_mountinfo(text, user.as_deref()) {
+            found_mounts = true;
             let icon = if m.is_network {
                 PlaceIcon::Network
             } else {
@@ -175,6 +177,29 @@ pub(super) fn discover() -> Vec<PlaceItem> {
                 item = item.lazy();
             }
             items.push(item);
+        }
+    }
+    if !found_mounts {
+        let mut fallback_roots: Vec<PathBuf> = vec![PathBuf::from("/mnt")];
+        if let Some(u) = &user {
+            fallback_roots.push(PathBuf::from("/run/media").join(u));
+            fallback_roots.push(PathBuf::from("/media").join(u));
+        }
+        for root in fallback_roots {
+            if let Ok(read) = std::fs::read_dir(&root) {
+                for entry in read.take(32).flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        let label = entry.file_name().to_string_lossy().into_owned();
+                        items.push(PlaceItem::new(
+                            label,
+                            p,
+                            PlaceSection::Drives,
+                            PlaceIcon::Drive,
+                        ));
+                    }
+                }
+            }
         }
     }
 

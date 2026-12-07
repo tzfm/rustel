@@ -111,16 +111,29 @@ pub fn parse_kde_xbel(xml: &str) -> Vec<ParsedPlace> {
             break;
         };
         rest = &rest[start + "<bookmark".len()..];
+        // Guard against `<bookmarks>` or other tag prefixes.
+        let Some(next_byte) = rest.as_bytes().first().copied() else {
+            break;
+        };
+        if !matches!(next_byte, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/') {
+            continue;
+        }
         let Some(open_end) = rest.find('>') else {
             break;
         };
         let attrs = &rest[..open_end];
         rest = &rest[open_end + 1..];
-        let Some(close_idx) = rest.find("</bookmark>") else {
-            break;
+        let body = if attrs.trim_end().ends_with('/') {
+            // Self-closing `<bookmark href="..."/>` — do not swallow subsequent elements!
+            ""
+        } else {
+            let Some(close_idx) = rest.find("</bookmark>") else {
+                break;
+            };
+            let b = &rest[..close_idx];
+            rest = &rest[close_idx + "</bookmark>".len()..];
+            b
         };
-        let body = &rest[..close_idx];
-        rest = &rest[close_idx + "</bookmark>".len()..];
 
         // Skip hidden Dolphin places.
         if body.contains("<IsHidden>true</IsHidden>") || body.contains("<isHidden>true</isHidden>")

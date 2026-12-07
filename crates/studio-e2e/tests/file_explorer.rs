@@ -254,10 +254,14 @@ fn strict_exclusive_modal_capture_blocks_all_studio_shortcuts_and_vim_keys() {
     // Hammer every Studio global key, transport chord, panel toggle, and Vim edit key!
     for (code, mods) in [
         (KeyCode::F(1), KeyModifiers::NONE),
+        (KeyCode::F(4), KeyModifiers::NONE),
         (KeyCode::F(5), KeyModifiers::NONE),
         (KeyCode::F(8), KeyModifiers::NONE),
         (KeyCode::F(9), KeyModifiers::NONE),
         (KeyCode::F(12), KeyModifiers::NONE),
+        (KeyCode::Enter, KeyModifiers::ALT),
+        (KeyCode::Char('.'), KeyModifiers::CONTROL),
+        (KeyCode::Char('.'), KeyModifiers::ALT),
         (KeyCode::Char('s'), KeyModifiers::CONTROL),
         (KeyCode::Char('b'), KeyModifiers::CONTROL),
         (KeyCode::Char('o'), KeyModifiers::CONTROL),
@@ -271,8 +275,10 @@ fn strict_exclusive_modal_capture_blocks_all_studio_shortcuts_and_vim_keys() {
     ] {
         studio.press(code, mods);
     }
-    // Alt-Tab / FocusLost MUST NOT close the modal!
-    studio.handle_focus_lost_noop_check();
+    // Real Alt-Tab (`Event::FocusLost` / `FocusGained`) and `Resize` MUST NOT close the modal!
+    studio.focus_lost();
+    studio.focus_gained();
+    studio.resize(140, 38);
     studio.settle();
 
     assert!(
@@ -294,17 +300,6 @@ fn strict_exclusive_modal_capture_blocks_all_studio_shortcuts_and_vim_keys() {
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
     studio.settle();
     assert!(!studio.file_explorer_open());
-}
-
-trait FocusLostCheck {
-    fn handle_focus_lost_noop_check(&mut self);
-}
-
-impl FocusLostCheck for Hermetic {
-    fn handle_focus_lost_noop_check(&mut self) {
-        // Resize is also handled without dismissing the modal.
-        self.resize(140, 38);
-    }
 }
 
 #[test]
@@ -593,4 +588,94 @@ fn explorer_renders_cleanly_across_responsive_tiers_and_diverse_themes() {
         studio.settle();
         assert!(!studio.file_explorer_open(), "{theme_name}: closed on Esc");
     }
+}
+
+#[test]
+fn mouse_wheel_scroll_30_items_ctrl_click_multiselect_and_path_tab_completion() {
+    let mut studio = hermetic();
+    let sets = sets_root(&studio);
+    let sub = sets.join("percussion-pack");
+    std::fs::create_dir_all(&sub).expect("percussion-pack");
+    for i in 0..30 {
+        std::fs::write(sets.join(format!("sample_{i:02}.wav")), wav_bytes()).expect("wav");
+    }
+    std::fs::write(sub.join("clap.wav"), wav_bytes()).expect("clap");
+
+    // Open Import sample / folder…
+    drop_file_menu(&mut studio);
+    studio.press(KeyCode::Char('f'), KeyModifiers::NONE);
+    studio.settle();
+    assert!(studio.file_explorer_open());
+
+    // Find the list area and wheel-scroll down 8 notches so `sample_25.wav` scrolls into view.
+    let rows = studio.rows();
+    let (lx, ly) = find_cell(&rows, "sample_00.wav").expect("sample_00 visible");
+    for _ in 0..8 {
+        studio.mouse(
+            MouseEventKind::ScrollDown,
+            lx + 2,
+            ly + 1,
+            KeyModifiers::NONE,
+        );
+    }
+    studio.settle();
+    let screen = studio.screen();
+    assert!(
+        screen.contains("sample_25.wav"),
+        "mouse wheel scrolled down to sample_25.wav without snapping back:\n{screen}"
+    );
+
+    // Ctrl+Click sample_25.wav and sample_26.wav to multi-select via mouse!
+    let rows = studio.rows();
+    let (x25, y25) = find_cell(&rows, "sample_25.wav").expect("sample_25 row");
+    studio.mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        x25 + 2,
+        y25,
+        KeyModifiers::CONTROL,
+    );
+    studio.mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        x25 + 2,
+        y25,
+        KeyModifiers::CONTROL,
+    );
+    let rows = studio.rows();
+    let (x26, y26) = find_cell(&rows, "sample_26.wav").expect("sample_26 row");
+    studio.mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        x26 + 2,
+        y26,
+        KeyModifiers::CONTROL,
+    );
+    studio.mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        x26 + 2,
+        y26,
+        KeyModifiers::CONTROL,
+    );
+    studio.settle();
+    assert!(
+        studio.screen().contains("Import 2 Selected"),
+        "Ctrl+Click multi-selected 2 samples:\n{}",
+        studio.screen()
+    );
+
+    // Clear selection with Esc, then use `:` relative Path Bar + Tab completion into `percussion-pack`!
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.press(KeyCode::Char(':'), KeyModifiers::NONE);
+    studio.press(KeyCode::Backspace, KeyModifiers::NONE);
+    studio.type_text("perc");
+    studio.press(KeyCode::Tab, KeyModifiers::NONE);
+    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    studio.settle();
+    assert!(
+        studio.screen().contains("clap.wav"),
+        "Path Bar relative Tab completion entered percussion-pack:\n{}",
+        studio.screen()
+    );
+
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.settle();
+    assert!(!studio.file_explorer_open());
 }

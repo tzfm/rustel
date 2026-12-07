@@ -404,7 +404,7 @@ impl App {
         let shelf = self
             .hydra_shelf_last
             .as_ref()
-            .filter(|_| cells && overlays.help.is_none());
+            .filter(|_| cells && overlays.help.is_none() && !self.file_explorer_open());
         let mut parts = self.frame_parts(&maps, &chip_sets, &inputs.menus, &overlays, snippet_box);
         let locator = view.panes.iter().find_map(|pane| {
             let progress = pane.locate_flash?;

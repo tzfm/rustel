@@ -92,6 +92,8 @@ pub enum HitTarget {
     EmptyShowAll,
     EmptyGoUp,
     EmptyGoBack,
+    /// Non-button surface inside an open inline sub-dialog or dropdown (blocks click-through).
+    SubDialogBody,
 }
 
 impl HitTarget {
@@ -100,7 +102,9 @@ impl HitTarget {
             return ExplorerPointerShape::Default;
         }
         match self {
-            Self::Backdrop | Self::PreviewBody => ExplorerPointerShape::Default,
+            Self::Backdrop | Self::PreviewBody | Self::SubDialogBody => {
+                ExplorerPointerShape::Default
+            }
             Self::PathBarInput
             | Self::SearchInput
             | Self::SaveFilenameInput
@@ -169,6 +173,15 @@ impl ExplorerLayout {
             if rect_contains(region.rect, x, y) {
                 return region.target;
             }
+        }
+        // When an inline sub-dialog or extension dropdown is open, block all hover,
+        // cursor-shape, and click-through to targets underneath it.
+        if let Some(sub_rect) = self.sub_dialog_rect.or(self.ext_dropdown_rect) {
+            return if rect_contains(sub_rect, x, y) {
+                HitTarget::SubDialogBody
+            } else {
+                HitTarget::Backdrop
+            };
         }
         if !rect_contains(self.modal, x, y) {
             return HitTarget::Backdrop;
@@ -596,10 +609,10 @@ pub fn compute(frame: Rect, state: &ExplorerState) -> ExplorerLayout {
         let meta_rows = 2u16 + (doc.metadata.len().min(3) as u16);
         py = (py + meta_rows).min(pend);
 
-        // Optional manual audio audition button row
+        // Optional manual audio audition button row (`[ ▶ Play (Space) ]` = 18 display cols)
         if doc.audio_action.is_some() && py < pend {
-            let btn_w = pp.width.min(24);
-            let btn = Rect::new(pp.x + 1, py, btn_w.saturating_sub(1), 1);
+            let btn_w = 18u16.min(pp.width.saturating_sub(2));
+            let btn = Rect::new(pp.x + 1, py, btn_w, 1);
             hits.push(HitRegion {
                 rect: btn,
                 target: HitTarget::PreviewAudioToggle,
