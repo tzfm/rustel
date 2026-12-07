@@ -49,6 +49,7 @@ rustel-runtime = { path = "../runtime", default-features = false, features = [
 ] }
 rustel-audio = { path = "../audio" }
 rustel-core = { path = "../core" }
+rustel-file-explorer = { path = "../file-explorer" }
 rustel-ext = { path = "../ext", optional = true }
 rustel-hydra = { git = "https://github.com/tzfm/rustel-hydra.git", tag = "v0.2.3", optional = true }
 rustel-studio-themes = { git = "https://github.com/tzfm/rustel-studio-themes.git", tag = "v0.2.0", default-features = false }

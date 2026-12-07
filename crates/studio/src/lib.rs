@@ -14,6 +14,7 @@ pub mod devices;
 pub mod editor;
 pub mod engine;
 pub mod examples;
+pub mod explorer;
 pub mod export;
 pub mod file_picker;
 pub mod fuzzy;

@@ -4572,6 +4572,7 @@ dependencies = [
  "rustel-audio",
  "rustel-core",
  "rustel-ext",
+ "rustel-file-explorer",
  "rustel-fraction",
  "rustel-hydra",
  "rustel-midi",

@@ -1777,7 +1777,7 @@ pub fn randomize_seed() -> u32 {
 }
 
 /// HSL to the RGB a terminal wants. Hue in degrees, the rest in `0..=1`.
-fn hsl(hue: f64, saturation: f64, lightness: f64) -> Color {
+pub(crate) fn hsl(hue: f64, saturation: f64, lightness: f64) -> Color {
     let hue = hue.rem_euclid(360.0);
     let saturation = saturation.clamp(0.0, 1.0);
     let lightness = lightness.clamp(0.0, 1.0);
@@ -2528,7 +2528,7 @@ pub fn true_rgb(color: Color) -> Option<(u8, u8, u8)> {
 pub const FADER_HANDLE_OPACITY: f32 = 0.5;
 
 /// RGB to the hue (degrees), saturation and lightness [`hsl`] takes.
-fn to_hsl((red, green, blue): (u8, u8, u8)) -> (f64, f64, f64) {
+pub(crate) fn to_hsl((red, green, blue): (u8, u8, u8)) -> (f64, f64, f64) {
     let (red, green, blue) = (
         f64::from(red) / 255.0,
         f64::from(green) / 255.0,
@@ -2789,10 +2789,62 @@ fn bracket_colour(color: Color) -> Color {
     Color::Rgb(gray, gray, gray)
 }
 
+/// True when black reads more strongly against `ground` than white does.
+pub(crate) fn is_light_ground(ground: Color) -> bool {
+    contrast_ratio(Color::Black, ground) > contrast_ratio(Color::White, ground)
+}
+
+/// Move `fg`'s HSL lightness minimally away from `bg` until `contrast_ratio >= floor`.
+///
+/// Preserves hue and saturation far better than linear RGB interpolation toward
+/// white/black, preserves `S = 0` on monochrome palettes, and leaves terminal-owned
+/// (`Reset`/`Indexed`) colors untouched.
+pub(crate) fn ensure_contrast_hsl(fg: Color, bg: Color, floor: f32) -> Color {
+    let (Some(rgb), true) = (true_rgb(fg), true_rgb(bg).is_some()) else {
+        return fg;
+    };
+    if contrast_ratio(fg, bg) >= floor {
+        return fg;
+    }
+    let (h, s, l0) = to_hsl(rgb);
+    let go_light = !is_light_ground(bg);
+    if go_light {
+        let mut lo = l0;
+        let mut hi = 1.0_f64;
+        let mut best = hsl(h, s, hi);
+        for _ in 0..14 {
+            let mid = (lo + hi) * 0.5;
+            let cand = hsl(h, s, mid);
+            if contrast_ratio(cand, bg) >= floor {
+                best = cand;
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        best
+    } else {
+        let mut lo = 0.0_f64;
+        let mut hi = l0;
+        let mut best = hsl(h, s, lo);
+        for _ in 0..14 {
+            let mid = (lo + hi) * 0.5;
+            let cand = hsl(h, s, mid);
+            if contrast_ratio(cand, bg) >= floor {
+                best = cand;
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        best
+    }
+}
+
 /// A quiet, theme-coloured fill with consistent visual weight on both light
 /// and dark backgrounds. Solve for contrast instead of using a fixed opacity,
 /// which can be invisible on one palette and glaring on another.
-fn subtle_fill(ground: Color, tint: Color, contrast: f32) -> Option<Color> {
+pub(crate) fn subtle_fill(ground: Color, tint: Color, contrast: f32) -> Option<Color> {
     true_rgb(ground)?;
     true_rgb(tint)?;
     let tint = legible_against(tint, ground);
