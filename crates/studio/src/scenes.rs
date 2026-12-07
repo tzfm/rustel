@@ -1553,13 +1553,30 @@ impl SceneSet {
     /// are open. A prebake tab always closes: the set still has its
     /// scores, and the settings sheet brings the tab back.
     pub fn close_current(&mut self) -> Result<Scene, SceneError> {
-        if self.scenes[self.current].is_score() && self.score_count() <= 1 {
+        self.close(self.current().id)
+    }
+
+    /// Close any scene's tab, as [`Self::close_current`] closes the
+    /// current one. The current scene stays current; when it is the one
+    /// that closes, the tab after it takes its place, or the one before
+    /// it at the end.
+    pub fn close(&mut self, id: SceneId) -> Result<Scene, SceneError> {
+        let Some(index) = self.index_of(id) else {
+            return Err(SceneError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no such scene in the set",
+            )));
+        };
+        if self.scenes[index].is_score() && self.score_count() <= 1 {
             return Err(SceneError::Last);
         }
-        let removed = self.scenes.remove(self.current);
-        if self.current >= self.scenes.len() {
-            self.current = self.scenes.len() - 1;
-        }
+        let current = self.current().id;
+        let removed = self.scenes.remove(index);
+        self.current = if id == current {
+            index.min(self.scenes.len() - 1)
+        } else {
+            self.index_of(current).expect("the current scene stays")
+        };
         if removed.is_score() {
             // Which tabs are open is now worth remembering.
             self.has_manifest = true;
@@ -2723,6 +2740,33 @@ mod tests {
         set.close_current().unwrap();
         set.create("", Language::Strudel).unwrap();
         assert_eq!(set.current().name(), "scene 3");
+    }
+
+    /// A tab other than the current one closes too, and the current scene
+    /// stays current wherever the closed tab was on the strip.
+    #[test]
+    fn closing_another_tab_keeps_the_current_scene() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            write(directory.path(), &format!("{name}.strudel"), "// score");
+        }
+        let mut set = SceneSet::open(directory.path(), "starter").unwrap();
+        assert!(set.select(1));
+        assert_eq!(set.current().name(), "b");
+        let id = |set: &SceneSet, name: &str| {
+            set.scores()
+                .find(|scene| scene.name() == name)
+                .expect("open")
+                .id
+        };
+
+        let closed = set.close(id(&set, "c")).unwrap();
+        assert_eq!(closed.name(), "c");
+        assert_eq!(set.current().name(), "b", "a tab after it");
+        set.close(id(&set, "a")).unwrap();
+        assert_eq!(set.current().name(), "b", "a tab before it");
+        assert!(directory.path().join("a.strudel").exists());
+        assert!(matches!(set.close(id(&set, "b")), Err(SceneError::Last)));
     }
 
     /// ^W closes a tab, no more: the file stays in the folder, and the
