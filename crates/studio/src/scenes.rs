@@ -1396,17 +1396,20 @@ impl SceneSet {
     }
 
     /// A new scene with `source` in `language`, written to disk, placed
-    /// after the current one and selected. Its file name is the first free
-    /// `scene N`.
+    /// after the current one and selected. Its file name is the first
+    /// `scene N` that no open scene and no file in the folder uses, since a
+    /// closed scene keeps its file.
     pub fn create(&mut self, source: &str, language: Language) -> Result<SceneId, SceneError> {
         if self.score_count() >= MAX_SCENES {
             return Err(SceneError::Full);
         }
-        let name = (1..=MAX_SCENES)
+        let name = (1usize..)
             .map(|number| format!("scene {number}"))
-            .find(|candidate| self.by_name(candidate).is_none())
-            .unwrap_or_else(|| format!("scene {}", self.score_count() + 1));
-        let path = self.free_path(&name, language);
+            .find(|candidate| self.by_name(candidate).is_none() && !self.file_named(candidate))
+            .expect("a free numbered scene name");
+        let path = self
+            .directory
+            .join(format!("{name}.{}", language.extension()));
         self.create_at(source, path)
     }
 
@@ -2709,6 +2712,19 @@ mod tests {
         assert!(matches!(set.close_current(), Err(SceneError::Last)));
     }
 
+    #[test]
+    fn a_new_scene_skips_the_name_of_a_closed_scene() {
+        let directory = tempfile::tempdir().unwrap();
+        write(directory.path(), "scene 1.strudel", "// one");
+        let mut set = SceneSet::open(directory.path(), "starter").unwrap();
+        set.create("", Language::Strudel).unwrap();
+        assert_eq!(set.current().name(), "scene 2");
+        assert!(set.select_relative(-1));
+        set.close_current().unwrap();
+        set.create("", Language::Strudel).unwrap();
+        assert_eq!(set.current().name(), "scene 3");
+    }
+
     /// ^W closes a tab, no more: the file stays in the folder, and the
     /// project file remembers which tabs were open, so the set comes back
     /// as it was left and the folder still lists what was closed.
@@ -2969,11 +2985,12 @@ mod tests {
         let directory = set.directory().to_path_buf();
         set.rename_current("scene 1 2").unwrap();
         std::fs::write(directory.join("scene 1.strudel"), "").unwrap();
+        std::fs::write(directory.join("scene 2.mondo"), "").unwrap();
 
         set.create("", Language::Strudel).unwrap();
-        assert_eq!(set.current().path, directory.join("scene 1 3.strudel"));
+        assert_eq!(set.current().path, directory.join("scene 3.strudel"));
         set.duplicate_current("").unwrap();
-        assert_eq!(set.current().path, directory.join("scene 1 4.strudel"));
+        assert_eq!(set.current().path, directory.join("scene 4.strudel"));
         assert!(matches!(
             set.rename_current("scene 1"),
             Err(SceneError::NameTaken(_))

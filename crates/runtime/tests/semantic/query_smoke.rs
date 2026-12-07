@@ -473,6 +473,7 @@ fn restored_free_exports_preserve_method_and_curry_semantics() {
 
     for (source, expected_haps) in [
         (r#"superimpose([rev], s("bd sd"))"#, 4),
+        (r#"superimpose(rev, s("bd sd"))"#, 4),
         (r#"within(0)(0.5)(rev)(note("c e"))"#, 2),
         (r#"keepif(true, s("bd"))"#, 1),
         (r#"bite(4, "0 1", s("bd"))"#, 2),

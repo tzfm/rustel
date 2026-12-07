@@ -2164,6 +2164,29 @@ fn a_mondo_or_tidal_score_is_checked_in_its_language() {
     }
 }
 
+#[test]
+fn a_mondo_syntax_error_marks_its_place() {
+    for (source, mark) in [
+        ("s [bd sd", "["),
+        ("s bd )", ")"),
+        ("s \"bd", "\""),
+        ("$: mondo`s <bd sd`", "<"),
+        ("$: mondi`bd )`", ")"),
+        // The bracket `mondi` adds closes this one, so no byte says where.
+        ("$: mondi`bd [sd`", "bd [sd"),
+    ] {
+        let language = if source.starts_with("$:") {
+            Language::Strudel
+        } else {
+            Language::Mondo
+        };
+        let diagnostics = lint(source, language, None);
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+        let marked = &source[diagnostics[0].from..diagnostics[0].to];
+        assert_eq!(marked, mark, "{source}");
+    }
+}
+
 /// The widened MIDI completion range and this check have to agree
 /// about where a name ends, and neither may run past its line.
 #[test]

@@ -8,6 +8,7 @@
 - A Strudel score that fails is no longer retried as mini-notation.
 - Vim mode: a yank or delete stays in Vim's register, which every scene shares, and leaves the system clipboard alone. Turn on Vim system clipboard in Settings > Keybinds to share them again.
 - `s("blue")` blue noise, also as an `fmwave` modulator.
+- Fixed: Tidal's `superimpose` with one function, and the number of a new scene after a scene closes. In Mondo, a syntax error marks its place, and a `#` pipe calls a method-only function such as `sc`.
 
 ## v0.1.13
 

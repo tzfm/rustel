@@ -200,14 +200,11 @@ pub(super) fn install_method_fallback<'js>(
                 .get(name)?;
             let mut call = Args::new(ctx.clone(), arity.saturating_sub(1));
             call.this(receiver)?;
-            if name == "superimpose" {
-                let transforms = args
-                    .0
-                    .first()
-                    .and_then(rquickjs::Value::as_array)
-                    .ok_or_else(|| {
-                        rquickjs::Error::new_from_js_message("value", "Array", "not iterable")
-                    })?;
+            // `superimpose` takes a list of transforms or, as Tidal passes
+            // it, one transform.
+            if name == "superimpose"
+                && let Some(transforms) = args.0.first().and_then(rquickjs::Value::as_array)
+            {
                 // Each transform becomes one argument of the method call, so
                 // the array is copied out through the guard before the call's
                 // argument vector grows (see `js_array_values`).

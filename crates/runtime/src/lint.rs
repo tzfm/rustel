@@ -223,30 +223,42 @@ fn lint_with_scan(
     #[cfg(feature = "supercollider")]
     if language == Language::SuperCollider {
         if let Err(error) = rustel_supercollider::compile(source) {
-            let from = clamp_boundary(source, error.offset.unwrap_or(0));
+            let (from, to) = character_at(source, error.offset.unwrap_or(0));
             diagnostics.push(Diagnostic {
                 level: Level::Syntax,
                 message: error.message,
                 from,
-                to: next_boundary(source, from),
+                to,
             });
         }
         return diagnostics;
     }
     let parsed = match language {
         Language::Strudel | Language::Mini => None,
-        Language::Mondo => Some(rustel_transpiler::parse_mondo(source, None, false).map(drop)),
-        Language::Tidal => Some(rustel_transpiler::parse_tidal(source).map(drop)),
+        Language::Mondo => Some(
+            rustel_transpiler::parse_mondo(source, None, false)
+                .map(drop)
+                .map_err(|error| (error.message, error.offset)),
+        ),
+        Language::Tidal => Some(
+            rustel_transpiler::parse_tidal(source)
+                .map(drop)
+                .map_err(|message| (message, None)),
+        ),
         #[cfg(feature = "supercollider")]
         Language::SuperCollider => None,
     };
     if let Some(parsed) = parsed {
-        if let Err(message) = parsed {
+        if let Err((message, offset)) = parsed {
+            // Marked where the parser stopped, or the whole score when it
+            // does not say.
+            let (from, to) =
+                offset.map_or((0, source.len()), |offset| character_at(source, offset));
             diagnostics.push(Diagnostic {
                 level: Level::Syntax,
                 message,
-                from: 0,
-                to: source.len(),
+                from,
+                to,
             });
         }
         return diagnostics;
@@ -389,16 +401,27 @@ fn lint_with_scan(
             if !literal.open {
                 let content = &source[literal.content.clone()];
                 let syntax = match tag {
-                    "tidal" => rustel_transpiler::parse_tidal(content).map(|_| ()),
-                    "mondo" | "mondolang" => {
-                        rustel_transpiler::parse_mondo(content, None, false).map(|_| ())
+                    "tidal" => rustel_transpiler::parse_tidal(content)
+                        .map(drop)
+                        .map_err(|message| (message, None)),
+                    "mondo" | "mondolang" | "mondi" => {
+                        rustel_transpiler::parse_mondo(content, None, tag == "mondi")
+                            .map(drop)
+                            .map_err(|error| (error.message, error.offset))
                     }
-                    "mondi" => rustel_transpiler::parse_mondo(content, None, true).map(|_| ()),
                     _ => Ok(()),
                 };
-                if let Err(message) = syntax {
-                    let from = clamp_boundary(source, literal.content.start);
-                    let to = literal.content.end.max(next_boundary(source, from));
+                if let Err((message, offset)) = syntax {
+                    let (from, to) = match offset {
+                        Some(offset) => {
+                            let (from, to) = character_at(content, offset);
+                            (literal.content.start + from, literal.content.start + to)
+                        }
+                        None => {
+                            let from = clamp_boundary(source, literal.content.start);
+                            (from, literal.content.end.max(next_boundary(source, from)))
+                        }
+                    };
                     diagnostics.push(Diagnostic {
                         level: Level::Syntax,
                         message,
@@ -1528,9 +1551,9 @@ use catalog::{
     replaced_engine_names, unknown_calls,
 };
 use extract::{
-    clamp_boundary, helper_arguments, ignored_midi_options, is_plain_atom, literal_banks,
-    literal_role, mini_string_offsets, next_boundary, plays_elsewhere, plays_instead,
-    push_word_diagnostics, template_tag_before,
+    character_at, clamp_boundary, helper_arguments, ignored_midi_options, is_plain_atom,
+    literal_banks, literal_role, mini_string_offsets, next_boundary, plays_elsewhere,
+    plays_instead, push_word_diagnostics, template_tag_before,
 };
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};
