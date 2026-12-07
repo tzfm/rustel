@@ -127,7 +127,7 @@ pub(crate) const PAINTER_TERMINAL: &[PainterTerminal] = &[
                 "ignored: the playhead is a tick across the track, which at this size a dash could not be",
             ),
             ("playheadThickness", "ignored: see playheadLength"),
-            ("logSpiral", "ignored, as on strudel.cc"),
+            ("logSpiral", "ignored"),
         ],
         numbers: &[
             number("stretch", 1.0, 0.1, 4.0),
@@ -189,7 +189,7 @@ pub(crate) const PAINTER_TERMINAL: &[PainterTerminal] = &[
         painter: "spectrum",
         entry: "In the terminal this is an analyser by default, not a scrolling spectrogram: log-spaced bars across the width of the pane, low frequencies at the left, each bar the loudest band in its slice, rising at once and falling smoothly, with a peak mark that holds a moment and 100/1k/10k marks underneath when the pane is five rows or taller. scroll: 1 draws the spectrogram instead - time across with the newest frame at the right edge, frequency up the rows, level as colour over the ground - on half blocks on either glyph tier, and on real pixels where the terminal has them.",
         options: &[
-            ("thickness", "ignored, as on strudel.cc"),
+            ("thickness", "ignored"),
             ("speed", "columns a frame, with scroll: 1"),
             ("scroll", "only here"),
             ("color", "only here"),

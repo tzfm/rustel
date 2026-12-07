@@ -33,7 +33,7 @@ sudo usermod -aG audio "$USER"
 
 ## MIDI output
 
-`.midi()` sends a pattern to MIDI in place of local audio, as on strudel.cc:
+`.midi()` sends a pattern to MIDI in place of local audio:
 
 ```javascript
 $: note("c3 e3 g3 b3").midi('IAC Bus 1')

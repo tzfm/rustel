@@ -88,8 +88,8 @@ downloads used samples before playback. **cache all** downloads all remote
 packs; **refresh all** refreshes their lists. **clear cache** needs Enter
 twice. Click the `⇣` chip to see download jobs.
 
-Set folders and Studio imports are not available on strudel.cc. To use local
-audio there, [serve the sample folder](#playing-local-samples-in-a-browser).
+Set folders and Studio imports work only in rustel. To use local audio in a
+browser, [serve the sample folder](#playing-local-samples-in-a-browser).
 
 ## Why `local:` and not a path
 

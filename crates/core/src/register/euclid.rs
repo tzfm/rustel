@@ -82,7 +82,7 @@ const EUCLID_LEGATO: crate::reference::ReferenceEntry = crate::reference::Refere
     name: "euclidLegato",
     synonyms: &[],
     summary: "Similar to `euclid`, but each pulse is held until the next pulse, so there will be no gaps.",
-    description: "Holds each pulse until the next pulse. It takes no rotation, as on strudel: euclidLegatoRot rotates. Negative pulses select the gaps before extending them. Negative steps use ordinary pulses with gaps. Extra pulses extend the rhythm across more cycles.",
+    description: "Holds each pulse until the next pulse. It takes no rotation: euclidLegatoRot rotates. Negative pulses select the gaps before extending them. Negative steps use ordinary pulses with gaps. Extra pulses extend the rhythm across more cycles.",
     params: &[
         crate::reference::ReferenceParam {
             name: "pulses",
