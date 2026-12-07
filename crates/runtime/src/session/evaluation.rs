@@ -7,10 +7,17 @@ use rustel_jsruntime::ImportScope;
 /// the Csound state, and the cycle `getTime()` returned when it first ran.
 type ScoreSeed<'a> = (&'a RuntimeSettings, &'a crate::CsoundSnapshot, f64);
 
+/// Mini-notation runs no script, so no script budget applies to it, and a
+/// live install reads the clock once, after the parse.
+#[cfg(any(feature = "device-audio", test))]
+fn takes_script_budget(language: Language) -> bool {
+    language != Language::Mini
+}
+
 impl Session {
     /// Compile mini-notation via the Rust parser and install it.
     pub fn evaluate_mini(&mut self, source: &str) -> Result<(), RuntimeError> {
-        self.evaluate_mini_at(source, 0.0, true)
+        self.evaluate_as(source, Language::Mini)
     }
 
     /// Whether a setup this session has run picks sample variants: sets
@@ -464,45 +471,6 @@ impl Session {
         Ok(())
     }
 
-    fn evaluate_mini_at(
-        &mut self,
-        source: &str,
-        now: f64,
-        restart_transport: bool,
-    ) -> Result<(), RuntimeError> {
-        self.with_panic_recovery(now, |session| {
-            session.evaluate_mini_guarded(source, now, restart_transport)
-        })
-    }
-
-    fn evaluate_mini_guarded(
-        &mut self,
-        source: &str,
-        now: f64,
-        restart_transport: bool,
-    ) -> Result<(), RuntimeError> {
-        #[cfg(any(test, feature = "test-support"))]
-        self.panic_if_injected(SessionPanicPoint::Evaluation);
-        let settings =
-            (!self.core_settings_owned).then(|| self.js.snapshot_ambient_runtime_settings());
-        let parsed = || mini_score(source);
-        let pattern = match settings.as_ref() {
-            Some(settings) => settings.with(parsed),
-            None => self.js.with_runtime_settings(parsed),
-        }
-        .map_err(|e| RuntimeError::Mini(e.to_string()))?;
-        // Same install door as JS so a live mini reload keeps the timeline
-        // and publishes a takeover cursor. `set_pattern_at` alone re-anchors
-        // at (now, queried_to) and leaves takeover at 0 - a dropped bar.
-        self.install_evaluated_score(
-            EvaluatedScore::Native(pattern, Language::Mini),
-            source,
-            now,
-            restart_transport,
-            settings,
-        )
-    }
-
     /// Transpile and evaluate a Strudel score. The two-second limit covers
     /// synchronous QuickJS score execution; transpilation is outside it.
     pub fn evaluate(&mut self, source: &str) -> Result<(), RuntimeError> {
@@ -569,9 +537,6 @@ impl Session {
         no_pattern: NoPatternPolicy,
         language: Language,
     ) -> Result<(), RuntimeError> {
-        if language == Language::Mini {
-            return self.evaluate_mini_at(source, now, restart_transport);
-        }
         self.with_panic_recovery(now, |session| {
             session.evaluate_at_cancellable_guarded(
                 source,
@@ -617,8 +582,7 @@ impl Session {
                 return Err(error);
             }
         };
-        let installed =
-            self.install_evaluated_score(evaluated, source, now, restart_transport, None);
+        let installed = self.install_evaluated_score(evaluated, source, now, restart_transport);
         if installed.is_err() {
             self.newest_window = prior_window;
         }
@@ -673,6 +637,9 @@ impl Session {
     ) -> Result<EvaluatedScore, RuntimeError> {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::Evaluation);
+        if language == Language::Mini {
+            return self.parse_mini_score(source, cancellation, seed);
+        }
         self.claim_core_settings();
         self.ensure_sample_library_for_durations(source);
         if self.samples.is_none() && source.contains("loadSoundfont") {
@@ -707,6 +674,41 @@ impl Session {
             self.js.show_last_good_imports();
         }
         evaluated
+    }
+
+    /// A mini-notation score runs no script and claims no settings: it
+    /// parses under the settings the session owns or, before it owns any,
+    /// under a snapshot of the ambient ones, which the install adopts.
+    fn parse_mini_score(
+        &self,
+        source: &str,
+        cancellation: &AtomicBool,
+        seed: Option<ScoreSeed<'_>>,
+    ) -> Result<EvaluatedScore, RuntimeError> {
+        let cancelled = || cancellation.load(std::sync::atomic::Ordering::Relaxed);
+        if cancelled() {
+            return Err(RuntimeError::Cancelled);
+        }
+        let settings = match seed {
+            Some((settings, _, _)) => Some(self.js.seeded_candidate_runtime_settings(settings)),
+            None => {
+                (!self.core_settings_owned).then(|| self.js.snapshot_ambient_runtime_settings())
+            }
+        };
+        let parsed = || mini_score(source);
+        let pattern = match settings.as_ref() {
+            Some(settings) => settings.with(parsed),
+            None => self.js.with_runtime_settings(parsed),
+        }
+        .map_err(|error| RuntimeError::Mini(error.to_string()))?;
+        if cancelled() {
+            return Err(RuntimeError::Cancelled);
+        }
+        Ok(EvaluatedScore::Native {
+            pattern,
+            language: Language::Mini,
+            settings,
+        })
     }
 
     #[cold]
@@ -1003,7 +1005,7 @@ impl Session {
                     None if no_pattern == NoPatternPolicy::Reject => Err(RuntimeError::NoPattern),
                     // Commenting out every pattern mutes the score instead of
                     // retaining the previous part.
-                    None => Ok(EvaluatedScore::Native(rustel_core::silence(), language)),
+                    None => Ok(EvaluatedScore::silence(language)),
                 }
             }
             // Same rule on the live path, which does not allow the fallback:
@@ -1020,7 +1022,7 @@ impl Session {
                         self.stage_hydra_close_when_unstaged();
                         // A mute draws nothing: stage the close, because the arm that
                         // stages the recording was never reached by a failed evaluation.
-                        Ok(EvaluatedScore::Native(rustel_core::silence(), language))
+                        Ok(EvaluatedScore::silence(language))
                     }
                 }
             }
@@ -1089,27 +1091,14 @@ impl Session {
         source: &str,
         now: f64,
         restart_transport: bool,
-        candidate_settings: Option<RuntimeSettings>,
     ) -> Result<(), RuntimeError> {
-        let probe = self.probe_evaluated_replacement(
-            &evaluated,
-            restart_transport,
-            candidate_settings.as_ref(),
-            false,
-        );
+        let probe = self.probe_evaluated_replacement(&evaluated, restart_transport, false);
         #[cfg(feature = "hydra")]
         if probe.is_err() {
             self.staged_hydra = PendingHydra::None;
         }
         probe?;
-        self.commit_evaluated_score(
-            evaluated,
-            source,
-            now,
-            restart_transport,
-            candidate_settings,
-            Duration::ZERO,
-        )
+        self.commit_evaluated_score(evaluated, source, now, restart_transport, Duration::ZERO)
     }
 
     /// With `hold`, a candidate with a plugin copy that is not ready waits
@@ -1123,7 +1112,6 @@ impl Session {
         source: &str,
         earliest_now: Option<f64>,
         restart_transport: bool,
-        candidate_settings: Option<RuntimeSettings>,
         #[cfg(all(feature = "vst", feature = "device-audio"))] hold: bool,
         clock: &mut dyn FnMut() -> f64,
     ) -> Result<(), RuntimeError> {
@@ -1132,12 +1120,7 @@ impl Session {
         }
         let realtime_cps = Self::evaluated_realtime_cps(&evaluated, self.scheduler.cps());
         let probe_started = Instant::now();
-        let probe = self.probe_evaluated_replacement(
-            &evaluated,
-            restart_transport,
-            candidate_settings.as_ref(),
-            true,
-        );
+        let probe = self.probe_evaluated_replacement(&evaluated, restart_transport, true);
         let probe_elapsed = probe_started.elapsed();
         self.record_producer_phase(ProducerPhase::ReplacementProbe, probe_elapsed);
         #[cfg(feature = "hydra")]
@@ -1174,7 +1157,6 @@ impl Session {
             source,
             now,
             restart_transport,
-            candidate_settings,
             Self::live_replacement_takeover_headroom(realtime_cps, probe_elapsed)
                 .max(self.replacement_headroom_floor),
         )?;
@@ -1192,7 +1174,7 @@ impl Session {
     ) -> Option<f64> {
         let cps = match evaluated {
             EvaluatedScore::Score { effects, .. } => effects.cps.unwrap_or(fallback_cps),
-            EvaluatedScore::Native(..) => fallback_cps,
+            EvaluatedScore::Native { .. } => fallback_cps,
         };
         (cps.is_finite() && cps > 0.0).then_some(cps)
     }
@@ -1201,13 +1183,14 @@ impl Session {
         &self,
         evaluated: &EvaluatedScore,
         restart_transport: bool,
-        candidate_settings: Option<&RuntimeSettings>,
         enforce_realtime_throughput: bool,
     ) -> Result<(), RuntimeError> {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::ReplacementProbe);
         let pattern = match evaluated {
-            EvaluatedScore::Score { pattern, .. } | EvaluatedScore::Native(pattern, _) => pattern,
+            EvaluatedScore::Score { pattern, .. } | EvaluatedScore::Native { pattern, .. } => {
+                pattern
+            }
         };
         // A fresh start normally leaves its first query to the scheduler: an
         // extra query could execute an impure callback twice. A host with a
@@ -1224,7 +1207,7 @@ impl Session {
             EvaluatedScore::Score {
                 settings, source, ..
             } => (Some(settings), *source == EvaluateSource::JavaScript),
-            EvaluatedScore::Native(..) => (candidate_settings, false),
+            EvaluatedScore::Native { settings, .. } => (settings.as_ref(), false),
         };
         let realtime_cps = (replacing_active && enforce_realtime_throughput)
             .then(|| Self::evaluated_realtime_cps(evaluated, self.scheduler.cps()))
@@ -1248,11 +1231,10 @@ impl Session {
         source: &str,
         now: f64,
         restart_transport: bool,
-        candidate_settings: Option<RuntimeSettings>,
         replacement_min_headroom: Duration,
     ) -> Result<(), RuntimeError> {
         let language = match &evaluated {
-            EvaluatedScore::Score { language, .. } | EvaluatedScore::Native(_, language) => {
+            EvaluatedScore::Score { language, .. } | EvaluatedScore::Native { language, .. } => {
                 *language
             }
         };
@@ -1505,7 +1487,9 @@ impl Session {
                 }
                 Some((samples, bank_aliases, preload))
             }
-            EvaluatedScore::Native(pattern, _) => {
+            EvaluatedScore::Native {
+                pattern, settings, ..
+            } => {
                 self.score_theme = None;
                 self.install_pattern_at(
                     pattern,
@@ -1515,7 +1499,7 @@ impl Session {
                     takeover_edge,
                     key_takeover_cycle,
                 )?;
-                if let Some(settings) = candidate_settings.as_ref() {
+                if let Some(settings) = settings.as_ref() {
                     self.js.adopt_runtime_settings(settings);
                     self.core_settings_initialized = true;
                 }
@@ -2261,50 +2245,13 @@ impl Session {
         clock: &mut dyn FnMut() -> f64,
         seed: Option<ScoreSeed<'_>>,
     ) -> Result<LiveScoreAttempt, RuntimeError> {
-        if language == Language::Mini {
-            if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(RuntimeError::Cancelled);
-            }
-            let settings = match seed {
-                Some((settings, _, _)) => Some(self.js.seeded_candidate_runtime_settings(settings)),
-                None if !self.core_settings_owned => {
-                    Some(self.js.snapshot_ambient_runtime_settings())
-                }
-                None => None,
-            };
-            let evaluation_started = Instant::now();
-            let parsed = || mini_score(source);
-            let pattern = match settings.as_ref() {
-                Some(settings) => settings.with(parsed),
-                None => self.js.with_runtime_settings(parsed),
-            }
-            .map_err(|error| RuntimeError::Mini(error.to_string()));
-            self.record_producer_phase(ProducerPhase::Evaluation, evaluation_started.elapsed());
-            let pattern = pattern?;
-            if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(RuntimeError::Cancelled);
-            }
-            let csound = match seed {
-                Some((_, snapshot, _)) => self.csound_stage_from(snapshot, &[])?,
-                None => None,
-            };
-            self.install_evaluated_score_with_clock(
-                EvaluatedScore::Native(pattern, Language::Mini),
-                source,
-                None,
-                false,
-                settings,
-                #[cfg(all(feature = "vst", feature = "device-audio"))]
-                false,
-                clock,
-            )?;
-            self.csound_commit(csound);
-            return Ok(LiveScoreAttempt::Applied(self.generation()));
-        }
-
-        let budget_now = clock();
-        let Some(budget) = self.live_score_budget_at(budget_now, continuation_reserve)? else {
-            return Ok(LiveScoreAttempt::Deferred);
+        let budget_now = takes_script_budget(language).then(&mut *clock);
+        let budget = match budget_now {
+            Some(now) => match self.live_score_budget_at(now, continuation_reserve)? {
+                Some(budget) => budget,
+                None => return Ok(LiveScoreAttempt::Deferred),
+            },
+            None => SCORE_CPU_BUDGET,
         };
 
         let evaluation_started = Instant::now();
@@ -2319,7 +2266,7 @@ impl Session {
         self.record_producer_phase(ProducerPhase::Evaluation, evaluation_started.elapsed());
         let evaluated = evaluated?;
         let csound = match (&evaluated, seed) {
-            (EvaluatedScore::Native(..), Some((_, snapshot, _))) => {
+            (EvaluatedScore::Native { .. }, Some((_, snapshot, _))) => {
                 self.csound_stage_from(snapshot, &[])?
             }
             _ => None,
@@ -2327,9 +2274,8 @@ impl Session {
         self.install_evaluated_score_with_clock(
             evaluated,
             source,
-            Some(budget_now),
+            budget_now,
             false,
-            None,
             // A rollback, with its seed, does not wait for its plugin copies.
             #[cfg(all(feature = "vst", feature = "device-audio"))]
             seed.is_none(),
@@ -2477,19 +2423,15 @@ impl Session {
                 "reload clock must be a finite non-negative number, got {now}"
             )));
         }
-        let result = if language == Language::Mini {
-            self.evaluate_mini_at(source, now, false)
-        } else {
-            self.evaluate_at_cancellable(
-                source,
-                now,
-                false,
-                SCORE_CPU_BUDGET,
-                cancellation,
-                NoPatternPolicy::InstallSilence,
-                language,
-            )
-        };
+        let result = self.evaluate_at_cancellable(
+            source,
+            now,
+            false,
+            SCORE_CPU_BUDGET,
+            cancellation,
+            NoPatternPolicy::InstallSilence,
+            language,
+        );
         if result.is_err() {
             self.forget_failed_reload_intent();
         }
@@ -2548,55 +2490,29 @@ impl Session {
         clock: &mut dyn FnMut() -> f64,
     ) -> Result<u64, RuntimeError> {
         let result = (|| {
-            if language == Language::Mini {
-                let settings = (!self.core_settings_owned)
-                    .then(|| self.js.snapshot_ambient_runtime_settings());
-                let evaluation_started = Instant::now();
-                let parsed = || mini_score(source);
-                let pattern = match settings.as_ref() {
-                    Some(settings) => settings.with(parsed),
-                    None => self.js.with_runtime_settings(parsed),
-                }
-                .map_err(|error| RuntimeError::Mini(error.to_string()));
-                self.record_producer_phase(ProducerPhase::Evaluation, evaluation_started.elapsed());
-                let pattern = pattern?;
-                if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Err(RuntimeError::Cancelled);
-                }
-                self.install_evaluated_score_with_clock(
-                    EvaluatedScore::Native(pattern, Language::Mini),
-                    source,
-                    None,
-                    false,
-                    settings,
-                    #[cfg(feature = "vst")]
-                    false,
-                    clock,
-                )?;
-            } else {
-                let started_at = clock();
+            let started_at = takes_script_budget(language).then(&mut *clock);
+            if let Some(started_at) = started_at {
                 Self::validate_live_score_clock("budget", started_at)?;
-                let evaluation_started = Instant::now();
-                let evaluated = self.evaluate_score_cancellable(
-                    source,
-                    SCORE_CPU_BUDGET,
-                    cancellation,
-                    language,
-                    NoPatternPolicy::InstallSilence,
-                );
-                self.record_producer_phase(ProducerPhase::Evaluation, evaluation_started.elapsed());
-                let evaluated = evaluated?;
-                self.install_evaluated_score_with_clock(
-                    evaluated,
-                    source,
-                    Some(started_at),
-                    false,
-                    None,
-                    #[cfg(feature = "vst")]
-                    hold,
-                    clock,
-                )?;
             }
+            let evaluation_started = Instant::now();
+            let evaluated = self.evaluate_score_cancellable(
+                source,
+                SCORE_CPU_BUDGET,
+                cancellation,
+                language,
+                NoPatternPolicy::InstallSilence,
+            );
+            self.record_producer_phase(ProducerPhase::Evaluation, evaluation_started.elapsed());
+            let evaluated = evaluated?;
+            self.install_evaluated_score_with_clock(
+                evaluated,
+                source,
+                started_at,
+                false,
+                #[cfg(feature = "vst")]
+                hold,
+                clock,
+            )?;
             Ok(self.generation())
         })();
         // Capacity only. A syntax error, a throw, a mini-notation
