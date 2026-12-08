@@ -1253,12 +1253,7 @@ impl App {
                 Some((name, index)) => (name, index.parse::<f64>().ok()),
                 None => (sound.as_str(), None),
             };
-            let mut candidates = banks
-                .iter()
-                .map(|bank| format!("{bank}_{name}"))
-                .collect::<Vec<_>>();
-            candidates.push(name.to_owned());
-            for candidate in candidates {
+            for candidate in rustel_runtime::sounds::spellings(name, &banks) {
                 if !library.is_imported_sound(&candidate) {
                     continue;
                 }

@@ -740,6 +740,18 @@ fn banks_in_score_scan(source: &str) -> Vec<String> {
     bank_pattern_machines(&patterns.join(" "))
 }
 
+/// The names a voice may look `name` up by in a score whose `.bank()`
+/// calls name `banks`: each machine's spelling first, then the name alone.
+/// `s("bd").bank("tr909")` is `tr909_bd`, then `bd`. The scan cannot tie a
+/// bank to its call, so a score with a bank tries both.
+pub fn spellings(name: &str, banks: &[String]) -> Vec<String> {
+    banks
+        .iter()
+        .map(|bank| rustel_voice::banked_name(bank, name))
+        .chain(std::iter::once(name.to_owned()))
+        .collect()
+}
+
 /// The machines a bank pattern names, each once, in the order written:
 /// `"<tr808 tr909> tr808"` names `tr808` and `tr909`. A machine is read the
 /// way a sound name is (see [`name_char`]); a word with no letter or digit
