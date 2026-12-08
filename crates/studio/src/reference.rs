@@ -1517,8 +1517,9 @@ mod tests {
         }
 
         /// The census's other direction: every entry the reference assembles
-        /// names something the engine actually installs. A documentation entry
-        /// for a name nothing provides would be a promise the score cannot keep.
+        /// names something the engine actually installs, under each of its
+        /// names. A documentation entry for a name nothing provides would be a
+        /// promise the score cannot keep.
         #[test]
         fn every_entry_names_something_the_engine_installs() {
             let reference = Reference::load_all();
@@ -1557,8 +1558,10 @@ mod tests {
                 {
                     continue;
                 }
-                if !installed.contains(&entry.name) {
-                    stray.push(&entry.name);
+                for name in std::iter::once(&entry.name).chain(&entry.synonyms) {
+                    if !installed.contains(name) {
+                        stray.push(name);
+                    }
                 }
             }
             assert!(
