@@ -754,6 +754,15 @@ fn a_call_to_a_name_nothing_answers_to_is_a_finding_with_the_nearest_name() {
             .unwrap()
             .contains("lpff")
     );
+    // The second field of a compound control is no call of its own.
+    let diagnostics = check("$: s(\"bd\").shapevol(0.5)");
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(
+        diagnostics[0]
+            .message
+            .starts_with("unknown function `shapevol`"),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]

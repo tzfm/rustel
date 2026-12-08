@@ -1332,7 +1332,8 @@ mod tests {
                 false,
             ));
 
-            // Include positional control names and aliases unless their row is hidden.
+            // Include the names a score calls a control by unless its row is
+            // hidden. The other names of a compound control are fields.
             let hidden_spellings: std::collections::BTreeSet<String> =
                 rustel_core::controls_generated::CONTROLS
                     .iter()
@@ -1342,14 +1343,11 @@ mod tests {
                     .flat_map(|row| row.names.iter().chain(row.aliases.iter()))
                     .map(|name| name.to_string())
                     .collect();
-            let mut controls: Vec<String> = Vec::new();
-            for row in rustel_core::controls_generated::CONTROLS {
-                for name in row.names.iter().chain(row.aliases.iter()) {
-                    if !hidden_spellings.contains(*name) {
-                        controls.push((*name).to_string());
-                    }
-                }
-            }
+            let controls: Vec<String> = rustel_core::controls::default_control_registry()
+                .names()
+                .filter(|name| !hidden_spellings.contains(*name))
+                .map(str::to_owned)
+                .collect();
             surfaces.push(("controls", controls, false));
 
             // The visual widgets - page-level and inline painter spellings.
