@@ -1135,12 +1135,30 @@ impl App {
                     plugin.status == Status::Ready || !plugin.categories.is_empty(),
                 )
             });
-        let selected = row.and_then(|row| match row {
-            PluginRow::Plugin(index) => panel
-                .and_then(|panel| panel.vst.plugins().get(index))
-                .map(|plugin| plugin.name.clone()),
+        let selected =
+            row.and_then(|row| match row {
+                PluginRow::Plugin(index) => panel
+                    .and_then(|panel| panel.vst.plugins().get(index))
+                    .map(|plugin| {
+                        (
+                            plugin.name.clone(),
+                            plugin.instrument,
+                            plugin.status == Status::Ready || !plugin.categories.is_empty(),
+                        )
+                    }),
+                _ => None,
+            });
+        // Mondo and Tidal write a plugin call as words.
+        let tidal = match self.scenes.current().language() {
+            Language::Mondo => Some(false),
+            Language::Tidal => Some(true),
             _ => None,
-        });
+        };
+        if let Some(tidal) = tidal {
+            let pair = panel.and_then(|panel| panel.vst.row_pair());
+            return self.plugin_words_text(selected, open_plugin, pair, tidal);
+        }
+        let selected = selected.map(|(name, ..)| name);
         let preset = row.and_then(|row| match row {
             PluginRow::Preset(index) => panel
                 .and_then(|panel| panel.vst.presets().get(index))
@@ -1255,6 +1273,108 @@ impl App {
             }
         }
         Some(text)
+    }
+
+    /// The vst tab's pick in a Mondo or Tidal score, which writes a plugin
+    /// call as words: `vsti "serum 2" preset "Lead"`. With the caret in a
+    /// call of the open plugin, a parameter or a preset goes in at the word
+    /// under the caret, and the row of the plugin the call names opens.
+    /// Anywhere else the pick is a whole call, joined to the line with `#`.
+    fn plugin_words_text(
+        &mut self,
+        selected: Option<(String, bool, bool)>,
+        open_plugin: Option<(String, bool, bool)>,
+        pair: Option<(String, String)>,
+        tidal: bool,
+    ) -> Option<String> {
+        let source = self.editor().source();
+        let word = self.plugin_word_at_caret();
+        let named = word.as_ref().and_then(|word| match &word.place {
+            WordPlace::Name => Some(source[word.text.clone()].trim().to_owned()),
+            WordPlace::Key(name) | WordPlace::Preset(name) => Some(name.clone()),
+            WordPlace::Value => None,
+        });
+        let in_call_of = |plugin: &Option<(String, bool, bool)>| {
+            named
+                .as_ref()
+                .zip(plugin.as_ref())
+                .is_some_and(|(named, (name, ..))| names_plugin(named, name))
+        };
+        if in_call_of(&selected) {
+            if let Some(panel) = self.reference_panel.as_mut() {
+                panel.vst.expand();
+                panel.vst.select_under();
+            }
+            self.dirty_frame = true;
+            return None;
+        }
+        if let (true, Some(word), Some((key, value))) = (in_call_of(&open_plugin), &word, &pair) {
+            let fresh = word.whole.is_empty();
+            let replacement = match &word.place {
+                // The word after `preset`: the pick takes its place.
+                WordPlace::Preset(_) if key == "preset" => value.clone(),
+                // Where the next word goes: the pair, and a space before a
+                // word that follows.
+                WordPlace::Key(_) if fresh => {
+                    let pair = word_key_text(key, value, tidal, false);
+                    if word.followed {
+                        format!("{pair} ")
+                    } else {
+                        pair
+                    }
+                }
+                // On a key: the key, and its value unless one follows.
+                WordPlace::Key(_) if key != "preset" => {
+                    word_key_text(key, value, tidal, word.followed)
+                }
+                _ => {
+                    self.status = "put the caret after a value of the call, or outside it".into();
+                    self.dirty_frame = true;
+                    return None;
+                }
+            };
+            let typed = source[word.whole.clone()].to_owned();
+            self.anchor_reference(
+                &typed,
+                ByteOffset(word.whole.start)..ByteOffset(word.whole.end),
+            );
+            return Some(replacement);
+        }
+        // A call never goes inside another call.
+        if word.is_some() {
+            self.status = "put the caret after a value of the call, or outside it".into();
+            self.dirty_frame = true;
+            return None;
+        }
+        // Anywhere else: the whole call, with the pick, so one pick writes a
+        // runnable score. `default` is what a call with no preset plays.
+        let plugin = if pair.is_some() {
+            open_plugin
+        } else {
+            selected
+        };
+        let (name, instrument, known) = plugin?;
+        if !known {
+            self.status = "the plugin loads: its kind comes with the load".into();
+            self.dirty_frame = true;
+            return None;
+        }
+        let callee = if instrument { "vsti" } else { "vst" };
+        let mut call = format!("{callee} {name:?}");
+        if let Some((key, value)) = pair
+            .filter(|(key, value)| key != "preset" || !value.eq_ignore_ascii_case("\"default\""))
+        {
+            call.push(' ');
+            call.push_str(&word_key_text(&key, &value, tidal, false));
+        }
+        let caret = self.editor().primary_selection().head.0;
+        let spaced = source[..caret].ends_with(char::is_whitespace) || caret == 0;
+        let space = if spaced { "" } else { " " };
+        Some(if source[..caret].trim_end().ends_with('#') {
+            format!("{space}{call}")
+        } else {
+            format!("{space}# {call}")
+        })
     }
 
     /// The turn loop reads the plugin list for the vst tab at
@@ -1880,6 +2000,68 @@ mod tests {
                 .as_deref(),
             Some(".vsti(\"Serum 2\")")
         );
+    }
+
+    /// Mondo and Tidal write a plugin call as words: a preset is the whole
+    /// call joined to the line with `#`, and where the next word of a call
+    /// of the plugin goes, the preset alone. The row of the plugin the call
+    /// names writes nothing and goes under the row.
+    #[test]
+    fn the_vst_tab_writes_words_in_mondo_and_tidal() {
+        for (language, line, whole, pair) in [
+            (
+                Language::Tidal,
+                "d1 $ note \"c3\"",
+                " # vsti \"Serum 2\" \"preset\" \"Lead\"",
+                "\"preset\" \"Lead\"",
+            ),
+            (
+                Language::Mondo,
+                "note c3",
+                " # vsti \"Serum 2\" preset \"Lead\"",
+                "preset \"Lead\"",
+            ),
+        ] {
+            let app_at = |source: &str, caret: usize| {
+                let mut app = vst_app(&format!("{source}\n"), caret);
+                app.scenes
+                    .set_current_language(language)
+                    .expect("the language");
+                app
+            };
+            let pick = |source: String| {
+                let mut app = app_at(&source, source.len());
+                let panel = app.reference_panel.as_mut().expect("the vst tab");
+                panel.vst.show_section(VstSection::Presets);
+                panel.vst.selected = 1;
+                app.plugin_text_at_caret("preset: \"Lead\"".into())
+            };
+            assert_eq!(
+                pick(line.to_owned()).as_deref(),
+                Some(whole),
+                "{language:?}"
+            );
+            let call = format!("{line} # vsti \"Serum 2\" ");
+            assert_eq!(pick(call.clone()).as_deref(), Some(pair), "{language:?}");
+
+            let mut app = app_at(&call, call.find("Serum").expect("the name") + 2);
+            let panel = app.reference_panel.as_ref().expect("the vst tab");
+            assert_eq!(
+                panel.vst.row(panel.vst.selected),
+                Some(PluginRow::Plugin(0))
+            );
+            assert_eq!(
+                app.plugin_text_at_caret(String::new()),
+                None,
+                "{language:?}"
+            );
+            let panel = app.reference_panel.as_ref().expect("the panel stays");
+            assert_eq!(
+                panel.vst.row(panel.vst.selected),
+                Some(PluginRow::Section(VstSection::Presets)),
+                "{language:?}"
+            );
+        }
     }
 
     /// Enter on a preset with the caret in a call of the plugin that holds
