@@ -5,11 +5,11 @@
 - Studio copies reach your computer's clipboard over SSH and in the browser VM, through OSC 52 in terminals that support it.
 - Scores in Mondo (`.mondo`), Tidal (`.tidal`) and mini-notation (`.mini`) files. In Studio, the Scene menu switches a scene between Strudel, Mondo and Tidal, a new scene takes the current one's language, Settings picks the language of a new set, and a `@lang` field names it in the score.
 - `rustel studio --lang` replaces `--mini`. Studio no longer opens a `.mini` file: play it with `rustel play`, or write it in Mondo as `s [bd sd]`.
-- Plugins in a Tidal score, with their parameters: `vst "ott" "depth" 0.6`. In Mondo and Tidal, Studio completes plugin names, keys and presets.
+- Plugins in a Tidal score, with their parameters: `vst "ott" "depth" 0.6`. In Mondo and Tidal, Studio completes plugin names, keys and presets, and the vst tab writes its picks as words.
 - A Strudel score that fails is no longer retried as mini-notation.
 - Vim mode: a yank or delete stays in Vim's register, which every scene shares, and leaves the system clipboard alone. Turn on Vim system clipboard in Settings > Keybinds to share them again.
 - `s("blue")` blue noise, also as an `fmwave` modulator. A loaded sample named `blue` plays instead.
-- Fixed: Tidal's `superimpose` with one function, and the number of a new scene after a scene closes. In Mondo, a syntax error marks its place, and a `#` pipe calls a method-only function such as `sc`. A score update no longer sends Link peers the tempo rustel bends to line up with them.
+- Fixed: Tidal's `superimpose` with one function, and the number of a new scene after a scene closes. In Mondo, a syntax error marks its place, and a `#` pipe calls a method-only function such as `sc`. A score update no longer sends Link peers the tempo rustel bends to line up with them. Copy samples into the set takes the bank a `.bank()` sound plays from, the theme editor's colour picker keeps `reset`, `ansiN` and `none`, `rustel doc` shows Hydra entries in full, and `rustel vst --json` keeps to its filter.
 - Ctrl+W in the set panel closes the selected score's tab, even one that is not on screen.
 - Five new pure-terminal evaluation animations under Settings > Appearance > Editor (`shockwave`, `prism`, `decipher`, `thermal`, `elastic`), compatible with any terminal without graphics protocols.
 
