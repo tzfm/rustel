@@ -3536,7 +3536,8 @@ fn transpile_whole_score(
         program: parsed.program,
         mini_locations,
         diagnostics: parsed.diagnostics,
-        line_map: parsed.line_map,
+        // No line map: the whole score is one call on line 1, so an error
+        // thrown while it runs would name line 1 whatever line it is on.
         registrations: parsed.registrations,
         surface_writes: parsed.surface_writes,
         ..TranspileOutput::default()

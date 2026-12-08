@@ -177,4 +177,14 @@ fn a_tidal_score_is_one_tidal_program() {
         ["bd", "sd", "hh"].iter().all(|leaf| marked.contains(leaf)),
         "expected editor marks on every sound, got {marked:?}"
     );
+
+    // A fault on the third line names no line, rather than line 1.
+    let error = session
+        .evaluate_as(
+            "-- @title x\nd1 $ s \"bd\"\nd2 $ sund \"hh\"\n",
+            Language::Tidal,
+        )
+        .expect_err("an unknown name");
+    assert!(error.to_string().contains("sund"), "{error}");
+    assert!(!error.to_string().contains(" - line "), "{error}");
 }
