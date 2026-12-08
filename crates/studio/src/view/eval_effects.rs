@@ -378,7 +378,7 @@ fn render_decipher(rows: &[TextSpan], theme: &Theme, pulse: EvaluationPulse, buf
                 continue;
             }
             let col = x - span.x_start;
-            let h = cell_hash(span.line, col, 0x51A7);
+            let h = cell_noise(span.line, col, 0x51A7);
             let jitter = (h % 1000) as f32 / 1000.0;
             let sweep = (f32::from(col) / width) * 0.25 + (row_idx as f32 / row_count) * 0.15;
             // Lock-in moment falls smoothly between 0.14 and 0.84 so everything resolves cleanly.
@@ -387,7 +387,7 @@ fn render_decipher(rows: &[TextSpan], theme: &Theme, pulse: EvaluationPulse, buf
             if pulse.progress < lock_t {
                 // Phase 1: tumbling cryptographic/musical cipher glyph.
                 let glyph_idx =
-                    (cell_hash(span.line, col, step.wrapping_add(17)) as usize) % CIPHER.len();
+                    (cell_noise(span.line, col, step.wrapping_add(17)) as usize) % CIPHER.len();
                 cell.set_symbol(CIPHER[glyph_idx]);
                 if let (Some(acc), Some(mut_c), Some(back)) = (accent_rgb, muted_rgb, bg_rgb) {
                     let cipher_fg = mix_rgb(mut_c, acc, 0.6);
@@ -442,16 +442,16 @@ fn render_thermal(rows: &[TextSpan], theme: &Theme, pulse: EvaluationPulse, buff
                 continue;
             };
             let col = x - span.x_start;
-            let noise = (cell_hash(span.line, col, flicker_step) % 100) as f32 / 100.0;
+            let noise = (cell_noise(span.line, col, flicker_step) % 100) as f32 / 100.0;
             let heat = (pulse.intensity + convection + (noise - 0.5) * 0.14 * pulse.intensity)
                 .clamp(0.0, 1.0);
 
             if cell.symbol().trim().is_empty() {
                 // Sparse upward-drifting Braille ember sparks inside blank gaps.
                 if heat > 0.14 {
-                    let drift_hash = cell_hash(span.line.wrapping_add(drift_rows), col, 0xE3B7);
-                    if (drift_hash % 100) < (14.0 * heat) as u32 {
-                        let glyph = SPARKS[((drift_hash >> 8) as usize) % SPARKS.len()];
+                    let drift_pick = cell_noise(span.line.wrapping_add(drift_rows), col, 0xE3B7);
+                    if (drift_pick % 100) < (14.0 * heat) as u32 {
+                        let glyph = SPARKS[((drift_pick >> 8) as usize) % SPARKS.len()];
                         cell.set_symbol(glyph);
                         if let Some(back) = bg_rgb {
                             let ember = blackbody_rgb((heat + 0.18).min(1.0));
@@ -652,22 +652,12 @@ fn is_glint_punct(sym: &str) -> bool {
     )
 }
 
-fn cell_hash(line: usize, col: u16, salt: u32) -> u32 {
+fn cell_noise(line: usize, col: u16, phase: u32) -> u32 {
     let mix = (line as u32).wrapping_mul(0x9E37_79B1)
         ^ u32::from(col).wrapping_mul(0xC2B2_AE35)
-        ^ salt.wrapping_mul(0x85EB_CA6B);
-    let mix = mix.rotate_left(13) ^ mix.wrapping_right(7);
+        ^ phase.wrapping_mul(0x85EB_CA6B);
+    let mix = mix.rotate_left(13) ^ mix.rotate_right(7);
     mix.wrapping_mul(0x27D4_EB2D) ^ (mix >> 15)
-}
-
-trait RotateRightExt {
-    fn wrapping_right(self, n: u32) -> Self;
-}
-
-impl RotateRightExt for u32 {
-    fn wrapping_right(self, n: u32) -> Self {
-        self.rotate_right(n)
-    }
 }
 
 fn blackbody_rgb(heat: f32) -> (u8, u8, u8) {
