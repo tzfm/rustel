@@ -63,8 +63,11 @@ const WAKE: Duration = Duration::from_millis(100);
 /// multicast traffic on the local network cannot grow memory unboundedly.
 const MAX_TRACKED_ENTRIES: usize = 256;
 /// Burst and steady refill cap for answering incoming measurement pings so an
-/// unauthenticated UDP flood cannot trigger unbounded Pong traffic.
-const PING_REPLY_BURST: u32 = 32;
+/// unauthenticated UDP flood cannot trigger unbounded Pong traffic. A Link
+/// peer's measurement asks for about 51 pongs back to back: it wants more
+/// than 100 data points, two per pong, and gives up after 5 unanswered
+/// pings. The burst answers two whole measurements at once.
+const PING_REPLY_BURST: u32 = 128;
 const PING_REPLY_REFILL_PER_SEC: u64 = 64;
 
 /// Insert into a bounded map, pruning stale entries and evicting the oldest
