@@ -338,7 +338,7 @@ pub(super) fn dispatch<'js>(
         }
         "split" => {
             let input = value(0);
-            let channels = if graph::kind(ctx, &input)? == "poly" {
+            let channels = if graph::is_poly(&input)? {
                 graph::inputs(ctx, &input)?
             } else {
                 vec![input]
@@ -349,14 +349,14 @@ pub(super) fn dispatch<'js>(
         "feedback" => graph::get_node(ctx, "add", args),
         "scope" => {
             let input = value(0);
-            let channels = if graph::kind(ctx, &input)? == "poly" {
+            let channels = if graph::is_poly(&input)? {
                 graph::inputs(ctx, &input)?.len()
             } else {
                 1
             };
             let scope =
                 graph::get_node(ctx, "scope", vec![input, value(1), number(channels as f64)])?;
-            let outputs = if graph::kind(ctx, &scope)? == "poly" {
+            let outputs = if graph::is_poly(&scope)? {
                 graph::inputs(ctx, &scope)?
             } else {
                 vec![scope.clone()]
@@ -386,7 +386,7 @@ pub(super) fn dispatch<'js>(
 }
 
 fn mix<'js>(ctx: &Ctx<'js>, input: Value<'js>, channels: Value<'js>) -> Result<Value<'js>> {
-    if graph::kind(ctx, &input)? != "poly" {
+    if !graph::is_poly(&input)? {
         return Ok(input);
     }
     let inputs = graph::inputs(ctx, &input)?;
@@ -455,6 +455,11 @@ mod tests {
         assert_sample("n([2, 3, 5]).mix().out()", [10.0; 2]);
         assert_sample("n(2).mix(2).out()", [2.0; 2]);
         assert_sample("B(2).add(_(3)).scope('test').out()", [5.0; 2]);
+        // A number or an array is an input as a node is.
+        assert_sample("out(mix(2))", [2.0; 2]);
+        assert_sample("split(3, ch => mul(...ch, 2)).out()", [6.0; 2]);
+        assert_sample("out(scope(4, 'test'))", [4.0; 2]);
+        assert_sample("out(scope([1, 2], 'test'))", [1.0, 2.0]);
     }
 
     #[test]

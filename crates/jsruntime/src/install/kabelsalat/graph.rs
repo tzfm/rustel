@@ -149,7 +149,9 @@ fn set_inputs<'js>(ctx: &Ctx<'js>, value: &Value<'js>, ins: Vec<Value<'js>>) -> 
         .ok_or_else(|| Exception::throw_type(ctx, "KabelSalat graph contains an invalid node"))?
         .set("ins", array(ctx, ins)?)
 }
-fn is_poly(value: &Value<'_>) -> Result<bool> {
+/// Whether `value` is a node of several channels. A number or an array is
+/// not, as upstream reads `input.type`.
+pub(super) fn is_poly(value: &Value<'_>) -> Result<bool> {
     let Some(object) = value.as_object() else {
         return Ok(false);
     };
