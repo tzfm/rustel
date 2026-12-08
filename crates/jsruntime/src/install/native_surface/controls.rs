@@ -4,18 +4,17 @@ use super::{patterns::choose_lookup, *};
 fn distort_with<'js>(
     ctx: &Ctx<'js>,
     pattern: Pattern,
-    args: &rquickjs::function::Rest<rquickjs::Value<'js>>,
+    args: &[rquickjs::Value<'js>],
     algorithm: &'static str,
     sidecars: &mut Vec<Sidecar<'js>>,
 ) -> rquickjs::Result<Pattern> {
     let first = args
-        .0
         .first()
         .cloned()
         .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
     let (amount, sidecar) = reify_bridged(ctx, &first)?;
     sidecars.push(sidecar);
-    let volume = match args.0.get(1).filter(|value| !value.is_undefined()) {
+    let volume = match args.get(1).filter(|value| !value.is_undefined()) {
         Some(volume) => {
             let (volume, sidecar) = reify_bridged(ctx, volume)?;
             sidecars.push(sidecar);
@@ -36,7 +35,7 @@ pub(super) fn distort_method<'js>(
         let wrapper = this.0.borrow();
         (wrapper.pattern.clone(), vec![Sidecar::of(&wrapper)])
     };
-    let distorted = distort_with(&ctx, receiver, &args, algorithm, &mut sidecars)?;
+    let distorted = distort_with(&ctx, receiver, &args.0, algorithm, &mut sidecars)?;
     derive_wrapper(ctx, distorted, &sidecars)
 }
 
@@ -45,9 +44,15 @@ pub(super) fn distort_free<'js>(
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,
     algorithm: &'static str,
 ) -> NativeResult<'js> {
-    let receiver = rustel_core::pure(Value::object(std::iter::empty()));
-    let mut sidecars = Vec::new();
-    let distorted = distort_with(&ctx, receiver, &args, algorithm, &mut sidecars)?;
+    let (piped, args) = super::piped(&args.0);
+    let (receiver, mut sidecars) = match piped {
+        Some((pattern, sidecar)) => (pattern, vec![sidecar]),
+        None => (
+            rustel_core::pure(Value::object(std::iter::empty())),
+            Vec::new(),
+        ),
+    };
+    let distorted = distort_with(&ctx, receiver, args, algorithm, &mut sidecars)?;
     derive_wrapper(ctx, distorted, &sidecars)
 }
 
@@ -127,16 +132,21 @@ pub(super) fn list_control_free<'js>(
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,
     name: &'static str,
 ) -> NativeResult<'js> {
+    let (piped, args) = super::piped(&args.0);
     let value = args
-        .0
         .first()
         .cloned()
         .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-    let (values, sidecars) = reify_pattern_list(&ctx, &value)?;
-    let name = name.to_owned();
-    let pattern = values.fmap(move |value| {
-        Value::object([(name.clone(), rustel_core::materialize_js_value(value))])
-    });
+    let (values, mut sidecars) = reify_pattern_list(&ctx, &value)?;
+    let pattern = match piped {
+        Some((receiver, sidecar)) => {
+            sidecars.push(sidecar);
+            with_list_control(receiver, values, name)
+        }
+        None => values.fmap(move |value| {
+            Value::object([(name.to_owned(), rustel_core::materialize_js_value(value))])
+        }),
+    };
     derive_wrapper(ctx, pattern, &sidecars)
 }
 

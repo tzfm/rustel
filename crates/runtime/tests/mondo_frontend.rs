@@ -108,20 +108,22 @@ fn mondo_evaluates_brackets_ops_pipes_special_forms_and_offsets() {
     );
 }
 
+/// The events of the first cycle of `source`, as text.
+fn notes(source: &str) -> Vec<String> {
+    let mut session = Session::new().expect("session");
+    session
+        .evaluate(source)
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
+    session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query")
+        .iter()
+        .map(|hap| hap.value.show())
+        .collect()
+}
+
 #[test]
 fn a_method_only_function_is_piped_in_mondo() {
-    let notes = |source: &str| {
-        let mut session = Session::new().expect("session");
-        session
-            .evaluate(source)
-            .unwrap_or_else(|error| panic!("{source}: {error}"));
-        session
-            .query(Fraction::ZERO, Fraction::ONE)
-            .expect("query")
-            .iter()
-            .map(|hap| hap.value.show())
-            .collect::<Vec<_>>()
-    };
     for (strudel, mondo) in [
         (r#"n("0 2 4").sc()"#, "mondo`n [0 2 4] # sc`"),
         (r#"n("0 2 4").nsc()"#, "mondo`n [0 2 4] # nsc`"),
@@ -134,6 +136,34 @@ fn a_method_only_function_is_piped_in_mondo() {
     // Only a pattern lends its methods: a function's `call` is not one.
     let mut session = Session::new().expect("session");
     assert!(session.evaluate("mondo`setcpm # call 0 120`").is_err());
+}
+
+/// A free function takes a piped pattern last and acts on it, as its
+/// method does on the pattern it is called on.
+#[test]
+fn a_free_function_acts_on_the_pattern_piped_to_it() {
+    for (strudel, mondo) in [
+        (
+            r#"note("c3").s("sawtooth").fold(2)"#,
+            "mondo`note c3 # s sawtooth # fold 2`",
+        ),
+        (
+            r#"note("c3").s("sawtooth").fold(2, 0.5)"#,
+            "mondo`note c3 # s sawtooth # fold 2 0.5`",
+        ),
+        (
+            r#"note("c3").s("sawtooth").partials(1)"#,
+            "mondo`note c3 # s sawtooth # partials 1`",
+        ),
+        (
+            r#"note("c3").talkit("hello")"#,
+            "mondo`note c3 # talkit hello`",
+        ),
+    ] {
+        let expected = notes(strudel);
+        assert!(expected[0].contains("note:c3"), "{strudel}: {expected:?}");
+        assert_eq!(notes(mondo), expected, "{mondo}");
+    }
 }
 
 #[test]

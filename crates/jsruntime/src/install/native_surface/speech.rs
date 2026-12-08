@@ -71,6 +71,12 @@ pub(super) fn speech_free<'js>(
     ctx: Ctx<'js>,
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,
 ) -> NativeResult<'js> {
+    // Piped, the call speaks on the events of that pattern, as the method
+    // does. The values are reference counted, so the copy is cheap.
+    if let (Some((receiver, sidecar)), before) = super::piped(&args.0) {
+        let before = rquickjs::function::Rest(before.to_vec());
+        return install_speech(ctx, receiver, vec![sidecar], before);
+    }
     let (text, mut sidecars) = speech_text(&ctx, &args)?;
     // The text pattern is the pattern: `talkit('hello there')` is one event
     // per cycle, and `talkit("my name is")` one event per word.
