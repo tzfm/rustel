@@ -80,24 +80,30 @@ fn doc_preserves_score_names_and_resolves_exact_graph_names() {
 
 #[cfg(all(feature = "studio", feature = "hydra"))]
 #[test]
-fn doc_hydra_names_link_to_setup_in_human_and_json_modes() {
-    for name in ["diff", "kaleid", "out"] {
-        let output = run(&["doc", name]);
-        assert!(output.status.success(), "{output:?}");
-        let text = String::from_utf8(output.stdout).expect("utf-8 output");
-        assert!(text.contains("initHydra"), "{text}");
-
+fn doc_hydra_names_show_their_hydra_entry() {
+    for (name, documented) in [
+        ("diff", "diff"),
+        ("kaleid", "kaleid"),
+        ("out", "out"),
+        ("setbins", "setBins"),
+    ] {
         let output = run(&["doc", name, "--json"]);
         assert!(output.status.success(), "{output:?}");
         let entry: serde_json::Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
-        assert_eq!(entry["name"], name);
+        assert_eq!(entry["name"], documented);
         assert!(
-            entry["description"]
-                .as_str()
-                .expect("the field is a string")
-                .contains("initHydra")
+            entry["tags"]
+                .as_array()
+                .expect("the field is an array")
+                .iter()
+                .any(|tag| tag == "hydra"),
+            "{entry}"
         );
     }
+    let output = run(&["doc", "kaleid"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("utf-8 output");
+    assert!(text.starts_with("kaleid(nSides)"), "{text}");
 
     let output = run(&["doc", "noise", "--json"]);
     assert!(output.status.success(), "{output:?}");

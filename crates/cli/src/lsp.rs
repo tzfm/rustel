@@ -307,7 +307,7 @@ impl LspServer {
         if !entry.inserts_as_call() {
             return Value::Null;
         }
-        format_signature_help(&entry, active_param)
+        format_signature_help(entry, active_param)
     }
 
     fn format_options_for(params: &Value) -> rustel_runtime::FormatOptions {
@@ -441,7 +441,7 @@ impl LspServer {
         json!({
             "contents": {
                 "kind": "markdown",
-                "value": format_entry_markdown(&entry),
+                "value": format_entry_markdown(entry),
             },
             "range": {
                 "start": { "line": start_line, "character": start_char },
