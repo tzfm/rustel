@@ -253,9 +253,12 @@ impl Session {
                     continue;
                 }
                 // `.midi()` takes the place of local audio, so a hap with no
-                // MIDI message to send plays nothing.
+                // MIDI message to send plays nothing. A refused OSC or
+                // SuperDirt address reports itself.
                 if !crate::render::plays_locally(&onset) {
-                    refused = Some(NO_MIDI_MESSAGE.to_string());
+                    if crate::midi_onset::midi_route(&onset).is_some() {
+                        refused = Some(NO_MIDI_MESSAGE.to_string());
+                    }
                     continue;
                 }
                 match self.live_audio_event(&onset, sample_rate, cps, lookup) {
@@ -1426,16 +1429,19 @@ impl Session {
                     .filter_map(|onset| {
                         // `.midi()` takes the place of local audio. A hap
                         // with no MIDI message to send plays nothing, and is
-                        // refused as a voice that cannot play is.
+                        // refused as a voice that cannot play is. A refused
+                        // OSC or SuperDirt address reports itself.
                         if !crate::render::plays_locally(onset) {
                             if self.sends_externally(onset) {
                                 dispositions.external += 1;
                             } else {
                                 dispositions.refused += 1;
                                 last_refusal_loading = false;
-                                if refusals.last().is_none_or(|(_, seen): &(bool, String)| {
-                                    seen != NO_MIDI_MESSAGE
-                                }) {
+                                if crate::midi_onset::midi_route(onset).is_some()
+                                    && refusals.last().is_none_or(|(_, seen): &(bool, String)| {
+                                        seen != NO_MIDI_MESSAGE
+                                    })
+                                {
                                     refusals.push((false, NO_MIDI_MESSAGE.to_string()));
                                 }
                             }
@@ -2982,6 +2988,44 @@ mod tests {
             let intents = session.take_pending_midi();
             assert!(!intents.is_empty());
             assert!(intents.iter().all(|intent| intent.controls.note.is_none()));
+        }
+
+        /// A SuperDirt event for an address the score may not reach is no
+        /// `.midi()` hap: the address says why it is silent, alone.
+        #[cfg(feature = "osc")]
+        #[test]
+        fn a_refused_superdirt_address_adds_no_midi_warning() {
+            let mut session = Session::with_config(SessionConfig {
+                cps: 1.0,
+                horizon: 0.5,
+                sample_rate: RATE,
+                ..SessionConfig::default()
+            })
+            .unwrap();
+            session.set_direct_diagnostic_logging(false);
+            session
+                .set_pattern(sound_controls(
+                    "sawtooth",
+                    vec![
+                        ("superdirt".into(), Value::Bool(true)),
+                        ("oscport".into(), Value::F64(57120.0)),
+                        ("oschost".into(), Value::Str("192.168.1.10".into())),
+                    ],
+                ))
+                .unwrap();
+            let _ = session.schedule_audio_live_at(
+                0.0,
+                RATE,
+                Duration::ZERO,
+                LiveQueryBudgetMode::Steady,
+            );
+            let diagnostics = session.take_diagnostics();
+            assert!(
+                diagnostics
+                    .iter()
+                    .all(|diagnostic| diagnostic.message != NO_MIDI_MESSAGE),
+                "{diagnostics:?}"
+            );
         }
 
         /// The warning is news once for a score and an input: a second window
