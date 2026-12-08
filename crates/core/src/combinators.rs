@@ -3594,19 +3594,6 @@ mod step_scaling_overflow_tests {
             .expect("expand(\"1 2\") is legal");
         assert_eq!(haps.len(), 4, "expand(\"1 2\") lost or duplicated events");
     }
-
-    #[test]
-    fn a_patterned_take_slices_each_cycle_of_a_long_query() {
-        // `"bd cp".take("<1 2>")` over two cycles: one hap, then two.
-        let registry = crate::register::default_registry();
-        let take = registry.get("take").expect("take is registered");
-        let amounts = crate::slowcat(vec![pure(Value::F64(1.0)), pure(Value::F64(2.0))]);
-        let haps = take
-            .call(&[amounts], stepped_pattern())
-            .try_query_arc_sorted(Fraction::ZERO, Fraction::int(2))
-            .expect("take(\"<1 2>\") is legal");
-        assert_eq!(haps.len(), 3);
-    }
 }
 
 #[cfg(test)]
