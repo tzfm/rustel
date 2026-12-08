@@ -27,6 +27,9 @@ use rustel_runtime::{BUILTIN_SOURCES, LOCAL_FILES, SourceRule};
 /// one or two.
 const MAX_BLOCKED_IMPORTS: usize = 16;
 
+/// The words of the engine's refusal of an orchestra, wherever it is said.
+const CSOUND_REFUSED: &str = "Csound is not permitted";
+
 /// Put `origin` last on a list of refused ones, once, and keep the list
 /// short.
 fn note_blocked(blocked: &mut Vec<String>, origin: &str) {
@@ -79,6 +82,14 @@ impl App {
             "Csound is not permitted - Settings → Permissions lets native orchestras run"
                 .to_owned(),
         )
+    }
+
+    /// A refusal the engine met while it played, as a bundled `.csound()`
+    /// instrument meets one past the check: the switch goes on the page too.
+    pub(super) fn note_csound_refused_in(&mut self, message: &str) {
+        if message.contains(CSOUND_REFUSED) {
+            self.csound_refused = true;
+        }
     }
 
     /// Put what the engine refused a score's samples or media on the page:
@@ -589,7 +600,7 @@ impl App {
         let mut unblocked = false;
         if allowed {
             self.csound_refused = false;
-            unblocked = self.rerun_refused(|message| message.contains("Csound is not permitted"));
+            unblocked = self.rerun_refused(|message| message.contains(CSOUND_REFUSED));
         }
         self.csound_owed = true;
         self.send_csound();
@@ -818,6 +829,23 @@ mod tests {
             assert_eq!(csound(&app), None);
             assert!(!app.csound_allowed);
             assert!(app.note_csound_refusal(&refusal()).is_some());
+            assert_eq!(csound(&app), Some(PermissionRow::Csound { allowed: false }));
+
+            // So does a refusal met while a bundled `.csound()` instrument
+            // played, past the check.
+            app.forget_row(at);
+            app.handle_control(crate::StudioControlEvent::Diagnostic(
+                crate::StudioDiagnostic {
+                    kind: "live-error".into(),
+                    message: "the new score could not be played (Csound is not permitted. Permit \
+                          native orchestras with --allow-csound, only for trusted scores); the \
+                          last audible score keeps playing"
+                        .into(),
+                    recoverable: true,
+                    level: crate::StudioDiagnosticLevel::Error,
+                    alert: None,
+                },
+            ));
             assert_eq!(csound(&app), Some(PermissionRow::Csound { allowed: false }));
         }
 
