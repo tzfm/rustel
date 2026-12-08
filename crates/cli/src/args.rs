@@ -778,7 +778,7 @@ pub(crate) enum Command {
         #[arg(long, conflicts_with_all = ["save_session", "session_file"])]
         no_save_session: bool,
         /// Where to write the recording.
-        #[arg(long, value_name = "FILE", help = product::SESSION_FILE_HELP)]
+        #[arg(long, value_name = "FILE", help = product::STUDIO_SESSION_FILE_HELP)]
         session_file: Option<PathBuf>,
         /// Let remote clients press keys and read the screen.
         /// Defaults to 127.0.0.1:9247; pass a port or IP:port to change it.
