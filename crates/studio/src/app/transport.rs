@@ -1213,14 +1213,13 @@ mod tests {
                 "a pending launch"
             );
 
-            // An armed scene is no exemption on its own: the text that is armed
-            // is answered before this predicate runs, and any other text is a
-            // new launch.
+            // Another text armed for this scene is on its way: the sounding
+            // text must replace it, or the armed edit lands.
             app.next_evaluation.launch = Launch::Now;
             app.launch_arming.arm(current, 1, "armed".into(), None);
             assert!(
-                app.install_would_be_redundant(current, source),
-                "the sounding text"
+                !app.install_would_be_redundant(current, source),
+                "the sounding text replaces the armed edit"
             );
         }
 

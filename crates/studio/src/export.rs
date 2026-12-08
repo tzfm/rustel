@@ -2273,7 +2273,7 @@ mod tests {
             "missing".into(),
             plain_score(r#"s("sine nosuchsound")"#),
             ExportSettings {
-                length: Length::Cycles(0.5),
+                length: Length::Cycles(1.0),
                 format: ExportFormat::Wav,
                 ..ExportSettings::default()
             },
