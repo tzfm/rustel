@@ -1045,10 +1045,11 @@ impl ReferenceView<'_> {
         use rustel_runtime::vst::Status;
         let theme = self.theme;
         let tab = &self.panel.vst;
+        let search = self.search_row(tab.query());
         buffer.set_stringn(
             inner.x,
             inner.y + 1,
-            self.search_row(tab.query()),
+            &search,
             usize::from(inner.width),
             Style::default().fg(theme.foreground),
         );
@@ -1058,7 +1059,7 @@ impl ReferenceView<'_> {
         if let Some(trail) = tab.breadcrumb() {
             let width = UnicodeWidthStr::width(trail.as_str()) as u16;
             let at = inner.right().saturating_sub(width);
-            let search_ends = inner.x + ("search: ".len() + tab.query().chars().count()) as u16 + 1;
+            let search_ends = inner.x + UnicodeWidthStr::width(search.as_str()) as u16 + 1;
             if at > search_ends {
                 buffer.set_stringn(
                     at,
