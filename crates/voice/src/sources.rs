@@ -14,11 +14,12 @@ pub(super) fn synth_source(
     match name {
         "one" => Ok(Some(rustel_audio::SynthSource::One)),
         // `density` matters only to crackle.
-        "white" | "pink" | "brown" | "crackle" => {
+        "white" | "pink" | "brown" | "crackle" | "blue" => {
             let kind = match name {
                 "white" => 0u8,
                 "pink" => 1,
                 "brown" => 2,
+                "blue" => 4,
                 _ => 3,
             };
             Ok(Some(rustel_audio::SynthSource::Noise {
@@ -394,6 +395,7 @@ pub(super) fn fm_controls(
             "pink" => rustel_audio::FmWave::Noise(1),
             "brown" => rustel_audio::FmWave::Noise(2),
             "crackle" => rustel_audio::FmWave::Noise(3),
+            "blue" => rustel_audio::FmWave::Noise(4),
             other => return Err(format!("unsupported {key}: {other}")),
         })
     };

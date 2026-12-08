@@ -233,7 +233,9 @@ fn plan(target: &RevealTarget, desktop: Desktop) -> Result<Launch, String> {
             program("xdg-open", vec![path.parent().unwrap_or(path).into()])
         }
         (RevealTarget::Folder(path), Desktop::Mac) => program("open", vec![path.into()]),
-        (RevealTarget::Folder(path), Desktop::Windows) => Launch::Explorer(explorer_path(path)),
+        (RevealTarget::Folder(path), Desktop::Windows) => {
+            Launch::Explorer(explorer_folder_argument(path))
+        }
         (RevealTarget::Folder(path), Desktop::Freedesktop) => {
             program("xdg-open", vec![path.into()])
         }
@@ -393,17 +395,53 @@ fn shell_open(address: String, sender: Sender<Result<(), String>>) -> std::io::R
 
 /// Path string Explorer will accept: absolute when possible, native
 /// backslashes, no `\\?\` prefix (Explorer cannot navigate those).
-fn explorer_path(path: &Path) -> OsString {
-    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let raw = resolved.to_string_lossy();
-    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
+fn explorer_path(path: &Path) -> String {
+    let resolved = path.canonicalize();
+    let raw = resolved.as_deref().unwrap_or(path).to_string_lossy();
+    let mut normalized = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        let mut unc = String::with_capacity(rest.len() + 2);
+        unc.push_str(r"\\");
+        unc.push_str(rest);
+        unc
     } else {
-        raw.into_owned()
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
     };
-    OsString::from(stripped.replace('/', "\\"))
+    if normalized.contains('/') {
+        normalized = normalized.replace('/', "\\");
+    }
+    normalized
+}
+
+fn is_windows_drive_root(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+}
+
+fn trim_non_root_trailing_backslashes(path: &str) -> &str {
+    let mut trimmed = path;
+    while trimmed.ends_with('\\') && trimmed.len() > 1 && !is_windows_drive_root(trimmed) {
+        trimmed = &trimmed[..trimmed.len() - 1];
+    }
+    trimmed
+}
+
+/// `"C:\path\to\folder"` as one raw CreateProcess argument.
+///
+/// Explorer splits unquoted arguments on spaces and commas, so folder names
+/// such as `2026-12-03 b` fail unless quoted. Non-root trailing backslashes
+/// are trimmed so the closing quote is not escaped. A drive root such as
+/// `C:\` has no spaces or commas and stays unquoted.
+fn explorer_folder_argument(path: &Path) -> OsString {
+    let normalized = explorer_path(path);
+    let trimmed = trim_non_root_trailing_backslashes(&normalized);
+    if trimmed.ends_with('\\') {
+        return OsString::from(trimmed);
+    }
+    let mut argument = OsString::with_capacity(trimmed.len() + 2);
+    argument.push("\"");
+    argument.push(trimmed);
+    argument.push("\"");
+    argument
 }
 
 /// `/select,"C:\path\to\file"` as one raw CreateProcess argument.
@@ -413,8 +451,11 @@ fn explorer_path(path: &Path) -> OsString {
 /// hands the bytes through unchanged. Forward slashes are converted too -
 /// Explorer reads each `/segment` as a switch and likewise opens Documents.
 fn explorer_select_argument(path: &Path) -> OsString {
-    let mut argument = OsString::from("/select,\"");
-    argument.push(explorer_path(path));
+    let normalized = explorer_path(path);
+    let trimmed = trim_non_root_trailing_backslashes(&normalized);
+    let mut argument = OsString::with_capacity(trimmed.len() + 10);
+    argument.push("/select,\"");
+    argument.push(trimmed);
     argument.push("\"");
     argument
 }
@@ -559,14 +600,12 @@ mod tests {
     fn explorer_paths_use_backslashes_and_drop_the_verbatim_prefix() {
         let verbatim = PathBuf::from(r"\\?\C:\Users\me\set\takes\take.wav");
         let text = explorer_path(&verbatim);
-        let text = text.to_string_lossy();
         assert_eq!(text, r"C:\Users\me\set\takes\take.wav");
         assert!(!text.contains('/'), "{text}");
         assert!(!text.contains(r"\\?\"), "{text}");
 
         let forward = PathBuf::from(r"C:/Users/me/Documents/take.wav");
         let text = explorer_path(&forward);
-        let text = text.to_string_lossy();
         assert_eq!(text, r"C:\Users\me\Documents\take.wav");
     }
 
@@ -771,7 +810,28 @@ mod tests {
                 &RevealTarget::Folder(PathBuf::from(r"C:/Users/me/set")),
                 Desktop::Windows
             ),
-            Ok(Launch::Explorer(r"C:\Users\me\set".into()))
+            Ok(Launch::Explorer(r#""C:\Users\me\set""#.into()))
+        );
+        assert_eq!(
+            plan(
+                &RevealTarget::Folder(PathBuf::from(r"C:\Users\me\2026-12-03 b")),
+                Desktop::Windows
+            ),
+            Ok(Launch::Explorer(r#""C:\Users\me\2026-12-03 b""#.into()))
+        );
+        assert_eq!(
+            plan(
+                &RevealTarget::Folder(PathBuf::from(r"C:\Users\me\drums,perc\")),
+                Desktop::Windows
+            ),
+            Ok(Launch::Explorer(r#""C:\Users\me\drums,perc""#.into()))
+        );
+        assert_eq!(
+            plan(
+                &RevealTarget::Folder(PathBuf::from(r"C:\")),
+                Desktop::Windows
+            ),
+            Ok(Launch::Explorer(r"C:\".into()))
         );
     }
 }

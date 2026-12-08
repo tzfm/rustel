@@ -170,6 +170,18 @@ pub static SOUND_REFERENCE: &[ReferenceEntry] = &[
         origin: "rustel",
     },
     ReferenceEntry {
+        name: "blue",
+        synonyms: &[],
+        summary: "blue noise - energy rising 3 dB an octave",
+        description: "Energy rising 3 dB an octave: a thin, airy fizz, brighter than white. Shape it with the filters and the envelope like any voice.",
+        params: &[],
+        examples: &[],
+        tags: &["sound", "noise"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
         name: "brown",
         synonyms: &[],
         summary: "brown noise - energy falling 6 dB an octave",

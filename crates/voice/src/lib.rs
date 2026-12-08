@@ -578,8 +578,8 @@ mod tests {
     #[test]
     fn native_synth_names_match_the_generator_surface() {
         for name in [
-            "white", "pink", "brown", "crackle", "bytebeat", "bus", "supersaw", "pulse", "sbd",
-            "sine", "sin", "triangle", "tri", "square", "sqr", "sawtooth", "saw", "user",
+            "white", "pink", "blue", "brown", "crackle", "bytebeat", "bus", "supersaw", "pulse",
+            "sbd", "sine", "sin", "triangle", "tri", "square", "sqr", "sawtooth", "saw", "user",
             "TRIANGLE", "one",
         ] {
             assert!(super::is_native_synth_sound(name), "missed {name:?}");
@@ -899,7 +899,7 @@ mod tests {
         let resolved = resolve_voice(
             &serde_json::json!({
                 "s": "sine", "note": "c3", "fmi": 4, "fmwave": "square",
-                "fmi2": 2, "fmwave2": "brown"
+                "fmi2": 2, "fmwave2": "brown", "fmi3": 3, "fmwave3": "blue"
             }),
             0,
             0.5,
@@ -916,6 +916,10 @@ mod tests {
         assert_eq!(
             fm.operators[1].expect("operator 2").waveform,
             rustel_audio::FmWave::Noise(2)
+        );
+        assert_eq!(
+            fm.operators[2].expect("operator 3").waveform,
+            rustel_audio::FmWave::Noise(4)
         );
         // Unsuffixed defaults to sine when absent.
         let plain = resolve_voice(
@@ -2096,6 +2100,7 @@ pub const NATIVE_SYNTH_SOUNDS: &[&str] = &[
     "sbd",
     "white",
     "pink",
+    "blue",
     "brown",
     "crackle",
     "bytebeat",
@@ -2123,6 +2128,7 @@ const DEDICATED_SYNTH_SOUNDS: &[&str] = &[
     "one",
     "white",
     "pink",
+    "blue",
     "brown",
     "crackle",
     "zzfx",

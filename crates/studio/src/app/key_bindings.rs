@@ -309,7 +309,7 @@ impl App {
                 Ok(true)
             }
             Do::CloseScene => {
-                self.close_scene();
+                self.close_scene_here();
                 Ok(true)
             }
             Do::LearnPad => {

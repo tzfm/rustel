@@ -9,6 +9,8 @@
 //! `bank_context.rs`.
 
 use super::string_roles::StringRole;
+#[cfg(feature = "vst")]
+use super::vst::{PluginWord, WordPlace};
 use super::*;
 use crate::reference::{ReferenceMode, ReferenceScope};
 use rustel_runtime::lint::scan;
@@ -231,9 +233,21 @@ impl App {
         let editor = self.editor();
         let caret = self.name_caret();
         let source = editor.source();
+        // A plugin call written as words: its name and its preset are each
+        // one word, in quotes or not. A key and a value take no string list,
+        // and nor does a place the read of the words does not know.
+        let language = self.scenes.current().language();
+        #[cfg(feature = "vst")]
+        if let Some(word) = self.plugin_word_at_caret() {
+            return matches!(word.place, WordPlace::Name | WordPlace::Preset(_)).then(|| {
+                let typed = source[word.text.clone()].trim().to_owned();
+                let range = ByteOffset(word.text.start)..ByteOffset(word.text.end);
+                (word.call.to_owned(), typed, range)
+            });
+        }
         // Where the argument's text starts, the quote that closes it, and
         // the call it belongs to.
-        let (inside, quote, callee) = match self.scenes.current().language() {
+        let (inside, quote, callee) = match language {
             Language::Mini => (0, b'"', "s".to_owned()),
             Language::Mondo => {
                 let (callee, inside) = mondo_argument(&source, caret.0)?;
@@ -261,6 +275,11 @@ impl App {
                 (line + open + 1, quote, callee)
             }
         };
+        if matches!(language, Language::Mondo | Language::Tidal)
+            && matches!(callee.as_str(), "vst" | "vsti")
+        {
+            return None;
+        }
         // The token under the caret, which is what a chosen name replaces.
         // A mini-notation string holds several - `"bd:1 sd:3 hh:4"` - and
         // the one being asked about is the one the caret stands in, colon
@@ -510,7 +529,14 @@ impl App {
             }
             #[cfg(feature = "vst")]
             StringRole::Preset => {
-                let (plugin, _) = self.plugin_call_at_caret()?;
+                let plugin = match self.plugin_word_at_caret() {
+                    Some(PluginWord {
+                        place: WordPlace::Preset(plugin),
+                        ..
+                    }) => plugin,
+                    Some(_) => return None,
+                    None => self.plugin_call_at_caret()?.0,
+                };
                 let words = super::super::reference::PluginWords::Presets(plugin);
                 self.plugin_words_panel(words, prefix)
             }
@@ -585,6 +611,17 @@ impl App {
         let panel = self.list_panel_for(&callee, query)?;
         self.reference_anchor = None;
         self.anchor_reference(&word, range);
+        // A plugin name or preset written as a bare word takes its quotes
+        // with the pick: a name may have a space, and Tidal reads a bare
+        // word as a variable.
+        #[cfg(feature = "vst")]
+        if self
+            .plugin_word_at_caret()
+            .is_some_and(|word| !word.quoted())
+            && let Some(anchor) = self.reference_anchor.as_mut()
+        {
+            anchor.landing = Landing::Quoted;
+        }
         Some(panel)
     }
 

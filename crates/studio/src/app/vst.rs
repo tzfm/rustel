@@ -148,6 +148,251 @@ fn plugin_call(source: &str, caret: usize) -> Option<(String, usize)> {
         })
 }
 
+/// What a word of a plugin call written as words stands for, as Mondo and
+/// Tidal write the call: `vst ott depth 0.6 preset "Dark Bass"`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum WordPlace {
+    Name,
+    /// A parameter key of the named plugin.
+    Key(String),
+    /// The word after `preset`: a preset of the named plugin.
+    Preset(String),
+    /// The value of a parameter.
+    Value,
+}
+
+/// The word of a plugin call written as words that the caret is in, or
+/// the place of the next word when the caret follows a space.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PluginWord {
+    /// `vst` or `vsti`.
+    pub(super) call: &'static str,
+    pub(super) place: WordPlace,
+    /// The text of the word, inside its quotes.
+    pub(super) text: Range<usize>,
+    /// The word with its quotes.
+    pub(super) whole: Range<usize>,
+    /// Another word follows this one in the call.
+    pub(super) followed: bool,
+}
+
+impl PluginWord {
+    pub(super) fn quoted(&self) -> bool {
+        self.text != self.whole
+    }
+}
+
+/// A word of a line of Mondo or Tidal: its place with any quotes, and
+/// whether it is in quotes.
+struct Token {
+    whole: Range<usize>,
+    quoted: bool,
+    /// A quoted word has its closing quote.
+    closed: bool,
+}
+
+impl Token {
+    /// The text inside the quotes. An open string runs to the end of the
+    /// line.
+    fn text(&self) -> Range<usize> {
+        if !self.quoted {
+            return self.whole.clone();
+        }
+        self.whole.start + 1..self.whole.end - usize::from(self.closed)
+    }
+}
+
+/// Reads the plugin call written as words that the caret is in, on the
+/// caret's line. A call starts after a `#`, a `$`, a `,`, a `|` or an open
+/// bracket, and in Tidal after an operator, a `.` or `in`. A bracket group,
+/// as `[0.2 0.8]`, is one word, with any operator glued to it, as
+/// `[0.2 0.8]!2`. `angle` is Mondo: `<` and `>` are brackets, and `*`,
+/// `+` or `~` are part of a value.
+fn plugin_word(source: &str, caret: usize, angle: bool) -> Option<PluginWord> {
+    let start = source[..caret].rfind('\n').map_or(0, |at| at + 1);
+    let end = source[caret..]
+        .find('\n')
+        .map_or(source.len(), |at| caret + at);
+    let line = &source[start..end];
+    let bytes = line.as_bytes();
+    let caret = caret - start;
+    let opens = |byte: u8| matches!(byte, b'(' | b'[' | b'{') || (angle && byte == b'<');
+    let closes = |byte: u8| matches!(byte, b')' | b']' | b'}') || (angle && byte == b'>');
+    let breaks = |byte: u8| b"#$,|".contains(&byte) || (!angle && b"+*/&~=;<>".contains(&byte));
+    let ends_call = |word: &str| word == "." || (!angle && matches!(word, "in" | "let"));
+    // The words since the start of each open call, innermost last.
+    let mut calls: Vec<Vec<Token>> = vec![Vec::new()];
+    let word_byte = |byte: u8| {
+        !(byte.is_ascii_whitespace()
+            || matches!(byte, b'"' | b'\'')
+            || opens(byte)
+            || closes(byte)
+            || breaks(byte))
+    };
+    let comment = if angle { "//" } else { "--" };
+    let mut at = 0;
+    let mut current = None;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        // The rest of the line is a comment, which holds no call.
+        if line[at..].starts_with(comment) {
+            if at < caret {
+                return None;
+            }
+            break;
+        }
+        // Past the caret with no word around it: a new word starts there.
+        if at > caret || (at == caret && !word_byte(byte)) {
+            break;
+        }
+        if byte.is_ascii_whitespace() {
+            at += 1;
+            continue;
+        }
+        let token = if matches!(byte, b'"' | b'\'') {
+            let mut close = at + 1;
+            while close < bytes.len() && bytes[close] != byte {
+                close += 1 + usize::from(bytes[close] == b'\\');
+            }
+            Token {
+                whole: at..(close + 1).min(bytes.len()),
+                quoted: true,
+                closed: close < bytes.len(),
+            }
+        } else if opens(byte) {
+            // A group glued to a word or a group before it is part of it.
+            let glued = at > 0 && (word_byte(bytes[at - 1]) || closes(bytes[at - 1]));
+            if glued {
+                calls.push(Vec::new());
+                at += 1;
+                continue;
+            }
+            calls.last_mut().expect("a call").push(Token {
+                whole: at..at + 1,
+                quoted: false,
+                closed: false,
+            });
+            calls.push(Vec::new());
+            at += 1;
+            continue;
+        } else if closes(byte) {
+            // A bracket opened on a line above ends the call too.
+            if calls.len() > 1 {
+                calls.pop();
+            } else {
+                calls[0].clear();
+            }
+            at += 1;
+            continue;
+        } else if breaks(byte) {
+            *calls.last_mut().expect("a call") = Vec::new();
+            at += 1;
+            continue;
+        } else {
+            // A Tidal name may hold a `'`, as `fx'`.
+            let mut close = at;
+            while close < bytes.len()
+                && (word_byte(bytes[close]) || (!angle && bytes[close] == b'\''))
+            {
+                close += 1;
+            }
+            // A `.` on its own composes two functions in Tidal.
+            if ends_call(&line[at..close]) {
+                *calls.last_mut().expect("a call") = Vec::new();
+                at = close;
+                continue;
+            }
+            // A word glued to a group, as `!2` in `[0.2 0.8]!2`, is part
+            // of that value, and no list completes it.
+            if at > 0 && closes(bytes[at - 1]) {
+                if close >= caret {
+                    return None;
+                }
+                at = close;
+                continue;
+            }
+            Token {
+                whole: at..close,
+                quoted: false,
+                closed: false,
+            }
+        };
+        at = token.whole.end;
+        let inside = if token.quoted {
+            token.whole.start < caret && caret <= token.text().end
+        } else {
+            token.whole.start <= caret && caret <= token.whole.end
+        };
+        if inside {
+            current = Some(token);
+            break;
+        }
+        calls.last_mut().expect("a call").push(token);
+    }
+    let current = match current {
+        Some(current) => current,
+        // A new word follows a space or opens the line, never another word.
+        None if caret == 0 || bytes[caret - 1].is_ascii_whitespace() => Token {
+            whole: caret..caret,
+            quoted: false,
+            closed: false,
+        },
+        None => return None,
+    };
+    let words = calls.pop()?;
+    let (head, args) = words.split_first()?;
+    let call = match &line[head.whole.clone()] {
+        "vst" if !head.quoted => "vst",
+        "vsti" if !head.quoted => "vsti",
+        _ => return None,
+    };
+    let word = |token: &Token| line[token.text()].trim();
+    let name = args.first().map(word).filter(|name| !name.is_empty());
+    let place = match args.len() {
+        0 => WordPlace::Name,
+        index if index % 2 == 1 => WordPlace::Key(name?.to_owned()),
+        index if word(&args[index - 1]) == "preset" => WordPlace::Preset(name?.to_owned()),
+        _ => WordPlace::Value,
+    };
+    // A value follows unless the call ends there: at the end of the line,
+    // a comment, an operator, a closing bracket, or a word that ends it.
+    let rest = line[current.whole.end..].trim_start();
+    let followed = rest
+        .bytes()
+        .next()
+        .is_some_and(|byte| !breaks(byte) && !closes(byte))
+        && !rest.starts_with(comment)
+        && !rest.split_ascii_whitespace().next().is_some_and(ends_call);
+    let text = current.text();
+    Some(PluginWord {
+        call,
+        place,
+        text: start + text.start..start + text.end,
+        whole: start + current.whole.start..start + current.whole.end,
+        followed,
+    })
+}
+
+/// A key and its default value as a plugin call written as words takes
+/// them: `depth 0.5` in Mondo, `"depth" 0.5` in Tidal. Mondo quotes a key
+/// that is no word. A key with its value already after it goes alone.
+fn word_key_text(key: &str, value: &str, tidal: bool, followed: bool) -> String {
+    let word = key.starts_with(|char: char| char.is_ascii_alphabetic() || char == '_')
+        && key
+            .chars()
+            .all(|char| char.is_ascii_alphanumeric() || char == '_');
+    let key = if tidal || !word {
+        format!("{key:?}")
+    } else {
+        key.to_owned()
+    };
+    if followed {
+        key
+    } else {
+        format!("{key} {value}")
+    }
+}
+
 /// The row a letter jumps to on the vst page: the next plugin that begins
 /// with it, from `at` and around the list. The row `at` itself counts as
 /// visited, so the same letter again goes to the next of its plugins.
@@ -204,6 +449,16 @@ impl App {
             &self.editor().source(),
             self.editor().primary_selection().head.0,
         )
+    }
+
+    /// The word of a Mondo or Tidal plugin call at the caret.
+    pub(super) fn plugin_word_at_caret(&self) -> Option<PluginWord> {
+        let angle = match self.scenes.current().language() {
+            Language::Mondo => true,
+            Language::Tidal => false,
+            _ => return None,
+        };
+        plugin_word(&self.editor().source(), self.name_caret().0, angle)
     }
 
     /// Anywhere else in a named plugin call, open its parameters directly:
@@ -363,6 +618,16 @@ impl App {
     /// where a key goes in the object of a plugin call: after `{` or `,`,
     /// with the start of a key or nothing typed.
     fn plugin_key_at_caret(&self) -> Option<(String, Range<ByteOffset>)> {
+        // Mondo and Tidal write a key as a word after the name.
+        if let Some(word) = self.plugin_word_at_caret() {
+            let WordPlace::Key(plugin) = word.place else {
+                return None;
+            };
+            return Some((
+                plugin,
+                ByteOffset(word.text.start)..ByteOffset(word.text.end),
+            ));
+        }
         let (plugin, open) = self.plugin_call_at_caret()?;
         let caret = self.editor().primary_selection().head.0;
         let code = rustel_runtime::lint::code_only(self.editor().source().get(..caret)?);
@@ -829,6 +1094,15 @@ impl App {
                 }
                 _ => (Vec::new(), Vec::new()),
             };
+            if let Some(word) = self.plugin_word_at_caret() {
+                let (key, value) = VstTab::key_default(&params, &midi_ccs, &text)?;
+                let tidal = self.scenes.current().language() == Language::Tidal;
+                let replacement = word_key_text(&key, &value, tidal, word.followed);
+                let range = ByteOffset(word.whole.start)..ByteOffset(word.whole.end);
+                let typed = self.editor().source()[word.whole].to_owned();
+                self.anchor_reference(&typed, range);
+                return Some(replacement);
+            }
             let text = VstTab::key_text(&params, &midi_ccs, &text)?;
             let (_, open) = self.plugin_call_at_caret()?;
             let source = self.editor().source();
@@ -1152,6 +1426,47 @@ fn is_decimal_point(source: &str, dot: usize) -> bool {
 mod tests {
     use super::*;
     use crate::memory::{self, MemoryFigures};
+
+    /// The word at `|` of a plugin call written as words, and whether a
+    /// value follows it. A comment, or a bracket that ends the call, gives
+    /// no call.
+    #[test]
+    fn a_plugin_call_in_words_ends_where_its_code_ends() {
+        let place = |marked: &str, angle: bool| {
+            let caret = marked.find('|').expect("caret");
+            plugin_word(&marked.replace('|', ""), caret, angle)
+                .map(|word| (word.place, word.followed))
+        };
+        let key = |followed| Some((WordPlace::Key("ott".into()), followed));
+        assert_eq!(place("s bd # vst ott de| 0.6", true), key(true));
+        for marked in [
+            "s bd # vst ott gain ~ de|",
+            "s bd # vst ott gain 0.5*2 de|",
+            "s bd # vst ott gain [0.2 0.8]!2 de|",
+        ] {
+            assert_eq!(place(marked, true), key(false), "{marked}");
+        }
+        for marked in [
+            "let k = 0.5 in vst \"ott\" \"de|\"",
+            "fx' = s \"bd\" # vst \"ott\" \"de|\"",
+            "let fx = vst \"ott\" \"de|\" in s \"bd\" # fx",
+        ] {
+            assert_eq!(place(marked, false), key(false), "{marked}");
+        }
+        assert_eq!(place("s bd # vst ott de| // a note", true), key(false));
+        assert_eq!(
+            place("d1 $ vst \"ott\" \"de|\" . fast 2", false),
+            key(false)
+        );
+        assert_eq!(place("d1 $ vst \"ott\" \"de\\\"|", false), key(false));
+        assert_eq!(place("// s bd # vst ott de|", true), None);
+        assert_eq!(place("-- # vst \"ott\" |", false), None);
+        assert_eq!(place("  # vst \"ott\") s \"bd\" |", false), None);
+        assert_eq!(
+            place("note c3 # vsti dexed preset da|", true),
+            Some((WordPlace::Preset("dexed".into()), false))
+        );
+    }
 
     #[test]
     fn a_letter_reaches_the_next_of_its_plugins() {

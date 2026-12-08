@@ -460,8 +460,25 @@ enum EvaluatedScore {
         source: EvaluateSource,
     },
     /// A pattern built with no score effects: a mini-notation score, or the
-    /// silence of a score that names no pattern.
-    Native(Pattern, Language),
+    /// silence of a score that names no pattern. `settings` are the runtime
+    /// settings a mini-notation score parsed under before the session owned
+    /// its own, which the install adopts.
+    Native {
+        pattern: Pattern,
+        language: Language,
+        settings: Option<RuntimeSettings>,
+    },
+}
+
+impl EvaluatedScore {
+    /// The silence of a score in `language` that names no pattern.
+    fn silence(language: Language) -> Self {
+        Self::Native {
+            pattern: rustel_core::silence(),
+            language,
+            settings: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

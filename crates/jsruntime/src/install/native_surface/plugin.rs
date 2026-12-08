@@ -113,6 +113,62 @@ pub(super) fn plugin_free<'js>(
     install_plugin(ctx, receiver, Vec::new(), args, call)
 }
 
+/// A plugin call written as words, as Mondo and Tidal have no object: the
+/// name, then a key and a value for each parameter, as `vst ott depth 0.6`.
+/// The plugin goes on `onto`, or starts a line with one note for each cycle.
+pub(in crate::install) fn plugin_from_words<'js>(
+    ctx: Ctx<'js>,
+    call: &'static str,
+    language: &str,
+    words: Vec<rquickjs::Value<'js>>,
+    onto: Option<(Pattern, Sidecar<'js>)>,
+) -> NativeResult<'js> {
+    let mut words = words.into_iter();
+    let Some(name) = words
+        .next()
+        .filter(|name| text_of(name).is_some_and(|name| !name.trim().is_empty()))
+    else {
+        return Err(rquickjs::Exception::throw_type(
+            &ctx,
+            &format!("{language}: {call} takes the name of one plugin, as {call} \"ott\""),
+        ));
+    };
+    if !words.len().is_multiple_of(2) {
+        return Err(rquickjs::Exception::throw_type(
+            &ctx,
+            &format!("{language}: each parameter of {call} needs a value"),
+        ));
+    }
+    let mut args = vec![name];
+    if words.len() > 0 {
+        let config = rquickjs::Object::new(ctx.clone())?;
+        while let (Some(key), Some(value)) = (words.next(), words.next()) {
+            let key = text_of(&key).ok_or_else(|| {
+                rquickjs::Exception::throw_type(
+                    &ctx,
+                    &format!("{language}: a parameter of {call} is named by a word, as \"depth\""),
+                )
+            })?;
+            config.set(key, value)?;
+        }
+        args.push(config.into_value());
+    }
+    let (receiver, sidecars) = match onto {
+        Some((pattern, sidecar)) => (pattern, vec![sidecar]),
+        None => (
+            rustel_core::pure(Value::Object(rustel_core::OrderedMap::new())),
+            Vec::new(),
+        ),
+    };
+    install_plugin(
+        ctx,
+        receiver,
+        sidecars,
+        rquickjs::function::Rest(args),
+        call,
+    )
+}
+
 fn install_plugin<'js>(
     ctx: Ctx<'js>,
     receiver: Pattern,
@@ -581,11 +637,11 @@ mod tests {
         }
     }
 
-    /// Mondo has no object to hold parameters, so a key and a value follow
-    /// the name for each one, as `vst ott depth 0.6`: a key is a word, even
-    /// one Strudel has a function for, and a value is a pattern.
+    /// Mondo and Tidal have no object to hold parameters, so a key and a
+    /// value follow the name for each one, as `vst ott depth 0.6`: a key is
+    /// a word, even one Strudel has a function for, and a value is a pattern.
     #[test]
-    fn a_mondo_plugin_takes_its_parameters_as_keys_and_values() {
+    fn a_plugin_in_words_takes_its_parameters_as_keys_and_values() {
         let runtime = runtime();
         let shown = |source: &str| {
             runtime
@@ -598,23 +654,39 @@ mod tests {
                 .map(|hap| hap.value.to_string())
                 .collect::<Vec<_>>()
         };
-        let piped = shown("mondo`s [bd bd] # vst ott depth 0.6 mix [0.2 0.8] delay 0.3`");
-        assert_eq!(piped.len(), 2, "{piped:?}");
-        assert!(
-            piped[0].contains("params:{depth:0.6 mix:0.2 delay:0.3}"),
-            "{piped:?}"
-        );
-        assert!(
-            piped[1].contains("params:{depth:0.6 mix:0.8 delay:0.3}"),
-            "{piped:?}"
-        );
-        let alone = shown(r#"mondo`vsti dexed preset "Dark Bass" # note c3`"#);
-        assert!(alone[0].contains("vsti:{name:dexed"), "{alone:?}");
-        assert!(alone[0].contains("preset:Dark Bass"), "{alone:?}");
-        let error = runtime
-            .evaluate_score("mondo`s bd # vst ott depth`", &TranspileOptions::default())
-            .expect_err("a key with no value");
-        assert!(error.contains("needs a value"), "{error}");
+        for source in [
+            "mondo`s [bd bd] # vst ott depth 0.6 mix [0.2 0.8] delay 0.3`",
+            r#"tidal`s "bd bd" # vst "ott" "depth" 0.6 "mix" "0.2 0.8" "delay" 0.3`"#,
+        ] {
+            let piped = shown(source);
+            assert_eq!(piped.len(), 2, "{piped:?}");
+            assert!(
+                piped[0].contains("params:{depth:0.6 mix:0.2 delay:0.3}"),
+                "{piped:?}"
+            );
+            assert!(
+                piped[1].contains("params:{depth:0.6 mix:0.8 delay:0.3}"),
+                "{piped:?}"
+            );
+        }
+        for source in [
+            r#"mondo`vsti dexed preset "Dark Bass" # note c3`"#,
+            r#"tidal`vsti "dexed" "preset" "Dark Bass" # note "c3"`"#,
+        ] {
+            let alone = shown(source);
+            assert!(alone[0].contains("vsti:{name:dexed"), "{alone:?}");
+            assert!(alone[0].contains("preset:Dark Bass"), "{alone:?}");
+        }
+        for (source, message) in [
+            ("mondo`s bd # vst ott depth`", "needs a value"),
+            (r#"tidal`s "bd" # vst "ott" "depth"`"#, "needs a value"),
+            ("tidal`s \"bd\" # vst ott`", "in quotes"),
+        ] {
+            let error = runtime
+                .evaluate_score(source, &TranspileOptions::default())
+                .expect_err(source);
+            assert!(error.contains(message), "{error}");
+        }
     }
 
     /// Text in double quotes in a variable turns into a pattern of that
@@ -649,28 +721,37 @@ mod tests {
 
     /// Mondo passes every argument as a pattern, so a plugin name arrives
     /// as a pattern of one name: it names the plugin as text does, for an
-    /// effect chain and for an instrument, piped or on its own.
+    /// effect chain and for an instrument, piped or on its own. A Tidal
+    /// name with a space is one name.
     #[test]
     fn a_mondo_score_names_its_plugins() {
         let runtime = runtime();
-        let chain = bindings(&runtime, "mondo`s bd # vst ott # vst comp`");
-        assert_eq!(chain.len(), 1, "{chain:?}");
-        assert_eq!(chain[0].1.len(), 2, "two effects: {chain:?}");
+        for source in [
+            "mondo`s bd # vst ott # vst comp`",
+            r#"tidal`s "bd" # vst "ott" # vst "comp"`"#,
+            r#"tidal`every 1 (# vst "comp") $ s "bd" # vst "ott"`"#,
+        ] {
+            let chain = bindings(&runtime, source);
+            assert_eq!(chain.len(), 1, "{chain:?}");
+            assert_eq!(chain[0].1.len(), 2, "two effects: {source}");
+        }
         let instrument = bindings(&runtime, "mondo`note c3 # vsti dexed`");
         assert_eq!(instrument.len(), 1, "{instrument:?}");
         assert_eq!(instrument[0].1.len(), 1, "{instrument:?}");
         let alone = bindings(&runtime, "mondo`vsti dexed # note c3`");
         assert_eq!(alone[0].1.len(), 1, "{alone:?}");
-        let quoted = bindings(
-            &runtime,
+        for source in [
             r#"mondo`note [c2 eb2 g2] # vsti "serum 2" # vst ott`"#,
-        );
-        assert_eq!(quoted.len(), 3, "{quoted:?}");
-        assert_eq!(
-            quoted[0].1.len(),
-            2,
-            "an instrument and an effect: {quoted:?}"
-        );
+            r#"tidal`note "c2 eb2 g2" # vsti "serum 2" # vst "ott"`"#,
+        ] {
+            let quoted = bindings(&runtime, source);
+            assert_eq!(quoted.len(), 3, "{quoted:?}");
+            assert_eq!(
+                quoted[0].1.len(),
+                2,
+                "an instrument and an effect: {quoted:?}"
+            );
+        }
     }
 
     #[test]

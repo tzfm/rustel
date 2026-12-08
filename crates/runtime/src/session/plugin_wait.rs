@@ -370,7 +370,7 @@ impl Session {
             }
             // A score with no pattern plays no plugin. It has no plan of its
             // own, so the plan of the text before ends, as at the commit seam.
-            EvaluatedScore::Native(..) => {
+            EvaluatedScore::Native { .. } => {
                 self.forget_plugin_plan();
                 Vec::new()
             }

@@ -1571,7 +1571,7 @@ impl App {
             return true;
         }
         if primary && !shift && letter == Some('w') && !self.key_is_a_learnt_chord(key) {
-            self.close_scene();
+            self.close_scene_here();
             return true;
         }
         if primary && letter == Some('l') && !self.key_is_a_learnt_chord(key) {

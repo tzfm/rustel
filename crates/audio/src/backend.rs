@@ -886,7 +886,7 @@ pub enum SynthSource {
     /// wavetable phase randomisation. `crackle` is the exception, rebuilt
     /// per note.
     Noise {
-        /// 0 white, 1 pink, 2 brown, 3 crackle.
+        /// 0 white, 1 pink, 2 brown, 3 crackle, 4 blue.
         kind: u8,
         /// `density`, crackle only (default 0.02).
         density: f32,
@@ -986,7 +986,7 @@ pub enum FmWave {
     Triangle,
     Square,
     Sawtooth,
-    /// Same kind codes as [`SynthSource::Noise`]: white, pink, brown, crackle.
+    /// Same kind codes as [`SynthSource::Noise`]: white, pink, brown, crackle, blue.
     Noise(u8),
 }
 

@@ -10,6 +10,8 @@ mod plugin;
 mod speech;
 mod values;
 
+pub(in crate::install) use plugin::plugin_from_words;
+
 pub(super) fn install<'js>(
     ctx: &Ctx<'js>,
     proto: &rquickjs::Object<'js>,

@@ -34,6 +34,15 @@ mondo`s [bd sd] # vst ott depth 0.6 time [0.2 0.8]`
 mondo`note [c2 eb2] # vsti "serum 2" preset "Dark Bass"`
 ```
 
+Tidal uses the same form, with the name, each key and a preset in quotes.
+A name with a space, such as "serum 2", stays one name. A value is a
+pattern, so `"0.2 0.8"` is mini-notation:
+
+```js
+tidal`d1 $ s "bd sd" # vst "ott" "depth" 0.6 "time" "0.2 0.8"`
+tidal`d2 $ note "c2 eb2" # vsti "serum 2" "preset" "Dark Bass"`
+```
+
 The default build and the release binaries include plugin support. A build
 with `--no-default-features` has none. The `vst` feature adds the support
 back. See [building](building.md).

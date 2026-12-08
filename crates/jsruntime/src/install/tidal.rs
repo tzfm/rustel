@@ -17,6 +17,7 @@ use std::sync::Arc;
 use rquickjs::function::{Args, Rest, This};
 use rustel_transpiler::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
 
+use super::native_surface::plugin_from_words;
 use super::*;
 
 const MAX_TIDAL_EVAL_DEPTH: usize = 128;
@@ -547,12 +548,22 @@ fn eval_expr<'js>(
         }
         TidalExpr::Var(name) => eval_get(ctx, name, env),
         TidalExpr::Apply(func, arg) => {
+            if let Some(plugin) = eval_plugin(ctx, expr, env, base_offset, next, None)? {
+                return Ok(plugin);
+            }
             let f = eval_expr(ctx, func, env, base_offset, next)?;
             let a = eval_expr(ctx, arg, env, base_offset, next)?;
             eval_app(ctx, f, a)
         }
         TidalExpr::Infix { op, left, right } => {
             let l = eval_expr(ctx, left, env, base_offset, next)?;
+            // `# vst "comp"` adds the effect to the chain of the pattern, as
+            // `.vst("comp")` does, where `#` would replace the chain.
+            if op == "#"
+                && let Some(plugin) = eval_plugin(ctx, right, env, base_offset, next, Some(&l))?
+            {
+                return Ok(plugin);
+            }
             let r = eval_expr(ctx, right, env, base_offset, next)?;
             eval_op(ctx, op, l, r)
         }
@@ -578,6 +589,26 @@ fn eval_expr<'js>(
             .into_value())
         }
         TidalExpr::RightSection { op, right } => {
+            // `(# vst "comp")` is `\p -> p # vst "comp"`, so the effect goes
+            // on the chain of the pattern it is given. No Tidal name has a
+            // `#`, so the parameter shadows nothing. The section is built
+            // once, so its copy of the call costs nothing per note.
+            if op == "#" && plugin_call(right, env)?.is_some() {
+                let onto = "#onto".to_owned();
+                let body = TidalExpr::Infix {
+                    op: op.clone(),
+                    left: Box::new(TidalExpr::Var(onto.clone())),
+                    right: right.clone(),
+                };
+                let lambda = TidalLambda {
+                    params: Arc::from([onto]),
+                    body: Arc::new(body),
+                    env: env.clone(),
+                    base_offset,
+                    collected: Vec::new(),
+                };
+                return Ok(rquickjs::Class::instance(ctx.clone(), lambda)?.into_value());
+            }
             let r = eval_expr(ctx, right, env, base_offset, next)?;
             Ok(rquickjs::Class::instance(
                 ctx.clone(),
@@ -615,6 +646,104 @@ fn eval_expr<'js>(
         }
         TidalExpr::Unit => Ok(rquickjs::Value::new_undefined(ctx.clone())),
     }
+}
+
+/// The call and the number of its words when `expr` is a plugin call:
+/// words applied to `vst` or `vsti`, which no binding of the score holds.
+fn plugin_call<'js>(
+    expr: &TidalExpr,
+    env: &rquickjs::Object<'js>,
+) -> rquickjs::Result<Option<(&'static str, usize)>> {
+    let mut head = expr;
+    let mut count = 0;
+    while let TidalExpr::Apply(func, _) = head {
+        head = func;
+        count += 1;
+    }
+    let call = match head {
+        TidalExpr::Var(name) if name == "vst" => "vst",
+        TidalExpr::Var(name) if name == "vsti" => "vsti",
+        _ => return Ok(None),
+    };
+    Ok((count > 0 && !env.contains_key(call)?).then_some((call, count)))
+}
+
+/// `vst "ott" "depth" 0.6` is one call, as Tidal has no object to hold
+/// the parameters: the name, then a key and a value for each one. The
+/// name, the keys and a preset are text, not mini-notation, so "serum 2"
+/// stays one name. The plugin goes on `onto`, or starts a line.
+fn eval_plugin<'js>(
+    ctx: &Ctx<'js>,
+    expr: &TidalExpr,
+    env: &rquickjs::Object<'js>,
+    base_offset: Option<usize>,
+    depth: usize,
+    onto: Option<&rquickjs::Value<'js>>,
+) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
+    let Some((call, count)) = plugin_call(expr, env)? else {
+        return Ok(None);
+    };
+    let mut args = Vec::with_capacity(count);
+    let mut spine = expr;
+    while let TidalExpr::Apply(func, arg) = spine {
+        args.push(arg.as_ref());
+        spine = func;
+    }
+    args.reverse();
+    let mut words = Vec::with_capacity(count);
+    for (index, arg) in args.iter().enumerate() {
+        let text = index == 0
+            || index % 2 == 1
+            || words.last().and_then(text_of).as_deref() == Some("preset");
+        let word = match arg {
+            TidalExpr::MiniString { value, byte_start } if text => {
+                text_at(ctx, value, *byte_start, base_offset)?
+            }
+            TidalExpr::Var(name)
+                if text
+                    && !env.contains_key(name.as_str())?
+                    && ctx
+                        .globals()
+                        .get::<_, rquickjs::Value>(name.as_str())?
+                        .is_undefined() =>
+            {
+                return Err(rquickjs::Exception::throw_reference(
+                    ctx,
+                    &format!("tidal: {call} takes names in quotes, as \"{name}\""),
+                ));
+            }
+            _ => eval_expr(ctx, arg, env, base_offset, depth)?,
+        };
+        words.push(word);
+    }
+    let onto = onto
+        .map(|pattern| {
+            let pattern = reify_value(ctx, pattern.clone())?.into_value();
+            unwrap_pattern(&pattern)
+                .ok_or_else(|| throw_type_error(ctx, "tidal: # expects a pattern"))
+        })
+        .transpose()?;
+    let plugin = plugin_from_words(ctx.clone(), call, "tidal", words, onto)?;
+    Ok(Some(plugin.into_value()))
+}
+
+/// A string as one text, marked at its place in the score.
+fn text_at<'js>(
+    ctx: &Ctx<'js>,
+    text: &str,
+    byte_start: usize,
+    base_offset: Option<usize>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let pattern = rustel_core::pure(rustel_core::Value::Str(text.into()));
+    let pattern = match base_offset {
+        // The text starts after the opening quote.
+        Some(base) => {
+            let start = base.saturating_add(byte_start).saturating_add(1);
+            pattern.with_added_context(vec![(start, start.saturating_add(text.len()))])
+        }
+        None => pattern,
+    };
+    Ok(derive_wrapper(ctx.clone(), pattern, &[])?.into_value())
 }
 
 fn eval_program<'js>(

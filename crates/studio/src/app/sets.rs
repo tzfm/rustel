@@ -2529,6 +2529,67 @@ mod tests {
             }
         }
 
+        /// Ctrl+W over the set panel closes the selected score's tab, not
+        /// the one on screen. Its edits are saved first, the row stays
+        /// selected, and a row that is not open says so.
+        #[test]
+        fn ctrl_w_in_the_set_panel_closes_the_selected_score() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            app.new_scene(false);
+            assert!(app.select_scene(0));
+            type_text(&mut app, "hh");
+            assert!(app.select_scene(1));
+            let current = app.scenes.current().id;
+            press(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+            press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+            let selected = |app: &App| {
+                app.set_panel
+                    .as_ref()
+                    .and_then(SetPanel::selected_file)
+                    .map(|file| (file.name.clone(), file.open.is_some()))
+                    .expect("a score")
+            };
+            assert_eq!(selected(&app), ("first".to_string(), true));
+
+            press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+            assert_eq!(app.scenes.score_count(), 1, "{}", app.status);
+            assert_eq!(app.scenes.current().id, current, "the screen stays");
+            assert_eq!(app.focus, Focus::Panel(PanelKind::Set));
+            assert_eq!(selected(&app), ("first".to_string(), false));
+            let saved = std::fs::read_to_string(directory.path().join("first.strudel"))
+                .expect("the file stays");
+            assert!(saved.contains("hh"), "edits are saved: {saved:?}");
+
+            press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+            assert_eq!(app.scenes.score_count(), 1);
+            assert!(app.status.contains("is not open"), "{}", app.status);
+
+            // The row on screen closes as Ctrl+W in the editor closes it:
+            // the last score open leaves a new empty one.
+            press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+            assert!(app.scenes.get(current).is_none(), "{}", app.status);
+            assert_eq!(app.scenes.score_count(), 1);
+        }
+
+        /// Vim leaves Ctrl+W to the panel: the selected score closes there
+        /// as it does without Vim.
+        #[test]
+        fn ctrl_w_in_the_set_panel_closes_the_selected_score_in_vim() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
+            app.sync_editor_keybindings();
+            app.new_scene(false);
+            let current = app.scenes.current().id;
+            press(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+            press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+            assert_eq!(app.scenes.score_count(), 1, "{}", app.status);
+            assert_eq!(app.scenes.current().id, current);
+        }
+
         /// Delete in the panel asks and Enter answers: an open score off the
         /// strip and the disk, a closed one off the disk, and the last one
         /// open for a new empty score. Esc keeps what was asked about, and
