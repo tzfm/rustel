@@ -90,12 +90,13 @@ fn plugin_words(words: &PluginWords) -> (Vec<String>, Vec<String>) {
     };
     match words {
         // A load or a test tells an instrument from an effect, so a bundle
-        // with none of the two yet is in the 2 lists.
+        // with none of the two yet is in the 2 lists. A bundle that failed
+        // has no plugin to name.
         PluginWords::Names { instrument } => {
-            let listed = host
-                .plugins()
-                .into_iter()
-                .filter(|plugin| plugin.categories.is_empty() || plugin.instrument == *instrument);
+            let listed = host.plugins().into_iter().filter(|plugin| {
+                !matches!(plugin.status, Status::Failed(_))
+                    && (plugin.categories.is_empty() || plugin.instrument == *instrument)
+            });
             (
                 listed.map(|plugin| in_a_string(plugin.name)).collect(),
                 Vec::new(),
