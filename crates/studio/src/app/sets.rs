@@ -1406,7 +1406,7 @@ impl App {
                 },
             };
             // strudel.cc has no file extensions: each score goes out as Strudel.
-            let code = Language::of_path(&file.path)
+            let code = crate::scenes::scene_language(&file.path)
                 .unwrap_or_default()
                 .as_strudel(&code);
             patterns.insert(file.name, serde_json::Value::String(code));
@@ -2125,7 +2125,9 @@ fn score_count_in(path: &std::path::Path) -> usize {
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_file() && Language::of_path(&entry.path()).is_some())
+        .filter(|entry| {
+            entry.path().is_file() && crate::scenes::scene_language(&entry.path()).is_some()
+        })
         .count()
 }
 
@@ -3572,8 +3574,8 @@ mod tests {
         fn a_new_score_named_at_launch_starts_in_its_own_language() {
             let directory = tempfile::tempdir().expect("temp dir");
             let prefs = StudioPrefs::default();
-            for language in Language::ALL {
-                for lang in [None, Some(Language::Mini)] {
+            for language in crate::scenes::SCENE_LANGUAGES {
+                for lang in [None, Some(Language::Mondo)] {
                     let path = directory
                         .path()
                         .join(format!("beat {lang:?}.{}", language.extension()));

@@ -106,7 +106,6 @@ fn sync_and_eval_plays_a_save_in_the_language_of_its_file() {
     let saves = [
         ("song.mondo", "mondo", "s hh*4 # gain 0.5\n"),
         ("song.tidal", "tidal", "d1 $ s \"hh*4\" # gain 0.5\n"),
-        ("song.mini", "mini", "hh*4\n"),
     ];
     for (name, _, _) in saves {
         std::fs::write(studio.set_directory().join(name), "").expect("score");

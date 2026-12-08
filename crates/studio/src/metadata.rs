@@ -55,7 +55,7 @@ impl ScoreMeta {
         match read {
             Ok(_) => Self::parse(
                 &String::from_utf8_lossy(&bytes),
-                Language::of_path(path).unwrap_or_default(),
+                crate::scenes::scene_language(path).unwrap_or_default(),
             ),
             Err(_) => Self::default(),
         }
@@ -269,10 +269,6 @@ mod tests {
         assert_eq!(
             edit("// @lang\ns [bd]\n", Language::Mondo).as_deref(),
             Some("// @lang mondo\ns [bd]\n")
-        );
-        assert_eq!(
-            edit(mondo, Language::Mini).as_deref(),
-            Some("// @language x\ns [bd]\n")
         );
         assert_eq!(
             edit("/*\n  @lang mondo\n*/\n", Language::Strudel).as_deref(),

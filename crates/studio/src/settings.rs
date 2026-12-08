@@ -17,7 +17,6 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Widget;
-use rustel_transpiler::Language;
 use unicode_width::UnicodeWidthStr;
 
 use rustel_runtime::{
@@ -1862,7 +1861,7 @@ impl SettingsSheet {
                 }
                 Row::SyntaxCheck => settings.syntax_check = settings.syntax_check.step(forwards),
                 Row::DefaultLanguage => {
-                    let all = Language::ALL;
+                    let all = crate::scenes::SCENE_LANGUAGES;
                     let at = all
                         .iter()
                         .position(|language| *language == settings.default_language)

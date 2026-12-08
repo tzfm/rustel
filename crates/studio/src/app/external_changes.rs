@@ -173,7 +173,7 @@ impl App {
                 if let Ok(entries) = std::fs::read_dir(self.scenes.directory()) {
                     for entry in entries.filter_map(Result::ok) {
                         let path = entry.path();
-                        if Language::of_path(&path).is_some() && path.is_file() {
+                        if crate::scenes::scene_language(&path).is_some() && path.is_file() {
                             paths.push(path);
                         }
                     }

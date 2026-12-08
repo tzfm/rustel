@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use rustel_transpiler::Language;
 use serde::{Deserialize, Serialize};
 
 use super::bounded_file::{self, MAX_DOCUMENT_BYTES};
@@ -1148,7 +1147,7 @@ impl StudioPrefs {
             default_language: self
                 .default_language
                 .as_deref()
-                .and_then(|extension| extension.parse::<Language>().ok())
+                .and_then(|extension| super::scenes::parse_scene_language(extension).ok())
                 .unwrap_or(defaults.default_language),
             format: self
                 .format
@@ -1895,6 +1894,7 @@ mod tests {
     }
 
     use super::*;
+    use rustel_transpiler::Language;
 
     #[test]
     fn an_oversized_preferences_file_uses_defaults() {
@@ -2295,7 +2295,11 @@ mod tests {
 
     #[test]
     fn default_language_is_remembered_by_its_extension() {
-        for json in ["{}", r#"{"default_language":"js"}"#] {
+        for json in [
+            "{}",
+            r#"{"default_language":"js"}"#,
+            r#"{"default_language":"mini"}"#,
+        ] {
             let prefs: StudioPrefs = serde_json::from_str(json).unwrap();
             assert_eq!(prefs.ui_settings().default_language, Language::Strudel);
         }

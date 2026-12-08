@@ -36,6 +36,44 @@ use super::prebake::PrebakeScope;
 use rustel_runtime::ui_events::source_revision;
 use rustel_transpiler::Language;
 
+/// The languages a scene is written in, in the order Studio offers them.
+/// Mini is not one: a `.mini` file is one pattern of sounds, played from the
+/// command line. Mondo's `s [bd sd]` plays the same pattern and grows.
+#[cfg(not(feature = "supercollider"))]
+pub(crate) const SCENE_LANGUAGES: [Language; 3] =
+    [Language::Strudel, Language::Mondo, Language::Tidal];
+
+/// The languages a scene is written in, in the order Studio offers them.
+#[cfg(feature = "supercollider")]
+pub(crate) const SCENE_LANGUAGES: [Language; 4] = [
+    Language::Strudel,
+    Language::Mondo,
+    Language::Tidal,
+    Language::SuperCollider,
+];
+
+/// The language of a scene file, from its extension, or `None` for a file
+/// Studio does not open as a scene.
+pub(crate) fn scene_language(path: &Path) -> Option<Language> {
+    Language::of_path(path).filter(|language| SCENE_LANGUAGES.contains(language))
+}
+
+/// Whether `path` names a score in a language Studio does not write.
+fn foreign_score(path: &Path) -> bool {
+    Language::of_path(path).is_some_and(|language| !SCENE_LANGUAGES.contains(&language))
+}
+
+/// A scene language by its extension, as `rustel studio --lang` names it.
+pub fn parse_scene_language(name: &str) -> Result<Language, String> {
+    SCENE_LANGUAGES
+        .into_iter()
+        .find(|language| language.extension() == name)
+        .ok_or_else(|| {
+            let names = SCENE_LANGUAGES.map(Language::extension).join(", ");
+            format!("Studio writes scenes in {names}, not {name:?}")
+        })
+}
+
 /// Scenes a set may hold. Sixteen is what a pad controller offers a hand.
 pub const MAX_SCENES: usize = 16;
 
@@ -157,7 +195,7 @@ impl Scene {
     /// The language of the scene's text, from its file's extension. A file
     /// with another extension, such as a prebake's, is Strudel.
     pub fn language(&self) -> Language {
-        Language::of_path(&self.path).unwrap_or_default()
+        scene_language(&self.path).unwrap_or_default()
     }
 
     /// A tape opened to replay rather than a score.
@@ -699,6 +737,8 @@ pub enum SceneError {
     NotAFile(PathBuf),
     /// A set file named where a score or a folder was wanted.
     NotASet(PathBuf),
+    /// A score in a language Studio does not write, such as `.mini`.
+    Foreign(PathBuf),
     /// A set folder cannot be renamed while a take is being written into it.
     Recording,
 }
@@ -727,6 +767,11 @@ impl std::fmt::Display for SceneError {
             Self::NotASet(path) => write!(
                 formatter,
                 "{} is a set file; open its folder instead",
+                path.display()
+            ),
+            Self::Foreign(path) => write!(
+                formatter,
+                "Studio does not open {}; play it with `rustel play`",
                 path.display()
             ),
             Self::Recording => {
@@ -855,7 +900,10 @@ impl SceneSet {
     }
 
     fn open_inner(path: &Path, starter: Starter<'_>) -> Result<Self, SceneError> {
-        let score = Language::of_path(path).is_some();
+        if foreign_score(path) {
+            return Err(SceneError::Foreign(path.to_path_buf()));
+        }
+        let score = scene_language(path).is_some();
         if !score && !path.exists() {
             std::fs::create_dir(path).map_err(|error| {
                 io::Error::new(
@@ -1038,7 +1086,11 @@ impl SceneSet {
                 continue;
             }
             let file = self.directory.join(name);
-            // More than the strip holds stays a file of the folder.
+            // A `.mini` score, like more than the strip holds, stays a file
+            // of the folder.
+            if foreign_score(&file) {
+                continue;
+            }
             if self.score_count() >= MAX_SCENES {
                 continue;
             }
@@ -1100,7 +1152,7 @@ impl SceneSet {
         let mut files = std::fs::read_dir(&self.directory)?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|candidate| candidate.is_file() && Language::of_path(candidate).is_some())
+            .filter(|candidate| candidate.is_file() && scene_language(candidate).is_some())
             .collect::<Vec<_>>();
         files.sort_by_key(|candidate| {
             candidate
@@ -1673,7 +1725,7 @@ impl SceneSet {
         let mut files: Vec<SetFile> = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|candidate| candidate.is_file() && Language::of_path(candidate).is_some())
+            .filter(|candidate| candidate.is_file() && scene_language(candidate).is_some())
             .map(|path| {
                 let file = path
                     .file_name()
@@ -1824,7 +1876,7 @@ impl SceneSet {
                 return Ok(StandIn { id, created: false });
             }
         }
-        let language = Language::of_path(leaving).unwrap_or_default();
+        let language = scene_language(leaving).unwrap_or_default();
         self.create("", language)
             .map(|id| StandIn { id, created: true })
     }
@@ -2260,6 +2312,7 @@ mod tests {
             "drop.strudel",
             "intro.strudel",
             "notes.txt",
+            "beat.mini",
             "break.strudel",
         ] {
             write(directory.path(), name, &format!("// {name}"));
@@ -2269,6 +2322,23 @@ mod tests {
         assert_eq!(names, ["break", "drop", "intro"]);
         assert!(!set.any_dirty());
         assert_eq!(set.current().editor.source(), "// break.strudel");
+    }
+
+    #[test]
+    fn studio_opens_no_mini_score() {
+        let directory = tempfile::tempdir().unwrap();
+        write(directory.path(), "beat.mini", "bd sd");
+        write(directory.path(), "drop.strudel", "// drop");
+        write(
+            directory.path(),
+            SET_FILE_NAME,
+            r#"{"scenes":[{"file":"beat.mini"},{"file":"drop.strudel"}]}"#,
+        );
+        let refused = SceneSet::open(&directory.path().join("beat.mini"), "starter");
+        assert!(matches!(refused, Err(SceneError::Foreign(_))));
+        let set = SceneSet::open(directory.path(), "starter").unwrap();
+        let names = set.scenes().iter().map(Scene::name).collect::<Vec<_>>();
+        assert_eq!(names, ["drop"]);
     }
 
     #[test]

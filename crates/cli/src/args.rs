@@ -703,9 +703,9 @@ pub(crate) enum Command {
     /// Open the native modeless terminal studio.
     ///
     /// The score is edited and visualized in-process; F5 updates and plays,
-    /// F8 stops, and Ctrl+S also updates. A missing `.strudel`, `.mondo`,
-    /// `.tidal` or `.mini` file opens as a new score in that language. Any
-    /// other missing path opens as a new set folder.
+    /// F8 stops, and Ctrl+S also updates. A missing `.strudel`, `.mondo` or
+    /// `.tidal` file opens as a new score in that language. Any other
+    /// missing path opens as a new set folder.
     #[cfg(feature = "studio")]
     Studio {
         /// A set folder, or a score to open with its folder as the set.
@@ -716,10 +716,10 @@ pub(crate) enum Command {
         /// Initial cycles per second; evaluated score settings may replace it.
         #[arg(long, default_value_t = 0.5)]
         cps: f64,
-        /// The language of a new set's first scene: `strudel`, `mini`,
-        /// `mondo` or `tidal`. A new score path's extension names it instead;
+        /// The language of a new set's first scene: `strudel`, `mondo` or
+        /// `tidal`. A new score path's extension names it instead;
         /// otherwise Settings' default language names it.
-        #[arg(long, value_name = "LANG")]
+        #[arg(long, value_name = "LANG", value_parser = rustel_studio::parse_scene_language)]
         lang: Option<Language>,
         /// Colour theme: a built-in name, a name under the user theme
         /// directory, or a path to a theme file. Defaults to $RUSTEL_THEME.

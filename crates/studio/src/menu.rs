@@ -165,9 +165,10 @@ fn language_mnemonic(language: Language) -> char {
         Language::Strudel => 'u',
         Language::Mondo => 'm',
         Language::Tidal => 'a',
-        Language::Mini => 'i',
         #[cfg(feature = "supercollider")]
         Language::SuperCollider => 'o',
+        // Studio writes no Mini scene, so the menu has no Mini row.
+        Language::Mini => 'i',
     }
 }
 
@@ -1601,7 +1602,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             MenuItem::heading("Language"),
         ]
         .into_iter()
-        .chain(Language::ALL.map(|language| {
+        .chain(crate::scenes::SCENE_LANGUAGES.map(|language| {
             MenuItem::new(
                 MenuItemKind::Toggle {
                     id: MenuAction::SceneLanguage(language),
@@ -2721,18 +2722,15 @@ mod tests {
             .iter()
             .position(|row| row.contains("├─ Language ─"))
             .unwrap_or_else(|| panic!("no Language rule in {rows:#?}"));
-        let count = Language::ALL.len();
+        let count = crate::scenes::SCENE_LANGUAGES.len();
         let languages: Vec<&str> = rows[heading + 1..heading + 1 + count]
             .iter()
             .map(|row| row.trim_matches(|c| c == ' ' || c == '│').trim())
             .collect();
         #[cfg(not(feature = "supercollider"))]
-        assert_eq!(languages, ["Strudel", "Mondo", "✓Tidal", "Mini"]);
+        assert_eq!(languages, ["Strudel", "Mondo", "✓Tidal"]);
         #[cfg(feature = "supercollider")]
-        assert_eq!(
-            languages,
-            ["Strudel", "Mondo", "✓Tidal", "Mini", "SuperCollider"]
-        );
+        assert_eq!(languages, ["Strudel", "Mondo", "✓Tidal", "SuperCollider"]);
     }
 
     #[test]

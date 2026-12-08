@@ -6,7 +6,6 @@
 //! File > Consolidate samples.
 
 use super::*;
-use rustel_transpiler::Language;
 
 /// The paths in what looks like a drop, or `None` when it is ordinary text.
 ///
@@ -356,7 +355,7 @@ impl App {
                 if let Some(parent) = path.parent() {
                     remember(parent.display().to_string(), &mut specs);
                 }
-            } else if Language::of_path(path).is_some() {
+            } else if crate::scenes::scene_language(path).is_some() {
                 self.open_dropped_score(path);
                 opened += 1;
             } else if is_midi_path(path) {
@@ -1581,7 +1580,7 @@ mod tests {
         /// scene whatever language the current scene or Settings names.
         #[test]
         fn a_midi_drop_makes_a_strudel_scene_whatever_the_default_language() {
-            for default in Language::ALL {
+            for default in crate::scenes::SCENE_LANGUAGES {
                 let directory = tempfile::tempdir().expect("temp dir");
                 let mut app = crate::app::tests::support::app_over(directory.path());
                 app.ui_settings.default_language = default;

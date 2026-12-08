@@ -22,7 +22,6 @@ use super::metadata::ScoreMeta;
 use super::scenes::{SceneId, SceneSet, SetFile};
 use super::theme::Theme;
 use rustel_runtime::product;
-use rustel_transpiler::Language;
 
 /// Default, minimum and maximum column widths, including the rule.
 pub const SIDEBAR_WIDTH: u16 = 40;
@@ -360,7 +359,7 @@ impl SetPanel {
                 .get(index)
                 .map(|file| {
                     let mut rows = vec![file.name.clone()];
-                    let language = Language::of_path(&file.path).unwrap_or_default();
+                    let language = crate::scenes::scene_language(&file.path).unwrap_or_default();
                     let mut state = match file.strip {
                         Some(strip) => format!("{} · open · strip {strip}", language.extension()),
                         None => format!("{} · not open", language.extension()),

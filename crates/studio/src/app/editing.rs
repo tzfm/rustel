@@ -811,7 +811,7 @@ mod tests {
             use crate::app::tests::support::plain_app;
 
             let initial = "$: s(\"bd\")\n$: s(\"hh\")\n";
-            for language in Language::ALL {
+            for language in crate::scenes::SCENE_LANGUAGES {
                 let directory = tempfile::tempdir().expect("temp dir");
                 let (mut app, _scene) = plain_app(directory.path(), "");
                 app.scenes

@@ -76,6 +76,7 @@ pub use engine::{
 pub use piano::PianoSound;
 #[cfg(feature = "remote-control")]
 pub use remote::{REMOTE_PORT, parse_auth_token, parse_bind};
+pub use scenes::parse_scene_language;
 pub use theme::{Theme, ThemeError};
 pub use worker::{
     EngineFailure, EvaluationOutcome, EvaluationSendError, RecordingOutcome, RecordingReply,

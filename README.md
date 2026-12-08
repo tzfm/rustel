@@ -40,7 +40,7 @@ devices, add live visuals, and export audio. No browser is required.
 
 | | |
 | --- | --- |
-| **Five languages** | Strudel (`.strudel`), Tidal (`.tidal`), Mondo (`.mondo`), mini-notation (`.mini`), and experimental SuperCollider (`.scd`), with instant live switching in Studio. See [compatibility](docs/compatibility.md) for Strudel exceptions. |
+| **Four languages** | Strudel (`.strudel`), Tidal (`.tidal`), Mondo (`.mondo`), and experimental SuperCollider (`.scd`), with instant live switching in Studio. The command line also plays bare mini-notation (`.mini`). See [compatibility](docs/compatibility.md) for Strudel exceptions. |
 | **Studio** | A terminal editor with live update, visuals, a mixer, and a key reference. A bad update leaves the last good score playing. |
 | **Auto evaluate** | Apply valid edits after a typing pause while the set plays. Off by default. See [auto evaluate](docs/studio.md#auto-evaluate). |
 | **Your editor** | Run `rustel play song.strudel --watch` in any editor, with built-in `rustel lsp --stdio` (used by the [VS Code extension](https://github.com/tzfm/rustel-vscode)), `rustel doc --all --json`, and live `--ui-events` telemetry and controls. See [integrations](docs/integrations.md). |

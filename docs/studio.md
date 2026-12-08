@@ -10,7 +10,7 @@ rustel studio set/
 ```
 
 With no path, Studio opens the last set. On first use, it creates a set. A new
-path that ends in `.strudel`, `.mondo`, `.tidal` or `.mini` opens a starter
+path that ends in `.strudel`, `.mondo` or `.tidal` opens a starter
 score in that language, as `--lang` would. Update writes the file and plays it. Any other new
 path, such as `rustel studio set1`, creates a set folder with a starter scene.
 File > Open set does the same with a path you type. The parent folder must
@@ -146,9 +146,10 @@ Shift+End.
 
 ## Scenes
 
-A scene is a score file: `.strudel` for Strudel, `.mondo` or `.tidal` for a
-score written in [Mondo or Tidal](compatibility.md), or `.mini` for one
-mini-notation pattern. A set can have up to 16 open scenes.
+A scene is a score file: `.strudel` for Strudel, or `.mondo` or `.tidal` for a
+score written in [Mondo or Tidal](compatibility.md). Studio does not open a
+`.mini` file. Play one with `rustel play`, or write the pattern in Mondo as
+`s [bd sd]`. A set can have up to 16 open scenes.
 Selecting a scene changes the editor; it does not start playback. Update the
 selected scene to play it. The scene strip marks the playing scene with `▶`
 and unsaved edits with `●`.
@@ -168,13 +169,13 @@ the tab and saves its edits. It does not delete the file. If Studio cannot save 
 the tab stays open. Closing a scene also forgets its pad assignment and rewind
 setting.
 
-The Language rows of the Scene menu, Strudel, Mondo, Tidal and Mini, choose the
+The Language rows of the Scene menu, Strudel, Mondo and Tidal, choose the
 language of the current scene, and the current one wears a tick. They rename
-its file to `.strudel`, `.mondo`, `.tidal` or `.mini` and keep the text. The
+its file to `.strudel`, `.mondo` or `.tidal` and keep the text. The
 header shows the language after the scene name, as `first · strudel`. The
 **default language** row in Settings > General > Editor picks the language of
 a new set's first scene, which starts with a starter score in that language; it
-starts at Strudel. `rustel studio --lang mini` (or `strudel`, `mondo`, `tidal`)
+starts at Strudel. `rustel studio --lang mondo` (or `strudel`, `tidal`)
 uses that language for this run instead. A new scene, with Scene > New scene,
 is written in the language of the current one. A Tidal score cannot load
 [plugins](plugins.md) yet. A snippet from the reference is Strudel, so it
@@ -482,11 +483,9 @@ lines:
 d1 $ s "bd sd"
 ```
 
-Mini-notation has no comments to hold the field, so `@lang mini` is ignored.
-Scene > Language > Mini writes a scene in mini-notation. With the setting on, a
-Scene menu language rewrites the score's @lang field to match, in the
-language's own comment. Mini removes the line, as does a language that cannot
-read the comment it sits in.
+Studio ignores `@lang mini`. With the setting on, a Scene menu language
+rewrites the score's @lang field to match, in the language's own comment. A
+language that cannot read the comment the field sits in removes the line.
 
 ### Stopping
 
@@ -582,10 +581,9 @@ Two shortcuts open the reference panel for the caret position:
   argument, this is the function that takes the argument. Inside a string, it
   lists the names that fit, as Ctrl+F does.
 
-A Mondo, Tidal or mini-notation score has no call brackets, and Ctrl+F reads
-its arguments the way the language writes them: `s b` in Mondo, `s "b"` in
-Tidal, or any word of a mini-notation score lists sounds. A chosen function
-goes in as its name, as in `# fast`.
+A Mondo or Tidal score has no call brackets, and Ctrl+F reads its arguments
+the way the language writes them: `s b` in Mondo or `s "b"` in Tidal lists
+sounds. A chosen function goes in as its name, as in `# fast`.
 
 **Ctrl+Space** does the same as Ctrl+F in a terminal that sends it. macOS
 keeps Ctrl+Space for input sources by default. The menus and Settings show

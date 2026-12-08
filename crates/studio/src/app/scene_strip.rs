@@ -394,7 +394,8 @@ impl App {
             return None;
         }
         let language = crate::metadata::declared_language(source)?;
-        (language != Language::Mini && language != scene.language()).then_some(language)
+        (crate::scenes::SCENE_LANGUAGES.contains(&language) && language != scene.language())
+            .then_some(language)
     }
 
     /// Give the current scene's file `language`. A save in flight lands

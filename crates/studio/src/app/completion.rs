@@ -248,7 +248,7 @@ impl App {
         // Where the argument's text starts, the quote that closes it, and
         // the call it belongs to.
         let (inside, quote, callee) = match language {
-            Language::Mini => (0, b'"', "s".to_owned()),
+            Language::Mini => return None,
             Language::Mondo => {
                 let (callee, inside) = mondo_argument(&source, caret.0)?;
                 (inside, b'"', callee)
@@ -2218,10 +2218,6 @@ mod tests {
             assert_eq!(
                 at(&mut app, Language::Tidal, "d1 $ s \"bd\" # n \"0 1|\""),
                 found("n", "1", "1")
-            );
-            assert_eq!(
-                at(&mut app, Language::Mini, "bd pi|a"),
-                found("s", "pi", "pia")
             );
 
             at(&mut app, Language::Tidal, "d1 $ s \"bd\" # fa|");

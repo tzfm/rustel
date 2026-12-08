@@ -283,7 +283,6 @@ use transport::{AppErrors, ErrorOwner, LaunchArming};
 const DEFAULT_STRUDEL_SCORE: &str = r#"// Type normally. Use the Play menu to update or stop.
 $: s("[bd <hh oh>]*2").bank("tr909").dec(.4)._pianoroll()
 "#;
-const DEFAULT_MINI_SCORE: &str = "bd hh sd hh";
 const DEFAULT_MONDO_SCORE: &str = "// Type normally. Use the Play menu to update or stop.
 s [bd <hh oh>]*2 # bank tr909 # dec .4
 ";
@@ -537,8 +536,8 @@ fn default_language(lang: Option<Language>, settings: &UiSettings) -> Language {
 /// What a new set's first scene starts as: a starter score in its language.
 fn new_set_starter(language: Language) -> crate::scenes::Starter<'static> {
     let text = match language {
-        Language::Strudel => DEFAULT_STRUDEL_SCORE,
-        Language::Mini => DEFAULT_MINI_SCORE,
+        // Settings and `--lang` never name Mini.
+        Language::Strudel | Language::Mini => DEFAULT_STRUDEL_SCORE,
         Language::Mondo => DEFAULT_MONDO_SCORE,
         Language::Tidal => DEFAULT_TIDAL_SCORE,
         #[cfg(feature = "supercollider")]
@@ -554,7 +553,10 @@ fn starter_at(
     path: Option<&std::path::Path>,
     language: Language,
 ) -> crate::scenes::Starter<'static> {
-    new_set_starter(path.and_then(Language::of_path).unwrap_or(language))
+    new_set_starter(
+        path.and_then(crate::scenes::scene_language)
+            .unwrap_or(language),
+    )
 }
 
 /// The set a launch opens: the path named on the command line; else the
