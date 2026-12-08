@@ -7582,14 +7582,15 @@ impl Pattern {
     ///
     /// The step count is taken from cycle zero once, at construction, while
     /// the query re-slices per cycle. A pattern whose structure varies by
-    /// cycle therefore keeps cycle zero's step count.
+    /// cycle therefore keeps cycle zero's step count. A query across a cycle
+    /// line is split, so each cycle is sliced from its own haps.
     ///
     /// Ignores the construction-time throw: native combinators build the
     /// pattern-of-patterns themselves, so it is unreachable for them.
     /// Anything driven by user source wants [`Pattern::try_step_join`].
     pub fn step_join(&self) -> Self {
         self.try_step_join()
-            .unwrap_or_else(|_| Pattern::of(Node::StepJoin(Box::new(self.clone()))))
+            .unwrap_or_else(|_| Pattern::of(Node::StepJoin(Box::new(self.clone()))).split_queries())
     }
 
     /// `stepJoin`, reporting the CONSTRUCTION-time failure.
@@ -7632,7 +7633,9 @@ impl Pattern {
                 .map_err(|value| step_join_value_error(&value))?;
             step_slices_pattern(&resolved).steps()
         };
-        Ok(Pattern::of(Node::StepJoin(Box::new(self.clone()))).with_steps(first_steps))
+        Ok(Pattern::of(Node::StepJoin(Box::new(self.clone())))
+            .split_queries()
+            .with_steps(first_steps))
     }
 
     /// `_focusSpan(span)` - `focus` over a `TimeSpan`. `squeezeJoin` uses this
