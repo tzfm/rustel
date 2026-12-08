@@ -1153,6 +1153,10 @@ fn run_command(
             // knows.
             if let Some(cycles) = whole_cycles {
                 session.set_render_cycles(Some(cycles));
+            }
+            // A count of cycles is checked against the cap by the render. A
+            // length in seconds past the cap is refused here.
+            if let RenderLength::Cycles(_) = length {
                 duration = duration.min(MAX_DURATION_SECS);
             }
             let duration = parse_positive_seconds("duration", duration)?;

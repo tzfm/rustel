@@ -345,13 +345,13 @@ fn a_render_goes_through_the_plugin_a_score_names() {
     let (_, notice) = render(r#".vst("rustel fixture", { preset: "Nowhere" })"#);
     assert_eq!(notice.lines().count(), 1, "{notice}");
     // A key that is no parameter drops its value alone. The plugin runs
-    // with the other value. The warning counts the onset at the end of the
-    // render too.
+    // with the other value. An onset on the end line plays nothing, so the
+    // warning does not count it.
     let (wrong, notice) = render(r#".vst("rustel fixture", { mix: 0.9, gain: 0.25 })"#);
     assert!(scaled(&wrong, 0.25));
     assert!(
         notice.contains(
-            "warning: vst value skipped: Rustel Fixture has no parameter with the name 'mix' (2 onsets)"
+            "warning: vst value skipped: Rustel Fixture has no parameter with the name 'mix' (1 onset)"
         ),
         "{notice}"
     );
