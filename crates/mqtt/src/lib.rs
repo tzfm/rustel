@@ -409,7 +409,7 @@ fn record_backoff(
     now: Instant,
     delay: Duration,
 ) {
-    backoffs.retain(|_, state| state.next_retry > now);
+    prune_backoffs(backoffs, now);
     if !backoffs.contains_key(&key)
         && backoffs.len() >= MAX_BACKOFF_ENTRIES
         && let Some(oldest_key) = backoffs
@@ -426,6 +426,13 @@ fn record_backoff(
             delay,
         },
     );
+}
+
+/// Forget a backoff that ran out longer ago than the longest delay. One
+/// that ran out just now stays, so the next failure of its broker doubles
+/// the delay.
+fn prune_backoffs(backoffs: &mut HashMap<ConnKey, BackoffState>, now: Instant) {
+    backoffs.retain(|_, state| now.saturating_duration_since(state.next_retry) < MAX_BACKOFF);
 }
 
 fn deliver_publish(
@@ -537,7 +544,7 @@ fn worker_loop(rx: mpsc::Receiver<WorkerCommand>, metrics: Arc<Metrics>) {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if scheduled.is_empty() {
                     let now = Instant::now();
-                    backoffs.retain(|_, state| state.next_retry > now);
+                    prune_backoffs(&mut backoffs, now);
                     let ping_after = Duration::from_secs(u64::from(KEEP_ALIVE_SECS) / 2);
                     conns.retain(|_, conn| {
                         if now.duration_since(conn.last_activity) >= ping_after {
@@ -707,8 +714,18 @@ mod tests {
             username: None,
             password: None,
         };
-        record_backoff(&mut backoffs, key, later, Duration::from_secs(10));
+        record_backoff(&mut backoffs, key.clone(), later, Duration::from_secs(10));
         assert_eq!(backoffs.len(), 1);
+
+        // A backoff that just ran out stays while another broker fails, so
+        // its own next failure still doubles it.
+        let other = ConnKey {
+            client_id: "other".into(),
+            ..key.clone()
+        };
+        let retry = later + Duration::from_secs(10) + INITIAL_BACKOFF;
+        record_backoff(&mut backoffs, other, retry, INITIAL_BACKOFF);
+        assert!(backoffs.contains_key(&key));
     }
 
     #[test]
