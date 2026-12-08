@@ -1456,6 +1456,7 @@ impl Session {
                 if let Some(cps) = cps {
                     self.config.cps = cps;
                     self.score_cps = cps;
+                    self.score_tempo_sets = self.score_tempo_sets.wrapping_add(1);
                 }
                 // A query of the new score reads the new tempo from `getCps()`.
                 self.js.set_cps(self.scheduler.cps());

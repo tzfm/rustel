@@ -476,40 +476,110 @@ mod tests {
             assert!(engine.link.is_none(), "out of the session at start");
 
             engine.set_link(true).expect("join");
-            let status = || engine.link.as_ref().expect("joined").status();
+            let bpm = |engine: &StudioEngine| engine.link.as_ref().expect("joined").status().bpm;
             let founded = midi_clock::bpm(engine.session.cps());
             assert!(
-                (status().bpm - founded).abs() <= 0.05,
+                (bpm(&engine) - founded).abs() <= 0.05,
                 "founded where the score stands: {}",
-                status().bpm
+                bpm(&engine)
             );
 
             // The tempo the session runs is ours already: publishing must
             // not move it, and must not say anything that would.
-            engine.publish_link_tempo();
+            engine.publish_link_tempo(engine.session.score_tempo_sets());
             assert!(
-                (status().bpm - founded).abs() <= 0.05,
+                (bpm(&engine) - founded).abs() <= 0.05,
                 "an agreeing tempo is not sent: {}",
-                status().bpm
+                bpm(&engine)
+            );
+
+            // A follow bends the tempo to line up the phase. An update that
+            // sets no tempo publishes nothing.
+            let bent = engine.session.cps() * 1.02;
+            engine
+                .session
+                .retime(0.0, bent, engine.session.cycle_at_time(0.0));
+            let sets = engine.session.score_tempo_sets();
+            engine
+                .session
+                .reload_at("$: s(\"sd\")", Language::Strudel, 0.0)
+                .expect("no tempo");
+            engine.publish_link_tempo(sets);
+            // The session takes its commands in order: once it plays, a
+            // tempo sent before would have landed.
+            let link = engine.link.as_ref().expect("joined");
+            link.set_playing(true);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !link.status().playing && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(link.status().playing, "the session took the command");
+            assert!(
+                (bpm(&engine) - founded).abs() <= 0.05,
+                "a bend is not sent: {}",
+                bpm(&engine)
             );
 
             // A fresh evaluation settles on a different tempo, and the
             // session is brought to it.
+            let sets = engine.session.score_tempo_sets();
             engine
                 .session
                 .reload_at("setcpm(150/4); $: s(\"bd\")", Language::Strudel, 0.0)
                 .expect("tempo change");
             let moved = midi_clock::bpm(engine.session.cps());
             assert!(moved > founded + 1.0, "the score really moved: {moved}");
-            engine.publish_link_tempo();
+            engine.publish_link_tempo(sets);
             let deadline = Instant::now() + Duration::from_secs(5);
-            while (status().bpm - moved).abs() > 0.05 && Instant::now() < deadline {
+            while (bpm(&engine) - moved).abs() > 0.05 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(
-                (status().bpm - moved).abs() <= 0.05,
+                (bpm(&engine) - moved).abs() <= 0.05,
                 "the session follows the new tempo: {}",
-                status().bpm
+                bpm(&engine)
+            );
+
+            // A peer moves the session. The score that sets its tempo again
+            // brings the session back to it.
+            engine.link.as_ref().expect("joined").set_tempo(100.0);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while (bpm(&engine) - 100.0).abs() > 0.05 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // An update that sets no tempo leaves the peer's tempo alone.
+            let sets = engine.session.score_tempo_sets();
+            engine
+                .session
+                .reload_at("$: s(\"hh\")", Language::Strudel, 0.0)
+                .expect("no tempo");
+            engine.publish_link_tempo(sets);
+            let link = engine.link.as_ref().expect("joined");
+            link.set_playing(false);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while link.status().playing && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!link.status().playing, "the session took the command");
+            assert!(
+                (bpm(&engine) - 100.0).abs() <= 0.05,
+                "the peer's tempo stays: {}",
+                bpm(&engine)
+            );
+            let sets = engine.session.score_tempo_sets();
+            engine
+                .session
+                .reload_at("setcpm(150/4); $: s(\"bd\")", Language::Strudel, 0.0)
+                .expect("the same tempo");
+            engine.publish_link_tempo(sets);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while (bpm(&engine) - moved).abs() > 0.05 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                (bpm(&engine) - moved).abs() <= 0.05,
+                "the score's tempo is sent again: {}",
+                bpm(&engine)
             );
 
             // Leaving gives the session up, and joining an open session

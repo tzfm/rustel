@@ -36,6 +36,7 @@ impl StudioEngine {
             self.match_replacement_headroom_to_producer();
         }
         let started = std::time::Instant::now();
+        let tempo_sets = self.session.score_tempo_sets();
         let result = self.evaluate_guarded_inner(source, language, cancelled);
         // Only an evaluation that installed prices the next one. A start
         // times its own evaluation, without the open of its output: see
@@ -49,7 +50,7 @@ impl StudioEngine {
         if result.is_ok() {
             // A fresh evaluation may have settled a tempo of its own;
             // the session hears it once, and only if it moved.
-            self.publish_link_tempo();
+            self.publish_link_tempo(tempo_sets);
         }
         if result.is_err() {
             self.session.clear_next_from_zero();
@@ -206,6 +207,7 @@ impl StudioEngine {
         language: Language,
     ) -> Result<Option<StudioInstall>, RuntimeError> {
         let mark = self.next_install.take();
+        let tempo_sets = self.session.score_tempo_sets();
         self.ensure_input();
         // A reload evaluates the score's own tempo; when an outside clock is
         // followed the next tick puts it straight back, not a fifth of a
@@ -270,7 +272,7 @@ impl StudioEngine {
         self.recent_rewind = None;
         // A launch and a held edit install here too, not only an edit
         // played now: the Link session hears each one's tempo.
-        self.publish_link_tempo();
+        self.publish_link_tempo(tempo_sets);
         Ok(Some(StudioInstall {
             generation: generation_after,
             source_revision: source_revision(source),

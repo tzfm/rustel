@@ -474,6 +474,7 @@ impl Session {
         fresh.export_fader = self.export_fader.clone();
         fresh.render_tail_secs = self.render_tail_secs;
         fresh.score_cps = self.score_cps;
+        fresh.score_tempo_sets = self.score_tempo_sets;
         fresh.render_cycles = self.render_cycles;
         fresh.pending_diagnostics = std::mem::take(&mut self.pending_diagnostics);
         // The replay runs the imported scripts again, with no new fetch.

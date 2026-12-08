@@ -724,6 +724,12 @@ impl Session {
         self.score_cps
     }
 
+    /// How many installed scores set their own tempo. A score that sets
+    /// the tempo it already had still counts: it asked for that tempo.
+    pub fn score_tempo_sets(&self) -> u64 {
+        self.score_tempo_sets
+    }
+
     /// Wall-clock time of `cycle` under the current transport anchor.
     pub fn time_at_cycle(&self, cycle: Fraction) -> f64 {
         self.scheduler.time_at_cycle(cycle)

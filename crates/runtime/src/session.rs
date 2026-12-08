@@ -1078,6 +1078,8 @@ pub struct Session {
     /// install set with `setcps`. An outside clock bends the tempo that
     /// plays; this is where it goes back to when the clock lets go.
     score_cps: f64,
+    /// How many installs set the score's tempo, the same one again included.
+    score_tempo_sets: u64,
     /// A bounce that ends at this cycle rather than at a fixed time: a
     /// tempo lane can make its cycles longer or shorter than the session
     /// tempo says.
@@ -1418,6 +1420,7 @@ impl Session {
             plugin_lines_reported: std::collections::BTreeSet::new(),
             render_tail_secs: 0.0,
             score_cps,
+            score_tempo_sets: 0,
             render_cycles: None,
             last_gap_log: None,
             #[cfg(feature = "device-audio")]
