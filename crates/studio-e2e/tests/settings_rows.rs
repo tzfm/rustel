@@ -31,16 +31,6 @@ fn select_row(studio: &mut Hermetic, marker: &str) {
     panic!("no row reads {marker:?}:\n{}", studio.rows().join("\n"));
 }
 
-/// The drawn row that carries this label - inside the sheet (bordered by `│`),
-/// not the visible score above it or the explanation printed underneath.
-fn row_with(studio: &mut Hermetic, label: &str) -> String {
-    studio
-        .rows()
-        .into_iter()
-        .find(|row| row.contains("│") && row.contains(label))
-        .unwrap_or_else(|| panic!("no row reads {label:?}:\n{}", studio.rows().join("\n")))
-}
-
 /// Pump until the studio has heard back about a refused sample source: the
 /// refusal lands on its own turn, and a busy machine can take longer than
 /// a settle, so the permissions page would not list it yet.
@@ -91,7 +81,7 @@ fn selected_row(studio: &mut Hermetic) -> Option<String> {
 /// whole row reads the prose as the setting. Segments are what the
 /// sheet's own two-space gaps divide the row into.
 fn value_of(studio: &mut Hermetic, label: &str) -> String {
-    let row = row_with(studio, label);
+    let row = studio.sheet_row(label);
     let segments: Vec<&str> = row
         .split("  ")
         .map(str::trim)
@@ -112,7 +102,7 @@ fn open_sheet(studio: &mut Hermetic) {
     studio.chord("ctrl+o");
     studio.settle();
     assert!(
-        row_with(studio, "launch on").contains("▸"),
+        studio.sheet_row("launch on").contains("▸"),
         "the sheet opens with its first row selected:\n{}",
         studio.rows().join("\n")
     );
@@ -247,7 +237,7 @@ fn opacity_rows_clamp_and_are_claimed_across_a_reopen() {
         opacity(&mut studio),
         100,
         "the ladder reaches full: {}",
-        row_with(&mut studio, "ui opacity")
+        studio.sheet_row("ui opacity")
     );
     studio.press(KeyCode::Right, KeyModifiers::NONE);
     studio.settle();
@@ -255,7 +245,7 @@ fn opacity_rows_clamp_and_are_claimed_across_a_reopen() {
         opacity(&mut studio),
         100,
         "and stops there: {}",
-        row_with(&mut studio, "ui opacity")
+        studio.sheet_row("ui opacity")
     );
     studio.press(KeyCode::Left, KeyModifiers::NONE);
     studio.settle();
@@ -270,7 +260,7 @@ fn opacity_rows_clamp_and_are_claimed_across_a_reopen() {
     studio.press(KeyCode::Right, KeyModifiers::NONE);
     studio.settle();
     assert!(
-        row_with(&mut studio, "caret shape").contains("steady block"),
+        studio.sheet_row("caret shape").contains("steady block"),
         "setup: a second row was changed"
     );
 
@@ -289,13 +279,13 @@ fn opacity_rows_clamp_and_are_claimed_across_a_reopen() {
         percent(&value_of(&mut studio, "ui opacity")),
         left_with,
         "the claimed opacity survived the reopen: {}",
-        row_with(&mut studio, "ui opacity")
+        studio.sheet_row("ui opacity")
     );
     select_row(&mut studio, "▸ caret shape");
     assert!(
-        row_with(&mut studio, "caret shape").contains("steady block"),
+        studio.sheet_row("caret shape").contains("steady block"),
         "and so did the caret: {}",
-        row_with(&mut studio, "caret shape")
+        studio.sheet_row("caret shape")
     );
 }
 
@@ -306,15 +296,15 @@ fn a_beat_line_only_change_survives_a_reopen() {
     let mut studio = hermetic();
     open_appearance(&mut studio);
     select_row(&mut studio, "▸ beat line");
-    let before = row_with(&mut studio, "beat line");
+    let before = studio.sheet_row("beat line");
     for _ in 0..10 {
         studio.press(KeyCode::Right, KeyModifiers::NONE);
         studio.settle();
-        if row_with(&mut studio, "beat line") != before {
+        if studio.sheet_row("beat line") != before {
             break;
         }
     }
-    let changed = row_with(&mut studio, "beat line");
+    let changed = studio.sheet_row("beat line");
     assert_ne!(changed, before, "setup: the beat line moved from {before}");
 
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
@@ -329,7 +319,7 @@ fn a_beat_line_only_change_survives_a_reopen() {
     open_appearance(&mut studio);
     select_row(&mut studio, "▸ beat line");
     assert_eq!(
-        row_with(&mut studio, "beat line"),
+        studio.sheet_row("beat line"),
         changed,
         "the beat-line-only change survived the reopen"
     );
@@ -419,7 +409,7 @@ fn about_page_reads_the_terminal_it_is_running_in() {
     studio.press(KeyCode::Tab, KeyModifiers::NONE);
     studio.settle();
     assert!(
-        row_with(&mut studio, "launch on").contains("▸"),
+        studio.sheet_row("launch on").contains("▸"),
         "Tab wrapped the strip back to the settings page:\n{}",
         studio.rows().join("\n")
     );
@@ -487,11 +477,11 @@ fn a_refused_import_origin_is_trusted_with_one_key_and_kept() {
 
     open_permissions(&mut studio);
     select_row(&mut studio, "▸ https://scripts.invalid");
-    let row = row_with(&mut studio, "https://scripts.invalid");
+    let row = studio.sheet_row("https://scripts.invalid");
     assert!(row.contains("scripts  off"), "{row}");
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
     studio.settle();
-    let row = row_with(&mut studio, "https://scripts.invalid");
+    let row = studio.sheet_row("https://scripts.invalid");
     assert!(row.contains("scripts  on"), "{row}");
     // The trust re-ran the refused update by itself, so the footer can only
     // hold the fetch of the newly trusted origin - never the refusal.
@@ -504,10 +494,18 @@ fn a_refused_import_origin_is_trusted_with_one_key_and_kept() {
     // Space takes the trust back, and the row stays to give it again.
     studio.press(KeyCode::Char(' '), KeyModifiers::NONE);
     studio.settle();
-    assert!(row_with(&mut studio, "https://scripts.invalid").contains("scripts  off"));
+    assert!(
+        studio
+            .sheet_row("https://scripts.invalid")
+            .contains("scripts  off")
+    );
     studio.press(KeyCode::Char(' '), KeyModifiers::NONE);
     studio.settle();
-    assert!(row_with(&mut studio, "https://scripts.invalid").contains("scripts  on"));
+    assert!(
+        studio
+            .sheet_row("https://scripts.invalid")
+            .contains("scripts  on")
+    );
 
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
     studio.settle();
@@ -532,7 +530,7 @@ fn a_refused_import_origin_is_trusted_with_one_key_and_kept() {
         "no row carries the origin as its label:\n{}",
         studio.rows().join("\n")
     );
-    row_with(&mut studio, "native orchestras");
+    studio.sheet_row("native orchestras");
 }
 
 /// A score whose `samples()` names a server that no source allows plays on
@@ -559,7 +557,7 @@ fn a_refused_sample_folder_is_allowed_with_one_key_and_kept() {
     wait_for_refused_source(&mut studio);
     open_permissions(&mut studio);
     select_row(&mut studio, "▸ http://kit.invalid");
-    let refused = row_with(&mut studio, "http://kit.invalid");
+    let refused = studio.sheet_row("http://kit.invalid");
     assert!(refused.contains("samples  off"), "{refused}");
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
     // Read before the re-run it starts: the fetch of a host that does not
@@ -570,7 +568,7 @@ fn a_refused_sample_folder_is_allowed_with_one_key_and_kept() {
         studio.status()
     );
     studio.settle();
-    let allowed = row_with(&mut studio, "http://kit.invalid");
+    let allowed = studio.sheet_row("http://kit.invalid");
     assert!(allowed.contains("samples  on"), "{allowed}");
 
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
@@ -581,7 +579,11 @@ fn a_refused_sample_folder_is_allowed_with_one_key_and_kept() {
     studio.quit();
     let mut studio = reopen_over(studio);
     open_permissions(&mut studio);
-    assert!(row_with(&mut studio, "http://kit.invalid").contains("samples  on"));
+    assert!(
+        studio
+            .sheet_row("http://kit.invalid")
+            .contains("samples  on")
+    );
 }
 
 /// A sample map on this machine, served until the test ends: `/map.json`
@@ -745,7 +747,7 @@ fn a_refused_folder_is_cut_down_to_its_domain_with_e() {
     }
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
     studio.settle();
-    let domain = row_with(&mut studio, "kit.invalid");
+    let domain = studio.sheet_row("kit.invalid");
     assert!(
         domain.contains("▸ kit.invalid ") && domain.contains("samples  on"),
         "the domain takes the row's place, under the cursor: {domain}"
@@ -780,12 +782,12 @@ fn the_orchestra_switch_starts_on_and_space_takes_it_back_for_a_run() {
     }
 
     open_permissions(&mut studio);
-    assert!(row_with(&mut studio, "native orchestras").contains("  on"));
+    assert!(studio.sheet_row("native orchestras").contains("  on"));
 
     select_row(&mut studio, "▸ native orchestras");
     studio.press(KeyCode::Char(' '), KeyModifiers::NONE);
     studio.settle();
-    assert!(row_with(&mut studio, "native orchestras").contains("  off"));
+    assert!(studio.sheet_row("native orchestras").contains("  off"));
 
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
     studio.settle();
@@ -804,7 +806,7 @@ fn the_orchestra_switch_starts_on_and_space_takes_it_back_for_a_run() {
     select_row(&mut studio, "▸ native orchestras");
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
     studio.settle();
-    assert!(row_with(&mut studio, "native orchestras").contains("  on"));
+    assert!(studio.sheet_row("native orchestras").contains("  on"));
     // The permission re-ran the refused update by itself. A machine with
     // the native library installs it and says so; a machine without one
     // reports the library's own absence. The refusal itself is gone either
@@ -822,7 +824,7 @@ fn the_orchestra_switch_starts_on_and_space_takes_it_back_for_a_run() {
     studio.quit();
     let mut studio = reopen_over(studio);
     open_permissions(&mut studio);
-    assert!(row_with(&mut studio, "native orchestras").contains("  on"));
+    assert!(studio.sheet_row("native orchestras").contains("  on"));
 }
 
 /// Tab walks the strip's pages in order and wraps - each page

@@ -28,15 +28,6 @@ fn select_row(studio: &mut Hermetic, marker: &str) {
     panic!("no row reads {marker:?}:\n{}", studio.rows().join("\n"));
 }
 
-/// The drawn row that carries this label.
-fn row_with(studio: &mut Hermetic, label: &str) -> String {
-    studio
-        .rows()
-        .into_iter()
-        .find(|row| row.contains(label))
-        .unwrap_or_else(|| panic!("no row reads {label:?}:\n{}", studio.rows().join("\n")))
-}
-
 /// A playing studio with auto evaluate on and the typing pause at its
 /// shortest, 250 ms: short enough that a settle outlives the pause, so
 /// what the test reads after it is what landed.
@@ -52,17 +43,17 @@ fn playing_auto_studio() -> Hermetic {
     studio.press(KeyCode::Right, KeyModifiers::NONE);
     studio.settle();
     assert!(
-        row_with(&mut studio, "auto evaluate").contains("● on"),
+        studio.sheet_row("auto evaluate").contains("● on"),
         "the row reads on: {}",
-        row_with(&mut studio, "auto evaluate")
+        studio.sheet_row("auto evaluate")
     );
     select_row(&mut studio, "▸ typing pause");
     studio.press(KeyCode::Left, KeyModifiers::NONE);
     studio.settle();
     assert!(
-        row_with(&mut studio, "typing pause").contains("250 ms"),
+        studio.sheet_row("typing pause").contains("250 ms"),
         "the row reads the short pause: {}",
-        row_with(&mut studio, "typing pause")
+        studio.sheet_row("typing pause")
     );
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
     studio.settle();
@@ -82,7 +73,7 @@ fn the_live_coding_rows_say_what_they_do() {
     studio.chord("ctrl+o");
 
     select_row(&mut studio, "▸ auto evaluate");
-    let row = row_with(&mut studio, "auto evaluate");
+    let row = studio.sheet_row("auto evaluate");
     assert!(
         row.contains("○ off"),
         "the default leaves the updates to the press: {row}"
@@ -94,7 +85,7 @@ fn the_live_coding_rows_say_what_they_do() {
     );
 
     select_row(&mut studio, "▸ typing pause");
-    let row = row_with(&mut studio, "typing pause");
+    let row = studio.sheet_row("typing pause");
     assert!(
         row.contains("500 ms"),
         "the pause rests half a second by default: {row}"

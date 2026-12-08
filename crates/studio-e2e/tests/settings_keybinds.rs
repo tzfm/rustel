@@ -26,15 +26,6 @@ fn select_row(studio: &mut Hermetic, marker: &str) {
     panic!("no row reads {marker:?}:\n{}", studio.rows().join("\n"));
 }
 
-/// The row that carries this label, as drawn.
-fn row_with(studio: &mut Hermetic, label: &str) -> String {
-    studio
-        .rows()
-        .into_iter()
-        .find(|row| row.contains(label))
-        .unwrap_or_else(|| panic!("no row reads {label:?}:\n{}", studio.rows().join("\n")))
-}
-
 /// Find Keybinds and select its terminal-profile row.
 fn open_keybinds(studio: &mut Hermetic) {
     studio.chord("ctrl+o");
@@ -47,7 +38,7 @@ fn open_keybinds(studio: &mut Hermetic) {
     }
     studio.settle();
     assert!(
-        row_with(studio, "Terminal").contains("automatic"),
+        studio.sheet_row("Terminal").contains("automatic"),
         "the Keybinds page opens on the terminal-profile row:\n{}",
         studio.rows().join("\n")
     );
@@ -75,9 +66,9 @@ fn a_keybind_learns_a_free_chord_and_delete_restores_the_default() {
     open_keybinds(&mut studio);
     select_row(&mut studio, "▸ piano mode");
     assert!(
-        row_with(&mut studio, "piano mode").contains("F12"),
+        studio.sheet_row("piano mode").contains("F12"),
         "setup: the piano wears its shipped F12: {}",
-        row_with(&mut studio, "piano mode")
+        studio.sheet_row("piano mode")
     );
 
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
@@ -109,9 +100,9 @@ fn a_keybind_learns_a_free_chord_and_delete_restores_the_default() {
     studio.settle();
     assert_eq!(studio.status(), "piano mode · F13");
     assert!(
-        row_with(&mut studio, "piano mode").contains("F13"),
+        studio.sheet_row("piano mode").contains("F13"),
         "the row wears what was learned: {}",
-        row_with(&mut studio, "piano mode")
+        studio.sheet_row("piano mode")
     );
 
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
@@ -132,9 +123,9 @@ fn a_keybind_learns_a_free_chord_and_delete_restores_the_default() {
     studio.settle();
     assert_eq!(studio.status(), "piano mode · back to the default");
     assert!(
-        row_with(&mut studio, "piano mode").contains("F12"),
+        studio.sheet_row("piano mode").contains("F12"),
         "the default is back on the row: {}",
-        row_with(&mut studio, "piano mode")
+        studio.sheet_row("piano mode")
     );
 
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
@@ -173,9 +164,9 @@ fn learning_a_taken_chord_asks_and_enter_takes_it() {
     studio.settle();
     assert_eq!(studio.status(), "learn cancelled");
     assert!(
-        row_with(&mut studio, "piano mode").contains("F12"),
+        studio.sheet_row("piano mode").contains("F12"),
         "the kept chord is still the piano's: {}",
-        row_with(&mut studio, "piano mode")
+        studio.sheet_row("piano mode")
     );
 
     // The same ask, answered: jobs takes F12 and the piano goes unbound.
@@ -314,13 +305,13 @@ fn vim_list_navigation_moves_rows_and_can_be_turned_off() {
     studio.press(KeyCode::Right, KeyModifiers::NONE);
     studio.settle();
     assert!(
-        row_with(&mut studio, "Editor keybindings").contains("Vim"),
+        studio.sheet_row("Editor keybindings").contains("Vim"),
         "the editor keys are Vim"
     );
 
     select_row(&mut studio, "▸ Vim list keys");
     assert!(
-        row_with(&mut studio, "Vim list keys").contains("On"),
+        studio.sheet_row("Vim list keys").contains("On"),
         "the Vim section shows Vim list keys on"
     );
 
@@ -348,7 +339,7 @@ fn vim_list_navigation_moves_rows_and_can_be_turned_off() {
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
     studio.settle();
     assert!(
-        row_with(&mut studio, "Vim list keys").contains("Off"),
+        studio.sheet_row("Vim list keys").contains("Off"),
         "Enter turned Vim list keys off"
     );
 
@@ -381,7 +372,7 @@ fn vim_list_navigation_moves_rows_and_can_be_turned_off() {
     studio.click(3, line as u16);
     studio.settle();
     assert!(
-        row_with(&mut studio, "Vim list keys").contains("On"),
+        studio.sheet_row("Vim list keys").contains("On"),
         "a click on the fixed row toggles it:\n{}",
         studio.rows().join("\n")
     );

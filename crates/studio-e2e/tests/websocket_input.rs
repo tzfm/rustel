@@ -58,14 +58,6 @@ fn select_row_with(studio: &mut Hermetic, marker: &str, down_key: KeyCode) {
     panic!("no row reads {marker:?}:\n{}", studio.rows().join("\n"));
 }
 
-fn row_with(studio: &mut Hermetic, label: &str) -> String {
-    studio
-        .rows()
-        .into_iter()
-        .find(|row| row.contains(label))
-        .unwrap_or_else(|| panic!("no row reads {label:?}:\n{}", studio.rows().join("\n")))
-}
-
 fn wait_until(timeout: Duration, mut check: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -107,13 +99,13 @@ fn a_refused_websocket_is_allowed_in_permissions_with_vim_and_persists() {
 
     open_permissions(&mut studio);
     select_row_with(&mut studio, &format!("▸ {url}"), KeyCode::Char('j'));
-    let row = row_with(&mut studio, &url);
+    let row = studio.sheet_row(&url);
     assert!(row.contains("socket") && row.contains("off"), "{row}");
 
     // Allow with Enter -> connects immediately and streams live JSON.
     studio.press(KeyCode::Enter, KeyModifiers::NONE);
     studio.settle();
-    let row = row_with(&mut studio, &url);
+    let row = studio.sheet_row(&url);
     assert!(row.contains("socket") && row.contains("on"), "{row}");
     assert!(
         server.wait_for_client(Duration::from_secs(5)),
@@ -129,7 +121,7 @@ fn a_refused_websocket_is_allowed_in_permissions_with_vim_and_persists() {
     // Space toggles off -> disconnects and keeps the row listed.
     studio.press(KeyCode::Char(' '), KeyModifiers::NONE);
     studio.settle();
-    let row = row_with(&mut studio, &url);
+    let row = studio.sheet_row(&url);
     assert!(row.contains("socket") && row.contains("off"), "{row}");
     assert!(
         wait_until(Duration::from_secs(3), || server.live_client_count() == 0),
@@ -139,7 +131,7 @@ fn a_refused_websocket_is_allowed_in_permissions_with_vim_and_persists() {
     // Space toggles back on and persists across restart.
     studio.press(KeyCode::Char(' '), KeyModifiers::NONE);
     studio.settle();
-    assert!(row_with(&mut studio, &url).contains("on"));
+    assert!(studio.sheet_row(&url).contains("on"));
     studio.press(KeyCode::Esc, KeyModifiers::NONE);
     studio.settle();
     std::thread::sleep(Duration::from_millis(700));
@@ -149,7 +141,7 @@ fn a_refused_websocket_is_allowed_in_permissions_with_vim_and_persists() {
     let mut studio = reopen_over(studio);
     open_permissions(&mut studio);
     select_row_with(&mut studio, &format!("▸ {url}"), KeyCode::Down);
-    assert!(row_with(&mut studio, &url).contains("on"));
+    assert!(studio.sheet_row(&url).contains("on"));
     studio.press(KeyCode::Char('d'), KeyModifiers::NONE);
     studio.settle();
     assert!(

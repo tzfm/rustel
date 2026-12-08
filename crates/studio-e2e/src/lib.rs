@@ -86,6 +86,20 @@ impl Hermetic {
         self.studio.render()
     }
 
+    /// The row of the open sheet that carries this label: inside its `│`
+    /// border, not the score drawn above the sheet or the explanation under
+    /// its list.
+    pub fn sheet_row(&mut self, label: &str) -> String {
+        let rows = self.rows();
+        match rows
+            .iter()
+            .find(|row| row.contains('│') && row.contains(label))
+        {
+            Some(row) => row.clone(),
+            None => panic!("no row reads {label:?}:\n{}", rows.join("\n")),
+        }
+    }
+
     /// The folder of the set open *now*, read live from the studio - for
     /// tests that write scores, prebakes or tapes the way the product
     /// would find them, and for assertions after File ▸ New set or an
