@@ -435,17 +435,8 @@ impl App {
         // the player asks for it with the evaluate key. The score that key
         // sent last, held for its sounds or armed for its line, is the one
         // the set is about to play.
-        let latest = self.pending_evaluation.as_ref().or_else(|| {
-            self.inflight
-                .values()
-                .max_by_key(|pending| pending.request_id)
-        });
-        let on_its_way = match latest {
-            Some(pending) => pending.scene == scene.id,
-            None => self.launch_arming.armed_scene() == Some(scene.id),
-        };
         if !external
-            && !on_its_way
+            && !self.evaluation_on_its_way(scene.id)
             && self
                 .audible_scene
                 .is_some_and(|playing| playing != scene.id)
@@ -2175,6 +2166,23 @@ mod tests {
             assert_eq!(queued.len(), 1, "the format is applied");
             assert_eq!(queued[0].source.as_ref(), "$: s(\"bd\")\n");
             assert!(app.formatted.is_none(), "and only once");
+        }
+
+        /// An undo back to what plays, while an edit waits for its line,
+        /// replaces that edit. Skipped, the edit would land.
+        #[test]
+        fn an_undo_to_what_plays_replaces_an_armed_edit() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, scene) = playing_app(directory.path(), true);
+            let source = "$: s(\"bd\")\n";
+            playing_this(&mut app, scene, source);
+            app.scenes.current_mut().editor = Editor::new(source).expect("editor");
+            app.launch_arming
+                .arm(scene, 1, source_revision("$: s(\"sd\")\n"), None);
+
+            app.auto_evaluate_due = true;
+            past_the_pause(&mut app, |app| !queued_by(app, scene).is_empty());
+            assert_eq!(queued_by(&app, scene)[0].source.as_ref(), source);
         }
 
         /// Save leaves the sound as it is, so its format is not applied.

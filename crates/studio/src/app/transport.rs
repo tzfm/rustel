@@ -466,6 +466,9 @@ impl App {
     /// And only from the scene that is sounding: a duplicate of it is
     /// another scene with the same text, and launching that one is how the
     /// playing mark, the highlights and the tape move over to it.
+    ///
+    /// And only while no other text of that scene is on its way. An undo
+    /// back to what plays must replace an armed edit, or the edit lands.
     pub(super) fn install_would_be_redundant(&self, scene: SceneId, source: &str) -> bool {
         // A launch on a cycle line that a gesture asked for goes to the
         // engine even with the sounding text: the press is a launch, not a
@@ -478,8 +481,24 @@ impl App {
         self.is_playing()
             && !self.is_stopping()
             && self.audible_scene == Some(scene)
+            && !self.evaluation_on_its_way(scene)
             && self.installed_revision.as_deref() == Some(source_revision(source).as_str())
             && !self.controls_diverged_from(source)
+    }
+
+    /// Whether the score the set is about to play is `scene`'s: the last
+    /// evaluation sent, held for its sounds or unanswered, or else the
+    /// launch armed for its line.
+    pub(super) fn evaluation_on_its_way(&self, scene: SceneId) -> bool {
+        let latest = self.pending_evaluation.as_ref().or_else(|| {
+            self.inflight
+                .values()
+                .max_by_key(|pending| pending.request_id)
+        });
+        match latest {
+            Some(pending) => pending.scene == scene,
+            None => self.launch_arming.armed_scene() == Some(scene),
+        }
     }
 
     /// Whether any live-number or inline-slider cell was moved away from the
