@@ -11,6 +11,7 @@
 - `s("blue")` blue noise, also as an `fmwave` modulator.
 - Fixed: Tidal's `superimpose` with one function, and the number of a new scene after a scene closes. In Mondo, a syntax error marks its place, and a `#` pipe calls a method-only function such as `sc`.
 - Ctrl+W in the set panel closes the selected score's tab, even one that is not on screen.
+- Five new pure-terminal evaluation animations under Settings > Appearance > Editor (`shockwave`, `prism`, `decipher`, `thermal`, `elastic`), compatible with any terminal without graphics protocols.
 
 ## v0.1.13
 

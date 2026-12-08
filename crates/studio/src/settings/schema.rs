@@ -380,6 +380,21 @@ pub enum EvalAnimation {
     Glitch,
     /// A band of light sweeps along each line.
     Wave,
+    /// A 2D radial acoustic wavefront expands from the center of the code
+    /// with a sub-pixel Braille crest and damped harmonic wake.
+    Shockwave,
+    /// A diagonal optical caustic splits code with RGB chromatic
+    /// dispersion and a trailing spectral rainbow.
+    Prism,
+    /// Characters briefly tumble through cryptographic and musical glyphs
+    /// before snapping back into source with an accent lock-in spark.
+    Decipher,
+    /// Code cools from white-hot forge light through molten orange and
+    /// crimson embers while tiny Braille sparks rise through the gaps.
+    Thermal,
+    /// Alternating lines recoil horizontally on a damped spring with
+    /// directional motion-blur trails before snapping back into place.
+    Elastic,
 }
 
 impl_ladder_enum! {
@@ -393,6 +408,11 @@ impl_ladder_enum! {
     Steps => ("steps", "steps"),
     Glitch => ("glitch", "glitch"),
     Wave => ("wave", "wave"),
+    Shockwave => ("shockwave", "shockwave"),
+    Prism => ("prism", "prism"),
+    Decipher => ("decipher", "decipher"),
+    Thermal => ("thermal", "thermal"),
+    Elastic => ("elastic", "elastic"),
 }
 
 /// How the beat line under the header moves. The line is a thin strip the

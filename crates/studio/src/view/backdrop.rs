@@ -591,6 +591,10 @@ impl Widget for CaretLineFlash<'_> {
 
 impl Widget for EvaluationFlash<'_> {
     fn render(self, area: Rect, buffer: &mut Buffer) {
+        if super::eval_effects::is_shader_animation(self.pulse.animation) {
+            super::eval_effects::render(self.map, self.theme, self.pulse, area, buffer);
+            return;
+        }
         for row in self.map.rows() {
             let ScreenRow::Text(row) = row else {
                 continue;
