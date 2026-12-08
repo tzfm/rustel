@@ -498,6 +498,10 @@ mod tests {
             assert_eq!(head(&editor), 0, "the search wraps");
             jump(&mut editor, r"\$", FindDirection::Backward);
             assert_eq!(head(&editor), 22, "backward wraps the other way");
+
+            let mut greek = self::editor("a λ");
+            jump(&mut greek, r"\p{Greek}", FindDirection::Forward);
+            assert_eq!(head(&greek), 2, "Unicode classes are regex syntax too");
         }
 
         #[test]
