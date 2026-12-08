@@ -1158,6 +1158,14 @@ impl SampleLibrary {
         let mut forgotten: HashSet<SampleId> = HashSet::new();
         let mut evicted_cache_keys: Vec<String> = Vec::new();
         {
+            // Every reader takes the soundfont table before the font table.
+            // Taken the other way round, a lookup and this would wait on each
+            // other for ever.
+            let mut custom_sf2 = self
+                .shared
+                .custom_soundfonts
+                .write()
+                .expect("custom soundfonts");
             let mut fonts = self.shared.fonts.write().expect("font table");
             fonts.retain(|_, state| {
                 let FontState::Ready(zones) = state else {
@@ -1169,11 +1177,6 @@ impl SampleLibrary {
                 forgotten.extend(zones.iter().map(|zone| zone.id));
                 false
             });
-            let mut custom_sf2 = self
-                .shared
-                .custom_soundfonts
-                .write()
-                .expect("custom soundfonts");
             custom_sf2.retain(|_, entry| {
                 let intact = entry.preset_keys.iter().all(|key| fonts.contains_key(key));
                 if !intact {
