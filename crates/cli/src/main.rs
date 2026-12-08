@@ -1147,10 +1147,11 @@ fn run_command(
             }
             let score_cps = session.config().cps;
             let (mut duration, whole_cycles) = length.on_a_cycle(score_cps);
-            // A tempo lane can change the tempo on the way, so a bounce of
-            // cycles ends at its last cycle. Its length here is only a first
-            // guess, which the render checks against the cap once it knows.
-            if let RenderLength::Cycles(cycles) = length {
+            // A tempo lane can change the tempo on the way, so a bounce that
+            // ends on a cycle ends at that cycle. Its length here is only a
+            // first guess, which the render checks against the cap once it
+            // knows.
+            if let Some(cycles) = whole_cycles {
                 session.set_render_cycles(Some(cycles));
                 duration = duration.min(MAX_DURATION_SECS);
             }
@@ -1231,7 +1232,11 @@ fn run_command(
                         style::bold(on, &report.path),
                         seconds,
                         format_cycles(cycles),
-                        if whole_cycles { "" } else { " (as asked)" },
+                        if whole_cycles.is_some() {
+                            ""
+                        } else {
+                            " (as asked)"
+                        },
                         format_text,
                         report.sample_rate,
                         report.onset_count,
@@ -3741,23 +3746,29 @@ mod tests {
     /// of cycles stay as given.
     #[test]
     fn render_lengths_end_on_a_cycle() {
-        assert_eq!(RenderLength::Seconds(60.0).on_a_cycle(0.5), (60.0, true));
+        let on = |length: RenderLength| length.on_a_cycle(0.5);
+        assert_eq!(on(RenderLength::Seconds(60.0)), (60.0, Some(30.0)));
         assert_eq!(
-            RenderLength::Seconds(60.9).on_a_cycle(0.5),
-            (60.0, true),
+            on(RenderLength::Seconds(60.9)),
+            (60.0, Some(30.0)),
             "nearest"
         );
-        assert_eq!(RenderLength::Seconds(63.0).on_a_cycle(0.5), (64.0, true));
+        assert_eq!(on(RenderLength::Seconds(63.0)), (64.0, Some(32.0)));
         assert_eq!(
-            RenderLength::Seconds(0.2).on_a_cycle(0.5),
-            (0.2, false),
+            on(RenderLength::Seconds(0.2)),
+            (0.2, None),
             "under a cycle is deliberate"
         );
-        assert_eq!(RenderLength::Cycles(32.0).on_a_cycle(0.5), (64.0, true));
+        assert_eq!(on(RenderLength::Cycles(32.0)), (64.0, Some(32.0)));
         assert_eq!(
             RenderLength::Seconds(7.0).on_a_cycle(0.0),
-            (7.0, false),
+            (7.0, None),
             "no tempo, as asked"
+        );
+        // 8 s at 27 cycles a minute is the same bounce as 4 cycles.
+        assert_eq!(
+            RenderLength::Seconds(8.0).on_a_cycle(0.45),
+            RenderLength::Cycles(4.0).on_a_cycle(0.45)
         );
         assert_eq!(format_cycles(32.0), "32");
         assert_eq!(format_cycles(2.5), "2.50");

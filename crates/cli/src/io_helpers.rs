@@ -202,21 +202,21 @@ impl RenderLength {
     /// The length in seconds, ended on a whole cycle: a count of cycles as
     /// it is, a time of a cycle or more rounded to the nearest cycle
     /// boundary, so a bounce never stops mid-bar. Less than a cycle is
-    /// deliberate - a hit, a test - and stays as asked. The flag says
-    /// whether the length is whole cycles.
-    pub(crate) fn on_a_cycle(self, cps: f64) -> (f64, bool) {
+    /// deliberate - a hit, a test - and stays as asked. The second value is
+    /// the count of cycles the bounce ends on, when it ends on one.
+    pub(crate) fn on_a_cycle(self, cps: f64) -> (f64, Option<f64>) {
         match self {
-            Self::Cycles(cycles) => (cycles / cps, true),
+            Self::Cycles(cycles) => (cycles / cps, Some(cycles)),
             Self::Seconds(seconds) => {
                 if !(cps.is_finite() && cps > 0.0) {
-                    return (seconds, false);
+                    return (seconds, None);
                 }
                 let cycle = 1.0 / cps;
                 if seconds < cycle {
-                    return (seconds, false);
+                    return (seconds, None);
                 }
                 let cycles = (seconds / cycle).round();
-                (((cycles * cycle) * 1000.0).round() / 1000.0, true)
+                (cycles / cps, Some(cycles))
             }
         }
     }
