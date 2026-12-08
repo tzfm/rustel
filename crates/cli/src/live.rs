@@ -288,6 +288,7 @@ pub(super) fn observe_ui_layout_if_audible(
     observe_ui_layout_if_audible_with_lanes(
         delivery,
         source,
+        Language::Strudel,
         Vec::new(),
         session_generation,
         audible_generation,
@@ -298,6 +299,7 @@ pub(super) fn observe_ui_layout_if_audible(
 pub(super) fn observe_ui_layout_if_audible_with_lanes(
     delivery: &mut UiLayoutDelivery,
     source: &str,
+    language: Language,
     lanes: Vec<rustel_runtime::ui_events::UiLane>,
     session_generation: u64,
     audible_generation: u64,
@@ -305,7 +307,7 @@ pub(super) fn observe_ui_layout_if_audible_with_lanes(
     if session_generation != audible_generation {
         return Ok(false);
     }
-    delivery.observe_with_lanes(source, session_generation, lanes)
+    delivery.observe_with_lanes(source, language, session_generation, lanes)
 }
 
 #[cfg(all(test, feature = "device-audio"))]
@@ -1648,9 +1650,10 @@ pub(super) fn play_live(
     session.set_lane_tracking_enabled(ui_events_enabled);
     let mut ui_layout_delivery = UiLayoutDelivery::default();
     if ui_events_enabled
-        && let Some(source) = session.active_source()
+        && let Some((source, language)) = session.active_score()
         && let Err(error) = ui_layout_delivery.observe_with_lanes(
             source,
+            language,
             session.generation(),
             session.active_ui_lanes(),
         )
@@ -2918,11 +2921,12 @@ pub(super) fn play_live(
                         session.cps(),
                     ));
                 }
-                if let Some(source) = session.active_source() {
+                if let Some((source, language)) = session.active_score() {
                     let lanes = session.active_ui_lanes();
                     match observe_ui_layout_if_audible_with_lanes(
                         &mut ui_layout_delivery,
                         source,
+                        language,
                         lanes,
                         session_generation,
                         audible_generation,

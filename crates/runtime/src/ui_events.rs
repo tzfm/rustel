@@ -592,10 +592,11 @@ pub fn visual_layout(
 /// Build [`visual_layout`] with explicit lane metadata supplied by the session.
 pub fn visual_layout_with_lanes(
     source: &str,
+    language: Language,
     generation: u64,
     lanes: Vec<UiLane>,
 ) -> Result<UiLayoutEnvelope, UiLayoutValidationError> {
-    let envelope = visual_layout_with_live_numbers(source, Language::Strudel, generation, &[])?;
+    let envelope = visual_layout_with_live_numbers(source, language, generation, &[])?;
     Ok(UiLayoutEnvelope::new(envelope.ui_layout.with_lanes(lanes)?))
 }
 
@@ -4040,6 +4041,25 @@ unknown(slider(440, 20, 20000));"#;
         assert_eq!(walk(muted).map(|walk| walk.rate), Some(0.0), "speed(0)");
     }
 
+    /// A layout with lanes reads the score's own language: bare
+    /// mini-notation marks its leaves.
+    #[test]
+    fn a_layout_with_lanes_reads_the_scores_language() {
+        let source = "bd sd";
+        let layout =
+            visual_layout_with_lanes(source, Language::Mini, 1, Vec::new()).expect("layout");
+        let marked: Vec<&str> = layout
+            .ui_layout
+            .mini_locations
+            .iter()
+            .map(|&(start, end)| &source[start..end])
+            .collect();
+        assert!(
+            marked.contains(&"bd") && marked.contains(&"sd"),
+            "{marked:?}"
+        );
+    }
+
     #[test]
     fn lane_metadata_and_control_acks_roundtrip_over_ui_sink() {
         let source = "drums: s(\"bd sd\")\nbass: note(\"c2 g1\").s(\"sawtooth\")";
@@ -4050,7 +4070,8 @@ unknown(slider(440, 20, 20000));"#;
         assert_eq!(lanes[1].label, "bass");
         assert_eq!(lanes[1].line, 2);
 
-        let envelope = visual_layout_with_lanes(source, 4, lanes.clone()).expect("layout");
+        let envelope =
+            visual_layout_with_lanes(source, Language::Strudel, 4, lanes.clone()).expect("layout");
         envelope.validate().expect("valid layout with lanes");
         assert_eq!(envelope.ui_layout.lanes, lanes);
 

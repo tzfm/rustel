@@ -26,12 +26,13 @@ impl UiLayoutDelivery {
         source: &str,
         generation: u64,
     ) -> Result<bool, rustel_runtime::ui_events::UiLayoutValidationError> {
-        self.observe_with_lanes(source, generation, Vec::new())
+        self.observe_with_lanes(source, Language::Strudel, generation, Vec::new())
     }
 
     pub(crate) fn observe_with_lanes(
         &mut self,
         source: &str,
+        language: Language,
         generation: u64,
         lanes: Vec<rustel_runtime::ui_events::UiLane>,
     ) -> Result<bool, rustel_runtime::ui_events::UiLayoutValidationError> {
@@ -45,8 +46,9 @@ impl UiLayoutDelivery {
         self.visual_audio_mask = 0;
         self.sliders.clear();
         self.pending = None;
-        let layout =
-            rustel_runtime::ui_events::visual_layout_with_lanes(source, generation, lanes)?;
+        let layout = rustel_runtime::ui_events::visual_layout_with_lanes(
+            source, language, generation, lanes,
+        )?;
         self.source_revision = Some(layout.ui_layout.source_revision.clone());
         self.audio_requested = layout.ui_layout.visuals.iter().any(|visual| {
             matches!(

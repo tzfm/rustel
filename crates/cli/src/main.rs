@@ -2716,6 +2716,7 @@ mod tests {
             observe_ui_layout_if_audible_with_lanes(
                 &mut layout,
                 score,
+                rustel_runtime::Language::Strudel,
                 lanes.clone(),
                 generation,
                 generation,
@@ -2828,6 +2829,7 @@ mod tests {
             observe_ui_layout_if_audible_with_lanes(
                 &mut layout,
                 score,
+                rustel_runtime::Language::Strudel,
                 session.active_ui_lanes(),
                 generation,
                 generation,
