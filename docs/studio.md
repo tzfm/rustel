@@ -249,7 +249,8 @@ the box. Esc leaves typing, and `j k h l` walk the list again. Press `i` or
 `a` to type.
 
 Delete asks for confirmation before it removes a file. Confirming also discards
-its unsaved edits. Deleting the last open score opens the next score in the
+its unsaved edits, and cancels its launch that still waits for a cycle line or
+its sounds. Deleting the last open score opens the next score in the
 list, or the one before it at the end; with no other score, a new empty score.
 Studio does not delete the active session tape. Keep a separate backup of sets
 you want to preserve.

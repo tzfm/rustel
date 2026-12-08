@@ -241,6 +241,8 @@ enum EngineCommand {
     /// Silence everything sounding, for a swapped audition of a whole
     /// snippet: the one being replaced must stop, not ring on under it.
     CutSounding,
+    /// Withdraw this request's launch or held edit while it still waits.
+    CancelLaunch(u64),
     /// Which notes are bound to scene launch. A launch pad is a transport
     /// button, not a key: its press must never arm the keys watcher's
     /// at-once requery, which lands beside the launch's own install and
@@ -990,6 +992,17 @@ impl StudioWorker {
     pub fn try_cut_sounding(&self) -> bool {
         !self.shutdown_requested.load(Ordering::Acquire)
             && self.commands.try_send(EngineCommand::CutSounding).is_ok()
+    }
+
+    /// Withdraw the launch of `request_id` while it still waits for its
+    /// line or its sounds. Its outcome says it was cancelled. A launch that
+    /// has fired keeps its line.
+    pub fn try_cancel_launch(&self, request_id: u64) -> bool {
+        !self.shutdown_requested.load(Ordering::Acquire)
+            && self
+                .commands
+                .try_send(EngineCommand::CancelLaunch(request_id))
+                .is_ok()
     }
 
     /// Tell the engine which notes are bound to scene launch, so those
@@ -1935,6 +1948,18 @@ fn process_command(
             engine.cut_sounding();
             false
         }
+        EngineCommand::CancelLaunch(request_id) => {
+            // Only this request: a newer launch is another one, and one
+            // that fired was answered, so it is not armed.
+            if armed
+                .as_ref()
+                .is_some_and(|armed| armed.request_id == request_id)
+            {
+                engine.cancel_pending_launch();
+                answer_launch(engine, armed, pending);
+            }
+            false
+        }
         EngineCommand::SetSampleMemory { budget_bytes, idle } => {
             engine.set_sample_memory_policy(budget_bytes, idle);
             false
@@ -2370,6 +2395,43 @@ mod tests {
             assert!(engine.take_launch_outcome().is_none());
             assert!(pending.is_empty());
         }
+    }
+
+    /// A deleted score's launch is withdrawn while it waits, and only that
+    /// request's: a newer launch is another request.
+    #[test]
+    fn a_cancel_withdraws_only_its_own_waiting_launch() {
+        let mut engine = super::super::engine::tests::silent_engine_for_output_selection();
+        assert!(
+            engine
+                .arm_launch("~", Language::Mini, 4.0, false)
+                .unwrap()
+                .is_some()
+        );
+        let mut armed = Some(ArmedRequest {
+            request_id: 7,
+            editor_revision: 9,
+        });
+        let mut pending = VecDeque::new();
+        let (epoch, shutdown) = (AtomicU64::new(0), AtomicBool::new(false));
+        for (request, still_armed) in [(6, true), (7, false)] {
+            let command = EngineCommand::CancelLaunch(request);
+            process_command(
+                &mut engine,
+                command,
+                &epoch,
+                &shutdown,
+                &mut pending,
+                &mut armed,
+                &mut None,
+            );
+            assert_eq!(armed.is_some(), still_armed, "cancel of request {request}");
+        }
+        let Some(StudioControlEvent::Evaluation(outcome)) = pending.pop_back() else {
+            panic!("the withdrawn launch is answered");
+        };
+        assert_eq!(outcome.request_id, 7);
+        assert_eq!(outcome.result.unwrap_err().kind, "cancelled");
     }
 
     #[test]

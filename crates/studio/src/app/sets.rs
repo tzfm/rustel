@@ -573,6 +573,7 @@ impl App {
             Ok(stand_in) => {
                 if matches!(line, Some(SetLine::File(_))) {
                     if let Some(id) = open {
+                        self.withdraw_launches_of(id);
                         self.forget_scene(id);
                     }
                     self.reconcile_panes();
