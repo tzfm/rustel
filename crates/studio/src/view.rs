@@ -47,6 +47,7 @@ use rustel_runtime::{
 
 mod backdrop;
 mod beat_line;
+mod eval_effects;
 mod footer;
 mod header;
 mod layout;
@@ -617,6 +618,12 @@ impl EvaluationPulse {
                     FlashLook::Off
                 }
             }
+            // 2D/buffer-aware shader animations are rendered directly by `eval_effects::render`.
+            settings::EvalAnimation::Shockwave
+            | settings::EvalAnimation::Prism
+            | settings::EvalAnimation::Decipher
+            | settings::EvalAnimation::Thermal
+            | settings::EvalAnimation::Elastic => FlashLook::Wash(self.intensity),
         }
     }
 }

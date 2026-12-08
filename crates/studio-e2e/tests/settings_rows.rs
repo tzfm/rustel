@@ -31,13 +31,13 @@ fn select_row(studio: &mut Hermetic, marker: &str) {
     panic!("no row reads {marker:?}:\n{}", studio.rows().join("\n"));
 }
 
-/// The drawn row that carries this label - the row itself, not the
-/// explanation the sheet prints underneath the list.
+/// The drawn row that carries this label - inside the sheet (bordered by `│`),
+/// not the visible score above it or the explanation printed underneath.
 fn row_with(studio: &mut Hermetic, label: &str) -> String {
     studio
         .rows()
         .into_iter()
-        .find(|row| row.contains(label))
+        .find(|row| row.contains("│") && row.contains(label))
         .unwrap_or_else(|| panic!("no row reads {label:?}:\n{}", studio.rows().join("\n")))
 }
 
@@ -754,6 +754,7 @@ fn a_refused_folder_is_cut_down_to_its_domain_with_e() {
         studio
             .rows()
             .iter()
+            .filter(|row| row.contains("│"))
             .all(|row| !row.contains("kit.invalid/kits/808/")),
         "{}",
         studio.rows().join("\n")

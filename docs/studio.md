@@ -1053,7 +1053,15 @@ slow` fade the swap in and out. `swipe` fades the flash away behind a soft
 edge that sweeps left to right across each line, `zap` hits hard and
 evaporates, `steps` dims through four chunky rungs, `glitch` shatters lines
 into fast bands of blocks and flips, and `wave` sends a band of light along
-each line. The row above says which evaluations flash at all.
+each line. `shockwave` blasts a 2D radial Braille ring and damped harmonic
+wake from the center of the code, `prism` sweeps a diagonal caustic with
+chromatic ghosting and a spectral rainbow tail, `decipher` tumbles characters
+through cryptographic and musical glyphs before snapping back with a lock-in
+spark, `thermal` cools the lines from white-hot forge light through orange
+and crimson embers with rising Braille sparks, and `elastic` kicks alternating
+lines horizontally on a damped spring with directional motion-blur trails. All
+animations use plain terminal cells and need no graphics protocol. The row
+above says which evaluations flash at all.
 
 The Terminal row at the top of the Keybinds page selects the list of shortcuts
 that Studio avoids because the terminal takes them. Keep it on automatic unless

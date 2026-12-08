@@ -697,6 +697,8 @@ impl App {
                     settings.precache_sources != self.ui_settings.precache_sources;
                 let zen_changed = settings.zen != self.ui_settings.zen;
                 let visualizers_changed = settings.animation != self.ui_settings.animation;
+                let evaluation_animation_changed =
+                    settings.evaluation_animation != self.ui_settings.evaluation_animation;
                 let output_latency_changed =
                     settings.output_latency != self.ui_settings.output_latency;
                 let syntax_check_changed = settings.syntax_check != self.ui_settings.syntax_check;
@@ -749,6 +751,9 @@ impl App {
                 }
                 if zen_changed {
                     self.apply_zen();
+                }
+                if evaluation_animation_changed {
+                    self.preview_evaluation_animation();
                 }
                 self.settle_menu();
                 if output_latency_changed {
@@ -2064,7 +2069,7 @@ mod tests {
             // mistook it for absolute row 1.
             // Short enough that the sheet scrolls, tall enough that the two rows
             // and the group border under the webcam rows fit above the selection.
-            let mut fixture = WebcamFixture::new(true, 17);
+            let mut fixture = WebcamFixture::new(true, 22);
             let webcam_row = fixture.webcam_row;
             let sheet = fixture.open_appearance_at(webcam_row + 2);
             let app = &mut fixture.app;
@@ -2099,6 +2104,49 @@ mod tests {
             );
             assert!(app.handle_settings_key(KeyCode::Enter, false, false));
             assert!(policy.webcam_status().requested);
+        }
+
+        #[test]
+        fn stepping_evaluation_animation_in_settings_previews_it_live() {
+            use crate::settings::{EvalAnimation, SettingsPage};
+
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            app.frame = Rect::new(0, 0, 120, 40);
+            app.regions = view::regions(app.frame, false, 1, false, true, None, None);
+
+            let row = (0..64)
+                .find(|selected| {
+                    let mut sheet = SettingsSheet::default();
+                    sheet.show_page(SettingsPage::Appearance);
+                    sheet.selected = *selected;
+                    let mut probe = UiSettings::default();
+                    sheet.key(KeyCode::Right, &mut probe, &app.features);
+                    probe.evaluation_animation != EvalAnimation::default()
+                })
+                .expect("evaluation animation row");
+            let mut sheet = SettingsSheet::default();
+            sheet.show_page(SettingsPage::Appearance);
+            sheet.selected = row;
+            app.settings_sheet = Some(sheet);
+            app.focus = Focus::Panel(PanelKind::Settings);
+            assert!(app.evaluation_flash.is_none());
+
+            assert!(app.handle_settings_key(KeyCode::Right, false, false));
+            assert_eq!(
+                app.ui_settings.evaluation_animation,
+                EvalAnimation::FadeFast
+            );
+            let flash = app
+                .evaluation_flash
+                .as_ref()
+                .expect("live preview flash started");
+            let (animation, _, _) = flash
+                .drawing_at(flash.started)
+                .expect("preview flash draws");
+            assert_eq!(animation, EvalAnimation::FadeFast);
+            assert_eq!(flash.pane, app.focused);
+            assert!(flash.success);
         }
 
         #[test]

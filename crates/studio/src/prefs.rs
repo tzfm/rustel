@@ -2379,10 +2379,16 @@ mod tests {
             (EvalAnimation::FadeFast, "fade-fast"),
             (EvalAnimation::FadeMedium, "fade-medium"),
             (EvalAnimation::FadeSlow, "fade-slow"),
+            (EvalAnimation::Swipe, "swipe"),
             (EvalAnimation::Zap, "zap"),
             (EvalAnimation::Steps, "steps"),
             (EvalAnimation::Glitch, "glitch"),
             (EvalAnimation::Wave, "wave"),
+            (EvalAnimation::Shockwave, "shockwave"),
+            (EvalAnimation::Prism, "prism"),
+            (EvalAnimation::Decipher, "decipher"),
+            (EvalAnimation::Thermal, "thermal"),
+            (EvalAnimation::Elastic, "elastic"),
         ] {
             let settings = super::super::settings::UiSettings {
                 evaluation_animation: mode,

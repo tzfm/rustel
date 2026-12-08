@@ -76,6 +76,31 @@ impl EvalAnimation {
                 hold: Duration::from_millis(70),
                 fade_out: Duration::from_millis(280),
             },
+            Self::Shockwave => Run {
+                fade_in: Duration::ZERO,
+                hold: Duration::from_millis(80),
+                fade_out: Duration::from_millis(440),
+            },
+            Self::Prism => Run {
+                fade_in: Duration::from_millis(20),
+                hold: Duration::from_millis(90),
+                fade_out: Duration::from_millis(470),
+            },
+            Self::Decipher => Run {
+                fade_in: Duration::ZERO,
+                hold: Duration::from_millis(70),
+                fade_out: Duration::from_millis(450),
+            },
+            Self::Thermal => Run {
+                fade_in: Duration::from_millis(20),
+                hold: Duration::from_millis(80),
+                fade_out: Duration::from_millis(540),
+            },
+            Self::Elastic => Run {
+                fade_in: Duration::ZERO,
+                hold: Duration::from_millis(70),
+                fade_out: Duration::from_millis(410),
+            },
         }
     }
 
@@ -108,9 +133,17 @@ impl EvalAnimation {
         let left = left.clamp(0.0, 1.0);
         match self {
             Self::Normal => 0.0,
-            Self::FadeFast | Self::FadeMedium | Self::FadeSlow | Self::Swipe => left * left,
+            Self::FadeFast | Self::FadeMedium | Self::FadeSlow | Self::Swipe | Self::Thermal => {
+                left * left
+            }
             Self::Zap => left * left * left,
-            Self::Steps | Self::Glitch | Self::Wave => left,
+            Self::Steps
+            | Self::Glitch
+            | Self::Wave
+            | Self::Shockwave
+            | Self::Prism
+            | Self::Decipher
+            | Self::Elastic => left,
         }
     }
 }
@@ -248,6 +281,16 @@ impl App {
         if !success || !feedback.flashed_on_submit {
             self.show_evaluation_flash(feedback.scene, feedback.pane, success);
         }
+    }
+
+    /// Flashes the focused score pane with the currently selected evaluation
+    /// animation so stepping through animations in Settings previews them live
+    /// on the visible score above the sheet.
+    pub(super) fn preview_evaluation_animation(&mut self) {
+        let Some(pane) = self.panes.get(self.focused) else {
+            return;
+        };
+        self.show_evaluation_flash(pane.scene, self.focused, true);
     }
 
     fn show_evaluation_flash(&mut self, scene: SceneId, pane: usize, success: bool) {
@@ -712,6 +755,11 @@ mod tests {
                 (EvalAnimation::Steps, 360, 45),
                 (EvalAnimation::Glitch, 260, 20),
                 (EvalAnimation::Wave, 380, 65),
+                (EvalAnimation::Shockwave, 520, 40),
+                (EvalAnimation::Prism, 580, 65),
+                (EvalAnimation::Decipher, 520, 35),
+                (EvalAnimation::Thermal, 640, 60),
+                (EvalAnimation::Elastic, 480, 35),
             ] {
                 let directory = tempfile::tempdir().unwrap();
                 let mut app = app_over(directory.path());
@@ -812,6 +860,11 @@ mod tests {
                 EvalAnimation::Steps,
                 EvalAnimation::Glitch,
                 EvalAnimation::Wave,
+                EvalAnimation::Shockwave,
+                EvalAnimation::Prism,
+                EvalAnimation::Decipher,
+                EvalAnimation::Thermal,
+                EvalAnimation::Elastic,
             ] {
                 let directory = tempfile::tempdir().unwrap();
                 let mut app = app_over(directory.path());

@@ -156,9 +156,9 @@ fn the_set_panel_stays_under_a_sheet_and_returns() {
 fn a_sheet_erases_the_score_decorations_it_covers() {
     let mut studio = hermetic();
 
-    // The opener on its own line, low enough to be under the sheet, with
-    // the caret on it: an orphan, lit in the error colour.
-    studio.set_score("\n\n\n\n\n\n\n$: s(\"bd\"");
+    // The opener on its own line, low enough to be under the 70%-capped sheet,
+    // with the caret on it: an orphan, lit in the error colour.
+    studio.set_score("\n\n\n\n\n\n\n\n\n\n\n\n\n\n$: s(\"bd\"");
     let head = studio.score().find("(\"bd\"").expect("the call");
     studio.set_caret(head);
     studio.settle();
