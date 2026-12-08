@@ -674,11 +674,13 @@ fn highlight_score_lines(
     theme: &Theme,
     bg: Color,
     is_rgb: bool,
+    unicode_symbols: bool,
     max_lines: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let total_lines = source.lines().count();
     let gutter_width = total_lines.min(max_lines).max(1).to_string().len().max(2);
+    let gutter_bar = if unicode_symbols { "│" } else { "|" };
     let gutter_fg = if is_rgb {
         ensure_contrast_hsl(theme.muted, bg, UI_FLOOR)
     } else {
@@ -691,7 +693,7 @@ fn highlight_score_lines(
         let tokens = syntax::classify_for_language(language, clusters.iter().copied());
         let mut spans = Vec::new();
         spans.push(Span::styled(
-            format!("{:>width$} │ ", idx + 1, width = gutter_width),
+            format!("{:>width$} {gutter_bar} ", idx + 1, width = gutter_width),
             Style::default().fg(gutter_fg),
         ));
         let mut i = 0usize;
@@ -723,8 +725,9 @@ fn highlight_score_lines(
         lines.push(Line::from(spans));
     }
     if total_lines > max_lines {
+        let ellipsis = if unicode_symbols { "…" } else { "..." };
         lines.push(Line::from(Span::styled(
-            format!("… {} more line(s)", total_lines - max_lines),
+            format!("{ellipsis} {} more line(s)", total_lines - max_lines),
             Style::default().fg(gutter_fg),
         )));
     }
@@ -808,9 +811,9 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn format_duration(secs: f64) -> String {
+fn format_duration(secs: f64, unicode_symbols: bool) -> String {
     if !secs.is_finite() || secs < 0.0 {
-        return "—".to_owned();
+        return if unicode_symbols { "—" } else { "-" }.to_owned();
     }
     if secs < 10.0 {
         format!("{secs:.2}s")
@@ -864,9 +867,10 @@ impl PreviewProvider for SetFolderPreviewProvider {
                         detail_parts.push("rewind".to_owned());
                     }
                     seen.insert(entry.file.clone());
+                    let sep = if ctx.unicode_symbols { " · " } else { " | " };
                     scene_items.push(PreviewSelectableItem {
                         label: entry.file.clone(),
-                        detail: detail_parts.join(" · "),
+                        detail: detail_parts.join(sep),
                         path: p,
                         badge: Some(language_short_badge(lang).to_owned()),
                     });
@@ -964,23 +968,30 @@ impl PreviewProvider for SetFolderPreviewProvider {
                 &self.theme,
                 ctx.palette.side_bg,
                 ctx.palette.is_rgb,
+                ctx.unicode_symbols,
                 80,
             );
         }
 
+        let sep = if ctx.unicode_symbols { "·" } else { "|" };
+        let hint = if ctx.unicode_symbols {
+            "Enter opens Set · l / → browses files inside"
+        } else {
+            "Enter opens Set | l / Right browses files inside"
+        };
         Some(PreviewDocument {
             title,
             badges: vec![PreviewBadge::new("RUSTEL SET", BadgeTone::Accent)],
             metadata,
             audio_action: None,
             items_header: (!scene_items.is_empty())
-                .then(|| format!("Scenes ({}) · [ / ] or click", scene_items.len())),
+                .then(|| format!("Scenes ({}) {sep} [ / ] or click", scene_items.len())),
             items: scene_items,
             active_item,
             waveform: None,
             body_header,
             body,
-            action_hint: Some("Enter opens Set · l / → browses files inside".to_owned()),
+            action_hint: Some(hint.to_owned()),
             truncated,
         })
     }
@@ -1043,9 +1054,10 @@ impl PreviewProvider for ScorePreviewProvider {
             .file_size
             .map(format_bytes)
             .unwrap_or_else(|| format_bytes(text.len() as u64));
+        let sep = if ctx.unicode_symbols { "·" } else { "|" };
         metadata.push((
             "Size".to_owned(),
-            format!("{line_count} lines · {size_str}"),
+            format!("{line_count} lines {sep} {size_str}"),
         ));
 
         let body = highlight_score_lines(
@@ -1054,6 +1066,7 @@ impl PreviewProvider for ScorePreviewProvider {
             &self.theme,
             ctx.palette.side_bg,
             ctx.palette.is_rgb,
+            ctx.unicode_symbols,
             100,
         );
 
@@ -1128,11 +1141,15 @@ impl PreviewProvider for AudioSamplePreviewProvider {
                     n => format!("{n} ch"),
                 });
             }
+            let sep = if ctx.unicode_symbols { " · " } else { " | " };
             if !fmt_parts.is_empty() {
-                metadata.push(("Format".to_owned(), fmt_parts.join(" · ")));
+                metadata.push(("Format".to_owned(), fmt_parts.join(sep)));
             }
             if let Some(secs) = sound.seconds {
-                metadata.push(("Duration".to_owned(), format_duration(secs)));
+                metadata.push((
+                    "Duration".to_owned(),
+                    format_duration(secs, ctx.unicode_symbols),
+                ));
             }
         }
         if let Some(bytes) = facts.bytes.or(ctx.file_size) {
@@ -1186,7 +1203,11 @@ impl PreviewProvider for AudioSamplePreviewProvider {
             body_header: (!body.is_empty()).then(|| "Sample Info".to_owned()),
             body,
             action_hint: Some(if playable {
-                "Space or click [ ▶ Play ] to audition".to_owned()
+                if ctx.unicode_symbols {
+                    "Space or click [ ▶ Play ] to audition".to_owned()
+                } else {
+                    "Space or click [ > Play ] to audition".to_owned()
+                }
             } else {
                 "Header inspected (format not supported for live audition)".to_owned()
             }),
@@ -1313,18 +1334,21 @@ impl PreviewProvider for SampleFolderPreviewProvider {
             Style::default().fg(ctx.palette.side_text),
         ))];
 
+        let sep = if ctx.unicode_symbols { "·" } else { "|" };
         Some(PreviewDocument {
             title,
             badges: vec![PreviewBadge::new("SAMPLE PACK", BadgeTone::Ok)],
             metadata,
             audio_action,
-            items_header: Some(format!("Samples ({}) · [ / ] or click", items.len())),
+            items_header: Some(format!("Samples ({}) {sep} [ / ] or click", items.len())),
             items,
             active_item,
             waveform,
             body_header: Some("Strudel Snippet".to_owned()),
             body,
-            action_hint: Some("Space previews selected sample · never auto-plays".to_owned()),
+            action_hint: Some(format!(
+                "Space previews selected sample {sep} never auto-plays"
+            )),
             truncated: false,
         })
     }
@@ -1379,6 +1403,7 @@ impl PreviewProvider for MidiPreviewProvider {
                     &self.theme,
                     ctx.palette.side_bg,
                     ctx.palette.is_rgb,
+                    ctx.unicode_symbols,
                     48,
                 );
                 Some(PreviewDocument {
@@ -1647,9 +1672,11 @@ impl PreviewProvider for StrudelExportPreviewProvider {
             &self.theme,
             ctx.palette.side_bg,
             ctx.palette.is_rgb,
+            ctx.unicode_symbols,
             60,
         );
 
+        let sep = if ctx.unicode_symbols { "·" } else { "|" };
         Some(PreviewDocument {
             title,
             badges: vec![PreviewBadge::new("STRUDEL EXPORT", BadgeTone::Accent)],
@@ -1661,7 +1688,7 @@ impl PreviewProvider for StrudelExportPreviewProvider {
                 ("Patterns".to_owned(), count.to_string()),
             ],
             audio_action: None,
-            items_header: Some(format!("Patterns ({count}) · [ / ] or click")),
+            items_header: Some(format!("Patterns ({count}) {sep} [ / ] or click")),
             items,
             active_item,
             waveform: None,
@@ -2163,6 +2190,7 @@ mod tests {
             max_bytes: 32 * 1024,
             selected_sub_item: 0,
             palette,
+            unicode_symbols: true,
             cancelled: &cancel,
         });
         assert_eq!(set_doc.title, "club-night");
@@ -2184,6 +2212,7 @@ mod tests {
             max_bytes: 32 * 1024,
             selected_sub_item: 1,
             palette,
+            unicode_symbols: true,
             cancelled: &cancel,
         });
         assert!(
@@ -2202,6 +2231,7 @@ mod tests {
             max_bytes: 32 * 1024,
             selected_sub_item: 0,
             palette,
+            unicode_symbols: true,
             cancelled: &cancel,
         });
         assert!(wav_doc.audio_action.is_some());
@@ -2216,10 +2246,145 @@ mod tests {
             max_bytes: 32 * 1024,
             selected_sub_item: 0,
             palette,
+            unicode_symbols: true,
             cancelled: &cancel,
         });
         assert_eq!(kit_doc.items.len(), 1);
         assert!(kit_doc.audio_action.is_some());
         assert!(kit_doc.waveform.is_some());
+    }
+
+    #[test]
+    fn conhost_studio_previews_and_modal_render_zero_tofu_glyphs() {
+        use ratatui::{buffer::Buffer, layout::Rect};
+        use rustel_file_explorer::{ExplorerConfig, ExplorerMode, ExplorerState, render};
+        use std::sync::atomic::AtomicBool;
+
+        let _forced = crate::terminal::ForceSymbolsForTest::set(false);
+        assert!(!crate::terminal::symbols_enabled());
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let set_dir = tmp.path().join("club-night");
+        let kit_dir = tmp.path().join("909-kit");
+        std::fs::create_dir_all(&set_dir).expect("set dir");
+        std::fs::create_dir_all(&kit_dir).expect("kit dir");
+        std::fs::write(
+            set_dir.join("rustel-set.json"),
+            r#"{"scenes":[{"file":"01-intro.strudel","pad":"a1","rewind":true}]}"#,
+        )
+        .expect("manifest");
+        let score_path = set_dir.join("01-intro.strudel");
+        std::fs::write(&score_path, "setcpm(128)\n$: s(\"bd*4\")\n").expect("score");
+
+        let wav_path = kit_dir.join("kick.wav");
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36u32 + 128).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&(44100u32 * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&128u32.to_le_bytes());
+        for i in 0..64i16 {
+            wav.extend_from_slice(&(i * 400).to_le_bytes());
+        }
+        std::fs::write(&wav_path, &wav).expect("wav");
+
+        let export_path = tmp.path().join("patterns.json");
+        std::fs::write(&export_path, r#"[{"name":"groove","code":"s(\"bd cp\")"}]"#)
+            .expect("export");
+
+        let theme = Theme::built_in_default();
+        let palette = palette_from_theme(&theme);
+        let reg = studio_preview_registry(&theme);
+        let cancel = AtomicBool::new(false);
+
+        for (label, path, is_dir, is_set, size) in [
+            ("set", set_dir.as_path(), true, true, None),
+            ("score", score_path.as_path(), false, false, Some(30)),
+            (
+                "wav",
+                wav_path.as_path(),
+                false,
+                false,
+                Some(wav.len() as u64),
+            ),
+            ("kit", kit_dir.as_path(), true, false, None),
+            ("export", export_path.as_path(), false, false, Some(48)),
+        ] {
+            let doc = reg.load(&PreviewContext {
+                path,
+                is_dir,
+                is_set_folder: is_set,
+                file_size: size,
+                max_bytes: 32 * 1024,
+                selected_sub_item: 0,
+                palette,
+                unicode_symbols: false,
+                cancelled: &cancel,
+            });
+            for (k, v) in &doc.metadata {
+                assert!(
+                    k.is_ascii() && v.is_ascii(),
+                    "{label}: metadata must be pure ASCII on conhost: {k}={v:?}"
+                );
+            }
+            if let Some(h) = &doc.items_header {
+                assert!(h.is_ascii(), "{label}: items_header not ASCII: {h:?}");
+            }
+            if let Some(h) = &doc.action_hint {
+                assert!(h.is_ascii(), "{label}: action_hint not ASCII: {h:?}");
+            }
+            for line in &doc.body {
+                for span in &line.spans {
+                    assert!(
+                        span.content.is_ascii(),
+                        "{label}: preview body span not ASCII: {:?}",
+                        span.content
+                    );
+                }
+            }
+        }
+
+        // Render full Studio-configured explorer modal in conhost mode and run sanitize_buffer.
+        let mut cfg = ExplorerConfig::new(
+            "Open Rustel Set",
+            "Open Set",
+            ExplorerMode::OpenSet,
+            tmp.path().to_path_buf(),
+        );
+        cfg.include_os_places = false;
+        cfg.unicode_symbols = crate::terminal::symbols_enabled();
+        cfg.palette = palette;
+        cfg.previews = reg;
+        cfg.app_places = Some(Arc::new(StudioPlaceProvider::build(
+            &set_dir,
+            tmp.path(),
+            tmp.path(),
+            Some(&kit_dir),
+            std::slice::from_ref(&kit_dir),
+            std::slice::from_ref(&set_dir),
+            &[],
+            false,
+        )));
+        let mut state = ExplorerState::open_sync(cfg);
+        let frame = Rect::new(0, 0, 120, 32);
+        let mut buf = Buffer::empty(frame);
+        let (modal, _) = render(&mut state, frame, &mut buf);
+        crate::terminal::sanitize_buffer(&mut buf);
+        for y in modal.y..modal.y + modal.height {
+            for x in modal.x..modal.x + modal.width {
+                let sym = buf[(x, y)].symbol();
+                assert!(
+                    sym.chars().all(|c| (' '..='~').contains(&c)),
+                    "conhost modal cell ({x},{y}) emitted non-ASCII glyph {sym:?}"
+                );
+            }
+        }
     }
 }

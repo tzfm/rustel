@@ -388,7 +388,7 @@ impl App {
                     ..EntryFilter::default()
                 };
                 cfg.hint = Some(
-                    "Type filename · Tab browses folders · Ctrl+N new folder · Enter saves · Esc closes"
+                    "Type filename · F4 format · Tab panes · Ctrl+N folder · Enter saves · ? keys"
                         .into(),
                 );
                 cfg
@@ -604,6 +604,7 @@ impl App {
         config.app_places = Some(places);
         config.include_os_places = true;
         config.palette = palette_from_theme(&self.theme);
+        config.unicode_symbols = crate::terminal::symbols_enabled() && self.features.symbols;
         config.previews = studio_preview_registry(&self.theme);
 
         let status = match purpose {
@@ -1261,6 +1262,8 @@ impl App {
             explorer.state.set_palette(palette_from_theme(&self.theme));
             explorer.palette_key = current_key;
         }
+        let unicode = crate::terminal::symbols_enabled() && self.features.symbols;
+        explorer.state.set_unicode_symbols(unicode);
         let area = frame.area();
         let (modal_rect, cursor) =
             rustel_file_explorer::render(&mut explorer.state, area, frame.buffer_mut());

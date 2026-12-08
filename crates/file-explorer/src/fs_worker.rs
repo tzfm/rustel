@@ -53,6 +53,7 @@ struct PreviewJob {
     max_bytes: usize,
     sub_item: usize,
     palette: ExplorerPalette,
+    unicode_symbols: bool,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -159,6 +160,7 @@ impl FsWorker {
                         max_bytes: job.max_bytes,
                         selected_sub_item: job.sub_item,
                         palette: job.palette,
+                        unicode_symbols: job.unicode_symbols,
                         cancelled: &job.cancelled,
                     };
                     let document = previews.load(&ctx);
@@ -233,6 +235,7 @@ impl FsWorker {
         max_bytes: usize,
         sub_item: usize,
         palette: ExplorerPalette,
+        unicode_symbols: bool,
     ) {
         self.latest_preview_gen.store(generation, Ordering::Release);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -251,6 +254,7 @@ impl FsWorker {
                 max_bytes,
                 sub_item,
                 palette,
+                unicode_symbols,
                 cancelled: cancel,
             });
             self.preview_slot.condvar.notify_one();

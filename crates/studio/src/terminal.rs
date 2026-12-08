@@ -1422,6 +1422,11 @@ fn stand_in_char(fancy: char) -> Option<&'static str> {
         '▼' => "v",
         '▲' => "^",
         '◆' => "*",
+        '◈' => "+",
+        '◷' => "@",
+        '⌂' => "~",
+        '◎' | '★' => "*",
+        '⛁' => "#",
         '•' => "\u{b7}",
         '∘' | '°' => "o",
         '⠋' | '⠙' | '⠸' | '⠴' => "*",
@@ -1434,6 +1439,12 @@ fn stand_in_char(fancy: char) -> Option<&'static str> {
         '◉' => "o",      // The hollow pulse frame must be safe too, or it blinks as tofu.
         _ => return None,
     })
+}
+
+/// Whether decorative Unicode symbols are enabled for the active terminal profile
+/// (`false` on Windows `conhost.exe`, where fallback glyphs prevent tofu boxes).
+pub fn symbols_enabled() -> bool {
+    symbol_state::get()
 }
 
 /// `fancy` where this terminal can be trusted with it, its conhost-safe

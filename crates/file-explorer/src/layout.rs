@@ -27,6 +27,8 @@ pub enum LayoutTier {
 pub enum HitTarget {
     /// Dimmed area outside the modal frame (click-down here closes modal).
     Backdrop,
+    /// Top-right `[ ? ]` keyboard shortcuts button.
+    HelpButton,
     /// Top-right `[ × ]` dismiss button.
     CloseButton,
     /// History Back `[←]`.
@@ -92,6 +94,8 @@ pub enum HitTarget {
     EmptyShowAll,
     EmptyGoUp,
     EmptyGoBack,
+    /// Inline Keyboard Shortcuts Help `[ Close ]` button.
+    HelpClose,
     /// Non-button surface inside an open inline sub-dialog or dropdown (blocks click-through).
     SubDialogBody,
 }
@@ -233,7 +237,7 @@ pub fn compute(frame: Rect, state: &ExplorerState) -> ExplorerLayout {
     let mut hits = Vec::with_capacity(64);
     let mut overlay_hits = Vec::with_capacity(16);
 
-    // Top border doubles as title bar + `[ × ]` close button.
+    // Top border doubles as title bar + `[ ? ]` help + `[ × ]` close button.
     let title_bar = Rect::new(modal.x, modal.y, modal.width, 1);
     if modal.width >= 10 {
         let close_w = 5u16;
@@ -242,6 +246,14 @@ pub fn compute(frame: Rect, state: &ExplorerState) -> ExplorerLayout {
             rect: Rect::new(close_x, modal.y, close_w, 1),
             target: HitTarget::CloseButton,
         });
+        if modal.width >= 26 {
+            let help_w = 5u16;
+            let help_x = close_x.saturating_sub(help_w + 1);
+            hits.push(HitRegion {
+                rect: Rect::new(help_x, modal.y, help_w, 1),
+                target: HitTarget::HelpButton,
+            });
+        }
     }
 
     // Reserve rows inside `inner`:
@@ -817,6 +829,21 @@ pub fn compute(frame: Rect, state: &ExplorerState) -> ExplorerLayout {
             overlay_hits.push(HitRegion {
                 rect: Rect::new(ok_x, btn_y, ok_w, 1),
                 target: HitTarget::NewFolderConfirm,
+            });
+        }
+        SubDialog::Help => {
+            let w = 68u16.min(modal.width.saturating_sub(4)).max(28);
+            let h = 18u16.min(modal.height.saturating_sub(2)).max(8);
+            let x = modal.x + (modal.width.saturating_sub(w)) / 2;
+            let y = modal.y + (modal.height.saturating_sub(h)) / 2;
+            let r = Rect::new(x, y, w, h);
+            sub_dialog_rect = Some(r);
+            let close_w = 9u16; // "[ Close ]"
+            let btn_y = r.y + r.height.saturating_sub(2);
+            let btn_x = r.x + r.width.saturating_sub(close_w + 2);
+            overlay_hits.push(HitRegion {
+                rect: Rect::new(btn_x, btn_y, close_w, 1),
+                target: HitTarget::HelpClose,
             });
         }
         SubDialog::None => {}

@@ -111,8 +111,9 @@ impl PreviewProvider for DirectoryPreviewProvider {
         let shown = body.len();
         let total = total_dirs + total_files;
         if total > shown {
+            let ellipsis = if ctx.unicode_symbols { "…" } else { "..." };
             body.push(Line::styled(
-                format!("… +{} more items", total - shown),
+                format!("{ellipsis} +{} more items", total - shown),
                 Style::default().fg(ctx.palette.side_muted),
             ));
         }
@@ -123,12 +124,13 @@ impl PreviewProvider for DirectoryPreviewProvider {
             ));
         }
 
+        let sep = if ctx.unicode_symbols { "·" } else { "|" };
         Some(PreviewDocument {
             title,
             badges: vec![PreviewBadge::new("FOLDER", BadgeTone::Accent)],
             metadata: vec![(
                 "Contents".to_owned(),
-                format!("{total_dirs} folders · {total_files} files"),
+                format!("{total_dirs} folders {sep} {total_files} files"),
             )],
             body_header: Some("Contents".to_owned()),
             body,
@@ -238,6 +240,7 @@ impl PreviewProvider for PlainTextPreviewProvider {
             Err(_) => return None,
         };
 
+        let gutter_bar = if ctx.unicode_symbols { "│" } else { "|" };
         let mut body = Vec::new();
         let mut total_lines = 0usize;
         for (idx, line) in text.lines().enumerate() {
@@ -249,7 +252,7 @@ impl PreviewProvider for PlainTextPreviewProvider {
                     .collect();
                 body.push(Line::from(vec![
                     Span::styled(
-                        format!("{:>3} │ ", idx + 1),
+                        format!("{:>3} {gutter_bar} ", idx + 1),
                         Style::default().fg(ctx.palette.side_muted),
                     ),
                     Span::styled(clean, Style::default().fg(ctx.palette.side_text)),
@@ -257,8 +260,13 @@ impl PreviewProvider for PlainTextPreviewProvider {
             }
         }
         if total_lines > MAX_TEXT_PREVIEW_LINES || truncated {
+            let msg = if ctx.unicode_symbols {
+                "… (preview truncated)"
+            } else {
+                "... (preview truncated)"
+            };
             body.push(Line::styled(
-                "… (preview truncated)",
+                msg,
                 Style::default().fg(ctx.palette.side_muted),
             ));
         }
@@ -328,7 +336,11 @@ impl PreviewProvider for BinaryFallbackProvider {
             )],
             metadata,
             body: vec![Line::styled(
-                "Binary file — no text preview",
+                if ctx.unicode_symbols {
+                    "Binary file — no text preview"
+                } else {
+                    "Binary file - no text preview"
+                },
                 Style::default().fg(ctx.palette.side_muted),
             )],
             ..PreviewDocument::default()

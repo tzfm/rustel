@@ -241,9 +241,20 @@ impl SortDirection {
     }
 
     pub const fn arrow(self) -> &'static str {
-        match self {
-            Self::Asc => "▲",
-            Self::Desc => "▼",
+        self.arrow_for(true)
+    }
+
+    pub const fn arrow_for(self, unicode: bool) -> &'static str {
+        if unicode {
+            match self {
+                Self::Asc => "▲",
+                Self::Desc => "▼",
+            }
+        } else {
+            match self {
+                Self::Asc => "^",
+                Self::Desc => "v",
+            }
         }
     }
 }
@@ -564,6 +575,10 @@ pub struct ExplorerConfig {
     pub preview_max_bytes: usize,
     /// Active theme-adapted palette.
     pub palette: ExplorerPalette,
+    /// When `true` (default), draw Unicode borders, arrows, waveform blocks, and icons.
+    /// Set to `false` on legacy consoles (such as Windows `conhost.exe`) to render
+    /// pure 7-bit ASCII chrome with zero missing-glyph tofu boxes.
+    pub unicode_symbols: bool,
 }
 
 impl ExplorerConfig {
@@ -589,6 +604,7 @@ impl ExplorerConfig {
             max_dir_entries: 5_000,
             preview_max_bytes: 64 * 1024,
             palette: ExplorerPalette::default(),
+            unicode_symbols: true,
         }
     }
 }

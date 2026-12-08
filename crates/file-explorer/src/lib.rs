@@ -666,6 +666,7 @@ file:///home/alex/Beats\n";
             max_bytes: 62, // lands right inside the first 4-byte 🎵
             selected_sub_item: 0,
             palette: ExplorerPalette::default(),
+            unicode_symbols: true,
             cancelled: &cancel,
         };
         let doc = reg.load(&ctx);
@@ -698,5 +699,416 @@ file:///home/alex/Beats\n";
             ExplorerOutcome::Dirty
         );
         assert!(state.error_message().is_some());
+    }
+
+    #[test]
+    fn full_keyboard_only_navigation_covers_every_control() {
+        struct ManyPlaces(Vec<PlaceItem>);
+        impl PlaceProvider for ManyPlaces {
+            fn places(&self) -> Vec<PlaceItem> {
+                self.0.clone()
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let sub_a = root.join("alpha");
+        let sub_b = root.join("beta");
+        std::fs::create_dir_all(&sub_a).expect("alpha");
+        std::fs::create_dir_all(&sub_b).expect("beta");
+        std::fs::write(root.join("track.strudel"), "$: s(\"bd\")\n").expect("strudel");
+        std::fs::write(root.join("notes.txt"), "hello world\n").expect("txt");
+        std::fs::write(sub_a.join("inside.strudel"), "$: s(\"cp\")\n").expect("inside");
+
+        // Create 12 sidebar places so Sidebar paging (`PageDown`/`PageUp`/`Ctrl+D`/`Ctrl+U`) is exercised.
+        let mut places = Vec::new();
+        for i in 0..12 {
+            let p = if i % 2 == 0 {
+                sub_a.clone()
+            } else {
+                sub_b.clone()
+            };
+            places.push(PlaceItem::new(
+                format!("Place {i:02}"),
+                p,
+                if i < 4 {
+                    PlaceSection::PinnedApp
+                } else {
+                    PlaceSection::Favorites
+                },
+                PlaceIcon::Folder,
+            ));
+        }
+
+        // --- 1. OpenFile with unlocked filter + all-pane shortcuts + responsive drawers + Help ---
+        let mut cfg = ExplorerConfig::new(
+            "Open Score",
+            "Open",
+            ExplorerMode::OpenFile,
+            root.to_path_buf(),
+        );
+        cfg.include_os_places = false;
+        cfg.app_places = Some(Arc::new(ManyPlaces(places)));
+        cfg.filter = EntryFilter {
+            extensions: vec!["strudel".into()],
+            label: Some("Scores".into()),
+            policy: FilterPolicy::Hide,
+            locked: false,
+            ..EntryFilter::default()
+        };
+
+        let wide = Rect::new(0, 0, 120, 32);
+        let medium = Rect::new(0, 0, 84, 24);
+        let narrow = Rect::new(0, 0, 62, 20);
+        let mut state = ExplorerState::open_sync(cfg);
+
+        // `notes.txt` is initially hidden by FilterPolicy::Hide.
+        assert!(
+            !state
+                .visible_rows()
+                .iter()
+                .filter_map(|r| state.entry_at_visible(r.entry_index))
+                .any(|e| e.name == "notes.txt")
+        );
+        // Press `f` to toggle All Files -> `notes.txt` becomes visible!
+        state.handle_input(key(KeyCode::Char('f')), wide, 10);
+        assert_eq!(state.filter_chip_label(), "All Files");
+        assert!(
+            (0..state.visible_row_count())
+                .filter_map(|i| state.entry_at_visible(i))
+                .any(|e| e.name == "notes.txt"),
+            "`f` must reveal filtered-out files"
+        );
+        // Second `f` restores filter!
+        state.handle_input(key(KeyCode::Char('f')), wide, 20);
+        assert!(state.filter_chip_label().starts_with("Scores"));
+
+        // Press `?` -> opens Help overlay; `Esc` closes ONLY Help (never dismisses explorer!).
+        assert_eq!(
+            state.handle_input(key(KeyCode::Char('?')), wide, 30),
+            ExplorerOutcome::Dirty
+        );
+        assert_eq!(*state.sub_dialog(), SubDialog::Help);
+        assert_eq!(
+            state.handle_input(key(KeyCode::Esc), wide, 40),
+            ExplorerOutcome::Dirty
+        );
+        assert_eq!(*state.sub_dialog(), SubDialog::None);
+
+        // Focus Sidebar via `Shift+Tab`, test `PageDown`/`Ctrl+D`/`Ctrl+U`/`PageUp`/`G`/`gg`.
+        state.handle_input(key(KeyCode::BackTab), wide, 50);
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::Sidebar));
+        state.handle_input(key(KeyCode::Char('G')), wide, 60);
+        let last_sb = state.sidebar_selected();
+        assert!(last_sb > 0);
+        state.handle_input(key(KeyCode::PageUp), wide, 70);
+        assert!(state.sidebar_selected() < last_sb);
+        state.handle_input(key_mod(KeyCode::Char('d'), KeyModifiers::CONTROL), wide, 80);
+        let after_d = state.sidebar_selected();
+        state.handle_input(key_mod(KeyCode::Char('u'), KeyModifiers::CONTROL), wide, 90);
+        assert!(state.sidebar_selected() <= after_d);
+        state.handle_input(key(KeyCode::Home), wide, 100);
+        assert_eq!(state.sidebar_selected(), 0);
+
+        // Activate place 0 (`sub_a`) via Enter from Sidebar -> navigates and focuses List.
+        state.handle_input(key(KeyCode::Enter), wide, 110);
+        assert_eq!(state.current_dir(), sub_a);
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::List));
+
+        // Switch to Preview via `Tab`, then use cross-pane `H` (Back) and `L` (Forward) & `s` (Sort)!
+        state.handle_input(key(KeyCode::Tab), wide, 120);
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::Preview));
+        state.handle_input(key(KeyCode::Char('H')), wide, 130);
+        assert_eq!(state.current_dir(), root, "`H` works from Preview pane");
+        state.handle_input(key(KeyCode::Char('L')), wide, 140);
+        assert_eq!(state.current_dir(), sub_a, "`L` works from Preview pane");
+        state.handle_input(key(KeyCode::Backspace), wide, 150);
+        assert_eq!(
+            state.current_dir(),
+            root,
+            "`Backspace` ascends from Preview pane"
+        );
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::List));
+
+        // Medium tier: `b` opens Sidebar drawer AND focuses Sidebar; `Esc` closes ONLY drawer!
+        state.handle_input(key(KeyCode::Char('b')), medium, 160);
+        assert!(state.sidebar_drawer_open());
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::Sidebar));
+        assert_eq!(
+            state.handle_input(key(KeyCode::Esc), medium, 170),
+            ExplorerOutcome::Dirty
+        );
+        assert!(!state.sidebar_drawer_open());
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::List));
+
+        // Narrow tier: `p` opens Preview drawer AND focuses Preview; `h` closes drawer back to List!
+        state.handle_input(key(KeyCode::Char('p')), narrow, 180);
+        assert!(state.preview_drawer_open());
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::Preview));
+        state.handle_input(key(KeyCode::Char('h')), narrow, 190);
+        assert!(!state.preview_drawer_open());
+        assert_eq!(state.focus(), ExplorerFocus::Navigation(Pane::List));
+
+        // --- 2. SaveAs mode: Format dropdown via F4 / Ctrl+E / Alt+Down / e + OverwriteConfirm ---
+        let existing = root.join("existing.tidal");
+        std::fs::write(&existing, "d1 $ s \"bd\"\n").expect("existing");
+        let mut save_cfg = ExplorerConfig::new(
+            "Save Score As",
+            "Save",
+            ExplorerMode::SaveAs {
+                default_name: "existing.strudel".into(),
+                extensions: vec![
+                    ExtensionOption::new(".strudel", "Strudel (.strudel)"),
+                    ExtensionOption::new(".tidal", "Tidal (.tidal)"),
+                    ExtensionOption::new(".mondo", "Mondo (.mondo)"),
+                ],
+                selected_extension: 0,
+                confirm_overwrite: true,
+            },
+            root.to_path_buf(),
+        );
+        save_cfg.include_os_places = false;
+        let mut save = ExplorerState::open_sync(save_cfg);
+        assert_eq!(save.focus(), ExplorerFocus::TextEdit(TextField::Filename));
+
+        // `F4` opens Format dropdown from Filename!
+        save.handle_input(key(KeyCode::F(4)), wide, 200);
+        assert_eq!(*save.sub_dialog(), SubDialog::ExtensionDropdown);
+        save.handle_input(key(KeyCode::End), wide, 210);
+        save.handle_input(key(KeyCode::Char(' ')), wide, 220);
+        assert_eq!(*save.sub_dialog(), SubDialog::None);
+        assert_eq!(save.filename_input().text(), "existing.mondo");
+
+        // `Alt+Down` opens Format dropdown from Filename!
+        save.handle_input(key_mod(KeyCode::Down, KeyModifiers::ALT), wide, 230);
+        assert_eq!(*save.sub_dialog(), SubDialog::ExtensionDropdown);
+        save.handle_input(key(KeyCode::Esc), wide, 240);
+        assert_eq!(*save.sub_dialog(), SubDialog::None);
+
+        // `Ctrl+E` opens Format dropdown -> pick `.tidal` (index 1).
+        save.handle_input(
+            key_mod(KeyCode::Char('e'), KeyModifiers::CONTROL),
+            wide,
+            250,
+        );
+        assert_eq!(*save.sub_dialog(), SubDialog::ExtensionDropdown);
+        save.handle_input(key(KeyCode::Home), wide, 260);
+        save.handle_input(key(KeyCode::Down), wide, 270);
+        save.handle_input(key(KeyCode::Enter), wide, 280);
+        assert_eq!(save.filename_input().text(), "existing.tidal");
+
+        // Leave Filename via Esc -> `e` in Navigation also opens Format dropdown!
+        save.handle_input(key(KeyCode::Esc), wide, 290);
+        assert_eq!(save.focus(), ExplorerFocus::Navigation(Pane::List));
+        save.handle_input(key(KeyCode::Char('e')), wide, 300);
+        assert_eq!(*save.sub_dialog(), SubDialog::ExtensionDropdown);
+        save.handle_input(key(KeyCode::Esc), wide, 310);
+
+        // `o` in SaveAs confirms -> hits OverwriteConfirm; `n` cancels safely!
+        save.handle_input(key(KeyCode::Char('o')), wide, 320);
+        assert!(matches!(
+            save.sub_dialog(),
+            SubDialog::OverwriteConfirm {
+                focus_replace: false,
+                ..
+            }
+        ));
+        save.handle_input(key(KeyCode::Char('n')), wide, 330);
+        assert_eq!(*save.sub_dialog(), SubDialog::None);
+
+        // Confirm again -> `Tab` focuses Replace -> `Space` confirms overwrite!
+        save.handle_input(key(KeyCode::Char('o')), wide, 340);
+        save.handle_input(key(KeyCode::Tab), wide, 350);
+        assert_eq!(
+            save.handle_input(key(KeyCode::Char(' ')), wide, 360),
+            ExplorerOutcome::Confirmed(vec![existing])
+        );
+    }
+
+    #[test]
+    fn conhost_ascii_mode_renders_zero_non_ascii_or_tofu_glyphs() {
+        struct AllIconPlaces(PathBuf);
+        impl PlaceProvider for AllIconPlaces {
+            fn places(&self) -> Vec<PlaceItem> {
+                let icons = [
+                    ("Set", PlaceIcon::Set),
+                    ("Audio", PlaceIcon::Audio),
+                    ("Plugin", PlaceIcon::Plugin),
+                    ("Recent", PlaceIcon::Recent),
+                    ("Home", PlaceIcon::Home),
+                    ("Folder", PlaceIcon::Folder),
+                    ("Pin", PlaceIcon::Pin),
+                    ("Drive", PlaceIcon::Drive),
+                    ("Net", PlaceIcon::Network),
+                ];
+                icons
+                    .into_iter()
+                    .map(|(lbl, icon)| {
+                        PlaceItem::new(lbl, self.0.clone(), PlaceSection::PinnedApp, icon)
+                    })
+                    .collect()
+            }
+        }
+
+        struct RichAudioPreview;
+        impl PreviewProvider for RichAudioPreview {
+            fn name(&self) -> &'static str {
+                "test-rich-audio"
+            }
+            fn priority(&self) -> i32 {
+                100
+            }
+            fn supports(&self, path: &Path, is_dir: bool, _is_set: bool) -> bool {
+                !is_dir && path.extension().and_then(|e| e.to_str()) == Some("wav")
+            }
+            fn load(&self, ctx: &PreviewContext<'_>) -> Option<PreviewDocument> {
+                let sep = if ctx.unicode_symbols { "·" } else { "|" };
+                Some(PreviewDocument {
+                    title: "kick.wav".to_owned(),
+                    badges: vec![PreviewBadge::new("WAV", BadgeTone::Ok)],
+                    metadata: vec![("Format".to_owned(), format!("48 kHz {sep} 16-bit"))],
+                    audio_action: Some(PreviewAudioAction {
+                        path: ctx.path.to_path_buf(),
+                        summary: "kick.wav".to_owned(),
+                    }),
+                    items_header: Some(format!("Samples (2) {sep} [ / ]")),
+                    items: vec![
+                        PreviewSelectableItem {
+                            label: "kick.wav".into(),
+                            detail: "12 KB".into(),
+                            path: ctx.path.to_path_buf(),
+                            badge: Some("WAV".into()),
+                        },
+                        PreviewSelectableItem {
+                            label: "snare.wav".into(),
+                            detail: "14 KB".into(),
+                            path: ctx.path.to_path_buf(),
+                            badge: Some("WAV".into()),
+                        },
+                    ],
+                    waveform: Some(WaveformPreview {
+                        peaks: vec![0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 1.0],
+                        caption: Some("Peak: -1.0 dBFS".into()),
+                    }),
+                    body_header: Some("Info".into()),
+                    body: vec![ratatui::text::Line::from("Sample ready")],
+                    action_hint: Some("Space to audition".into()),
+                    ..PreviewDocument::default()
+                })
+            }
+        }
+
+        fn assert_all_ascii(state: &mut ExplorerState, frame: Rect, label: &str) {
+            let mut buf = Buffer::empty(frame);
+            render(state, frame, &mut buf);
+            for y in 0..frame.height {
+                for x in 0..frame.width {
+                    let sym = buf[(x, y)].symbol();
+                    assert!(
+                        sym.chars().all(|c| (' '..='~').contains(&c)),
+                        "conhost ASCII mode leaked non-ASCII glyph {sym:?} at ({x},{y}) in {label}"
+                    );
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deep = dir
+            .path()
+            .join("very-deep-parent-folder/nested-subfolder/sets");
+        std::fs::create_dir_all(&deep).expect("deep");
+        for i in 0..25 {
+            std::fs::write(
+                deep.join(format!("very_long_sample_filename_number_{i:02}.wav")),
+                b"RIFF",
+            )
+            .expect("wav");
+        }
+        std::fs::write(deep.join("readme.txt"), "line 1\nline 2\n").expect("txt");
+
+        let mut reg = PreviewRegistry::with_builtins();
+        reg.register(Arc::new(RichAudioPreview));
+        let frame = Rect::new(0, 0, 120, 32);
+
+        // 1. ImportSample with all icons, scrollbar, waveform, audio Play/Stop, marks, filter, error, Help!
+        let mut cfg = ExplorerConfig::new(
+            "Import Sample",
+            "Import",
+            ExplorerMode::ImportSample,
+            deep.clone(),
+        );
+        cfg.include_os_places = false;
+        cfg.app_places = Some(Arc::new(AllIconPlaces(deep.clone())));
+        cfg.previews = Arc::new(reg);
+        cfg.unicode_symbols = false;
+        cfg.filter = EntryFilter {
+            extensions: vec!["wav".into()],
+            label: Some("Audio".into()),
+            policy: FilterPolicy::Hide,
+            locked: false,
+            ..EntryFilter::default()
+        };
+        cfg.hint = Some("Enter opens · l/→ enters · ↑↓ move · Esc closes".into());
+        let mut state = ExplorerState::open_sync(cfg);
+        assert_all_ascii(
+            &mut state,
+            frame,
+            "initial 3-pane audio + waveform + scrollbar",
+        );
+
+        // Start manual audition (`[ # Stop (Space) ]` + `> ` gutter) + mark a row (`* `) + inline error (`! `).
+        state.handle_input(key(KeyCode::Char(' ')), frame, 10);
+        state.handle_input(key(KeyCode::Char('m')), frame, 20);
+        state.set_error("Sample check error");
+        assert_all_ascii(&mut state, frame, "auditioning + marked + error bar");
+
+        // Active filter with clear button (`x `) + empty filtered state (`[ Clear Filter ]`).
+        state.handle_input(key(KeyCode::Char('/')), frame, 30);
+        for c in "zzzz-no-match".chars() {
+            state.handle_input(key(KeyCode::Char(c)), frame, 35);
+        }
+        assert_all_ascii(&mut state, frame, "active filter + empty state");
+
+        // Return to navigation, clear filter, open Help overlay.
+        state.handle_input(key(KeyCode::Esc), frame, 40);
+        state.handle_input(key(KeyCode::Esc), frame, 50);
+        state.handle_input(key(KeyCode::Char('?')), frame, 60);
+        assert_all_ascii(&mut state, frame, "Help sub-dialog");
+
+        // 2. SaveAs with ExtensionDropdown, NewFolder, and OverwriteConfirm!
+        let existing = deep.join("very_long_sample_filename_number_00.wav");
+        let mut save_cfg = ExplorerConfig::new(
+            "Save Score As",
+            "Save",
+            ExplorerMode::SaveAs {
+                default_name: existing.file_name().unwrap().to_string_lossy().into_owned(),
+                extensions: vec![
+                    ExtensionOption::new(".wav", "WAV (.wav)"),
+                    ExtensionOption::new(".strudel", "Strudel (.strudel)"),
+                ],
+                selected_extension: 0,
+                confirm_overwrite: true,
+            },
+            deep,
+        );
+        save_cfg.include_os_places = false;
+        save_cfg.unicode_symbols = false;
+        let mut save = ExplorerState::open_sync(save_cfg);
+        assert_all_ascii(&mut save, frame, "SaveAs bar");
+
+        save.handle_input(key(KeyCode::F(4)), frame, 70);
+        assert_all_ascii(&mut save, frame, "SaveAs ExtensionDropdown");
+        save.handle_input(key(KeyCode::Esc), frame, 80);
+
+        save.handle_input(key(KeyCode::F(7)), frame, 90);
+        assert_all_ascii(&mut save, frame, "SaveAs NewFolder");
+        save.handle_input(key(KeyCode::Esc), frame, 100);
+
+        save.handle_input(key(KeyCode::Enter), frame, 110);
+        assert!(matches!(
+            save.sub_dialog(),
+            SubDialog::OverwriteConfirm { .. }
+        ));
+        assert_all_ascii(&mut save, frame, "SaveAs OverwriteConfirm");
     }
 }

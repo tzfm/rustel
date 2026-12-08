@@ -110,6 +110,9 @@ pub struct PreviewContext<'a> {
     pub selected_sub_item: usize,
     /// Active explorer palette (so syntax/styled providers harmonize with the active theme).
     pub palette: ExplorerPalette,
+    /// When `false` (legacy consoles like Windows `conhost.exe`), emit pure 7-bit ASCII
+    /// separators, gutters, and hints instead of Unicode glyphs.
+    pub unicode_symbols: bool,
     /// Cooperative cancellation flag set whenever the user moves to another entry.
     pub cancelled: &'a AtomicBool,
 }

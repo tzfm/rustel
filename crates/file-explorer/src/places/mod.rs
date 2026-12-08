@@ -67,16 +67,34 @@ pub enum PlaceIcon {
 
 impl PlaceIcon {
     pub const fn glyph(self) -> &'static str {
-        match self {
-            Self::Set => "◆",
-            Self::Audio => "♪",
-            Self::Plugin => "◈",
-            Self::Recent => "◷",
-            Self::Home => "⌂",
-            Self::Folder => "▸",
-            Self::Pin => "★",
-            Self::Drive => "⛁",
-            Self::Network => "⇄",
+        self.glyph_for(true)
+    }
+
+    pub const fn glyph_for(self, unicode: bool) -> &'static str {
+        if unicode {
+            match self {
+                Self::Set => "◆",
+                Self::Audio => "♪",
+                Self::Plugin => "◈",
+                Self::Recent => "◷",
+                Self::Home => "⌂",
+                Self::Folder => "▸",
+                Self::Pin => "◎",
+                Self::Drive => "■",
+                Self::Network => "↔",
+            }
+        } else {
+            match self {
+                Self::Set => "*",
+                Self::Audio => "~",
+                Self::Plugin => "+",
+                Self::Recent => "@",
+                Self::Home => "~",
+                Self::Folder => ">",
+                Self::Pin => "*",
+                Self::Drive => "#",
+                Self::Network => "=",
+            }
         }
     }
 }

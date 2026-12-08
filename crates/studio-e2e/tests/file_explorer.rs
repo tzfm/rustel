@@ -679,3 +679,172 @@ fn mouse_wheel_scroll_30_items_ctrl_click_multiselect_and_path_tab_completion() 
     studio.settle();
     assert!(!studio.file_explorer_open());
 }
+
+#[test]
+fn keyboard_only_save_as_format_picker_filter_toggle_and_help_overlay() {
+    let mut studio = hermetic();
+    let set_dir = studio.set_directory();
+    std::fs::write(set_dir.join("notes.txt"), "plain text file\n").expect("notes.txt");
+    studio.set_score("d1 $ s \"bd cp\"\n");
+
+    // 1. Open File > Save score as… via pure keyboard (`F1` -> `f` -> `v`).
+    drop_file_menu(&mut studio);
+    studio.press(KeyCode::Char('v'), KeyModifiers::NONE);
+    studio.settle();
+    assert!(studio.file_explorer_open());
+
+    // Open Format dropdown with `F4`, choose `.tidal` via Down + Enter!
+    studio.press(KeyCode::F(4), KeyModifiers::NONE);
+    studio.settle();
+    assert!(
+        studio.screen().contains("Tidal (.tidal)"),
+        "F4 opened Save As Format dropdown:\n{}",
+        studio.screen()
+    );
+    studio.press(KeyCode::Down, KeyModifiers::NONE);
+    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    studio.settle();
+
+    // Move out of Filename to List via Esc, toggle All Files with `f`, open Help with `?`.
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.press(KeyCode::Char('f'), KeyModifiers::NONE);
+    studio.settle();
+    assert!(
+        studio.screen().contains("All Files"),
+        "`f` toggled All Files filter chip:\n{}",
+        studio.screen()
+    );
+
+    studio.press(KeyCode::Char('?'), KeyModifiers::NONE);
+    studio.settle();
+    assert!(
+        studio.screen().contains("Keyboard Shortcuts"),
+        "`?` opened Keyboard Shortcuts overlay:\n{}",
+        studio.screen()
+    );
+    // Esc closes ONLY the Help overlay, keeping the explorer open!
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.settle();
+    assert!(studio.file_explorer_open());
+
+    // Jump back to Filename via `i`, type stem `jam-tidal`, and press Enter to save as `.tidal`!
+    studio.press(KeyCode::Char('i'), KeyModifiers::NONE);
+    studio.type_text("jam-tidal");
+    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    studio.settle();
+    assert!(!studio.file_explorer_open());
+    assert!(
+        set_dir.join("jam-tidal.tidal").is_file(),
+        "saved .tidal score via 100% keyboard-only Save As workflow"
+    );
+}
+
+#[test]
+fn conhost_console_file_explorer_renders_zero_tofu_glyphs_and_works_on_legacy_keys() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let set_dir = root.join("live-set");
+    std::fs::create_dir_all(&set_dir).expect("live-set");
+    std::fs::write(
+        set_dir.join("rustel-set.json"),
+        r#"{"scenes":[{"file":"01-groove.strudel"}]}"#,
+    )
+    .expect("manifest");
+    std::fs::write(set_dir.join("01-groove.strudel"), "$: s(\"bd*4\")\n").expect("score");
+    std::fs::write(root.join("kick.wav"), wav_bytes()).expect("kick.wav");
+
+    let mut opts = HarnessOptions::new(&set_dir);
+    opts.capabilities = KeyboardCapabilities::legacy();
+    opts.terminal = rustel_studio::terminal::TerminalFeatures {
+        name: "Windows Console".to_owned(),
+        symbols: false,
+        truecolor: false,
+        fine_glyphs: false,
+        ..Default::default()
+    };
+    let mut studio = rustel_studio::app::harness::Studio::open(opts).expect("open conhost studio");
+
+    let assert_modal_pure_ascii = |studio: &mut rustel_studio::app::harness::Studio,
+                                   label: &str| {
+        let rows = studio.render();
+        let top_y = rows
+            .iter()
+            .position(|r| {
+                r.contains('+')
+                    && (r.contains("[ x ]")
+                        || r.contains("Open ")
+                        || r.contains("Import ")
+                        || r.contains("Save "))
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "{label}: conhost ASCII modal top border not found:\n{}",
+                    rows.join("\n")
+                )
+            });
+        let top_row: Vec<char> = rows[top_y].chars().collect();
+        let left_x = top_row.iter().position(|&c| c == '+').expect("left +");
+        let right_x = top_row.iter().rposition(|&c| c == '+').expect("right +");
+        let bottom_y = rows
+            .iter()
+            .rposition(|r| {
+                let chars: Vec<char> = r.chars().collect();
+                chars.get(left_x) == Some(&'+') && chars.get(right_x) == Some(&'+')
+            })
+            .expect("bottom +");
+        for (y, row) in rows.iter().enumerate().take(bottom_y + 1).skip(top_y) {
+            for (x, ch) in row.chars().enumerate().take(right_x + 1).skip(left_x) {
+                assert!(
+                    (' '..='~').contains(&ch),
+                    "{label}: conhost modal leaked non-ASCII/tofu glyph {ch:?} (U+{:04X}) at ({x},{y}):\n{}",
+                    ch as u32,
+                    rows.join("\n")
+                );
+            }
+        }
+    };
+
+    // Open File > Import sample / folder… via conhost-safe menu keys (`F1` -> `f` -> `f`)!
+    studio.press(KeyCode::F(1), KeyModifiers::NONE);
+    studio.press(KeyCode::Char('f'), KeyModifiers::NONE);
+    studio.press(KeyCode::Char('f'), KeyModifiers::NONE);
+    studio.settle();
+    assert!(studio.file_explorer_open());
+    // Navigate to `root` containing `kick.wav` and `live-set`!
+    studio.press(KeyCode::Char(':'), KeyModifiers::NONE);
+    studio.type_text(&root.display().to_string());
+    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    studio.settle();
+    assert_modal_pure_ascii(&mut studio, "conhost Import Sample + Set preview");
+
+    // Highlight `kick.wav`, verify ASCII `[ > Play (Space) ]` and start audition -> `[ # Stop (Space) ]`!
+    studio.press(KeyCode::Char('/'), KeyModifiers::NONE);
+    studio.type_text("kick");
+    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    studio.settle();
+    assert!(
+        studio.screen().contains("[ > Play (Space) ]"),
+        "conhost Play button uses ASCII `>`:\n{}",
+        studio.screen()
+    );
+    studio.press(KeyCode::Char(' '), KeyModifiers::NONE);
+    studio.settle();
+    assert!(
+        studio.screen().contains("[ # Stop (Space) ]"),
+        "conhost Stop button uses ASCII `#`:\n{}",
+        studio.screen()
+    );
+    assert_modal_pure_ascii(&mut studio, "conhost audio auditioning + waveform");
+
+    // Open Keyboard Shortcuts Help (`?`) on conhost -> 100% pure ASCII!
+    studio.press(KeyCode::Char('?'), KeyModifiers::NONE);
+    studio.settle();
+    assert_modal_pure_ascii(&mut studio, "conhost Help sub-dialog");
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+
+    // Close modal cleanly via Esc (peels standing filter first, then dismisses).
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.settle();
+    assert!(!studio.file_explorer_open());
+}

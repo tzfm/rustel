@@ -14,7 +14,130 @@ use crate::preview::builtins::format_bytes;
 use crate::state::{ExplorerFocus, ExplorerState, Pane, SubDialog, TextField};
 use crate::text_input::TextInput;
 
-const WAVE_BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+const WAVE_BLOCKS_UNICODE: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+const WAVE_BLOCKS_ASCII: [char; 8] = ['.', '_', '-', '=', '+', '#', '%', '@'];
+
+/// Exact-width chrome glyphs for modern Unicode terminals vs legacy `conhost.exe` (pure 7-bit ASCII).
+#[derive(Clone, Copy)]
+struct Glyphs {
+    unicode: bool,
+    tl: char,
+    tr: char,
+    bl: char,
+    br: char,
+    h: char,
+    v: char,
+    close_btn: &'static str,
+    nav_back: &'static str,
+    nav_fwd: &'static str,
+    nav_up: &'static str,
+    crumb_ellipsis: &'static str,
+    crumb_sep: &'static str,
+    filter_placeholder: &'static str,
+    filename_placeholder: &'static str,
+    mkdir_placeholder: &'static str,
+    search_clear: &'static str,
+    pane_focus: &'static str,
+    loading_msg: &'static str,
+    empty_go_up: &'static str,
+    empty_go_back: &'static str,
+    gutter_marked: &'static str,
+    gutter_playing: &'static str,
+    gutter_selected: &'static str,
+    scroll_thumb: char,
+    scroll_track: char,
+    audio_stop: &'static str,
+    audio_play: &'static str,
+    wave: [char; 8],
+    sub_active: &'static str,
+    ext_caret: &'static str,
+    err_icon: &'static str,
+    warn_icon: &'static str,
+    title_mark_sep: &'static str,
+    trunc_char: char,
+}
+
+impl Glyphs {
+    const fn for_unicode(unicode: bool) -> Self {
+        if unicode {
+            Self {
+                unicode: true,
+                tl: '╭',
+                tr: '╮',
+                bl: '╰',
+                br: '╯',
+                h: '─',
+                v: '│',
+                close_btn: "[ × ]",
+                nav_back: " ← ",
+                nav_fwd: " → ",
+                nav_up: " ↑ ",
+                crumb_ellipsis: "… › ",
+                crumb_sep: " › ",
+                filter_placeholder: "Filter…",
+                filename_placeholder: "filename…",
+                mkdir_placeholder: "folder name…",
+                search_clear: "× ",
+                pane_focus: "▸",
+                loading_msg: "Loading folder…",
+                empty_go_up: "[ ↑ Go Up ]",
+                empty_go_back: "[ ← Go Back ]",
+                gutter_marked: "● ",
+                gutter_playing: "▶ ",
+                gutter_selected: "▸ ",
+                scroll_thumb: '█',
+                scroll_track: '│',
+                audio_stop: "[ ■ Stop (Space) ]",
+                audio_play: "[ ▶ Play (Space) ]",
+                wave: WAVE_BLOCKS_UNICODE,
+                sub_active: "▸ ",
+                ext_caret: "▾",
+                err_icon: "✗",
+                warn_icon: "⚠",
+                title_mark_sep: "· ●",
+                trunc_char: '…',
+            }
+        } else {
+            Self {
+                unicode: false,
+                tl: '+',
+                tr: '+',
+                bl: '+',
+                br: '+',
+                h: '-',
+                v: '|',
+                close_btn: "[ x ]",
+                nav_back: " < ",
+                nav_fwd: " > ",
+                nav_up: " ^ ",
+                crumb_ellipsis: "..> ",
+                crumb_sep: " > ",
+                filter_placeholder: "Filter...",
+                filename_placeholder: "filename...",
+                mkdir_placeholder: "folder name...",
+                search_clear: "x ",
+                pane_focus: ">",
+                loading_msg: "Loading folder...",
+                empty_go_up: "[ ^ Go Up ]",
+                empty_go_back: "[ < Go Back ]",
+                gutter_marked: "* ",
+                gutter_playing: "> ",
+                gutter_selected: "> ",
+                scroll_thumb: '#',
+                scroll_track: '|',
+                audio_stop: "[ # Stop (Space) ]",
+                audio_play: "[ > Play (Space) ]",
+                wave: WAVE_BLOCKS_ASCII,
+                sub_active: "> ",
+                ext_caret: "v",
+                err_icon: "!",
+                warn_icon: "!",
+                title_mark_sep: "| *",
+                trunc_char: '~',
+            }
+        }
+    }
+}
 
 /// Render the centered File Explorer modal (including dimmed backdrop) into `buf`.
 ///
@@ -34,16 +157,17 @@ pub fn render(
     // Recompute once if scroll shifted list or sidebar rows.
     let layout = layout::compute(frame, state);
     let p = *state.palette();
+    let g = Glyphs::for_unicode(state.unicode_symbols());
 
     // 1. Dim everything outside the modal so exclusive focus is visually unmistakable.
     dim_backdrop(frame, layout.modal, &p, buf);
 
-    // 2. Paint opaque modal fill + outer active accent rounded border + title + `[ × ]`.
+    // 2. Paint opaque modal fill + outer active accent border + title + `[ ? ]` + `[ × ]`.
     fill_rect(layout.modal, Style::default().fg(p.text).bg(p.list_bg), buf);
-    draw_modal_frame(&layout, state, &p, buf);
+    draw_modal_frame(&layout, state, &p, g, buf);
 
     // 3. Top nav bar (`[←] [→] [↑]`, breadcrumbs / editable PathBar, Search, chips).
-    let mut cursor = draw_nav_bar(&layout, state, &p, buf);
+    let mut cursor = draw_nav_bar(&layout, state, &p, g, buf);
 
     // Horizontal divider below nav bar
     if layout.body.y > layout.nav_bar.y + 1 {
@@ -53,13 +177,14 @@ pub fn render(
             layout.nav_bar.width,
             p.pane_divider,
             p.list_bg,
+            g,
             buf,
         );
     }
 
     // 4. Body panes (Sidebar | List | Preview) with vertical dividers.
     if let Some(sb) = layout.sidebar {
-        draw_sidebar(&layout, sb, state, &p, buf);
+        draw_sidebar(&layout, sb, state, &p, g, buf);
         if sb.x + sb.width < layout.list_pane.x {
             let div_x = sb.x + sb.width;
             let focused = matches!(
@@ -76,13 +201,14 @@ pub fn render(
                     p.pane_divider
                 },
                 p.list_bg,
+                g,
                 buf,
             );
         }
     }
 
     if layout.list_pane.width > 0 && layout.list_pane.height > 0 {
-        draw_file_list(&layout, state, &p, buf);
+        draw_file_list(&layout, state, &p, g, buf);
     }
 
     if let Some(pp) = layout.preview_pane {
@@ -102,10 +228,11 @@ pub fn render(
                     p.pane_divider
                 },
                 p.list_bg,
+                g,
                 buf,
             );
         }
-        draw_preview_pane(&layout, pp, state, &p, buf);
+        draw_preview_pane(&layout, pp, state, &p, g, buf);
     }
 
     // 5. Optional inline error bar.
@@ -116,7 +243,7 @@ pub fn render(
         put_str(
             ab.x + 1,
             ab.y,
-            &format!("✗ {err}"),
+            &format!("{} {err}", g.err_icon),
             ab.width.saturating_sub(2),
             Style::default()
                 .fg(p.error_fg)
@@ -128,7 +255,7 @@ pub fn render(
 
     // 6. Optional Save As bar.
     if let Some(sb) = layout.save_bar
-        && let Some(c) = draw_save_bar(&layout, sb, state, &p, buf)
+        && let Some(c) = draw_save_bar(&layout, sb, state, &p, g, buf)
     {
         cursor = Some(c);
     }
@@ -147,6 +274,7 @@ pub fn render(
             layout.footer.width,
             p.pane_divider,
             p.list_bg,
+            g,
             buf,
         );
     }
@@ -154,8 +282,8 @@ pub fn render(
     // 7. Footer status + dynamic target-named CTA buttons.
     draw_footer(&layout, state, &p, buf);
 
-    // 8. Inline modal overlays (Extension dropdown, Overwrite Confirm, New Folder).
-    if let Some(c) = draw_sub_dialogs(&layout, state, &p, buf) {
+    // 8. Inline modal overlays (Help, Extension dropdown, Overwrite Confirm, New Folder).
+    if let Some(c) = draw_sub_dialogs(&layout, state, &p, g, buf) {
         cursor = Some(c);
     }
 
@@ -212,6 +340,7 @@ fn draw_modal_frame(
     layout: &ExplorerLayout,
     state: &ExplorerState,
     p: &ExplorerPalette,
+    g: Glyphs,
     buf: &mut Buffer,
 ) {
     let m = layout.modal;
@@ -222,30 +351,40 @@ fn draw_modal_frame(
     let right = m.x + m.width - 1;
     let bottom = m.y + m.height - 1;
 
-    set_char(m.x, m.y, '╭', border_style, buf);
-    set_char(right, m.y, '╮', border_style, buf);
-    set_char(m.x, bottom, '╰', border_style, buf);
-    set_char(right, bottom, '╯', border_style, buf);
+    set_char(m.x, m.y, g.tl, border_style, buf);
+    set_char(right, m.y, g.tr, border_style, buf);
+    set_char(m.x, bottom, g.bl, border_style, buf);
+    set_char(right, bottom, g.br, border_style, buf);
 
     for x in (m.x + 1)..right {
-        set_char(x, m.y, '─', border_style, buf);
-        set_char(x, bottom, '─', border_style, buf);
+        set_char(x, m.y, g.h, border_style, buf);
+        set_char(x, bottom, g.h, border_style, buf);
     }
     for y in (m.y + 1)..bottom {
-        set_char(m.x, y, '│', border_style, buf);
-        set_char(right, y, '│', border_style, buf);
+        set_char(m.x, y, g.v, border_style, buf);
+        set_char(right, y, g.v, border_style, buf);
     }
+
+    let has_help = layout
+        .hits
+        .iter()
+        .any(|h| h.target == HitTarget::HelpButton);
+    let title_reserve = if has_help { 16 } else { 10 };
 
     // Bold title on top border
     let mut title = format!(" {} ", state.title());
     if state.marked_count() > 0 {
-        title.push_str(&format!("· ● {} selected ", state.marked_count()));
+        title.push_str(&format!(
+            "{} {} selected ",
+            g.title_mark_sep,
+            state.marked_count()
+        ));
     }
     put_str(
         m.x + 2,
         m.y,
         &title,
-        m.width.saturating_sub(10),
+        m.width.saturating_sub(title_reserve),
         Style::default()
             .fg(p.modal_title)
             .bg(p.list_bg)
@@ -253,7 +392,32 @@ fn draw_modal_frame(
         buf,
     );
 
-    // Top-right clickable `[ × ]` close button
+    // Top-right clickable `[ ? ]` keyboard shortcuts button
+    if let Some(region) = layout
+        .hits
+        .iter()
+        .find(|h| h.target == HitTarget::HelpButton)
+    {
+        let hovered = state.hovered() == Some(HitTarget::HelpButton);
+        let style = if hovered {
+            Style::default()
+                .fg(p.toolbar_btn_hover_fg)
+                .bg(p.toolbar_btn_hover_bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(p.toolbar_btn_fg).bg(p.toolbar_btn_bg)
+        };
+        put_str(
+            region.rect.x,
+            region.rect.y,
+            "[ ? ]",
+            region.rect.width,
+            style,
+            buf,
+        );
+    }
+
+    // Top-right clickable `[ × ]` / `[ x ]` close button
     if let Some(region) = layout
         .hits
         .iter()
@@ -271,7 +435,7 @@ fn draw_modal_frame(
         put_str(
             region.rect.x,
             region.rect.y,
-            "[ × ]",
+            g.close_btn,
             region.rect.width,
             style,
             buf,
@@ -283,6 +447,7 @@ fn draw_nav_bar(
     layout: &ExplorerLayout,
     state: &mut ExplorerState,
     p: &ExplorerPalette,
+    g: Glyphs,
     buf: &mut Buffer,
 ) -> Option<(u16, u16)> {
     fill_rect(
@@ -291,11 +456,11 @@ fn draw_nav_bar(
         buf,
     );
 
-    // `[←]` `[→]` `[↑]` buttons
+    // `[←]` `[→]` `[↑]` (or `[<]` `[>]` `[^]` on conhost) buttons
     for (target, label, enabled) in [
-        (HitTarget::NavBack, " ← ", state.can_go_back()),
-        (HitTarget::NavForward, " → ", state.can_go_forward()),
-        (HitTarget::NavUp, " ↑ ", state.can_go_up()),
+        (HitTarget::NavBack, g.nav_back, state.can_go_back()),
+        (HitTarget::NavForward, g.nav_fwd, state.can_go_forward()),
+        (HitTarget::NavUp, g.nav_up, state.can_go_up()),
     ] {
         if let Some(h) = layout.hits.iter().find(|h| h.target == target) {
             let hovered = enabled && state.hovered() == Some(target);
@@ -339,7 +504,7 @@ fn draw_nav_bar(
                 put_str(
                     pb.x,
                     pb.y,
-                    "… › ",
+                    g.crumb_ellipsis,
                     4,
                     Style::default().fg(p.breadcrumb_sep).bg(p.side_bg),
                     buf,
@@ -350,7 +515,7 @@ fn draw_nav_bar(
                     put_str(
                         part.rect.x - 3,
                         part.rect.y,
-                        " › ",
+                        g.crumb_sep,
                         3,
                         Style::default().fg(p.breadcrumb_sep).bg(p.side_bg),
                         buf,
@@ -414,7 +579,7 @@ fn draw_nav_bar(
             state.filter_input_mut(),
             field_r,
             focused,
-            "Filter…",
+            g.filter_placeholder,
             p,
             buf,
         );
@@ -431,7 +596,7 @@ fn draw_nav_bar(
             } else {
                 Style::default().fg(p.input_placeholder).bg(p.input_bg)
             };
-            put_str(sb.x + sb.width - 2, sb.y, "× ", 2, style, buf);
+            put_str(sb.x + sb.width - 2, sb.y, g.search_clear, 2, style, buf);
         }
     }
 
@@ -477,11 +642,12 @@ fn draw_sidebar(
     rect: Rect,
     state: &ExplorerState,
     p: &ExplorerPalette,
+    g: Glyphs,
     buf: &mut Buffer,
 ) {
     fill_rect(rect, Style::default().fg(p.side_text).bg(p.side_bg), buf);
     let focused = state.focus() == ExplorerFocus::Navigation(Pane::Sidebar);
-    draw_pane_header(rect.x, rect.y, rect.width, "PLACES", focused, p, buf);
+    draw_pane_header(rect.x, rect.y, rect.width, "PLACES", focused, p, g, buf);
 
     let rows = state.sidebar_visual_rows();
     let list_h = rect.height.saturating_sub(1) as usize;
@@ -545,7 +711,7 @@ fn draw_sidebar(
                 put_str(
                     rect.x + 1,
                     y,
-                    place.icon.glyph(),
+                    place.icon.glyph_for(g.unicode),
                     2,
                     Style::default().fg(p.modal_border).bg(row_bg),
                     buf,
@@ -577,6 +743,7 @@ fn draw_file_list(
     layout: &ExplorerLayout,
     state: &ExplorerState,
     p: &ExplorerPalette,
+    g: Glyphs,
     buf: &mut Buffer,
 ) {
     let focused = state.focus() == ExplorerFocus::Navigation(Pane::List);
@@ -601,7 +768,11 @@ fn draw_file_list(
         let hovered = state.hovered() == Some(h.target);
         let active = state.sort().column == col;
         let label = if active {
-            format!(" {} {}", col.label(), state.sort().direction.arrow())
+            format!(
+                " {} {}",
+                col.label(),
+                state.sort().direction.arrow_for(g.unicode)
+            )
         } else {
             format!(" {}", col.label())
         };
@@ -630,7 +801,7 @@ fn draw_file_list(
     let lr = layout.list_rows;
     if state.visible_row_count() == 0 {
         let msg = if state.dir_loading() {
-            "Loading folder…".to_owned()
+            g.loading_msg.to_owned()
         } else if let Some(err) = state.dir_error() {
             format!("Cannot open folder: {err}")
         } else if !state.filter_query().is_empty() {
@@ -661,8 +832,8 @@ fn draw_file_list(
             let label = match h.target {
                 HitTarget::EmptyClearFilter => "[ Clear Filter ]",
                 HitTarget::EmptyShowAll => "[ Show All Files ]",
-                HitTarget::EmptyGoUp => "[ ↑ Go Up ]",
-                HitTarget::EmptyGoBack => "[ ← Go Back ]",
+                HitTarget::EmptyGoUp => g.empty_go_up,
+                HitTarget::EmptyGoBack => g.empty_go_back,
                 _ => continue,
             };
             let hovered = state.hovered() == Some(h.target);
@@ -729,7 +900,7 @@ fn draw_file_list(
         // Gutter (2 cols): cursor/mark/audition indicator
         let (gutter, gutter_fg) = if is_marked {
             (
-                "● ",
+                g.gutter_marked,
                 if is_selected && focused {
                     p.marked_glyph_on_selected
                 } else {
@@ -737,10 +908,10 @@ fn draw_file_list(
                 },
             )
         } else if is_auditioning {
-            ("▶ ", p.preview_active_glyph)
+            (g.gutter_playing, p.preview_active_glyph)
         } else if is_selected {
             (
-                "▸ ",
+                g.gutter_selected,
                 if focused {
                     p.selected_fg
                 } else {
@@ -828,6 +999,7 @@ fn draw_file_list(
                 .fg(hl_fg)
                 .bg(row_bg)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            g.trunc_char,
             buf,
         );
 
@@ -874,7 +1046,11 @@ fn draw_file_list(
         let thumb_y = (state.list_scroll().min(max_scroll) * max_thumb_y) / max_scroll;
         for row in 0..sb.height as usize {
             let is_thumb = row >= thumb_y && row < thumb_y + thumb_h;
-            let ch = if is_thumb { '█' } else { '│' };
+            let ch = if is_thumb {
+                g.scroll_thumb
+            } else {
+                g.scroll_track
+            };
             let fg = if is_thumb {
                 p.focused_divider
             } else {
@@ -896,11 +1072,12 @@ fn draw_preview_pane(
     pp: Rect,
     state: &ExplorerState,
     p: &ExplorerPalette,
+    g: Glyphs,
     buf: &mut Buffer,
 ) {
     fill_rect(pp, Style::default().fg(p.side_text).bg(p.side_bg), buf);
     let focused = state.focus() == ExplorerFocus::Navigation(Pane::Preview);
-    draw_pane_header(pp.x, pp.y, pp.width, "PREVIEW", focused, p, buf);
+    draw_pane_header(pp.x, pp.y, pp.width, "PREVIEW", focused, p, g, buf);
 
     let doc = state.preview_doc();
     let mut y = pp.y + 1;
@@ -977,11 +1154,7 @@ fn draw_preview_pane(
     {
         let playing = state.auditioning_path() == Some(action.path.as_path());
         let hovered = state.hovered() == Some(HitTarget::PreviewAudioToggle);
-        let label = if playing {
-            "[ ■ Stop (Space) ]"
-        } else {
-            "[ ▶ Play (Space) ]"
-        };
+        let label = if playing { g.audio_stop } else { g.audio_play };
         let style = if playing {
             Style::default()
                 .fg(p.preview_active_glyph)
@@ -1002,7 +1175,7 @@ fn draw_preview_pane(
         y = btn.y + 1;
     }
 
-    // Optional ASCII waveform strip
+    // Optional waveform strip (Unicode block ramp or pure ASCII ramp on conhost)
     if let Some(wf) = &doc.waveform
         && y + 2 <= end_y
     {
@@ -1026,7 +1199,7 @@ fn draw_preview_pane(
                 set_char(
                     pp.x + 1 + col as u16,
                     y,
-                    WAVE_BLOCKS[level],
+                    g.wave[level],
                     Style::default().fg(fg).bg(p.side_bg),
                     buf,
                 );
@@ -1083,7 +1256,7 @@ fn draw_preview_pane(
                 Style::default().fg(fg).bg(bg),
                 buf,
             );
-            let prefix = if active { "▸ " } else { "  " };
+            let prefix = if active { g.sub_active } else { "  " };
             let line = if item.detail.is_empty() {
                 format!("{prefix}{}", item.label)
             } else {
@@ -1100,7 +1273,7 @@ fn draw_preview_pane(
         }
         let div_y = items_r.y + items_r.height;
         if div_y < end_y {
-            draw_hline(pp.x, div_y, pp.width, p.pane_divider, p.side_bg, buf);
+            draw_hline(pp.x, div_y, pp.width, p.pane_divider, p.side_bg, g, buf);
         }
     }
 
@@ -1176,6 +1349,7 @@ fn draw_save_bar(
     sb: Rect,
     state: &mut ExplorerState,
     p: &ExplorerPalette,
+    g: Glyphs,
     buf: &mut Buffer,
 ) -> Option<(u16, u16)> {
     fill_rect(sb, Style::default().fg(p.side_text).bg(p.side_bg), buf);
@@ -1199,7 +1373,7 @@ fn draw_save_bar(
             state.filename_input_mut(),
             inp,
             focused,
-            "filename…",
+            g.filename_placeholder,
             p,
             buf,
         );
@@ -1222,7 +1396,7 @@ fn draw_save_bar(
         put_str(
             ext_r.x,
             ext_r.y,
-            &format!("[ {} ▾ ]", ext.ext),
+            &format!("[ {} {} ]", ext.ext, g.ext_caret),
             ext_r.width,
             style,
             buf,
@@ -1345,13 +1519,148 @@ fn draw_sub_dialogs(
     layout: &ExplorerLayout,
     state: &mut ExplorerState,
     p: &ExplorerPalette,
+    g: Glyphs,
     buf: &mut Buffer,
 ) -> Option<(u16, u16)> {
     match state.sub_dialog().clone() {
         SubDialog::None => None,
+        SubDialog::Help => {
+            let r = layout.sub_dialog_rect?;
+            draw_box(r, " Keyboard Shortcuts ", p.modal_border, p.list_bg, g, buf);
+            let rows: &[(&str, &str)] = if g.unicode {
+                &[
+                    (
+                        "↑↓ / j k",
+                        "Move cursor · PgUp/PgDn / Ctrl+D/U page · gg/G ends",
+                    ),
+                    ("Enter", "Open file/Set or enter folder"),
+                    ("l / →", "Always browse inside folder (even Sets)"),
+                    ("h / ← / Bksp", "Go to parent folder"),
+                    (
+                        "H / L / Alt+←→",
+                        "History Back / Forward (also Mouse side buttons)",
+                    ),
+                    (
+                        "Tab / Ctrl+W",
+                        "Switch pane (Places / Files / Preview / Filename)",
+                    ),
+                    ("1..9 / ~", "Jump to sidebar place 1..9 or Home"),
+                    ("/ / Ctrl+F", "Live fuzzy filter (Esc clears)"),
+                    (": / Ctrl+L", "Edit Path Bar with Tab completion"),
+                    (
+                        "f / . / s / S",
+                        "All Files toggle · dotfiles · cycle / reverse sort",
+                    ),
+                    ("b / p", "Toggle Places sidebar / Preview pane"),
+                    (
+                        "Space / [ ]",
+                        "Manual audio preview · step Set scenes / samples",
+                    ),
+                    (
+                        "o / O / m / v",
+                        "Confirm item / folder · mark / visual range",
+                    ),
+                    (
+                        "Save As",
+                        "i/a edit name · F4/Ctrl+E/e format · Ctrl+N/F7 dir",
+                    ),
+                ]
+            } else {
+                &[
+                    (
+                        "Up/Dn / j k",
+                        "Move cursor | PgUp/PgDn / Ctrl+D/U | gg/G ends",
+                    ),
+                    ("Enter", "Open file/Set or enter folder"),
+                    ("l / Right", "Always browse inside folder (even Sets)"),
+                    ("h / Left / Bksp", "Go to parent folder"),
+                    (
+                        "H / L / Alt+<>",
+                        "History Back / Forward (also Mouse side buttons)",
+                    ),
+                    (
+                        "Tab / Ctrl+W",
+                        "Switch pane (Places / Files / Preview / Filename)",
+                    ),
+                    ("1..9 / ~", "Jump to sidebar place 1..9 or Home"),
+                    ("/ / Ctrl+F", "Live fuzzy filter (Esc clears)"),
+                    (": / Ctrl+L", "Edit Path Bar with Tab completion"),
+                    (
+                        "f / . / s / S",
+                        "All Files toggle | dotfiles | cycle / reverse sort",
+                    ),
+                    ("b / p", "Toggle Places sidebar / Preview pane"),
+                    (
+                        "Space / [ ]",
+                        "Manual audio preview | step Set scenes / samples",
+                    ),
+                    (
+                        "o / O / m / v",
+                        "Confirm item / folder | mark / visual range",
+                    ),
+                    (
+                        "Save As",
+                        "i/a edit name | F4/Ctrl+E/e format | Ctrl+N/F7 dir",
+                    ),
+                ]
+            };
+            let max_rows = r.height.saturating_sub(4) as usize;
+            let key_w = 16u16.min(r.width.saturating_sub(8));
+            let desc_w = r.width.saturating_sub(key_w + 5);
+            for (idx, (k, desc)) in rows.iter().take(max_rows).enumerate() {
+                let y = r.y + 1 + idx as u16;
+                put_str(
+                    r.x + 2,
+                    y,
+                    k,
+                    key_w,
+                    Style::default()
+                        .fg(p.modal_title)
+                        .bg(p.list_bg)
+                        .add_modifier(Modifier::BOLD),
+                    buf,
+                );
+                put_str(
+                    r.x + 3 + key_w,
+                    y,
+                    desc,
+                    desc_w,
+                    Style::default().fg(p.text).bg(p.list_bg),
+                    buf,
+                );
+            }
+            if r.height >= 4 {
+                put_str(
+                    r.x + 2,
+                    r.y + r.height.saturating_sub(2),
+                    "Esc or ? to close",
+                    r.width.saturating_sub(14),
+                    Style::default().fg(p.muted).bg(p.list_bg),
+                    buf,
+                );
+            }
+            for h in &layout.overlay_hits {
+                if h.target == HitTarget::HelpClose {
+                    let hovered = state.hovered() == Some(HitTarget::HelpClose);
+                    let style = if hovered {
+                        Style::default()
+                            .fg(p.cta_fg)
+                            .bg(p.cta_bg)
+                            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                    } else {
+                        Style::default()
+                            .fg(p.cta_fg)
+                            .bg(p.cta_bg)
+                            .add_modifier(Modifier::BOLD)
+                    };
+                    put_str(h.rect.x, h.rect.y, "[ Close ]", h.rect.width, style, buf);
+                }
+            }
+            None
+        }
         SubDialog::ExtensionDropdown => {
             let drop = layout.ext_dropdown_rect?;
-            draw_box(drop, " Format ", p.modal_border, p.list_bg, buf);
+            draw_box(drop, " Format ", p.modal_border, p.list_bg, g, buf);
             for h in &layout.overlay_hits {
                 let HitTarget::SaveExtensionOption(idx) = h.target else {
                     continue;
@@ -1385,7 +1694,7 @@ fn draw_sub_dialogs(
             focus_replace,
         } => {
             let r = layout.sub_dialog_rect?;
-            draw_box(r, " Confirm Overwrite ", p.warn_fg, p.warn_bg, buf);
+            draw_box(r, " Confirm Overwrite ", p.warn_fg, p.warn_bg, g, buf);
             let name = target
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1393,7 +1702,7 @@ fn draw_sub_dialogs(
             put_str(
                 r.x + 2,
                 r.y + 2,
-                &format!("⚠ \"{name}\" already exists. Replace it?"),
+                &format!("{} \"{name}\" already exists. Replace it?", g.warn_icon),
                 r.width.saturating_sub(4),
                 Style::default()
                     .fg(p.warn_fg)
@@ -1434,12 +1743,18 @@ fn draw_sub_dialogs(
         }
         SubDialog::NewFolder => {
             let r = layout.sub_dialog_rect?;
-            draw_box(r, " New Folder ", p.modal_border, p.list_bg, buf);
+            draw_box(r, " New Folder ", p.modal_border, p.list_bg, g, buf);
             let inp = Rect::new(r.x + 2, r.y + 2, r.width.saturating_sub(4), 1);
             fill_rect(inp, Style::default().fg(p.input_text).bg(p.input_bg), buf);
             let hovered = state.hovered();
-            let cursor =
-                draw_text_input(state.mkdir_input_mut(), inp, true, "folder name…", p, buf);
+            let cursor = draw_text_input(
+                state.mkdir_input_mut(),
+                inp,
+                true,
+                g.mkdir_placeholder,
+                p,
+                buf,
+            );
             for h in &layout.overlay_hits {
                 match h.target {
                     HitTarget::NewFolderCancel => {
@@ -1475,6 +1790,7 @@ fn draw_sub_dialogs(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_pane_header(
     x: u16,
     y: u16,
@@ -1482,13 +1798,14 @@ fn draw_pane_header(
     title: &str,
     focused: bool,
     p: &ExplorerPalette,
+    g: Glyphs,
     buf: &mut Buffer,
 ) {
     let (bg, fg, label, mods) = if focused {
         (
             p.focused_header_bg,
             p.focused_header_fg,
-            format!(" ▸ {title}"),
+            format!(" {} {title}", g.pane_focus),
             Modifier::BOLD,
         )
     } else {
@@ -1589,6 +1906,7 @@ fn draw_highlighted_name(
     match_positions: &[usize],
     base_style: Style,
     hl_style: Style,
+    trunc_char: char,
     buf: &mut Buffer,
 ) {
     if max_w == 0 {
@@ -1602,7 +1920,7 @@ fn draw_highlighted_name(
         let w = s.width().max(1) as u16;
         if cx + w > end {
             if end > x {
-                set_char(end - 1, y, '…', base_style, buf);
+                set_char(end - 1, y, trunc_char, base_style, buf);
             }
             break;
         }
@@ -1616,7 +1934,7 @@ fn draw_highlighted_name(
     }
 }
 
-fn draw_box(r: Rect, title: &str, border_fg: Color, bg: Color, buf: &mut Buffer) {
+fn draw_box(r: Rect, title: &str, border_fg: Color, bg: Color, g: Glyphs, buf: &mut Buffer) {
     if r.width < 2 || r.height < 2 {
         return;
     }
@@ -1624,17 +1942,17 @@ fn draw_box(r: Rect, title: &str, border_fg: Color, bg: Color, buf: &mut Buffer)
     let st = Style::default().fg(border_fg).bg(bg);
     let right = r.x + r.width - 1;
     let bottom = r.y + r.height - 1;
-    set_char(r.x, r.y, '╭', st, buf);
-    set_char(right, r.y, '╮', st, buf);
-    set_char(r.x, bottom, '╰', st, buf);
-    set_char(right, bottom, '╯', st, buf);
+    set_char(r.x, r.y, g.tl, st, buf);
+    set_char(right, r.y, g.tr, st, buf);
+    set_char(r.x, bottom, g.bl, st, buf);
+    set_char(right, bottom, g.br, st, buf);
     for x in (r.x + 1)..right {
-        set_char(x, r.y, '─', st, buf);
-        set_char(x, bottom, '─', st, buf);
+        set_char(x, r.y, g.h, st, buf);
+        set_char(x, bottom, g.h, st, buf);
     }
     for y in (r.y + 1)..bottom {
-        set_char(r.x, y, '│', st, buf);
-        set_char(right, y, '│', st, buf);
+        set_char(r.x, y, g.v, st, buf);
+        set_char(right, y, g.v, st, buf);
     }
     put_str(
         r.x + 2,
@@ -1657,17 +1975,17 @@ fn fill_rect(r: Rect, style: Style, buf: &mut Buffer) {
     }
 }
 
-fn draw_hline(x: u16, y: u16, width: u16, fg: Color, bg: Color, buf: &mut Buffer) {
+fn draw_hline(x: u16, y: u16, width: u16, fg: Color, bg: Color, g: Glyphs, buf: &mut Buffer) {
     let st = Style::default().fg(fg).bg(bg);
     for col in x..x + width {
-        set_char(col, y, '─', st, buf);
+        set_char(col, y, g.h, st, buf);
     }
 }
 
-fn draw_vline(x: u16, y: u16, height: u16, fg: Color, bg: Color, buf: &mut Buffer) {
+fn draw_vline(x: u16, y: u16, height: u16, fg: Color, bg: Color, g: Glyphs, buf: &mut Buffer) {
     let st = Style::default().fg(fg).bg(bg);
     for row in y..y + height {
-        set_char(x, row, '│', st, buf);
+        set_char(x, row, g.v, st, buf);
     }
 }
 
