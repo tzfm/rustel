@@ -181,15 +181,6 @@ fn dispatch_builtin(app: &mut App, key: KeyEvent) -> Result<bool, RuntimeError> 
         app.scenes.current_mut().editor.vim_cancel_pending();
         handled = true;
     }
-    // `:w` and `:wq` are the studio's to do: the editor only reads them.
-    match app.scenes.current_mut().editor.take_vim_request() {
-        Some(crate::editor::VimRequest::Write) => app.save_scene(),
-        Some(crate::editor::VimRequest::WriteClose) => {
-            app.save_scene();
-            app.close_scene();
-        }
-        None => {}
-    }
     if !handled && let Some(command) = app.editor().vim_insert_command(key) {
         // Typing lets a clicked slider go, as it does outside Vim.
         if edits_document(&command) {
@@ -216,6 +207,16 @@ fn dispatch_builtin(app: &mut App, key: KeyEvent) -> Result<bool, RuntimeError> 
         app.after_document_change(before, true);
         app.warp_caret_over_sliders(previous_caret);
         app.dirty_frame = true;
+    }
+    // `:w` and `:wq` are the studio's to do: the editor only reads them.
+    // They run last, because `:wq` takes the editor away.
+    match app.scenes.current_mut().editor.take_vim_request() {
+        Some(crate::editor::VimRequest::Write) => app.save_scene(),
+        Some(crate::editor::VimRequest::WriteClose) => {
+            app.save_scene();
+            app.close_scene();
+        }
+        None => {}
     }
     Ok(handled)
 }
@@ -498,6 +499,28 @@ y
         app.ui_settings.vim_clipboard = false;
         typed(&mut app, "p");
         assert_eq!(app.editor().source(), "x\nx\nx\ny\n");
+    }
+
+    /// An empty change and `:wq` keep the last yank for the next put, in
+    /// the register and in the shared clipboard.
+    #[test]
+    fn a_yank_outlives_an_empty_change_and_colon_wq() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut app = vim_app(directory.path(), "y\n", "");
+        app.ui_settings.vim_clipboard = true;
+        app.new_scene(false);
+        app.scenes.current_mut().editor = Editor::new("x\n\n").expect("editor");
+        app.sync_editor_keybindings();
+
+        typed(&mut app, "yyjC");
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        typed(&mut app, ":wq");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.editor().source(), "y\n", "the first scene is back");
+        assert_eq!(app.clipboard.get_text().expect("clipboard"), "x\n");
+
+        typed(&mut app, "p");
+        assert_eq!(app.editor().source(), "y\nx\n");
     }
 
     #[test]

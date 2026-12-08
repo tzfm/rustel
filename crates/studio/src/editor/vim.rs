@@ -326,6 +326,10 @@ impl Editor {
 
     /// A yank, delete or put fills the register.
     fn vim_fill_register(&mut self, text: String, linewise: bool) {
+        // As in Vim, an empty change or delete keeps the last yank.
+        if text.is_empty() {
+            return;
+        }
         self.vim.register = text;
         self.vim.linewise_register = linewise;
         self.vim.register_writes = self.vim.register_writes.wrapping_add(1);
