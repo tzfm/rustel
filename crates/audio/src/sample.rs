@@ -23,9 +23,10 @@ pub const MAX_SAMPLE_PCM_BYTES: usize = 1024 * 1024 * 1024;
 
 /// The most one sound may hold before anybody has said otherwise.
 ///
-/// 48 kHz float stereo is 384 kB a second, so this is about eleven
-/// minutes of it, or twenty-three of sixteen-bit stereo. It was 64 MiB,
-/// which refused an ordinary four-minute take the browser plays.
+/// A sound is held as 32-bit float, 384 kB a second at 48 kHz stereo,
+/// so this is about eleven minutes of stereo whatever the file's bit
+/// depth. It was 64 MiB, which refused an ordinary four-minute take the
+/// browser plays.
 pub const DEFAULT_SAMPLE_PCM_BYTES: usize = 256 * 1024 * 1024;
 
 /// The floor the ceiling may be set to: below this the bundled sounds
