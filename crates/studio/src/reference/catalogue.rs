@@ -87,9 +87,10 @@ impl Entry {
 
     /// The signature line: `lpf(frequency)` plus its other names.
     pub fn signature(&self) -> String {
-        // Snippets and vocabulary words (sounds, scales, chords, values) are
-        // not calls: their name is their heading.
-        if self.snippet.is_some() || self.is_vocabulary() {
+        // Snippets, vocabulary words (sounds, scales, chords, values) and
+        // global values such as `silence` are not calls: their name is their
+        // heading.
+        if !self.inserts_as_call() {
             return self.name.clone();
         }
         let params = self

@@ -1753,7 +1753,7 @@ mod tests {
     #[test]
     fn lsp_chords_with_root_kabelsalat_k_and_vocabulary_signatures() {
         let reference = Reference::load_all();
-        for name in ["major", "^7", "sawtooth"] {
+        for name in ["major", "^7", "sawtooth", "silence", "cosine2"] {
             let entry = reference
                 .entries()
                 .iter()
