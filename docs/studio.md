@@ -223,6 +223,11 @@ it. Press 1 to 9 to open the score that holds that number on the strip. Space
 folds a section. Esc returns to the editor. Use `+` and `-` to change the
 panel size.
 
+Ctrl+W closes the selected score's tab, which need not be the one in the
+editor. It saves the edits first, as Ctrl+W in the editor does, and the row
+stays selected. A score that is not open says so. The panel follows the
+close-scene key when you rebind it.
+
 The panel's foot shows the selected row's details under its own rule: the
 name, its language, its strip number and open state, the `@` fields its
 leading comments carry, and when it was last saved. The block follows the selection with no
@@ -660,6 +665,11 @@ plugin of a known kind shows only for its own call. The object lists the
 parameter keys of the plugin, each with its title and default, when the plugin
 has loaded.
 The string of `preset` lists the preset files of the plugin.
+In Mondo and Tidal the same lists follow the words of the call: the word
+after `vst` or `vsti` lists the names, a key place lists the keys, and the
+word after `preset` lists the presets. A picked name or preset goes in
+quotes, and a picked key takes its default value, as `depth 0.5` in Mondo
+and `"depth" 0.5` in Tidal.
 Type to search the plugins by name. In the view of a half, the search finds
 its rows: parameters by name, title or group, presets by name. Enter on a
 plugin writes

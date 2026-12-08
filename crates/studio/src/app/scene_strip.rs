@@ -447,13 +447,55 @@ impl App {
         if self.scenes.current().is_replay() {
             return self.close_replay();
         }
+        self.close_score(self.scenes.current().id, None);
+    }
+
+    /// The close-scene chord: over the set panel it closes the selected
+    /// score, elsewhere the current scene.
+    pub(super) fn close_scene_here(&mut self) {
+        if self.focus == Focus::Panel(PanelKind::Set) && self.set_prompt.is_none() {
+            self.close_selected_set_file();
+        } else {
+            self.close_scene();
+        }
+    }
+
+    /// Ctrl+W over the set panel: close the selected score's tab, which
+    /// need not be the one on screen. The row stays selected, now closed.
+    pub(super) fn close_selected_set_file(&mut self) {
+        let Some(panel) = self.set_panel.as_mut() else {
+            return;
+        };
+        // Any other key calls a pending delete off, and so does this one.
+        panel.deleting = None;
+        let selected = panel
+            .selected_file()
+            .map(|file| (file.name.clone(), file.path.clone(), file.open));
+        match selected {
+            Some((_, path, Some(id))) => self.close_score(id, Some(path)),
+            Some((name, _, None)) => {
+                self.status = format!("{name:?} is not open");
+                self.dirty_frame = true;
+            }
+            None => {
+                self.status = "select a score to close its tab".into();
+                self.dirty_frame = true;
+            }
+        }
+    }
+
+    /// Close a score's tab, the current one or another. `keep` is the set
+    /// panel row to select afterwards; `None` selects the current scene's.
+    fn close_score(&mut self, id: SceneId, keep: Option<PathBuf>) {
         // A dirty scene is written before it closes, and the file stays in
         // the folder. A scene that cannot be written stays open: its text is
         // nowhere else, and the save error says why.
-        let scene = self.scenes.current();
+        let Some(scene) = self.scenes.get(id) else {
+            return;
+        };
         let path = scene.path.clone();
         if scene.dirty {
-            let (id, source) = (scene.id, Arc::<str>::from(scene.editor.source()));
+            let source = Arc::<str>::from(scene.editor.source());
             self.write_scene(id, source);
             self.wait_for_saves();
             if let Some(scene) = self.scenes.get(id).filter(|scene| scene.unsaved()) {
@@ -469,16 +511,21 @@ impl App {
         self.note_own_write(&path);
         if self.scenes.score_count() == 1 {
             // Keep a score available while closing the old one normally.
-            let current = self.scenes.current_index();
-            let language = self.scenes.current().language();
+            let current = self.scenes.current().id;
+            let language = self.scenes.get(id).map_or_else(
+                || self.scenes.current().language(),
+                |scene| scene.language(),
+            );
             if let Err(error) = self.scenes.create("", language) {
                 self.set_error(ErrorOwner::Interface, error.to_string());
                 self.dirty_frame = true;
                 return;
             }
-            self.scenes.select(current);
+            if let Some(index) = self.scenes.index_of(current) {
+                self.scenes.select(index);
+            }
         }
-        match self.scenes.close_current() {
+        match self.scenes.close(id) {
             Ok(closed) => {
                 self.forget_scene(closed.id);
                 self.reconcile_panes();
@@ -496,7 +543,7 @@ impl App {
                     closed.name(),
                     self.keybinds.hint(BindAction::SetPanel)
                 );
-                self.refresh_set_panel(None);
+                self.refresh_set_panel(keep);
             }
             Err(error) => self.set_error(ErrorOwner::Interface, error.to_string()),
         }

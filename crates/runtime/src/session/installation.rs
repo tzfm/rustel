@@ -1435,11 +1435,14 @@ mod tests {
         // commit directly so the failure occurs after the cut is decided.
         let pattern = rustel_core::pure(rustel_core::Value::F64(1.0)).fmap_js(usize::MAX);
         let failed = session.commit_evaluated_score(
-            EvaluatedScore::Native(pattern, Language::Mini),
+            EvaluatedScore::Native {
+                pattern,
+                language: Language::Mini,
+                settings: None,
+            },
             "",
             2.9,
             false,
-            None,
             Duration::ZERO,
         );
         let error = failed.expect_err("the install is refused");

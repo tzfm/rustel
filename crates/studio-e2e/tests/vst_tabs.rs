@@ -493,6 +493,58 @@ fn a_completion_in_a_plugin_call_lists_names_keys_and_presets() {
         "$: s(\"bd\").vst(\"rustel fixture\", { preset: \"Dark Bass\" })"
     );
 
+    // Mondo and Tidal write the call as words: the name, a key and its
+    // value, and the preset after `preset`. A bare name takes its quotes
+    // with the pick, and a key its default value.
+    for (menu, [(name, named), (key, keyed), (preset, picked)]) in [
+        (
+            'm',
+            [
+                ("$ s bd # vst fix", "$ s bd # vst \"Rustel Fixture\""),
+                (
+                    "$ s bd # vst \"rustel fixture\" ga",
+                    "$ s bd # vst \"rustel fixture\" gain 1",
+                ),
+                (
+                    "$ s bd # vst \"rustel fixture\" preset dark",
+                    "$ s bd # vst \"rustel fixture\" preset \"Dark Bass\"",
+                ),
+            ],
+        ),
+        (
+            'a',
+            [
+                (
+                    "d1 $ s \"bd\" # vst fix",
+                    "d1 $ s \"bd\" # vst \"Rustel Fixture\"",
+                ),
+                (
+                    "d1 $ s \"bd\" # vst \"rustel fixture\" \"ga\"",
+                    "d1 $ s \"bd\" # vst \"rustel fixture\" \"gain\" 1",
+                ),
+                (
+                    "d1 $ s \"bd\" # vst \"rustel fixture\" \"preset\" \"dark\"",
+                    "d1 $ s \"bd\" # vst \"rustel fixture\" \"preset\" \"Dark Bass\"",
+                ),
+            ],
+        ),
+    ] {
+        studio.press(KeyCode::F(1), KeyModifiers::NONE);
+        studio.press(KeyCode::Char('s'), KeyModifiers::NONE);
+        studio.press(KeyCode::Char(menu), KeyModifiers::NONE);
+        for (text, typed, rows, expected) in [
+            (name, "fix", "1 of 1 plugins", named),
+            (key, "ga", "1 of 6 parameter choices", keyed),
+            (preset, "dark", "1 of 1 presets", picked),
+        ] {
+            complete_after(&mut studio, text, typed);
+            wait_for_row(&mut studio, rows);
+            studio.press(KeyCode::Enter, KeyModifiers::NONE);
+            studio.settle();
+            assert_eq!(studio.score(), expected);
+        }
+    }
+
     // The host is the one of the process: leave its preset root over a
     // folder with no files, so a later test counts no preset of this one.
     // On Windows the loaded plugin holds this test's folder, so its preset

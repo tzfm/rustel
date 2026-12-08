@@ -254,22 +254,33 @@ impl VstTab {
     /// A key completion writes a usable option, with the same default as
     /// a parameter chosen from the plugin's expanded row.
     pub fn key_text(params: &[ParamInfo], midi_ccs: &[MidiCcInfo], key: &str) -> Option<String> {
-        if key == "preset" {
-            return Some("preset: \"\"".into());
-        }
         if key == "cc" && !midi_ccs.is_empty() {
             return Some("cc: { 1: 0 }".into());
         }
+        let (key, value) = Self::key_default(params, midi_ccs, key)?;
+        Some(format!("{}: {value}", score_key(&key)))
+    }
+
+    /// The key a completion picked, as the plugin names it, and the
+    /// default value a score writes for it. `preset` takes an empty name,
+    /// and `cc` its first CC.
+    pub fn key_default(
+        params: &[ParamInfo],
+        midi_ccs: &[MidiCcInfo],
+        key: &str,
+    ) -> Option<(String, String)> {
+        if key == "preset" {
+            return Some(("preset".into(), "\"\"".into()));
+        }
+        if key == "cc" && !midi_ccs.is_empty() {
+            return Some(("cc1".into(), "0".into()));
+        }
         params
             .iter()
-            .find(|param| score_key(&param.key) == key)
-            .map(parameter_text)
-            .or_else(|| {
-                midi_ccs
-                    .iter()
-                    .find(|cc| score_key(&cc.key) == key)
-                    .map(|cc| format!("{}: {}", score_key(&cc.key), short_number(cc.default)))
-            })
+            .map(|param| (&param.key, param.default))
+            .chain(midi_ccs.iter().map(|cc| (&cc.key, cc.default)))
+            .find(|(named, _)| score_key(named) == key)
+            .map(|(named, default)| (named.clone(), short_number(default)))
     }
 
     /// Open the plugin named by the call in the editor. Keep the name while

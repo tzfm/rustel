@@ -832,6 +832,22 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
+        // Ticks still arrive after a Stop is asked for, so a count of
+        // messages may hold a tick in place of the Stop: wait for the Stop.
+        let stopped = |cap: &ScheduledPort| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let msgs = cap.0.lock().unwrap().clone();
+                if msgs
+                    .iter()
+                    .any(|(_, bytes)| bytes == MidiMessage::stop().as_slice())
+                {
+                    return msgs;
+                }
+                assert!(Instant::now() < deadline, "no Stop on the wire");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
 
         // Positive (+25 ms): Start and ticks delay together; Stop stays immediate.
         let (mut pos, pos_cap) = open("pos");
@@ -854,7 +870,7 @@ mod tests {
         );
         let stop_at = Instant::now();
         pos.advance_with_offset(false, 0.1, 0.5, stop_at, 0.025);
-        let after = wait(&pos_cap, sent.len() + 1);
+        let after = stopped(&pos_cap);
         assert!(
             after
                 .iter()
@@ -885,17 +901,7 @@ mod tests {
         let (mut ending, ending_cap) = open("ending");
         ending.advance(true, 0.0, 0.5, Instant::now());
         drop(ending);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !ending_cap
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, bytes)| bytes == MidiMessage::stop().as_slice())
-        {
-            assert!(Instant::now() < deadline, "no Stop after the clock ended");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        stopped(&ending_cap);
 
         // A Stop before a delayed Start is due, then a Start with no delay:
         // the hardware gets the three in order.

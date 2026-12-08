@@ -1,6 +1,8 @@
 //! What a call's string argument stands for, which list completes it, and
 //! how the status line names that list or the lack of one.
 
+#[cfg(feature = "vst")]
+use super::vst::WordPlace;
 use super::*;
 use crate::reference::ReferenceScope;
 
@@ -126,6 +128,17 @@ impl App {
         // preset name in its object. Each other string is a pattern.
         #[cfg(feature = "vst")]
         if matches!(callee, "vst" | "vsti") {
+            // Mondo and Tidal write the call as words.
+            if matches!(
+                self.scenes.current().language(),
+                Language::Mondo | Language::Tidal
+            ) {
+                return match self.plugin_word_at_caret()?.place {
+                    WordPlace::Name => Some(StringRole::Plugin),
+                    WordPlace::Preset(_) => Some(StringRole::Preset),
+                    WordPlace::Key(_) | WordPlace::Value => None,
+                };
+            }
             let key = self.object_key_before_string_at_caret();
             return match (argument, key.as_deref()) {
                 (0, None) => Some(StringRole::Plugin),
