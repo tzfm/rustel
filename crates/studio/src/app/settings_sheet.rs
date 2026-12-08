@@ -2133,7 +2133,10 @@ mod tests {
             assert!(app.evaluation_flash.is_none());
 
             assert!(app.handle_settings_key(KeyCode::Right, false, false));
-            assert_eq!(app.ui_settings.evaluation_animation, EvalAnimation::FadeFast);
+            assert_eq!(
+                app.ui_settings.evaluation_animation,
+                EvalAnimation::FadeFast
+            );
             let flash = app
                 .evaluation_flash
                 .as_ref()
