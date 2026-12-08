@@ -9,7 +9,7 @@
 - A Strudel score that fails is no longer retried as mini-notation.
 - Vim mode: a yank or delete stays in Vim's register, which every scene shares, and leaves the system clipboard alone. Turn on Vim system clipboard in Settings > Keybinds to share them again.
 - `s("blue")` blue noise, also as an `fmwave` modulator. A loaded sample named `blue` plays instead.
-- Fixed: Tidal's `superimpose` with one function, and the number of a new scene after a scene closes. In Mondo, a syntax error marks its place, and a `#` pipe calls a method-only function such as `sc`. A score update no longer sends Link peers the tempo rustel bends to line up with them.
+- Fixed: Tidal's `superimpose` with one function, and the number of a new scene after a scene closes. In Mondo, a syntax error marks its place, and a `#` pipe calls a method-only function such as `sc` and keeps its pattern through `fold`, `partials` and `talkit`. A score update no longer sends Link peers the tempo rustel bends to line up with them. An export with `--until-silence`, or with a `--duration` in seconds, no longer plays the first note of the next cycle. `take`, `drop` and the other stepwise functions keep each cycle's value in a query of several cycles. In Studio, an undo back to the playing text replaces an edit that waits for its cycle line, and deleting a score cancels its waiting launch.
 - Ctrl+W in the set panel closes the selected score's tab, even one that is not on screen.
 - Five new pure-terminal evaluation animations under Settings > Appearance > Editor (`shockwave`, `prism`, `decipher`, `thermal`, `elastic`), compatible with any terminal without graphics protocols.
 
