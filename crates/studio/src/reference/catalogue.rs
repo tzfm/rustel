@@ -190,6 +190,18 @@ pub(super) fn canonical_spellings() -> &'static HashMap<String, String> {
     })
 }
 
+/// Whether `entry` lives in the namespace of `scope`: Hydra names in Hydra
+/// code, SuperCollider names in a SuperCollider scene, the rest elsewhere.
+fn in_namespace(entry: &Entry, scope: ReferenceScope) -> bool {
+    entry.is_hydra() == scope.is_hydra() && entry.is_supercollider() == scope.is_supercollider()
+}
+
+/// Whether `entry` is the underscore form of a graph operation, which
+/// passes its input through.
+fn is_bypass(entry: &Entry) -> bool {
+    Category::Kabelsalat.files(entry) && entry.tags.iter().any(|tag| tag == "bypass")
+}
+
 /// Rename an entry documented under a lowercase alias to its camelCase
 /// engine spelling, demoting the documented name to a synonym so it still
 /// resolves and still shows on the entry page.
@@ -480,15 +492,13 @@ impl Reference {
             .count()
     }
 
-    /// How many entries a list in `scope` can hold: the Hydra entries in a
-    /// Hydra scope, and the others everywhere else.
+    /// How many entries a list in `scope` can hold: the ones a browse with
+    /// no search lists there, hidden or not.
     pub fn len_in(&self, scope: ReferenceScope) -> usize {
         self.entries
             .iter()
-            .filter(|entry| {
-                entry.is_hydra() == scope.is_hydra()
-                    && entry.is_supercollider() == scope.is_supercollider()
-            })
+            .enumerate()
+            .filter(|(index, entry)| self.holds(*index, entry, scope))
             .count()
     }
 
@@ -497,12 +507,42 @@ impl Reference {
     pub fn hidden_len_in(&self, scope: ReferenceScope) -> usize {
         self.entries
             .iter()
-            .filter(|entry| {
-                entry.is_hydra() == scope.is_hydra()
-                    && entry.is_supercollider() == scope.is_supercollider()
-                    && !self.offers(entry, &TagFilter::default())
+            .enumerate()
+            .filter(|(index, entry)| {
+                self.holds(*index, entry, scope) && !self.offers(entry, &TagFilter::default())
             })
             .count()
+    }
+
+    /// Whether a list in `scope` holds `entry` when no search narrows it:
+    /// the search and the counts above share this.
+    fn holds(&self, index: usize, entry: &Entry, scope: ReferenceScope) -> bool {
+        in_namespace(entry, scope) && !is_bypass(entry) && self.admits(index, entry, scope)
+    }
+
+    /// Whether the position `scope` stands for takes `entry`: a graph node
+    /// member after a dot in `K(...)`, a pattern call outside it, every name
+    /// in a browser.
+    fn admits(&self, index: usize, entry: &Entry, scope: ReferenceScope) -> bool {
+        let graph = self.by_kabel_name.get(&entry.name) == Some(&index);
+        match scope {
+            ReferenceScope::Hydra => {
+                !entry.no_autocomplete && !entry.tags.iter().any(|tag| tag == "method")
+            }
+            ReferenceScope::HydraMember => {
+                !entry.no_autocomplete && !entry.tags.iter().any(|tag| tag == "global")
+            }
+            ReferenceScope::Kabelsalat => {
+                graph && !entry.no_autocomplete && !entry.tags.iter().any(|tag| tag == "method")
+            }
+            ReferenceScope::KabelsalatMember => {
+                graph && !entry.no_autocomplete && !entry.tags.iter().any(|tag| tag == "global")
+            }
+            ReferenceScope::Pattern => !graph,
+            ReferenceScope::All | ReferenceScope::HydraAll => true,
+            #[cfg(feature = "supercollider")]
+            ReferenceScope::SuperCollider => true,
+        }
     }
 
     /// Whether a search lists `entry`. The entry is in no hidden category,
@@ -697,43 +737,13 @@ impl Reference {
                     || filter
                         .name
                         .is_some_and(|name| name.eq_ignore_ascii_case("bypass"))
-                    || !Category::Kabelsalat.files(entry)
-                    || !entry.tags.iter().any(|tag| tag == "bypass")
+                    || !is_bypass(entry)
             })
+            // Hydra names stay in Hydra code, even for an explicit tag:
+            // `osc` and `shape` mean something else in a pattern.
             .filter(|(index, entry)| {
-                // Hydra names stay in Hydra code, even for an explicit tag:
-                // `osc` and `shape` mean something else in a pattern.
-                if entry.is_hydra() != scope.is_hydra()
-                    || entry.is_supercollider() != scope.is_supercollider()
-                {
-                    return false;
-                }
-                if filter.name.is_some() || scope.is_browser() {
-                    return true;
-                }
-                let graph = self.by_kabel_name.get(&entry.name) == Some(index);
-                match scope {
-                    ReferenceScope::Hydra => {
-                        !entry.no_autocomplete && !entry.tags.iter().any(|tag| tag == "method")
-                    }
-                    ReferenceScope::HydraMember => {
-                        !entry.no_autocomplete && !entry.tags.iter().any(|tag| tag == "global")
-                    }
-                    ReferenceScope::Kabelsalat => {
-                        graph
-                            && !entry.no_autocomplete
-                            && !entry.tags.iter().any(|tag| tag == "method")
-                    }
-                    ReferenceScope::KabelsalatMember => {
-                        graph
-                            && !entry.no_autocomplete
-                            && !entry.tags.iter().any(|tag| tag == "global")
-                    }
-                    ReferenceScope::Pattern => !graph,
-                    ReferenceScope::All | ReferenceScope::HydraAll => true,
-                    #[cfg(feature = "supercollider")]
-                    ReferenceScope::SuperCollider => true,
-                }
+                in_namespace(entry, scope)
+                    && (filter.name.is_some() || self.admits(*index, entry, scope))
             })
             // An underscore asks for an inline/underscored callable, not a
             // one-character typo for `H`, `i`, `n`, etc. Keep fuzzy matching

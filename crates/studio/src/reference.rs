@@ -4999,6 +4999,27 @@ mod tests {
                     .map(|index| reference.entry(index).unwrap().name.clone())
                     .collect()
             };
+            // Each list's count is the rows it shows and the rows it hides.
+            let scopes = [
+                ReferenceScope::All,
+                ReferenceScope::Pattern,
+                ReferenceScope::Kabelsalat,
+                ReferenceScope::KabelsalatMember,
+                ReferenceScope::Hydra,
+                ReferenceScope::HydraMember,
+                ReferenceScope::HydraAll,
+            ];
+            let counted = |reference: &Reference| {
+                for scope in scopes {
+                    assert_eq!(
+                        reference.search_in("", false, scope).len()
+                            + reference.hidden_len_in(scope),
+                        reference.len_in(scope),
+                        "{scope:?}"
+                    );
+                }
+            };
+            counted(&reference);
             let everything = reference.len_in(ReferenceScope::All);
             assert_eq!(reference.hidden_len_in(ReferenceScope::All), 0);
             for name in ["squiz", "osc", "fadeInTime", "oschost", "serial"] {
@@ -5006,6 +5027,7 @@ mod tests {
             }
 
             reference.set_hidden(Category::ALL);
+            counted(&reference);
             let listed = names(&reference, "");
             for name in ["squiz", "osc", "fadeInTime", "oschost", "serial"] {
                 assert!(!listed.contains(&name.to_owned()), "{name} is hidden");
