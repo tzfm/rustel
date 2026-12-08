@@ -459,11 +459,14 @@ impl App {
                     }
                     apply = editor.paint();
                 }
-                KeyCode::Char(character)
-                    if !primary && (character.is_ascii_hexdigit() || character == '#') =>
-                {
+                // The line takes any colour a theme file takes: a hex, a
+                // CSS name, `ansiN`, `reset`, or `none` where a colour is
+                // optional.
+                KeyCode::Char(character) if !primary && !alt && !character.is_control() => {
                     if let Some(picker) = editor.picker.as_mut() {
-                        if !picker.hex.starts_with('#') && character != '#' && picker.hex.len() >= 6
+                        if character.is_ascii_hexdigit()
+                            && picker.hex.len() >= 6
+                            && picker.hex.chars().all(|digit| digit.is_ascii_hexdigit())
                         {
                             picker.hex.clear();
                         }
@@ -2001,6 +2004,36 @@ mod tests {
             assert_eq!(app.theme.background, before, "and puts the colour back");
             // The editor itself is still open - Esc walked one rung only.
             assert!(app.theme_editor.is_some());
+        }
+
+        /// The picker opened on a terminal colour keeps it on Enter, and its
+        /// line takes a terminal colour typed in.
+        #[test]
+        fn the_colour_picker_keeps_and_takes_terminal_colours() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            app.toggle_theme_picker();
+            press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+            for _ in 0..crate::theme_editor::HEAD_ROWS {
+                press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+            }
+            let background =
+                |app: &App| app.theme_editor.as_ref().expect("editor").draft.background;
+            app.theme_editor.as_mut().expect("editor").draft.background =
+                ratatui::style::Color::Reset;
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(background(&app), ratatui::style::Color::Reset);
+
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            for _ in "reset".chars() {
+                press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+            }
+            for character in "ansi3".chars() {
+                press(&mut app, KeyCode::Char(character), KeyModifiers::NONE);
+            }
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(background(&app), ratatui::style::Color::Indexed(3));
         }
 
         /// The editor's Esc lands on the theme that was applied when it opened.

@@ -43,6 +43,20 @@ struct ColorField {
     optional: bool,
 }
 
+impl ColorField {
+    /// What a typed colour sets the field to: `#rrggbb`, a CSS name, `ansiN`
+    /// or `reset`, and on an optional field nothing for `none` or no text.
+    fn value_of(&self, text: &str) -> Result<Option<Color>, String> {
+        let text = text.trim();
+        if self.optional && (text.is_empty() || text.eq_ignore_ascii_case("none")) {
+            return Ok(None);
+        }
+        parse_color(text).map(Some).ok_or_else(|| {
+            format!("{text:?} is not a colour - #rrggbb, a CSS name, ansiN or reset")
+        })
+    }
+}
+
 macro_rules! required {
     ($label:expr, $($path:tt)+) => {
         ColorField {
@@ -250,7 +264,9 @@ impl ColorPicker {
             picker.column = best.0;
             picker.row = best.1;
         }
-        picker.hex = Self::hex_of(picker.current());
+        // The line holds the colour as written, so Enter on it changes
+        // nothing: a terminal colour has no cell on the grid.
+        picker.hex = previous.map_or_else(|| "none".to_owned(), super::theme::write_color);
         picker
     }
 
@@ -282,12 +298,6 @@ impl ColorPicker {
         self.column = (self.column + delta_column).rem_euclid(PICKER_COLUMNS);
         self.row = (self.row + delta_row).rem_euclid(PICKER_ROWS);
         self.hex = Self::hex_of(self.current());
-    }
-
-    /// The colour the picker means right now: a hex that parses wins over
-    /// the grid cursor, so a pasted `#ff8800` is exactly that.
-    pub fn chosen(&self) -> Option<Color> {
-        super::theme::parse_color(self.hex.trim()).or(Some(self.current()))
     }
 }
 
@@ -371,10 +381,12 @@ impl ThemeEditor {
         let Some(field) = COLORS.get(picker.field) else {
             return false;
         };
-        let Some(color) = picker.chosen() else {
-            return false;
-        };
-        (field.set)(&mut self.draft, Some(color));
+        // A line that reads as a colour wins over the grid cursor, so a
+        // pasted `#ff8800` is exactly that, and `reset` stays `reset`.
+        let color = field
+            .value_of(&picker.hex)
+            .unwrap_or(Some(picker.current()));
+        (field.set)(&mut self.draft, color);
         true
     }
 
@@ -594,19 +606,8 @@ impl ThemeEditor {
             }
             _ if self.selected >= HEAD_ROWS => {
                 let field = &COLORS[self.selected - HEAD_ROWS];
-                if field.optional && (text.is_empty() || text.eq_ignore_ascii_case("none")) {
-                    (field.set)(&mut self.draft, None);
-                    return Ok(true);
-                }
-                match parse_color(&text) {
-                    Some(color) => {
-                        (field.set)(&mut self.draft, Some(color));
-                        Ok(true)
-                    }
-                    None => Err(format!(
-                        "{text:?} is not a colour - #rrggbb, a CSS name, ansiN or reset"
-                    )),
-                }
+                (field.set)(&mut self.draft, field.value_of(&text)?);
+                Ok(true)
             }
             row if opacity_field(row).is_some() => {
                 let value = if text.is_empty() || text.eq_ignore_ascii_case("unset") {
@@ -1165,7 +1166,7 @@ fn render_picker(editor: &ThemeEditor, area: Rect, buffer: &mut Buffer, theme: &
     buffer.set_stringn(
         sheet.x + 2,
         sheet.y + 1 + PICKER_ROWS as u16,
-        format!("hex {}{}", picker.hex, super::terminal::symbol("▏")),
+        format!("colour {}{}", picker.hex, super::terminal::symbol("▏")),
         usize::from(sheet.width.saturating_sub(4)),
         Style::default().fg(theme.foreground),
     );
