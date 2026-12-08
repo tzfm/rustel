@@ -408,8 +408,12 @@ impl App {
             self.wait_for_saves();
         }
         self.scenes.set_current_language(language)?;
-        if changes && self.audible_scene == Some(id) {
-            self.installed_revision = None;
+        if changes {
+            // The same text reads otherwise in another language.
+            self.lint_pending = true;
+            if self.audible_scene == Some(id) {
+                self.installed_revision = None;
+            }
         }
         Ok(())
     }
@@ -596,7 +600,6 @@ impl App {
                 self.refresh_set_panel(None);
                 self.persist_manifest();
                 self.match_lang_field(scene_id, language);
-                self.lint_pending = true;
                 self.auto_evaluate_due = true;
                 self.status = format!("{name:?} is written in {}", language.label());
             }
@@ -869,6 +872,27 @@ mod tests {
             app.ui_settings.sync_name_from_metadata = false;
             update(&mut app, "// @lang mondo\ns [bd sd]\n");
             assert_eq!(app.scenes.current().language(), Language::Strudel);
+        }
+
+        /// Scene > Save writes a score in its `@lang`, and the check reads it
+        /// again in that language.
+        #[test]
+        fn a_save_in_its_lang_checks_the_score_again() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.ui_settings.sync_name_from_metadata = true;
+            app.new_scene(false);
+            app.dispatch_editor(Command::InsertText(
+                "-- @lang tidal\nd1 $ s \"bd\"\n".into(),
+            ))
+            .expect("edit");
+            app.lint_pending = false;
+            app.save_scene();
+            assert_eq!(app.scenes.current().language(), Language::Tidal);
+            assert!(
+                app.lint_pending,
+                "the Strudel verdict stays on a Tidal score"
+            );
         }
 
         /// With the setting on, a Scene menu language rewrites the score's
