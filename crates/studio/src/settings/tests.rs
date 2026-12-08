@@ -411,8 +411,9 @@ fn the_sheet_is_no_taller_than_what_it_has_to_say() {
     let features = TerminalFeatures::default();
     let controls = tallest_page();
 
-    // Wide enough for the longest explanation to sit on its own row.
-    let wide = Rect::new(0, 0, 190, controls + 7);
+    // Wide enough for the longest explanation to sit on its own row, and tall
+    // enough that the 70% height cap does not clip the full sheet.
+    let wide = Rect::new(0, 0, 190, (controls + 10) * 2);
     assert_eq!(SettingsSheetView::explain_rows(wide), 0);
     let (sheet, _) = SettingsSheetView::geometry(wide).expect("a sheet");
     assert_eq!(sheet.height, controls + 3, "border, hints, border");
@@ -442,7 +443,7 @@ fn the_sheet_is_no_taller_than_what_it_has_to_say() {
 
     // Narrow enough that the row trims the explanation. The block
     // underneath then takes only the rows the wrap needs.
-    let narrow = Rect::new(0, 0, 64, controls + 10);
+    let narrow = Rect::new(0, 0, 64, (controls + 10) * 2);
     let reserved = SettingsSheetView::explain_rows(narrow);
     assert!((1..=5).contains(&reserved), "{reserved}");
     let (sheet, _) = SettingsSheetView::geometry(narrow).expect("a sheet");
@@ -452,6 +453,13 @@ fn the_sheet_is_no_taller_than_what_it_has_to_say() {
         text.contains(explanation),
         "the block says in full what the row had to trim: {text}"
     );
+
+    // On a regular terminal, the sheet caps at 70% height so the top 30% of
+    // the score stays visible above it.
+    let typical = Rect::new(0, 0, 120, 40);
+    let (capped, _) = SettingsSheetView::geometry(typical).expect("a capped sheet");
+    assert_eq!(capped.height, 28, "30% less than full height");
+    assert_eq!(capped.y, 12, "top 30% stays clear for the score");
 }
 
 fn buffer_lines(buffer: &Buffer, area: Rect) -> Vec<String> {
@@ -957,7 +965,7 @@ fn the_first_page_asks_one_thing_about_the_limiter() {
     }
 
     let features = TerminalFeatures::default();
-    let area = Rect::new(0, 0, 120, 40);
+    let area = Rect::new(0, 0, 120, 64);
     let text = |settings: &UiSettings, set: Option<&str>| {
         render_sheet_for_set(
             SettingsSheet::default(),
@@ -1045,7 +1053,7 @@ fn grouped_controls_draw_labels_and_skip_borders_when_scrolled() {
     }
     // Tall enough for every group of the longer page to be drawn:
     // a sheet that scrolls would hide the last of them.
-    let area = Rect::new(0, 0, 120, 60);
+    let area = Rect::new(0, 0, 120, 86);
     let buffer = render_sheet(SettingsSheet::default(), &settings, &features, area);
     let text = buffer
         .content
@@ -2961,7 +2969,7 @@ fn the_vst_page_lists_the_plugins_the_scan_found() {
         vst_scanned_count: 2,
         ..Default::default()
     };
-    let frame = Rect::new(0, 0, 120, 32);
+    let frame = Rect::new(0, 0, 120, 46);
     let mut buffer = Buffer::empty(frame);
     SettingsSheetView {
         capabilities: KeyboardCapabilities::legacy(),

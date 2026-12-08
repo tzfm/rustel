@@ -189,7 +189,13 @@ impl SettingsSheetView<'_> {
             .max()
             .unwrap_or(0)
             + chrome;
-        let height = wanted.min(available.height.saturating_sub(2));
+        // Cap at 70% of available height so the top of the score stays visible
+        // above the sheet, letting visual settings be seen live. Very short
+        // terminals still keep enough height for MIN_ROWS_SHOWN + chrome.
+        let max_height = (available.height * 7 / 10)
+            .max(Self::MIN_ROWS_SHOWN + chrome)
+            .min(available.height.saturating_sub(2));
+        let height = wanted.min(max_height);
         if height < Self::MIN_ROWS_SHOWN + chrome || available.width < 60 {
             return None;
         }

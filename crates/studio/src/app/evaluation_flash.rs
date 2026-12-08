@@ -283,6 +283,16 @@ impl App {
         }
     }
 
+    /// Flashes the focused score pane with the currently selected evaluation
+    /// animation so stepping through animations in Settings previews them live
+    /// on the visible score above the sheet.
+    pub(super) fn preview_evaluation_animation(&mut self) {
+        let Some(pane) = self.panes.get(self.focused) else {
+            return;
+        };
+        self.show_evaluation_flash(pane.scene, self.focused, true);
+    }
+
     fn show_evaluation_flash(&mut self, scene: SceneId, pane: usize, success: bool) {
         let now = Instant::now();
         let flash = EvaluationFlash {
