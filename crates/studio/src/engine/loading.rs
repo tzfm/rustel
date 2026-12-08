@@ -224,7 +224,7 @@ impl StudioEngine {
                     .collect()
             };
             for name in spellings {
-                if !rustel_voice::is_native_synth_sound(&name) {
+                if !rustel_voice::is_synth_only_sound(&name) {
                     push_new(&mut followed, Followed::Named { name, n: sound.n });
                 }
             }
@@ -286,7 +286,7 @@ impl StudioEngine {
         })?;
         for sound in sounds {
             let name = sound.banked.unwrap_or(sound.s);
-            if !rustel_voice::is_native_synth_sound(&name) {
+            if !rustel_voice::is_synth_only_sound(&name) {
                 push_new(
                     &mut followed,
                     Followed::Played {

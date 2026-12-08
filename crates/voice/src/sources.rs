@@ -1122,7 +1122,7 @@ pub(super) fn sample_controls(
     // could apply that fallback. An explicit bank still takes the sample
     // route, so `s("supersaw").bank("my_bank")` keeps its bank semantics.
     let banked_name = !std::ptr::eq(name, plain);
-    if !banked_name && is_native_synth_sound(name) && !native_synth_yields_to_sample(name) {
+    if !banked_name && is_synth_only_sound(name) {
         return Ok(None);
     }
     // Sample pitch: freq wins, then note, then a default that depends on the
@@ -1130,24 +1130,44 @@ pub(super) fn sample_controls(
     // soundfont falls back to c3, which is midi 48 - the soundfont loader
     // carries its own default and it is an octave up from the sampler's.
     let default_midi = sample_default_midi(name);
-    let midi = match object.get("freq") {
-        Some(serde_json::Value::Number(freq)) => {
-            let freq = freq
-                .as_f64()
-                .ok_or_else(|| "freq must be a finite number".to_owned())?;
-            69.0 + 12.0 * (checked_frequency(freq)? / 440.0).log2()
-        }
-        _ => match object.get("note") {
-            Some(serde_json::Value::String(note)) => rustel_core::util::note_to_midi(note, 3)
-                .map_err(|error| explain_unplayable(note, error))?,
-            Some(serde_json::Value::Number(note)) => note
-                .as_f64()
-                .filter(|note| note.is_finite())
-                .ok_or_else(|| "note must be a finite MIDI number".to_owned())?,
-            _ => default_midi,
-        },
+    let pitch = || -> Result<f64, String> {
+        Ok(match object.get("freq") {
+            Some(serde_json::Value::Number(freq)) => {
+                let freq = freq
+                    .as_f64()
+                    .ok_or_else(|| "freq must be a finite number".to_owned())?;
+                69.0 + 12.0 * (checked_frequency(freq)? / 440.0).log2()
+            }
+            _ => match object.get("note") {
+                Some(serde_json::Value::String(note)) => {
+                    rustel_core::util::note_to_midi(note, 3)
+                        .map_err(|error| explain_unplayable(note, error))?
+                }
+                Some(serde_json::Value::Number(note)) => note
+                    .as_f64()
+                    .filter(|note| note.is_finite())
+                    .ok_or_else(|| "note must be a finite MIDI number".to_owned())?,
+                _ => default_midi,
+            },
+        })
     };
-    let n = optional_f64(object.get("n"), "n")?.unwrap_or(0.0);
+    let picked = pitch().and_then(|midi| Ok((optional_f64(object.get("n"), "n")?, midi)));
+    let (n, midi) = match picked {
+        Ok((n, midi)) => (n.unwrap_or(0.0), midi),
+        // `one` and `blue` give way to a sample of their name only. With
+        // none, the synth plays, and takes a note or `n` a sample refuses
+        // as its default.
+        Err(error) if !banked_name && native_synth_yields_to_sample(name) => {
+            return match samples.resolve(name, 0.0, default_midi) {
+                SampleResolution::Unknown => Ok(None),
+                SampleResolution::Loading => Err(VoiceError::SampleLoading(format!(
+                    "sample \"{name}\" is still loading"
+                ))),
+                _ => Err(error.into()),
+            };
+        }
+        Err(error) => return Err(error.into()),
+    };
     let (id, transpose, natural_duration_secs, loop_secs, envelope_peak, soundfont) =
         match samples.resolve(name, n, midi) {
             SampleResolution::Found {
@@ -1433,11 +1453,7 @@ pub fn ignored_loop_points(value: &serde_json::Value) -> Option<(f64, f64)> {
     let sent = ["midiport", "oscport", "serialport"]
         .iter()
         .any(|key| value.get(*key).is_some_and(|port| !port.is_null()));
-    if sent
-        || (is_native_synth_sound(sound) && !native_synth_yields_to_sample(sound))
-        || sound.starts_with("gm_")
-        || sound.starts_with("wt_")
-    {
+    if sent || is_synth_only_sound(sound) || sound.starts_with("gm_") || sound.starts_with("wt_") {
         return None;
     }
     let begin = number("loopBegin").unwrap_or(0.0);

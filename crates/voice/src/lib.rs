@@ -1099,31 +1099,57 @@ mod tests {
     }
 
     #[test]
-    fn one_is_a_constant_signal_unless_a_sample_has_the_name() {
-        struct HasOne;
-        impl SampleLookup for HasOne {
+    fn one_and_blue_are_synths_unless_a_sample_has_the_name() {
+        struct HasThem;
+        impl SampleLookup for HasThem {
             fn resolve(&self, s: &str, _n: f64, _midi: f64) -> SampleResolution {
-                BundledOnly.resolve(if s == "one" { "bd" } else { s }, 0.0, 36.0)
+                let named = matches!(s, "one" | "blue");
+                BundledOnly.resolve(if named { "bd" } else { s }, 0.0, 36.0)
             }
         }
-        let resolve = |host: &dyn SampleLookup| {
-            resolve_voice_with_samples(
-                &serde_json::json!({ "s": "one" }),
-                0,
-                0.5,
-                0.0,
-                48_000,
-                0.5,
-                host,
-            )
-            .expect("one plays")
-        };
-        let synth = resolve(&BundledOnly);
-        assert_eq!(synth.synth, Some(rustel_audio::SynthSource::One));
-        assert!(synth.sample.is_none());
-        let sample = resolve(&HasOne);
-        assert_eq!(sample.synth, None);
-        assert!(sample.sample.is_some());
+        for name in ["one", "blue"] {
+            let resolve = |host: &dyn SampleLookup, value: serde_json::Value| {
+                resolve_voice_with_samples(&value, 0, 0.5, 0.0, 48_000, 0.5, host)
+                    .expect("it plays")
+            };
+            // An empty note, as a fractional transpose leaves, is the
+            // synth's default pitch.
+            for value in [
+                serde_json::json!({ "s": name }),
+                serde_json::json!({ "s": name, "note": "" }),
+                serde_json::json!({ "s": name, "n": "c3" }),
+            ] {
+                let synth = resolve(&BundledOnly, value);
+                assert!(synth.synth.is_some(), "{name}");
+                assert!(synth.sample.is_none(), "{name}");
+            }
+            let sample = resolve(&HasThem, serde_json::json!({ "s": name }));
+            assert_eq!(sample.synth, None, "{name}");
+            assert!(sample.sample.is_some(), "{name}");
+        }
+
+        // While the banks are still on their way, the note waits for them.
+        struct Pending;
+        impl SampleLookup for Pending {
+            fn resolve(&self, _s: &str, _n: f64, _midi: f64) -> SampleResolution {
+                SampleResolution::Loading
+            }
+        }
+        let waiting = resolve_voice_with_samples(
+            &serde_json::json!({ "s": "blue", "note": "" }),
+            0,
+            0.5,
+            0.0,
+            48_000,
+            0.5,
+            &Pending,
+        );
+        assert!(
+            waiting
+                .as_ref()
+                .is_err_and(|error| error.contains("still loading")),
+            "{waiting:?}"
+        );
     }
 
     use super::*;
@@ -2115,11 +2141,18 @@ pub const NATIVE_SYNTH_SOUNDS: &[&str] = &[
 
 /// Whether a native synth name gives way to a sample of the same name.
 ///
-/// `one` is a common name for a sample file. A host with a sample of that
-/// name plays the sample, and only a host with none plays the constant
-/// signal. Every other native synth name is never an unbanked sample.
+/// `one` is a common name for a sample file, and Dirt-Samples has a `blue`
+/// folder. A host with a sample of that name plays the sample, and only a
+/// host with none plays the constant signal or the blue noise. Every other
+/// native synth name is never an unbanked sample.
 pub fn native_synth_yields_to_sample(name: &str) -> bool {
-    name == "one"
+    matches!(name, "one" | "blue")
+}
+
+/// Whether a sound name is a native synth and never a sample: every native
+/// synth name but those that give way to a sample of their own name.
+pub fn is_synth_only_sound(name: &str) -> bool {
+    is_native_synth_sound(name) && !native_synth_yields_to_sample(name)
 }
 
 /// The sound names [`synth_source`] claims as a source of its own, distinct
@@ -2203,10 +2236,7 @@ pub fn onset_host_lookup_need(value: &serde_json::Value) -> HostLookupNeed {
     match object.get("s") {
         None => HostLookupNeed::None,
         Some(serde_json::Value::String(name)) => {
-            if !name.starts_with("wt_")
-                && is_native_synth_sound(name)
-                && !native_synth_yields_to_sample(name)
-            {
+            if !name.starts_with("wt_") && is_synth_only_sound(name) {
                 HostLookupNeed::None
             } else {
                 HostLookupNeed::Probe

@@ -710,7 +710,7 @@ impl ManifestContext {
         // `s("sbd")` and `s("supersaw")` both reported that while playing
         // perfectly well.
         let name = spec.split_once(':').map_or(spec, |(name, _)| name);
-        if rustel_voice::is_native_synth_sound(name) {
+        if rustel_voice::is_synth_only_sound(name) {
             return PrefetchStatus::Requested(0);
         }
         let (name, index) = match spec.split_once(':') {
@@ -4061,6 +4061,28 @@ pub(super) mod tests {
             library.release_ids([SampleId(6)]);
             library.release_ids([SampleId(6)]);
             assert_eq!(library.free_id_count(), 1, "a second release is a no-op");
+        }
+
+        /// `blue` is ready as blue noise with no bank of its name, and waits
+        /// for the file of a bank that has one.
+        #[test]
+        fn blue_waits_only_for_a_bank_of_its_name() {
+            let library = |banks| {
+                SampleLibrary::with_background_loaders(
+                    banks,
+                    Vec::new(),
+                    HashMap::new(),
+                    String::new(),
+                )
+                .expect("library")
+            };
+            assert_eq!(
+                library(HashMap::new()).readiness("blue", 0.0),
+                SoundReadiness::Ready
+            );
+            let url: Arc<str> = Arc::from("http://127.0.0.1:9/blue.wav");
+            let banked = library(HashMap::from([("blue".to_owned(), Bank::Array(vec![url]))]));
+            assert_eq!(banked.readiness("blue", 0.0), SoundReadiness::Loading);
         }
 
         /// A fetch that fails hands its id straight back: nothing ever saw it.

@@ -1865,7 +1865,7 @@ impl SampleLibrary {
     /// [`Self::readiness`] for the file a note picks: in a bank keyed by
     /// note, `midi` chooses the key.
     pub fn readiness_at(&self, name: &str, n: f64, midi: f64) -> SoundReadiness {
-        if rustel_voice::is_native_synth_sound(name) {
+        if rustel_voice::is_synth_only_sound(name) {
             return SoundReadiness::Ready;
         }
         match self.resolve_with_priority(name, n, midi, LoadPriority::Bet) {
@@ -1875,6 +1875,10 @@ impl SampleLibrary {
             // one: `gm_clarinet` starts at midi 48.
             SampleResolution::Failed if self.note_range(name, n).is_some() => SoundReadiness::Ready,
             SampleResolution::Failed => SoundReadiness::Failed,
+            // `one` or `blue` with no sample of the name plays its synth.
+            SampleResolution::Unknown if rustel_voice::is_native_synth_sound(name) => {
+                SoundReadiness::Ready
+            }
             SampleResolution::Unknown => SoundReadiness::Unknown,
         }
     }
@@ -1976,8 +1980,11 @@ impl SampleLibrary {
             Named::Font(_) => Ok(None),
         }) else {
             // The voice makes a synth's sound by itself, so no bank on its
-            // way gives it a picture.
-            return rustel_voice::is_native_synth_sound(bank)
+            // way gives it a picture. `one` and `blue` may still get a bank
+            // while a manifest loads.
+            let settled = self.shared.manifest_pending.load(Ordering::Acquire) == 0;
+            return (rustel_voice::is_synth_only_sound(bank)
+                || rustel_voice::is_native_synth_sound(bank) && settled)
                 .then_some(crate::video::VideoPicture::NotVideo);
         };
         let url = match url {
@@ -3203,6 +3210,18 @@ mod tests {
         assert!(
             library.video_thumbnails("clip").is_none(),
             "a bank on its way"
+        );
+        assert!(matches!(
+            library.video_thumbnails("blue"),
+            Some(VideoPicture::NotVideo)
+        ));
+        library
+            .shared
+            .manifest_pending
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        assert!(
+            library.video_thumbnails("blue").is_none(),
+            "a manifest may still bring a clip named blue"
         );
     }
 

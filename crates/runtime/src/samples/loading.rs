@@ -1086,7 +1086,7 @@ impl SampleLibrary {
     ) -> usize {
         let found: Vec<(DecodeRate, Warm)> = sounds
             .into_iter()
-            .filter(|(name, _)| !rustel_voice::is_native_synth_sound(name))
+            .filter(|(name, _)| !rustel_voice::is_synth_only_sound(name))
             .filter_map(|(name, variants)| {
                 // Any index is not a request for every file. A bare name
                 // plays the first, and that is the one loaded ahead.
