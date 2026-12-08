@@ -6790,6 +6790,10 @@ fn until_silence_states_its_rule_for_audio() {
         audio.contains("the take ends once the music stays under -60 dBFS for 2 s"),
         "{audio}"
     );
+    assert!(
+        audio.contains(" 1 onset"),
+        "the tail starts no note of the next cycle: {audio}"
+    );
     let onsets = take("until-silence.json");
     assert!(!onsets.contains("until silence"), "{onsets}");
 }

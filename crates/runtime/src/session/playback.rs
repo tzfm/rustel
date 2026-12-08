@@ -1144,9 +1144,18 @@ impl Session {
             .collect();
         // The cycles are for this one bounce.
         self.render_cycles = None;
-        let play = play?;
+        let mut play = play?;
         // A bounce of cycles knows its length only once it has played.
         let duration_secs = play.duration_secs;
+        // The window keeps an onset at its very end for the next window. The
+        // bounce ends there, so no format holds it, and a tail only rings out
+        // what the length started. The onsets come in time order.
+        let rate = self.config.sample_rate;
+        let length_frames = (duration_secs * f64::from(rate)).round() as u64;
+        let kept = play.onsets.partition_point(|onset| {
+            crate::render::onset_frame_at(onset.target_time, rate) < length_frames
+        });
+        play.onsets.truncate(kept);
         if matches!(
             format,
             RenderFormat::ScalarWav | RenderFormat::ScalarF32Wav | RenderFormat::ScalarMp3
@@ -1281,13 +1290,7 @@ impl Session {
                 .map_err(render_error)
             }
             RenderFormat::OnsetJson => {
-                // The window keeps an onset at its very end for the next
-                // window. The file ends there, so the dump leaves it out.
-                // The onsets come in time order.
-                let kept = play
-                    .onsets
-                    .partition_point(|onset| onset.target_time < duration_secs);
-                write_onset_dump_until(out_path, &play.onsets[..kept], &stop)?;
+                write_onset_dump_until(out_path, &play.onsets, &stop)?;
                 Ok(((None, Vec::new()), Vec::new()))
             }
             RenderFormat::Midi => {
@@ -1308,7 +1311,6 @@ impl Session {
         })?;
         let ((written_bytes, plugin_lines), voices_refused) = rendered;
         self.log_sample_failures();
-        let rate = self.config.sample_rate;
         let file_frames = written_bytes.map(|bytes| {
             // Only the float WAV stores 4-byte samples. The mp3 stage is a
             // 16-bit WAV.
