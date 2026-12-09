@@ -121,6 +121,11 @@ macro_rules! define_product {
             $session_suffix,
             "`)."
         );
+        pub const STUDIO_SESSION_FILE_HELP: &str = concat!(
+            "Where to write the recording (default: `sessions/session-<timestamp>",
+            $session_suffix,
+            "` in the set folder)."
+        );
     };
 }
 

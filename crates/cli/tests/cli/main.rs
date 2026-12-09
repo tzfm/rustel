@@ -460,6 +460,10 @@ fn a_render_goes_through_the_plugin_a_score_names() {
     assert_eq!(one["params"][0]["key"], "gain");
     assert_eq!(one["params"][1]["key"], "beatgate");
     assert_eq!(one["presets"][0], "Half Level");
+    let gated = invoke(&["vst", "fixture", "beat", "--json"]);
+    let gated: serde_json::Value = serde_json::from_slice(&gated.stdout).expect("valid JSON");
+    assert_eq!(gated["params"].as_array().map(Vec::len), Some(1), "{gated}");
+    assert_eq!(gated["params"][0]["key"], "beatgate");
 
     // A plugin that prints, at its load and in each audio block, has no
     // line in the output of a command.

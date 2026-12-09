@@ -1332,7 +1332,8 @@ mod tests {
                 false,
             ));
 
-            // Include positional control names and aliases unless their row is hidden.
+            // Include the names a score calls a control by unless its row is
+            // hidden. The other names of a compound control are fields.
             let hidden_spellings: std::collections::BTreeSet<String> =
                 rustel_core::controls_generated::CONTROLS
                     .iter()
@@ -1342,14 +1343,11 @@ mod tests {
                     .flat_map(|row| row.names.iter().chain(row.aliases.iter()))
                     .map(|name| name.to_string())
                     .collect();
-            let mut controls: Vec<String> = Vec::new();
-            for row in rustel_core::controls_generated::CONTROLS {
-                for name in row.names.iter().chain(row.aliases.iter()) {
-                    if !hidden_spellings.contains(*name) {
-                        controls.push((*name).to_string());
-                    }
-                }
-            }
+            let controls: Vec<String> = rustel_core::controls::default_control_registry()
+                .names()
+                .filter(|name| !hidden_spellings.contains(*name))
+                .map(str::to_owned)
+                .collect();
             surfaces.push(("controls", controls, false));
 
             // The visual widgets - page-level and inline painter spellings.
@@ -1517,8 +1515,9 @@ mod tests {
         }
 
         /// The census's other direction: every entry the reference assembles
-        /// names something the engine actually installs. A documentation entry
-        /// for a name nothing provides would be a promise the score cannot keep.
+        /// names something the engine actually installs, under each of its
+        /// names. A documentation entry for a name nothing provides would be a
+        /// promise the score cannot keep.
         #[test]
         fn every_entry_names_something_the_engine_installs() {
             let reference = Reference::load_all();
@@ -1557,8 +1556,10 @@ mod tests {
                 {
                     continue;
                 }
-                if !installed.contains(&entry.name) {
-                    stray.push(&entry.name);
+                for name in std::iter::once(&entry.name).chain(&entry.synonyms) {
+                    if !installed.contains(name) {
+                        stray.push(name);
+                    }
                 }
             }
             assert!(
@@ -4996,6 +4997,27 @@ mod tests {
                     .map(|index| reference.entry(index).unwrap().name.clone())
                     .collect()
             };
+            // Each list's count is the rows it shows and the rows it hides.
+            let scopes = [
+                ReferenceScope::All,
+                ReferenceScope::Pattern,
+                ReferenceScope::Kabelsalat,
+                ReferenceScope::KabelsalatMember,
+                ReferenceScope::Hydra,
+                ReferenceScope::HydraMember,
+                ReferenceScope::HydraAll,
+            ];
+            let counted = |reference: &Reference| {
+                for scope in scopes {
+                    assert_eq!(
+                        reference.search_in("", false, scope).len()
+                            + reference.hidden_len_in(scope),
+                        reference.len_in(scope),
+                        "{scope:?}"
+                    );
+                }
+            };
+            counted(&reference);
             let everything = reference.len_in(ReferenceScope::All);
             assert_eq!(reference.hidden_len_in(ReferenceScope::All), 0);
             for name in ["squiz", "osc", "fadeInTime", "oschost", "serial"] {
@@ -5003,6 +5025,7 @@ mod tests {
             }
 
             reference.set_hidden(Category::ALL);
+            counted(&reference);
             let listed = names(&reference, "");
             for name in ["squiz", "osc", "fadeInTime", "oschost", "serial"] {
                 assert!(!listed.contains(&name.to_owned()), "{name} is hidden");

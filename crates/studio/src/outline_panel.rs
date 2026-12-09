@@ -11,7 +11,7 @@ use ratatui::{
     style::{Modifier, Style},
     widgets::Widget,
 };
-use rustel_transpiler::OutlineNode;
+use rustel_transpiler::{Language, OutlineNode};
 
 use super::editor::Revision;
 use super::scenes::SceneId;
@@ -29,7 +29,7 @@ pub struct OutlinePanel {
     pub selected: usize,
     pub scroll: usize,
     /// The score and the text the outline was read from.
-    read_of: Option<(SceneId, Revision)>,
+    read_of: Option<(SceneId, Revision, Language)>,
     /// The nodes, or why the text has none.
     pub nodes: Result<Vec<OutlineNode>, String>,
     /// The text changed to one that does not parse, and the nodes are
@@ -61,21 +61,34 @@ impl Default for OutlinePanel {
 }
 
 impl OutlinePanel {
-    /// Read the outline of `source` again when it is another score or
-    /// another text than the last one read. The new tree takes the place
-    /// of the old one in one step. A text that does not parse, as one
-    /// does halfway through a word, keeps the last tree of the same score.
-    pub fn refresh(&mut self, scene: SceneId, revision: Revision, source: impl FnOnce() -> String) {
-        if self.read_of == Some((scene, revision)) {
+    /// Read the outline of `source` again when it is another score, or
+    /// another text or language than the last one read. The new tree takes
+    /// the place of the old one in one step. A text that does not parse, as
+    /// one does halfway through a word, keeps the last tree of the same score.
+    pub fn refresh(
+        &mut self,
+        scene: SceneId,
+        revision: Revision,
+        language: Language,
+        source: impl FnOnce() -> String,
+    ) {
+        let read = (scene, revision, language);
+        if self.read_of == Some(read) {
             return;
         }
-        let same_score = self.read_of.is_some_and(|(read, _)| read == scene);
+        let same_score = self.read_of.is_some_and(|(read, ..)| read == scene);
         if !same_score {
             self.selected = 0;
             self.scroll = 0;
         }
-        self.read_of = Some((scene, revision));
-        match rustel_transpiler::outline(&source()) {
+        self.read_of = Some(read);
+        // The outline reads JavaScript: a score in another language has none.
+        let source = if language == Language::Strudel {
+            source()
+        } else {
+            String::new()
+        };
+        match rustel_transpiler::outline(&source) {
             Err(_) if same_score && self.nodes.as_ref().is_ok_and(|nodes| !nodes.is_empty()) => {
                 self.stale = true;
             }
@@ -355,7 +368,9 @@ mod tests {
 
     fn panel(source: &str) -> OutlinePanel {
         let mut panel = OutlinePanel::default();
-        panel.refresh(SceneId(1), Revision(1), || source.to_owned());
+        panel.refresh(SceneId(1), Revision(1), Language::Strudel, || {
+            source.to_owned()
+        });
         panel
     }
 
@@ -383,22 +398,41 @@ mod tests {
     #[test]
     fn the_outline_is_read_again_only_for_new_text() {
         let mut panel = panel("s(\"bd\")");
-        panel.refresh(SceneId(1), Revision(1), || unreachable!("same text"));
-        panel.refresh(SceneId(1), Revision(2), || "s(\"bd\")\nn(\"0\")".to_owned());
+        panel.refresh(SceneId(1), Revision(1), Language::Strudel, || {
+            unreachable!("same text")
+        });
+        panel.refresh(SceneId(1), Revision(2), Language::Strudel, || {
+            "s(\"bd\")\nn(\"0\")".to_owned()
+        });
         assert_eq!(panel.node_count(), 2);
+        // Another language reads the same text otherwise.
+        panel.refresh(SceneId(1), Revision(2), Language::Tidal, || {
+            unreachable!("not read")
+        });
+        assert_eq!(panel.node_count(), 0);
+        panel.refresh(SceneId(1), Revision(2), Language::Strudel, || {
+            "s(\"bd\")".to_owned()
+        });
+        assert_eq!(panel.node_count(), 1);
     }
 
     #[test]
     fn a_text_that_does_not_parse_keeps_the_last_tree() {
         let mut panel = panel("s(\"bd\")\nn(\"0\")");
-        panel.refresh(SceneId(1), Revision(2), || "s(\"bd\")\nn(\"0\"".to_owned());
+        panel.refresh(SceneId(1), Revision(2), Language::Strudel, || {
+            "s(\"bd\")\nn(\"0\"".to_owned()
+        });
         assert!(panel.stale);
         assert_eq!(panel.node_count(), 2);
-        panel.refresh(SceneId(1), Revision(3), || "s(\"bd\")".to_owned());
+        panel.refresh(SceneId(1), Revision(3), Language::Strudel, || {
+            "s(\"bd\")".to_owned()
+        });
         assert!(!panel.stale);
         assert_eq!(panel.node_count(), 1);
         // Another score shows why its own text has no tree.
-        panel.refresh(SceneId(2), Revision(1), || "s(".to_owned());
+        panel.refresh(SceneId(2), Revision(1), Language::Strudel, || {
+            "s(".to_owned()
+        });
         assert!(panel.nodes.is_err());
     }
 
@@ -416,7 +450,7 @@ mod tests {
         let mut panel = panel("$: s(\"bd\")\n$: n(\"0\")");
         panel.light(0);
         assert_eq!(panel.lit, 0..2);
-        panel.refresh(SceneId(1), Revision(2), || {
+        panel.refresh(SceneId(1), Revision(2), Language::Strudel, || {
             "$: s(\"bd\").fast(\n$: n(\"0\")".to_owned()
         });
         panel.light(20);

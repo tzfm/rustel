@@ -1149,6 +1149,7 @@ impl App {
                 self.dirty_frame = true;
             }
             StudioControlEvent::Diagnostic(mut diagnostic) => {
+                self.note_csound_refused_in(&diagnostic.message);
                 let alert = match diagnostic.alert.take() {
                     Some(DiagnosticAlert::Resolve(key)) => {
                         self.dirty_frame |= self.log.resolve_alert(&key) > 0;

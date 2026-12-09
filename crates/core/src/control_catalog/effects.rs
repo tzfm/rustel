@@ -155,7 +155,7 @@ pub(super) const SHAPE: ControlRow = ControlRow {
     aliases: &[],
     reference: ReferenceEntry {
         name: "shape",
-        synonyms: &["shapevol"],
+        synonyms: &[],
         summary: "(Deprecated) Wave shaping distortion.",
         description: "(Deprecated) Wave shaping distortion. WARNING: can suddenly get unpredictably loud.\nPlease use distort instead, which has a more predictable response curve\nsecond option in optional array syntax (ex: \".9:.5\") applies a postgain to the output\n\nThe shape stage is absent by default. Its second field, shapevol, defaults to 1; shapevol alone does not create the stage. These are effects on any native audio source, including oscillators, wavetables, samples, `gm_*` soundfonts, and live input.",
         params: &[
@@ -217,7 +217,7 @@ pub(super) const DISTORTVOL: ControlRow = ControlRow {
     aliases: &["distvol"],
     reference: ReferenceEntry {
         name: "distortvol",
-        synonyms: &["distortion", "distvol"],
+        synonyms: &["distvol"],
         summary: "Output multiplier for an enabled distortion stage.",
         description: "Defaults to 1 and is clamped to 0.001..1. Requires distort or diode; it does not create distortion by itself. It scales the output of the distortion, while gain affects the level driven into it.",
         params: &[
@@ -348,7 +348,7 @@ pub(super) const TRANSIENT: ControlRow = ControlRow {
     aliases: &[],
     reference: ReferenceEntry {
         name: "transient",
-        synonyms: &["transsustain"],
+        synonyms: &[],
         summary: "Shape a voice's attacks and sustained body independently.",
         description: "Absent by default. transient(attack) sets the attack emphasis and creates the shaper even at 0. The compound form transient(\"attack:sustain\") also sets the sustain emphasis, which defaults to 0; transsustain is only that second part, not a method of its own. Values usually range from -1 (reduce) to 1 (emphasize).",
         params: &[

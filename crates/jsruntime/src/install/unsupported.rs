@@ -43,11 +43,11 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "initHydra",
         synonyms: &[],
         summary: "open Hydra and draw its visuals behind the code",
-        description: "Starts Hydra visuals for the score. Await this call before using Hydra functions such as osc, noise, shape, kaleid, modulate and out. Studio draws the visuals behind the code and clears them when playback stops. The examples tab of the Studio reference column has a HYDRA section with sketches to copy.\n\nOptions: feedStrudel supplies the terminal image as a texture; detectAudio supplies the engine's audio output; pixelated selects nearest-neighbour scaling. Width and height are fallback dimensions for headless or custom hosts; Studio chooses the display size. Strength is accepted for compatibility, but Studio's visuals opacity setting controls the blend.\n\nThis is Rustel's binding for hydra-synth. Builds without visuals support accept the call and log a notice once; the score continues without visuals.",
+        description: "Starts Hydra visuals for the score. Await this call before using Hydra functions such as osc, noise, shape, kaleid, modulate and out. Studio draws the visuals behind the code and clears them when playback stops. The examples tab of the Studio reference column has a HYDRA section with sketches to copy.\n\nOptions: feedStrudel supplies the terminal image as a texture; detectAudio supplies the engine's audio output. Pixelated is accepted and ignored: the hydra smoothing row in Settings > Appearance chooses how Studio scales the picture. Width and height are fallback dimensions for headless or custom hosts; Studio chooses the display size. Strength is accepted for compatibility, but Studio's visuals opacity setting controls the blend.\n\nThis is Rustel's binding for hydra-synth. Builds without visuals support accept the call and log a notice once; the score continues without visuals.",
         params: &[ReferenceParam {
             name: "options",
             r#type: "object",
-            description: "{ feedStrudel, detectAudio, pixelated, width, height, strength } - all optional; Studio overrides the fallback size and ignores strength.",
+            description: "{ feedStrudel, detectAudio, pixelated, width, height, strength } - all optional; Studio overrides the fallback size and ignores pixelated and strength.",
         }],
         examples: &["await initHydra()\nosc(10, 0.1, 0.8).kaleid(5).out(o0)\n$: s(\"bd*4\")"],
         tags: &["rustel", "visuals", "hydra"],

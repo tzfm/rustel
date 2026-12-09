@@ -114,12 +114,7 @@ impl Readiness {
                 Some((name, index)) => (name, index.parse::<f64>().unwrap_or(0.0)),
                 None => (sound.as_str(), 0.0),
             };
-            let mut candidates = banks
-                .iter()
-                .map(|bank| format!("{bank}_{name}"))
-                .collect::<Vec<_>>();
-            candidates.push(name.to_owned());
-            let states = candidates
+            let states = rustel_runtime::sounds::spellings(name, &banks)
                 .iter()
                 .map(|candidate| library.readiness(candidate, index))
                 .collect::<Vec<_>>();

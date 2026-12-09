@@ -158,10 +158,21 @@ pub(super) fn run_vst(
         host.wait_idle();
         host.presets(plugin.name()).unwrap_or_default()
     });
+    // A filter keeps the parameters with the word in their group, name or
+    // key, in the list and in the JSON alike.
+    let wanted = filter.map(vst::canonical);
+    let matches = |param: &&vst::ParamInfo| {
+        wanted.as_ref().is_none_or(|word| {
+            [&param.group, &param.name, &param.key]
+                .iter()
+                .any(|text| vst::canonical(text).contains(word.as_str()))
+        })
+    };
     if json {
         let params: Vec<_> = plugin
             .params()
             .iter()
+            .filter(matches)
             .map(|param| {
                 serde_json::json!({
                     "key": param.key,
@@ -200,19 +211,10 @@ pub(super) fn run_vst(
     );
     // A plugin with many parameters shows its top level and the names of
     // its groups. A top level of more parameters than the count is cut at
-    // the count, with a line that tells where the rest is. A filter shows
-    // the parameters with the word in their group, name or key.
-    let wanted = filter.map(vst::canonical);
+    // the count, with a line that tells where the rest is.
     let params = plugin.params();
     let shown: Vec<&vst::ParamInfo> = match &wanted {
-        Some(word) => params
-            .iter()
-            .filter(|param| {
-                [&param.group, &param.name, &param.key]
-                    .iter()
-                    .any(|text| vst::canonical(text).contains(word.as_str()))
-            })
-            .collect(),
+        Some(_) => params.iter().filter(matches).collect(),
         None => params
             .iter()
             .filter(|param| params.len() <= MANY_PARAMS || param.group.is_empty())

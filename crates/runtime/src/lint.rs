@@ -1026,10 +1026,10 @@ fn engine_names() -> &'static EngineNames {
         for name in registry.names() {
             globals.insert(name.to_owned());
         }
-        for row in rustel_core::controls_generated::CONTROLS {
-            for name in row.names.iter().chain(row.aliases.iter()) {
-                globals.insert((*name).to_owned());
-            }
+        // A control is called by its first name or an alias. The other names
+        // of a compound control, as `shapevol`, are fields of its value.
+        for name in rustel_core::controls::default_control_registry().names() {
+            globals.insert(name.to_owned());
         }
         for name in rustel_jsruntime::supported_global_names() {
             globals.insert(name.to_owned());

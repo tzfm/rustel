@@ -679,6 +679,21 @@ impl VstTab {
         }
     }
 
+    /// The selected parameter or preset as a key and the value a score
+    /// writes for it, for a plugin call written as words.
+    pub fn row_pair(&self) -> Option<(String, String)> {
+        match self.rows.get(self.selected).copied()? {
+            PluginRow::Param(index) => {
+                let param = &self.open_plugin()?.params[index];
+                Some((param.key.clone(), short_number(param.default)))
+            }
+            PluginRow::Preset(index) => {
+                Some(("preset".into(), format!("{:?}", self.presets[index])))
+            }
+            PluginRow::Plugin(_) | PluginRow::Group(_) | PluginRow::Section(_) => None,
+        }
+    }
+
     /// Opens one plugin, or none. The open groups and the presets belong to
     /// the plugin open before, so they go, and so does the half of it the
     /// tab shows when the plugin itself closes.
