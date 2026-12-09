@@ -132,6 +132,23 @@ fn tidal_evaluates_lanes_operators_sections_lambdas_bindings_and_offsets() {
         assert_eq!(values, expected, "{score}");
     }
 
+    // A type annotation or signature reads as nothing more than its value.
+    for score in [
+        "let pat = \"0 2\" :: Pattern Double\nn pat # s \"insect\"",
+        "pat :: Pattern Double\npat = \"0 2\"\nn (pat :: Pattern Double) # s \"insect\"",
+        "do\n  let pat :: Pattern Double\n      pat = \"0 2\"\n  d1 $ n pat # s \"insect\"",
+    ] {
+        let score = format!("tidal`{score}`");
+        session.evaluate(&score).expect(&score);
+        let notes: Vec<f64> = session
+            .query(Fraction::ZERO, Fraction::ONE)
+            .expect(&score)
+            .iter()
+            .filter_map(|h| h.value.as_object()?.get("n")?.as_f64())
+            .collect();
+        assert_eq!(notes, [0.0, 2.0], "{score}");
+    }
+
     // `up` is Tidal's word for `note`.
     session
         .evaluate(r#"tidal`up "0 12" # s "arpy"`"#)

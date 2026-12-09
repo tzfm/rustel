@@ -335,9 +335,9 @@ impl<'a> Lexer<'a> {
         // Longest first, so `||+` is not read as `||` and `+`.
         const MULTI: &[&str] = &[
             "||**", "|**|", "|**", "**|", "||+", "||-", "||*", "||/", "||%", "||<", "||>", "|%|",
-            "|<|", "|%", "%|", "|<", "<|", "**", "|+|", "|-|", "|*|", "|/|", "|>|", "|#|", "|+",
-            "+|", "|-", "-|", "|*", "*|", "|/", "/|", "|>", ">|", "|#", "#|", "~>", "<~", "<$>",
-            "->", "..", "++", "==", "/=", "<=", ">=", "&&", "||",
+            "|<|", "|%", "%|", "|<", "<|", "**", "::", "=>", "|+|", "|-|", "|*|", "|/|", "|>|",
+            "|#|", "|+", "+|", "|-", "-|", "|*", "*|", "|/", "/|", "|>", ">|", "|#", "#|", "~>",
+            "<~", "<$>", "->", "..", "++", "==", "/=", "<=", ">=", "&&", "||",
         ];
         for op in MULTI {
             if self.rest().starts_with(op) {
@@ -662,6 +662,9 @@ impl Parser {
             let val_layout = if braced { None } else { Some(block_col) };
             let val = self.parse_expr(0, val_layout)?;
             let val = self.parse_where_clause(val)?;
+            if self.skip_signature((!braced).then_some(block_col)) {
+                continue;
+            }
             bindings.push((name, params, val));
         }
         if braced {
@@ -689,6 +692,9 @@ impl Parser {
                 self.bump();
                 let body = self.parse_expr(0, layout_col)?;
                 let body = self.parse_where_clause(body)?;
+        if self.skip_signature(layout_col) {
+            return Ok(());
+        }
                 self.count_node()?;
                 out.push(Stmt::Expr(Expr::Let {
                     bindings,
@@ -727,10 +733,69 @@ impl Parser {
         layout_col: Option<usize>,
     ) -> Result<Expr, String> {
         let mut left = self.parse_prefix_or_app(layout_col)?;
+        // `e :: Type` reads as `e`: a type changes nothing here.
+        if min_prec == 0
+            && res.is_ok()
+            && self.at_signature_colons()
+            && !layout_col.is_some_and(|col| self.is_stmt_boundary(col))
+        {
+            self.bump();
+            self.skip_type(layout_col);
+        }
 
         loop {
             if let Some(col) = layout_col
                 && self.is_stmt_boundary(col)
+    fn at_signature_colons(&self) -> bool {
+        matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Op(op)) if op == "::")
+    }
+
+    /// Skip a type signature, `name :: Type`, which binds nothing.
+    fn skip_signature(&mut self, layout_col: Option<usize>) -> bool {
+        let signature = matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Ident(_)))
+            && matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(TokenKind::Op(op)) if op == "::"
+            );
+        if signature {
+            self.bump();
+            self.bump();
+            self.skip_type(layout_col);
+        }
+        signature
+    }
+
+    /// Skip the type after `::`, up to what ends it: a closing bracket, a
+    /// comma, `=`, a keyword, or the next statement.
+    fn skip_type(&mut self, layout_col: Option<usize>) {
+        let mut depth = 0usize;
+        while let Some(token) = self.peek() {
+            let (opens, closes, ends) = match token.kind {
+                TokenKind::LParen | TokenKind::LBracket => (true, false, false),
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    (false, true, depth == 0)
+                }
+                TokenKind::Comma
+                | TokenKind::Semi
+                | TokenKind::Equals
+                | TokenKind::KwIn
+                | TokenKind::KwWhere
+                | TokenKind::KwThen
+                | TokenKind::KwElse => (false, false, depth == 0),
+                _ => (false, false, false),
+            };
+            if ends || (depth == 0 && layout_col.is_some_and(|col| self.is_stmt_boundary(col))) {
+                return;
+            }
+            if opens {
+                depth += 1;
+            } else if closes {
+                depth = depth.saturating_sub(1);
+            }
+            self.bump();
+        }
+    }
+
             {
                 break;
             }
