@@ -206,16 +206,44 @@ pub(super) enum PendingSession {
     },
 }
 
-/// Validate a collaboration server URL for Settings > Collaboration.
+/// In-progress Settings > Collab add-server wizard state.
+#[derive(Clone, Debug)]
+pub(super) struct PendingCollabServerDraft {
+    pub platform: String,
+    pub name: Option<String>,
+    pub server: Option<String>,
+}
+
+/// Validate a collaboration server display name for Settings > Collab.
+pub(super) fn validate_collab_server_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("type a server name (e.g. Flok, Studio)".into());
+    }
+    if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
+        return Err(format!(
+            "a server name is at most {MAX_NAME_CHARS} characters, on one line"
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+/// Validate a collaboration server URL for Settings > Collab.
 pub(super) fn validate_collab_server_url(raw: &str) -> Result<String, String> {
     let text = raw.trim().trim_end_matches('/');
     if text.is_empty() {
         return Err("type a server address (e.g. wss://flok.cc)".into());
     }
-    if !text.starts_with("wss://")
-        && !text.starts_with("ws://")
-        && !text.starts_with("https://")
-        && !text.starts_with("http://")
+    if text.chars().any(char::is_whitespace) {
+        return Err("a server address cannot contain spaces".into());
+    }
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return Err("a server address starts with wss://, ws://, https:// or http://".into());
+    };
+    if !matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "wss" | "ws" | "https" | "http"
+    ) || rest.is_empty()
     {
         return Err("a server address starts with wss://, ws://, https:// or http://".into());
     }
@@ -228,14 +256,10 @@ impl App {
         !self.prefs.collab_servers().is_empty()
     }
 
-    /// When exactly one collaboration server is configured, return its
-    /// platform name for the Scene menu heading (`Collab (<name>)`).
-    pub(super) fn single_collab_platform_name(&self) -> Option<&'static str> {
-        let servers = self.prefs.collab_servers();
-        match servers.as_slice() {
-            [only] => Some(crate::collab::platform(&only.platform).name()),
-            _ => None,
-        }
+    /// When exactly one collaboration server is configured, borrow its display
+    /// name for the Scene menu heading (`Collab (<name>)`).
+    pub(super) fn single_collab_platform_name(&self) -> Option<&str> {
+        self.prefs.single_collab_server_name()
     }
 
     /// Snapshot for the Settings > Collaboration tab.
@@ -245,6 +269,7 @@ impl App {
             .collab_servers()
             .into_iter()
             .map(|entry| crate::settings::CollabServerRow {
+                name: entry.display_name().to_owned(),
                 platform: crate::collab::platform(&entry.platform).name().to_owned(),
                 server: entry.server,
                 dialect: entry.dialect,
@@ -286,15 +311,19 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// Begin adding a server entry from Settings > Collaboration.
+    /// Begin adding a server entry from Settings > Collab.
     /// Auto-selects the sole platform when only one is built in; opens a
     /// platform picker when multiple platforms exist.
     pub(super) fn start_add_collab_server(&mut self) {
         let platforms = crate::collab::PLATFORMS;
         if platforms.len() <= 1 {
             let platform = platforms[0];
-            self.pending_collab_platform = Some(platform.id().to_owned());
-            self.open_set_prompt(SetPrompt::AddCollabServer);
+            self.pending_collab_draft = Some(PendingCollabServerDraft {
+                platform: platform.id().to_owned(),
+                name: None,
+                server: None,
+            });
+            self.open_set_prompt(SetPrompt::AddCollabServerName);
         } else {
             self.open_set_prompt(SetPrompt::PickCollabPlatform);
         }
@@ -303,36 +332,143 @@ impl App {
     /// Continue adding a server after choosing a platform from `PickCollabPlatform`.
     pub(super) fn choose_collab_platform_for_add(&mut self, platform_id: &str) {
         let platform = crate::collab::platform(platform_id);
-        self.pending_collab_platform = Some(platform.id().to_owned());
-        self.open_set_prompt(SetPrompt::AddCollabServer);
+        self.pending_collab_draft = Some(PendingCollabServerDraft {
+            platform: platform.id().to_owned(),
+            name: None,
+            server: None,
+        });
+        self.open_set_prompt(SetPrompt::AddCollabServerName);
     }
 
-    /// Finish adding a server entry from the URL prompt.
-    pub(super) fn finish_add_collab_server(&mut self, raw: &str) -> Result<(), String> {
+    /// Step 2 of add wizard: validate the server name and move to the URL step.
+    pub(super) fn submit_add_collab_server_name(&mut self, raw: &str) -> Result<(), String> {
+        let name = validate_collab_server_name(raw)?;
+        if self.prefs.collab_server_name_taken(&name, None) {
+            return Err(format!("a server named \"{name}\" already exists"));
+        }
+        let draft = self
+            .pending_collab_draft
+            .get_or_insert_with(|| PendingCollabServerDraft {
+                platform: crate::collab::PLATFORMS[0].id().to_owned(),
+                name: None,
+                server: None,
+            });
+        draft.name = Some(name);
+        self.open_set_prompt(SetPrompt::AddCollabServerUrl);
+        Ok(())
+    }
+
+    /// Step 3 of add wizard: validate the URL and move to the subset picker.
+    pub(super) fn submit_add_collab_server_url(&mut self, raw: &str) -> Result<(), String> {
         let server = validate_collab_server_url(raw)?;
         let platform_id = self
-            .pending_collab_platform
-            .take()
-            .unwrap_or_else(|| crate::collab::PLATFORMS[0].id().to_owned());
-        let platform = crate::collab::platform(&platform_id);
+            .pending_collab_draft
+            .as_ref()
+            .map(|draft| draft.platform.as_str())
+            .unwrap_or_else(|| crate::collab::PLATFORMS[0].id());
+        if self
+            .prefs
+            .collab_server_url_taken(platform_id, &server, None)
+        {
+            return Err("a server with this URL already exists".into());
+        }
+        let draft = self
+            .pending_collab_draft
+            .get_or_insert_with(|| PendingCollabServerDraft {
+                platform: crate::collab::PLATFORMS[0].id().to_owned(),
+                name: None,
+                server: None,
+            });
+        draft.server = Some(server);
+        self.open_set_prompt(SetPrompt::AddCollabServerDialect);
+        Ok(())
+    }
+
+    /// Step 4 of add wizard: finalize the new server with the chosen subset.
+    pub(super) fn finish_add_collab_server_dialect(
+        &mut self,
+        dialect: CollabDialect,
+    ) -> Result<(), String> {
+        let Some(draft) = self.pending_collab_draft.take() else {
+            return Err("no pending server to add".into());
+        };
+        let platform = crate::collab::platform(&draft.platform);
+        let name = draft.name.unwrap_or_else(|| platform.name().to_owned());
+        let server = draft
+            .server
+            .unwrap_or_else(|| platform.default_server().to_owned());
+        self.add_collab_server_entry(&name, platform.id(), &server, dialect)
+    }
+
+    /// Validate and append a new collaboration server entry.
+    pub(super) fn add_collab_server_entry(
+        &mut self,
+        raw_name: &str,
+        platform_id: &str,
+        raw_url: &str,
+        dialect: CollabDialect,
+    ) -> Result<(), String> {
+        let name = validate_collab_server_name(raw_name)?;
+        let server = validate_collab_server_url(raw_url)?;
+        let platform = crate::collab::platform(platform_id);
+        if self.prefs.collab_server_name_taken(&name, None) {
+            return Err(format!("a server named \"{name}\" already exists"));
+        }
+        if self
+            .prefs
+            .collab_server_url_taken(platform.id(), &server, None)
+        {
+            return Err("a server with this URL already exists".into());
+        }
         self.prefs.add_collab_server(CollabServerPref {
+            name: name.clone(),
             platform: platform.id().to_owned(),
             server: server.clone(),
-            dialect: CollabDialect::Strudel,
+            dialect,
         });
         self.save_prefs_soon();
-        self.status = format!("added {} server {server}", platform.name());
+        self.status = format!("added {name} ({server}, {})", dialect.label());
         self.dirty_frame = true;
         Ok(())
     }
 
-    /// Finish editing server entry `index` from the URL prompt.
+    /// Finish renaming server entry `index`.
+    pub(super) fn finish_rename_collab_server(
+        &mut self,
+        index: usize,
+        raw: &str,
+    ) -> Result<(), String> {
+        let name = validate_collab_server_name(raw)?;
+        if self.prefs.collab_server_name_taken(&name, Some(index)) {
+            return Err(format!("a server named \"{name}\" already exists"));
+        }
+        if self.prefs.rename_collab_server(index, name.clone()) {
+            self.save_prefs_soon();
+            self.status = format!("renamed collaboration server to {name}");
+            self.dirty_frame = true;
+        }
+        Ok(())
+    }
+
+    /// Finish editing server entry `index`'s URL.
     pub(super) fn finish_edit_collab_server(
         &mut self,
         index: usize,
         raw: &str,
     ) -> Result<(), String> {
         let server = validate_collab_server_url(raw)?;
+        let platform = self
+            .prefs
+            .collab_servers()
+            .get(index)
+            .map(|entry| entry.platform.clone())
+            .unwrap_or_else(|| crate::collab::PLATFORMS[0].id().to_owned());
+        if self
+            .prefs
+            .collab_server_url_taken(&platform, &server, Some(index))
+        {
+            return Err("a server with this URL already exists".into());
+        }
         if self.prefs.edit_collab_server(index, server.clone()) {
             self.save_prefs_soon();
             self.status = format!("updated collaboration server to {server}");
@@ -1965,8 +2101,13 @@ mod tests {
         );
 
         // 2. When 2+ servers are configured: heading reverts to plain `Collab`.
-        app.finish_add_collab_server("wss://jam.example.org")
-            .expect("add second server");
+        app.add_collab_server_entry(
+            "Studio Jam",
+            "flok",
+            "wss://jam.example.org",
+            crate::collab::CollabDialect::Strudel,
+        )
+        .expect("add second server");
         let menu_two = scene_menu(&app);
         assert!(
             menu_two
@@ -2289,11 +2430,12 @@ mod tests {
         // Default list has 1 entry: Flok / wss://flok.cc / Strudel.
         let defaults = app.prefs.collab_servers();
         assert_eq!(defaults.len(), 1);
+        assert_eq!(defaults[0].display_name(), "Flok");
         assert_eq!(defaults[0].platform, "flok");
         assert_eq!(defaults[0].server, "wss://flok.cc");
         assert_eq!(defaults[0].dialect, crate::collab::CollabDialect::Strudel);
 
-        // Open Settings -> Collaboration tab and verify rendering.
+        // Open Settings -> Collaboration tab and verify rendering: no actions box, footer hints present.
         app.toggle_settings_sheet();
         app.settings_sheet
             .as_mut()
@@ -2304,8 +2446,10 @@ mod tests {
         assert!(frame.contains("display name"), "{frame}");
         assert!(frame.contains("wss://flok.cc"), "{frame}");
         assert!(frame.contains("subset: strudel"), "{frame}");
-        assert!(frame.contains("+ add"), "{frame}");
-        assert!(frame.contains("reset defaults"), "{frame}");
+        assert!(frame.contains("a adds"), "{frame}");
+        assert!(frame.contains("r resets"), "{frame}");
+        assert!(!frame.contains("+ add"), "{frame}");
+        assert!(!frame.contains("reset defaults"), "{frame}");
 
         // Move down to server 0 and toggle dialect with Space -> rustel.
         press(&mut app, KeyCode::Down, false);
@@ -2315,10 +2459,67 @@ mod tests {
             crate::collab::CollabDialect::Rustel
         );
 
-        // Add a second server -> 2 entries exist -> Create / Join opens a server picker.
-        app.finish_add_collab_server("wss://jam.example.org")
-            .expect("add second server");
+        // Duplicate name and duplicate URL (even with trailing slash / case difference) are rejected.
+        assert!(app.submit_add_collab_server_name("flok").is_err());
+        app.start_add_collab_server();
+        assert!(matches!(
+            app.set_prompt,
+            Some((SetPrompt::AddCollabServerName, _))
+        ));
+        app.submit_add_collab_server_name("Studio Jam")
+            .expect("accept distinct name");
+        assert!(matches!(
+            app.set_prompt,
+            Some((SetPrompt::AddCollabServerUrl, _))
+        ));
+        assert!(
+            app.submit_add_collab_server_url("WSS://FLOK.CC/").is_err(),
+            "duplicate URL must be rejected"
+        );
+        app.submit_add_collab_server_url("wss://jam.example.org")
+            .expect("accept distinct url");
+        assert!(matches!(
+            app.set_prompt,
+            Some((SetPrompt::AddCollabServerDialect, _))
+        ));
+        app.finish_add_collab_server_dialect(crate::collab::CollabDialect::Rustel)
+            .expect("finish add server");
+        app.close_set_prompt();
+        if let Some(sheet) = app.settings_sheet.as_mut() {
+            sheet.collab_server_count = app.prefs.collab_servers().len();
+        }
         assert_eq!(app.prefs.collab_servers().len(), 2);
+        assert_eq!(app.prefs.collab_servers()[1].display_name(), "Studio Jam");
+        assert_eq!(
+            app.prefs.collab_servers()[1].dialect,
+            crate::collab::CollabDialect::Rustel
+        );
+
+        // Renaming rejects collision with another entry, accepts a fresh name.
+        assert!(app.finish_rename_collab_server(1, "Flok").is_err());
+        app.finish_rename_collab_server(1, "Rustel Jam")
+            .expect("rename server");
+        assert_eq!(app.prefs.collab_servers()[1].display_name(), "Rustel Jam");
+
+        // `d` on a server row asks for confirmation first; Esc cancels without deleting.
+        press(&mut app, KeyCode::Char('d'), false);
+        assert!(matches!(
+            app.set_prompt,
+            Some((SetPrompt::ConfirmRemoveCollabServer(0), _))
+        ));
+        press(&mut app, KeyCode::Esc, false);
+        assert_eq!(app.prefs.collab_servers().len(), 2);
+
+        // `r` asks for confirmation before resetting; Esc cancels without resetting.
+        press(&mut app, KeyCode::Char('r'), false);
+        assert!(matches!(
+            app.set_prompt,
+            Some((SetPrompt::ConfirmResetCollabServers, _))
+        ));
+        press(&mut app, KeyCode::Esc, false);
+        assert_eq!(app.prefs.collab_servers().len(), 2);
+
+        // With 2 entries, Create / Join opens a server picker.
         app.close_settings_sheet();
         app.new_collab_session();
         assert!(matches!(
@@ -2351,10 +2552,22 @@ mod tests {
             "0 configured servers must survive persistence"
         );
 
-        // Reset defaults brings back default Flok.
-        app.reset_collab_servers();
+        // Confirmed reset via Settings > `r` -> Down -> Enter restores default Flok.
+        app.toggle_settings_sheet();
+        app.settings_sheet
+            .as_mut()
+            .expect("sheet")
+            .show_page(crate::settings::SettingsPage::Collab);
+        press(&mut app, KeyCode::Char('r'), false);
+        assert!(matches!(
+            app.set_prompt,
+            Some((SetPrompt::ConfirmResetCollabServers, _))
+        ));
+        press(&mut app, KeyCode::Down, false);
+        press(&mut app, KeyCode::Enter, false);
         let restored = app.prefs.collab_servers();
         assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].display_name(), "Flok");
         assert_eq!(restored[0].server, "wss://flok.cc");
         assert_eq!(restored[0].dialect, crate::collab::CollabDialect::Strudel);
     }

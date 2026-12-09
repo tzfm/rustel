@@ -580,6 +580,7 @@ pub(super) enum SourceLine {
 /// One configured collaboration server, as the Collaboration settings page shows it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CollabServerRow {
+    pub name: String,
     pub platform: String,
     pub server: String,
     pub dialect: crate::collab::CollabDialect,
@@ -600,7 +601,6 @@ pub(super) enum SourceSection {
     Defaults,
     CollabProfile,
     CollabServers,
-    CollabActions,
     #[cfg(feature = "vst")]
     Plugins,
     #[cfg(feature = "vst")]
@@ -620,8 +620,7 @@ impl SourceSection {
             Self::User => "user samples",
             Self::Defaults => "default samples",
             Self::CollabProfile => "profile",
-            Self::CollabServers => "platforms & servers",
-            Self::CollabActions => "actions",
+            Self::CollabServers => "servers",
             #[cfg(feature = "vst")]
             Self::Plugins => "plugins",
             #[cfg(feature = "vst")]
@@ -651,12 +650,11 @@ pub(super) fn source_lines(imported: usize, shipped: usize) -> Vec<SourceLine> {
     )
 }
 
-/// Lines on the Collaboration settings page: profile (`display name`),
-/// configured platforms & servers (0 to many), and actions (`+ add`,
-/// `reset defaults`).
+/// Lines on the Collaboration settings page: profile (`display name`) and
+/// configured servers (0 to many). Add and reset live in footer key hints.
 pub(super) fn collab_lines(servers: usize) -> Vec<SourceLine> {
-    use SourceSection::{CollabActions, CollabProfile, CollabServers};
-    let mut lines = Vec::with_capacity(servers + 10);
+    use SourceSection::{CollabProfile, CollabServers};
+    let mut lines = Vec::with_capacity(servers + 6);
     lines.push(SourceLine::Header {
         section: CollabProfile,
         first: true,
@@ -672,14 +670,6 @@ pub(super) fn collab_lines(servers: usize) -> Vec<SourceLine> {
     } else {
         lines.extend((1..1 + servers).map(SourceLine::Row));
     }
-    lines.push(SourceLine::Gap);
-    lines.push(SourceLine::Header {
-        section: CollabActions,
-        first: false,
-    });
-    let add_row = 1 + servers;
-    lines.push(SourceLine::Control(add_row));
-    lines.push(SourceLine::Control(add_row + 1));
     lines.push(SourceLine::Footer);
     lines
 }

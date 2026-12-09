@@ -889,8 +889,8 @@ pub(super) fn render_permissions(
     }
 }
 
-/// The Collaboration settings page: profile display name, 0-to-many
-/// platforms/servers with per-server dialect subsets, and add/reset actions.
+/// The Collaboration settings page: profile display name and 0-to-many
+/// servers with per-server dialect subsets.
 fn render_collab(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: &mut Buffer) {
     let theme = view.theme;
     let width = usize::from(rows.width);
@@ -899,8 +899,6 @@ fn render_collab(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: 
     let lines = collab_lines(servers.len());
     let first = view.sheet.first_choice(shown, &lines);
     let border = Style::default().fg(theme.muted);
-    let add_row = 1 + servers.len();
-    let reset_row = add_row + 1;
 
     for (offset, line) in lines.iter().skip(first).take(shown).enumerate() {
         let y = rows.y + offset as u16;
@@ -928,7 +926,7 @@ fn render_collab(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: 
                 buffer.set_stringn(
                     rows.x + 1,
                     y,
-                    "  no platforms configured · select + add or reset defaults",
+                    "  no servers configured",
                     width.saturating_sub(2),
                     Style::default().fg(theme.muted),
                 );
@@ -944,36 +942,8 @@ fn render_collab(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: 
                 } else {
                     "  ".to_owned()
                 };
-                let (label, value, explain) = if *index == 0 {
-                    let name = view
-                        .collab
-                        .display_name
-                        .as_deref()
-                        .unwrap_or("not set")
-                        .to_owned();
-                    (
-                        "display name",
-                        name,
-                        "name others see on your caret · Enter edits · Del clears",
-                    )
-                } else if *index == add_row {
-                    (
-                        "+ add",
-                        String::new(),
-                        "add a collaboration platform server",
-                    )
-                } else {
-                    (
-                        "reset defaults",
-                        String::new(),
-                        "restore default Flok server (wss://flok.cc, strudel)",
-                    )
-                };
-                let line_text = if value.is_empty() {
-                    format!("{marker}{label:<16} {explain}")
-                } else {
-                    format!("{marker}{label:<16} {value:<22} {explain}")
-                };
+                let name = view.collab.display_name.as_deref().unwrap_or("not set");
+                let line_text = format!("{marker}{:<16} {name:<22} shown to peers", "display name");
                 let style = if selected {
                     Style::default()
                         .fg(theme.accent)
@@ -999,8 +969,8 @@ fn render_collab(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: 
                 };
                 let dialect = entry.dialect.label();
                 let line_text = format!(
-                    "{marker}{:<10} {:<28} subset: {dialect}",
-                    entry.platform, entry.server
+                    "{marker}{:<14} {:<28} subset: {dialect}",
+                    entry.name, entry.server
                 );
                 let style = if selected {
                     Style::default()
@@ -1015,15 +985,11 @@ fn render_collab(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: 
     }
 
     let hint = if view.sheet.selected == 0 {
-        "Enter edits display name · Del clears · a/+ adds server · Tab pages · Esc closes"
+        "a adds · r resets · Enter edits · Del clears · Tab pages · Esc closes"
     } else if view.sheet.selected >= 1 && view.sheet.selected <= servers.len() {
-        "Enter edits URL · ←/→/Space dialect (strudel/rustel) · Del removes · a/+ adds · Tab pages"
-    } else if view.sheet.selected == add_row {
-        "Enter adds a server · Tab pages · Esc closes"
-    } else if view.sheet.selected == reset_row {
-        "Enter restores default Flok server · Tab pages · Esc closes"
+        "a adds · r resets · Enter edits URL · n renames · ←/→/Space subset · d removes · Tab pages"
     } else {
-        "Tab pages · Esc closes"
+        "a adds · r resets · Tab pages · Esc closes"
     };
     let footer_lines = wrap_words(hint, width);
     let height = usize::from(

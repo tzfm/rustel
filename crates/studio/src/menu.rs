@@ -1343,9 +1343,9 @@ pub struct MenuContext<'a> {
     pub in_collab_session: bool,
     /// At least one collaboration server is configured in Settings.
     pub has_collab_servers: bool,
-    /// When exactly one collaboration server is configured, its platform name
+    /// When exactly one collaboration server is configured, its display name
     /// (for the `Collab (<name>)` heading in the Scene menu); `None` for 0 or 2+.
-    pub single_collab_platform: Option<&'static str>,
+    pub single_collab_platform: Option<&'a str>,
     /// The Collab side panel is currently visible for the active scene.
     pub collab_panel_open: bool,
     pub can_add_scene: bool,

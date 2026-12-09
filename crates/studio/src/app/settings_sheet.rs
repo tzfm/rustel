@@ -916,6 +916,11 @@ impl App {
                 self.start_add_collab_server();
                 return true;
             }
+            SettingsAction::RenameCollabServer(at) => {
+                self.settings_sheet = Some(sheet);
+                self.open_set_prompt(SetPrompt::RenameCollabServer(at));
+                return true;
+            }
             SettingsAction::EditCollabServer(at) => {
                 self.settings_sheet = Some(sheet);
                 self.open_set_prompt(SetPrompt::EditCollabServer(at));
@@ -925,16 +930,14 @@ impl App {
                 self.toggle_collab_server_dialect(at);
             }
             SettingsAction::RemoveCollabServer(at) => {
-                self.remove_collab_server(at);
-                let remaining = self.prefs.collab_servers().len();
-                sheet.collab_server_count = remaining;
-                sheet.selected = sheet.selected.min(remaining + 2);
+                self.settings_sheet = Some(sheet);
+                self.open_set_prompt(SetPrompt::ConfirmRemoveCollabServer(at));
+                return true;
             }
             SettingsAction::ResetCollabServers => {
-                self.reset_collab_servers();
-                let count = self.prefs.collab_servers().len();
-                sheet.collab_server_count = count;
-                sheet.selected = sheet.selected.min(count + 2);
+                self.settings_sheet = Some(sheet);
+                self.open_set_prompt(SetPrompt::ConfirmResetCollabServers);
+                return true;
             }
             SettingsAction::EditVimMappingsPath => {
                 self.settings_sheet = Some(sheet);

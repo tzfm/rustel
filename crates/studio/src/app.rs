@@ -1013,8 +1013,8 @@ struct App {
     collab_sessions: HashMap<SceneId, collab::SharedScene>,
     /// Server chosen for an in-progress Create / Join flow.
     pending_collab_server: Option<super::prefs::CollabServerPref>,
-    /// Platform chosen for an in-progress Settings > Collaboration add flow.
-    pending_collab_platform: Option<String>,
+    /// Draft server being assembled in the Settings > Collab add wizard.
+    pending_collab_draft: Option<collab::PendingCollabServerDraft>,
     /// A room waiting for the name to join it as.
     pending_session: Option<collab::PendingSession>,
     /// A scene whose close was asked once: closing it leaves its room, so
@@ -1901,7 +1901,7 @@ impl App {
             lint: HashMap::new(),
             collab_sessions: HashMap::new(),
             pending_collab_server: None,
-            pending_collab_platform: None,
+            pending_collab_draft: None,
             pending_session: None,
             leave_armed: None,
             leave_answer: None,

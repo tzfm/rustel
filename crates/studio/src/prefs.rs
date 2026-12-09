@@ -563,6 +563,10 @@ pub struct SampleSourcePref {
 /// One configured collaboration server, as `studio.json` keeps it.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct CollabServerPref {
+    /// User-visible server label (e.g. `"Flok"`, `"Studio Jam"`).
+    /// Falls back to the platform's built-in name when blank.
+    #[serde(default)]
+    pub name: String,
     /// Platform id from [`crate::collab::PLATFORMS`], e.g. `"flok"`.
     pub platform: String,
     /// Server address, e.g. `"wss://flok.cc"`.
@@ -570,6 +574,38 @@ pub struct CollabServerPref {
     /// Dialect subset enforced when joining via this entry.
     #[serde(default)]
     pub dialect: super::collab::CollabDialect,
+}
+
+impl CollabServerPref {
+    /// Label shown in Settings, pickers, and menus.
+    pub fn display_name(&self) -> &str {
+        let trimmed = self.name.trim();
+        if trimmed.is_empty() {
+            super::collab::platform(&self.platform).name()
+        } else {
+            trimmed
+        }
+    }
+}
+
+/// Normalize a collaboration server URL for duplicate checks: trim whitespace
+/// and trailing slashes, and fold the scheme and host to lowercase.
+pub fn normalize_collab_server_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let (authority, tail) = match rest.find('/') {
+            Some(slash) => (&rest[..slash], &rest[slash..]),
+            None => (rest, ""),
+        };
+        format!(
+            "{}://{}{}",
+            scheme.to_ascii_lowercase(),
+            authority.to_ascii_lowercase(),
+            tail
+        )
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
 }
 
 /// Add `aliases` to the source `into`. An alias already set there wins.
@@ -832,6 +868,7 @@ impl StudioPrefs {
     pub fn default_collab_servers() -> Vec<CollabServerPref> {
         let default = super::collab::PLATFORMS[0];
         vec![CollabServerPref {
+            name: default.name().to_owned(),
             platform: default.id().to_owned(),
             server: default.default_server().to_owned(),
             dialect: super::collab::CollabDialect::Strudel,
@@ -855,12 +892,58 @@ impl StudioPrefs {
                 .unwrap_or_else(|| platform.default_server())
                 .to_owned();
             return vec![CollabServerPref {
+                name: platform.name().to_owned(),
                 platform: platform.id().to_owned(),
                 server,
                 dialect: super::collab::CollabDialect::Strudel,
             }];
         }
         Self::default_collab_servers()
+    }
+
+    /// When exactly one collaboration server is configured, borrow its display
+    /// name for the Scene menu heading (`Collab (<name>)`).
+    pub fn single_collab_server_name(&self) -> Option<&str> {
+        if let Some(servers) = &self.collab_servers {
+            return match servers.as_slice() {
+                [only] => Some(only.display_name()),
+                _ => None,
+            };
+        }
+        if self.collab_platform.is_some() || self.collab_server.is_some() {
+            let platform = super::collab::platform(self.collab_platform.as_deref().unwrap_or(""));
+            return Some(platform.name());
+        }
+        Some(super::collab::PLATFORMS[0].name())
+    }
+
+    /// Whether another server entry already uses `name` (case-insensitive).
+    pub fn collab_server_name_taken(&self, name: &str, exclude: Option<usize>) -> bool {
+        let needle = name.trim();
+        self.collab_servers()
+            .iter()
+            .enumerate()
+            .any(|(idx, entry)| {
+                exclude != Some(idx) && entry.display_name().eq_ignore_ascii_case(needle)
+            })
+    }
+
+    /// Whether another server entry on `platform` already uses `server`.
+    pub fn collab_server_url_taken(
+        &self,
+        platform: &str,
+        server: &str,
+        exclude: Option<usize>,
+    ) -> bool {
+        let needle = normalize_collab_server_url(server);
+        self.collab_servers()
+            .iter()
+            .enumerate()
+            .any(|(idx, entry)| {
+                exclude != Some(idx)
+                    && entry.platform == platform
+                    && normalize_collab_server_url(&entry.server) == needle
+            })
     }
 
     fn ensure_collab_servers_mut(&mut self) -> &mut Vec<CollabServerPref> {
@@ -878,6 +961,17 @@ impl StudioPrefs {
     /// Append a configured collaboration server.
     pub fn add_collab_server(&mut self, entry: CollabServerPref) {
         self.ensure_collab_servers_mut().push(entry);
+    }
+
+    /// Update the display name of entry `index`. Returns whether it existed.
+    pub fn rename_collab_server(&mut self, index: usize, name: String) -> bool {
+        let servers = self.ensure_collab_servers_mut();
+        if let Some(entry) = servers.get_mut(index) {
+            entry.name = name;
+            true
+        } else {
+            false
+        }
     }
 
     /// Update the server URL of entry `index`. Returns whether it existed.

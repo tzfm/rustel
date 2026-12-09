@@ -857,8 +857,13 @@ impl App {
                     | SetPrompt::RecordingsFolder
                     | SetPrompt::CollabDisplayName
                     | SetPrompt::PickCollabPlatform
-                    | SetPrompt::AddCollabServer
+                    | SetPrompt::AddCollabServerName
+                    | SetPrompt::AddCollabServerUrl
+                    | SetPrompt::AddCollabServerDialect
+                    | SetPrompt::RenameCollabServer(_)
                     | SetPrompt::EditCollabServer(_)
+                    | SetPrompt::ConfirmRemoveCollabServer(_)
+                    | SetPrompt::ConfirmResetCollabServers
                     | SetPrompt::LocalSampleFolder
                     | SetPrompt::EditSource
                     | SetPrompt::VimMappingsPath
@@ -885,8 +890,13 @@ impl App {
                 | SetPrompt::RecordingsFolder
                 | SetPrompt::CollabDisplayName
                 | SetPrompt::PickCollabPlatform
-                | SetPrompt::AddCollabServer
+                | SetPrompt::AddCollabServerName
+                | SetPrompt::AddCollabServerUrl
+                | SetPrompt::AddCollabServerDialect
+                | SetPrompt::RenameCollabServer(_)
                 | SetPrompt::EditCollabServer(_)
+                | SetPrompt::ConfirmRemoveCollabServer(_)
+                | SetPrompt::ConfirmResetCollabServers
                 | SetPrompt::LocalSampleFolder
                 | SetPrompt::EditSource
                 | SetPrompt::VimMappingsPath
@@ -998,22 +1008,130 @@ impl App {
                 picker.label = "platform";
                 picker
             }
-            SetPrompt::AddCollabServer => {
+            SetPrompt::AddCollabServerName => {
                 let platform = crate::collab::platform(
-                    self.pending_collab_platform.as_deref().unwrap_or_default(),
+                    self.pending_collab_draft
+                        .as_ref()
+                        .map(|draft| draft.platform.as_str())
+                        .unwrap_or_default(),
                 );
-                let mut picker = FilePicker::literal("add collaboration server", "adds it");
+                let mut picker = FilePicker::literal("add collaboration server: name", "next");
+                picker.label = "name";
+                if !self.prefs.collab_server_name_taken(platform.name(), None) {
+                    picker.offer(platform.name());
+                }
+                picker
+            }
+            SetPrompt::AddCollabServerUrl => {
+                let platform = crate::collab::platform(
+                    self.pending_collab_draft
+                        .as_ref()
+                        .map(|draft| draft.platform.as_str())
+                        .unwrap_or_default(),
+                );
+                let mut picker = FilePicker::literal("add collaboration server: URL", "next");
                 picker.label = "server";
-                picker.offer(platform.default_server());
+                if !self.prefs.collab_server_url_taken(
+                    platform.id(),
+                    platform.default_server(),
+                    None,
+                ) {
+                    picker.offer(platform.default_server());
+                }
+                picker
+            }
+            SetPrompt::AddCollabServerDialect => {
+                let note = self
+                    .pending_collab_draft
+                    .as_ref()
+                    .map(|draft| {
+                        let name = draft.name.as_deref().unwrap_or("server");
+                        let url = draft.server.as_deref().unwrap_or("");
+                        format!("{name} · {url}")
+                    })
+                    .unwrap_or_else(|| "choose which language subset this server allows".into());
+                let candidates = vec![
+                    Candidate {
+                        label: "strudel".into(),
+                        detail: "web-strudel compatible subset".into(),
+                        path: PathBuf::from("strudel"),
+                    },
+                    Candidate {
+                        label: "rustel".into(),
+                        detail: "full rustel language".into(),
+                        path: PathBuf::from("rustel"),
+                    },
+                ];
+                FilePicker::confirm(
+                    "add collaboration server: subset",
+                    note,
+                    "adds it",
+                    candidates,
+                )
+            }
+            SetPrompt::RenameCollabServer(index) => {
+                let mut picker = FilePicker::literal("rename collaboration server", "saves it");
+                picker.label = "name";
+                if let Some(entry) = self.prefs.collab_servers().get(index) {
+                    picker.offer(entry.display_name());
+                }
                 picker
             }
             SetPrompt::EditCollabServer(index) => {
-                let mut picker = FilePicker::literal("edit collaboration server", "updates it");
+                let mut picker = FilePicker::literal("edit collaboration server URL", "updates it");
                 picker.label = "server";
                 if let Some(entry) = self.prefs.collab_servers().get(index) {
                     picker.offer(&entry.server);
                 }
                 picker
+            }
+            SetPrompt::ConfirmRemoveCollabServer(index) => {
+                let note = self
+                    .prefs
+                    .collab_servers()
+                    .get(index)
+                    .map(|entry| {
+                        format!(
+                            "{} ({}, subset: {})",
+                            entry.display_name(),
+                            entry.server,
+                            entry.dialect.label()
+                        )
+                    })
+                    .unwrap_or_else(|| "remove this collaboration server?".into());
+                let candidates = vec![
+                    Candidate {
+                        label: "Cancel".into(),
+                        detail: "keep this server".into(),
+                        path: PathBuf::from("cancel"),
+                    },
+                    Candidate {
+                        label: "Remove server".into(),
+                        detail: "delete from settings".into(),
+                        path: PathBuf::from("remove"),
+                    },
+                ];
+                FilePicker::confirm("remove collaboration server?", note, "confirms", candidates)
+            }
+            SetPrompt::ConfirmResetCollabServers => {
+                let candidates = vec![
+                    Candidate {
+                        label: "Cancel".into(),
+                        detail: "keep current servers".into(),
+                        path: PathBuf::from("cancel"),
+                    },
+                    Candidate {
+                        label: "Reset defaults".into(),
+                        detail: "restore default Flok server".into(),
+                        path: PathBuf::from("reset"),
+                    },
+                ];
+                FilePicker::confirm(
+                    "reset collaboration servers?",
+                    "replace your server list with the built-in default",
+                    "confirms",
+                    candidates,
+                )
             }
             SetPrompt::PickCollabServer(intent) => {
                 let candidates: Vec<Candidate> = self
@@ -1023,9 +1141,15 @@ impl App {
                     .enumerate()
                     .map(|(index, entry)| {
                         let platform = crate::collab::platform(&entry.platform).name();
+                        let label = format!("{} · {}", entry.display_name(), entry.server);
+                        let detail = if entry.display_name().eq_ignore_ascii_case(platform) {
+                            format!("subset: {}", entry.dialect.label())
+                        } else {
+                            format!("{platform} · subset: {}", entry.dialect.label())
+                        };
                         Candidate {
-                            label: format!("{platform} · {}", entry.server),
-                            detail: format!("subset: {}", entry.dialect.label()),
+                            label,
+                            detail,
                             path: PathBuf::from(index.to_string()),
                         }
                     })
@@ -1196,13 +1320,26 @@ impl App {
             SetPrompt::PickCollabPlatform => {
                 "choose a collaboration platform - Enter picks it · Esc back".into()
             }
-            SetPrompt::AddCollabServer => {
-                "add collaboration server - type wss:// or https:// address · Enter adds · Esc back"
-                    .into()
+            SetPrompt::AddCollabServerName => {
+                "server name - type a label for this server · Enter next · Esc back".into()
+            }
+            SetPrompt::AddCollabServerUrl => {
+                "server URL - type wss:// or https:// address · Enter next · Esc back".into()
+            }
+            SetPrompt::AddCollabServerDialect => {
+                "language subset - ↑/↓ choose strudel or rustel · Enter adds · Esc back".into()
+            }
+            SetPrompt::RenameCollabServer(_) => {
+                "rename server - type a new name · Enter saves · Esc back".into()
             }
             SetPrompt::EditCollabServer(_) => {
-                "edit collaboration server - type wss:// or https:// address · Enter saves · Esc back"
-                    .into()
+                "edit server URL - type wss:// or https:// address · Enter saves · Esc back".into()
+            }
+            SetPrompt::ConfirmRemoveCollabServer(_) => {
+                "remove server? ↑/↓ choose · Enter confirms · Esc cancels".into()
+            }
+            SetPrompt::ConfirmResetCollabServers => {
+                "reset servers to defaults? ↑/↓ choose · Enter confirms · Esc cancels".into()
             }
             SetPrompt::PickCollabServer(_) => {
                 "choose a collaboration server - Enter picks it · Esc back".into()
@@ -1274,10 +1411,12 @@ impl App {
                         | SetPrompt::FlokName
                         | SetPrompt::PickCollabServer(_)
                         | SetPrompt::PickCollabPlatform
-                        | SetPrompt::AddCollabServer
+                        | SetPrompt::AddCollabServerName
+                        | SetPrompt::AddCollabServerUrl
+                        | SetPrompt::AddCollabServerDialect
                 ) {
                     self.pending_collab_server = None;
-                    self.pending_collab_platform = None;
+                    self.pending_collab_draft = None;
                     if prompt == SetPrompt::FlokName {
                         self.pending_session = None;
                     }
@@ -1352,15 +1491,48 @@ impl App {
                     let id = path.to_string_lossy().into_owned();
                     self.choose_collab_platform_for_add(&id);
                 }
-                SetPrompt::AddCollabServer => {
+                SetPrompt::AddCollabServerName => {
+                    let name = path.to_string_lossy().into_owned();
+                    if let Err(reason) = self.submit_add_collab_server_name(&name)
+                        && let Some((_, picker)) = self.set_prompt.as_mut()
+                    {
+                        picker.error = Some(reason);
+                    }
+                }
+                SetPrompt::AddCollabServerUrl => {
                     let url = path.to_string_lossy().into_owned();
-                    match self.finish_add_collab_server(&url) {
+                    if let Err(reason) = self.submit_add_collab_server_url(&url)
+                        && let Some((_, picker)) = self.set_prompt.as_mut()
+                    {
+                        picker.error = Some(reason);
+                    }
+                }
+                SetPrompt::AddCollabServerDialect => {
+                    let dialect = if path == std::path::Path::new("rustel") {
+                        crate::collab::CollabDialect::Rustel
+                    } else {
+                        crate::collab::CollabDialect::Strudel
+                    };
+                    match self.finish_add_collab_server_dialect(dialect) {
                         Ok(()) => {
                             self.close_set_prompt();
+                            let count = self.prefs.collab_servers().len();
                             if let Some(sheet) = self.settings_sheet.as_mut() {
-                                sheet.collab_server_count = self.prefs.collab_servers().len();
+                                sheet.collab_server_count = count;
+                                sheet.selected = count;
                             }
                         }
+                        Err(reason) => {
+                            if let Some((_, picker)) = self.set_prompt.as_mut() {
+                                picker.error = Some(reason);
+                            }
+                        }
+                    }
+                }
+                SetPrompt::RenameCollabServer(index) => {
+                    let name = path.to_string_lossy().into_owned();
+                    match self.finish_rename_collab_server(index, &name) {
+                        Ok(()) => self.close_set_prompt(),
                         Err(reason) => {
                             if let Some((_, picker)) = self.set_prompt.as_mut() {
                                 picker.error = Some(reason);
@@ -1377,6 +1549,34 @@ impl App {
                                 picker.error = Some(reason);
                             }
                         }
+                    }
+                }
+                SetPrompt::ConfirmRemoveCollabServer(index) => {
+                    let confirmed = path == std::path::Path::new("remove");
+                    self.close_set_prompt();
+                    if confirmed {
+                        self.remove_collab_server(index);
+                        let remaining = self.prefs.collab_servers().len();
+                        if let Some(sheet) = self.settings_sheet.as_mut() {
+                            sheet.collab_server_count = remaining;
+                            sheet.selected = sheet.selected.min(remaining);
+                        }
+                    } else {
+                        self.status = "kept collaboration server".into();
+                    }
+                }
+                SetPrompt::ConfirmResetCollabServers => {
+                    let confirmed = path == std::path::Path::new("reset");
+                    self.close_set_prompt();
+                    if confirmed {
+                        self.reset_collab_servers();
+                        let count = self.prefs.collab_servers().len();
+                        if let Some(sheet) = self.settings_sheet.as_mut() {
+                            sheet.collab_server_count = count;
+                            sheet.selected = sheet.selected.min(count);
+                        }
+                    } else {
+                        self.status = "kept current collaboration servers".into();
                     }
                 }
                 SetPrompt::PickCollabServer(intent) => {
@@ -2433,10 +2633,20 @@ pub(super) enum SetPrompt {
     CollabDisplayName,
     /// Platform picker when adding a server and multiple platforms exist.
     PickCollabPlatform,
-    /// Add a new collaboration server URL, for Settings > Collaboration.
-    AddCollabServer,
-    /// Edit an existing collaboration server URL, for Settings > Collaboration.
+    /// Add-server wizard step 1: user-visible server name.
+    AddCollabServerName,
+    /// Add-server wizard step 2: server URL.
+    AddCollabServerUrl,
+    /// Add-server wizard step 3: language subset (`strudel` or `rustel`).
+    AddCollabServerDialect,
+    /// Rename an existing collaboration server, for Settings > Collab.
+    RenameCollabServer(usize),
+    /// Edit an existing collaboration server URL, for Settings > Collab.
     EditCollabServer(usize),
+    /// Confirm before removing a collaboration server from Settings > Collab.
+    ConfirmRemoveCollabServer(usize),
+    /// Confirm before resetting collaboration servers to built-in defaults.
+    ConfirmResetCollabServers,
     /// Pick which configured server to Create or Join a shared session on.
     PickCollabServer(super::collab::CollabPickIntent),
     /// Confirm before leaving the active scene's shared session.

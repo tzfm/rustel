@@ -1113,6 +1113,7 @@ pub enum SettingsAction {
     EditCollabName,
     ClearCollabName,
     AddCollabServer,
+    RenameCollabServer(usize),
     EditCollabServer(usize),
     ToggleCollabServerDialect(usize),
     RemoveCollabServer(usize),
@@ -1251,13 +1252,11 @@ impl SettingsSheet {
     }
 
     /// Key handling for the Collaboration tab:
-    /// row 0 = display name, rows 1..=N = servers, row N+1 = + add, row N+2 = reset defaults.
+    /// row 0 = display name, rows 1..=N = servers.
     fn collab_key(&mut self, code: crossterm::event::KeyCode) -> SettingsAction {
         use crossterm::event::KeyCode;
         let servers = self.collab_server_count;
-        let add_row = 1 + servers;
-        let reset_row = add_row + 1;
-        let len = reset_row + 1;
+        let len = 1 + servers;
         let at = self.selected.min(len - 1);
         let on_name = at == 0;
         let on_server = at >= 1 && at <= servers;
@@ -1270,20 +1269,20 @@ impl SettingsSheet {
                 self.selected = (at + 1) % len;
                 SettingsAction::Nothing
             }
-            KeyCode::Char('a' | '+') => SettingsAction::AddCollabServer,
+            KeyCode::Char('a' | 'A' | '+') => SettingsAction::AddCollabServer,
+            KeyCode::Char('r' | 'R') => SettingsAction::ResetCollabServers,
             KeyCode::Enter if on_name => SettingsAction::EditCollabName,
             KeyCode::Backspace | KeyCode::Delete if on_name => SettingsAction::ClearCollabName,
             KeyCode::Enter | KeyCode::Char('e' | 'E') if on_server => {
                 SettingsAction::EditCollabServer(at - 1)
             }
+            KeyCode::Char('n' | 'N') if on_server => SettingsAction::RenameCollabServer(at - 1),
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if on_server => {
                 SettingsAction::ToggleCollabServerDialect(at - 1)
             }
             KeyCode::Backspace | KeyCode::Delete | KeyCode::Char('d' | 'D') if on_server => {
                 SettingsAction::RemoveCollabServer(at - 1)
             }
-            KeyCode::Enter if at == add_row => SettingsAction::AddCollabServer,
-            KeyCode::Enter if at == reset_row => SettingsAction::ResetCollabServers,
             KeyCode::Left
             | KeyCode::Right
             | KeyCode::Char(' ')
