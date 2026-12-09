@@ -37,14 +37,20 @@ const LIST_FNS: &[&str] = &[
     "randcat",
 ];
 
-const LANE_NAMES: [&str; 9] = ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9"];
+const LANE_NAMES: [&str; 16] = [
+    "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15",
+    "d16",
+];
+
+/// Zero-argument side-effecting Tidal actions that auto-invoke in statement position.
+const ZERO_ARG_ACTIONS: &[&str] = &["hush"];
 
 pub(super) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = &[
     rustel_core::reference::ReferenceEntry {
         name: "tidal",
         synonyms: &[],
         summary: "Evaluates a TidalCycles / Haskell-style pattern snippet.",
-        description: "Parses and evaluates Haskell-style Tidal notation with curried function application, lambdas, local bindings, `d1`..`d9` lanes, operator sections, and Tidal combination operators (`$`, `&`, `.`, `#`, `>`, `+`, `-`, `*`, `/`, `|+`, `+|`, `|+|`, `~>`, `<~`, `<$>`). Use as a tagged template ``tidal`...` `` or function call `tidal('...')`.",
+        description: "Parses and evaluates Haskell-style Tidal notation with curried function application, lambdas, `do` blocks, `let` and `where` bindings, `if`/`then`/`else`, tuples, list cons and concat (`:`, `++`), backtick infix application, negative arguments, `d1`..`d16` and `p \"name\"` lanes, operator sections, and Tidal combination operators (`$`, `&`, `.`, `#`, `>`, `+`, `-`, `*`, `/`, `|+`, `+|`, `|+|`, `~>`, `<~`, `<$>`). Use as a tagged template ``tidal`...` `` or function call `tidal('...')`.",
         params: &[
             rustel_core::reference::ReferenceParam {
                 name: "code",
@@ -69,8 +75,8 @@ pub(super) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = 
     rustel_core::reference::ReferenceEntry {
         name: "initTidal",
         synonyms: &[],
-        summary: "Installs `d1`..`d9` Tidal lane helpers on the score scope.",
-        description: "Returns a resolved promise and exposes `d1` through `d9` (`pat => pat.p('dN')`) globally. Inside ``tidal`...` ``, `d1`..`d9` are also available without calling `initTidal()` first.",
+        summary: "Installs `d1`..`d16` Tidal lane helpers on the score scope.",
+        description: "Returns a resolved promise and exposes `d1` through `d16` (`pat => pat.p('dN')`) globally. Inside ``tidal`...` ``, `d1`..`d16` and `p` are also available without calling `initTidal()` first.",
         params: &[],
         examples: &["await initTidal()\ntidal`d1 $ s \"bd sd\"`"],
         tags: &["notation", "core"],
@@ -225,7 +231,7 @@ impl_callable_js_class!(TidalListAdapter<'js>, "TidalListAdapter", |this, params
     }
 });
 
-/// Tidal lane helper (`d1`..`d9`) tagging a pattern via `.p("dN")`.
+/// Tidal lane helper (`d1`..`d16`) tagging a pattern via `.p("dN")`.
 #[derive(Trace, JsLifetime)]
 struct TidalLane {
     #[qjs(skip_trace)]
@@ -244,6 +250,118 @@ impl_callable_js_class!(TidalLane, "TidalLane", |this, params| {
     let p_method: Function = obj.get("p")?;
     p_method.call((This(obj), name))
 });
+
+/// Result of `theme <pat>` inside Tidal: acts both as a function
+/// (`theme "<t1 t2>" $ s "hh*4"`) and on the right-hand side of `#`
+/// (`s "hh*4" # theme "<q1 q2>"`), attaching `ui_theme` per event.
+#[derive(Trace, JsLifetime)]
+struct TidalTheme<'js> {
+    themes: rquickjs::Value<'js>,
+    #[qjs(skip_trace)]
+    static_name: Option<String>,
+}
+
+impl_callable_js_class!(TidalTheme<'js>, "TidalTheme", |this, params| {
+    let ctx = params.ctx();
+    // Refcount bump so the class borrow guard drops before re-entering JS.
+    let themes = this.borrow().themes.clone();
+    let pat = params
+        .arg(0)
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    apply_tidal_theme(ctx, pat, themes)
+});
+
+fn tidal_theme<'js>(
+    value: &rquickjs::Value<'js>,
+) -> Option<(rquickjs::Value<'js>, Option<String>)> {
+    let cls = rquickjs::Class::<TidalTheme>::from_value(value).ok()?;
+    let borrowed = cls.borrow();
+    // Refcount bump so the class borrow guard drops before re-entering JS.
+    let themes = borrowed.themes.clone();
+    let static_name = borrowed.static_name.clone();
+    Some((themes, static_name))
+}
+
+fn plain_theme_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+    .then(|| trimmed.to_owned())
+}
+
+fn static_theme_of_value(value: &rquickjs::Value<'_>) -> Option<String> {
+    if let Some(text) = value.as_string().and_then(|s| s.to_string().ok()) {
+        return plain_theme_name(&text);
+    }
+    let (pattern, _) = unwrap_pattern(value)?;
+    match pattern.as_pure()? {
+        Value::Str(text) => plain_theme_name(text.as_str()),
+        _ => None,
+    }
+}
+
+fn apply_tidal_theme<'js>(
+    ctx: &Ctx<'js>,
+    pat: rquickjs::Value<'js>,
+    themes: rquickjs::Value<'js>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let (receiver, receiver_sidecar) = reify_bridged(ctx, &pat)?;
+    let (theme_pat, theme_sidecar) = reify_bridged(ctx, &themes)?;
+    Ok(derive_wrapper(
+        ctx.clone(),
+        receiver.with_ui_theme(&theme_pat),
+        &[receiver_sidecar, theme_sidecar],
+    )?
+    .into_value())
+}
+
+fn lane_id_from_number(ctx: &Ctx<'_>, n: f64) -> rquickjs::Result<String> {
+    if !n.is_finite() || n.fract() != 0.0 {
+        return Err(throw_type_error(
+            ctx,
+            "tidal: numeric lane id must be an integer",
+        ));
+    }
+    Ok(format!("d{}", n as i64))
+}
+
+fn lane_id_from_str(s: &str) -> String {
+    let trimmed = s.trim();
+    match trimmed.parse::<i64>() {
+        Ok(n) => format!("d{n}"),
+        Err(_) => trimmed.to_owned(),
+    }
+}
+
+fn canonical_lane_id<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquickjs::Result<String> {
+    if let Some((pat, _)) = unwrap_pattern(&value) {
+        let sample = pat.as_pure().or_else(|| {
+            let span = rustel_core::TimeSpan::new(Fraction::ZERO, Fraction::ONE);
+            pat.query(&rustel_core::State::new(span))
+                .into_iter()
+                .next()
+                .map(|hap| hap.value)
+        });
+        if let Some(val) = sample {
+            return match val {
+                Value::F64(n) => lane_id_from_number(ctx, n),
+                Value::Str(s) => Ok(lane_id_from_str(s.as_str())),
+                other => Ok(other.show()),
+            };
+        }
+    }
+    if let Some(n) = value.as_number() {
+        return lane_id_from_number(ctx, n);
+    }
+    if let Some(s) = value.as_string() {
+        return Ok(lane_id_from_str(&s.to_string()?));
+    }
+    Ok(lane_id_from_str(
+        &rquickjs::Coerced::<String>::from_js(ctx, value)?.0,
+    ))
+}
 
 fn new_scope<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {
     let scope = rquickjs::Object::new(ctx.clone())?;
@@ -385,6 +503,48 @@ fn eval_op<'js>(
         "||" => {
             return Ok(if is_truthy(ctx, &left)? { left } else { right });
         }
+        ":" => {
+            let out = rquickjs::Array::new(ctx.clone())?;
+            out.set(0, left)?;
+            if let Some(arr) = right.as_array() {
+                for i in 0..arr.len() {
+                    let item: rquickjs::Value = arr.get(i)?;
+                    out.set(i + 1, item)?;
+                }
+            } else {
+                out.set(1, right)?;
+            }
+            return Ok(out.into_value());
+        }
+        "++" => {
+            if left.is_array() || right.is_array() {
+                let (Some(la), Some(ra)) = (left.as_array(), right.as_array()) else {
+                    return Err(throw_type_error(
+                        ctx,
+                        "tidal: ++ cannot combine a list with a non-list",
+                    ));
+                };
+                let out = rquickjs::Array::new(ctx.clone())?;
+                for i in 0..la.len() {
+                    let item: rquickjs::Value = la.get(i)?;
+                    out.set(i, item)?;
+                }
+                let offset = la.len();
+                for i in 0..ra.len() {
+                    let item: rquickjs::Value = ra.get(i)?;
+                    out.set(offset + i, item)?;
+                }
+                return Ok(out.into_value());
+            }
+            let (lp, lsc) = reify_bridged(ctx, &left)?;
+            let (rp, rsc) = reify_bridged(ctx, &right)?;
+            return Ok(derive_wrapper(
+                ctx.clone(),
+                rustel_core::fastcat(vec![lp, rp]),
+                &[lsc, rsc],
+            )?
+            .into_value());
+        }
         _ => {}
     }
 
@@ -398,6 +558,27 @@ fn eval_op<'js>(
     } else {
         (sym, None)
     };
+
+    if align.is_none()
+        && let (Some(a), Some(b)) = (left.as_number(), right.as_number())
+    {
+        let res = match core {
+            "+" => Some(a + b),
+            "-" => Some(a - b),
+            "*" => Some(a * b),
+            "/" => Some(a / b),
+            _ => None,
+        };
+        if let Some(val) = res {
+            return Ok(rquickjs::Value::new_float(ctx.clone(), val));
+        }
+    }
+
+    if matches!(core, "#" | ">")
+        && let Some((themes, _)) = tidal_theme(&right)
+    {
+        return apply_tidal_theme(ctx, left, themes);
+    }
 
     if let Some(method) = base_op_method(core) {
         let lhs = reify_value(ctx, left)?;
@@ -420,6 +601,121 @@ fn eval_op<'js>(
     ))
 }
 
+fn eval_tidal_builtin<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
+    match name {
+        "True" => return Ok(Some(rquickjs::Value::new_bool(ctx.clone(), true))),
+        "False" => return Ok(Some(rquickjs::Value::new_bool(ctx.clone(), false))),
+        "not" => {
+            let f = Function::new(
+                ctx.clone(),
+                |ctx: Ctx<'js>, v: rquickjs::Value<'js>| -> rquickjs::Result<bool> {
+                    Ok(!is_truthy(&ctx, &v)?)
+                },
+            )?;
+            return Ok(Some(f.into_value()));
+        }
+        "fst" => {
+            let f = Function::new(
+                ctx.clone(),
+                |ctx: Ctx<'js>,
+                 pair: rquickjs::Value<'js>|
+                 -> rquickjs::Result<rquickjs::Value<'js>> {
+                    if let Some(arr) = pair.as_array() {
+                        arr.get::<rquickjs::Value>(0)
+                    } else {
+                        Err(throw_type_error(&ctx, "tidal: fst expects a tuple"))
+                    }
+                },
+            )?;
+            return Ok(Some(f.into_value()));
+        }
+        "snd" => {
+            let f = Function::new(
+                ctx.clone(),
+                |ctx: Ctx<'js>,
+                 pair: rquickjs::Value<'js>|
+                 -> rquickjs::Result<rquickjs::Value<'js>> {
+                    if let Some(arr) = pair.as_array() {
+                        arr.get::<rquickjs::Value>(1)
+                    } else {
+                        Err(throw_type_error(&ctx, "tidal: snd expects a tuple"))
+                    }
+                },
+            )?;
+            return Ok(Some(f.into_value()));
+        }
+        "p" => {
+            let f = Function::new(
+                ctx.clone(),
+                |ctx: Ctx<'js>,
+                 id: rquickjs::Value<'js>,
+                 pat: rquickjs::Value<'js>|
+                 -> rquickjs::Result<rquickjs::Value<'js>> {
+                    let lane = canonical_lane_id(&ctx, id)?;
+                    let obj = pat.into_object().ok_or_else(|| {
+                        throw_type_error(&ctx, &format!("tidal: p \"{lane}\" expects a pattern"))
+                    })?;
+                    let p_method: Function = obj.get("p")?;
+                    p_method.call((This(obj), lane))
+                },
+            )?;
+            let curried = native_curry(ctx, f, 2, Vec::new())?;
+            return Ok(Some(curried.into_value()));
+        }
+        "theme" => {
+            let f = Function::new(
+                ctx.clone(),
+                |ctx: Ctx<'js>,
+                 args: Rest<rquickjs::Value<'js>>|
+                 -> rquickjs::Result<rquickjs::Value<'js>> {
+                    let themes = js_util::argument(&ctx, &args.0, 0);
+                    let pat = js_util::argument(&ctx, &args.0, 1);
+                    if !pat.is_null() && !pat.is_undefined() {
+                        return apply_tidal_theme(&ctx, pat, themes);
+                    }
+                    let static_name = static_theme_of_value(&themes);
+                    Ok(rquickjs::Class::instance(
+                        ctx,
+                        TidalTheme {
+                            themes,
+                            static_name,
+                        },
+                    )?
+                    .into_value())
+                },
+            )?;
+            return Ok(Some(f.into_value()));
+        }
+        "within" => {
+            // Support both Tidal 3-arg tuple form `within (0, 0.5) f pat`
+            // and 4-arg form `within 0 0.5 f pat`, using `native_curry` so all
+            // captured JS arguments are GC-traced.
+            let f = Function::new(
+                ctx.clone(),
+                |ctx: Ctx<'js>,
+                 first: rquickjs::Value<'js>|
+                 -> rquickjs::Result<rquickjs::Value<'js>> {
+                    let within_global: Function = ctx.globals().get("within")?;
+                    if let Some(pair) = first.as_array()
+                        && pair.len() == 2
+                    {
+                        let a: rquickjs::Value = pair.get(0)?;
+                        let b: rquickjs::Value = pair.get(1)?;
+                        return Ok(native_curry(&ctx, within_global, 4, vec![a, b])?.into_value());
+                    }
+                    Ok(native_curry(&ctx, within_global, 4, vec![first])?.into_value())
+                },
+            )?;
+            return Ok(Some(f.into_value()));
+        }
+        _ => {}
+    }
+    Ok(None)
+}
+
 fn eval_get<'js>(
     ctx: &Ctx<'js>,
     name: &str,
@@ -430,6 +726,9 @@ fn eval_get<'js>(
     }
     if let Some(&lane) = LANE_NAMES.iter().find(|&&lane| lane == name) {
         return Ok(rquickjs::Class::instance(ctx.clone(), TidalLane { name: lane })?.into_value());
+    }
+    if let Some(builtin) = eval_tidal_builtin(ctx, name)? {
+        return Ok(builtin);
     }
     let value: rquickjs::Value = ctx.globals().get(name)?;
     if value.is_undefined() {
@@ -551,6 +850,35 @@ fn eval_expr<'js>(
             if let Some(plugin) = eval_plugin(ctx, expr, env, base_offset, next, None)? {
                 return Ok(plugin);
             }
+            // `p` takes a lane name as raw text so spaces or punctuation are not
+            // parsed as mini-notation.
+            if let (TidalExpr::Var(fname), TidalExpr::MiniString { value, .. }) =
+                (func.as_ref(), arg.as_ref())
+                && fname == "p"
+                && !env.contains_key("p")?
+            {
+                let f = eval_get(ctx, "p", env)?;
+                let s = rquickjs::String::from_str(ctx.clone(), value)?.into_value();
+                return eval_app(ctx, f, s);
+            }
+            // Record whether `theme "..."` is a single plain theme name for standalone
+            // statement use, while still keeping its mini pattern for `# theme` / `theme ... $`.
+            if let (TidalExpr::Var(fname), TidalExpr::MiniString { value, .. }) =
+                (func.as_ref(), arg.as_ref())
+                && fname == "theme"
+                && !env.contains_key("theme")?
+            {
+                let themes = eval_expr(ctx, arg, env, base_offset, next)?;
+                let static_name = plain_theme_name(value);
+                return Ok(rquickjs::Class::instance(
+                    ctx.clone(),
+                    TidalTheme {
+                        themes,
+                        static_name,
+                    },
+                )?
+                .into_value());
+            }
             let f = eval_expr(ctx, func, env, base_offset, next)?;
             let a = eval_expr(ctx, arg, env, base_offset, next)?;
             eval_app(ctx, f, a)
@@ -623,7 +951,7 @@ fn eval_expr<'js>(
         TidalExpr::Lambda { params, body } => {
             make_binding_value(ctx, params, body, env, base_offset, next)
         }
-        TidalExpr::List(items) => {
+        TidalExpr::List(items) | TidalExpr::Tuple(items) => {
             let out = rquickjs::Array::new(ctx.clone())?;
             for (idx, item) in items.iter().enumerate() {
                 let value = eval_expr(ctx, item, env, base_offset, next)?;
@@ -643,6 +971,22 @@ fn eval_expr<'js>(
                 child_env.set(name.as_str(), value)?;
             }
             eval_expr(ctx, body, &child_env, base_offset, next)
+        }
+        TidalExpr::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            let c = eval_expr(ctx, cond, env, base_offset, next)?;
+            if is_truthy(ctx, &c)? {
+                eval_expr(ctx, then_branch, env, base_offset, next)
+            } else {
+                eval_expr(ctx, else_branch, env, base_offset, next)
+            }
+        }
+        TidalExpr::Do(stmts) => {
+            let child_env = clone_scope(ctx, env)?;
+            eval_stmts(ctx, stmts, &child_env, base_offset, next)
         }
         TidalExpr::Unit => Ok(rquickjs::Value::new_undefined(ctx.clone())),
     }
@@ -746,29 +1090,60 @@ fn text_at<'js>(
     Ok(derive_wrapper(ctx.clone(), pattern, &[])?.into_value())
 }
 
+fn eval_stmts<'js>(
+    ctx: &Ctx<'js>,
+    stmts: &[TidalStmt],
+    env: &rquickjs::Object<'js>,
+    base_offset: Option<usize>,
+    depth: usize,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let mut result = ctx.globals().get::<_, rquickjs::Value>("silence")?;
+    for stmt in stmts {
+        match stmt {
+            TidalStmt::Bind { name, params, body } => {
+                let value = make_binding_value(ctx, params, body, env, base_offset, depth)?;
+                env.set(name.as_str(), value.clone())?;
+                result = value;
+            }
+            TidalStmt::Expr(expr) => {
+                let val = eval_expr(ctx, expr, env, base_offset, depth)?;
+                if let TidalExpr::Var(name) = expr
+                    && ZERO_ARG_ACTIONS.contains(&name.as_str())
+                    && !env.contains_key(name.as_str())?
+                    && let Some(func) = val.as_function()
+                {
+                    let args = Args::new(ctx.clone(), 0);
+                    result = args.apply(func)?;
+                } else if let Some((_, static_name)) = tidal_theme(&val) {
+                    let Some(name) = static_name else {
+                        return Err(throw_type_error(
+                            ctx,
+                            "tidal: theme on its own line takes one name, use # theme for patterns",
+                        ));
+                    };
+                    let theme_global: Function = ctx.globals().get("theme")?;
+                    let _: rquickjs::Value = theme_global.call((name,))?;
+                    result = ctx.globals().get::<_, rquickjs::Value>("silence")?;
+                } else {
+                    result = val;
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
 fn eval_program<'js>(
     ctx: &Ctx<'js>,
     program: &TidalProgram,
     base_offset: Option<usize>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let mut result = ctx.globals().get::<_, rquickjs::Value>("silence")?;
+    let result = ctx.globals().get::<_, rquickjs::Value>("silence")?;
     if program.stmts.is_empty() {
         return Ok(result);
     }
     let env = new_scope(ctx)?;
-    for stmt in &program.stmts {
-        match stmt {
-            TidalStmt::Bind { name, params, body } => {
-                let value = make_binding_value(ctx, params, body, &env, base_offset, 0)?;
-                env.set(name.as_str(), value.clone())?;
-                result = value;
-            }
-            TidalStmt::Expr(expr) => {
-                result = eval_expr(ctx, expr, &env, base_offset, 0)?;
-            }
-        }
-    }
-    Ok(result)
+    eval_stmts(ctx, &program.stmts, &env, base_offset, 0)
 }
 
 pub(super) fn install<'js>(ctx: &Ctx<'js>, globals: &rquickjs::Object<'js>) -> Result<(), String> {

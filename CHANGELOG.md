@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tidal adds `d1`..`d16` and `p "name"` lanes, `do`, `where`, statement `let`, `if`, tuples, `:`, `++`, negative arguments, backtick infix, and per-event `theme`.
 - Studio copies reach your computer's clipboard over SSH and in the browser VM, through OSC 52 in terminals that support it.
 - Scores in Mondo (`.mondo`), Tidal (`.tidal`) and mini-notation (`.mini`) files. In Studio, the Scene menu switches a scene between Strudel, Mondo and Tidal, a new scene takes the current one's language, Settings picks the language of a new set, and a `@lang` field names it in the score.
 - `rustel studio --lang` replaces `--mini`. Studio no longer opens a `.mini` file: play it with `rustel play`, or write it in Mondo as `s [bd sd]`.

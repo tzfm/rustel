@@ -29,14 +29,22 @@ enum TokenKind {
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
     Comma,
     Semi,
     Backslash,
     Equals,
     Arrow,
     DotDot,
+    BacktickIdent(String),
     KwLet,
     KwIn,
+    KwDo,
+    KwWhere,
+    KwIf,
+    KwThen,
+    KwElse,
 }
 
 #[derive(Clone, Debug)]
@@ -48,8 +56,6 @@ struct Token {
     col: usize,
     /// Line number (zero-based).
     line: usize,
-    /// Whether there was whitespace immediately before this token.
-    preceded_by_space: bool,
 }
 
 struct Lexer<'a> {
@@ -91,12 +97,10 @@ impl<'a> Lexer<'a> {
         &self.src[self.pos..]
     }
 
-    fn skip_ws_and_comments(&mut self) -> Result<bool, String> {
-        let mut skipped = false;
+    fn skip_ws_and_comments(&mut self) -> Result<(), String> {
         loop {
             while let Some(ch) = self.peek() {
                 if ch.is_whitespace() {
-                    skipped = true;
                     self.bump();
                 } else {
                     break;
@@ -107,7 +111,6 @@ impl<'a> Lexer<'a> {
                 // (except `-`), matching standard Haskell `--` / `---` comments.
                 let after = self.rest()[2..].chars().next();
                 if after.is_none_or(|c| c == '-' || !is_op_char(c)) {
-                    skipped = true;
                     while let Some(ch) = self.bump() {
                         if ch == '\n' {
                             break;
@@ -117,7 +120,6 @@ impl<'a> Lexer<'a> {
                 }
             }
             if self.rest().starts_with("{-") {
-                skipped = true;
                 self.bump();
                 self.bump();
                 let mut depth = 1usize;
@@ -138,13 +140,13 @@ impl<'a> Lexer<'a> {
             }
             break;
         }
-        Ok(skipped)
+        Ok(())
     }
 
     fn tokenize(mut self) -> Result<Vec<Token>, String> {
         let mut tokens = Vec::new();
         loop {
-            let preceded_by_space = self.skip_ws_and_comments()?;
+            self.skip_ws_and_comments()?;
             let Some(ch) = self.peek() else {
                 break;
             };
@@ -172,6 +174,14 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     TokenKind::RBracket
                 }
+                '{' => {
+                    self.bump();
+                    TokenKind::LBrace
+                }
+                '}' => {
+                    self.bump();
+                    TokenKind::RBrace
+                }
                 ',' => {
                     self.bump();
                     TokenKind::Comma
@@ -184,6 +194,7 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     TokenKind::Backslash
                 }
+                '`' => TokenKind::BacktickIdent(self.read_backtick_ident()?),
                 '"' => TokenKind::String(self.read_string('"')?),
                 '\'' => TokenKind::String(self.read_string('\'')?),
                 c if c.is_ascii_digit()
@@ -197,6 +208,11 @@ impl<'a> Lexer<'a> {
                     match ident.as_str() {
                         "let" => TokenKind::KwLet,
                         "in" => TokenKind::KwIn,
+                        "do" => TokenKind::KwDo,
+                        "where" => TokenKind::KwWhere,
+                        "if" => TokenKind::KwIf,
+                        "then" => TokenKind::KwThen,
+                        "else" => TokenKind::KwElse,
                         _ => TokenKind::Ident(ident),
                     }
                 }
@@ -210,7 +226,6 @@ impl<'a> Lexer<'a> {
                 byte_start,
                 col,
                 line,
-                preceded_by_space,
             });
         }
         Ok(tokens)
@@ -293,11 +308,29 @@ impl<'a> Lexer<'a> {
         self.src[start..self.pos].to_owned()
     }
 
+    fn read_backtick_ident(&mut self) -> Result<String, String> {
+        self.bump(); // opening '`'
+        let Some(first) = self.peek() else {
+            return Err("tidal: unterminated backtick infix operator".into());
+        };
+        if !(first.is_ascii_alphabetic() || first == '_') {
+            return Err(format!(
+                "tidal: expected identifier inside backticks, found '{first}'"
+            ));
+        }
+        let ident = self.read_ident();
+        if self.peek() != Some('`') {
+            return Err("tidal: expected closing '`' after infix identifier".into());
+        }
+        self.bump(); // closing '`'
+        Ok(ident)
+    }
+
     fn read_operator(&mut self) -> TokenKind {
         const MULTI: &[&str] = &[
             "|+|", "|-|", "|*|", "|/|", "|>|", "|#|", "|+", "+|", "|-", "-|", "|*", "*|", "|/",
-            "/|", "|>", ">|", "|#", "#|", "~>", "<~", "<$>", "->", "..", "==", "/=", "<=", ">=",
-            "&&", "||",
+            "/|", "|>", ">|", "|#", "#|", "~>", "<~", "<$>", "->", "..", "++", "==", "/=", "<=",
+            ">=", "&&", "||",
         ];
         for op in MULTI {
             if self.rest().starts_with(op) {
@@ -323,7 +356,7 @@ impl<'a> Lexer<'a> {
 fn is_op_char(ch: char) -> bool {
     matches!(
         ch,
-        '$' | '&' | '#' | '>' | '<' | '+' | '-' | '*' | '/' | '.' | '=' | '|' | '~'
+        '$' | '&' | '#' | '>' | '<' | '+' | '-' | '*' | '/' | '.' | '=' | '|' | '~' | ':'
     )
 }
 
@@ -341,6 +374,7 @@ fn operator_info(op: &str) -> Option<(u8, Assoc)> {
         "&&" => (3, Assoc::Left),
         "#" | ">" | "|#" | "#|" | "|#|" | "|>" | ">|" | "|>|" | "<$>" | "==" | "/=" | "<"
         | "<=" | ">=" => (4, Assoc::Left),
+        ":" | "++" => (5, Assoc::Right),
         "+" | "-" | "|+" | "+|" | "|+|" | "|-" | "-|" | "|-|" => (6, Assoc::Left),
         "*" | "/" | "|*" | "*|" | "|*|" | "|/" | "/|" | "|/|" => (7, Assoc::Left),
         "~>" | "<~" => (8, Assoc::Left),
@@ -396,11 +430,18 @@ pub enum TidalExpr {
         body: Box<TidalExpr>,
     },
     List(Vec<TidalExpr>),
+    Tuple(Vec<TidalExpr>),
     Range(Box<TidalExpr>, Box<TidalExpr>),
     Let {
         bindings: Vec<(String, Vec<String>, TidalExpr)>,
         body: Box<TidalExpr>,
     },
+    If {
+        cond: Box<TidalExpr>,
+        then_branch: Box<TidalExpr>,
+        else_branch: Box<TidalExpr>,
+    },
+    Do(Vec<TidalStmt>),
     Unit,
 }
 
@@ -461,7 +502,15 @@ impl Parser {
         let Some(next) = self.peek() else {
             return true;
         };
-        if matches!(next.kind, TokenKind::Semi | TokenKind::KwIn) {
+        if matches!(
+            next.kind,
+            TokenKind::Semi
+                | TokenKind::RBrace
+                | TokenKind::KwIn
+                | TokenKind::KwWhere
+                | TokenKind::KwThen
+                | TokenKind::KwElse
+        ) {
             return true;
         }
         if self.pos == 0 {
@@ -475,20 +524,31 @@ impl Parser {
         if matches!(
             prev.kind,
             TokenKind::Op(_)
+                | TokenKind::BacktickIdent(_)
                 | TokenKind::Equals
                 | TokenKind::Arrow
                 | TokenKind::Comma
                 | TokenKind::LParen
                 | TokenKind::LBracket
+                | TokenKind::LBrace
                 | TokenKind::KwLet
                 | TokenKind::KwIn
+                | TokenKind::KwDo
+                | TokenKind::KwWhere
+                | TokenKind::KwIf
+                | TokenKind::KwThen
+                | TokenKind::KwElse
                 | TokenKind::Backslash
         ) {
             return false;
         }
         if matches!(
             next.kind,
-            TokenKind::Op(_) | TokenKind::RParen | TokenKind::RBracket | TokenKind::Comma
+            TokenKind::Op(_)
+                | TokenKind::BacktickIdent(_)
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::Comma
         ) {
             return false;
         }
@@ -502,8 +562,7 @@ impl Parser {
                 self.bump();
                 continue;
             }
-            let stmt = self.parse_stmt(self.base_col)?;
-            stmts.push(stmt);
+            self.parse_stmt_into(self.base_col, &mut stmts)?;
             while matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Semi)) {
                 self.bump();
             }
@@ -535,15 +594,107 @@ impl Parser {
         None
     }
 
-    fn parse_stmt(&mut self, min_col: usize) -> Result<Stmt, String> {
+    fn parse_where_clause(&mut self, base_expr: Expr) -> Result<Expr, String> {
+        if !matches!(self.peek().map(|t| &t.kind), Some(TokenKind::KwWhere)) {
+            return Ok(base_expr);
+        }
+        self.bump(); // 'where'
+        let bindings = self.parse_binding_block()?;
+        if bindings.is_empty() {
+            return Err("tidal: expected at least one binding after 'where'".into());
+        }
+        self.count_node()?;
+        Ok(Expr::Let {
+            bindings,
+            body: Box::new(base_expr),
+        })
+    }
+
+    fn parse_binding_block(&mut self) -> Result<Vec<(String, Vec<String>, Expr)>, String> {
+        let braced = matches!(self.peek().map(|t| &t.kind), Some(TokenKind::LBrace));
+        if braced {
+            self.bump();
+        }
+        let block_col = self.peek().map_or(self.base_col, |t| t.col);
+        let mut bindings = Vec::new();
+        while let Some(tok) = self.peek() {
+            if braced && tok.kind == TokenKind::RBrace {
+                self.bump();
+                return Ok(bindings);
+            }
+            if tok.kind == TokenKind::Semi {
+                self.bump();
+                continue;
+            }
+            if matches!(
+                tok.kind,
+                TokenKind::KwIn | TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket
+            ) {
+                break;
+            }
+            if !braced && !bindings.is_empty() && tok.col < block_col {
+                break;
+            }
+            let Some((name, params, after_eq)) = self.try_binding_head() else {
+                if !bindings.is_empty() && !braced {
+                    break;
+                }
+                return Err("tidal: expected binding".into());
+            };
+            self.pos = after_eq;
+            let val_layout = if braced { None } else { Some(block_col) };
+            let val = self.parse_expr(0, val_layout)?;
+            let val = self.parse_where_clause(val)?;
+            bindings.push((name, params, val));
+        }
+        if braced {
+            return Err("tidal: expected '}' to close binding block".into());
+        }
+        Ok(bindings)
+    }
+
+    fn parse_stmt_into(&mut self, min_col: usize, out: &mut Vec<Stmt>) -> Result<(), String> {
+        self.parse_stmt_with_layout(Some(min_col), out)
+    }
+
+    fn parse_stmt_with_layout(
+        &mut self,
+        layout_col: Option<usize>,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), String> {
+        if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::KwLet)) {
+            self.bump(); // 'let'
+            let bindings = self.parse_binding_block()?;
+            if bindings.is_empty() {
+                return Err("tidal: expected binding inside 'let'".into());
+            }
+            if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::KwIn)) {
+                self.bump();
+                let body = self.parse_expr(0, layout_col)?;
+                let body = self.parse_where_clause(body)?;
+                self.count_node()?;
+                out.push(Stmt::Expr(Expr::Let {
+                    bindings,
+                    body: Box::new(body),
+                }));
+            } else {
+                for (name, params, body) in bindings {
+                    out.push(Stmt::Bind { name, params, body });
+                }
+            }
+            return Ok(());
+        }
         if let Some((name, params, after_eq)) = self.try_binding_head() {
             self.pos = after_eq;
-            let body = self.parse_expr(0, Some(min_col))?;
-            Ok(Stmt::Bind { name, params, body })
+            let body = self.parse_expr(0, layout_col)?;
+            let body = self.parse_where_clause(body)?;
+            out.push(Stmt::Bind { name, params, body });
         } else {
-            let expr = self.parse_expr(0, Some(min_col))?;
-            Ok(Stmt::Expr(expr))
+            let expr = self.parse_expr(0, layout_col)?;
+            let expr = self.parse_where_clause(expr)?;
+            out.push(Stmt::Expr(expr));
         }
+        Ok(())
     }
 
     fn parse_expr(&mut self, min_prec: u8, layout_col: Option<usize>) -> Result<Expr, String> {
@@ -566,32 +717,45 @@ impl Parser {
             {
                 break;
             }
-            let Some(Token {
-                kind: TokenKind::Op(op),
-                ..
-            }) = self.peek()
-            else {
-                break;
-            };
-            let Some((prec, assoc)) = operator_info(op) else {
-                break;
-            };
-            if prec < min_prec {
-                break;
+            match self.peek().map(|t| &t.kind) {
+                Some(TokenKind::Op(op)) => {
+                    let Some((prec, assoc)) = operator_info(op) else {
+                        break;
+                    };
+                    if prec < min_prec {
+                        break;
+                    }
+                    let op = op.clone();
+                    self.bump();
+                    let next_min = match assoc {
+                        Assoc::Left => prec + 1,
+                        Assoc::Right => prec,
+                    };
+                    let right = self.parse_expr(next_min, layout_col)?;
+                    self.count_node()?;
+                    left = Expr::Infix {
+                        op,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    };
+                }
+                Some(TokenKind::BacktickIdent(name)) => {
+                    let prec = 9;
+                    if prec < min_prec {
+                        break;
+                    }
+                    let name = name.clone();
+                    self.bump();
+                    let right = self.parse_expr(prec + 1, layout_col)?;
+                    self.count_node()?;
+                    self.count_node()?;
+                    left = Expr::Apply(
+                        Box::new(Expr::Apply(Box::new(Expr::Var(name)), Box::new(left))),
+                        Box::new(right),
+                    );
+                }
+                _ => break,
             }
-            let op = op.clone();
-            self.bump();
-            let next_min = match assoc {
-                Assoc::Left => prec + 1,
-                Assoc::Right => prec,
-            };
-            let right = self.parse_expr(next_min, layout_col)?;
-            self.count_node()?;
-            left = Expr::Infix {
-                op,
-                left: Box::new(left),
-                right: Box::new(right),
-            };
         }
         Ok(left)
     }
@@ -600,6 +764,8 @@ impl Parser {
         match self.peek().map(|t| &t.kind) {
             Some(TokenKind::Backslash) => return self.parse_lambda(layout_col),
             Some(TokenKind::KwLet) => return self.parse_let(layout_col),
+            Some(TokenKind::KwIf) => return self.parse_if(layout_col),
+            Some(TokenKind::KwDo) => return self.parse_do(),
             Some(TokenKind::Op(op)) if op == "-" => {
                 self.bump();
                 let operand = self.parse_app(layout_col)?;
@@ -612,6 +778,86 @@ impl Parser {
             _ => {}
         }
         self.parse_app(layout_col)
+    }
+
+    fn parse_if(&mut self, layout_col: Option<usize>) -> Result<Expr, String> {
+        self.bump(); // 'if'
+        let cond = self.parse_expr(0, None)?;
+        if !matches!(self.peek().map(|t| &t.kind), Some(TokenKind::KwThen)) {
+            return Err("tidal: expected 'then' in 'if' expression".into());
+        }
+        self.bump();
+        let then_branch = self.parse_expr(0, None)?;
+        if !matches!(self.peek().map(|t| &t.kind), Some(TokenKind::KwElse)) {
+            return Err("tidal: expected 'else' in 'if' expression".into());
+        }
+        self.bump();
+        let else_branch = self.parse_expr(0, layout_col)?;
+        self.count_node()?;
+        Ok(Expr::If {
+            cond: Box::new(cond),
+            then_branch: Box::new(then_branch),
+            else_branch: Box::new(else_branch),
+        })
+    }
+
+    fn parse_do(&mut self) -> Result<Expr, String> {
+        self.bump(); // 'do'
+        let mut stmts = Vec::new();
+        if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::LBrace)) {
+            self.bump(); // '{'
+            while let Some(tok) = self.peek() {
+                if tok.kind == TokenKind::RBrace {
+                    self.bump();
+                    self.count_node()?;
+                    return Ok(Expr::Do(stmts));
+                }
+                if tok.kind == TokenKind::Semi {
+                    self.bump();
+                    continue;
+                }
+                self.parse_stmt_with_layout(None, &mut stmts)?;
+                while matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Semi)) {
+                    self.bump();
+                }
+            }
+            return Err("tidal: expected '}' to close 'do' block".into());
+        }
+        let Some(first) = self.peek() else {
+            return Err("tidal: empty 'do' block".into());
+        };
+        let do_col = first.col;
+        while let Some(tok) = self.peek() {
+            if tok.kind == TokenKind::Semi {
+                self.bump();
+                continue;
+            }
+            if matches!(
+                tok.kind,
+                TokenKind::RParen
+                    | TokenKind::RBracket
+                    | TokenKind::RBrace
+                    | TokenKind::Comma
+                    | TokenKind::KwIn
+                    | TokenKind::KwThen
+                    | TokenKind::KwElse
+                    | TokenKind::KwWhere
+            ) {
+                break;
+            }
+            if !stmts.is_empty() && tok.col < do_col {
+                break;
+            }
+            self.parse_stmt_into(do_col, &mut stmts)?;
+            while matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Semi)) {
+                self.bump();
+            }
+        }
+        if stmts.is_empty() {
+            return Err("tidal: empty 'do' block".into());
+        }
+        self.count_node()?;
+        Ok(Expr::Do(stmts))
     }
 
     fn parse_lambda(&mut self, layout_col: Option<usize>) -> Result<Expr, String> {
@@ -642,22 +888,9 @@ impl Parser {
 
     fn parse_let(&mut self, layout_col: Option<usize>) -> Result<Expr, String> {
         self.bump(); // 'let'
-        let let_col = self.peek().map_or(self.base_col, |t| t.col);
-        let mut bindings = Vec::new();
-        while let Some(tok) = self.peek() {
-            if tok.kind == TokenKind::KwIn {
-                break;
-            }
-            if tok.kind == TokenKind::Semi {
-                self.bump();
-                continue;
-            }
-            let Some((name, params, after_eq)) = self.try_binding_head() else {
-                return Err("tidal: expected binding inside 'let'".into());
-            };
-            self.pos = after_eq;
-            let val = self.parse_expr(0, Some(let_col))?;
-            bindings.push((name, params, val));
+        let bindings = self.parse_binding_block()?;
+        if bindings.is_empty() {
+            return Err("tidal: expected binding inside 'let'".into());
         }
         if !matches!(self.peek().map(|t| &t.kind), Some(TokenKind::KwIn)) {
             return Err("tidal: expected 'in' after 'let' bindings".into());
@@ -738,19 +971,20 @@ impl Parser {
             return Ok(Expr::Unit);
         }
 
-        // Check `(op)` or right section `(op expr)` (keeping `(-1)` as negative number).
+        // Check `(op)` or right section `(op expr)`.
+        // In Haskell, `(- expr)` is always unary negation (not a right section);
+        // only `(-)` with nothing following is the subtraction operator function.
         if let Some(Token {
             kind: TokenKind::Op(op),
             ..
         }) = self.peek().cloned()
             && operator_info(&op).is_some()
         {
-            let next_tok = self.tokens.get(self.pos + 1);
-            let is_neg_number = op == "-"
-                && next_tok.is_some_and(|t| {
-                    matches!(t.kind, TokenKind::Number(_)) && !t.preceded_by_space
-                });
-            if !is_neg_number {
+            let next_is_rparen = matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(TokenKind::RParen)
+            );
+            if op != "-" || next_is_rparen {
                 self.bump();
                 if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RParen)) {
                     self.bump();
@@ -769,6 +1003,20 @@ impl Parser {
         }
 
         let inner = self.parse_expr(0, None)?;
+        // Check tuple `(a, b, ...)`.
+        if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Comma)) {
+            let mut items = vec![inner];
+            while matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Comma)) {
+                self.bump();
+                items.push(self.parse_expr(0, None)?);
+            }
+            if !matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RParen)) {
+                return Err("tidal: expected ')' after tuple".into());
+            }
+            self.bump();
+            self.count_node()?;
+            return Ok(Expr::Tuple(items));
+        }
         // Check left section `(expr op)`.
         if let Some(Token {
             kind: TokenKind::Op(op),
