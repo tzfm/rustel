@@ -781,7 +781,7 @@ pub(super) const BPDEPTHFREQUENCY: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"<c c c# c c c4>*16\").s(\"sawtooth\").lpf(600).bpdepthfrequency(\"<200 500 100 0>\")",
+            "note(\"<c c c# c c c4>*16\").s(\"sawtooth\").bpf(600).bpdepthfrequency(\"<200 500 100 0>\")",
         ],
         tags: &["filter", "lfo", "audio"],
         no_autocomplete: false,
@@ -944,7 +944,7 @@ pub(super) const HPDEPTHFREQUENCY: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "note(\"<c c c# c c c4>*16\").s(\"sawtooth\").lpf(600).hpdepthfrequency(\"<200 500 100 0>\")",
+            "note(\"<c c c# c c c4>*16\").s(\"sawtooth\").hpf(600).hpdepthfrequency(\"<200 500 100 0>\")",
         ],
         tags: &["filter", "lfo", "audio"],
         no_autocomplete: false,
