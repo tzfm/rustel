@@ -361,7 +361,7 @@ impl StudioEngine {
         let plugins = {
             let cycle = self.session.cycle_at_time(self.device_time());
             let from_cycle = if rewind { 0.0 } else { cycle };
-            self.prepare_live(source, language, from_cycle, self.next_install.document);
+            self.prepare_live(source, language, from_cycle, self.next_install);
             self.session.waits_for_plugins(source)
         };
         #[cfg(not(feature = "vst"))]
@@ -456,13 +456,13 @@ impl StudioEngine {
             // edit keeps its from-zero request and its install mark.
             Ok(None) => {
                 self.session.clear_next_from_zero();
-                self.session.clear_next_unset_tempo();
+                self.session.clear_next_origin();
                 held.mark = self.next_install.take();
                 self.load.held_edit = Some(held);
             }
             Err(error) => {
                 self.session.clear_next_from_zero();
-                self.session.clear_next_unset_tempo();
+                self.session.clear_next_origin();
                 // The edit does not go in play: the session ends its wait.
                 #[cfg(feature = "vst")]
                 self.session.cancel_plugin_hold();

@@ -54,12 +54,12 @@ impl StudioEngine {
         }
         if result.is_err() {
             self.session.clear_next_from_zero();
-            self.session.clear_next_unset_tempo();
+            self.session.clear_next_origin();
         }
         // Taken by the install; one that never ran leaves it for nobody.
         // The document stays for the next install.
         self.next_install.preview = false;
-        self.next_install.tempo = rustel_runtime::UnsetTempo::Running;
+        self.next_install.origin = rustel_runtime::ScoreOrigin::Own;
         result
     }
 
@@ -307,9 +307,12 @@ impl StudioEngine {
         source: &str,
         language: Language,
         from_cycle: f64,
-        document: u64,
+        mark: InstallMark,
     ) -> Option<bool> {
-        if !self.plays_plugins(source, language) {
+        // Text from a shared session plays no plugin, so it has nothing to
+        // prepare, and it runs nowhere before its own install.
+        if mark.origin != rustel_runtime::ScoreOrigin::Own || !self.plays_plugins(source, language)
+        {
             return Some(false);
         }
         // A new score that waits for its first window publishes it before
@@ -323,7 +326,7 @@ impl StudioEngine {
             return Some(false);
         }
         self.session.set_plugin_wait(self.waits_for_sounds());
-        self.session.set_plugin_document(document);
+        self.session.set_plugin_document(mark.document);
         let live = self.live.as_ref().expect("checked live playback");
         let transport = self.session.transport();
         let _ = self.session.prepare_reload(
@@ -369,8 +372,8 @@ impl StudioEngine {
         } else {
             pending.boundary_cycle
         };
-        let document = pending.mark.document;
-        let Some(ran) = self.prepare_live(&source, language, from_cycle, document) else {
+        let mark = pending.mark;
+        let Some(ran) = self.prepare_live(&source, language, from_cycle, mark) else {
             return;
         };
         if let Some(pending) = self.pending_launch.as_mut() {
@@ -783,7 +786,7 @@ impl StudioEngine {
         self.next_install = InstallMark {
             preview: true,
             document: rustel_runtime::PREVIEW_DOCUMENT,
-            tempo: rustel_runtime::UnsetTempo::Running,
+            origin: rustel_runtime::ScoreOrigin::Own,
         };
         let started = self
             .evaluate_and_start("silence", Language::Strudel)
@@ -792,16 +795,17 @@ impl StudioEngine {
         started
     }
 
-    /// Apply one install's document and unset-tempo marks to the session.
+    /// Apply one install's document and origin marks to the session.
     pub(super) fn apply_install_mark(&mut self, mark: &InstallMark) {
         #[cfg(feature = "vst")]
         self.session.set_plugin_document(mark.document);
-        self.session.set_next_unset_tempo(mark.tempo);
+        self.session.set_next_origin(mark.origin);
     }
 
-    /// Say what the next install plays at when the score declares no tempo.
-    pub fn mark_next_install_tempo(&mut self, tempo: rustel_runtime::UnsetTempo) {
-        self.next_install.tempo = tempo;
+    /// Say whose text the next install runs: see
+    /// [`rustel_runtime::ScoreOrigin`].
+    pub fn mark_next_install_origin(&mut self, origin: rustel_runtime::ScoreOrigin) {
+        self.next_install.origin = origin;
     }
 
     /// Say whether the score handed over next is a snippet previewed under

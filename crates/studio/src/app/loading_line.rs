@@ -327,7 +327,7 @@ mod tests {
                     record: true,
                     live_reinstall: false,
                     preview: false,
-                    tempo: rustel_runtime::UnsetTempo::Running,
+                    origin: rustel_runtime::ScoreOrigin::Own,
                     live_numbers: None,
                 },
             );
@@ -362,7 +362,7 @@ mod tests {
                         record: true,
                         live_reinstall: false,
                         preview: false,
-                        tempo: rustel_runtime::UnsetTempo::Running,
+                        origin: rustel_runtime::ScoreOrigin::Own,
                         live_numbers: None,
                     },
                 );

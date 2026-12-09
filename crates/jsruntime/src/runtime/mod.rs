@@ -145,6 +145,8 @@ impl EffectPolicy {
     const HYDRA_BIT: u16 = Self::HYDRA;
     #[cfg(not(feature = "hydra"))]
     const HYDRA_BIT: u16 = 0;
+    /// Marks the policy of text from a shared session, so a refusal says why.
+    const SHARED_MARK: u16 = 1 << 15;
     const SETUP_BITS: u16 = Self::SAMPLES | Self::PRELOAD | Self::CSOUND | Self::SUPERCOLLIDER;
     const SCORE_BITS: u16 = Self::SAMPLES
         | Self::PRELOAD
@@ -157,9 +159,23 @@ impl EffectPolicy {
         | Self::SUPERCOLLIDER;
     pub(super) const SETUP: Self = Self(Self::SETUP_BITS);
     pub(super) const SCORE: Self = Self(Self::SCORE_BITS);
+    /// A score from a shared session, which anyone in it can write: it
+    /// makes sound and sets its own tempo, and every other effect refuses.
+    pub(super) const SHARED: Self =
+        Self(Self::SAMPLES | Self::PRELOAD | Self::TEMPO | Self::SHARED_MARK);
 
     pub(super) fn allows(self, effect: u16) -> bool {
         self.0 & effect != 0
+    }
+
+    /// The message of a refused effect: `scope` names where the effect may
+    /// run, and a shared score hears why it may not run at all.
+    pub(super) fn refusal(self, scope: &'static str) -> &'static str {
+        if self.allows(Self::SHARED_MARK) {
+            crate::surface::effects::SHARED_SCORE_POLICY
+        } else {
+            scope
+        }
     }
 }
 
@@ -377,6 +393,9 @@ pub struct JsRuntime {
     pub(super) cps_init: Cell<f64>,
     pub(super) heap_limit_init: Cell<usize>,
     pub(super) effect_policy_init: Cell<EffectPolicy>,
+    /// Whether the scores evaluated now come from a shared session: see
+    /// [`JsRuntime::set_shared_score`].
+    pub(super) shared_score: Cell<bool>,
     pub(super) loaded_imports: OnceCell<LoadedImports>,
     /// The names of score imports. See [`JsRuntime::show_imports`].
     pub(super) import_surface: RefCell<ImportSurface>,

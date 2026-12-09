@@ -335,6 +335,7 @@ impl Session {
                 generation,
                 source: source.clone(),
                 language: *language,
+                origin: self.origins.of(generation),
                 settings,
                 csound,
                 cps: self.scheduler.cps(),

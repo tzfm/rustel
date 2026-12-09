@@ -29,26 +29,6 @@
 
 use super::*;
 
-/// What a score that names no tempo plays at.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum UnsetTempo {
-    /// The tempo already running, so local scenes mix into each other.
-    #[default]
-    Running,
-    /// A fixed tempo, so a shared room score plays alike on every machine.
-    Fixed(f64),
-}
-
-impl UnsetTempo {
-    pub(super) fn fixed_cps(self) -> Option<f64> {
-        match self {
-            Self::Running => None,
-            Self::Fixed(cps) if cps.is_finite() && cps > 0.0 => Some(cps),
-            Self::Fixed(_) => None,
-        }
-    }
-}
-
 /// Why a hap that `.midi()` sends plays nothing: it has no MIDI message to
 /// send, and `.midi()` takes the place of local audio.
 #[cfg(feature = "device-audio")]
@@ -369,21 +349,21 @@ impl Session {
         self.next_from_zero = true;
     }
 
-    /// Set what the next live reload plays at when the score declares no tempo.
-    /// Consumed by that reload; cleared if the reload fails or cancels.
-    pub fn set_next_unset_tempo(&mut self, tempo: UnsetTempo) {
-        self.next_unset_tempo = tempo;
+    /// Say whose text the next live reload runs. Consumed by that reload;
+    /// cleared if the reload fails or cancels.
+    pub fn set_next_origin(&mut self, origin: ScoreOrigin) {
+        self.next_origin = origin;
     }
 
-    /// Drop an unset-tempo request the reload it was set for never consumed.
-    pub fn clear_next_unset_tempo(&mut self) {
-        self.next_unset_tempo = UnsetTempo::Running;
+    /// Drop an origin the reload it was set for never consumed.
+    pub fn clear_next_origin(&mut self) {
+        self.next_origin = ScoreOrigin::Own;
     }
 
-    /// Effective CPS for an evaluation given `declared` (from `setcps`/`setcpm`)
-    /// and any one-shot [`Self::next_unset_tempo`] intent.
+    /// The tempo of an evaluation: `declared` by `setcps`/`setcpm`, else the
+    /// tempo [`Self::next_origin`] plays a score that names none at.
     pub(super) fn effective_cps(&self, declared: Option<f64>) -> Option<f64> {
-        declared.or_else(|| self.next_unset_tempo.fixed_cps())
+        declared.or_else(|| self.next_origin.unset_cps())
     }
 
     /// Drop a from-zero request the reload it was set for never consumed.
@@ -1391,26 +1371,17 @@ impl Session {
         record.add_phase(ProducerPhase::AssetPreparation, asset_started.elapsed());
         let mut refusals = Vec::new();
 
-        #[cfg(feature = "serial")]
-        {
-            self.collect_pending_serial(&onsets, now);
-        }
-        // The LIVE path, which is the one a set actually runs: it does its own
-        // conversion and never reaches `schedule_audio_through`, so collecting
-        // only there meant a live set sent no MIDI at all.
-        #[cfg(feature = "midi")]
-        {
-            self.collect_pending_midi(&onsets);
-        }
         let cps = self.config.cps;
-
         // The LIVE path, which is the one a set actually runs: it does its own
         // conversion and never reaches `schedule_audio_through`, so collecting
-        // only there meant a live set sent no OSC at all.
-        #[cfg(feature = "osc")]
-        self.collect_pending_osc(&onsets, now, cps);
-        #[cfg(feature = "mqtt")]
-        self.collect_pending_mqtt(&onsets, now, cps);
+        // only there meant a live set sent no MIDI or OSC at all.
+        #[cfg(any(
+            feature = "serial",
+            feature = "midi",
+            feature = "osc",
+            feature = "mqtt"
+        ))]
+        self.collect_pending_external(&onsets, now, cps);
 
         let external_keys = if matches!(mode, LiveQueryBudgetMode::Steady) {
             Vec::new()

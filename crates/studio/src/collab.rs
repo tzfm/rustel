@@ -55,19 +55,20 @@ pub struct SceneCapabilities {
     pub allow_eval_restart: bool,
     /// Allow auto-evaluate on typing pause.
     pub allow_auto_evaluate: bool,
-    /// Isolate tempo to the score's own declaration (or default 0.5 cps) instead
-    /// of inheriting the running engine tempo from another scene.
-    pub isolate_tempo: bool,
+    /// Whose text the scene's evaluations run. Every room scene's text is
+    /// [`rustel_runtime::ScoreOrigin::Shared`], whatever the dialect: anyone
+    /// in the room can write it.
+    pub origin: rustel_runtime::ScoreOrigin,
 }
 
 impl SceneCapabilities {
-    /// Normal local scene: full Rustel features, inherits running tempo.
+    /// Normal local scene: full Rustel features, the performer's own text.
     pub const FULL: Self = Self {
         in_room: false,
         web_strudel_subset: false,
         allow_eval_restart: true,
         allow_auto_evaluate: true,
-        isolate_tempo: false,
+        origin: rustel_runtime::ScoreOrigin::Own,
     };
 
     /// Shared collaboration scene with the given dialect subset.
@@ -78,7 +79,7 @@ impl SceneCapabilities {
             web_strudel_subset: web_strudel,
             allow_eval_restart: !web_strudel,
             allow_auto_evaluate: false,
-            isolate_tempo: true,
+            origin: rustel_runtime::ScoreOrigin::Shared,
         }
     }
 }

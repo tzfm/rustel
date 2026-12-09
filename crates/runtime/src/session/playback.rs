@@ -1060,8 +1060,14 @@ impl Session {
 
     /// A render of Csound notes needs the grant to run Csound. It is refused
     /// before the render, with the error a front end offers the grant for,
-    /// not as a failed write.
+    /// not as a failed write. A note of a shared session's score that asks
+    /// for a plugin or an orchestra refuses the render, as it refuses live.
     fn require_csound_for(&self, onsets: &[OnsetEventJson]) -> Result<(), RuntimeError> {
+        if onsets.iter().any(|onset| self.reaches_too_far(onset)) {
+            return Err(RuntimeError::Message(
+                rustel_jsruntime::SHARED_SCORE_POLICY.into(),
+            ));
+        }
         if crate::render::has_csound(onsets) {
             self.csound().require_permission()
         } else {
@@ -1485,21 +1491,16 @@ impl Session {
             );
         }
 
-        #[cfg(feature = "serial")]
-        {
-            self.collect_pending_serial(&onsets, now);
-        }
         // Collected in the SAME pass: `schedule_through` advances the
         // scheduler, so asking again for this window would return the next
         // onsets, not these.
-        #[cfg(feature = "midi")]
-        {
-            self.collect_pending_midi(&onsets);
-        }
-        #[cfg(feature = "osc")]
-        self.collect_pending_osc(&onsets, now, cps);
-        #[cfg(feature = "mqtt")]
-        self.collect_pending_mqtt(&onsets, now, cps);
+        #[cfg(any(
+            feature = "serial",
+            feature = "midi",
+            feature = "osc",
+            feature = "mqtt"
+        ))]
+        self.collect_pending_external(&onsets, now, cps);
 
         let mut input_warnings: Vec<String> = Vec::new();
         // The onset of each event, for its plugin chain and its lead.

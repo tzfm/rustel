@@ -543,7 +543,7 @@ impl StudioEngine {
             // ordinary update to a line that has since passed.
             self.session.clear_next_takeover_time();
             self.session.clear_next_from_zero();
-            self.session.clear_next_unset_tempo();
+            self.session.clear_next_origin();
             // An evaluation that failed or waits installed nothing, so the
             // old score is still the active one: withdraw its cut, and
             // refill it if the evaluation outlasted the line and the cut

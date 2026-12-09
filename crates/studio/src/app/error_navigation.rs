@@ -557,7 +557,7 @@ mod tests {
                     record: false,
                     live_reinstall: false,
                     preview: false,
-                    tempo: rustel_runtime::UnsetTempo::Running,
+                    origin: rustel_runtime::ScoreOrigin::Own,
                     live_numbers: None,
                 },
             );

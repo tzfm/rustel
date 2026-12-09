@@ -94,6 +94,8 @@ pub(super) struct RecoveryPrebake {
 
 struct RecoveryCheckpoint {
     source: Option<(Arc<str>, Language)>,
+    /// Whose text `source` is: the replay runs it as it first ran.
+    origin: ScoreOrigin,
     /// The document of `source`: the replay reads the source in it. See
     /// [`Session::set_plugin_document`].
     #[cfg(feature = "vst")]
@@ -266,6 +268,7 @@ impl Session {
     ) -> RuntimeError {
         let checkpoint = RecoveryCheckpoint {
             source: None,
+            origin: ScoreOrigin::Own,
             #[cfg(feature = "vst")]
             document,
             settings: rustel_core::settings::RuntimeSettingsSnapshot::fresh_default(),
@@ -344,14 +347,17 @@ impl Session {
         let cps = self.scheduler.cps();
         let cycle = self.scheduler.cycle_at_time(now);
         let source = self.last_source.clone();
+        let origin = self.origins.of(self.generation());
         #[cfg(feature = "device-audio")]
         // The last confirmed audio wins over an unconfirmed install; before
         // any window has sounded, the installed score is all there is.
-        let source = self
-            .audible_source
-            .as_ref()
-            .map(|source| (source.source.clone(), source.language))
-            .or(source);
+        let (source, origin) = match self.audible_source.as_ref() {
+            Some(audible) => (
+                Some((audible.source.clone(), audible.language)),
+                audible.origin,
+            ),
+            None => (source, origin),
+        };
         #[cfg(feature = "device-audio")]
         let (cps, cycle) = self.audible_source.as_ref().map_or((cps, cycle), |source| {
             (source.cps, (now - source.cycle_zero_time) * source.cps)
@@ -377,6 +383,7 @@ impl Session {
             .map_or(document, |source| source.document);
         RecoveryCheckpoint {
             source,
+            origin,
             #[cfg(feature = "vst")]
             document,
             settings,
@@ -475,6 +482,7 @@ impl Session {
         fresh.render_tail_secs = self.render_tail_secs;
         fresh.score_cps = self.score_cps;
         fresh.score_tempo_sets = self.score_tempo_sets;
+        fresh.origins = std::mem::take(&mut self.origins);
         fresh.render_cycles = self.render_cycles;
         fresh.pending_diagnostics = std::mem::take(&mut self.pending_diagnostics);
         // The replay runs the imported scripts again, with no new fetch.
@@ -549,6 +557,7 @@ impl Session {
                 // keeps its number and its chain.
                 #[cfg(feature = "vst")]
                 self.lanes.set_reading(checkpoint.document);
+                self.next_origin = checkpoint.origin;
                 self.reload_at_cancellable(source, *language, now, &NEVER_CANCELLED)?;
                 // Score evaluation resets join. Restore the later host selection.
                 let join = settings.with(rustel_core::compose::default_alignment);
@@ -573,6 +582,7 @@ impl Session {
                     generation,
                     source: source.clone(),
                     language: *language,
+                    origin: checkpoint.origin,
                     settings: self.js.snapshot_published_runtime_settings(),
                     csound: self.csound_snapshot(),
                     cps: checkpoint.cps,

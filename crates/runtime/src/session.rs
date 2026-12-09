@@ -10,6 +10,7 @@ mod assets;
 mod diagnostics;
 mod installation;
 mod live_numbers;
+mod origin;
 mod output;
 mod query;
 mod scheduling;
@@ -66,7 +67,7 @@ use crate::samples::ScoreSampleAccess;
 use crate::score_import::ScoreImportAccess;
 use crate::websocket::ScoreWebSocketAccess;
 
-pub use scheduling::UnsetTempo;
+pub use origin::ScoreOrigin;
 pub const DEFAULT_CPS: f64 = 0.5;
 /// The scheduling horizon a fresh session keeps ahead of the clock, in seconds.
 pub const DEFAULT_HORIZON: f64 = 0.5;
@@ -531,6 +532,8 @@ struct AudibleSource {
     generation: u64,
     source: Arc<str>,
     language: Language,
+    /// Whose text `source` is: a replay of it runs as it first ran.
+    origin: ScoreOrigin,
     settings: RuntimeSettings,
     csound: crate::CsoundSnapshot,
     cps: f64,
@@ -1190,9 +1193,11 @@ pub struct Session {
     /// The next live reload plays its score from the score's own cycle
     /// zero, instead of joining the cycle already running.
     next_from_zero: bool,
-    /// What the next live reload plays at if the score declares no tempo.
-    /// Consumed by that reload; cleared if the reload fails or cancels.
-    next_unset_tempo: UnsetTempo,
+    /// Whose text the next live reload runs. Consumed by that reload;
+    /// cleared if the reload fails or cancels.
+    next_origin: ScoreOrigin,
+    /// Whose text each recent install ran: see [`origin::Origins`].
+    origins: origin::Origins,
     /// The cycle of the newest scheduling window, with the transport's stop
     /// count when it ran. A stop or a restart ends that timeline, so a later
     /// evaluation does not read its cycle.
@@ -1466,7 +1471,8 @@ impl Session {
             requeried_generation: None,
             takeover_override: None,
             next_from_zero: false,
-            next_unset_tempo: UnsetTempo::Running,
+            next_origin: ScoreOrigin::Own,
+            origins: origin::Origins::default(),
             newest_window: None,
             #[cfg(feature = "device-audio")]
             evaluated_cycle: 0.0,
@@ -2354,7 +2360,8 @@ impl Session {
     }
 
     /// Converts a note of this session for a live output, with no plugin
-    /// chain: see [`crate::render::live_audio_event`]. A live window gives
+    /// chain: see [`crate::render::live_audio_event`]. A note of a shared
+    /// session's score that plays through a plugin or an orchestra refuses. A live window gives
     /// the notes the voice took their chains after the conversion: see
     /// [`Self::chain_live_events`].
     fn live_audio_event(
@@ -2364,6 +2371,11 @@ impl Session {
         cps: f64,
         samples: &dyn rustel_voice::SampleLookup,
     ) -> Result<rustel_audio::AudioEvent, rustel_voice::VoiceError> {
+        if self.reaches_too_far(onset) {
+            return Err(rustel_voice::VoiceError::InvalidControl(
+                rustel_jsruntime::SHARED_SCORE_POLICY.into(),
+            ));
+        }
         let lookup = crate::csound::Lookup {
             samples,
             state: self.csound(),

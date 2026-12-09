@@ -27,6 +27,8 @@ pub(crate) const SAMPLES_SCOPE_POLICY: &str = "samples(...) can register sample 
 pub(crate) const ALIAS_BANK_SCOPE_POLICY: &str = "aliasBank(...) can register bank aliases only during a Session-owned score or setup evaluation, not from raw code or query-time callbacks";
 pub(crate) const GET_DURATION_SCOPE_POLICY: &str = "getDuration()/getDur() can look up sample durations only during a Session-owned score or setup evaluation, not from raw code or query-time callbacks";
 pub(crate) const PRELOAD_SCOPE_POLICY: &str = "preload(...) can request samples only during a Session-owned score or setup evaluation, not from raw code or query-time callbacks";
+/// The refusal of an effect that text from a shared session asked for.
+pub const SHARED_SCORE_POLICY: &str = "a shared session makes sound only - its text loads no orchestra, SuperCollider code, plugin or script, and reaches no device, network, visuals window or theme";
 pub const MIDI_INPUT_SCOPE_POLICY: &str = "midin()/midikeys() can name an input only during a Session-owned score evaluation; create the input outside pattern callbacks";
 
 pub(crate) fn throw_effect_policy(
@@ -51,7 +53,11 @@ pub(crate) fn stage_effect(
     stage: impl FnOnce(&Ctx<'_>, &mut ScoreEffects) -> rquickjs::Result<()>,
 ) -> rquickjs::Result<()> {
     if !policy.get().allows(required) {
-        return Err(throw_effect_policy(ctx, refusal, message));
+        return Err(throw_effect_policy(
+            ctx,
+            refusal,
+            policy.get().refusal(message),
+        ));
     }
     let mut transaction = transaction.borrow_mut();
     let Some(effects) = transaction.effects_mut() else {

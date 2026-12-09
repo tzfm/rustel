@@ -64,7 +64,11 @@ pub(super) fn install<'js>(
         ctx.clone(),
         hr_effect(move |ctx, args| {
             if !policy.get().allows(EffectPolicy::SUPERCOLLIDER) {
-                return Err(throw_effect_policy(&ctx, &refusal, SCOPE_POLICY));
+                return Err(throw_effect_policy(
+                    &ctx,
+                    &refusal,
+                    policy.get().refusal(SCOPE_POLICY),
+                ));
             }
             let source = source_text(&ctx, &args.0)?;
             stage_effect(

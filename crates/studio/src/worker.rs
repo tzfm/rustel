@@ -171,9 +171,9 @@ enum EngineCommand {
         /// The document of the text, as the scene id of its tab: see
         /// [`StudioEngine::mark_next_install_document`].
         document: u64,
-        /// What this install plays at when the score declares no tempo: see
-        /// [`StudioEngine::mark_next_install_tempo`].
-        tempo: rustel_runtime::UnsetTempo,
+        /// Whose text this install runs: see
+        /// [`StudioEngine::mark_next_install_origin`].
+        origin: rustel_runtime::ScoreOrigin,
         /// The live numbers of `source` applied atomically before this
         /// evaluation, when the host carries live numbers for this text.
         live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
@@ -537,7 +537,7 @@ impl StudioWorker {
             rewind,
             false,
             document,
-            rustel_runtime::UnsetTempo::Running,
+            rustel_runtime::ScoreOrigin::Own,
             None,
         )
     }
@@ -555,7 +555,7 @@ impl StudioWorker {
         launch: Launch,
         rewind: bool,
         document: u64,
-        tempo: rustel_runtime::UnsetTempo,
+        origin: rustel_runtime::ScoreOrigin,
         live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
     ) -> Result<(), EvaluationSendError> {
         self.send_evaluate(
@@ -567,7 +567,7 @@ impl StudioWorker {
             rewind,
             false,
             document,
-            tempo,
+            origin,
             live_numbers,
         )
     }
@@ -575,7 +575,8 @@ impl StudioWorker {
     /// [`Self::try_evaluate_document`] for a snippet previewed under the
     /// set: see [`StudioEngine::mark_next_install_preview`]. Such a snippet
     /// is of the document of its scene. A snippet heard alone is of
-    /// [`rustel_runtime::PREVIEW_DOCUMENT`].
+    /// [`rustel_runtime::PREVIEW_DOCUMENT`]. A snippet over a shared
+    /// session's score is of that `origin`.
     #[allow(clippy::too_many_arguments)]
     pub fn try_evaluate_snippet_preview(
         &self,
@@ -586,6 +587,7 @@ impl StudioWorker {
         launch: Launch,
         rewind: bool,
         document: u64,
+        origin: rustel_runtime::ScoreOrigin,
     ) -> Result<(), EvaluationSendError> {
         self.send_evaluate(
             request_id,
@@ -596,7 +598,7 @@ impl StudioWorker {
             rewind,
             true,
             document,
-            rustel_runtime::UnsetTempo::Running,
+            origin,
             None,
         )
     }
@@ -612,7 +614,7 @@ impl StudioWorker {
         rewind: bool,
         preview: bool,
         document: u64,
-        tempo: rustel_runtime::UnsetTempo,
+        origin: rustel_runtime::ScoreOrigin,
         live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
     ) -> Result<(), EvaluationSendError> {
         if self.shutdown_requested.load(Ordering::Acquire) {
@@ -629,7 +631,7 @@ impl StudioWorker {
             rewind,
             preview,
             document,
-            tempo,
+            origin,
             live_numbers,
         }) {
             Ok(()) => Ok(()),
@@ -1592,7 +1594,7 @@ fn process_command(
             rewind,
             preview,
             document,
-            tempo,
+            origin,
             live_numbers,
         } => {
             let cancelled = || {
@@ -1648,7 +1650,7 @@ fn process_command(
             // until the next mark.
             engine.mark_next_install_preview(preview);
             engine.mark_next_install_document(document);
-            engine.mark_next_install_tempo(tempo);
+            engine.mark_next_install_origin(origin);
             if !cancelled()
                 && let Some(numbers) = live_numbers
             {
@@ -3231,7 +3233,7 @@ mod tests {
                 rewind: false,
                 preview: false,
                 document: 0,
-                tempo: rustel_runtime::UnsetTempo::Running,
+                origin: rustel_runtime::ScoreOrigin::Own,
                 live_numbers: None,
             },
             &epoch,
@@ -3266,7 +3268,7 @@ mod tests {
             rewind: true,
             preview: false,
             document: 0,
-            tempo: rustel_runtime::UnsetTempo::Running,
+            origin: rustel_runtime::ScoreOrigin::Own,
             live_numbers: None,
         }
     }
@@ -3834,7 +3836,7 @@ mod tests {
             rewind: false,
             preview: false,
             document: 0,
-            tempo: rustel_runtime::UnsetTempo::Running,
+            origin: rustel_runtime::ScoreOrigin::Own,
             live_numbers: None,
         };
         press(&mut engine, command, &mut armed, &mut pending);

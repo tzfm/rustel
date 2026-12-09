@@ -102,6 +102,48 @@ impl Session {
         }
     }
 
+    /// Convert one scheduler batch into the intents of every outside route:
+    /// serial, MIDI, OSC and MQTT. A note of a shared session's score takes
+    /// none of them.
+    #[cfg(any(
+        feature = "serial",
+        feature = "midi",
+        feature = "osc",
+        feature = "mqtt"
+    ))]
+    #[cfg_attr(
+        not(any(feature = "serial", feature = "osc", feature = "mqtt")),
+        allow(unused_variables)
+    )]
+    pub(super) fn collect_pending_external(
+        &mut self,
+        onsets: &[OnsetEventJson],
+        now: f64,
+        cps: f64,
+    ) {
+        // A copy only in the window where a shared score takes over from
+        // the performer's own, or back: the routes read a slice.
+        let reaching: Vec<OnsetEventJson>;
+        let onsets = if onsets.iter().all(|onset| self.onset_reaches_host(onset)) {
+            onsets
+        } else {
+            reaching = onsets
+                .iter()
+                .filter(|onset| self.onset_reaches_host(onset))
+                .cloned()
+                .collect();
+            &reaching
+        };
+        #[cfg(feature = "serial")]
+        self.collect_pending_serial(onsets, now);
+        #[cfg(feature = "midi")]
+        self.collect_pending_midi(onsets);
+        #[cfg(feature = "osc")]
+        self.collect_pending_osc(onsets, now, cps);
+        #[cfg(feature = "mqtt")]
+        self.collect_pending_mqtt(onsets, now, cps);
+    }
+
     /// Take the serial intents from the last scheduling pass. A live host
     /// tells the session of each write its sender takes, with
     /// `note_serial_handed_out`.
@@ -1142,6 +1184,32 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.message.contains("wire messages"))
         );
+    }
+
+    #[test]
+    #[cfg(all(feature = "device-audio", feature = "midi", feature = "osc"))]
+    fn a_shared_score_sends_no_midi_and_no_osc() {
+        let pending = |origin| {
+            let mut session = Session::new().expect("session");
+            session.set_direct_diagnostic_logging(false);
+            session.set_next_origin(origin);
+            session
+                .evaluate(r#"stack(note("c4").midi('port'), s("not-a-native-sample").osc(57120)).fast(8)"#)
+                .expect("score");
+            let _ = session.schedule_audio_live_at(
+                0.0,
+                48_000,
+                Duration::from_secs(1),
+                LiveQueryBudgetMode::ReplacementPrefill,
+            );
+            (
+                session.take_pending_midi().len(),
+                session.take_pending_osc().len(),
+            )
+        };
+        let (midi, osc) = pending(ScoreOrigin::Own);
+        assert!(midi > 0 && osc > 0, "own score: {midi} MIDI, {osc} OSC");
+        assert_eq!(pending(ScoreOrigin::Shared), (0, 0));
     }
 
     #[test]

@@ -183,6 +183,7 @@ impl App {
         let score = ExportScore {
             source,
             language: scene.language(),
+            origin: self.origin_for(scene.id),
             prebakes: super::super::prebake::PrebakeScope::ALL
                 .map(|scope| self.stored_prebake(scope).to_owned()),
             csound: self
