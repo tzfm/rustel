@@ -868,7 +868,17 @@ impl Editor {
         transaction: Transaction,
         moment: HistoryMoment,
     ) -> Result<(), EditorError> {
-        self.apply_transaction_as(transaction, moment, false)
+        self.apply_transaction_as(transaction, moment, false, false)
+    }
+
+    /// Apply edits from a remote collaborative peer without dragging the local
+    /// caret into insertions at the caret or jumping the local viewport scroll.
+    pub fn apply_remote_transaction(
+        &mut self,
+        transaction: Transaction,
+        moment: HistoryMoment,
+    ) -> Result<(), EditorError> {
+        self.apply_transaction_as(transaction, moment, false, true)
     }
 
     /// [`Self::apply_transaction`], undone together with the step before
@@ -878,7 +888,7 @@ impl Editor {
         transaction: Transaction,
         moment: HistoryMoment,
     ) -> Result<(), EditorError> {
-        self.apply_transaction_as(transaction, moment, true)
+        self.apply_transaction_as(transaction, moment, true, false)
     }
 
     fn apply_transaction_as(
@@ -886,6 +896,7 @@ impl Editor {
         mut transaction: Transaction,
         moment: HistoryMoment,
         into_last_step: bool,
+        remote: bool,
     ) -> Result<(), EditorError> {
         let moment = self.mode_history_transaction(&mut transaction, moment);
         transaction
@@ -903,10 +914,13 @@ impl Editor {
             return Ok(());
         }
         let before = self.selections.clone();
-        let after = transaction
-            .selection_after
-            .clone()
-            .unwrap_or_else(|| before.map_through(&transaction.edits));
+        let after = transaction.selection_after.clone().unwrap_or_else(|| {
+            if remote {
+                before.map_through_remote(&transaction.edits)
+            } else {
+                before.map_through(&transaction.edits)
+            }
+        });
         // Offsets kept beside the selection follow the edit with it, so an
         // edit Vim did not make, such as a slider's, leaves them on the same
         // text. An edit that places its own selection ends Visual instead.
@@ -947,7 +961,9 @@ impl Editor {
         }
         self.virtual_rows = virtual_rows;
         self.drag = None;
-        self.ensure_primary_visible();
+        if !remote {
+            self.ensure_primary_visible();
+        }
         Ok(())
     }
 

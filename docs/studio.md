@@ -1387,18 +1387,18 @@ In the session:
   entry) refuse Rustel-only calls and dim them in the reference and
   suggestions so the score stays playable in the browser.
 
-Joining a session automatically opens the Session Details panel beside the
-score. The panel shows the platform and connection status, the full join
-link, the dialect subset and pane details, quick actions (Copy link, Open in
-browser, Leave session), the colour-coded participant list, and a live
-scrolling activity feed of joins, leaves, and evaluations. Toggle it from
-Scene ▸ Collab ▸ Session panel, click `×`, or press Esc while it is focused;
+Joining a session automatically opens the Collab panel beside the score.
+The panel shows the platform and connection status, the full join link, the
+dialect subset and pane details, quick actions (Copy link, Copy session
+name, Open in browser, Leave session), the colour-coded participant list,
+and a live scrolling activity feed of joins, leaves, and evaluations. Toggle
+it from View ▸ Collab panel, click `×`, or press Esc while it is focused;
 it hides automatically when switching to a non-collab scene and returns when
 switching back.
 
-To leave a session, pick Leave session in the Session Details panel, choose
-Scene ▸ Collab ▸ Leave, or close the scene's tab (the first Ctrl+W asks and
-the second leaves). The scene keeps its text.
+To leave a session, pick Leave session in the Collab panel, choose Scene ▸
+Collab ▸ Leave (both ask for confirmation first), or close the scene's tab
+(the first Ctrl+W asks and the second leaves). The scene keeps its text.
 
 Settings ▸ Collaboration manages your display name and the list of
 collaboration servers (0 to many entries, persisted in `studio.json`). The

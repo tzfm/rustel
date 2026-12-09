@@ -93,7 +93,7 @@ impl HelpContext {
             Self::Memory => "memory breakdown",
             Self::Knobs => "knobs",
             Self::Outline => "score outline",
-            Self::Collab => "shared session",
+            Self::Collab => "collab panel",
         }
     }
 
@@ -177,8 +177,8 @@ impl HelpContext {
                  the score again when the text changes, and only while it is open."
             }
             Self::Collab => {
-                "Details of the active shared session: platform, status, join link, dialect, \
-                 quick actions, everyone in the session, and a live activity feed."
+                "Details of the active shared session in the Collab panel: platform, status, \
+                 join link, dialect, quick actions, everyone in the session, and a live activity feed."
             }
         }
     }

@@ -434,6 +434,11 @@ impl App {
         if !scene.is_score() {
             return;
         }
+        // Shared sessions evaluate only on explicit update presses so live
+        // typing never auto-evaluates half-typed edits or spams the room.
+        if self.collab_sessions.contains_key(&scene.id) {
+            return;
+        }
         // While another score plays, the typing pause applies nothing: an
         // edit of a score the set is not playing stays in its file until
         // the player asks for it with the evaluate key. The score that key
@@ -649,8 +654,13 @@ impl App {
                     .scenes
                     .get(scene)
                     .is_some_and(|scene| scene.rewind && scene.is_score());
+            // In a shared session, another peer may already have evaluated this
+            // exact text; an explicit press here still runs and plays locally
+            // rather than being blocked as unchanged.
+            let in_collab = self.collab_sessions.contains_key(&scene);
             if !update.is_replay
                 && !rewinding
+                && !in_collab
                 && self.install_would_be_redundant(scene, &update.source)
             {
                 self.rebind_unchanged_score(scene, update.revision, Arc::clone(&update.source));
@@ -674,9 +684,10 @@ impl App {
             // the same kind of launch again would cancel it and take the next
             // line. A rewind still replaces a join: starting from the top is a
             // different launch.
-            if self
-                .launch_arming
-                .armed_with(scene, &source_revision(&update.source))
+            if !in_collab
+                && self
+                    .launch_arming
+                    .armed_with(scene, &source_revision(&update.source))
                 && (!rewinding || self.launch_arming.starts_from_zero())
             {
                 if !update.is_replay {

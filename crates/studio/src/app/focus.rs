@@ -299,7 +299,7 @@ impl App {
             RotationStop::Collab => {
                 self.focus = Focus::Editor;
                 self.focus_panel(PanelKind::Collab);
-                self.status = "keyboard on the session panel".into();
+                self.status = "keyboard on the collab panel".into();
                 self.arm_focus_rotation_flash(RotationStop::Collab);
             }
         }

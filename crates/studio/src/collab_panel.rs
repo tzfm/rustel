@@ -27,20 +27,27 @@ pub const COLLAB_PANEL_HEIGHT: u16 = 8;
 /// Maximum activity entries kept per shared session (bounded ring).
 pub const MAX_ACTIVITY_ENTRIES: usize = 100;
 
-/// One interactive action offered in the session panel.
+/// One interactive action offered in the collab panel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CollabAction {
     CopyLink,
+    CopySessionName,
     OpenInBrowser,
     LeaveSession,
 }
 
 impl CollabAction {
-    pub const ALL: [Self; 3] = [Self::CopyLink, Self::OpenInBrowser, Self::LeaveSession];
+    pub const ALL: [Self; 4] = [
+        Self::CopyLink,
+        Self::CopySessionName,
+        Self::OpenInBrowser,
+        Self::LeaveSession,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::CopyLink => "Copy link",
+            Self::CopySessionName => "Copy session name",
             Self::OpenInBrowser => "Open in browser",
             Self::LeaveSession => "Leave session",
         }
@@ -158,11 +165,12 @@ pub fn parts(area: Rect, data: &CollabPanelData<'_>) -> Option<CollabParts> {
     if y < bottom {
         y += 1; // dialect + extra details
     }
-    let link_lines = wrap_url(data.link, width).len().max(1);
+    let url_width = width.saturating_sub(1).max(1);
+    let link_lines = wrap_url(data.link, url_width).len().max(1);
     y = y.saturating_add(link_lines as u16).min(bottom);
 
     // Subtle spacer before actions when room allows.
-    if y.saturating_add(4) <= bottom {
+    if y.saturating_add(CollabAction::ALL.len() as u16 + 1) <= bottom {
         y += 1;
     }
 
@@ -280,7 +288,7 @@ impl Widget for CollabPanelView<'_> {
         buffer.set_stringn(
             p.title.x,
             p.title.y,
-            "session",
+            "collab",
             usize::from(p.title.width.saturating_sub(2)),
             title_style,
         );
@@ -332,12 +340,20 @@ impl Widget for CollabPanelView<'_> {
             y += 1;
         }
 
-        // Wrapped session URL so the full link is readable.
-        for chunk in wrap_url(self.data.link, width) {
+        // Wrapped session URL with a 1-column right margin so no character
+        // ever clips against the panel edge.
+        let url_width = width.saturating_sub(1).max(1);
+        for chunk in wrap_url(self.data.link, url_width) {
             if y >= bottom {
                 break;
             }
-            buffer.set_stringn(body.x, y, &chunk, width, Style::default().fg(theme.accent));
+            buffer.set_stringn(
+                body.x,
+                y,
+                &chunk,
+                url_width,
+                Style::default().fg(theme.accent),
+            );
             y += 1;
         }
 
@@ -662,14 +678,36 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// Format current UTC wall-clock time as `HH:MM` for the activity feed.
+/// Format current local wall-clock time as `HH:MM` for the activity feed,
+/// falling back to UTC if local time is unavailable.
 pub fn current_hhmm() -> String {
+    #[cfg(unix)]
+    {
+        if let Some((hour, minute)) = local_hhmm_unix() {
+            return format!("{hour:02}:{minute:02}");
+        }
+    }
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or(0);
     let minutes_today = (seconds / 60) % (24 * 60);
     format!("{:02}:{:02}", minutes_today / 60, minutes_today % 60)
+}
+
+#[cfg(unix)]
+fn local_hhmm_unix() -> Option<(i32, i32)> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let t = libc::time_t::try_from(secs).ok()?;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ptr = unsafe { libc::localtime_r(&t, &mut tm) };
+    if ptr.is_null() {
+        return None;
+    }
+    Some((tm.tm_hour, tm.tm_min))
 }
 
 #[cfg(test)]
@@ -743,6 +781,7 @@ mod tests {
         assert!(text.contains("dialect: strudel · pane 1"), "{text}");
         assert!(text.contains("https://flok.cc/s/rustel-jam"), "{text}");
         assert!(text.contains("Copy link"), "{text}");
+        assert!(text.contains("Copy session name"), "{text}");
         assert!(text.contains("Open in browser"), "{text}");
         assert!(text.contains("Leave session"), "{text}");
         assert!(text.contains("Users (2)"), "{text}");
@@ -751,6 +790,39 @@ mod tests {
         assert!(text.contains("Activity"), "{text}");
         assert!(text.contains("alice joined"), "{text}");
         assert!(text.contains("alice ran the score"), "{text}");
+    }
+
+    #[test]
+    fn long_url_wraps_cleanly_without_clipping_at_panel_edge() {
+        let activity = VecDeque::new();
+        let mut data = sample_data(&activity);
+        data.link = "https://flok.cc/s/rustel-a101489a";
+        let panel = CollabPanel::default();
+        let theme = Theme::built_in_default();
+        // Even at a narrower docked width where the URL exceeds inner width,
+        // every character renders across wrapped lines without touching the edge.
+        let area = Rect::new(0, 0, 32, 24);
+        let mut buf = Buffer::empty(area);
+        CollabPanelView {
+            panel: &panel,
+            data: &data,
+            theme: &theme,
+            focused: false,
+            area,
+        }
+        .render(area, &mut buf);
+        let text = buffer_text(&buf);
+        let compact: String = text
+            .lines()
+            .skip(3)
+            .take(2)
+            .map(|line| line.trim_start_matches('│').trim())
+            .collect();
+        assert_eq!(compact, "https://flok.cc/s/rustel-a101489a");
+        // Rightmost column inside the panel stays clear of the URL text.
+        for y in 3..=4 {
+            assert_eq!(buf.cell((area.right() - 1, y)).unwrap().symbol(), " ");
+        }
     }
 
     #[test]

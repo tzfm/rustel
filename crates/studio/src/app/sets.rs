@@ -666,7 +666,10 @@ impl App {
                 return true;
             }
             if let Some(row) = picker.row_at(frame, x, y) {
-                let double = if matches!(
+                let confirm_now = if picker.choice_only {
+                    picker.select_row(row);
+                    true
+                } else if matches!(
                     prompt,
                     SetPrompt::OpenSet
                         | SetPrompt::OpenRecent
@@ -681,7 +684,7 @@ impl App {
                 self.focus_panel(PanelKind::Set);
                 self.pointer = Some(Pointer::Panel);
                 self.dirty_frame = true;
-                if double {
+                if confirm_now {
                     self.handle_set_prompt_key(KeyCode::Enter, false, false);
                 }
                 return true;
@@ -1041,6 +1044,32 @@ impl App {
                 picker.label = "server";
                 picker
             }
+            SetPrompt::ConfirmLeaveCollab => {
+                let note = self
+                    .collab_sessions
+                    .get(&self.scenes.current().id)
+                    .map(|shared| {
+                        format!(
+                            "disconnect from {} ({}) · others keep playing",
+                            shared.session.platform().name(),
+                            shared.session.room()
+                        )
+                    })
+                    .unwrap_or_else(|| "disconnect from this shared session?".into());
+                let candidates = vec![
+                    Candidate {
+                        label: "Cancel".into(),
+                        detail: "stay in the session".into(),
+                        path: PathBuf::from("cancel"),
+                    },
+                    Candidate {
+                        label: "Leave session".into(),
+                        detail: "disconnect this scene".into(),
+                        path: PathBuf::from("leave"),
+                    },
+                ];
+                FilePicker::confirm("leave shared session?", note, "confirms", candidates)
+            }
             SetPrompt::RecordingsFolder => {
                 let recordings = self.recordings_directory();
                 let mut picker = FilePicker::new(
@@ -1178,6 +1207,9 @@ impl App {
             SetPrompt::PickCollabServer(_) => {
                 "choose a collaboration server - Enter picks it · Esc back".into()
             }
+            SetPrompt::ConfirmLeaveCollab => {
+                "leave shared session? ↑/↓ choose · Enter confirms · Esc cancels".into()
+            }
             SetPrompt::LocalSampleFolder => {
                 "local samples folder - type a path, or Tab to browse and Enter on . · Esc back"
                     .into()
@@ -1260,6 +1292,7 @@ impl App {
                     | SetPrompt::EditSampleSource(_)
                     | SetPrompt::ImportStrudel
                     | SetPrompt::ImportMidi => "import cancelled",
+                    SetPrompt::ConfirmLeaveCollab => "stayed in the shared session",
                     _ => "set prompt closed",
                 }
                 .into();
@@ -1351,6 +1384,15 @@ impl App {
                         self.choose_collab_server_for_session(intent, index);
                     } else if let Some((_, picker)) = self.set_prompt.as_mut() {
                         picker.error = Some("pick a server from the list".into());
+                    }
+                }
+                SetPrompt::ConfirmLeaveCollab => {
+                    let confirmed = path == std::path::Path::new("leave");
+                    self.close_set_prompt();
+                    if confirmed {
+                        self.leave_current_collab_session();
+                    } else {
+                        self.status = "stayed in the shared session".into();
                     }
                 }
                 SetPrompt::LocalSampleFolder => self.choose_local_sample_folder(&path),
@@ -2397,6 +2439,8 @@ pub(super) enum SetPrompt {
     EditCollabServer(usize),
     /// Pick which configured server to Create or Join a shared session on.
     PickCollabServer(super::collab::CollabPickIntent),
+    /// Confirm before leaving the active scene's shared session.
+    ConfirmLeaveCollab,
     /// The folder `samples('local:')` reads, for the permissions page.
     LocalSampleFolder,
     /// A source of the permissions page, to cut down to its domain. Which

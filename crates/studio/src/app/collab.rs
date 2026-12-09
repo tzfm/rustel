@@ -59,8 +59,11 @@ pub(super) struct SharedScene {
     in_reconnecting: bool,
     /// Last-seen peers by client ID, used to diff join/leave/rename events.
     known_peers: HashMap<u64, (String, Color)>,
-    /// Bounded chat-like presence and activity feed for the Session panel.
+    /// Bounded chat-like presence and activity feed for the Collab panel.
     pub(super) activity: VecDeque<ActivityEntry>,
+    /// Last score body evaluated by the room (locally published or received
+    /// from a peer), used to let local resume play without re-broadcasting.
+    pub(super) last_room_source: Option<String>,
 }
 
 impl SharedScene {
@@ -90,6 +93,7 @@ impl SharedScene {
             in_reconnecting,
             known_peers,
             activity: VecDeque::new(),
+            last_room_source: None,
         }
     }
 
@@ -444,7 +448,7 @@ impl App {
             return;
         }
         if self.ui_settings.zen {
-            self.status = "session panel: leave zen for the docked session panel".into();
+            self.status = "collab panel: leave zen for the docked collab panel".into();
             self.dirty_frame = true;
             return;
         }
@@ -453,16 +457,17 @@ impl App {
         }
         self.invalidate_maps();
         self.focus_panel(PanelKind::Collab);
-        self.status = "session panel opened · ↑/↓ action · Enter run · Esc close".into();
+        self.status = "collab panel opened · ↑/↓ action · Enter run · Esc close".into();
         self.dirty_frame = true;
     }
 
-    /// Run one quick action from the Session Details panel.
+    /// Run one quick action from the Collab panel.
     fn run_collab_action(&mut self, action: CollabAction) {
         match action {
             CollabAction::CopyLink => self.copy_flok_link(),
+            CollabAction::CopySessionName => self.copy_collab_session_name(),
             CollabAction::OpenInBrowser => self.open_flok_room(),
-            CollabAction::LeaveSession => self.leave_current_collab_session(),
+            CollabAction::LeaveSession => self.request_leave_collab_session(),
         }
     }
 
@@ -609,27 +614,14 @@ impl App {
         })
     }
 
-    /// The carets in a scene's session for the editor: the others', and
-    /// this person's own name under their caret, as Flok shows it.
+    /// The carets in a scene's session for the editor: this person's own name
+    /// first so a moving peer never pushes the local badge sideways, followed
+    /// by the other participants.
     pub(super) fn peer_marks_for(&self, scene: SceneId) -> Vec<PeerMark> {
         let Some(shared) = self.collab_sessions.get(&scene) else {
             return Vec::new();
         };
-        let mut marks = shared
-            .session
-            .peers()
-            .iter()
-            .filter_map(|peer| {
-                let (anchor, head) = peer.caret?;
-                Some(PeerMark {
-                    name: peer.name.clone(),
-                    colour: hex_colour(&peer.colour).unwrap_or(Color::Cyan),
-                    anchor,
-                    head,
-                    own: false,
-                })
-            })
-            .collect::<Vec<_>>();
+        let mut marks = Vec::with_capacity(shared.session.peers().len() + 1);
         if shared.session.is_joined()
             && let Some(own) = self.scenes.get(scene)
         {
@@ -643,6 +635,16 @@ impl App {
                 own: true,
             });
         }
+        marks.extend(shared.session.peers().iter().filter_map(|peer| {
+            let (anchor, head) = peer.caret?;
+            Some(PeerMark {
+                name: peer.name.clone(),
+                colour: hex_colour(&peer.colour).unwrap_or(Color::Cyan),
+                anchor,
+                head,
+                own: false,
+            })
+        }));
         marks
     }
 
@@ -913,6 +915,16 @@ impl App {
         self.last_edit_at = Instant::now();
     }
 
+    /// Ask for confirmation before leaving the active scene's shared session.
+    pub(super) fn request_leave_collab_session(&mut self) {
+        let id = self.scenes.current().id;
+        if !self.collab_sessions.contains_key(&id) {
+            self.say_not_in_session();
+            return;
+        }
+        self.open_set_prompt(SetPrompt::ConfirmLeaveCollab);
+    }
+
     /// Leave the active scene's shared session cleanly while keeping the scene open.
     pub(super) fn leave_current_collab_session(&mut self) {
         let id = self.scenes.current().id;
@@ -983,6 +995,23 @@ impl App {
         self.status = match self.clipboard.set_text(link.clone()) {
             Ok(()) => format!("copied {link} - send it to the others"),
             Err(error) => format!("could not copy the link ({error}): {link}"),
+        };
+        self.dirty_frame = true;
+    }
+
+    /// Put the active scene's session room name on the clipboard.
+    pub(super) fn copy_collab_session_name(&mut self) {
+        let Some(room) = self
+            .collab_sessions
+            .get(&self.scenes.current().id)
+            .map(|shared| shared.session.room().to_owned())
+        else {
+            self.say_not_in_session();
+            return;
+        };
+        self.status = match self.clipboard.set_text(room.clone()) {
+            Ok(()) => format!("copied session name: {room}"),
+            Err(error) => format!("could not copy session name ({error}): {room}"),
         };
         self.dirty_frame = true;
     }
@@ -1167,6 +1196,7 @@ impl App {
                         colour,
                         text: format!("{user} ran the score"),
                     });
+                    shared.last_room_source = Some(body.clone());
                     shared.heard = Some((user, body, Instant::now()));
                 }
             }
@@ -1194,7 +1224,11 @@ impl App {
                 selection_after: None,
                 origin: EditOrigin::Programmatic,
             };
-            if scene.editor.apply_transaction(transaction, moment).is_err() {
+            if scene
+                .editor
+                .apply_remote_transaction(transaction, moment)
+                .is_err()
+            {
                 placed = false;
                 break;
             }
@@ -1278,12 +1312,21 @@ impl App {
     /// is not the scene's text, such as a panic's `silence`, plays as sent
     /// once the wait is over.
     fn play_heard_evaluation(&mut self, id: SceneId) {
+        // If another scene is actively playing on our speakers, record the
+        // peer's evaluation in the collab scene's activity/state without
+        // hijacking audio away from the active scene.
+        let playing_other_scene =
+            self.is_playing() && self.audible_scene.is_some_and(|audible| audible != id);
         let Some(scene) = self.scenes.get(id) else {
             return;
         };
         let Some(shared) = self.collab_sessions.get_mut(&id) else {
             return;
         };
+        if playing_other_scene {
+            shared.heard = None;
+            return;
+        }
         let Some((_, body, heard_at)) = shared.heard.as_ref() else {
             return;
         };
@@ -1325,12 +1368,22 @@ impl App {
     }
 
     /// An evaluation this person made in a session's scene plays for
-    /// everyone in it, as Flok's own Ctrl+Enter does.
+    /// everyone in it when the score changed or hasn't been evaluated by the
+    /// room yet. Re-evaluating the room's already-evaluated score resumes
+    /// locally without re-broadcasting an eval flash to peers.
     pub(super) fn share_evaluation(&mut self, scene: SceneId, source: &str, kind: &str) {
         if kind == FROM_THE_ROOM {
             return;
         }
         if let Some(shared) = self.collab_sessions.get_mut(&scene) {
+            if shared
+                .last_room_source
+                .as_deref()
+                .is_some_and(|last| last.trim_end() == source.trim_end())
+            {
+                return;
+            }
+            shared.last_room_source = Some(source.to_owned());
             let (name, colour) = shared.session.me();
             let entry = ActivityEntry {
                 stamp: current_hhmm(),
@@ -1402,6 +1455,7 @@ mod tests {
     }
 
     type ScriptQueue = std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<ScriptedStep>>>;
+    type PublishedEvals = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
     /// A room with no network: leaving is recorded, and scripted peer/status/event
     /// steps can be pushed into it for deterministic behavior tests.
@@ -1410,6 +1464,7 @@ mod tests {
         status: crate::collab::CollabStatus,
         peers: Vec<crate::collab::Peer>,
         script: ScriptQueue,
+        published_evals: PublishedEvals,
     }
 
     impl crate::collab::Session for QuietRoom {
@@ -1434,7 +1489,9 @@ mod tests {
         fn redo(&mut self) -> Option<Vec<crate::collab::ByteEdit>> {
             None
         }
-        fn publish_evaluation(&mut self, _: &str) {}
+        fn publish_evaluation(&mut self, body: &str) {
+            self.published_evals.borrow_mut().push(body.to_owned());
+        }
         fn leave(self: Box<Self>) {
             self.left.set(true);
         }
@@ -1467,13 +1524,18 @@ mod tests {
         }
     }
 
-    fn in_a_room_with(
+    fn in_a_room_full(
         app: &mut crate::app::App,
         dialect: crate::collab::CollabDialect,
         peers: Vec<crate::collab::Peer>,
-    ) -> (std::rc::Rc<std::cell::Cell<bool>>, ScriptQueue) {
+    ) -> (
+        std::rc::Rc<std::cell::Cell<bool>>,
+        ScriptQueue,
+        PublishedEvals,
+    ) {
         let left = std::rc::Rc::new(std::cell::Cell::new(false));
         let script: ScriptQueue = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
+        let published_evals = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let id = app.scenes.current().id;
         app.attach_collab_session(
             id,
@@ -1482,9 +1544,19 @@ mod tests {
                 status: crate::collab::CollabStatus::Connected,
                 peers,
                 script: script.clone(),
+                published_evals: published_evals.clone(),
             }),
             dialect,
         );
+        (left, script, published_evals)
+    }
+
+    fn in_a_room_with(
+        app: &mut crate::app::App,
+        dialect: crate::collab::CollabDialect,
+        peers: Vec<crate::collab::Peer>,
+    ) -> (std::rc::Rc<std::cell::Cell<bool>>, ScriptQueue) {
+        let (left, script, _) = in_a_room_full(app, dialect, peers);
         (left, script)
     }
 
@@ -1602,6 +1674,7 @@ mod tests {
         assert!(text.contains("sam (you)"), "{text}");
         assert!(text.contains("ana"), "{text}");
         assert!(text.contains("Copy link"), "{text}");
+        assert!(text.contains("Copy session name"), "{text}");
         assert!(text.contains("Open in browser"), "{text}");
         assert!(text.contains("Leave session"), "{text}");
 
@@ -1612,7 +1685,7 @@ mod tests {
         let text_non_collab = paint_frame(&mut app, 130, 32);
         assert!(
             !text_non_collab.contains("Leave session"),
-            "session panel must hide on non-collab scene:\n{text_non_collab}"
+            "collab panel must hide on non-collab scene:\n{text_non_collab}"
         );
 
         // Switching back to the collab scene brings the panel back.
@@ -1621,11 +1694,11 @@ mod tests {
         let text_back = paint_frame(&mut app, 130, 32);
         assert!(text_back.contains("Leave session"), "{text_back}");
 
-        // Toggle off via menu action, then toggle back on.
-        app.dispatch_menu_action(crate::menu::MenuAction::SessionPanel)
+        // Toggle off via View > Collab panel action, then toggle back on.
+        app.dispatch_menu_action(crate::menu::MenuAction::CollabPanel)
             .expect("toggle off");
         assert!(!app.collab_panel_visible());
-        app.dispatch_menu_action(crate::menu::MenuAction::SessionPanel)
+        app.dispatch_menu_action(crate::menu::MenuAction::CollabPanel)
             .expect("toggle on");
         assert!(app.collab_panel_visible());
         assert_eq!(
@@ -1642,19 +1715,28 @@ mod tests {
             app.status
         );
 
+        // Keyboard action: Copy session name (row 1) copies the room name.
+        press(&mut app, KeyCode::Down, false);
+        press(&mut app, KeyCode::Enter, false);
+        assert!(
+            app.status.contains("copied session name: jam"),
+            "{}",
+            app.status
+        );
+
         // Esc while focused closes the panel and returns focus to the score.
         press(&mut app, KeyCode::Esc, false);
         assert!(!app.collab_panel_visible());
         assert_eq!(app.focus, crate::app::focus::Focus::Editor);
 
-        // Reopen and test Leave session via mouse click on its row.
+        // Reopen and click Leave session -> must open confirmation dialog first!
         app.toggle_collab_panel();
         let _ = paint_frame(&mut app, 130, 32);
         let leave_rect = {
             let data = app.collab_panel_data().expect("data");
             crate::collab_panel::parts(app.regions.collab, &data)
                 .expect("parts")
-                .actions[2]
+                .actions[3]
                 .expect("leave rect")
         };
         app.handle_terminal_event(Event::Mouse(MouseEvent {
@@ -1664,7 +1746,36 @@ mod tests {
             modifiers: crossterm::event::KeyModifiers::NONE,
         }))
         .expect("click leave");
-        assert!(left.get(), "clicking Leave session must leave the room");
+        assert!(
+            matches!(app.set_prompt, Some((SetPrompt::ConfirmLeaveCollab, _))),
+            "clicking Leave session must open confirmation dialog first"
+        );
+        assert!(!left.get(), "must not disconnect before confirmation");
+        assert!(app.is_current_flok_collab());
+
+        // Esc cancels confirmation and keeps the session open.
+        press(&mut app, KeyCode::Esc, false);
+        assert!(app.set_prompt.is_none());
+        assert!(!left.get());
+        assert!(app.is_current_flok_collab());
+
+        // Scene > Collab > Leave also asks for confirmation; default row is Cancel.
+        app.dispatch_menu_action(crate::menu::MenuAction::LeaveCollab)
+            .expect("leave menu");
+        assert!(matches!(
+            app.set_prompt,
+            Some((SetPrompt::ConfirmLeaveCollab, _))
+        ));
+        press(&mut app, KeyCode::Enter, false);
+        assert!(!left.get(), "default Cancel option must keep the session");
+        assert!(app.is_current_flok_collab());
+
+        // Selecting Leave session (Down + Enter) confirms and disconnects cleanly.
+        app.dispatch_menu_action(crate::menu::MenuAction::LeaveCollab)
+            .expect("leave menu again");
+        press(&mut app, KeyCode::Down, false);
+        press(&mut app, KeyCode::Enter, false);
+        assert!(left.get(), "confirming Leave session must leave the room");
         assert!(!app.is_current_flok_collab());
         assert!(!app.collab_panel_visible());
     }
@@ -1779,6 +1890,12 @@ mod tests {
                 .find(|menu| menu.title == "Scene")
                 .expect("Scene menu")
         };
+        let view_menu = |app: &crate::app::App| {
+            app.menus()
+                .into_iter()
+                .find(|menu| menu.title == "View")
+                .expect("View menu")
+        };
 
         // 1. Default (1 server configured, not in session):
         let menu = scene_menu(&app);
@@ -1792,6 +1909,10 @@ mod tests {
                 !item.label.contains("Flok"),
                 "Scene menu must stay platform-agnostic: {:?}",
                 item.label
+            );
+            assert!(
+                item.id() != Some(MenuAction::CollabPanel),
+                "Collab panel toggle belongs in View menu, not Scene menu"
             );
         }
         assert!(
@@ -1809,8 +1930,15 @@ mod tests {
         };
         assert!(find(&menu, MenuAction::CreateCollab).enabled);
         assert!(find(&menu, MenuAction::JoinCollab).enabled);
-        assert!(!find(&menu, MenuAction::SessionPanel).enabled);
         assert!(!find(&menu, MenuAction::LeaveCollab).enabled);
+
+        let view = view_menu(&app);
+        let collab_toggle = find(&view, MenuAction::CollabPanel);
+        assert_eq!(collab_toggle.label, "Collab panel");
+        assert!(
+            !collab_toggle.enabled,
+            "View > Collab panel must be disabled on non-collab scenes"
+        );
 
         // 2. When 0 servers are configured: Create… and Join… are grayed out.
         app.remove_collab_server(0);
@@ -1819,11 +1947,291 @@ mod tests {
         assert!(!find(&menu_zero, MenuAction::CreateCollab).enabled);
         assert!(!find(&menu_zero, MenuAction::JoinCollab).enabled);
 
-        // 3. When in a shared session: Session panel and Leave are enabled.
+        // 3. When in a shared session: View > Collab panel and Scene > Collab > Leave are enabled.
         let _left = in_a_room(&mut app);
         let menu_in = scene_menu(&app);
-        assert!(find(&menu_in, MenuAction::SessionPanel).enabled);
         assert!(find(&menu_in, MenuAction::LeaveCollab).enabled);
+        let view_in = view_menu(&app);
+        let collab_toggle_in = find(&view_in, MenuAction::CollabPanel);
+        assert!(collab_toggle_in.enabled);
+        assert_eq!(
+            collab_toggle_in.kind,
+            MenuItemKind::Toggle {
+                id: MenuAction::CollabPanel,
+                on: true,
+            }
+        );
+    }
+
+    #[test]
+    fn remote_peer_movement_and_edits_do_not_drag_local_caret_or_viewport() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        replace_current_source(&mut app, "s(\"bd\")\nnote(\"c3 e3 g3\")\n");
+        let (_left, script) =
+            in_a_room_with(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
+
+        // Place local caret at byte 8 (start of line 2: `note(...)`).
+        app.scenes
+            .current_mut()
+            .editor
+            .set_selection(crate::editor::Selection::caret(ByteOffset(8)))
+            .expect("place local caret");
+        let _ = paint_frame(&mut app, 120, 24);
+        let scroll_before = app.scenes.current().editor.viewport().top_row;
+
+        // 1. Remote peer moves around repeatedly (including onto our exact byte 8):
+        // local caret, selection, and viewport must stay completely undisturbed,
+        // and our own PeerMark remains first.
+        for pos in [0usize, 5, 8, 18, 8] {
+            script.borrow_mut().push_back(ScriptedStep {
+                peers: Some(vec![crate::collab::Peer {
+                    client: 42,
+                    name: "bob".into(),
+                    colour: "#ee6352".into(),
+                    caret: Some((pos, pos)),
+                }]),
+                status: None,
+                event: crate::collab::CollabEvent::Peers,
+            });
+            app.pump_collab();
+            assert_eq!(
+                app.scenes.current().editor.primary_selection().head,
+                ByteOffset(8),
+                "peer moving to {pos} must not move local caret"
+            );
+            assert_eq!(
+                app.scenes.current().editor.viewport().top_row,
+                scroll_before
+            );
+        }
+        let marks = app.peer_marks_for(app.scenes.current().id);
+        assert!(
+            marks.first().is_some_and(|m| m.own),
+            "local PeerMark must stay first so remote peers cannot push it sideways"
+        );
+
+        // 2. Remote peer inserts text AT our exact byte offset (8):
+        // local caret must STAY at 8 instead of riding along to the end of bob's edit!
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: None,
+            status: None,
+            event: crate::collab::CollabEvent::Edits(vec![crate::collab::ByteEdit {
+                at: 8,
+                delete: 0,
+                insert: "// bob\n".into(),
+            }]),
+        });
+        app.pump_collab();
+        assert_eq!(
+            app.scenes.current().editor.primary_selection().head,
+            ByteOffset(8),
+            "remote insertion at local caret must not drag local caret forward"
+        );
+
+        // 3. Remote peer inserts text AFTER our caret (at byte 20): local caret stays at 8.
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: None,
+            status: None,
+            event: crate::collab::CollabEvent::Edits(vec![crate::collab::ByteEdit {
+                at: 20,
+                delete: 0,
+                insert: ".lpf(800)".into(),
+            }]),
+        });
+        app.pump_collab();
+        assert_eq!(
+            app.scenes.current().editor.primary_selection().head,
+            ByteOffset(8),
+            "remote insertion after local caret must not move local caret"
+        );
+
+        // 4. Remote peer inserts text strictly BEFORE our caret (at byte 0, len 3):
+        // local caret shifts by +3 so it stays anchored on the same character.
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: None,
+            status: None,
+            event: crate::collab::CollabEvent::Edits(vec![crate::collab::ByteEdit {
+                at: 0,
+                delete: 0,
+                insert: "$: ".into(),
+            }]),
+        });
+        app.pump_collab();
+        assert_eq!(
+            app.scenes.current().editor.primary_selection().head,
+            ByteOffset(11),
+            "remote insertion before local caret must shift by exact prefix delta"
+        );
+    }
+
+    #[test]
+    fn local_user_can_evaluate_unchanged_collab_score_after_peer_evaluated() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let score = r#"$: s("bd")"#;
+        replace_current_source(&mut app, score);
+        let (_left, script, published) =
+            in_a_room_full(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
+        let scene_id = app.scenes.current().id;
+
+        // 1. Remote peer (bob) evaluates the score -> plays locally on our machine.
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: Some(vec![crate::collab::Peer {
+                client: 99,
+                name: "bob".into(),
+                colour: "#ee6352".into(),
+                caret: None,
+            }]),
+            status: None,
+            event: crate::collab::CollabEvent::Peers,
+        });
+        app.pump_collab();
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: None,
+            status: None,
+            event: crate::collab::CollabEvent::Evaluated {
+                user: "bob".into(),
+                body: score.into(),
+            },
+        });
+        app.pump_collab();
+
+        // Simulate that bob's evaluation has finished installing on the engine
+        // (the condition that normally triggers "unchanged - already playing").
+        app.inflight.clear();
+        app.audible_scene = Some(scene_id);
+        app.installed_revision = Some(crate::app::source_revision(score));
+        app.evaluated_source = Some(std::sync::Arc::from(score));
+        app.snapshot = Some(crate::engine::StudioSnapshot {
+            playing: true,
+            ..Default::default()
+        });
+        assert!(
+            app.install_would_be_redundant(scene_id, score),
+            "precondition: normal non-collab path would consider this redundant"
+        );
+
+        // 2. Local user (sam) explicitly evaluates the unchanged score -> MUST evaluate
+        // locally (never blocked as "unchanged - already playing"), and MUST NOT
+        // re-broadcast an eval flash to peers since the room already evaluated this text!
+        let before_inflight = app.inflight.len();
+        app.evaluate_with(crate::app::LaunchRequest::default())
+            .expect("explicit collab resume");
+        assert!(
+            !app.status.contains("unchanged - already playing"),
+            "collab scene must not block local user after peer evaluated: {}",
+            app.status
+        );
+        assert!(
+            app.inflight.len() > before_inflight,
+            "local evaluation must actually queue on the engine"
+        );
+        assert!(
+            published.borrow().is_empty(),
+            "resuming the room's already-evaluated score locally must not spam peers: {:?}",
+            published.borrow()
+        );
+
+        // 3. Editing the score and evaluating DOES broadcast to peers and logs in Activity!
+        let updated = r#"$: s("bd sd")"#;
+        replace_current_source(&mut app, updated);
+        app.evaluate_with(crate::app::LaunchRequest::default())
+            .expect("explicit collab evaluation of changed score");
+        assert_eq!(
+            published.borrow().as_slice(),
+            [updated],
+            "evaluating changed collab score must publish to peers"
+        );
+        let shared = app.collab_sessions.get(&scene_id).expect("shared");
+        assert!(
+            shared
+                .activity
+                .iter()
+                .any(|e| e.text == "sam ran the score"),
+            "activity feed must log local user's new evaluation"
+        );
+
+        // 4. Switching to and playing a DIFFERENT local scene: a remote peer's
+        // evaluation updates last_room_source and Activity without hijacking speakers!
+        app.new_scene(false);
+        let other_id = app.scenes.current().id;
+        app.audible_scene = Some(other_id);
+        app.snapshot = Some(crate::engine::StudioSnapshot {
+            playing: true,
+            ..Default::default()
+        });
+        let inflight_before = app.inflight.len();
+        let peer_new_score = r#"$: s("hh*4")"#;
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: None,
+            status: None,
+            event: crate::collab::CollabEvent::Evaluated {
+                user: "bob".into(),
+                body: peer_new_score.into(),
+            },
+        });
+        app.pump_collab();
+        assert_eq!(
+            app.inflight.len(),
+            inflight_before,
+            "remote eval on background collab scene must not hijack audio from playing local scene"
+        );
+        let shared = app.collab_sessions.get(&scene_id).expect("shared");
+        assert_eq!(shared.last_room_source.as_deref(), Some(peer_new_score));
+        assert_eq!(
+            shared.activity.back().expect("tail").text,
+            "bob ran the score"
+        );
+    }
+
+    #[test]
+    fn collab_scene_disables_auto_evaluate_without_changing_global_setting() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        app.ui_settings.auto_evaluate = true;
+        replace_current_source(&mut app, r#"$: s("bd")"#);
+        let (_left, _script, published) =
+            in_a_room_full(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
+        let scene_id = app.scenes.current().id;
+
+        // Pretend the scene is currently playing.
+        app.audible_scene = Some(scene_id);
+        app.snapshot = Some(crate::engine::StudioSnapshot {
+            playing: true,
+            ..Default::default()
+        });
+        app.inflight.clear();
+
+        // Typing into the collab scene must NOT arm auto_evaluate_due or
+        // trigger auto_evaluate/publish_evaluation, while keeping global setting true.
+        app.auto_evaluate_due = false;
+        let before_rev = app.scenes.current().editor.revision();
+        replace_current_source(&mut app, r#"$: s("bd hh")"#);
+        app.after_edit(scene_id, before_rev, false);
+        assert!(
+            !app.auto_evaluate_due,
+            "editing a collab scene must not arm auto-evaluate"
+        );
+        app.auto_evaluate();
+        assert!(
+            app.inflight.is_empty(),
+            "auto_evaluate must not queue evaluation on a collab scene"
+        );
+        assert!(
+            published.borrow().is_empty(),
+            "auto_evaluate must not broadcast to peers on a collab scene"
+        );
+        assert!(
+            app.ui_settings.auto_evaluate,
+            "global auto_evaluate preference must remain untouched"
+        );
+
+        // Explicit evaluate still runs and publishes cleanly.
+        app.evaluate_with(crate::app::LaunchRequest::default())
+            .expect("explicit collab evaluate");
+        assert!(!app.inflight.is_empty());
+        assert_eq!(published.borrow().as_slice(), [r#"$: s("bd hh")"#]);
     }
 
     #[test]

@@ -106,8 +106,6 @@ pub enum MenuAction {
     CreateCollab,
     /// Prompt for a room name or link and join a shared session.
     JoinCollab,
-    /// Toggle the Session Details side panel while in a shared session.
-    SessionPanel,
     /// Leave the active scene's shared session.
     LeaveCollab,
     Stop,
@@ -126,6 +124,8 @@ pub enum MenuAction {
     Docs,
     PianoMode,
     SetPanel,
+    /// Toggle the Collab side panel while in a shared session.
+    CollabPanel,
     VizPanel,
     VizPanelTwo,
     /// The inline visualizers under their calls in the score.
@@ -1543,7 +1543,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             MenuItem::action(
                 MenuAction::NewScene,
                 "New scene",
-                'w',
+                'n',
                 hint(BindAction::NewScene),
             )
             .enabled(cx.can_add_scene),
@@ -1618,16 +1618,6 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 .enabled(cx.has_collab_servers),
             MenuItem::action(MenuAction::JoinCollab, "Join…", 'i', "")
                 .enabled(cx.has_collab_servers),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::SessionPanel,
-                    on: cx.collab_panel_open,
-                },
-                "Session panel",
-                'n',
-                "",
-            )
-            .enabled(cx.in_collab_session),
             MenuItem::action(MenuAction::LeaveCollab, "Leave", 'v', "")
                 .enabled(cx.in_collab_session),
             MenuItem::heading("Language"),
@@ -1843,6 +1833,16 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             ),
             MenuItem::new(
                 MenuItemKind::Toggle {
+                    id: MenuAction::CollabPanel,
+                    on: cx.collab_panel_open,
+                },
+                "Collab panel",
+                'p',
+                "",
+            )
+            .enabled(cx.in_collab_session),
+            MenuItem::new(
+                MenuItemKind::Toggle {
                     id: MenuAction::VizPanel,
                     on: cx.viz_panels[0],
                 },
@@ -1875,7 +1875,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 } else {
                     "Split the editor"
                 },
-                'p',
+                't',
                 hint(BindAction::Split),
             ),
             MenuItem::action(

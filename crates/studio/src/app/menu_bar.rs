@@ -539,8 +539,8 @@ impl App {
             Do::SceneLanguage(language) => self.set_scene_language(language),
             Do::CreateCollab => self.new_collab_session(),
             Do::JoinCollab => self.start_join_collab_session(),
-            Do::SessionPanel => self.toggle_collab_panel(),
-            Do::LeaveCollab => self.leave_current_collab_session(),
+            Do::CollabPanel => self.toggle_collab_panel(),
+            Do::LeaveCollab => self.request_leave_collab_session(),
             Do::Stop => self.dispatch_editor(Command::Stop)?,
             Do::Record => {
                 self.toggle_take();

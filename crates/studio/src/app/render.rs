@@ -564,7 +564,7 @@ impl App {
                 Focus::Panel(PanelKind::Set) => "the set panel".to_owned(),
                 Focus::Panel(PanelKind::Log) => "the log".to_owned(),
                 Focus::Panel(PanelKind::Outline) => "the outline".to_owned(),
-                Focus::Panel(PanelKind::Collab) => "the session panel".to_owned(),
+                Focus::Panel(PanelKind::Collab) => "the collab panel".to_owned(),
                 _ => "the knobs".to_owned(),
             };
             self.status = format!("{panel} has no room on screen - the keys go to the score");
