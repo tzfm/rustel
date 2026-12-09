@@ -188,3 +188,335 @@ fn a_tidal_score_is_one_tidal_program() {
     assert!(error.to_string().contains("sund"), "{error}");
     assert!(!error.to_string().contains(" - line "), "{error}");
 }
+
+#[test]
+fn tidal_supports_do_where_let_if_tuples_cons_negatives_and_backticks() {
+    let mut session = Session::new().expect("session");
+
+    // Indented do block with let statement, hush (clears d3), and multiple lanes.
+    session
+        .evaluate_as(
+            "d3 $ s \"cp\"\ndo\n  hush\n  let kick = \"bd*2\"\n  d1 $ s kick\n  d2 $ s \"hh*2\"\n",
+            Language::Tidal,
+        )
+        .expect("evaluate indented do");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query do");
+    let mut sounds: Vec<&str> = haps
+        .iter()
+        .filter_map(|h| h.value.as_object()?.get("s")?.as_str())
+        .collect();
+    sounds.sort_unstable();
+    assert_eq!(sounds, ["bd", "bd", "hh", "hh"]);
+
+    // Braced do block with arithmetic tempo calculation.
+    session
+        .evaluate_as(
+            r#"do { setcps (120/60/4); d1 $ s "bd"; d2 $ s "sd" }"#,
+            Language::Tidal,
+        )
+        .expect("evaluate braced do");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query braced do");
+    assert_eq!(haps.len(), 2);
+
+    // Inline and block where clauses plus multi-arg top-level let.
+    session
+        .evaluate_as(
+            "let mk f pat = fast f $ s pat\nd1 $ mk n p # gain g\n  where\n    n = 2\n    p = \"bd\"\n    g = 0.7\nd2 $ s hat where hat = \"hh\"\n",
+            Language::Tidal,
+        )
+        .expect("evaluate where and multi-arg let");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query where");
+    assert_eq!(haps.len(), 3);
+    let bd_gains: Vec<f64> = haps
+        .iter()
+        .filter(|h| h.value.as_object().and_then(|m| m.get("s")?.as_str()) == Some("bd"))
+        .filter_map(|h| h.value.as_object()?.get("gain")?.as_f64())
+        .collect();
+    assert_eq!(bd_gains, [0.7, 0.7]);
+
+    // if/then/else, tuples (fst/snd and within), cons `:`, negative args, backtick infix.
+    session
+        .evaluate_as(
+            r#"
+              let pair = (0, 0.5)
+              let chosen = if not False && 1 + 1 == 2 then "bd sd" else "cp"
+              d1 $ within pair (fast 2) $ s chosen # pan (-0.5)
+              d2 $ 2 `fast` (note (-12) # s "sawtooth")
+              d3 $ stack (s "hh" : [s "rim"])
+            "#,
+            Language::Tidal,
+        )
+        .expect("evaluate sugar features");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query sugar");
+    let bd_pans: Vec<f64> = haps
+        .iter()
+        .filter(|h| h.value.as_object().and_then(|m| m.get("s")?.as_str()) == Some("bd"))
+        .filter_map(|h| h.value.as_object()?.get("pan")?.as_f64())
+        .collect();
+    assert_eq!(bd_pans, [-0.5, -0.5]);
+    let saw_notes: Vec<f64> = haps
+        .iter()
+        .filter(|h| h.value.as_object().and_then(|m| m.get("s")?.as_str()) == Some("sawtooth"))
+        .filter_map(|h| h.value.as_object()?.get("note")?.as_f64())
+        .collect();
+    assert_eq!(saw_notes, [-12.0, -12.0]);
+    assert!(
+        haps.iter()
+            .any(|h| h.value.as_object().and_then(|m| m.get("s")?.as_str()) == Some("hh"))
+    );
+    assert!(
+        haps.iter()
+            .any(|h| h.value.as_object().and_then(|m| m.get("s")?.as_str()) == Some("rim"))
+    );
+
+    // Negative parenthesized arguments negate values rather than forming right sections.
+    session
+        .evaluate_as(r#"d1 $ s "bd" # speed (-1) # pan (- 0.5)"#, Language::Tidal)
+        .expect("evaluate negative control args");
+    let neg_haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query negative control args");
+    assert_eq!(neg_haps.len(), 1);
+    let neg_obj = neg_haps[0].value.as_object().expect("control object");
+    assert_eq!(neg_obj.get("speed").and_then(|v| v.as_f64()), Some(-1.0));
+    assert_eq!(neg_obj.get("pan").and_then(|v| v.as_f64()), Some(-0.5));
+}
+
+#[test]
+fn tidal_concat_joins_string_patterns_and_lists() {
+    let mut session = Session::new().expect("session");
+
+    // `"bd*2 " ++ "sn"` joins patterns (`bd` at 0 and 1/4, `sn` at 1/2), never `"bdsn"`.
+    session
+        .evaluate_as(r#"d1 $ s ("bd*2 " ++ "sn")"#, Language::Tidal)
+        .expect("evaluate string pattern concat");
+    let mut haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query string pattern concat");
+    haps.sort_by_key(|h| h.part().begin);
+    let sounds: Vec<&str> = haps
+        .iter()
+        .filter_map(|h| h.value.as_object()?.get("s")?.as_str())
+        .collect();
+    assert_eq!(sounds, ["bd", "bd", "sn"]);
+    let onsets: Vec<Fraction> = haps.iter().map(|h| h.part().begin).collect();
+    assert_eq!(
+        onsets,
+        [Fraction::ZERO, Fraction::new(1, 4), Fraction::new(1, 2)]
+    );
+
+    // Pattern-level `++` joins two sound patterns in sequence.
+    session
+        .evaluate_as(r#"d1 $ s "bd*2" ++ s "sn""#, Language::Tidal)
+        .expect("evaluate pattern concat");
+    let mut haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query pattern concat");
+    haps.sort_by_key(|h| h.part().begin);
+    let sounds: Vec<&str> = haps
+        .iter()
+        .filter_map(|h| h.value.as_object()?.get("s")?.as_str())
+        .collect();
+    assert_eq!(sounds, ["bd", "bd", "sn"]);
+
+    // List `++` concatenates arrays.
+    session
+        .evaluate_as(
+            r#"d1 $ stack ([s "bd"] ++ [s "sn", s "hh"])"#,
+            Language::Tidal,
+        )
+        .expect("evaluate list concat");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query list concat");
+    let mut sounds: Vec<&str> = haps
+        .iter()
+        .filter_map(|h| h.value.as_object()?.get("s")?.as_str())
+        .collect();
+    sounds.sort_unstable();
+    assert_eq!(sounds, ["bd", "hh", "sn"]);
+}
+
+#[test]
+fn tidal_supports_d1_through_d16_and_named_p_lanes() {
+    let mut session = Session::new().expect("session");
+
+    session
+        .evaluate_as(
+            r#"
+              d1 $ s "cp"
+              p 1 $ s "bd"
+              d10 $ s "sd"
+              d16 $ s "hh"
+              p "perc" $ s "rim"
+            "#,
+            Language::Tidal,
+        )
+        .expect("evaluate d1..d16 and p lanes");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query lanes");
+    let mut sounds: Vec<&str> = haps
+        .iter()
+        .filter_map(|h| h.value.as_object()?.get("s")?.as_str())
+        .collect();
+    sounds.sort_unstable();
+    assert_eq!(sounds, ["bd", "hh", "rim", "sd"]);
+
+    // Strudel scope does not expose Tidal's `d1`..`d16` before `initTidal()`,
+    // and Strudel's own `p(...)` extension stays untouched.
+    session
+        .evaluate(
+            r#"
+              if (typeof d1 !== 'undefined' || typeof d16 !== 'undefined') {
+                throw new Error('Tidal lane helpers leaked into Strudel global scope');
+              }
+              p(s("bd"), s("sd"))
+            "#,
+        )
+        .expect("Strudel p(...) works and d1..d16 do not leak before initTidal");
+    let strudel_p_haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query strudel p");
+    assert_eq!(strudel_p_haps.len(), 2);
+
+    session
+        .evaluate(
+            r#"
+              await initTidal()
+              d16(s("bd"))
+            "#,
+        )
+        .expect("initTidal exposes d16");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query d16 via initTidal");
+    assert_eq!(haps.len(), 1);
+}
+
+#[test]
+fn tidal_theme_works_with_hash_and_as_function() {
+    let mut session = Session::new().expect("session");
+
+    // `# theme "<q1 q2>"` changes theme across cycles.
+    session
+        .evaluate_as(r#"d1 $ s "hh*4" # theme "<q1 q2>""#, Language::Tidal)
+        .expect("evaluate # theme alternating cycles");
+    assert_eq!(session.score_theme(), None);
+    let c0 = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("cycle 0");
+    let c1 = session
+        .query(Fraction::ONE, Fraction::int(2))
+        .expect("cycle 1");
+    assert_eq!(c0.len(), 4);
+    assert_eq!(c1.len(), 4);
+    for hap in &c0 {
+        assert_eq!(
+            hap.value.as_object().and_then(|m| m.get("s")?.as_str()),
+            Some("hh")
+        );
+        assert_eq!(hap.ui_theme(), Some("q1"));
+    }
+    for hap in &c1 {
+        assert_eq!(
+            hap.value.as_object().and_then(|m| m.get("s")?.as_str()),
+            Some("hh")
+        );
+        assert_eq!(hap.ui_theme(), Some("q2"));
+    }
+
+    // `# theme "z1 z2"` changes theme per event.
+    session
+        .evaluate_as(r#"d1 $ s "hh*4" # theme "z1 z2""#, Language::Tidal)
+        .expect("evaluate # theme per event");
+    assert_eq!(session.score_theme(), None);
+    let mut haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("cycle 0");
+    haps.sort_by_key(|h| h.part().begin);
+    assert_eq!(haps.len(), 4);
+    let themes: Vec<Option<&str>> = haps.iter().map(|h| h.ui_theme()).collect();
+    assert_eq!(themes, [Some("z1"), Some("z1"), Some("z2"), Some("z2")]);
+    for hap in &haps {
+        assert_eq!(
+            hap.value.as_object().and_then(|m| m.get("s")?.as_str()),
+            Some("hh")
+        );
+    }
+
+    // `theme "<t1 t2>" $ s "hh*4"` applies theme as a function.
+    session
+        .evaluate_as(r#"d1 $ theme "<t1 t2>" $ s "hh*4""#, Language::Tidal)
+        .expect("evaluate theme as function");
+    assert_eq!(session.score_theme(), None);
+    let c0 = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("cycle 0");
+    let c1 = session
+        .query(Fraction::ONE, Fraction::int(2))
+        .expect("cycle 1");
+    assert_eq!(c0.len(), 4);
+    assert_eq!(c1.len(), 4);
+    assert!(c0.iter().all(|h| h.ui_theme() == Some("t1")));
+    assert!(c1.iter().all(|h| h.ui_theme() == Some("t2")));
+
+    // Chained `#` after `# theme`, right section, and standalone `theme "paper"`.
+    session
+        .evaluate_as(
+            r#"d1 $ s "hh*4" # theme "z1 z2" # gain 0.6"#,
+            Language::Tidal,
+        )
+        .expect("evaluate # theme followed by # gain");
+    let mut haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("cycle 0");
+    haps.sort_by_key(|h| h.part().begin);
+    assert_eq!(
+        haps.iter().map(|h| h.ui_theme()).collect::<Vec<_>>(),
+        [Some("z1"), Some("z1"), Some("z2"), Some("z2")]
+    );
+    assert!(
+        haps.iter()
+            .all(|h| h.value.as_object().and_then(|m| m.get("gain")?.as_f64()) == Some(0.6))
+    );
+
+    session
+        .evaluate_as(
+            r#"d1 $ every 2 (# theme "z1 z2") $ s "hh*4""#,
+            Language::Tidal,
+        )
+        .expect("evaluate right-section # theme");
+    let mut c0 = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("cycle 0");
+    c0.sort_by_key(|h| h.part().begin);
+    assert_eq!(
+        c0.iter().map(|h| h.ui_theme()).collect::<Vec<_>>(),
+        [Some("z1"), Some("z1"), Some("z2"), Some("z2")]
+    );
+    let c1 = session
+        .query(Fraction::ONE, Fraction::int(2))
+        .expect("cycle 1");
+    assert!(c1.iter().all(|h| h.ui_theme().is_none()));
+
+    session
+        .evaluate_as("theme \"paper\"\nd1 $ s \"hh*4\"\n", Language::Tidal)
+        .expect("evaluate standalone theme");
+    assert_eq!(session.score_theme(), Some("paper"));
+
+    // A patterned theme on its own line is rejected instead of sticking on one cycle.
+    assert!(
+        session
+            .evaluate_as("theme \"<a a b>\"\nd1 $ s \"hh*4\"\n", Language::Tidal)
+            .is_err()
+    );
+}

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tidal adds `d1`..`d16` and `p "name"` lanes, `do`, `where`, statement `let`, `if`, tuples, `:`, `++`, negative arguments, backtick infix, and per-event `theme`.
 - Experimental SuperCollider (`.scd`) support on a native Rust DSP engine with SynthDefs, Patterns, server buses and buffers, and JITLib proxies. Strudel scores can define inline SynthDefs with `` scd`...` `` and play them with `.s("name")`, and in a `.scd` scene the Studio events view becomes a post window.
 - Studio copies reach your computer's clipboard over SSH and in the browser VM, through OSC 52 in terminals that support it.
 - Scores in Mondo (`.mondo`), Tidal (`.tidal`) and mini-notation (`.mini`) files. In Studio, the Scene menu switches a scene between Strudel, Mondo and Tidal, a new scene takes the current one's language, Settings picks the language of a new set, and a `@lang` field names it in the score.
