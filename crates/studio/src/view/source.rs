@@ -381,17 +381,24 @@ fn draw_peers(
         {
             spot.set_bg(peer.colour).set_fg(Color::Black);
         }
-        let label_y = if y + 1 < area.bottom() {
-            y + 1
-        } else if y > area.y {
-            y - 1
-        } else {
-            continue;
-        };
         let label = format!(" {} ", peer.name);
         let width = u16::try_from(unicode_width::UnicodeWidthStr::width(label.as_str()))
             .unwrap_or(u16::MAX);
-        let mut x = x;
+        // Below the caret, else above it, where that row has no text; else
+        // after the end of the caret's own line. A tag never hides code.
+        let clear = |row: u16| {
+            row >= area.y
+                && row < area.bottom()
+                && free_from(map, row, left).is_some_and(|free| x >= free)
+        };
+        let (mut x, label_y) = if clear(y + 1) {
+            (x, y + 1)
+        } else if y > area.y && clear(y - 1) {
+            (x, y - 1)
+        } else {
+            let free = free_from(map, y, left).unwrap_or(x);
+            (x.max(free).saturating_add(1), y)
+        };
         while let Some(&(_, _, to)) = tags
             .iter()
             .find(|&&(row, from, to)| row == label_y && x < to && from < x.saturating_add(width))
@@ -408,6 +415,20 @@ fn draw_peers(
             .fg(Color::Black)
             .add_modifier(Modifier::BOLD);
         buffer.set_stringn(x, label_y, label, room, style);
+    }
+}
+
+/// The first column on screen row `y` past its text, or `None` for a row
+/// that holds something other than text.
+fn free_from(map: &ScreenMap, y: u16, left: u16) -> Option<u16> {
+    match map.rows().iter().find(|row| row.screen_y() == y) {
+        Some(ScreenRow::Text(row)) => Some(
+            row.cells
+                .last()
+                .map_or(left.saturating_add(row.hanging), |cell| cell.screen_x.end),
+        ),
+        Some(ScreenRow::Virtual(_)) => None,
+        None => Some(left),
     }
 }
 
@@ -1420,6 +1441,46 @@ mod tests {
             .map(|x| buffer.cell((x, 1)).expect("cell").symbol())
             .collect();
         assert!(row.contains(" ana ") && row.contains(" sam "), "{row}");
+    }
+
+    /// A caret at the end of a line over a longer one keeps its tag on its
+    /// own line, after the text, so the line below stays readable.
+    #[test]
+    fn a_name_tag_never_covers_code() {
+        let theme = theme();
+        let source = "s(\"bd\")\nnote(\"c e g\")\n";
+        let mut editor = Editor::new(source).unwrap();
+        let area = Rect::new(0, 0, 40, 4);
+        let grid = source_grid(&editor, area, true);
+        editor.set_view_size(usize::from(grid.width), usize::from(grid.height));
+        let map = editor.screen_map(grid).unwrap();
+        let mut buffer = Buffer::empty(area);
+        let gutter = gutter_width(&editor, true);
+        let line = |buffer: &Buffer, y: u16| -> String {
+            (0..area.width)
+                .map(|x| buffer.cell((x, y)).expect("cell").symbol())
+                .collect()
+        };
+        let mark = crate::view::PeerMark {
+            name: "ana".into(),
+            colour: Color::Rgb(48, 188, 237),
+            anchor: 7,
+            head: 7,
+            own: false,
+        };
+        draw_peers(&mut buffer, &map, &[mark], &theme, area, gutter);
+        assert_eq!(
+            line(&buffer, 1).trim(),
+            "",
+            "the longer line below stays clear"
+        );
+        let tag = line(&buffer, 0)
+            .find(" ana ")
+            .expect("tag on the caret's line");
+        assert!(
+            tag > usize::from(gutter) + 7,
+            "the tag starts past the text"
+        );
     }
 
     fn styled_cell(
