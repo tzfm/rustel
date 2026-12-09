@@ -1497,14 +1497,24 @@ impl ReferenceView<'_> {
             };
             let sound_rustel_only = self.panel.web_strudel_compat
                 && match sound_row {
-                    SoundRow::Bank(index) => self
+                    SoundRow::Bank(index) | SoundRow::Variant(index, _) => self
                         .panel
                         .sounds
                         .get(*index)
                         .is_some_and(|s| rustel_runtime::lint::is_rustel_only_sound(&s.name)),
                     _ => false,
                 };
-            let style = if sound_rustel_only {
+            let sound_local_only = !sound_rustel_only
+                && match sound_row {
+                    SoundRow::Bank(index) | SoundRow::Variant(index, _) => self
+                        .panel
+                        .sounds
+                        .get(*index)
+                        .is_some_and(|s| self.panel.sound_local_only(s)),
+                    _ => false,
+                };
+            let sound_unavailable = sound_rustel_only || sound_local_only;
+            let style = if sound_unavailable {
                 let base = Style::default()
                     .fg(theme.muted)
                     .add_modifier(Modifier::DIM | Modifier::CROSSED_OUT);
@@ -1539,6 +1549,8 @@ impl ReferenceView<'_> {
             });
             let tag = if sound_rustel_only {
                 Some(("[Rustel only]", theme.muted))
+            } else if sound_local_only {
+                Some(("[local only]", theme.muted))
             } else if loading_here {
                 // A little life while the sample fetches: the frame loop is
                 // already ticking with the engine's snapshots.
@@ -1859,20 +1871,33 @@ impl ReferenceView<'_> {
             let Some(&index) = self.panel.results.get(position) else {
                 continue;
             };
-            let (name, summary, snippet, rustel_only) = match &self.panel.vocabulary {
+            let (name, summary, snippet, unavailable_tag) = match &self.panel.vocabulary {
                 Some(vocabulary) => match vocabulary.names.get(index) {
-                    Some(name) => (
-                        name.as_str(),
-                        vocabulary
-                            .details
-                            .get(index)
-                            .map(String::as_str)
-                            .unwrap_or(""),
-                        false,
-                        self.panel.web_strudel_compat
-                            && vocabulary.subject == "sounds"
-                            && rustel_runtime::lint::is_rustel_only_sound(name),
-                    ),
+                    Some(name) => {
+                        let tag = if vocabulary.subject == "sounds" {
+                            if self.panel.web_strudel_compat
+                                && rustel_runtime::lint::is_rustel_only_sound(name)
+                            {
+                                Some("[Rustel only]")
+                            } else if self.panel.sound_name_local_only(name) {
+                                Some("[local only]")
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        (
+                            name.as_str(),
+                            vocabulary
+                                .details
+                                .get(index)
+                                .map(String::as_str)
+                                .unwrap_or(""),
+                            false,
+                            tag,
+                        )
+                    }
                     None => continue,
                 },
                 None => match self.reference.entry(index) {
@@ -1880,11 +1905,13 @@ impl ReferenceView<'_> {
                         entry.spelling_for(&self.panel.query),
                         entry.summary.as_str(),
                         entry.snippet.is_some(),
-                        self.panel.web_strudel_compat && entry.is_rustel_only(),
+                        (self.panel.web_strudel_compat && entry.is_rustel_only())
+                            .then_some("[Rustel only]"),
                     ),
                     None => continue,
                 },
             };
+            let rustel_only = unavailable_tag.is_some();
             let selected = geometry.first_row + row == self.panel.selected;
             let name_style = if rustel_only {
                 let base = Style::default()
@@ -1946,8 +1973,9 @@ impl ReferenceView<'_> {
             }
             // A Rustel-only entry in Web-Strudel / Flok collab mode carries an
             // explicit `[Rustel only]` tag beside its dimmed, crossed-out name.
-            if rustel_only && summary_x < list.right() {
-                let label = "[Rustel only]";
+            if let Some(label) = unavailable_tag
+                && summary_x < list.right()
+            {
                 buffer.set_stringn(
                     summary_x,
                     y,

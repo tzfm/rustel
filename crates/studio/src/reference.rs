@@ -580,6 +580,10 @@ pub struct ReferencePanel {
     /// suggestions rank first and Rustel-only entries render dimmed and
     /// crossed out with a `[Rustel only]` label.
     pub web_strudel_compat: bool,
+    /// When `Some`, the active scene is in a shared room whose score declares
+    /// these `samples(...)` imports. Sounds unavailable to the room render
+    /// dimmed and crossed out with `[local only]` and cannot be inserted.
+    pub room_imports: Option<Vec<rustel_runtime::sounds::SamplesImport>>,
     pub scope: ReferenceScope,
     /// The row the cursor is on - a row of [`ReferencePanel::browse_rows`],
     /// not a position in `results`, because a grouped list has headings

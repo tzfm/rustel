@@ -2238,7 +2238,7 @@ impl SampleLibrary {
 
     /// Record which sound names a `samples(spec)` import brought, for offline
     /// tests that register banks via `register_trusted_custom`.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(crate) fn note_samples_source_brought_for_tests(&self, spec: &str, names: &[&str]) {
         self.note_samples_source_for_tests(spec);
         let boxed: Box<[Arc<str>]> = names.iter().map(|&n| Arc::<str>::from(n)).collect();

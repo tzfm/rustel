@@ -626,7 +626,43 @@ impl ReferencePanel {
         outcome
     }
 
-    pub(super) fn refresh_sounds(&mut self) {
+    /// Set or clear the room's score `samples(...)` imports and refresh the
+    /// Samples tab ordering when the room state changed.
+    pub fn set_room(&mut self, imports: Option<Vec<rustel_runtime::sounds::SamplesImport>>) {
+        if self.room_imports != imports {
+            self.room_imports = imports;
+            self.refresh_sounds();
+        }
+    }
+
+    /// Whether `entry` is local-only for the active shared room (not in
+    /// defaults, fonts, synths, or a remote `samples(...)` imported by this
+    /// room score). Uses the runtime's single `room_plays` owner.
+    pub fn sound_local_only(&self, entry: &SoundEntry) -> bool {
+        let Some(imports) = self.room_imports.as_deref() else {
+            return false;
+        };
+        let prov = rustel_runtime::samples::SoundProvenance {
+            origin: entry.origin,
+            import: entry.import.as_deref().map(std::sync::Arc::<str>::from),
+            shadows_default: false,
+        };
+        !rustel_runtime::lint::room_plays(&entry.name, &prov, imports, None)
+    }
+
+    /// Whether sound name `name` resolves to a local-only entry in the active
+    /// shared room, as known to the loaded `sounds` catalogue.
+    pub fn sound_name_local_only(&self, name: &str) -> bool {
+        if self.room_imports.is_none() {
+            return false;
+        }
+        self.sounds
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(name))
+            .is_some_and(|entry| self.sound_local_only(entry))
+    }
+
+    pub(crate) fn refresh_sounds(&mut self) {
         let query = self.sound_query.trim();
         self.sound_results = if query.is_empty() {
             // Unasked, the catalogue keeps its own order: the tree groups
@@ -658,6 +694,17 @@ impl ReferencePanel {
                 });
                 ours.extend(rest);
                 ranked = ours;
+            }
+            if self.room_imports.is_some() || self.web_strudel_compat {
+                let (mut playable, blocked): (Vec<_>, Vec<_>) =
+                    ranked.into_iter().partition(|&index| {
+                        let entry = &self.sounds[index];
+                        let rustel_only = self.web_strudel_compat
+                            && rustel_runtime::lint::is_rustel_only_sound(&entry.name);
+                        !rustel_only && !self.sound_local_only(entry)
+                    });
+                playable.extend(blocked);
+                ranked = playable;
             }
             ranked
         };

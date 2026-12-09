@@ -292,6 +292,9 @@ impl App {
         // nothing playing for it to move: a chip drawn over a call the
         // engine has never seen would look live and do nothing.
         self.lint.insert(scene, result);
+        if scene == self.scenes.current().id && self.reference_panel.is_some() {
+            self.sync_reference_compat();
+        }
         // The imports the score names are fetched as the checker sees
         // them - the fetch an evaluation would make - so their banks are
         // in the browser to look at, and their names judged, before the

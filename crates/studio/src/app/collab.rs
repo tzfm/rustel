@@ -855,14 +855,25 @@ impl App {
     }
 
     /// Synchronize the open Reference / Autocomplete panel with the active
-    /// scene's Web-Strudel compatibility mode.
+    /// scene's capabilities (Web-Strudel compat and room sample imports).
     pub(super) fn sync_reference_compat(&mut self) {
-        let compat = self.is_current_web_strudel_compat();
-        if let Some(panel) = self.reference_panel.as_mut()
-            && panel.web_strudel_compat != compat
-        {
-            panel.web_strudel_compat = compat;
-            panel.refresh(&self.reference);
+        let caps = self.current_scene_capabilities();
+        let room_imports = caps.in_room.then(|| {
+            rustel_runtime::sounds::samples_imports(&self.scenes.current().editor.source())
+        });
+        if let Some(panel) = self.reference_panel.as_mut() {
+            let mut changed = false;
+            if panel.web_strudel_compat != caps.web_strudel_subset {
+                panel.web_strudel_compat = caps.web_strudel_subset;
+                changed = true;
+            }
+            if panel.room_imports != room_imports {
+                panel.set_room(room_imports);
+                changed = true;
+            }
+            if changed {
+                panel.refresh(&self.reference);
+            }
         }
     }
 
@@ -2857,6 +2868,84 @@ mod tests {
         assert_eq!(
             app.unset_tempo_for(local_id, false),
             rustel_runtime::UnsetTempo::Running
+        );
+    }
+
+    #[test]
+    fn samples_tab_dims_tags_sorts_last_and_refuses_local_only_sounds_in_rooms() {
+        use crate::reference::{PanelAction, Reference, ReferencePanel, ReferenceView, Tab};
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::style::Modifier;
+        use ratatui::widgets::Widget;
+        use rustel_runtime::samples::{SoundCategory, SoundEntry, SoundOrigin};
+
+        let reference = Reference::load(|_| true);
+        let theme = crate::theme::Theme::built_in_default();
+        let mut panel = ReferencePanel::browse(&reference);
+        panel.tab = Tab::Samples;
+        panel.sounds = vec![
+            SoundEntry {
+                name: "mykick".into(),
+                variants: 1,
+                variant_names: Vec::new(),
+                origin: SoundOrigin::Global,
+                category: SoundCategory::Mine,
+                location: None,
+                import: Some("github:user/kit".into()),
+            },
+            SoundEntry {
+                name: "bd".into(),
+                variants: 4,
+                variant_names: Vec::new(),
+                origin: SoundOrigin::Default,
+                category: SoundCategory::Drums,
+                location: None,
+                import: None,
+            },
+        ];
+
+        // In a room with no score imports: `mykick` is local-only and cannot be inserted.
+        panel.set_room(Some(Vec::new()));
+        assert!(panel.sound_local_only(&panel.sounds[0]));
+        assert!(!panel.sound_local_only(&panel.sounds[1]));
+
+        // Search puts `bd` or room-playable sounds before local-only ones, renders `[local only]`
+        // with DIM + CROSSED_OUT, and refuses Enter insert on `mykick`.
+        panel.sound_query = "mykick".into();
+        panel.refresh_sounds();
+        let area = Rect::new(0, 0, 80, 18);
+        let mut buf = Buffer::empty(area);
+        ReferenceView::test_default(&reference, &panel, &theme).render(area, &mut buf);
+        let rendered = buffer_text(&buf);
+        assert!(
+            rendered.contains("[local only]"),
+            "expected [local only] tag in Samples tab:\n{rendered}"
+        );
+        let mut found_crossed = false;
+        for y in 3..area.height {
+            let row: String = (0..area.width)
+                .map(|x| buf.cell((x, y)).expect("cell").symbol())
+                .collect();
+            if row.contains("[local only]")
+                && let Some(col) = row.find("mykick")
+            {
+                let cell = buf.cell((col as u16, y)).expect("cell");
+                assert!(cell.modifier.contains(Modifier::CROSSED_OUT));
+                found_crossed = true;
+                break;
+            }
+        }
+        assert!(found_crossed, "mykick row not found:\n{rendered}");
+        assert_eq!(panel.confirm(&reference), PanelAction::Nothing);
+
+        // Once the room score explicitly imports `github:user/kit`, `mykick` unlocks!
+        let imports = rustel_runtime::sounds::samples_imports("samples('github:user/kit')");
+        panel.set_room(Some(imports));
+        assert!(!panel.sound_local_only(&panel.sounds[0]));
+        assert_eq!(
+            panel.confirm(&reference),
+            PanelAction::Copy("mykick".into())
         );
     }
 }
