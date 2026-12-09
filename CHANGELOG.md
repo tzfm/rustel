@@ -10,7 +10,7 @@
 - Plugins in a Tidal score, with their parameters: `vst "ott" "depth" 0.6`. In Mondo and Tidal, Studio completes plugin names, keys and presets, and the vst tab writes its picks as words.
 - A Strudel score that fails is no longer retried as mini-notation.
 - Vim mode: a yank or delete stays in Vim's register, which every scene shares, and leaves the system clipboard alone. Turn on Vim system clipboard in Settings > Keybinds to share them again.
-- Shared sessions: Studio hosts or joins a shared Flok session, with Scene ▸ Host a shared session, Join a shared session… or `--join`. Text, carets and names, and updates are shared with everyone in it, and undo takes back only your own edits. The set panel lists who is in the session. Settings ▸ Shared sessions can point at a Flok server of your own. Scene ▸ Web-Strudel compat flags calls only rustel has.
+- Shared sessions: Studio creates or joins collaborative Flok sessions from Scene ▸ Collab or `--join`, with a dedicated Collab panel (clickable link, users, activity feed), per-server dialect subsets in Settings ▸ collab, room tempo isolation, and room portability checks for local-only samples and setups.
 - `s("blue")` blue noise, also as an `fmwave` modulator. A loaded sample named `blue` plays instead.
 - Five evaluation animations under Settings > Appearance > Editor: `shockwave`, `prism`, `decipher`, `thermal` and `elastic`. They need no graphics protocol.
 - Ctrl+W in the set panel closes the selected score's tab, even one that is not on screen.

@@ -1381,33 +1381,55 @@ In the session:
   Flok page.
 - Undo and redo take back only your own edits.
 - Ctrl+S plays the session's score for everyone in it, as Ctrl+Enter does
-  on the Flok page. When someone else plays it, Studio plays it too.
+  on the Flok page. When someone else plays it, Studio plays it too. Auto
+  evaluate stays off in shared sessions so half-typed edits never broadcast.
 - Each configured server defines its own dialect subset (`strudel` or
   `rustel`). Servers using the `strudel` subset (including the default Flok
-  entry) refuse Rustel-only calls and dim them in the reference and
-  suggestions so the score stays playable in the browser.
+  entry) refuse Rustel-only calls, disable Rewind update and Rewind on play,
+  and dim Rustel-only entries in the reference and suggestions so the score
+  stays playable in the browser.
+- Tempo in a shared session comes from the session's own score text. If the
+  score calls `setcps`, `setcpm`, or `setbpm`, that tempo plays and publishes
+  to Ableton Link as usual. If the score sets no tempo, Studio plays it at
+  0.5 cps (120 bpm) instead of carrying over a faster or slower tempo from a
+  local scene, and that fallback does not push a tempo change to Link. Local
+  scenes outside a room continue to inherit the running tempo when you switch
+  between them. MIDI clock input and Ableton Link still own the tempo when
+  enabled. Flok has no shared network clock, so each participant's scheduler
+  runs locally.
+- Samples and helpers in a shared session must be portable across machines.
+  Built-in defaults, General MIDI soundfonts, synths, and remote `samples(...)`
+  declared in the score itself pass. Local `samples('local:...')` specs, files
+  from the set folder, packs from Settings ▸ Samples that the score does not
+  import, sounds imported only by another scene, and personal setup (prebake)
+  helpers are refused by the checker and marked `[local only]` in the Samples
+  tab. A local bank that shadows a built-in default (such as a local `bd`)
+  emits a note rather than a refusal because peers still hear the default.
+  Bank aliases renamed in Settings apply locally only. Remote `samples(...)`
+  in a shared session still go through the normal permission prompt.
 
 Joining a session automatically opens the Collab panel beside the score.
-The panel shows the platform and connection status, the clickable join link
-(click to open in your browser), the dialect subset and pane details, quick
-actions (Copy link, Copy session name, Leave session), the colour-coded
-participant list, and a live scrolling activity feed of joins, leaves, and
-evaluations. Toggle it from View ▸ Collab panel, click `×`, or press Esc
-while it is focused; it hides automatically when switching to a non-collab
-scene and returns when switching back.
+The title row shows the platform and connection status beside the close
+button. Below it sit the dialect subset and pane details, the clickable join
+link (click to open in your browser), quick actions (Copy link, Copy session
+name, Leave session), the colour-coded participant list, and a live scrolling
+activity feed of joins, leaves, and evaluations. Toggle it from View ▸ Collab
+panel, click `×`, or press Esc while it is focused. It hides automatically
+when switching to a non-collab scene and returns when switching back.
 
 To leave a session, pick Leave session in the Collab panel, choose Scene ▸
 Collab ▸ Leave (both ask for confirmation first), or close the scene's tab
 (the first Ctrl+W asks and the second leaves). The scene keeps its text.
 
-Settings ▸ Collaboration manages your display name and the list of
-collaboration servers (0 to many entries, persisted in `studio.json`). The
-default entry is Flok (`wss://flok.cc`, `strudel` subset). You can add
-custom servers, edit their URLs, toggle each server's dialect subset
-(`strudel` or `rustel`), remove servers down to zero (which disables
-Create… and Join… in the Scene menu), or reset defaults. When one server is
-configured, Create… and Join… use it directly; when two or more exist,
-Studio asks which server to use.
+Settings ▸ collab manages your display name and the list of collaboration
+servers (0 to many entries, persisted in `studio.json`). The default entry is
+Flok (`wss://flok.cc`, `strudel` subset). Press `a` to add a server (name,
+URL, and subset), `n` to rename, Enter or `e` to edit the URL, Left, Right,
+or Space to toggle the subset, `d` or Delete to remove after confirmation,
+and `r` to reset defaults after confirmation. Duplicate server names and URLs
+are refused. Removing all servers disables Create… and Join… in the Scene
+menu. When one server is configured, Create… and Join… use it directly. When
+two or more exist, Studio asks which server to use.
 
 A shared session is not a session tape. The tapes under `sessions` in the
 set panel record what you played, and stay on your computer.
