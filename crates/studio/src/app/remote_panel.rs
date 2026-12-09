@@ -229,21 +229,29 @@ impl Widget for RemotePanelView<'_> {
                 theme.muted,
             );
         }
-        write(
-            buffer,
-            area.bottom() - 2,
-            if self.edit.is_some() {
-                if geometry.compact {
-                    "Enter save Esc"
-                } else {
-                    "Enter saves · Esc cancels · Ctrl/Cmd+A selects all"
-                }
-            } else if geometry.compact {
-                "↑↓ Enter Esc"
+        let hint: &[&str] = if self.edit.is_some() {
+            if geometry.compact {
+                &["Enter save Esc"]
             } else {
-                "↑/↓ Tab choose · Enter acts · R reveal · C copy · Esc closes"
-            },
-            theme.muted,
+                &["Enter saves", "Esc cancels", "Ctrl/Cmd+A selects all"]
+            }
+        } else if geometry.compact {
+            &["↑↓ Enter Esc"]
+        } else {
+            &[
+                "↑/↓ Tab choose",
+                "Enter acts",
+                "R reveal",
+                "C copy",
+                "Esc closes",
+            ]
+        };
+        view::draw_hint_line(
+            buffer,
+            Rect::new(inner_x, area.y, area.width.saturating_sub(4), area.height),
+            area.bottom() - 2,
+            hint,
+            theme,
         );
     }
 }

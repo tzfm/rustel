@@ -336,12 +336,12 @@ impl Widget for SettingsSheetView<'_> {
         #[cfg(not(feature = "hydra"))]
         let footer =
             format!("Tab pages · ↑/↓ select · ←/→/Space change · Enter choose · Esc close{more}");
-        buffer.set_stringn(
-            rows.x,
+        super::super::view::draw_hint_line(
+            buffer,
+            Rect::new(rows.x, panel.y, rows.width, panel.height),
             panel.bottom().saturating_sub(2),
-            footer,
-            width,
-            Style::default().fg(theme.muted),
+            footer.split(super::super::view::HINT_GAP),
+            theme,
         );
     }
 }
@@ -1281,12 +1281,13 @@ fn render_sources(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer:
             || crate::keybinds::shortcut_label("Alt+O").into_owned(),
             |row| row.chord.clone(),
         );
-    buffer.set_stringn(
-        rows.x,
+    super::super::view::draw_hint_line(
+        buffer,
+        Rect::new(rows.x, panel.y, rows.width, panel.height),
         panel.bottom().saturating_sub(2),
-        sources_footer_hint(&view.sheet, &view.sources, &show_file),
-        width,
-        Style::default().fg(theme.muted),
+        sources_footer_hint(&view.sheet, &view.sources, &show_file)
+            .split(super::super::view::HINT_GAP),
+        theme,
     );
     buffer.set_stringn(
         rows.x,
@@ -1582,12 +1583,12 @@ fn render_about(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: &
             }
         }
     }
-    buffer.set_stringn(
-        rows.x,
+    super::super::view::draw_hint_line(
+        buffer,
+        Rect::new(rows.x, panel.y, rows.width, panel.height),
         panel.bottom().saturating_sub(2),
-        "PgUp/PgDn scroll · Home/End · Tab tabs · Esc closes",
-        usize::from(rows.width),
-        Style::default().fg(view.theme.muted),
+        ["PgUp/PgDn scroll", "Home/End", "Tab tabs", "Esc closes"],
+        view.theme,
     );
 }
 

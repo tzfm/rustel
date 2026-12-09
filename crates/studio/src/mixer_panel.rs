@@ -535,38 +535,56 @@ impl MixerPanelView<'_> {
         let hide = self
             .keybinds
             .hint_binding(super::keybinds::BindAction::Mixer)
-            .map(|binding| format!("{} hides the mixer · ", binding.hint()))
-            .unwrap_or_default();
-        let unfocused_hint =
-            format!("{hide}a press takes the keys · drag a fader, or the wheel over it");
-        let hint = if self.selection.is_some() {
+            .map(|binding| format!("{} hides the mixer", binding.hint()));
+        let unfocused = [
+            hide.as_deref().unwrap_or_default(),
+            "a press takes the keys",
+            "drag a fader, or the wheel over it",
+        ];
+        let hint: &[&str] = if self.selection.is_some() {
             // A selection in the devices block is the only copyable thing
             // on the desk; while it is held, this is what the keys mean.
-            "c copies the selected text · drag the devices block to select again · Esc back"
+            &[
+                "c copies the selected text",
+                "drag the devices block to select again",
+                "Esc back",
+            ]
         } else {
             match (self.focused, on_faders) {
-                (true, true) => {
-                    "←/→ move · ↑/↓ next fader · l learns a knob for it · Tab strips · Esc score"
-                }
+                (true, true) => &[
+                    "←/→ move",
+                    "↑/↓ next fader",
+                    "l learns a knob for it",
+                    "Tab strips",
+                    "Esc score",
+                ],
                 // Remove leads with the other two: a limiter is added from the
                 // menu and taken off from here, and a key that is nowhere on
                 // the screen is a key nobody has.
-                (true, false) if on_limiter => {
-                    "c mode · b bypass · ⌫ removes it · ←/→ strip · ↑/↓ ceiling · 0 default · Tab the score's faders · Esc back"
-                }
-                (true, false) => {
-                    "←/→ strip · ↑/↓ fader · Tab the score's faders · 0 unity · e top/bottom · +/- size · Esc back"
-                }
-                (false, _) => &unfocused_hint,
+                (true, false) if on_limiter => &[
+                    "c mode",
+                    "b bypass",
+                    "⌫ removes it",
+                    "←/→ strip",
+                    "↑/↓ ceiling",
+                    "0 default",
+                    "Tab the score's faders",
+                    "Esc back",
+                ],
+                (true, false) => &[
+                    "←/→ strip",
+                    "↑/↓ fader",
+                    "Tab the score's faders",
+                    "0 unity",
+                    "e top/bottom",
+                    "+/- size",
+                    "Esc back",
+                ],
+                (false, _) if hide.is_some() => &unfocused,
+                (false, _) => &unfocused[1..],
             }
         };
-        buffer.set_stringn(
-            parts.hint.x,
-            parts.hint.y,
-            hint,
-            usize::from(parts.hint.width),
-            Style::default().fg(self.theme.muted),
-        );
+        super::view::draw_hint_line(buffer, parts.hint, parts.hint.y, hint, self.theme);
     }
 
     /// The strips, left to right; the column after the last one drawn.

@@ -1076,12 +1076,17 @@ impl ThemeEditorView<'_> {
                 EditorTab::Code => &code_hint,
             }
         };
-        buffer.set_stringn(
-            area.x + 2,
+        super::view::draw_hint_line(
+            buffer,
+            Rect::new(
+                area.x + 2,
+                area.y,
+                area.width.saturating_sub(4),
+                area.height,
+            ),
             area.bottom().saturating_sub(2),
-            hint,
-            usize::from(area.width.saturating_sub(4)),
-            Style::default().fg(theme.muted),
+            hint.split(super::view::HINT_GAP),
+            theme,
         );
     }
 }

@@ -551,12 +551,12 @@ impl Widget for KnobsView<'_> {
         }
         if self.focused {
             for (row, line) in self.hint().iter().enumerate() {
-                buffer.set_stringn(
-                    parts.hint.x,
+                super::view::draw_hint_line(
+                    buffer,
+                    parts.hint,
                     parts.hint.y + row as u16,
-                    line,
-                    usize::from(parts.hint.width),
-                    Style::default().fg(theme.muted),
+                    line.split(super::view::HINT_GAP),
+                    theme,
                 );
             }
         }

@@ -957,36 +957,27 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
                 Style::default().fg(theme.error),
             );
         }
-        let hint = if self.picker.typing
+        let verb = &self.picker.verb;
+        let enter = format!("Enter {verb}");
+        let copy;
+        let hint: &[&str] = if self.picker.typing
             && self.picker.selection().is_some()
-            && let Some(copy) = self.copy_hint
+            && let Some(key) = self.copy_hint
         {
-            format!(
-                "{copy} copy selection · Enter {} · Esc back",
-                self.picker.verb
-            )
+            copy = format!("{key} copy selection");
+            &[&copy, &enter, "Esc back"]
         } else if self.picker.browsing() {
-            format!(
-                "Enter opens a folder / {} · Backspace up · Tab back · Esc back",
-                self.picker.verb
-            )
+            copy = format!("Enter opens a folder / {verb}");
+            &[&copy, "Backspace up", "Tab back", "Esc back"]
         } else if self.picker.typing && self.picker.browsable {
-            format!("Enter {} · Tab browses there · Esc back", self.picker.verb)
+            &[&enter, "Tab browses there", "Esc back"]
         } else if self.picker.typing {
-            format!("Enter {} · Esc back", self.picker.verb)
+            &[&enter, "Esc back"]
         } else {
-            format!(
-                "Enter {} · Tab browses · type a path · Esc back",
-                self.picker.verb
-            )
+            &[&enter, "Tab browses", "type a path", "Esc back"]
         };
-        buffer.set_stringn(
-            list.x,
-            error_y + 1,
-            &hint,
-            usize::from(list.width),
-            Style::default().fg(theme.muted),
-        );
+        let hint_row = Rect::new(list.x, error_y + 1, list.width, 1);
+        super::view::draw_hint_line(buffer, hint_row, hint_row.y, hint, theme);
     }
 }
 

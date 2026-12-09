@@ -1664,21 +1664,37 @@ impl Widget for DevicePanelView<'_> {
             }
         }
 
-        let hint = match self.panel.kind {
-            DeviceKind::AudioOutput => "Enter plays through it · Tab switches · Esc closes",
-            DeviceKind::AudioInput => "Enter makes it s(\"in\") · none turns it off · Esc closes",
-            DeviceKind::Gamepad => {
-                "click copies gamepad(n) and stays · Enter copies and closes · Esc closes"
-            }
-            DeviceKind::Midi => "Space ticks · ←/→ col/clock/ms · -/+ port ms · Del resets",
-            DeviceKind::Link => "Space joins or leaves · off at each start · Tab next",
+        let hint: &[&str] = match self.panel.kind {
+            DeviceKind::AudioOutput => &["Enter plays through it", "Tab switches", "Esc closes"],
+            DeviceKind::AudioInput => &[
+                "Enter makes it s(\"in\")",
+                "none turns it off",
+                "Esc closes",
+            ],
+            DeviceKind::Gamepad => &[
+                "click copies gamepad(n) and stays",
+                "Enter copies and closes",
+                "Esc closes",
+            ],
+            DeviceKind::Midi => &[
+                "Space ticks",
+                "←/→ col/clock/ms",
+                "-/+ port ms",
+                "Del resets",
+            ],
+            DeviceKind::Link => &["Space joins or leaves", "off at each start", "Tab next"],
         };
-        buffer.set_stringn(
-            panel.x + 2,
+        super::view::draw_hint_line(
+            buffer,
+            Rect::new(
+                panel.x + 2,
+                panel.y,
+                panel.width.saturating_sub(4),
+                panel.height,
+            ),
             panel.bottom().saturating_sub(2),
             hint,
-            usize::from(panel.width.saturating_sub(4)),
-            Style::default().fg(self.theme.muted),
+            self.theme,
         );
     }
 }

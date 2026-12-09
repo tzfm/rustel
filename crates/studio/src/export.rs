@@ -1424,23 +1424,43 @@ impl Widget for ExportSheetView<'_> {
             usize::from(layout.target.width),
             value_style(editing),
         );
-        let hint = if self.vim {
+        let hint: &[&str] = if self.vim {
             if sheet.vim_insert() {
-                "VIM INSERT · Esc returns to Command · Enter renders"
+                &["VIM INSERT", "Esc returns to Command", "Enter renders"]
             } else if sheet.space_changes_a_choice() {
-                "VIM NORMAL · j/k moves · h/l changes · Space toggles · i types · Enter renders · Esc closes"
+                &[
+                    "VIM NORMAL",
+                    "j/k moves",
+                    "h/l changes",
+                    "Space toggles",
+                    "i types",
+                    "Enter renders",
+                    "Esc closes",
+                ]
             } else {
-                "VIM NORMAL · j/k moves · h/l changes · i types · Enter renders · Esc closes"
+                &[
+                    "VIM NORMAL",
+                    "j/k moves",
+                    "h/l changes",
+                    "i types",
+                    "Enter renders",
+                    "Esc closes",
+                ]
             }
         } else {
-            "Tab or click moves · ←/→ or typing changes · Enter renders · Esc closes"
+            &[
+                "Tab or click moves",
+                "←/→ or typing changes",
+                "Enter renders",
+                "Esc closes",
+            ]
         };
-        buffer.set_stringn(
-            x,
+        super::view::draw_hint_line(
+            buffer,
+            Rect::new(x, panel.y, panel.width.saturating_sub(4), panel.height),
             panel.bottom().saturating_sub(2),
             hint,
-            width,
-            Style::default().fg(theme.muted),
+            theme,
         );
     }
 }

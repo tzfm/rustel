@@ -430,12 +430,12 @@ impl Widget for VizAddView<'_> {
         let theme = self.theme;
         super::super::view::draw_sheet(buffer, sheet, theme);
         super::super::view::draw_sheet_title(buffer, sheet, "add a widget", theme);
-        buffer.set_stringn(
-            list.x,
+        super::super::view::draw_hint_line(
+            buffer,
+            Rect::new(list.x, sheet.y, list.width, sheet.height),
             sheet.y + 1,
-            "↑/↓ choose · Enter adds under the chosen widget",
-            usize::from(list.width),
-            Style::default().fg(theme.muted),
+            ["↑/↓ choose", "Enter adds under the chosen widget"],
+            theme,
         );
         let first = chosen.saturating_sub(usize::from(list.height).saturating_sub(1));
         for (row, kind) in WidgetKind::ALL

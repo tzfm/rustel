@@ -10,7 +10,6 @@ use ratatui::{
     style::{Modifier, Style},
     widgets::Widget,
 };
-use unicode_width::UnicodeWidthStr;
 
 use super::theme::Theme;
 
@@ -246,18 +245,22 @@ impl Widget for JobsPanelView<'_> {
                 );
             }
         }
-        let hint = if self.jobs.len() > usize::from(list.height) {
-            "PgUp/PgDn page · Esc closes"
+        let hint: &[&str] = if self.jobs.len() > usize::from(list.height) {
+            &["PgUp/PgDn page", "Esc closes"]
         } else {
-            "Esc closes"
+            &["Esc closes"]
         };
-        let hint_width = UnicodeWidthStr::width(hint) as u16;
-        buffer.set_stringn(
-            panel.x + 2,
+        super::view::draw_hint_line(
+            buffer,
+            Rect::new(
+                panel.x + 2,
+                panel.y,
+                panel.width.saturating_sub(4),
+                panel.height,
+            ),
             panel.bottom().saturating_sub(1),
             hint,
-            usize::from(hint_width.min(panel.width.saturating_sub(4))),
-            Style::default().fg(theme.muted),
+            theme,
         );
     }
 }

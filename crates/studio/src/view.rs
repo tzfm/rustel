@@ -1751,6 +1751,40 @@ pub(crate) fn draw_sheet_title(buffer: &mut Buffer, area: Rect, title: &str, the
     }
 }
 
+/// The separator between the segments of a hint line.
+pub(crate) const HINT_GAP: &str = " · ";
+
+/// A hint line: key hints joined by ` · ` on row `y` of `area`, in `muted`.
+/// Each segment shows whole or not at all. The first segment that does not
+/// fit ends the line, so the most needed hint goes first. Modifier words
+/// take their compact labels, such as `^` for Ctrl.
+pub(crate) fn draw_hint_line<S: AsRef<str>>(
+    buffer: &mut Buffer,
+    area: Rect,
+    y: u16,
+    segments: impl IntoIterator<Item = S>,
+    theme: &Theme,
+) {
+    if y < area.y || y >= area.bottom() || area.width == 0 {
+        return;
+    }
+    let room = usize::from(area.width);
+    let mut line = String::new();
+    let mut width = 0;
+    for segment in segments {
+        let segment = super::keybinds::shortcut_label(segment.as_ref());
+        let gap = if line.is_empty() { "" } else { HINT_GAP };
+        let wanted = width + UnicodeWidthStr::width(gap) + UnicodeWidthStr::width(segment.as_ref());
+        if wanted > room {
+            break;
+        }
+        line.push_str(gap);
+        line.push_str(&segment);
+        width = wanted;
+    }
+    buffer.set_stringn(area.x, y, line, room, Style::default().fg(theme.muted));
+}
+
 /// A rounded border along the edges of `area`, in `style`. The cells inside
 /// stay as they are.
 pub(crate) fn draw_border(buffer: &mut Buffer, area: Rect, style: Style) {
@@ -3661,6 +3695,20 @@ mod tests {
                 cell.modifier
             );
         }
+    }
+
+    /// A hint line shows each segment whole or not at all, measured in
+    /// cells, so a narrow row loses its last keys rather than half a word.
+    #[test]
+    fn a_hint_line_drops_whole_segments_that_do_not_fit() {
+        let area = Rect::new(0, 0, 30, 1);
+        let mut buffer = Buffer::empty(area);
+        let segments = ["↑↓ move", "→ or Enter opens", "Esc closes"];
+        draw_hint_line(&mut buffer, area, 0, segments, &theme());
+        let row: String = (0..area.width)
+            .map(|x| buffer.cell((x, 0)).unwrap().symbol())
+            .collect();
+        assert_eq!(row.trim_end(), "↑↓ move · → or Enter opens");
     }
 
     /// A path keeps its end, and a wide character counts two cells.

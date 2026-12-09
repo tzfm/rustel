@@ -1166,12 +1166,12 @@ impl ratatui::widgets::Widget for SetPanelView<'_> {
             ]
         };
         for (row, text) in hints.iter().enumerate().take(usize::from(hint.height)) {
-            buffer.set_stringn(
-                hint.x,
+            super::view::draw_hint_line(
+                buffer,
+                hint,
                 hint.y + row as u16,
-                text,
-                usize::from(hint.width),
-                Style::default().fg(theme.muted),
+                text.split(super::view::HINT_GAP),
+                theme,
             );
         }
     }
