@@ -114,6 +114,10 @@ struct PeerState {
 struct PeerUser {
     name: Option<String>,
     color: Option<String>,
+    /// Set by Studio, which moves off a colour someone else has. A browser
+    /// never does.
+    #[serde(default)]
+    rustel: bool,
 }
 
 #[derive(Deserialize)]
@@ -221,7 +225,42 @@ impl Room {
         if presence || !received.edits.is_empty() || received.joined.is_some() {
             received.peers_changed = self.refresh_peers();
         }
+        if presence && let Some(frame) = self.settle_colour() {
+            received.replies.push(frame);
+            received.peers_changed = true;
+        }
         received
+    }
+
+    /// Two people in one colour look like one. Studio moves off a colour
+    /// someone else has: always for a browser, which never moves, and for
+    /// another Studio only when that one has the lower client id, so the
+    /// two never chase each other. Returns the presence frame after a move.
+    fn settle_colour(&mut self) -> Option<Vec<u8>> {
+        let local = self.awareness.client_id().get();
+        let others = self
+            .awareness
+            .iter()
+            .filter(|(client, _)| client.get() != local)
+            .filter_map(|(client, state)| {
+                let state: PeerState = serde_json::from_str(state.data.as_deref()?).ok()?;
+                let user = state.user?;
+                Some((client.get(), user.color?, user.rustel))
+            })
+            .collect::<Vec<_>>();
+        let clash = others.iter().any(|(client, colour, studio)| {
+            colour.eq_ignore_ascii_case(self.colour) && (!studio || *client < local)
+        });
+        if !clash {
+            return None;
+        }
+        self.colour = PALETTE.into_iter().find(|free| {
+            !others
+                .iter()
+                .any(|(_, colour, _)| colour.eq_ignore_ascii_case(free))
+        })?;
+        self.publish_presence();
+        self.presence_frame()
     }
 
     /// Bring the shared text up to the editor's. Returns the update frame.
@@ -330,6 +369,7 @@ impl Room {
                 "name": self.name,
                 "color": self.colour,
                 "colorLight": format!("{}33", self.colour),
+                "rustel": true,
             },
             "hiddenCaret": false,
             "renewal": self.renewals,
@@ -486,6 +526,7 @@ impl Room {
                 let user = state.user.unwrap_or(PeerUser {
                     name: None,
                     color: None,
+                    rustel: false,
                 });
                 let cursor = state
                     .cursor
@@ -715,6 +756,23 @@ mod tests {
         let frames = ben.type_text("$: note(\"c e g\")");
         exchange(&mut ana, &mut ben, Vec::new(), frames);
         assert_eq!(ben.room.peers()[0].caret, Some((9, 12)));
+    }
+
+    #[test]
+    fn two_studios_in_one_colour_end_in_two() {
+        let mut ana = Side::new("ana");
+        let mut ben = Side::new("ben");
+        for side in [&mut ana, &mut ben] {
+            side.room.colour = PALETTE[0];
+            side.room.publish_presence();
+        }
+        meet(&mut ana, &mut ben);
+        assert_ne!(ana.room.colour(), ben.room.colour());
+        let ana_first = ana.room.awareness.client_id() < ben.room.awareness.client_id();
+        let first = if ana_first { &ana } else { &ben };
+        assert_eq!(first.room.colour(), PALETTE[0], "the lower client keeps it");
+        assert_eq!(ben.room.peers()[0].colour, ana.room.colour());
+        assert_eq!(ana.room.peers()[0].colour, ben.room.colour());
     }
 
     #[test]
