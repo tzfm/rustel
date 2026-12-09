@@ -391,6 +391,16 @@ fn operator_info(op: &str) -> Option<(u8, Assoc)> {
     })
 }
 
+/// The library name a Tidal name stands for. Tidal spells a few of the
+/// library's functions its own way: `up` has been `note` since Tidal 1.0.
+/// Outside Tidal, `up` is an extension that writes controls.
+pub fn tidal_library_name(name: &str) -> &str {
+    match name {
+        "up" => "note",
+        other => other,
+    }
+}
+
 /// A parsed Tidal program consisting of top-level bindings and expressions.
 #[derive(Clone, Debug)]
 pub struct TidalProgram {
@@ -652,6 +662,9 @@ impl Parser {
             if !braced && !bindings.is_empty() && tok.col < block_col {
                 break;
             }
+            if self.skip_signature((!braced).then_some(block_col)) {
+                continue;
+            }
             let Some((name, params, after_eq)) = self.try_binding_head() else {
                 if !bindings.is_empty() && !braced {
                     break;
@@ -662,9 +675,6 @@ impl Parser {
             let val_layout = if braced { None } else { Some(block_col) };
             let val = self.parse_expr(0, val_layout)?;
             let val = self.parse_where_clause(val)?;
-            if self.skip_signature((!braced).then_some(block_col)) {
-                continue;
-            }
             bindings.push((name, params, val));
         }
         if braced {
@@ -682,6 +692,9 @@ impl Parser {
         layout_col: Option<usize>,
         out: &mut Vec<Stmt>,
     ) -> Result<(), String> {
+        if self.skip_signature(layout_col) {
+            return Ok(());
+        }
         if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::KwLet)) {
             self.bump(); // 'let'
             let bindings = self.parse_binding_block()?;
@@ -692,9 +705,6 @@ impl Parser {
                 self.bump();
                 let body = self.parse_expr(0, layout_col)?;
                 let body = self.parse_where_clause(body)?;
-        if self.skip_signature(layout_col) {
-            return Ok(());
-        }
                 self.count_node()?;
                 out.push(Stmt::Expr(Expr::Let {
                     bindings,
@@ -723,16 +733,6 @@ impl Parser {
     fn parse_expr(&mut self, min_prec: u8, layout_col: Option<usize>) -> Result<Expr, String> {
         self.enter()?;
         let res = self.parse_expr_inner(min_prec, layout_col);
-        self.leave();
-        res
-    }
-
-    fn parse_expr_inner(
-        &mut self,
-        min_prec: u8,
-        layout_col: Option<usize>,
-    ) -> Result<Expr, String> {
-        let mut left = self.parse_prefix_or_app(layout_col)?;
         // `e :: Type` reads as `e`: a type changes nothing here.
         if min_prec == 0
             && res.is_ok()
@@ -742,10 +742,10 @@ impl Parser {
             self.bump();
             self.skip_type(layout_col);
         }
+        self.leave();
+        res
+    }
 
-        loop {
-            if let Some(col) = layout_col
-                && self.is_stmt_boundary(col)
     fn at_signature_colons(&self) -> bool {
         matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Op(op)) if op == "::")
     }
@@ -796,6 +796,16 @@ impl Parser {
         }
     }
 
+    fn parse_expr_inner(
+        &mut self,
+        min_prec: u8,
+        layout_col: Option<usize>,
+    ) -> Result<Expr, String> {
+        let mut left = self.parse_prefix_or_app(layout_col)?;
+
+        loop {
+            if let Some(col) = layout_col
+                && self.is_stmt_boundary(col)
             {
                 break;
             }

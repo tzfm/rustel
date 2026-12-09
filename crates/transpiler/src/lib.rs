@@ -68,6 +68,7 @@ pub use rustel_score::{
 pub use surface_writes::{SurfaceWrites, surface_writes};
 pub use tidal::{
     MAX_TIDAL_SOURCE_BYTES, TidalError, TidalExpr, TidalProgram, TidalStmt, parse_tidal,
+    tidal_library_name,
 };
 
 /// Built-in tagged-template notation languages handled natively by Rustel.

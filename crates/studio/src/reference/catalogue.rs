@@ -538,7 +538,7 @@ impl Reference {
             ReferenceScope::KabelsalatMember => {
                 graph && !entry.no_autocomplete && !entry.tags.iter().any(|tag| tag == "global")
             }
-            ReferenceScope::Pattern => !graph,
+            ReferenceScope::Pattern | ReferenceScope::Tidal => !graph,
             ReferenceScope::All | ReferenceScope::HydraAll => true,
             #[cfg(feature = "supercollider")]
             ReferenceScope::SuperCollider => true,
@@ -606,6 +606,9 @@ impl Reference {
         match scope {
             ReferenceScope::All => self.resolve(word),
             ReferenceScope::Pattern => self.lookup_spelling(word),
+            ReferenceScope::Tidal => {
+                self.lookup_spelling(rustel_transpiler::tidal_library_name(word))
+            }
             ReferenceScope::Kabelsalat | ReferenceScope::KabelsalatMember => {
                 self.by_kabel_name.get(word).copied()
             }
