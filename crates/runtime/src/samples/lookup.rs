@@ -376,6 +376,168 @@ impl SampleLibrary {
         self.look_up(s, |_| ()).is_some()
     }
 
+    /// True when `name` exists in the pinned default banks or General MIDI
+    /// soundfonts (exact or case-folded), regardless of whether a local layer
+    /// shadows it.
+    pub fn has_default_or_font(&self, name: &str) -> bool {
+        if self.gm.contains_key(name) {
+            return true;
+        }
+        {
+            let banks = self.banks.read().expect("default banks");
+            if banks.contains_key(name) {
+                return true;
+            }
+            let folded = name.to_lowercase();
+            if self.gm.contains_key(&folded) || self.gm.keys().any(|k| k.to_lowercase() == folded) {
+                return true;
+            }
+            if banks.contains_key(&folded) || banks.keys().any(|k| k.to_lowercase() == folded) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Resolve where `name` currently plays from, using the exact same lookup
+    /// order as playback.
+    pub fn provenance_of(&self, name: &str) -> Option<SoundProvenance> {
+        let hit = look_up_named_layered(
+            &self.custom,
+            &self.global,
+            &self.gm,
+            &self.banks,
+            &self.shared,
+            name,
+            |layer, _| match layer {
+                LookupLayer::Custom(key) => {
+                    let owners = self.shared.bank_owners.read().expect("bank owners");
+                    match owners.get(key) {
+                        Some(BankOwner::Set { .. }) => (SoundOrigin::Set, None),
+                        Some(BankOwner::Import(spec)) => {
+                            (SoundOrigin::Score, Some(Arc::clone(spec)))
+                        }
+                        None => (SoundOrigin::Score, None),
+                    }
+                }
+                LookupLayer::Global(key) => {
+                    let source_of = self.shared.global_source_of.read().expect("global sources");
+                    (SoundOrigin::Global, source_of.get(key).cloned())
+                }
+                LookupLayer::Font => (SoundOrigin::Font, None),
+                LookupLayer::Default => (SoundOrigin::Default, None),
+                LookupLayer::LocalSet => (SoundOrigin::Set, None),
+                LookupLayer::LocalGlobal => (SoundOrigin::Global, None),
+            },
+        );
+        if let Some((origin, import)) = hit {
+            let shadows_default = matches!(
+                origin,
+                SoundOrigin::Set | SoundOrigin::Global | SoundOrigin::Score
+            ) && self.has_default_or_font(name);
+            return Some(SoundProvenance {
+                origin,
+                import,
+                shadows_default,
+            });
+        }
+        if name == "in" {
+            return Some(SoundProvenance {
+                origin: SoundOrigin::Input,
+                import: None,
+                shadows_default: false,
+            });
+        }
+        if rustel_voice::NATIVE_SYNTH_SOUNDS.contains(&name) {
+            return Some(SoundProvenance {
+                origin: SoundOrigin::Synth,
+                import: None,
+                shadows_default: false,
+            });
+        }
+        None
+    }
+
+    /// Visit every sound name playable without a bank together with its
+    /// provenance (in playback resolution order).
+    pub(crate) fn visit_sound_names_with_provenance(
+        &self,
+        mut visit: impl FnMut(&str, SoundProvenance),
+    ) {
+        self.visit_sound_names(|name| {
+            if let Some(prov) = self.provenance_of(name) {
+                visit(name, prov);
+            }
+        });
+    }
+
+    /// Visit every sound name playable under at least one of `banks` together
+    /// with its full library key (`{bank}_{sound}` or synth name) and provenance.
+    pub(crate) fn visit_bank_sound_names_with_provenance(
+        &self,
+        banks: &[String],
+        mut visit: impl FnMut(&str, &str, SoundProvenance),
+    ) {
+        let folded: Vec<String> = banks.iter().map(|bank| bank.to_lowercase()).collect();
+        let mut emit = |known: &str| {
+            for bank in &folded {
+                if let Some(sound) = strip_bank_prefix(known, bank)
+                    && let Some(prov) = self.provenance_of(known)
+                {
+                    visit(sound, known, prov);
+                }
+            }
+        };
+        self.visit_library_keys(&mut emit);
+        local_names::visit_names(&self.shared, &mut emit);
+        for &synth in rustel_voice::NATIVE_SYNTH_SOUNDS {
+            visit(
+                synth,
+                synth,
+                SoundProvenance {
+                    origin: SoundOrigin::Synth,
+                    import: None,
+                    shadows_default: false,
+                },
+            );
+        }
+    }
+
+    /// Visit every library key belonging to `bank` (`{bank}_{suffix}`) together
+    /// with its provenance.
+    pub(crate) fn visit_bank_entries(
+        &self,
+        bank: &str,
+        mut visit: impl FnMut(&str, SoundProvenance),
+    ) {
+        let bank_lower = bank.to_lowercase();
+        self.visit_library_keys(|known| {
+            if strip_bank_prefix(known, &bank_lower).is_some()
+                && let Some(prov) = self.provenance_of(known)
+            {
+                visit(known, prov);
+            }
+        });
+    }
+
+    /// Visit every bank family prefix together with one of its member keys and
+    /// that key's provenance.
+    pub(crate) fn visit_bank_names_with_provenance(
+        &self,
+        mut visit: impl FnMut(&str, &str, SoundProvenance),
+    ) {
+        self.visit_library_keys(|known| {
+            for (at, _) in known.match_indices('_') {
+                if at > 0
+                    && at + 1 < known.len()
+                    && let Some(prov) = self.provenance_of(known)
+                {
+                    visit(&known[..at], known, prov);
+                }
+            }
+        });
+    }
+
     /// Visit every sound name [`Self::knows_sound`] can play without a bank:
     /// sample banks, General MIDI fonts, unambiguous local filenames, and
     /// native synths.

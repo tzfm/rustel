@@ -816,7 +816,9 @@ impl App {
         // Empty means unprobed, and an unprobed machine judges nothing.
         context.midi_inputs = self.lint_midi_ports(MidiDirection::In);
         context.midi_outputs = self.lint_midi_ports(MidiDirection::Out);
-        context.web_strudel_compat = self.scene_is_web_strudel_compat(scene);
+        let caps = self.scene_capabilities(scene.id);
+        context.web_strudel_compat = caps.web_strudel_subset;
+        context.room = caps.in_room;
         Arc::new(context)
     }
 }

@@ -324,6 +324,21 @@ impl ManifestContext {
                 }
             }
         }
+        if let Some(spec) = import {
+            let names: Box<[Arc<str>]> = staged
+                .iter()
+                .map(|(name, _)| Arc::<str>::from(name.as_str()))
+                .collect();
+            let mut tables = self
+                .shared
+                .source_tables
+                .lock()
+                .expect("samples source tables");
+            if let Ok(quoted) = serde_json::to_string(spec) {
+                tables.brought.insert(quoted, names.clone());
+            }
+            tables.brought.insert(spec.to_owned(), names);
+        }
         custom.extend(staged);
         *self
             .shared
