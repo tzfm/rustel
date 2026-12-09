@@ -627,7 +627,7 @@ impl App {
         }
         self.invalidate_maps();
         self.focus_panel(PanelKind::Collab);
-        self.status = "collab panel opened · ↑/↓ action · Enter run · Esc close".into();
+        self.status = "collab panel opened · ↑/↓ action · Enter runs · Esc closes".into();
         self.dirty_frame = true;
     }
 

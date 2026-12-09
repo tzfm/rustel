@@ -495,19 +495,14 @@ impl Widget for CollabPanelView<'_> {
         }
 
         // Footer hints when focused.
-        let hints: [&str; 2] = if self.focused {
-            ["↑/↓ action · Enter run", "PgUp/Dn feed · Esc close"]
-        } else {
-            ["", ""]
-        };
-        for (row, hint) in hints.iter().enumerate() {
-            buffer.set_stringn(
-                p.hint.x,
-                p.hint.y + row as u16,
-                hint,
-                usize::from(p.hint.width),
-                muted,
-            );
+        if self.focused {
+            let hints: [&[&str]; 2] = [
+                &["↑/↓ action", "Enter runs"],
+                &["PgUp/PgDn feed", "Esc closes"],
+            ];
+            for (row, hint) in hints.into_iter().enumerate() {
+                super::view::draw_hint_line(buffer, p.hint, p.hint.y + row as u16, hint, theme);
+            }
         }
     }
 }
