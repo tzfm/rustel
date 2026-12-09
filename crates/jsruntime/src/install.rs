@@ -17,6 +17,8 @@ mod extensions;
 #[cfg(feature = "hydra")]
 mod hydra;
 pub(crate) mod kabelsalat;
+#[cfg(feature = "supercollider")]
+mod supercollider;
 pub(crate) mod worklet;
 #[cfg(feature = "hydra")]
 pub use hydra::HYDRA_SCOPE_POLICY;
@@ -86,14 +88,103 @@ fn extract_tagged_source_and_offset<'js>(
     Ok((source, offset))
 }
 
+/// Shared helper for extracting text from a JS string or tagged template
+/// (`loadCSound`, `supercollider`/`scd`).
+#[derive(Clone, Copy)]
+pub(super) enum TemplateMode {
+    /// Read cooked template parts (`parts[i]`).
+    Cooked,
+    /// Read raw template parts (`parts.raw[i]`) and unescape `\\`` -> `` ` ``.
+    #[cfg(feature = "supercollider")]
+    Raw,
+}
+
+pub(super) fn template_source<'js>(
+    ctx: &Ctx<'js>,
+    args: &[rquickjs::Value<'js>],
+    mode: TemplateMode,
+    fn_name: &str,
+    code_label: &str,
+    max_bytes: usize,
+    limit_message: &str,
+) -> rquickjs::Result<String> {
+    let Some(first) = args.first() else {
+        return Ok(String::new());
+    };
+    if let Some(parts) = first.as_array()
+        && parts.as_object().contains_key("raw")?
+    {
+        let parts_arr = match mode {
+            TemplateMode::Cooked => parts.clone(),
+            #[cfg(feature = "supercollider")]
+            TemplateMode::Raw => {
+                let raw_val: rquickjs::Value<'js> = parts.as_object().get("raw")?;
+                raw_val.as_array().cloned().ok_or_else(|| {
+                    throw_type_error(ctx, &format!("{fn_name} template raw array is invalid"))
+                })?
+            }
+        };
+        if js_array_len(&parts_arr)? != args.len() {
+            return Err(throw_type_error(
+                ctx,
+                &format!("{fn_name} template substitutions do not match"),
+            ));
+        }
+        let mut source = String::new();
+        for (index, argument) in args.iter().enumerate() {
+            let raw_part: String = parts_arr.get(index)?;
+            #[cfg(feature = "supercollider")]
+            let unescape_backtick = matches!(mode, TemplateMode::Raw);
+            #[cfg(not(feature = "supercollider"))]
+            let unescape_backtick = false;
+            let part = if unescape_backtick && raw_part.contains("\\`") {
+                raw_part.replace("\\`", "`")
+            } else {
+                raw_part
+            };
+            let substitution = if index == 0 {
+                String::new()
+            } else {
+                rquickjs::Coerced::<String>::from_js(ctx, argument.clone())?.0
+            };
+            let added = part.len().saturating_add(substitution.len());
+            if source.len().saturating_add(added) > max_bytes {
+                return Err(rquickjs::Exception::throw_range(ctx, limit_message));
+            }
+            source
+                .try_reserve(added)
+                .map_err(|_| rquickjs::Error::Allocation)?;
+            source.push_str(&substitution);
+            source.push_str(&part);
+        }
+        return Ok(source);
+    }
+    if first.is_undefined() || first.is_null() {
+        return Ok(String::new());
+    }
+    let Some(source) = first.as_string() else {
+        return Err(throw_type_error(
+            ctx,
+            &format!("{fn_name} expects {code_label} as a string or a tagged template"),
+        ));
+    };
+    source.to_string()
+}
+
 pub fn reference_entries() -> impl Iterator<Item = &'static rustel_core::reference::ReferenceEntry>
 {
+    #[cfg(feature = "supercollider")]
+    let sc_entries = supercollider::REFERENCE_ENTRIES;
+    #[cfg(not(feature = "supercollider"))]
+    let sc_entries: &[rustel_core::reference::ReferenceEntry] = &[];
+
     unsupported::REFERENCE_ENTRIES
         .iter()
         .chain(unsupported::ABSENT_VISUALS_ENTRIES.iter())
         .chain(slider::REFERENCE_ENTRIES.iter())
         .chain(generators::REFERENCE_ENTRIES.iter())
         .chain(csound::REFERENCE_ENTRIES.iter())
+        .chain(sc_entries.iter())
         .chain(native_surface::bindings::REFERENCE_ENTRIES.iter())
         .chain(pattern_bindings::REFERENCE_ENTRIES.iter())
         .chain(surface::REFERENCE_ENTRIES.iter())
@@ -185,6 +276,8 @@ impl JsRuntime {
             )?;
             native_surface::install(&ctx, &surface.proto, &surface.globals)?;
             csound::install(self, &ctx, &surface.globals)?;
+            #[cfg(feature = "supercollider")]
+            supercollider::install(self, &ctx, &surface.globals)?;
             tidal::install(&ctx, &surface.globals)?;
             mondo::install(&ctx, &surface.globals)?;
             websocket::install(self, &ctx, &surface.globals)?;

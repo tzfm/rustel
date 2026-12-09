@@ -44,7 +44,7 @@ pub(crate) fn throw_effect_policy(
 pub(crate) fn stage_effect(
     ctx: &Ctx<'_>,
     policy: &Cell<EffectPolicy>,
-    required: u8,
+    required: u16,
     transaction: &RefCell<EffectTransaction>,
     refusal: &RefCell<Option<String>>,
     message: &'static str,

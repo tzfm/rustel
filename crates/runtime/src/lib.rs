@@ -53,6 +53,27 @@ macro_rules! delegate_sample_lookup_methods {
             self.$field.csound(request)
         }
     };
+    (@one $field:tt, supercollider) => {
+        fn supercollider(
+            &self,
+            request: &rustel_voice::ScVoiceRequest<'_>,
+        ) -> Result<rustel_audio::InsertControls, String> {
+            self.$field.supercollider(request)
+        }
+    };
+    (@one $field:tt, has_supercollider_synth) => {
+        fn has_supercollider_synth(&self, name: &str) -> bool {
+            self.$field.has_supercollider_synth(name)
+        }
+    };
+    (@one $field:tt, supercollider_consumed_controls) => {
+        fn supercollider_consumed_controls(
+            &self,
+            value: &serde_json::Map<String, serde_json::Value>,
+        ) -> rustel_voice::ScConsumedControls {
+            self.$field.supercollider_consumed_controls(value)
+        }
+    };
 }
 pub(crate) use delegate_sample_lookup_methods;
 
@@ -83,6 +104,8 @@ pub mod link;
 /// Keeping macOS's view of the MIDI ports current; a no-op elsewhere.
 #[cfg(feature = "midi")]
 pub mod midi_hotplug;
+#[cfg(feature = "supercollider")]
+mod supercollider;
 /// Progress lines on stderr are text for a person unless the run asked
 /// for JSON, in which case they are JSON objects - one or the other.
 pub fn set_progress_json(on: bool) {

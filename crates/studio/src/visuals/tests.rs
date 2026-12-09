@@ -2088,6 +2088,10 @@ fn silent_generation_cutover_replaces_the_old_visual_clock() {
         script_heap_bytes: 0,
         score_engine: None,
         score_theme: None,
+        #[cfg(feature = "supercollider")]
+        supercollider_post: std::sync::Arc::from([]),
+        #[cfg(feature = "supercollider")]
+        supercollider_presets: std::sync::Arc::from([]),
         audio_memory: None,
     };
     let first_wall = Instant::now();
@@ -2140,6 +2144,10 @@ fn silent_generation_cutover_replaces_the_old_visual_clock() {
         script_heap_bytes: 0,
         score_engine: None,
         score_theme: None,
+        #[cfg(feature = "supercollider")]
+        supercollider_post: std::sync::Arc::from([]),
+        #[cfg(feature = "supercollider")]
+        supercollider_presets: std::sync::Arc::from([]),
         audio_memory: None,
     };
     let cutover_wall = first_wall + std::time::Duration::from_secs(10);

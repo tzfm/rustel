@@ -1,0 +1,98 @@
+use super::*;
+
+/// Preloaded audio or wavetable buffer (`Buffer.read` / `Buffer.alloc` / `LocalBuf`).
+#[derive(Clone, Debug)]
+pub struct ScBuffer {
+    pub sample_rate: f64,
+    pub channels: usize,
+    /// Interleaved f32 samples (length = `frames * channels`).
+    pub samples: Arc<[f32]>,
+}
+
+impl ScBuffer {
+    pub fn empty(sample_rate: f64) -> Self {
+        Self {
+            sample_rate: sample_rate.max(1.0),
+            channels: 1,
+            samples: Arc::from([]),
+        }
+    }
+
+    pub fn from_mono(sample_rate: f64, samples: Vec<f32>) -> Self {
+        Self {
+            sample_rate: sample_rate.max(1.0),
+            channels: 1,
+            samples: Arc::from(samples),
+        }
+    }
+
+    pub fn from_interleaved(sample_rate: f64, channels: usize, samples: Vec<f32>) -> Self {
+        Self {
+            sample_rate: sample_rate.max(1.0),
+            channels: channels.max(1),
+            samples: Arc::from(samples),
+        }
+    }
+
+    #[inline]
+    pub fn frames(&self) -> usize {
+        self.samples.len().checked_div(self.channels).unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn duration_secs(&self) -> f64 {
+        self.frames() as f64 / self.sample_rate.max(1.0)
+    }
+
+    /// Linearly interpolated read at fractional frame `pos` for `channel`.
+    #[inline]
+    pub fn read_linear(&self, pos: f64, channel: usize, looped: bool) -> f64 {
+        let frames = self.frames();
+        if frames == 0 {
+            return 0.0;
+        }
+        let ch = channel.min(self.channels - 1);
+        let f = if looped {
+            pos.rem_euclid(frames as f64)
+        } else if pos < 0.0 || pos >= frames as f64 {
+            return 0.0;
+        } else {
+            pos
+        };
+        let i0 = (f.floor() as usize).min(frames - 1);
+        let i1 = if looped {
+            (i0 + 1) % frames
+        } else {
+            (i0 + 1).min(frames - 1)
+        };
+        let frac = f - i0 as f64;
+        let s0 = f64::from(self.samples[i0 * self.channels + ch]);
+        let s1 = f64::from(self.samples[i1 * self.channels + ch]);
+        s0 + (s1 - s0) * frac
+    }
+
+    /// Mix-write a sample into `frame` for `channel` (`prev * pre_level + sample * rec_level`).
+    /// Strictly zero-allocation on the audio thread when `samples` is uniquely owned.
+    #[inline]
+    pub fn write_sample(
+        &mut self,
+        frame: usize,
+        channel: usize,
+        rec_level: f64,
+        pre_level: f64,
+        sample: f64,
+    ) {
+        let frames = self.frames();
+        if frames == 0 {
+            return;
+        }
+        let ch = channel.min(self.channels - 1);
+        let idx = (frame % frames) * self.channels + ch;
+        if let Some(slice) = Arc::get_mut(&mut self.samples)
+            && let Some(slot) = slice.get_mut(idx)
+        {
+            let prev = f64::from(*slot);
+            *slot = sanitize(prev * pre_level + sample * rec_level) as f32;
+        }
+    }
+}

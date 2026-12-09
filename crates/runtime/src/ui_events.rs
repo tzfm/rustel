@@ -259,6 +259,16 @@ impl UiLayout {
     }
 }
 
+/// The step of a slider that names none: a thousandth of its travel.
+/// Subtracting decimal bounds leaves binary residue, as 0.85 - 0.05 gives
+/// 0.7999999999999999, so the step keeps 15 significant digits. A step
+/// with residue makes every value it reaches carry the residue too.
+pub fn default_slider_step(min: f64, max: f64) -> f64 {
+    format!("{:.14e}", (max - min) / 1000.0)
+        .parse()
+        .expect("a formatted floating-point number")
+}
+
 /// One numeric `slider(value, min?, max?, step?)` bound to the exact bytes of
 /// its first argument. Values are data only: editor clients never evaluate
 /// score text to construct a control.
@@ -563,7 +573,7 @@ pub fn literal_sliders(source: &str) -> Vec<LiveSlider> {
                 value,
                 min,
                 max,
-                step: widget.step.unwrap_or((max - min) / 1000.0),
+                step: widget.step.unwrap_or_else(|| default_slider_step(min, max)),
             };
             slider.validate(0).ok()?;
             Some(LiveSlider {
@@ -716,7 +726,7 @@ pub fn visual_layout_with_live_numbers(
                         value,
                         min,
                         max,
-                        step: widget.step.unwrap_or((max - min) / 1000.0),
+                        step: widget.step.unwrap_or_else(|| default_slider_step(min, max)),
                     }
                 }
                 // A live number has no bounds or step of its own: it takes
@@ -1014,6 +1024,15 @@ pub struct UiEventBatch {
     pub dropped: u64,
 }
 
+/// True when `trace` is an internal SuperCollider FX keepalive ping that should
+/// not be emitted to `--ui-events` clients or Studio event views.
+fn is_internal_sc_keepalive(trace: &ScheduleTraceEvent) -> bool {
+    trace.value_show.as_deref().is_some_and(|s| {
+        s.split_whitespace()
+            .any(|tok| tok.starts_with("_sc_fx_keepalive:"))
+    })
+}
+
 impl UiEventBatch {
     pub fn new(
         device_time: f64,
@@ -1051,6 +1070,7 @@ impl UiEventBatch {
         validate_positive_finite("cps", cps)?;
         let events = traces
             .into_iter()
+            .filter(|trace| !is_internal_sc_keepalive(trace))
             .take(MAX_UI_EVENTS_PER_BATCH + 1)
             .map(|trace| UiScheduledEvent::from_trace(trace, cps))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1082,6 +1102,7 @@ impl UiEventBatch {
         }
         let events = traces
             .into_iter()
+            .filter(|trace| !is_internal_sc_keepalive(trace))
             .map(|trace| UiScheduledEvent::from_owned_trace(trace, cps))
             .collect::<Result<Vec<_>, _>>()?;
         Self::new(
@@ -2965,6 +2986,8 @@ unknown(slider(440, 20, 20000));"#;
         let slider = &layout.ui_layout.sliders[0];
         assert_eq!((slider.value, slider.min, slider.max), (0.5, -2.0, 2.0));
         assert_eq!(slider.step, 0.004);
+        let layout = visual_layout("slider(0.36, 0.05, 0.85)", 1).expect("slider layout");
+        assert_eq!(layout.ui_layout.sliders[0].step, 0.0008);
     }
 
     /// A live number is a slider at the value its host left it at, and

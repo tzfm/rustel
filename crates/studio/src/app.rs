@@ -917,6 +917,15 @@ struct App {
     user_theme_before_score: Option<Theme>,
     /// Last theme selector applied by the active score, to avoid redundant reloads.
     applied_score_theme: Option<String>,
+    /// Rolling SuperCollider Post Window output captured across `.scd` evaluations.
+    #[cfg(feature = "supercollider")]
+    sc_post_log: VecDeque<String>,
+    /// SynthDef / proxy names aligned with `sc_synth` preset IDs for Post Window formatting.
+    #[cfg(feature = "supercollider")]
+    sc_post_presets: Arc<[String]>,
+    /// Last session generation whose SuperCollider post output was appended.
+    #[cfg(feature = "supercollider")]
+    sc_post_generation: Option<u64>,
     theme_visual: ThemeVisualEngine,
     scenes: SceneSet,
     /// `Box<dyn Clipboard>` so a harness can keep copies in memory; the
@@ -1817,6 +1826,12 @@ impl App {
             theme,
             user_theme_before_score: None,
             applied_score_theme: None,
+            #[cfg(feature = "supercollider")]
+            sc_post_log: VecDeque::new(),
+            #[cfg(feature = "supercollider")]
+            sc_post_presets: Arc::from([]),
+            #[cfg(feature = "supercollider")]
+            sc_post_generation: None,
             theme_visual: ThemeVisualEngine::default(),
             scenes,
             clipboard,

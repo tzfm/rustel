@@ -1345,6 +1345,7 @@ mod tests {
                     area,
                     focused: true,
                     mixer: Some(&facts),
+                    sc_post: None,
                 }
                 .render(app.frame, &mut buffer);
                 // Found by the master's own drawn label - `ma` after the

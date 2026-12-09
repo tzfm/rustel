@@ -1927,6 +1927,10 @@ mod tests {
                     if example.contains("initHydra") {
                         continue;
                     }
+                    #[cfg(not(feature = "supercollider"))]
+                    if entry.name == "scsynth" {
+                        continue;
+                    }
                     checked += 1;
                     let csound = matches!(
                         entry.name.as_str(),

@@ -16,8 +16,8 @@ use super::super::visuals::VisualState;
 #[cfg(feature = "video")]
 use super::VideoView;
 use super::{
-    ArtView, EventsView, Look, ScopeView, SpectrumView, VectorView, VizPanel, WidgetKind,
-    WidgetSpec,
+    ArtView, EventsView, Look, ScopeView, SpectrumView, SuperColliderPost, VectorView, VizPanel,
+    WidgetKind, WidgetSpec,
 };
 
 /// The hints that fit `rows` rows of `width` cells, in order, joined by
@@ -66,6 +66,8 @@ pub struct VizDockView<'a> {
     pub focused: bool,
     /// What the mixer widget draws, when a dock has one.
     pub mixer: Option<&'a super::MixerFacts>,
+    /// Active SuperCollider Post Window state when editing a `.scd` scene.
+    pub sc_post: Option<SuperColliderPost<'a>>,
     /// The clips playing in detached video windows: a video widget folds
     /// to a note while its clip plays elsewhere.
     #[cfg(feature = "video")]
@@ -101,7 +103,12 @@ impl VizDockView<'_> {
             } else {
                 "  ".to_owned()
             };
-            let title = format!("{marker}{}", spec.title_at(self.panel.edge));
+            let label = if spec.kind == WidgetKind::Events && self.sc_post.is_some() {
+                "post window".to_owned()
+            } else {
+                spec.title_at(self.panel.edge)
+            };
+            let title = format!("{marker}{label}");
             let padded = format!("{title:<width$}", width = usize::from(size.width));
             scratch.set_stringn(0, 0, &padded, usize::from(size.width), header_style);
         }
@@ -111,8 +118,11 @@ impl VizDockView<'_> {
         }
         // Nothing playing: a widget that shows the mix shows nothing, and
         // leaves its slot where it is so the dock does not rearrange
-        // itself every time the set stops. The art and the spacer stay.
-        if !spec.kind.always_visible() && !self.motion.shows_sound() {
+        // itself every time the set stops. The art, spacer, and SuperCollider
+        // Post Window stay visible even while stopped.
+        let keep_when_stopped = spec.kind.always_visible()
+            || (spec.kind == WidgetKind::Events && self.sc_post.is_some());
+        if !keep_when_stopped && !self.motion.shows_sound() {
             return scratch;
         }
         let look = Look {
@@ -179,6 +189,7 @@ impl VizDockView<'_> {
             WidgetKind::Events => EventsView {
                 state: self.state,
                 theme,
+                sc_post: self.sc_post,
             }
             .render(widget_area, &mut scratch),
             WidgetKind::Mixer => super::MixerView {
@@ -546,6 +557,7 @@ mod tests {
                 area,
                 focused: true,
                 mixer: None,
+                sc_post: None,
             };
             let parts = VizPanel::parts(area, edge).unwrap();
             let slots: Vec<_> = if edge.is_column() {
@@ -653,6 +665,7 @@ mod tests {
             area,
             focused: true,
             mixer: None,
+            sc_post: None,
         }
         .render(area, &mut buffer);
         let text = buffer
@@ -691,6 +704,7 @@ mod tests {
             area,
             focused: true,
             mixer: None,
+            sc_post: None,
         }
         .render(area, &mut buffer);
         // A stale scroll near the integer boundary is harmless until the
@@ -715,6 +729,7 @@ mod tests {
             area,
             focused: true,
             mixer: None,
+            sc_post: None,
         }
         .render(area, &mut buffer);
     }

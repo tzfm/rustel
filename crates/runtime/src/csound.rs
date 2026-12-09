@@ -229,19 +229,59 @@ impl RenderTimeline {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct State(Arc<Mutex<Store>>);
+pub(crate) struct State(
+    Arc<Mutex<Store>>,
+    #[cfg(feature = "supercollider")] crate::supercollider::State,
+);
+
+/// Explicit SuperCollider state transition staged inside a [`Candidate`].
+#[cfg(feature = "supercollider")]
+pub(crate) enum ScChange {
+    /// Leave the active SuperCollider state unchanged (for Csound-only updates or restores).
+    Keep,
+    /// Replace the score-layer SuperCollider programs while keeping setup SynthDefs.
+    Replace(crate::supercollider::Candidate),
+    /// Update the persistent setup-layer SynthDefs from setup/prebake evaluation.
+    ReplaceSetup(crate::supercollider::Candidate),
+    /// Clear the score-layer SuperCollider programs while keeping setup SynthDefs.
+    Clear,
+}
 
 pub(crate) struct Candidate {
     snapshot: CsoundSnapshot,
     program: Option<Program>,
+    #[cfg(feature = "supercollider")]
+    supercollider: ScChange,
+}
+
+impl Candidate {
+    #[cfg(feature = "supercollider")]
+    pub(crate) fn has_supercollider(&self) -> bool {
+        matches!(
+            self.supercollider,
+            ScChange::Replace(_) | ScChange::ReplaceSetup(_)
+        )
+    }
+
+    #[cfg(feature = "supercollider")]
+    pub(crate) fn supercollider_preset_names(&self) -> &[String] {
+        match &self.supercollider {
+            ScChange::Replace(cand) | ScChange::ReplaceSetup(cand) => cand.preset_names(),
+            ScChange::Keep | ScChange::Clear => &[],
+        }
+    }
 }
 
 impl State {
     pub(crate) fn new(allowed: bool) -> Self {
-        Self(Arc::new(Mutex::new(Store {
-            allowed,
-            ..Store::default()
-        })))
+        Self(
+            Arc::new(Mutex::new(Store {
+                allowed,
+                ..Store::default()
+            })),
+            #[cfg(feature = "supercollider")]
+            crate::supercollider::State::default(),
+        )
     }
 
     pub(crate) fn set_allowed(&self, allowed: bool) {
@@ -266,31 +306,46 @@ impl State {
 
     pub(crate) fn for_render(&self) -> Self {
         let store = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        Self(Arc::new(Mutex::new(Store {
-            allowed: store.allowed,
-            orchestra: Orchestra::Pending(store.orchestra.snapshot().clone()),
-            render_timeline: store.render_timeline.clone(),
-            ..Store::default()
-        })))
+        Self(
+            Arc::new(Mutex::new(Store {
+                allowed: store.allowed,
+                orchestra: Orchestra::Pending(store.orchestra.snapshot().clone()),
+                render_timeline: store.render_timeline.clone(),
+                ..Store::default()
+            })),
+            #[cfg(feature = "supercollider")]
+            self.1.for_render(),
+        )
     }
 
-    pub(crate) fn with_render_timeline(&self, saves: Vec<(f64, CsoundSnapshot)>) -> Self {
+    pub(crate) fn with_render_timeline(
+        &self,
+        saves: Vec<(f64, CsoundSnapshot)>,
+        #[cfg(feature = "supercollider")] sc_saves: Vec<(
+            f64,
+            Arc<crate::supercollider::ScRegistry>,
+        )>,
+    ) -> Self {
         let store = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        Self(Arc::new(Mutex::new(Store {
-            allowed: store.allowed,
-            orchestra: Orchestra::Pending(
-                saves
-                    .first()
-                    .map(|(_, snapshot)| snapshot)
-                    .unwrap_or(store.orchestra.snapshot())
-                    .clone(),
-            ),
-            render_timeline: (!saves.is_empty()).then(|| RenderTimeline {
-                saves: saves.into(),
-                current: 0,
-            }),
-            ..Store::default()
-        })))
+        Self(
+            Arc::new(Mutex::new(Store {
+                allowed: store.allowed,
+                orchestra: Orchestra::Pending(
+                    saves
+                        .first()
+                        .map(|(_, snapshot)| snapshot)
+                        .unwrap_or(store.orchestra.snapshot())
+                        .clone(),
+                ),
+                render_timeline: (!saves.is_empty()).then(|| RenderTimeline {
+                    saves: saves.into(),
+                    current: 0,
+                }),
+                ..Store::default()
+            })),
+            #[cfg(feature = "supercollider")]
+            self.1.with_render_timeline(sc_saves),
+        )
     }
 
     pub(crate) fn snapshot(&self) -> CsoundSnapshot {
@@ -306,6 +361,8 @@ impl State {
         self.commit(Some(Candidate {
             snapshot: snapshot.clone(),
             program: None,
+            #[cfg(feature = "supercollider")]
+            supercollider: ScChange::Keep,
         }));
     }
 
@@ -379,15 +436,102 @@ impl State {
         } else {
             None
         };
-        Ok(Some(Candidate { snapshot, program }))
+        Ok(Some(Candidate {
+            snapshot,
+            program,
+            #[cfg(feature = "supercollider")]
+            supercollider: ScChange::Keep,
+        }))
+    }
+
+    #[cfg(feature = "supercollider")]
+    pub(crate) fn stage_supercollider(
+        &self,
+        compiled: rustel_supercollider::CompiledProgram,
+        access: &ScoreImportAccess,
+    ) -> Candidate {
+        let snapshot = self.snapshot();
+        let sc_cand = self.1.stage(compiled, access);
+        Candidate {
+            snapshot,
+            program: None,
+            supercollider: ScChange::Replace(sc_cand),
+        }
+    }
+
+    #[cfg(feature = "supercollider")]
+    pub(crate) fn attach_inline_supercollider(
+        &self,
+        existing: Option<Candidate>,
+        sources: &[String],
+        access: &ScoreImportAccess,
+        is_setup: bool,
+    ) -> Result<(Option<Candidate>, Option<rustel_core::Pattern>), RuntimeError> {
+        if sources.is_empty() {
+            return Ok((existing, None));
+        }
+        let joined = rustel_supercollider::join_inline_sources(sources);
+        if joined.is_empty() {
+            return Ok((existing, None));
+        }
+        let mut compiled = rustel_supercollider::compile_inline_synthdefs(&joined)
+            .map_err(|diag| RuntimeError::Message(diag.message))?;
+        let inline_pattern = compiled
+            .has_pattern
+            .then(|| std::mem::replace(&mut compiled.pattern, rustel_core::silence()));
+        let sc_cand = self.1.stage(compiled, access);
+        let change = if is_setup {
+            ScChange::ReplaceSetup(sc_cand)
+        } else {
+            ScChange::Replace(sc_cand)
+        };
+        let mut candidate = existing.unwrap_or_else(|| Candidate {
+            snapshot: self.snapshot(),
+            program: None,
+            supercollider: ScChange::Keep,
+        });
+        candidate.supercollider = change;
+        Ok((Some(candidate), inline_pattern))
+    }
+
+    /// Stage a score-layer clear when the newly evaluated score contains no SuperCollider blocks.
+    #[cfg(feature = "supercollider")]
+    pub(crate) fn clear_supercollider_if_active(
+        &self,
+        existing: Option<Candidate>,
+    ) -> Option<Candidate> {
+        if !self.1.has_active_score_programs() {
+            return existing;
+        }
+        let mut candidate = existing.unwrap_or_else(|| Candidate {
+            snapshot: self.snapshot(),
+            program: None,
+            supercollider: ScChange::Keep,
+        });
+        if matches!(candidate.supercollider, ScChange::Keep) {
+            candidate.supercollider = ScChange::Clear;
+        }
+        Some(candidate)
+    }
+
+    #[cfg(feature = "supercollider")]
+    pub(crate) fn supercollider_state(&self) -> &crate::supercollider::State {
+        &self.1
     }
 
     pub(crate) fn commit(&self, candidate: Option<Candidate>) {
         let Some(candidate) = candidate else { return };
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .adopt(candidate.snapshot, candidate.program);
+        {
+            let mut store = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            store.adopt(candidate.snapshot, candidate.program);
+        }
+        #[cfg(feature = "supercollider")]
+        match candidate.supercollider {
+            ScChange::Keep => {}
+            ScChange::Replace(sc_cand) => self.1.commit(sc_cand),
+            ScChange::ReplaceSetup(sc_cand) => self.1.commit_setup(sc_cand),
+            ScChange::Clear => self.1.clear_score_if_active(),
+        }
     }
 
     pub(crate) fn score_changed(&self) {
@@ -411,10 +555,13 @@ impl State {
     }
 
     pub(crate) fn record_chain(&self, controls: &rustel_audio::OscillatorControls) {
-        if controls
-            .instrument
-            .is_some_and(|instrument| instrument.score().is_some())
-        {
+        if controls.instrument.is_some_and(|instrument| {
+            #[cfg(feature = "supercollider")]
+            if instrument.key.plugin == rustel_supercollider::PLUGIN_ID {
+                return false;
+            }
+            instrument.score().is_some()
+        }) {
             self.0
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -437,13 +584,18 @@ impl State {
 
     #[cfg(feature = "device-audio")]
     pub(crate) fn named_chains(&self) -> Vec<u64> {
-        self.0
+        #[cfg_attr(not(feature = "supercollider"), allow(unused_mut))]
+        let mut out: Vec<u64> = self
+            .0
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .chains
             .iter()
             .copied()
-            .collect()
+            .collect();
+        #[cfg(feature = "supercollider")]
+        out.extend(self.1.named_chains());
+        out
     }
 
     #[cfg(feature = "device-audio")]
@@ -593,6 +745,10 @@ impl State {
             if key.plugin == rustel_csound::PLUGIN_ID {
                 return state.instance(key, rate);
             }
+            #[cfg(feature = "supercollider")]
+            if key.plugin == rustel_supercollider::PLUGIN_ID {
+                return state.supercollider_state().instance(key, rate);
+            }
             plugins.as_ref()?(key, rate, slot)
         })
     }
@@ -603,6 +759,10 @@ impl State {
         Arc::new(move |key, rate, slot| {
             if key.plugin == rustel_csound::PLUGIN_ID {
                 return state.instance(key, rate);
+            }
+            #[cfg(feature = "supercollider")]
+            if key.plugin == rustel_supercollider::PLUGIN_ID {
+                return state.supercollider_state().instance(key, rate);
             }
             #[cfg(feature = "vst")]
             {
@@ -649,13 +809,66 @@ impl SampleLookup for Lookup<'_> {
         }
         Ok(InsertControls::new(program.key()).with_score(id))
     }
+
+    #[cfg(feature = "supercollider")]
+    fn supercollider(
+        &self,
+        request: &rustel_voice::ScVoiceRequest<'_>,
+    ) -> Result<InsertControls, String> {
+        self.state
+            .supercollider_state()
+            .registry_at(request.target_time)
+            .resolve_request(request)
+    }
+
+    #[cfg(feature = "supercollider")]
+    fn has_supercollider_synth(&self, name: &str) -> bool {
+        self.state.supercollider_state().snapshot().has_synth(name)
+    }
+
+    #[cfg(feature = "supercollider")]
+    fn supercollider_consumed_controls(
+        &self,
+        value: &serde_json::Map<String, serde_json::Value>,
+    ) -> rustel_voice::ScConsumedControls {
+        self.state
+            .supercollider_state()
+            .snapshot()
+            .synth_consumed_controls(value)
+    }
 }
 
-pub(crate) struct ValidationLookup<'a>(pub(crate) &'a dyn SampleLookup);
+pub(crate) struct ValidationLookup<'a> {
+    inner: &'a dyn SampleLookup,
+    #[cfg(feature = "supercollider")]
+    staged_sc_synths: &'a [String],
+}
+
+impl<'a> ValidationLookup<'a> {
+    #[cfg(any(test, not(feature = "supercollider")))]
+    pub(crate) fn new(inner: &'a dyn SampleLookup) -> Self {
+        Self {
+            inner,
+            #[cfg(feature = "supercollider")]
+            staged_sc_synths: &[],
+        }
+    }
+
+    #[cfg(feature = "supercollider")]
+    pub(crate) fn with_staged_sc(
+        inner: &'a dyn SampleLookup,
+        staged_sc_synths: &'a [String],
+    ) -> Self {
+        Self {
+            inner,
+            staged_sc_synths,
+        }
+    }
+}
 
 impl SampleLookup for ValidationLookup<'_> {
     crate::delegate_sample_lookup_methods!(
-        0;
+        inner;
         resolve,
         note_range,
         bus_names,
@@ -667,6 +880,19 @@ impl SampleLookup for ValidationLookup<'_> {
     fn csound(&self, request: &CsoundRequest<'_>) -> Result<InsertControls, String> {
         score_event(request)?.validate()?;
         Ok(InsertControls::new(InsertKey::default()))
+    }
+
+    #[cfg(feature = "supercollider")]
+    fn supercollider(
+        &self,
+        _request: &rustel_voice::ScVoiceRequest<'_>,
+    ) -> Result<InsertControls, String> {
+        Ok(InsertControls::new(InsertKey::default()))
+    }
+
+    #[cfg(feature = "supercollider")]
+    fn has_supercollider_synth(&self, name: &str) -> bool {
+        self.staged_sc_synths.iter().any(|s| s == name) || self.inner.has_supercollider_synth(name)
     }
 }
 
@@ -703,6 +929,10 @@ fn prune_revisions(store: &mut Store, current: Option<InsertKey>) {
 #[cfg(feature = "device-audio")]
 fn score_key(controls: &rustel_audio::OscillatorControls) -> Option<(InsertKey, u64)> {
     let instrument = controls.instrument?;
+    #[cfg(feature = "supercollider")]
+    if instrument.key.plugin == rustel_supercollider::PLUGIN_ID {
+        return None;
+    }
     Some((instrument.key, instrument.score()?))
 }
 
@@ -1039,7 +1269,7 @@ mod tests {
             seen: std::cell::Cell::new(false),
         };
         assert!(matches!(
-            ValidationLookup(&spy).insert_speech(&request),
+            ValidationLookup::new(&spy).insert_speech(&request),
             Ok(SampleResolution::Loading)
         ));
         assert!(spy.seen.get());

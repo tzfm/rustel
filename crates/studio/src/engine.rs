@@ -693,6 +693,12 @@ pub struct StudioSnapshot {
     pub score_engine: Option<rustel_runtime::ScoreEngine>,
     /// Static Studio theme name requested by the active score (`theme("...")`).
     pub score_theme: Option<String>,
+    /// Post Window lines captured by the active SuperCollider score (`.postln`, `SynthDef`, etc.).
+    #[cfg(feature = "supercollider")]
+    pub supercollider_post: Arc<[String]>,
+    /// SynthDef / proxy names aligned with `sc_synth` preset IDs for the SuperCollider Post Window.
+    #[cfg(feature = "supercollider")]
+    pub supercollider_presets: Arc<[String]>,
     /// What the audio side holds, or `None` with no stream open.
     pub audio_memory: Option<AudioMemory>,
 }
@@ -2232,6 +2238,10 @@ impl StudioEngine {
             script_heap_bytes: self.session.js_heap_live(),
             score_engine: self.session.score_engine(),
             score_theme: self.session.score_theme().map(str::to_owned),
+            #[cfg(feature = "supercollider")]
+            supercollider_post: self.session.supercollider_post_lines(),
+            #[cfg(feature = "supercollider")]
+            supercollider_presets: self.session.supercollider_preset_names(),
             audio_memory: self.audio_memory(),
         }
     }
@@ -2648,7 +2658,15 @@ impl StudioEngine {
             return StudioTick::Idle;
         };
         if live.draining.is_none() {
-            let (hushed, frame) = hush(&live.device);
+            #[cfg(feature = "supercollider")]
+            let cut = if self.session.has_supercollider_persistent() {
+                TakeoverCut::AtFlip
+            } else {
+                TakeoverCut::None
+            };
+            #[cfg(not(feature = "supercollider"))]
+            let cut = TakeoverCut::None;
+            let (hushed, frame) = hush_with(&live.device, cut);
             let sample_rate = live.device.sample_rate();
             live.draining = Some(StopDrain { silent_since: None });
             self.external_outputs()
@@ -3143,9 +3161,13 @@ fn piano_cut_group(key: usize) -> f32 {
 /// retires every onset that has not started. Returns the generation it
 /// replaced and that frame.
 fn hush(device: &LiveScalarDevice) -> (u64, u64) {
+    hush_with(device, TakeoverCut::None)
+}
+
+fn hush_with(device: &LiveScalarDevice, cut: TakeoverCut) -> (u64, u64) {
     let frame = frame_at(device.clock_seconds(), device.sample_rate());
     let hushed = device.generation();
-    device.set_generation(hushed.wrapping_add(1), frame, TakeoverCut::None);
+    device.set_generation(hushed.wrapping_add(1), frame, cut);
     (hushed, frame)
 }
 

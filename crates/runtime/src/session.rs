@@ -1864,6 +1864,57 @@ impl Session {
         self.csound().restore(snapshot)
     }
 
+    /// Clear active SuperCollider lanes, chains, and MIDI/OSC registrations when
+    /// switching away from a `.scd` score to another language.
+    #[cfg(feature = "supercollider")]
+    pub(crate) fn clear_supercollider_if_active(&self) {
+        if let Some(csound) = self.csound.get() {
+            csound.supercollider_state().clear_score_if_active();
+        }
+    }
+
+    /// Snapshot `MIDIdef` / `MIDIFunc` bridge descriptors registered by the active `.scd` score.
+    #[cfg(feature = "supercollider")]
+    pub fn supercollider_midi_defs(&self) -> Vec<rustel_supercollider::MidiDefSpec> {
+        self.csound
+            .get()
+            .map_or_else(Vec::new, |cs| cs.supercollider_state().midi_defs())
+    }
+
+    /// Snapshot `OSCdef` / `OSCFunc` bridge descriptors registered by the active `.scd` score.
+    #[cfg(feature = "supercollider")]
+    pub fn supercollider_osc_defs(&self) -> Vec<rustel_supercollider::OscDefSpec> {
+        self.csound
+            .get()
+            .map_or_else(Vec::new, |cs| cs.supercollider_state().osc_defs())
+    }
+
+    /// Shared SuperCollider Post Window lines captured during the active `.scd` evaluation.
+    #[cfg(feature = "supercollider")]
+    pub fn supercollider_post_lines(&self) -> Arc<[String]> {
+        self.csound
+            .get()
+            .map_or_else(|| Arc::from([]), |cs| cs.supercollider_state().post_lines())
+    }
+
+    /// Whether the active SuperCollider score owns persistent continuous nodes
+    /// (`Ndef`, `{ ... }.play`, or imperative `Synth(...)`).
+    #[cfg(feature = "supercollider")]
+    pub fn has_supercollider_persistent(&self) -> bool {
+        self.csound
+            .get()
+            .is_some_and(|cs| cs.supercollider_state().has_persistent())
+    }
+
+    /// Shared SuperCollider synth/proxy names aligned with `sc_synth` preset IDs.
+    #[cfg(feature = "supercollider")]
+    pub fn supercollider_preset_names(&self) -> Arc<[String]> {
+        self.csound.get().map_or_else(
+            || Arc::from([]),
+            |cs| cs.supercollider_state().preset_names(),
+        )
+    }
+
     pub fn last_evaluate_source(&self) -> EvaluateSource {
         self.last_path
     }

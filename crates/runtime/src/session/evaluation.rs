@@ -169,6 +169,13 @@ impl Session {
         // arriving. Registrations and preloads enter one ordered loader job
         // so an override is visible before its preload resolves.
         let csound = self.csound_stage(&effects.csound)?;
+        #[cfg(feature = "supercollider")]
+        let (csound, _) = self.csound().attach_inline_supercollider(
+            csound,
+            &effects.supercollider,
+            &self.config.score_import_access,
+            true,
+        )?;
         self.csound_commit(csound);
         self.apply_sample_effects(effects.samples, effects.bank_aliases, effects.preload);
         self.retain_recovery_prebake(source, None);
@@ -289,6 +296,20 @@ impl Session {
             for effects in effects {
                 let csound = match self.csound_stage(&effects.csound) {
                     Ok(csound) => csound,
+                    Err(error) => {
+                        self.import_errors
+                            .insert(specifier.clone(), Arc::from(error.to_string()));
+                        return Err(error);
+                    }
+                };
+                #[cfg(feature = "supercollider")]
+                let csound = match self.csound().attach_inline_supercollider(
+                    csound,
+                    &effects.supercollider,
+                    &self.config.score_import_access,
+                    true,
+                ) {
+                    Ok((csound, _)) => csound,
                     Err(error) => {
                         self.import_errors
                             .insert(specifier.clone(), Arc::from(error.to_string()));
@@ -731,10 +752,35 @@ impl Session {
             }
             #[cfg(feature = "vst")]
             self.keep_ran_plugins(&[]);
+            #[cfg(feature = "supercollider")]
+            let csound = if let Some(compiled) = native.supercollider {
+                Some(
+                    self.csound()
+                        .stage_supercollider(compiled, &self.config.score_import_access),
+                )
+            } else {
+                let staged = self.csound_stage(&[])?;
+                if self.csound_made() {
+                    self.csound().clear_supercollider_if_active(staged)
+                } else {
+                    staged
+                }
+            };
+            #[cfg(not(feature = "supercollider"))]
             let csound = self.csound_stage(&[])?;
             let settings = self.js.stage_native_pattern(native.pattern.clone());
             let mut effects = rustel_jsruntime::ScoreEffects::default();
-            effects.cps = native.cps;
+            // Standalone `.scd` scores default to SuperCollider's `TempoClock.default`
+            // (1.0 beat/sec = 60 BPM = 0.25 cps at 4 beats/cycle) unless overridden.
+            #[cfg(feature = "supercollider")]
+            let is_scd = language == Language::SuperCollider;
+            #[cfg(not(feature = "supercollider"))]
+            let is_scd = false;
+            effects.cps = if is_scd {
+                native.cps.or(Some(0.25))
+            } else {
+                native.cps
+            };
             self.score_engine = Some(ScoreEngine::Native);
             Ok(EvaluatedScore::Score {
                 pattern: native.pattern,
@@ -976,12 +1022,33 @@ impl Session {
                     Some((_, snapshot, _)) => self.csound_stage_from(snapshot, &effects.csound),
                     None => self.csound_stage(&effects.csound),
                 };
+                #[cfg(feature = "supercollider")]
+                let csound_with_inline = csound.and_then(|staged| {
+                    if effects.supercollider.is_empty() {
+                        let cleared = if self.csound_made() {
+                            self.csound().clear_supercollider_if_active(staged)
+                        } else {
+                            staged
+                        };
+                        Ok((cleared, None))
+                    } else {
+                        self.csound().attach_inline_supercollider(
+                            staged,
+                            &effects.supercollider,
+                            &self.config.score_import_access,
+                            false,
+                        )
+                    }
+                });
+                #[cfg(not(feature = "supercollider"))]
+                let csound_with_inline =
+                    csound.map(|staged| (staged, None::<rustel_core::Pattern>));
                 // The evaluation put this score in the active slot. A refused
                 // orchestra puts the score in play there again, so each query
                 // of the active slot reads the score in play. The visuals of
                 // this score go too.
-                let csound = match csound {
-                    Ok(csound) => csound,
+                let (csound, inline_sc_pattern) = match csound_with_inline {
+                    Ok(pair) => pair,
                     Err(error) => {
                         #[cfg(feature = "hydra")]
                         {
@@ -993,8 +1060,16 @@ impl Session {
                         return Err(error);
                     }
                 };
-                match self.js.active_pattern_for_session() {
-                    Some(pattern) => Ok(EvaluatedScore::Score {
+                match (self.js.active_pattern_for_session(), inline_sc_pattern) {
+                    (Some(pattern), Some(sc_pattern)) => Ok(EvaluatedScore::Score {
+                        pattern: rustel_core::stack(vec![pattern, sc_pattern]),
+                        effects,
+                        settings,
+                        csound,
+                        language,
+                        source: EvaluateSource::JavaScript,
+                    }),
+                    (Some(pattern), None) => Ok(EvaluatedScore::Score {
                         pattern,
                         effects,
                         settings,
@@ -1002,10 +1077,20 @@ impl Session {
                         language,
                         source: EvaluateSource::JavaScript,
                     }),
-                    None if no_pattern == NoPatternPolicy::Reject => Err(RuntimeError::NoPattern),
+                    (None, Some(sc_pattern)) => Ok(EvaluatedScore::Score {
+                        pattern: sc_pattern,
+                        effects,
+                        settings,
+                        csound,
+                        language,
+                        source: EvaluateSource::JavaScript,
+                    }),
+                    (None, None) if no_pattern == NoPatternPolicy::Reject => {
+                        Err(RuntimeError::NoPattern)
+                    }
                     // Commenting out every pattern mutes the score instead of
                     // retaining the previous part.
-                    None => Ok(EvaluatedScore::silence(language)),
+                    (None, None) => Ok(EvaluatedScore::silence(language)),
                 }
             }
             // Same rule on the live path, which does not allow the fallback:
@@ -1209,6 +1294,14 @@ impl Session {
             } => (Some(settings), *source == EvaluateSource::JavaScript),
             EvaluatedScore::Native { settings, .. } => (settings.as_ref(), false),
         };
+        #[cfg(feature = "supercollider")]
+        let staged_sc_synths: &[String] = match evaluated {
+            EvaluatedScore::Score {
+                csound: Some(candidate),
+                ..
+            } => candidate.supercollider_preset_names(),
+            _ => &[],
+        };
         let realtime_cps = (replacing_active && enforce_realtime_throughput)
             .then(|| Self::evaluated_realtime_cps(evaluated, self.scheduler.cps()))
             .flatten();
@@ -1218,6 +1311,8 @@ impl Session {
             uses_js_host,
             realtime_cps,
             replacing_active,
+            #[cfg(feature = "supercollider")]
+            staged_sc_synths,
         );
         if result.is_err() && self.generation() == 0 {
             self.js.clear_active();
@@ -1389,7 +1484,7 @@ impl Session {
                 mut effects,
                 settings,
                 csound,
-                language: _,
+                language,
                 source: eval_source,
             } => {
                 // The bounded host publishes the active graph only after
@@ -1409,7 +1504,17 @@ impl Session {
                     .commit_midi_input_effects(&mut effects, expected_generation)
                     .map_err(RuntimeError::Js)?;
                 self.js.adopt_runtime_settings(&settings);
+                #[cfg(feature = "supercollider")]
+                let has_inline_sc = csound
+                    .as_ref()
+                    .is_some_and(crate::csound::Candidate::has_supercollider);
                 self.csound_commit(csound);
+                #[cfg(feature = "supercollider")]
+                if language != Language::SuperCollider && !has_inline_sc {
+                    self.clear_supercollider_if_active();
+                }
+                #[cfg(not(feature = "supercollider"))]
+                let _ = language;
                 // Named rather than elided: a field added to `ScoreEffects`
                 // and forgotten here compiles clean and simply never happens,
                 // which is the quietest bug this seam can produce.
@@ -1511,6 +1616,10 @@ impl Session {
                 // A mini-notation score runs no script, so it stages nothing:
                 // it draws nothing, and the picture of a score before it, or
                 // of a refused one, must close.
+                #[cfg(feature = "supercollider")]
+                if language != Language::SuperCollider {
+                    self.clear_supercollider_if_active();
+                }
                 #[cfg(feature = "hydra")]
                 {
                     if language == Language::Mini {
@@ -1735,6 +1844,7 @@ impl Session {
         uses_js_host: bool,
         realtime_cps: Option<f64>,
         replacing_active: bool,
+        #[cfg(feature = "supercollider")] staged_sc_synths: &[String],
     ) -> Result<(), RuntimeError> {
         let probe_cps = realtime_cps.unwrap_or_else(|| self.scheduler.cps());
         let candidate = if replacing_active {
@@ -1857,7 +1967,12 @@ impl Session {
         };
         match outcome {
             QueryArcOutcome::Haps(haps) => {
-                if let Some(message) = self.invalid_audio_control_in_probe(&haps, probe_cps) {
+                if let Some(message) = self.invalid_audio_control_in_probe(
+                    &haps,
+                    probe_cps,
+                    #[cfg(feature = "supercollider")]
+                    staged_sc_synths,
+                ) {
                     self.js
                         .restore_last_good_active()
                         .map_err(|error| RuntimeError::Js(error.to_string()))?;
@@ -1920,17 +2035,30 @@ impl Session {
         end: rustel_fraction::Fraction,
     ) -> Result<Option<String>, RuntimeError> {
         let haps = self.query(begin, end)?;
-        Ok(self.invalid_audio_control_in_probe(&haps, self.cps()))
+        Ok(self.invalid_audio_control_in_probe(
+            &haps,
+            self.cps(),
+            #[cfg(feature = "supercollider")]
+            &[],
+        ))
     }
 
     /// Validate controls on the same first cycle used by the live query
     /// probe. Asset availability is intentionally ignored here; only a value
     /// that the scalar voice can never interpret rejects the score.
-    fn invalid_audio_control_in_probe(&self, haps: &[Hap], cps: f64) -> Option<String> {
+    fn invalid_audio_control_in_probe(
+        &self,
+        haps: &[Hap],
+        cps: f64,
+        #[cfg(feature = "supercollider")] staged_sc_synths: &[String],
+    ) -> Option<String> {
         let bundled = rustel_voice::BundledOnly;
         let lookup: &dyn rustel_voice::SampleLookup =
             self.samples.as_deref().map_or(&bundled, |library| library);
-        let lookup = crate::csound::ValidationLookup(lookup);
+        #[cfg(feature = "supercollider")]
+        let lookup = crate::csound::ValidationLookup::with_staged_sc(lookup, staged_sc_synths);
+        #[cfg(not(feature = "supercollider"))]
+        let lookup = crate::csound::ValidationLookup::new(lookup);
         // The window that plays reports its own notices; the probe's are dropped.
         let (invalid, _notices) = rustel_voice::with_diagnostic_policy(false, || {
             haps.iter().filter(|hap| hap.has_onset()).find_map(|hap| {

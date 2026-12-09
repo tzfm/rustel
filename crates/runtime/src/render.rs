@@ -508,7 +508,9 @@ pub(crate) fn live_audio_event(
     chain: impl FnOnce(&crate::ValueJson) -> Option<u64>,
 ) -> Result<rustel_audio::AudioEvent, rustel_voice::VoiceError> {
     let mut scalar = scalar_event_detailed(onset, sample_rate, cps, samples)?;
-    scalar.controls.insert_chain = chain(&onset.value);
+    if let Some(assigned) = chain(&onset.value) {
+        scalar.controls.insert_chain = Some(assigned);
+    }
     bind_live_controls(&mut scalar, onset);
     Ok(audio_event(onset, scalar))
 }
@@ -609,6 +611,8 @@ impl rustel_voice::SampleLookup for ConvertedLookup<'_> {
         bus_names,
         insert_param,
         insert_speech,
+        has_supercollider_synth,
+        supercollider_consumed_controls,
     );
 
     fn insert(
@@ -624,6 +628,15 @@ impl rustel_voice::SampleLookup for ConvertedLookup<'_> {
     ) -> Result<rustel_audio::InsertControls, String> {
         let prepared = self.controls.instrument;
         prepared.ok_or_else(|| "the first conversion prepared no Csound event".to_owned())
+    }
+
+    #[cfg(feature = "supercollider")]
+    fn supercollider(
+        &self,
+        _request: &rustel_voice::ScVoiceRequest<'_>,
+    ) -> Result<rustel_audio::InsertControls, String> {
+        let prepared = self.controls.instrument;
+        prepared.ok_or_else(|| "the first conversion prepared no SuperCollider event".to_owned())
     }
 }
 
@@ -648,6 +661,9 @@ impl rustel_voice::SampleLookup for PlannedLookup<'_> {
         bus_names,
         insert_speech,
         csound,
+        supercollider,
+        has_supercollider_synth,
+        supercollider_consumed_controls,
     );
 
     fn insert(
@@ -1441,7 +1457,16 @@ impl<'a> ProbeLookup<'a> {
 }
 
 impl rustel_voice::SampleLookup for ProbeLookup<'_> {
-    crate::delegate_sample_lookup_methods!(inner; bus_names, insert, insert_param, csound);
+    crate::delegate_sample_lookup_methods!(
+        inner;
+        bus_names,
+        insert,
+        insert_param,
+        csound,
+        supercollider,
+        has_supercollider_synth,
+        supercollider_consumed_controls,
+    );
 
     fn resolve(&self, s: &str, n: f64, midi: f64) -> rustel_voice::SampleResolution {
         self.touched.set(true);

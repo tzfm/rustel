@@ -448,7 +448,7 @@ impl OrdinaryStringLiteralRanges {
 /// `.midi("Pilote IAC Bus 1")` reaches the call as four words: `Pilote`,
 /// `IAC`, `Bus`, `1`. The transpiler leaves the string unchanged, so a
 /// name means the same in single and double quotes.
-const PORT_NAMED_CALLS: [(&str, usize); 27] = [
+const PORT_NAMED_CALLS: [(&str, usize); 30] = [
     ("midi", 0),
     ("midin", 0),
     ("midikeys", 0),
@@ -482,6 +482,9 @@ const PORT_NAMED_CALLS: [(&str, usize); 27] = [
     ("loadCSound", 0),
     ("loadCsound", 0),
     ("loadcsound", 0),
+    ("supercollider", 0),
+    ("scd", 0),
+    ("loadSuperCollider", 0),
     // A plugin, by the name of its bundle.
     ("vst", 0),
     ("vsti", 0),

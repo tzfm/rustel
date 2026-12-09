@@ -30,7 +30,7 @@ One small binary. No browser. No server.
 
 Rustel is a native Rust live-coding music engine for Linux, macOS, and Windows.
 It runs [Strudel](https://strudel.cc) (`.strudel`), Tidal (`.tidal`), Mondo (`.mondo`),
-mini-notation (`.mini`), and an experimental SuperCollider frontend (`.scd`) from the
+mini-notation (`.mini`), and experimental SuperCollider (`.scd`) from the
 command line, your preferred editor, or its embedded terminal Studio.
 
 Play synths, samples, Csound orchestras, and VST3 instruments and effects. Control MIDI/OSC

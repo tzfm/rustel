@@ -729,6 +729,7 @@ impl<'a> StudioView<'a> {
             set_prompt: None,
             viz: [None, None],
             viz_focus: 0,
+            sc_post: None,
             mixer: None,
             mixer_panel: None,
             knobs: None,
@@ -905,6 +906,8 @@ pub struct StudioView<'a> {
     /// The visuals docks that are open, and which of them has the keyboard.
     pub viz: [Option<VizView<'a>>; super::viz_panel::DOCKS],
     pub viz_focus: usize,
+    /// Active SuperCollider Post Window state when editing a `.scd` scene.
+    pub sc_post: Option<super::viz_panel::SuperColliderPost<'a>>,
     /// The mixer's picture, assembled when a dock's widget or the mixer
     /// panel shows it.
     pub mixer: Option<super::viz_panel::MixerFacts>,
@@ -1412,6 +1415,16 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
         if layout.viz[index].is_empty() {
             continue;
         }
+        let sc_eval_hint = view
+            .sc_post
+            .is_some()
+            .then(|| chrome.keybinds.hint(super::keybinds::BindAction::Evaluate));
+        let sc_post = view.sc_post.map(|mut post| {
+            if let Some(hint) = sc_eval_hint.as_deref() {
+                post.evaluate_hint = hint;
+            }
+            post
+        });
         frame.render_widget(
             super::viz_panel::VizDockView {
                 panel: viz.panel,
@@ -1426,6 +1439,7 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
                 area: layout.viz[index],
                 focused: view.focused_panel == Some(PanelKind::Viz) && view.viz_focus == index,
                 mixer: view.mixer.as_ref(),
+                sc_post,
                 #[cfg(feature = "video")]
                 windows: &view.video_windows,
             },

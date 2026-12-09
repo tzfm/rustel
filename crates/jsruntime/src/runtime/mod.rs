@@ -121,46 +121,44 @@ pub enum CsoundSource {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct EffectPolicy(u8);
+pub(super) struct EffectPolicy(u16);
 
 impl EffectPolicy {
     pub(super) const NONE: Self = Self(0);
-    pub(super) const SAMPLES: u8 = 1 << 0;
-    pub(super) const PRELOAD: u8 = 1 << 1;
-    pub(super) const TEMPO: u8 = 1 << 2;
-    pub(super) const MIDI_INPUT: u8 = 1 << 3;
+    pub(super) const SAMPLES: u16 = 1 << 0;
+    pub(super) const PRELOAD: u16 = 1 << 1;
+    pub(super) const TEMPO: u16 = 1 << 2;
+    pub(super) const MIDI_INPUT: u16 = 1 << 3;
     /// Opening a visuals window and recording what it draws. Score-only: a
     /// setup file runs before there is anything to look at, and a query-time
     /// callback must not be able to move a window on another screen.
     #[cfg(feature = "hydra")]
-    pub(super) const HYDRA: u8 = 1 << 4;
-    pub(super) const GAMEPAD: u8 = 1 << 5;
-    pub(super) const CSOUND: u8 = 1 << 6;
-    pub(super) const THEME: u8 = 1 << 7;
-    pub(super) const SETUP: Self = Self(Self::SAMPLES | Self::PRELOAD | Self::CSOUND);
-    #[cfg(not(feature = "hydra"))]
-    pub(super) const SCORE: Self = Self(
-        Self::SAMPLES
-            | Self::PRELOAD
-            | Self::TEMPO
-            | Self::MIDI_INPUT
-            | Self::GAMEPAD
-            | Self::CSOUND
-            | Self::THEME,
-    );
+    pub(super) const HYDRA: u16 = 1 << 4;
+    pub(super) const GAMEPAD: u16 = 1 << 5;
+    pub(super) const CSOUND: u16 = 1 << 6;
+    pub(super) const THEME: u16 = 1 << 7;
+    #[cfg(feature = "supercollider")]
+    pub(super) const SUPERCOLLIDER: u16 = 1 << 8;
+    #[cfg(not(feature = "supercollider"))]
+    const SUPERCOLLIDER: u16 = 0;
     #[cfg(feature = "hydra")]
-    pub(super) const SCORE: Self = Self(
-        Self::SAMPLES
-            | Self::PRELOAD
-            | Self::TEMPO
-            | Self::MIDI_INPUT
-            | Self::HYDRA
-            | Self::GAMEPAD
-            | Self::CSOUND
-            | Self::THEME,
-    );
+    const HYDRA_BIT: u16 = Self::HYDRA;
+    #[cfg(not(feature = "hydra"))]
+    const HYDRA_BIT: u16 = 0;
+    const SETUP_BITS: u16 = Self::SAMPLES | Self::PRELOAD | Self::CSOUND | Self::SUPERCOLLIDER;
+    const SCORE_BITS: u16 = Self::SAMPLES
+        | Self::PRELOAD
+        | Self::TEMPO
+        | Self::MIDI_INPUT
+        | Self::GAMEPAD
+        | Self::CSOUND
+        | Self::THEME
+        | Self::HYDRA_BIT
+        | Self::SUPERCOLLIDER;
+    pub(super) const SETUP: Self = Self(Self::SETUP_BITS);
+    pub(super) const SCORE: Self = Self(Self::SCORE_BITS);
 
-    pub(super) fn allows(self, effect: u8) -> bool {
+    pub(super) fn allows(self, effect: u16) -> bool {
         self.0 & effect != 0
     }
 }
@@ -491,6 +489,9 @@ pub struct ScoreEffects {
     pub theme: Option<String>,
     /// Orchestra requests in score order, applied before Csound events play.
     pub csound: Vec<CsoundSource>,
+    /// Inline SuperCollider source blocks in score order, compiled before SC SynthDef events play.
+    #[cfg(feature = "supercollider")]
+    pub supercollider: Vec<String>,
     /// The plugin name of each plugin call the score ran, one time each, in
     /// call order. A name in a comment, or in a branch that does not run,
     /// is not here. The host loads these plugins before a note asks.
@@ -524,6 +525,16 @@ impl ScoreEffects {
             && self.preload.is_empty()
             && self.theme.is_none()
             && self.csound.is_empty()
+            && {
+                #[cfg(feature = "supercollider")]
+                {
+                    self.supercollider.is_empty()
+                }
+                #[cfg(not(feature = "supercollider"))]
+                {
+                    true
+                }
+            }
             && !self.gamepad
             && self.midi_inputs.bindings.is_empty()
     }

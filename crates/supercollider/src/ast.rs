@@ -33,6 +33,7 @@ pub struct Param {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
     Add,
+    Concat,
     Sub,
     Mul,
     Div,
@@ -40,13 +41,22 @@ pub enum BinOp {
     Pow,
     Dup,
     Compose,
+    Assoc,
+    ProxyChain,
     Range,
+    Coalesce,
+    At,
     Eq,
     Neq,
     Lt,
     Le,
     Gt,
     Ge,
+    And,
+    Or,
+    BitAnd,
+    Shl,
+    Shr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +82,12 @@ pub enum ExprKind {
     Ident(String),
     EnvVar(String),
     Array(Vec<Expr>),
+    SteppedRange {
+        start: Box<Expr>,
+        second: Box<Expr>,
+        end: Box<Expr>,
+    },
+    Event(Vec<(String, Expr)>),
     Block {
         params: Vec<Param>,
         body: Vec<Stmt>,
@@ -90,6 +106,12 @@ pub enum ExprKind {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    AdverbBinary {
+        op: BinOp,
+        adverb: char,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
     Call {
         callee: Box<Expr>,
         args: Vec<Arg>,
@@ -103,10 +125,29 @@ pub enum ExprKind {
         receiver: Box<Expr>,
         index: Box<Expr>,
     },
+    ListComp {
+        body: Box<Expr>,
+        clauses: Vec<CompClause>,
+    },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum CompClause {
+    Bind { name: String, iter: Expr },
+    Guard(Expr),
+    Let { name: String, value: Expr },
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum AssignTarget {
     Ident(String),
     EnvVar(String),
+    Index {
+        receiver: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Prop {
+        receiver: Box<Expr>,
+        prop: String,
+    },
 }

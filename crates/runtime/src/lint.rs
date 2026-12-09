@@ -354,12 +354,85 @@ fn lint_with_scan(
     // or one that cannot be read here (a variable, a map still being
     // typed), leaves sound names alone.
     let imports = crate::sounds::samples_imports(source);
-    let map_names = imports
+    #[cfg_attr(not(feature = "supercollider"), allow(unused_mut))]
+    let mut map_names = imports
         .iter()
         .filter_map(|import| import.keys.as_deref())
         .flatten()
         .cloned()
         .collect::<Vec<_>>();
+    let code = code_only(source);
+    // Collect SynthDef names declared in inline `supercollider\`...\`` or `supercollider("...")`
+    // blocks so `.s("acid")` is recognized as a score-defined sound without false unknown-sound errors.
+    #[cfg(feature = "supercollider")]
+    for literal in string_literals(source) {
+        if literal.open {
+            continue;
+        }
+        let quote_pos = literal.content.start.saturating_sub(1);
+        let is_inline_sc_tag = source.as_bytes().get(quote_pos) == Some(&b'`')
+            && matches!(
+                template_tag_before(&code, quote_pos),
+                Some("supercollider" | "scd" | "loadSuperCollider")
+            );
+        let is_inline_sc_call = matches!(
+            callee_before(source, quote_pos),
+            Some("supercollider" | "scd" | "loadSuperCollider")
+        );
+        if is_inline_sc_tag || is_inline_sc_call {
+            let raw_content = &source[literal.content.clone()];
+            if raw_content.contains("${") {
+                // Template contains JS `${...}` interpolation: scan declared `SynthDef(\name` /
+                // `SynthDef("name"` identifiers directly so `.s("name")` still passes linting.
+                for name in extract_inline_synthdef_names(raw_content) {
+                    if !map_names.contains(&name) {
+                        map_names.push(name);
+                    }
+                }
+            } else {
+                let unescaped;
+                let content = if !is_inline_sc_tag
+                    && matches!(source.as_bytes().get(quote_pos), Some(b'"' | b'\''))
+                {
+                    unescaped = unescape_js_string(raw_content);
+                    unescaped.as_str()
+                } else if raw_content.contains("\\`") {
+                    unescaped = raw_content.replace("\\`", "`");
+                    unescaped.as_str()
+                } else {
+                    raw_content
+                };
+                match rustel_supercollider::compile_inline_synthdefs(content) {
+                    Ok(compiled) => {
+                        for name in compiled.program_names {
+                            if !map_names.contains(&name) {
+                                map_names.push(name);
+                            }
+                        }
+                    }
+                    Err(err) if is_inline_sc_tag && diagnostics.len() < MAX_DIAGNOSTICS => {
+                        let (from, to) = match err.offset {
+                            Some(offset) => {
+                                let (from, to) = character_at(content, offset);
+                                (literal.content.start + from, literal.content.start + to)
+                            }
+                            None => {
+                                let from = clamp_boundary(source, literal.content.start);
+                                (from, literal.content.end.max(next_boundary(source, from)))
+                            }
+                        };
+                        diagnostics.push(Diagnostic {
+                            level: Level::Syntax,
+                            message: err.message,
+                            from,
+                            to,
+                        });
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
     let registers_samples = imports.iter().any(|import| match &import.spec {
         Some(spec) => !library.is_some_and(|library| library.knows_samples_source(spec)),
         None => import.keys.is_none(),
@@ -387,7 +460,6 @@ fn lint_with_scan(
     // way the engine will parse it. The transpiler's own per-word locations
     // only exist for strings that parsed, so they cannot be the signal.
     let mini_quotes = mini_string_offsets(&output.output);
-    let code = code_only(source);
     let helpers = helper_arguments(&code, known_names());
     for literal in string_literals(source) {
         if diagnostics.len() >= MAX_DIAGNOSTICS {
@@ -1532,6 +1604,80 @@ fn edits_between(left: &str, right: &str, swap_is_one_edit: bool) -> usize {
         }
     }
     rows[left.len()][right.len()]
+}
+
+/// Unescape a single-pass JavaScript string literal body without double-unescaping
+/// sequences such as `\\noise` into `\n` + `oise`.
+#[cfg(feature = "supercollider")]
+fn unescape_js_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\'') => out.push('\''),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Extract `SynthDef(\name` / `SynthDef("name"` / `SynthDef('name'` names from an inline
+/// SuperCollider block containing JS `${...}` template interpolations that cannot be parsed as
+/// standalone sclang until evaluation time.
+#[cfg(feature = "supercollider")]
+fn extract_inline_synthdef_names(source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = source;
+    while let Some(pos) = rest.find("SynthDef") {
+        rest = &rest[pos + "SynthDef".len()..];
+        let trimmed = rest.trim_start();
+        let after_paren = if let Some(s) = trimmed.strip_prefix('(') {
+            s.trim_start()
+        } else if let Some(s) = trimmed.strip_prefix(".new") {
+            let s = s.trim_start();
+            let Some(s) = s.strip_prefix('(') else {
+                continue;
+            };
+            s.trim_start()
+        } else {
+            continue;
+        };
+        let parsed = if let Some(s) = after_paren.strip_prefix('\\') {
+            let end = s
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(s.len());
+            &s[..end]
+        } else if let Some(s) = after_paren.strip_prefix('"') {
+            let Some(end) = s.find('"') else {
+                continue;
+            };
+            &s[..end]
+        } else if let Some(s) = after_paren.strip_prefix('\'') {
+            let Some(end) = s.find('\'') else {
+                continue;
+            };
+            &s[..end]
+        } else {
+            continue;
+        };
+        if !parsed.is_empty() && !names.iter().any(|existing| existing == parsed) {
+            names.push(parsed.to_owned());
+        }
+    }
+    names
 }
 
 mod catalog;

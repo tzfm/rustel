@@ -143,6 +143,57 @@ impl ScoreImportAccess {
         String::from_utf8(bytes).map_err(|_| "local orchestra is not UTF-8 text".into())
     }
 
+    /// Read a confined local binary asset (e.g. a SuperCollider `Buffer.read` WAV file)
+    /// strictly beneath `local_root`, enforcing `max_bytes`.
+    #[cfg(feature = "supercollider")]
+    pub(crate) fn read_local_buffer(
+        &self,
+        specifier: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+
+        let root = self
+            .local_root
+            .as_ref()
+            .ok_or("local buffer access is not enabled")?;
+        let path = if specifier.starts_with("file:") {
+            Url::parse(specifier)
+                .ok()
+                .and_then(|url| url.to_file_path().ok())
+                .ok_or("invalid local buffer URL")?
+        } else {
+            std::path::PathBuf::from(specifier)
+        };
+        let path = if path.is_absolute() {
+            path
+        } else {
+            if path
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+            {
+                return Err(
+                    "local buffer is outside the trusted directory or cannot be read".to_owned(),
+                );
+            }
+            root.path().join(path)
+        };
+        let (file, size) = root
+            .open_score_file(&path)
+            .map_err(|_| "local buffer is outside the trusted directory or cannot be read")?;
+        if size > max_bytes as u64 {
+            return Err("local buffer exceeds maximum size".to_owned());
+        }
+        let mut bytes = Vec::new();
+        file.take(max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "cannot read local buffer")?;
+        if bytes.len() > max_bytes {
+            return Err("local buffer exceeds maximum size".to_owned());
+        }
+        Ok(bytes)
+    }
+
     pub(crate) fn approve_import(&self, specifier: &str) -> Result<ApprovedImport, ImportRefusal> {
         if specifier.starts_with("./") {
             if self.local_root.is_none() {

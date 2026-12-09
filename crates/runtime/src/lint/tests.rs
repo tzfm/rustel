@@ -2395,3 +2395,26 @@ fn found_preset_at(score: &str, plugin: &str) -> Option<String> {
         .preset_at
         .map(|at| score[at].to_owned())
 }
+
+#[cfg(feature = "supercollider")]
+#[test]
+fn interpolated_inline_scd_synthdefs_are_recognized_as_valid_sounds() {
+    let library = SampleLibrary::empty();
+    library
+        .register_trusted_custom(r#"{"bd":["http://127.0.0.1:9/bd.wav"]}"#, None)
+        .expect("banks");
+    let source = r#"
+const drive = 2.4
+scd`
+SynthDef(\acid, { |out=0, freq=110, amp=0.25|
+    Out.ar(out, Pan2.ar((Saw.ar(freq) * ${drive}).tanh * amp, 0));
+}).add;
+`
+stack(s("bd*4"), note("c2 eb2").s("acid"))
+"#;
+    let diags = lint(source, Language::Strudel, Some(&library));
+    assert!(
+        diags.is_empty(),
+        "interpolated inline scd SynthDef must not trigger unknown sound: {diags:?}"
+    );
+}

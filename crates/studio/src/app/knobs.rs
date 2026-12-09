@@ -13,7 +13,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use rustel_runtime::lint::{code_only, scan};
-use rustel_runtime::ui_events::literal_sliders;
+use rustel_runtime::ui_events::{default_slider_step, literal_sliders};
 #[cfg(feature = "vst")]
 use rustel_runtime::vst::{self, ParamInfo, ParamRole};
 
@@ -484,7 +484,7 @@ fn remembered_range(range: &KnobRange) -> Option<(f64, f64, f64)> {
     }
     let step = number(&range.step)
         .filter(|step| *step > 0.0)
-        .unwrap_or((max - min) / 1000.0);
+        .unwrap_or_else(|| default_slider_step(min, max));
     Some((min, max, step))
 }
 

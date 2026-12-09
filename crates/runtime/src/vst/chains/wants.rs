@@ -310,6 +310,10 @@ pub(super) fn latency_of(
     if key.plugin == rustel_csound::PLUGIN_ID {
         return 0;
     }
+    #[cfg(feature = "supercollider")]
+    if key.plugin == rustel_supercollider::PLUGIN_ID {
+        return 0;
+    }
     let same = |(at, of, _): &&(InsertSlot, InsertKey, u32)| (*at, *of) == (slot, key);
     if let Some((.., latency)) = known.iter().find(same) {
         return *latency;

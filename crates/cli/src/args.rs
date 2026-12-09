@@ -1028,7 +1028,7 @@ pub(crate) enum Command {
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct SourceInput {
-    /// Path to a score file. A `.mondo`, `.tidal` or `.mini` file is read in
+    /// Path to a score file. A `.scd`, `.mondo`, `.tidal` or `.mini` file is read in
     /// that language; any other is Strudel.
     pub(crate) file: Option<PathBuf>,
     /// Inline score expression: JavaScript, with mini-notation inside quotes.
