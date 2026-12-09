@@ -127,7 +127,15 @@ fn help_follows_the_settings_pages() {
         "The origins a score imports scripts from",
     );
 
-    // The page after Trust is About.
+    // The page after Trust is Collaboration.
+    studio.press(KeyCode::Tab, KeyModifiers::NONE);
+    assert_help_page(
+        &mut studio,
+        "settings · collaboration",
+        "Your display name and the collaboration servers",
+    );
+
+    // The page after Collaboration is About.
     studio.press(KeyCode::Tab, KeyModifiers::NONE);
     assert_help_page(
         &mut studio,
