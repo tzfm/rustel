@@ -1143,10 +1143,18 @@ impl App {
             self.say_not_in_session();
             return;
         };
-        self.status = match self.clipboard.set_text(link.clone()) {
-            Ok(()) => format!("copied {link} - send it to the others"),
-            Err(error) => format!("could not copy the link ({error}): {link}"),
+        let (status, toast) = match self.clipboard.set_text(link.clone()) {
+            Ok(()) => (
+                format!("copied {link} - send it to the others"),
+                format!("copied {link}"),
+            ),
+            Err(error) => (
+                format!("could not copy the link ({error}): {link}"),
+                "could not copy link".into(),
+            ),
         };
+        self.status = status;
+        self.toast(toast);
         self.dirty_frame = true;
     }
 
@@ -1160,10 +1168,18 @@ impl App {
             self.say_not_in_session();
             return;
         };
-        self.status = match self.clipboard.set_text(room.clone()) {
-            Ok(()) => format!("copied session name: {room}"),
-            Err(error) => format!("could not copy session name ({error}): {room}"),
+        let (status, toast) = match self.clipboard.set_text(room.clone()) {
+            Ok(()) => (
+                format!("copied session name: {room}"),
+                format!("copied {room}"),
+            ),
+            Err(error) => (
+                format!("could not copy session name ({error}): {room}"),
+                "could not copy session name".into(),
+            ),
         };
+        self.status = status;
+        self.toast(toast);
         self.dirty_frame = true;
     }
 
@@ -1858,21 +1874,29 @@ mod tests {
         );
         let _ = paint_frame(&mut app, 130, 32);
 
-        // Keyboard action: Copy link (row 0) copies the session link.
+        // Keyboard action: Copy link (row 0) copies the session link and shows a toast.
         press(&mut app, KeyCode::Enter, false);
         assert!(
             app.status.contains("copied https://flok.cc/s/jam"),
             "{}",
             app.status
         );
+        assert_eq!(
+            app.toast.as_ref().map(|(text, _)| text.as_str()),
+            Some("copied https://flok.cc/s/jam")
+        );
 
-        // Keyboard action: Copy session name (row 1) copies the room name.
+        // Keyboard action: Copy session name (row 1) copies the room name and shows a toast.
         press(&mut app, KeyCode::Down, false);
         press(&mut app, KeyCode::Enter, false);
         assert!(
             app.status.contains("copied session name: jam"),
             "{}",
             app.status
+        );
+        assert_eq!(
+            app.toast.as_ref().map(|(text, _)| text.as_str()),
+            Some("copied jam")
         );
 
         // Esc while focused closes the panel and returns focus to the score.
@@ -1915,21 +1939,13 @@ mod tests {
         assert!(!left.get());
         assert!(app.is_current_flok_collab());
 
-        // Scene > Collab > Leave also asks for confirmation; default row is Cancel.
+        // Scene > Collab > Leave also asks for confirmation; Enter confirms and disconnects cleanly.
         app.dispatch_menu_action(crate::menu::MenuAction::LeaveCollab)
             .expect("leave menu");
         assert!(matches!(
             app.set_prompt,
             Some((SetPrompt::ConfirmLeaveCollab, _))
         ));
-        press(&mut app, KeyCode::Enter, false);
-        assert!(!left.get(), "default Cancel option must keep the session");
-        assert!(app.is_current_flok_collab());
-
-        // Selecting Leave session (Down + Enter) confirms and disconnects cleanly.
-        app.dispatch_menu_action(crate::menu::MenuAction::LeaveCollab)
-            .expect("leave menu again");
-        press(&mut app, KeyCode::Down, false);
         press(&mut app, KeyCode::Enter, false);
         assert!(left.get(), "confirming Leave session must leave the room");
         assert!(!app.is_current_flok_collab());
@@ -2552,7 +2568,7 @@ mod tests {
             "0 configured servers must survive persistence"
         );
 
-        // Confirmed reset via Settings > `r` -> Down -> Enter restores default Flok.
+        // Confirmed reset via Settings > `r` -> Enter restores default Flok.
         app.toggle_settings_sheet();
         app.settings_sheet
             .as_mut()
@@ -2563,7 +2579,6 @@ mod tests {
             app.set_prompt,
             Some((SetPrompt::ConfirmResetCollabServers, _))
         ));
-        press(&mut app, KeyCode::Down, false);
         press(&mut app, KeyCode::Enter, false);
         let restored = app.prefs.collab_servers();
         assert_eq!(restored.len(), 1);

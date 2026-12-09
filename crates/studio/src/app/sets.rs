@@ -1099,33 +1099,19 @@ impl App {
                         )
                     })
                     .unwrap_or_else(|| "remove this collaboration server?".into());
-                let candidates = vec![
-                    Candidate {
-                        label: "Cancel".into(),
-                        detail: "keep this server".into(),
-                        path: PathBuf::from("cancel"),
-                    },
-                    Candidate {
-                        label: "Remove server".into(),
-                        detail: "delete from settings".into(),
-                        path: PathBuf::from("remove"),
-                    },
-                ];
+                let candidates = vec![Candidate {
+                    label: "Remove server".into(),
+                    detail: "delete from settings".into(),
+                    path: PathBuf::from("remove"),
+                }];
                 FilePicker::confirm("remove collaboration server?", note, "confirms", candidates)
             }
             SetPrompt::ConfirmResetCollabServers => {
-                let candidates = vec![
-                    Candidate {
-                        label: "Cancel".into(),
-                        detail: "keep current servers".into(),
-                        path: PathBuf::from("cancel"),
-                    },
-                    Candidate {
-                        label: "Reset defaults".into(),
-                        detail: "restore default Flok server".into(),
-                        path: PathBuf::from("reset"),
-                    },
-                ];
+                let candidates = vec![Candidate {
+                    label: "Reset defaults".into(),
+                    detail: "restore default Flok server".into(),
+                    path: PathBuf::from("reset"),
+                }];
                 FilePicker::confirm(
                     "reset collaboration servers?",
                     "replace your server list with the built-in default",
@@ -1180,18 +1166,11 @@ impl App {
                         )
                     })
                     .unwrap_or_else(|| "disconnect from this shared session?".into());
-                let candidates = vec![
-                    Candidate {
-                        label: "Cancel".into(),
-                        detail: "stay in the session".into(),
-                        path: PathBuf::from("cancel"),
-                    },
-                    Candidate {
-                        label: "Leave session".into(),
-                        detail: "disconnect this scene".into(),
-                        path: PathBuf::from("leave"),
-                    },
-                ];
+                let candidates = vec![Candidate {
+                    label: "Leave session".into(),
+                    detail: "disconnect this scene".into(),
+                    path: PathBuf::from("leave"),
+                }];
                 FilePicker::confirm("leave shared session?", note, "confirms", candidates)
             }
             SetPrompt::RecordingsFolder => {
@@ -1336,16 +1315,16 @@ impl App {
                 "edit server URL - type wss:// or https:// address · Enter saves · Esc back".into()
             }
             SetPrompt::ConfirmRemoveCollabServer(_) => {
-                "remove server? ↑/↓ choose · Enter confirms · Esc cancels".into()
+                "remove server? Enter confirms · Esc cancels".into()
             }
             SetPrompt::ConfirmResetCollabServers => {
-                "reset servers to defaults? ↑/↓ choose · Enter confirms · Esc cancels".into()
+                "reset servers to defaults? Enter confirms · Esc cancels".into()
             }
             SetPrompt::PickCollabServer(_) => {
                 "choose a collaboration server - Enter picks it · Esc back".into()
             }
             SetPrompt::ConfirmLeaveCollab => {
-                "leave shared session? ↑/↓ choose · Enter confirms · Esc cancels".into()
+                "leave shared session? Enter confirms · Esc cancels".into()
             }
             SetPrompt::LocalSampleFolder => {
                 "local samples folder - type a path, or Tab to browse and Enter on . · Esc back"

@@ -1031,7 +1031,11 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
             );
         }
         let hint = if self.picker.choice_only {
-            format!("↑/↓ choose · Enter {} · Esc cancels", self.picker.verb)
+            if self.picker.candidates.len() <= 1 {
+                format!("Enter {} · Esc cancels", self.picker.verb)
+            } else {
+                format!("↑/↓ choose · Enter {} · Esc cancels", self.picker.verb)
+            }
         } else if self.picker.typing
             && self.picker.selection().is_some()
             && let Some(copy) = self.copy_hint
