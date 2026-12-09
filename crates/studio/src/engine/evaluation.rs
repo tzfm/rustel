@@ -54,10 +54,12 @@ impl StudioEngine {
         }
         if result.is_err() {
             self.session.clear_next_from_zero();
+            self.session.clear_next_unset_tempo();
         }
         // Taken by the install; one that never ran leaves it for nobody.
         // The document stays for the next install.
         self.next_install.preview = false;
+        self.next_install.tempo = rustel_runtime::UnsetTempo::Running;
         result
     }
 
@@ -218,6 +220,7 @@ impl StudioEngine {
         self.shield_evaluation()?;
         #[cfg(feature = "vst")]
         let waits = self.waits_for_sounds();
+        self.apply_install_mark(&mark);
         let (generation_before, generation_after) = {
             let live = self.live.as_ref().expect("checked live playback");
             self.session
@@ -232,7 +235,6 @@ impl StudioEngine {
             #[cfg(feature = "vst")]
             let generation_after = {
                 self.session.set_plugin_wait(waits);
-                self.session.set_plugin_document(mark.document);
                 let reloaded =
                     self.session
                         .reload_live(source, language, transport.stopped_flag(), clock)?;
@@ -559,8 +561,7 @@ impl StudioEngine {
             .set_continuity_margin(device.continuity_margin_seconds());
 
         let transport = self.session.transport();
-        #[cfg(feature = "vst")]
-        self.session.set_plugin_document(mark.document);
+        self.apply_install_mark(&mark);
         let evaluation = self.session.reload_at_cancellable(
             source,
             language,
@@ -782,12 +783,25 @@ impl StudioEngine {
         self.next_install = InstallMark {
             preview: true,
             document: rustel_runtime::PREVIEW_DOCUMENT,
+            tempo: rustel_runtime::UnsetTempo::Running,
         };
         let started = self
             .evaluate_and_start("silence", Language::Strudel)
             .map(drop);
         self.next_install.document = document;
         started
+    }
+
+    /// Apply one install's document and unset-tempo marks to the session.
+    pub(super) fn apply_install_mark(&mut self, mark: &InstallMark) {
+        #[cfg(feature = "vst")]
+        self.session.set_plugin_document(mark.document);
+        self.session.set_next_unset_tempo(mark.tempo);
+    }
+
+    /// Say what the next install plays at when the score declares no tempo.
+    pub fn mark_next_install_tempo(&mut self, tempo: rustel_runtime::UnsetTempo) {
+        self.next_install.tempo = tempo;
     }
 
     /// Say whether the score handed over next is a snippet previewed under

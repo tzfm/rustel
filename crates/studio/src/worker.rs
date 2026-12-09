@@ -171,6 +171,9 @@ enum EngineCommand {
         /// The document of the text, as the scene id of its tab: see
         /// [`StudioEngine::mark_next_install_document`].
         document: u64,
+        /// What this install plays at when the score declares no tempo: see
+        /// [`StudioEngine::mark_next_install_tempo`].
+        tempo: rustel_runtime::UnsetTempo,
         /// The live numbers of `source` applied atomically before this
         /// evaluation, when the host carries live numbers for this text.
         live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
@@ -534,6 +537,7 @@ impl StudioWorker {
             rewind,
             false,
             document,
+            rustel_runtime::UnsetTempo::Running,
             None,
         )
     }
@@ -551,6 +555,7 @@ impl StudioWorker {
         launch: Launch,
         rewind: bool,
         document: u64,
+        tempo: rustel_runtime::UnsetTempo,
         live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
     ) -> Result<(), EvaluationSendError> {
         self.send_evaluate(
@@ -562,6 +567,7 @@ impl StudioWorker {
             rewind,
             false,
             document,
+            tempo,
             live_numbers,
         )
     }
@@ -590,6 +596,7 @@ impl StudioWorker {
             rewind,
             true,
             document,
+            rustel_runtime::UnsetTempo::Running,
             None,
         )
     }
@@ -605,6 +612,7 @@ impl StudioWorker {
         rewind: bool,
         preview: bool,
         document: u64,
+        tempo: rustel_runtime::UnsetTempo,
         live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
     ) -> Result<(), EvaluationSendError> {
         if self.shutdown_requested.load(Ordering::Acquire) {
@@ -621,6 +629,7 @@ impl StudioWorker {
             rewind,
             preview,
             document,
+            tempo,
             live_numbers,
         }) {
             Ok(()) => Ok(()),
@@ -1583,6 +1592,7 @@ fn process_command(
             rewind,
             preview,
             document,
+            tempo,
             live_numbers,
         } => {
             let cancelled = || {
@@ -1638,6 +1648,7 @@ fn process_command(
             // until the next mark.
             engine.mark_next_install_preview(preview);
             engine.mark_next_install_document(document);
+            engine.mark_next_install_tempo(tempo);
             if !cancelled()
                 && let Some(numbers) = live_numbers
             {
@@ -3220,6 +3231,7 @@ mod tests {
                 rewind: false,
                 preview: false,
                 document: 0,
+                tempo: rustel_runtime::UnsetTempo::Running,
                 live_numbers: None,
             },
             &epoch,
@@ -3254,6 +3266,7 @@ mod tests {
             rewind: true,
             preview: false,
             document: 0,
+            tempo: rustel_runtime::UnsetTempo::Running,
             live_numbers: None,
         }
     }
@@ -3821,6 +3834,7 @@ mod tests {
             rewind: false,
             preview: false,
             document: 0,
+            tempo: rustel_runtime::UnsetTempo::Running,
             live_numbers: None,
         };
         press(&mut engine, command, &mut armed, &mut pending);

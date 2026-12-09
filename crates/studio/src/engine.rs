@@ -1074,14 +1074,18 @@ struct InstallMark {
     /// reads it. See [`StudioEngine::mark_next_install_document`]. It stays
     /// for each install until the next mark.
     document: u64,
+    /// What this install plays at if the score declares no tempo. One install
+    /// takes it; the next starts back at [`rustel_runtime::UnsetTempo::Running`].
+    tempo: rustel_runtime::UnsetTempo,
 }
 
 impl InstallMark {
-    /// The mark of one install. The preview goes with the install, and the
-    /// document stays for the next.
+    /// The mark of one install. The preview and tempo intent go with the
+    /// install, and the document stays for the next.
     fn take(&mut self) -> Self {
         let mark = *self;
         self.preview = false;
+        self.tempo = rustel_runtime::UnsetTempo::Running;
         mark
     }
 }

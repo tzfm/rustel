@@ -66,7 +66,8 @@ use crate::samples::ScoreSampleAccess;
 use crate::score_import::ScoreImportAccess;
 use crate::websocket::ScoreWebSocketAccess;
 
-const DEFAULT_CPS: f64 = 0.5;
+pub use scheduling::UnsetTempo;
+pub const DEFAULT_CPS: f64 = 0.5;
 /// The scheduling horizon a fresh session keeps ahead of the clock, in seconds.
 pub const DEFAULT_HORIZON: f64 = 0.5;
 pub(crate) const DEFAULT_SAMPLE_RATE: u32 = 48_000;
@@ -1189,6 +1190,9 @@ pub struct Session {
     /// The next live reload plays its score from the score's own cycle
     /// zero, instead of joining the cycle already running.
     next_from_zero: bool,
+    /// What the next live reload plays at if the score declares no tempo.
+    /// Consumed by that reload; cleared if the reload fails or cancels.
+    next_unset_tempo: UnsetTempo,
     /// The cycle of the newest scheduling window, with the transport's stop
     /// count when it ran. A stop or a restart ends that timeline, so a later
     /// evaluation does not read its cycle.
@@ -1462,6 +1466,7 @@ impl Session {
             requeried_generation: None,
             takeover_override: None,
             next_from_zero: false,
+            next_unset_tempo: UnsetTempo::Running,
             newest_window: None,
             #[cfg(feature = "device-audio")]
             evaluated_cycle: 0.0,

@@ -145,6 +145,8 @@ pub(super) struct PendingEvaluation {
     pub(super) live_reinstall: bool,
     /// Whether it carries a snippet preview, which leaves the score in play.
     pub(super) preview: bool,
+    /// What this evaluation plays at if the score declares no tempo.
+    pub(super) tempo: rustel_runtime::UnsetTempo,
     /// The live numbers carried atomically into the engine with this
     /// evaluation, when the scene has live numbers.
     pub(super) live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
@@ -912,6 +914,7 @@ impl App {
             self.launch_arming.dropped_unsent(pending.request_id);
             self.finish_evaluation_request(pending.request_id, None);
         }
+        let tempo = self.unset_tempo_for(scene, preview);
         self.pending_evaluation = Some(PendingEvaluation {
             request_id,
             scene,
@@ -922,6 +925,7 @@ impl App {
             record,
             live_reinstall: request.live_reinstall,
             preview,
+            tempo,
             live_numbers,
         });
         if !request.live_reinstall {
@@ -1037,6 +1041,7 @@ impl App {
                 pending.launch,
                 pending.rewind,
                 document,
+                pending.tempo,
                 pending.live_numbers.clone(),
             )
         };
@@ -2345,6 +2350,7 @@ mod tests {
                     record: true,
                     live_reinstall: false,
                     preview: false,
+                    tempo: rustel_runtime::UnsetTempo::Running,
                     live_numbers: None,
                 },
             );
@@ -2567,6 +2573,7 @@ mod tests {
                         record: true,
                         live_reinstall: false,
                         preview: false,
+                        tempo: rustel_runtime::UnsetTempo::Running,
                         live_numbers: None,
                     },
                 );
@@ -2903,6 +2910,7 @@ mod tests {
                     record: false,
                     live_reinstall: false,
                     preview: false,
+                    tempo: rustel_runtime::UnsetTempo::Running,
                     live_numbers: None,
                 },
             );
@@ -3190,6 +3198,7 @@ mod tests {
                     record: false,
                     live_reinstall: false,
                     preview: false,
+                    tempo: rustel_runtime::UnsetTempo::Running,
                     live_numbers: None,
                 },
             );

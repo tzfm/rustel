@@ -29,6 +29,26 @@
 
 use super::*;
 
+/// What a score that names no tempo plays at.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum UnsetTempo {
+    /// The tempo already running, so local scenes mix into each other.
+    #[default]
+    Running,
+    /// A fixed tempo, so a shared room score plays alike on every machine.
+    Fixed(f64),
+}
+
+impl UnsetTempo {
+    pub(super) fn fixed_cps(self) -> Option<f64> {
+        match self {
+            Self::Running => None,
+            Self::Fixed(cps) if cps.is_finite() && cps > 0.0 => Some(cps),
+            Self::Fixed(_) => None,
+        }
+    }
+}
+
 /// Why a hap that `.midi()` sends plays nothing: it has no MIDI message to
 /// send, and `.midi()` takes the place of local audio.
 #[cfg(feature = "device-audio")]
@@ -347,6 +367,23 @@ impl Session {
     /// score, the outgoing MIDI clock, the visuals. Consumed by that reload.
     pub fn start_next_from_zero(&mut self) {
         self.next_from_zero = true;
+    }
+
+    /// Set what the next live reload plays at when the score declares no tempo.
+    /// Consumed by that reload; cleared if the reload fails or cancels.
+    pub fn set_next_unset_tempo(&mut self, tempo: UnsetTempo) {
+        self.next_unset_tempo = tempo;
+    }
+
+    /// Drop an unset-tempo request the reload it was set for never consumed.
+    pub fn clear_next_unset_tempo(&mut self) {
+        self.next_unset_tempo = UnsetTempo::Running;
+    }
+
+    /// Effective CPS for an evaluation given `declared` (from `setcps`/`setcpm`)
+    /// and any one-shot [`Self::next_unset_tempo`] intent.
+    pub(super) fn effective_cps(&self, declared: Option<f64>) -> Option<f64> {
+        declared.or_else(|| self.next_unset_tempo.fixed_cps())
     }
 
     /// Drop a from-zero request the reload it was set for never consumed.

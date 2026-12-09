@@ -526,6 +526,21 @@ impl App {
         self.scene_capabilities(scene.id).web_strudel_subset
     }
 
+    /// What a score in `scene` plays at when it declares no tempo. A shared
+    /// room score uses the room default (`DEFAULT_CPS`) so local tempo edits
+    /// never desync peers; local scenes and previews keep the running tempo.
+    pub(super) fn unset_tempo_for(
+        &self,
+        scene: SceneId,
+        preview: bool,
+    ) -> rustel_runtime::UnsetTempo {
+        if preview || !self.scene_capabilities(scene).isolate_tempo {
+            rustel_runtime::UnsetTempo::Running
+        } else {
+            rustel_runtime::UnsetTempo::Fixed(rustel_runtime::DEFAULT_CPS)
+        }
+    }
+
     /// Whether the Session Details panel is visible right now: only outside zen,
     /// while the active scene is in a shared session and its panel is open.
     pub(super) fn collab_panel_visible(&self) -> bool {
@@ -2810,5 +2825,38 @@ mod tests {
         app.leave_current_collab_session();
         let (_left_r, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Rustel, vec![]);
         assert!(app.current_scene_capabilities().allow_eval_restart);
+    }
+
+    #[test]
+    fn collab_scenes_carry_fixed_unset_tempo_and_local_scenes_inherit_running() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        replace_current_source(&mut app, "setcpm(140)\n$: s(\"bd\")");
+        let local_id = app.scenes.current().id;
+
+        // Local scene inherits running tempo.
+        assert_eq!(
+            app.unset_tempo_for(local_id, false),
+            rustel_runtime::UnsetTempo::Running
+        );
+
+        // New scene in a collab room gets Fixed(DEFAULT_CPS), while previews stay Running.
+        app.new_scene(false);
+        let room_id = app.scenes.current().id;
+        replace_current_source(&mut app, "$: s(\"bd sd\")");
+        let (_left, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
+        assert_eq!(
+            app.unset_tempo_for(room_id, false),
+            rustel_runtime::UnsetTempo::Fixed(rustel_runtime::DEFAULT_CPS)
+        );
+        assert_eq!(
+            app.unset_tempo_for(room_id, true),
+            rustel_runtime::UnsetTempo::Running
+        );
+        // Switching back to the local scene still carries Running.
+        assert_eq!(
+            app.unset_tempo_for(local_id, false),
+            rustel_runtime::UnsetTempo::Running
+        );
     }
 }

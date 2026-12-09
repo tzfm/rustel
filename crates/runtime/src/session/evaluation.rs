@@ -668,7 +668,10 @@ impl Session {
         }
         // The score surface installs when JavaScript first runs: a score the
         // native tier evaluates needs none.
-        self.js.set_cps(self.scheduler.cps());
+        self.js.set_cps(
+            self.effective_cps(None)
+                .unwrap_or_else(|| self.scheduler.cps()),
+        );
         let cycle = seed.map_or_else(|| self.evaluation_cycle(), |(_, _, cycle)| cycle);
         self.js.set_cycle_time(cycle);
         #[cfg(feature = "device-audio")]
@@ -1203,7 +1206,10 @@ impl Session {
         if let Some(earliest_now) = earliest_now {
             Self::validate_live_score_clock("budget", earliest_now)?;
         }
-        let realtime_cps = Self::evaluated_realtime_cps(&evaluated, self.scheduler.cps());
+        let fallback_cps = self
+            .effective_cps(None)
+            .unwrap_or_else(|| self.scheduler.cps());
+        let realtime_cps = Self::evaluated_realtime_cps(&evaluated, fallback_cps);
         let probe_started = Instant::now();
         let probe = self.probe_evaluated_replacement(&evaluated, restart_transport, true);
         let probe_elapsed = probe_started.elapsed();
@@ -1302,8 +1308,11 @@ impl Session {
             } => candidate.supercollider_preset_names(),
             _ => &[],
         };
+        let fallback_cps = self
+            .effective_cps(None)
+            .unwrap_or_else(|| self.scheduler.cps());
         let realtime_cps = (replacing_active && enforce_realtime_throughput)
-            .then(|| Self::evaluated_realtime_cps(evaluated, self.scheduler.cps()))
+            .then(|| Self::evaluated_realtime_cps(evaluated, fallback_cps))
             .flatten();
         let result = self.probe_live_replacement(
             pattern,
@@ -1382,6 +1391,7 @@ impl Session {
         let continuity = (replacing_active && !self.transport.is_stopped())
             .then(|| self.scheduler.cycle_at_time(now));
         let from_zero = std::mem::take(&mut self.next_from_zero);
+        let unset_tempo = std::mem::take(&mut self.next_unset_tempo);
         // The takeover instant. A quantised rewind takes over exactly on its
         // line: the consumer's pre-armed cut sounds there, and a margin
         // after the line would replay the beat the line already had. An
@@ -1541,14 +1551,15 @@ impl Session {
                     gamepad,
                     ..
                 } = effects;
-                let cps = cps.filter(|cps| {
+                let declared_cps = cps.filter(|cps| {
                     debug_assert!(
                         cps.is_finite() && *cps > 0.0,
                         "score cps effect must be finite and greater than zero"
                     );
                     cps.is_finite() && *cps > 0.0
                 });
-                let generation = match (overlap_cycle, cps) {
+                let effective_cps = declared_cps.or_else(|| unset_tempo.fixed_cps());
+                let generation = match (overlap_cycle, effective_cps) {
                     // A continuous replacement queries from the edit instant
                     // and carries the outgoing generation's overlap onsets
                     // across the takeover (see `replace_pattern_continued`).
@@ -1558,9 +1569,11 @@ impl Session {
                     (None, cps) => self.scheduler.replace_pattern(pattern, now, cps),
                 };
                 debug_assert_eq!(generation, expected_generation);
-                if let Some(cps) = cps {
+                if let Some(cps) = effective_cps {
                     self.config.cps = cps;
                     self.score_cps = cps;
+                }
+                if declared_cps.is_some() {
                     self.score_tempo_sets = self.score_tempo_sets.wrapping_add(1);
                 }
                 // A query of the new score reads the new tempo from `getCps()`.
@@ -1604,6 +1617,7 @@ impl Session {
                     overlap_cycle,
                     takeover_edge,
                     key_takeover_cycle,
+                    unset_tempo.fixed_cps(),
                 )?;
                 if let Some(settings) = settings.as_ref() {
                     self.js.adopt_runtime_settings(settings);
@@ -2575,6 +2589,7 @@ impl Session {
     /// the immediate rewind has only this.
     fn forget_failed_reload_intent(&mut self) {
         self.next_from_zero = false;
+        self.next_unset_tempo = UnsetTempo::Running;
     }
 
     /// [`Self::reload_at_cancellable`] for a playing device: the score installs
@@ -4740,5 +4755,69 @@ endin`";
             )
             .expect_err("pattern-less .scd should fail playable evaluation");
         assert!(matches!(err, RuntimeError::NoPattern), "got {err:?}");
+    }
+
+    #[test]
+    fn one_shot_unset_tempo_isolates_room_eval_without_bumping_tempo_sets() {
+        let mut session = Session::new().expect("session");
+        let cancelled = AtomicBool::new(false);
+
+        // Local scene sets a faster tempo (140 cpm -> 140/60 cps).
+        session
+            .reload_at_cancellable(
+                "setcpm(140)\n$: s(\"bd\")",
+                Language::Strudel,
+                0.0,
+                &cancelled,
+            )
+            .expect("local eval");
+        let fast_cps = 140.0 / 60.0;
+        assert!((session.cps() - fast_cps).abs() < 1e-6);
+        let sets_after_local = session.score_tempo_sets();
+        assert_eq!(sets_after_local, 1);
+
+        // Room eval with no tempo call resets to DEFAULT_CPS (0.5),
+        // without bumping score_tempo_sets (so external Link is not pulled).
+        session.set_next_unset_tempo(UnsetTempo::Fixed(DEFAULT_CPS));
+        session
+            .reload_at_cancellable("$: s(\"bd sd\")", Language::Strudel, 1.0, &cancelled)
+            .expect("room eval without tempo");
+        assert!((session.cps() - DEFAULT_CPS).abs() < 1e-6);
+        assert_eq!(
+            session.score_tempo_sets(),
+            sets_after_local,
+            "fallback tempo must not count as a score-declared tempo set"
+        );
+
+        // Room eval that DOES call setcpm(70) uses 70/60 and increments score_tempo_sets.
+        session.set_next_unset_tempo(UnsetTempo::Fixed(DEFAULT_CPS));
+        session
+            .reload_at_cancellable(
+                "setcpm(70)\n$: s(\"bd\")",
+                Language::Strudel,
+                2.0,
+                &cancelled,
+            )
+            .expect("room eval with setcpm");
+        let slow_cps = 70.0 / 60.0;
+        assert!((session.cps() - slow_cps).abs() < 1e-6);
+        assert_eq!(session.score_tempo_sets(), sets_after_local + 1);
+
+        // A refused Fixed reload leaves running tempo unchanged AND clears the one-shot intent.
+        session.set_next_unset_tempo(UnsetTempo::Fixed(DEFAULT_CPS));
+        assert!(
+            session
+                .reload_at_cancellable("$: s(", Language::Strudel, 3.0, &cancelled)
+                .is_err()
+        );
+        assert!((session.cps() - slow_cps).abs() < 1e-6);
+        // Next local eval (no Fixed intent) inherits the running slow_cps.
+        session
+            .reload_at_cancellable("$: s(\"hh\")", Language::Strudel, 4.0, &cancelled)
+            .expect("local eval after refused room eval");
+        assert!(
+            (session.cps() - slow_cps).abs() < 1e-6,
+            "cleared one-shot intent must not leak into next local eval"
+        );
     }
 }

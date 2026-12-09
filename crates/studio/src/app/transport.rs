@@ -1294,6 +1294,7 @@ mod tests {
                     rewind: false,
                     live_reinstall: false,
                     preview: false,
+                    tempo: rustel_runtime::UnsetTempo::Running,
                     live_numbers: None,
                 },
             );
@@ -1309,6 +1310,7 @@ mod tests {
                     rewind: false,
                     live_reinstall: false,
                     preview: false,
+                    tempo: rustel_runtime::UnsetTempo::Running,
                     live_numbers: None,
                 },
             );
