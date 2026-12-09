@@ -521,6 +521,7 @@ impl Room {
             .awareness
             .iter()
             .filter(|(client, _)| *client != local)
+            .take(MAX_PEERS)
             .filter_map(|(client, state)| {
                 let state: PeerState = serde_json::from_str(state.data.as_deref()?).ok()?;
                 let user = state.user.unwrap_or(PeerUser {
@@ -587,16 +588,60 @@ fn web_position(sticky: &StickyIndex, pane: &str) -> serde_json::Value {
     position
 }
 
-/// A name as the room may show it: one line with no control characters,
-/// at most 32 characters. It comes from someone else's client, and the
-/// terminal draws it.
+/// The most people of a room that Studio reads. A room's server can name
+/// any number, and each one costs a read on every change.
+const MAX_PEERS: usize = 64;
+
+/// The most cells a name from the room takes on screen.
+const NAME_CELLS: usize = 32;
+
+/// A name as the room may show it: one line of at most 32 cells, with no
+/// control character and no invisible format character, such as a
+/// direction override or a zero-width space. It comes from someone else's
+/// client, and the terminal draws it.
 pub(crate) fn shown_name(name: &str) -> String {
-    name.chars()
-        .filter(|character| !character.is_control())
-        .take(32)
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    let mut shown = String::new();
+    let mut cells = 0;
+    for character in name
+        .chars()
+        .filter(|&character| !character.is_control() && !is_format(character))
+    {
+        cells += unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
+        if cells > NAME_CELLS {
+            break;
+        }
+        shown.push(character);
+    }
+    shown.trim().to_owned()
+}
+
+/// Whether `character` is a Unicode format character (category Cf): it
+/// draws nothing, and can reorder or hide the text around it.
+fn is_format(character: char) -> bool {
+    matches!(
+        character,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 /// Flok numbers panes `"1".."N"`; any other id sorts after them by name.
@@ -643,6 +688,12 @@ fn byte_after(text: &str, from: usize, units: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_from_the_room_shows_no_hidden_text_and_fits_32_cells() {
+        assert_eq!(shown_name("ev\u{202e}il\u{200b} \u{1b}[2J"), "evil [2J");
+        assert_eq!(shown_name(&"名".repeat(40)), "名".repeat(16));
+    }
 
     fn join(name: &str) -> Room {
         Room::new(

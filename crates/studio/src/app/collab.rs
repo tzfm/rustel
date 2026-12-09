@@ -30,6 +30,14 @@ pub(super) const FROM_THE_ROOM: &str = "session";
 /// come first. One whose text never arrives does not play.
 const TEXT_WAIT: Duration = Duration::from_secs(1);
 
+/// The shortest time between two evaluations from the session that play
+/// here. One that comes sooner waits, and a newer one takes its place.
+const PLAY_GAP: Duration = Duration::from_millis(250);
+
+/// The largest evaluation from the session that plays here, in bytes. A
+/// score is far smaller.
+const MAX_HEARD_BYTES: usize = 256 * 1024;
+
 /// What a panic in the web editor sends: it stops the sound, and it is the
 /// one evaluation that plays with no text of its own in the session.
 const PANIC: &str = "silence";
@@ -55,6 +63,8 @@ pub(super) struct SharedScene {
     pushed: Option<Revision>,
     /// An evaluation from the session, waiting for its text: who, what, when.
     heard: Option<(String, String, Instant)>,
+    /// When an evaluation from the session last played here.
+    played: Option<Instant>,
     /// The caret the session was last told, in editor bytes.
     caret: Option<(usize, usize)>,
     /// Whether the session has already reached `Connected` once.
@@ -92,6 +102,7 @@ impl SharedScene {
             panel: Some(CollabPanel::default()),
             pushed: None,
             heard: None,
+            played: None,
             caret: None,
             was_connected,
             in_reconnecting,
@@ -1377,7 +1388,9 @@ impl App {
             }
             CollabEvent::Edits(edits) => self.apply_room_edits(id, edits),
             CollabEvent::Evaluated { user, body } => {
-                if let Some(shared) = self.collab_sessions.get_mut(&id) {
+                if body.len() <= MAX_HEARD_BYTES
+                    && let Some(shared) = self.collab_sessions.get_mut(&id)
+                {
                     let colour = shared.peer_colour(&user);
                     shared.push_activity(ActivityEntry {
                         stamp: current_hhmm(),
@@ -1536,9 +1549,16 @@ impl App {
             }
             return;
         }
+        if shared
+            .played
+            .is_some_and(|played| played.elapsed() < PLAY_GAP)
+        {
+            return;
+        }
         let Some((user, body, _)) = shared.heard.take() else {
             return;
         };
+        shared.played = Some(Instant::now());
         let revision = scene.editor.revision();
         let source: Arc<str> = if arrived {
             Arc::from(text)
@@ -2857,6 +2877,7 @@ mod tests {
             app.inflight.clear();
             app.pending_evaluation = None;
             let shared = app.collab_sessions.get_mut(&id).expect("shared");
+            shared.played = None;
             shared.heard = Some(("mallory".into(), body.into(), waited));
             app.play_heard_evaluation(id);
             !app.inflight.is_empty() || app.pending_evaluation.is_some()

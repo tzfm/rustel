@@ -30,6 +30,10 @@ const LAST_RETRY: Duration = Duration::from_millis(2500);
 /// A socket that has said nothing for this long is gone. Flok's servers
 /// ping every 30 s.
 const SILENT_LIMIT: Duration = Duration::from_secs(45);
+/// The largest message a server may send, in bytes. A whole document of a
+/// score fits many times over, and a server that sends more is cut off
+/// before the bytes reach the decoder.
+const MAX_MESSAGE: usize = 1024 * 1024;
 
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
@@ -345,8 +349,11 @@ fn open(url: &str) -> Result<Socket, String> {
             .map_err(|error| error.to_string())
     };
     timeouts(&stream, CONNECT_WAIT)?;
-    let (mut socket, _) =
-        tungstenite::client_tls(request, stream).map_err(|error| error.to_string())?;
+    let limits = tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let (mut socket, _) = tungstenite::client_tls_with_config(request, stream, Some(limits), None)
+        .map_err(|error| error.to_string())?;
     let tcp = match socket.get_mut() {
         MaybeTlsStream::Plain(tcp) => tcp,
         MaybeTlsStream::Rustls(tls) => &mut tls.sock,
