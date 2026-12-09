@@ -2400,15 +2400,15 @@ mod tests {
             .to_string();
         assert!(help.contains("--remote-control"));
         assert!(help.contains("--auth-token"));
-        assert!(help.contains("--room"));
+        assert!(help.contains("--join"));
 
         let with_room = Cli::try_parse_from([
             product::COMMAND_NAME,
             "studio",
-            "--room",
+            "--join",
             "https://flok.cc/s/my-jam",
         ])
-        .expect("studio --room parses")
+        .expect("studio --join parses")
         .command;
         assert!(matches!(
             with_room,

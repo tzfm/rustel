@@ -41,10 +41,10 @@ pub enum ParseTargetError {
 impl fmt::Display for ParseTargetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => write!(f, "enter a Flok room name or URL"),
+            Self::Empty => write!(f, "enter a Flok session name or link"),
             Self::InvalidRoom(room) => write!(
                 f,
-                "invalid Flok room name '{room}' (use letters, digits, '-' or '_')"
+                "invalid Flok session name '{room}' (use letters, digits, '-' or '_')"
             ),
             Self::InvalidUrl(err) => write!(f, "invalid Flok URL: {err}"),
             Self::UnsupportedScheme(scheme) => {
@@ -53,7 +53,10 @@ impl fmt::Display for ParseTargetError {
                     "unsupported URL scheme '{scheme}' (use https, http, wss, or ws)"
                 )
             }
-            Self::MissingRoom => write!(f, "Flok URL is missing a room name (expected /s/<room>)"),
+            Self::MissingRoom => write!(
+                f,
+                "Flok link is missing a session name (expected /s/<name>)"
+            ),
         }
     }
 }

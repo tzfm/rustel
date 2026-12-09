@@ -1614,12 +1614,22 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             )
             .enabled(!cx.on_prebake),
             MenuItem::separator(),
-            MenuItem::action(MenuAction::HostRoom, "Host a room", 'h', ""),
-            MenuItem::action(MenuAction::JoinFlok, "Join room…", 'i', ""),
-            MenuItem::action(MenuAction::OpenFlok, "Open room in browser", 'b', "")
-                .enabled(cx.in_flok_collab),
-            MenuItem::action(MenuAction::CopyFlokLink, "Copy room link", 'y', "")
-                .enabled(cx.in_flok_collab),
+            MenuItem::action(MenuAction::HostRoom, "Host a shared session", 'h', ""),
+            MenuItem::action(MenuAction::JoinFlok, "Join a shared session…", 'i', ""),
+            MenuItem::action(
+                MenuAction::OpenFlok,
+                "Open shared session in browser",
+                'b',
+                "",
+            )
+            .enabled(cx.in_flok_collab),
+            MenuItem::action(
+                MenuAction::CopyFlokLink,
+                "Copy shared session link",
+                'y',
+                "",
+            )
+            .enabled(cx.in_flok_collab),
             MenuItem::new(
                 MenuItemKind::Toggle {
                     id: MenuAction::WebStrudelCompat,

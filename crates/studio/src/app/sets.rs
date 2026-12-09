@@ -935,12 +935,14 @@ impl App {
                 picker
             }
             SetPrompt::JoinFlok => {
-                let mut picker = FilePicker::literal("join a room (its name or link)", "joins it");
-                picker.label = "room";
+                let mut picker =
+                    FilePicker::literal("join a shared session (its name or link)", "joins it");
+                picker.label = "session";
                 picker
             }
             SetPrompt::FlokName => {
-                let mut picker = FilePicker::literal("your name in the room", "joins the room");
+                let mut picker =
+                    FilePicker::literal("your name in the session", "joins the session");
                 picker.label = "name";
                 if let Some(name) = self.prefs.flok_name.as_deref() {
                     picker.offer(name);
@@ -955,7 +957,8 @@ impl App {
                 picker
             }
             SetPrompt::RoomServer => {
-                let mut picker = FilePicker::literal("room server", "makes new rooms there");
+                let mut picker =
+                    FilePicker::literal("session server", "makes new shared sessions there");
                 picker.label = "address";
                 picker.offer(&self.collab_server());
                 picker
@@ -1066,11 +1069,11 @@ impl App {
                 "rename the set - type the new name and press Enter · Esc back".into()
             }
             SetPrompt::JoinFlok => {
-                "join a room - type its name or the link someone sent · Enter goes on · Esc back"
+                "join a shared session - type its name or the link someone sent · Enter goes on · Esc back"
                     .into()
             }
             SetPrompt::FlokName => {
-                "your name in the room - others see it beside your caret · Enter joins · Esc back"
+                "your name in the session - others see it beside your caret · Enter joins · Esc back"
                     .into()
             }
             SetPrompt::SetsFolder => {
@@ -1080,7 +1083,7 @@ impl App {
                 "recordings folder - type a path, or Tab to browse and Enter on . · Esc back".into()
             }
             SetPrompt::RoomServer => {
-                "room server - type its address, or clear it for the platform's own · Esc back"
+                "session server - type its address, or clear it for the platform's own · Esc back"
                     .into()
             }
             SetPrompt::LocalSampleFolder => {

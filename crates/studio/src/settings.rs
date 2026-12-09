@@ -567,7 +567,7 @@ impl Row {
             | Self::FormatChainStyle
             | Self::FormatLaneSpacing
             | Self::FormatOnSave => "Formatting",
-            Self::RoomPlatform | Self::RoomServer => "Rooms",
+            Self::RoomPlatform | Self::RoomServer => "Shared sessions",
             Self::SetsFolder
             | Self::RecordingsFolder
             | Self::GlobalPrebake
@@ -651,8 +651,8 @@ impl Row {
             Self::VizEdgeTwo => "visuals 2 edge",
             Self::SetsFolder => "sets folder",
             Self::RecordingsFolder => "recordings folder",
-            Self::RoomPlatform => "room platform",
-            Self::RoomServer => "room server",
+            Self::RoomPlatform => "session platform",
+            Self::RoomServer => "session server",
             Self::GlobalPrebake => "global prebake",
             Self::LocalPrebake => "local prebake",
             Self::TrimRecordings => "trim recordings",
@@ -748,9 +748,9 @@ impl Row {
             Self::VizEdgeTwo => "where the second visuals dock sits",
             Self::SetsFolder => "where new sets are made · Enter chooses one",
             Self::RecordingsFolder => "where finished takes are saved · Enter chooses one",
-            Self::RoomPlatform => "the service shared rooms use · Enter picks another",
+            Self::RoomPlatform => "the service shared sessions use · Enter picks another",
             Self::RoomServer => {
-                "where new rooms are made · Enter changes it · empty is the platform's own"
+                "where new shared sessions are made · Enter changes it · empty is the platform's own"
             }
             Self::GlobalPrebake => "setup run before every set · Enter opens it",
             Self::LocalPrebake => "this set's own setup · Enter opens it",

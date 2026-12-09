@@ -77,7 +77,7 @@ impl App {
             (!text.is_empty() && text != platform.default_server()).then(|| text.to_owned());
         self.save_prefs_soon();
         self.close_set_prompt();
-        self.status = format!("new rooms are made on {}", self.collab_server());
+        self.status = format!("new shared sessions are made on {}", self.collab_server());
         self.dirty_frame = true;
     }
 
@@ -87,7 +87,7 @@ impl App {
         let platforms = crate::collab::PLATFORMS;
         if platforms.len() < 2 {
             self.status = format!(
-                "{} is the one room platform in this build",
+                "{} is the one shared session platform in this build",
                 self.collab_platform().name()
             );
             self.dirty_frame = true;
@@ -102,7 +102,7 @@ impl App {
         self.prefs.collab_platform = Some(next.id().to_owned());
         self.prefs.collab_server = None;
         self.save_prefs_soon();
-        self.status = format!("new rooms use {}", next.name());
+        self.status = format!("new shared sessions use {}", next.name());
         self.dirty_frame = true;
     }
 
@@ -268,7 +268,7 @@ impl App {
     pub(super) fn ask_flok_name(&mut self, raw: &str) -> Result<(), String> {
         let raw = raw.trim();
         if raw.is_empty() {
-            return Err("type a room name or link".into());
+            return Err("type a session name or link".into());
         }
         // Checked here, where the room can still be retyped.
         self.collab_platform().check(&self.collab_server(), raw)?;
@@ -336,7 +336,7 @@ impl App {
             if self.scenes.current().id == before {
                 session.leave();
                 return Err(format!(
-                    "could not open a scene for the room: {}",
+                    "could not open a scene for the shared session: {}",
                     self.status
                 ));
             }
@@ -385,7 +385,7 @@ impl App {
             .get(&id)
             .map_or("the", |shared| shared.session.platform().name());
         self.status = format!(
-            "{} again closes this tab and leaves the {platform} room · the others keep playing",
+            "{} again closes this tab and leaves the {platform} session · the others keep playing",
             self.keybinds.hint(BindAction::CloseScene)
         );
         self.dirty_frame = true;
@@ -474,7 +474,7 @@ impl App {
     pub(super) fn call_off_leave(&mut self, asked: SceneId) {
         let still_open = self.scenes.get(asked).is_some();
         if self.leave_armed.is_none() && still_open && self.collab_sessions.contains_key(&asked) {
-            self.status = "still in the room".into();
+            self.status = "still in the shared session".into();
             self.dirty_frame = true;
         }
     }
@@ -620,7 +620,7 @@ impl App {
             self.log.push(
                 LogLevel::Warn,
                 "session",
-                "an edit from the room did not fit here - took the room's whole text",
+                "an edit from the session did not fit here - took the session's whole text",
             );
             self.take_room_text(id, &text);
             return;
@@ -660,7 +660,7 @@ impl App {
             self.log.push(
                 LogLevel::Error,
                 "session",
-                format!("the room's text did not load: {error}"),
+                format!("the session's text did not load: {error}"),
             );
             return;
         }
@@ -898,7 +898,7 @@ mod tests {
         press(&mut app, KeyCode::Char('w'), true);
         assert!(app.scenes.get(id).is_some(), "the first close only asks");
         assert!(
-            app.status.contains("leaves the Flok room"),
+            app.status.contains("leaves the Flok session"),
             "{}",
             app.status
         );

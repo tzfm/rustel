@@ -1343,64 +1343,72 @@ Run this from the local console, not an SSH session. The compositor needs
 access to the seat and video device. Check the distribution's seat setup if it
 cannot start. Keep the plain console available when testing a new setup.
 
-## Rooms
+## Shared sessions
 
-A room is a score that several people edit and play together, each on
-their own computer. Rooms run on [Flok](https://flok.cc), a live-coding
-editor people share in the browser. Studio joins a room as one more person,
-so nobody needs the Flok page open, and anyone can still join from it.
+A shared session is a score that several people edit and play together,
+each on their own computer. Shared sessions run on [Flok](https://flok.cc),
+a live-coding editor people share in the browser. Studio joins a session as
+one more person, so nobody needs the Flok page open, and anyone can still
+join from it.
 
-To start a room of your own, pick Scene ▸ Host a room. Studio makes a new
-room, asks for your name, joins it and copies its link, such as
-`https://flok.cc/s/rustel-3f9a1c2b`. Send that link to the others.
+To start a session of your own, pick Scene ▸ Host a shared session. Studio
+makes a new session, asks for your name, joins it and copies its link, such
+as `https://flok.cc/s/rustel-3f9a1c2b`. Send that link to the others.
 
-To join someone's room, pick Scene ▸ Join room… and type the room's name or
-paste its link, or start Studio with it:
+To join someone's session, pick Scene ▸ Join a shared session… and type the
+session's name or paste its link, or start Studio with it:
 
 ```sh
-rustel studio --room https://flok.cc/s/my-jam
+rustel studio --join https://flok.cc/s/my-jam
 ```
 
 Studio asks for your name, which the others see beside your caret. It keeps
 the name and offers it the next time: press Enter to use it, or type
 another one.
 
-The room opens in a new scene, on the room's first Strudel pane. A room
-with no Strudel pane gets one. To join another pane, add its number, as in
-`my-jam#doc=2`.
+The session opens in a new scene, on the session's first Strudel pane. A
+session with no Strudel pane gets one. To join another pane, add its
+number, as in `my-jam#doc=2`.
 
-In the room:
+In the session:
 
 - What the others type appears where they type it, and your typing reaches
   them as you type.
-- Each person's caret shows in their colour, with their name just below it.
-  Their selection shows in a light tint of the same colour. Your own name
-  shows below your caret, as on the Flok page.
+- Each person's caret shows in their colour, with their name below it. When
+  the line below holds code, the name goes after the end of the caret's
+  line instead, so it never covers code. Their selection shows in a light
+  tint of the same colour. Your own name shows beside your caret, as on the
+  Flok page.
 - Undo and redo take back only your own edits.
-- Ctrl+S plays the room's score for everyone in it, as Ctrl+Enter does on
-  the Flok page. When someone else plays it, Studio plays it too.
+- Ctrl+S plays the session's score for everyone in it, as Ctrl+Enter does
+  on the Flok page. When someone else plays it, Studio plays it too.
 - The others may run Strudel in the browser, so the scene refuses a score
   that calls something only rustel has, such as a plugin. Scene ▸
   Web-Strudel compat turns the same check on for any Strudel scene.
 
-The set panel shows the room of the selected score: the platform, the
-link, and everyone in it with their colour. Scene ▸ Copy room link copies
-the link, and Scene ▸ Open room in browser opens the room's page.
+The set panel shows the session of the selected score: the platform, the
+link, and everyone in it with their colour. Scene ▸ Copy shared session link
+copies the link, and Scene ▸ Open shared session in browser opens the
+session's page.
 
-Closing the scene's tab leaves the room. Since the others notice, the first
-Ctrl+W asks and the second leaves. The scene keeps its text.
+Closing the scene's tab leaves the session. Since the others notice, the
+first Ctrl+W asks and the second leaves. The scene keeps its text.
 
-Settings ▸ Rooms picks where new rooms are made. Room server is
-`https://flok.cc` by default. Set it to a Flok server of your own to keep
-rooms off the public one, or if flok.cc goes away. Room platform lists the
-services this build can use. Flok is the one there is today.
+Settings ▸ Shared sessions picks where new sessions are made. Session
+server is `https://flok.cc` by default. Set it to a Flok server of your own
+to keep sessions off the public one, or if flok.cc goes away. Session
+platform lists the services this build can use. Flok is the one there is
+today.
+
+A shared session is not a session tape. The tapes under `sessions` in the
+set panel record what you played, and stay on your computer.
 
 Limits:
 
-- A scene joins one pane. Studio does not play the room's other panes.
+- A scene joins one pane. Studio does not play the session's other panes.
 - Stop stops Studio only. A panic on the Flok page sends `silence`, which
   Studio plays like any other update.
-- Everyone in the room sees your name and your text, and so does the
+- Everyone in the session sees your name and your text, and so does the
   server.
 
 ## Remote control
