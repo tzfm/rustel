@@ -229,6 +229,10 @@ impl App {
                 self.rebuild_slider_spans();
                 self.persist_manifest();
                 self.refresh_set_panel(None);
+                // A new scene is there to be written, so the keyboard goes
+                // to it, not to a panel that held it before.
+                self.focus = Focus::Editor;
+                self.settle_focus();
                 self.status = format!(
                     "scene {} - {} ({}, written beside the set); {} names it",
                     index + 1,
@@ -703,6 +707,21 @@ mod tests {
             app.set_scene_language(Language::Strudel);
             app.new_scene(false);
             assert_eq!(app.scenes.current().language(), Language::Strudel);
+        }
+
+        /// Ctrl+N over an open reference gives the keyboard to the new
+        /// scene, and the reference stays open.
+        #[test]
+        fn a_new_scene_takes_the_keyboard() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.toggle_reference_at_caret();
+            assert_eq!(app.focus, Focus::Panel(PanelKind::Reference));
+
+            crate::app::tests::support::press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+            crate::app::tests::support::type_text(&mut app, "xy");
+            assert_eq!(app.editor().source(), "xy");
+            assert!(app.reference_panel.is_some());
         }
 
         /// A rename moves the scene file and saves its new path in the manifest.
