@@ -1811,6 +1811,30 @@ pub(super) fn ellipsize(text: &str, max_width: u16) -> String {
     kept
 }
 
+/// Shortens `text` to `max_width` cells from the front: the ellipsis takes
+/// the first cell and the end of the text stays. A path keeps its file
+/// name this way. Cuts on display width, like [`ellipsize`].
+pub(super) fn ellipsize_front(text: &str, max_width: u16) -> String {
+    if UnicodeWidthStr::width(text) <= usize::from(max_width) {
+        return text.to_owned();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    let budget = usize::from(max_width) - 1;
+    let mut start = text.len();
+    let mut width = 0usize;
+    for (at, ch) in text.char_indices().rev() {
+        let glyph_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if width + glyph_width > budget {
+            break;
+        }
+        start = at;
+        width += glyph_width;
+    }
+    format!("…{}", &text[start..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::layout::PANE_MIN_WIDTH_BESIDE_REFERENCE;
@@ -3637,5 +3661,13 @@ mod tests {
                 cell.modifier
             );
         }
+    }
+
+    /// A path keeps its end, and a wide character counts two cells.
+    #[test]
+    fn a_front_ellipsis_keeps_the_end_in_cells() {
+        assert_eq!(ellipsize_front("~/sets/first.wav", 10), "…first.wav");
+        assert_eq!(ellipsize_front("曲/first.wav", 11), "…/first.wav");
+        assert_eq!(ellipsize_front("first.wav", 9), "first.wav");
     }
 }

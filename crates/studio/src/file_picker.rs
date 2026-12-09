@@ -871,17 +871,11 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
         let width = usize::from(list.width);
         let heading = match &self.picker.browser {
             Some(browser) => {
-                let shown = browser.dir.display().to_string();
                 // The end of a long path is the part that says where.
-                let excess = shown
-                    .chars()
-                    .count()
-                    .saturating_sub(width.saturating_sub(2));
-                if excess > 0 {
-                    format!("…{}", shown.chars().skip(excess + 1).collect::<String>())
-                } else {
-                    shown
-                }
+                super::view::ellipsize_front(
+                    &browser.dir.display().to_string(),
+                    list.width.saturating_sub(2),
+                )
             }
             None if !self.picker.browsable && self.picker.path.contains(['\n', '\r']) => {
                 format!(

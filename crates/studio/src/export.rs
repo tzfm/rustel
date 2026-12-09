@@ -216,25 +216,6 @@ fn radio(on: bool, text: &str) -> String {
     format!("{} {text}", if on { "●" } else { "○" })
 }
 
-/// The last `room` columns of `text`, with an ellipsis where the front
-/// went: on a path the name is the part being typed.
-fn tail(text: &str, room: usize) -> String {
-    if UnicodeWidthStr::width(text) <= room {
-        return text.to_owned();
-    }
-    let mut kept = String::new();
-    let mut width = 0;
-    for character in text.chars().rev() {
-        let next = width + UnicodeWidthStr::width(character.encode_utf8(&mut [0; 4]) as &str);
-        if next + 1 > room {
-            break;
-        }
-        width = next;
-        kept.insert(0, character);
-    }
-    format!("…{kept}")
-}
-
 /// The open sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportSheet {
@@ -1436,12 +1417,11 @@ impl Widget for ExportSheetView<'_> {
         if typing {
             path.push_str(super::terminal::symbol("▏"));
         }
-        let room = usize::from(layout.target.width);
         buffer.set_stringn(
             layout.target.x,
             layout.target.y,
-            tail(&path, room),
-            room,
+            super::view::ellipsize_front(&path, layout.target.width),
+            usize::from(layout.target.width),
             value_style(editing),
         );
         let hint = if self.vim {

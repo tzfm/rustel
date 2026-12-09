@@ -91,15 +91,7 @@ fn token_label(token: &str, revealed: bool, width: usize) -> String {
     if !revealed {
         return "••••••••".into();
     }
-    let mut chars = token.chars();
-    let visible: String = chars.by_ref().take(width).collect();
-    if chars.next().is_none() {
-        visible
-    } else {
-        let mut clipped: String = token.chars().take(width.saturating_sub(1)).collect();
-        clipped.push('…');
-        clipped
-    }
+    view::ellipsize(token, u16::try_from(width).unwrap_or(u16::MAX))
 }
 
 impl Widget for RemotePanelView<'_> {

@@ -252,13 +252,7 @@ impl Widget for SettingsSheetView<'_> {
             // The value column is a column: a long value is trimmed to it,
             // never allowed to shove the explanation off its x and overlap
             // the copy drawn there.
-            let value: String = if value.chars().count() > 22 {
-                let mut cut: String = value.chars().take(21).collect();
-                cut.push('…');
-                cut
-            } else {
-                value
-            };
+            let value = super::super::view::ellipsize(&value, 22);
             let line = format!(
                 "{marker}{:<label_width$} {:<22} {}",
                 row.label(),
@@ -1151,13 +1145,7 @@ fn render_sources(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer:
                     "  ".to_owned()
                 };
                 let value = source_control_value(view, row);
-                let value: String = if value.chars().count() > 22 {
-                    let mut cut: String = value.chars().take(21).collect();
-                    cut.push('…');
-                    cut
-                } else {
-                    value
-                };
+                let value = super::super::view::ellipsize(&value, 22);
                 let explain = source_control_explain(view, row);
                 buffer.set_stringn(rows.x, y, "│", 1, border);
                 buffer.set_stringn(rows.right() - 1, y, "│", 1, border);
