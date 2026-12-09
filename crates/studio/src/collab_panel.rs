@@ -152,10 +152,7 @@ pub fn parts(area: Rect, data: &CollabPanelData<'_>) -> Option<CollabParts> {
     let bottom = body.bottom();
     let width = usize::from(body.width);
 
-    // 1. Session details: platform/status, dialect/details, wrapped link.
-    if y < bottom {
-        y += 1; // platform + status
-    }
+    // 1. Session details: dialect/details, wrapped link (platform + status sit on the title row).
     if y < bottom {
         y += 1; // dialect + extra details
     }
@@ -299,19 +296,26 @@ impl Widget for CollabPanelView<'_> {
             buffer.set_stringn(p.rule.x, y, "│", 1, rule_style);
         }
 
-        // Title + clickable close control.
-        let title_style = if self.focused {
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.muted)
+        // Title row: platform + connection status + clickable close control.
+        let (dot_color, status_text) = match self.data.status {
+            CollabStatus::Connected => (theme.ok, "connected"),
+            CollabStatus::Connecting => (theme.warn, "connecting…"),
+            CollabStatus::Reconnecting(_) => (theme.warn, "reconnecting…"),
         };
+        buffer.set_stringn(p.title.x, p.title.y, "●", 1, Style::default().fg(dot_color));
+        let title_style = Style::default()
+            .fg(if self.focused {
+                theme.accent
+            } else {
+                theme.foreground
+            })
+            .add_modifier(Modifier::BOLD);
+        let header = format!(" {} · {status_text}", self.data.platform);
         buffer.set_stringn(
-            p.title.x,
+            p.title.x + 1,
             p.title.y,
-            "collab",
-            usize::from(p.title.width.saturating_sub(2)),
+            &header,
+            usize::from(p.title.width.saturating_sub(3)),
             title_style,
         );
         buffer.set_stringn(
@@ -330,28 +334,7 @@ impl Widget for CollabPanelView<'_> {
 
         let mut y = body.y;
 
-        // 1. Platform + connection status.
-        if y < bottom {
-            let (dot_color, status_text) = match self.data.status {
-                CollabStatus::Connected => (theme.ok, "connected"),
-                CollabStatus::Connecting => (theme.warn, "connecting…"),
-                CollabStatus::Reconnecting(_) => (theme.warn, "reconnecting…"),
-            };
-            buffer.set_stringn(body.x, y, "●", 1, Style::default().fg(dot_color));
-            let header = format!(" {} · {status_text}", self.data.platform);
-            buffer.set_stringn(
-                body.x + 1,
-                y,
-                &header,
-                width.saturating_sub(1),
-                Style::default()
-                    .fg(theme.foreground)
-                    .add_modifier(Modifier::BOLD),
-            );
-            y += 1;
-        }
-
-        // Dialect subset + extra platform details.
+        // 1. Dialect subset + extra platform details.
         if y < bottom {
             let mut meta = vec![format!("dialect: {}", self.data.dialect.label())];
             for (key, value) in &self.data.details {
@@ -843,16 +826,17 @@ mod tests {
             area,
         }
         .render(area, &mut buf);
+        let p = parts(area, &data).expect("parts");
         let text = buffer_text(&buf);
         let compact: String = text
             .lines()
-            .skip(3)
-            .take(2)
+            .skip(usize::from(p.link.y))
+            .take(usize::from(p.link.height))
             .map(|line| line.trim_start_matches('│').trim())
             .collect();
         assert_eq!(compact, "https://flok.cc/s/rustel-a101489a");
         // Rightmost column inside the panel stays clear of the URL text.
-        for y in 3..=4 {
+        for y in p.link.y..p.link.bottom() {
             assert_eq!(buf.cell((area.right() - 1, y)).unwrap().symbol(), " ");
         }
     }

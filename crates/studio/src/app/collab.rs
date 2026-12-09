@@ -503,24 +503,27 @@ impl App {
         self.dirty_frame = true;
     }
 
+    /// Centralized capability policy for `scene_id`.
+    pub(super) fn scene_capabilities(&self, scene_id: SceneId) -> crate::collab::SceneCapabilities {
+        match self.collab_sessions.get(&scene_id) {
+            Some(shared) => crate::collab::SceneCapabilities::for_room(shared.dialect),
+            None => crate::collab::SceneCapabilities::FULL,
+        }
+    }
+
+    /// Centralized capability policy for the active scene.
+    pub(super) fn current_scene_capabilities(&self) -> crate::collab::SceneCapabilities {
+        self.scene_capabilities(self.scenes.current().id)
+    }
+
     /// Whether the active scene is enforcing Web-Strudel compatibility.
     pub(super) fn is_current_web_strudel_compat(&self) -> bool {
-        let scene = self.scenes.current();
-        self.scene_is_web_strudel_compat(scene)
+        self.current_scene_capabilities().web_strudel_subset
     }
 
     /// Whether `scene` is enforcing Web-Strudel compatibility.
     pub(super) fn scene_is_web_strudel_compat(&self, scene: &super::super::scenes::Scene) -> bool {
-        if let Some(shared) = self.collab_sessions.get(&scene.id) {
-            shared.dialect.enforces_web_strudel()
-        } else {
-            scene.web_strudel_compat
-        }
-    }
-
-    /// Whether the active scene is in a shared session.
-    pub(super) fn is_current_flok_collab(&self) -> bool {
-        self.collab_sessions.contains_key(&self.scenes.current().id)
+        self.scene_capabilities(scene.id).web_strudel_subset
     }
 
     /// Whether the Session Details panel is visible right now: only outside zen,
@@ -1046,7 +1049,6 @@ impl App {
         dialect: CollabDialect,
     ) {
         if let Some(scene) = self.scenes.get_mut(scene_id) {
-            scene.web_strudel_compat = dialect.enforces_web_strudel();
             scene.editor.share_history(true);
         }
         let mut shared = SharedScene::new(session, dialect);
@@ -1089,7 +1091,6 @@ impl App {
             .map_or("shared", |shared| shared.session.platform().name());
         self.detach_collab_scene(id);
         if let Some(scene) = self.scenes.get_mut(id) {
-            scene.web_strudel_compat = false;
             scene.editor.share_history(false);
         }
         self.sync_reference_compat();
@@ -1847,7 +1848,7 @@ mod tests {
 
         // Switching to a non-collab scene hides the panel automatically.
         app.new_scene(false);
-        assert!(!app.is_current_flok_collab());
+        assert!(!app.current_scene_capabilities().in_room);
         assert!(!app.collab_panel_visible());
         let text_non_collab = paint_frame(&mut app, 130, 32);
         assert!(
@@ -1931,13 +1932,13 @@ mod tests {
             "clicking Leave session must open confirmation dialog first"
         );
         assert!(!left.get(), "must not disconnect before confirmation");
-        assert!(app.is_current_flok_collab());
+        assert!(app.current_scene_capabilities().in_room);
 
         // Esc cancels confirmation and keeps the session open.
         press(&mut app, KeyCode::Esc, false);
         assert!(app.set_prompt.is_none());
         assert!(!left.get());
-        assert!(app.is_current_flok_collab());
+        assert!(app.current_scene_capabilities().in_room);
 
         // Scene > Collab > Leave also asks for confirmation; Enter confirms and disconnects cleanly.
         app.dispatch_menu_action(crate::menu::MenuAction::LeaveCollab)
@@ -1948,7 +1949,7 @@ mod tests {
         ));
         press(&mut app, KeyCode::Enter, false);
         assert!(left.get(), "confirming Leave session must leave the room");
-        assert!(!app.is_current_flok_collab());
+        assert!(!app.current_scene_capabilities().in_room);
         assert!(!app.collab_panel_visible());
     }
 
@@ -2744,5 +2745,70 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[test]
+    fn strudel_subset_collab_blocks_eval_restart_and_rewind_on_play() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        replace_current_source(&mut app, r#"$: s("bd")"#);
+
+        // Local scene allows rewind on play and rewind update.
+        assert!(app.current_scene_capabilities().allow_eval_restart);
+        app.toggle_scene_rewind();
+        assert!(app.scenes.current().rewind);
+
+        // Joining a strudel-subset collab session disables both menu actions,
+        // refuses toggling rewind, and refuses explicit rewind updates.
+        let (_left, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
+        assert!(!app.current_scene_capabilities().allow_eval_restart);
+        let menus = app.menus();
+        let scene_menu = menus.iter().find(|m| m.title == "Scene").expect("Scene");
+        let transport_menu = menus
+            .iter()
+            .find(|m| m.title == "Transport")
+            .expect("Transport");
+        assert!(
+            !scene_menu
+                .items
+                .iter()
+                .find(|i| i.id() == Some(crate::menu::MenuAction::SceneRewind))
+                .expect("Rewind on play")
+                .enabled
+        );
+        assert!(
+            !transport_menu
+                .items
+                .iter()
+                .find(|i| i.id() == Some(crate::menu::MenuAction::RewindUpdate))
+                .expect("Rewind update")
+                .enabled
+        );
+
+        let inflight_before = app.inflight.len();
+        app.evaluate_with(crate::app::evaluation::LaunchRequest {
+            rewind: true,
+            ..Default::default()
+        })
+        .expect("evaluate_with");
+        assert_eq!(app.inflight.len(), inflight_before);
+        assert!(
+            app.status.contains("unavailable"),
+            "unexpected status: {}",
+            app.status
+        );
+
+        // Even with scene.rewind set from before joining, normal eval does not rewind.
+        app.evaluate_with(crate::app::evaluation::LaunchRequest::default())
+            .expect("normal eval");
+        assert!(
+            !app.pending_evaluation.as_ref().is_some_and(|p| p.rewind),
+            "strudel-subset collab eval must not inherit scene.rewind"
+        );
+
+        // Rustel-subset collab keeps eval restart enabled.
+        app.leave_current_collab_session();
+        let (_left_r, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Rustel, vec![]);
+        assert!(app.current_scene_capabilities().allow_eval_restart);
     }
 }

@@ -570,6 +570,11 @@ impl App {
     /// wants to be played - there is no second pad for the rewinding
     /// kind, and no setting that quietly changes what every key does.
     pub(super) fn toggle_scene_rewind(&mut self) {
+        if !self.current_scene_capabilities().allow_eval_restart {
+            self.status = "rewind on play is unavailable in strudel-subset collab sessions".into();
+            self.dirty_frame = true;
+            return;
+        }
         if self.scenes.current().is_replay() {
             self.status = "a replay is on its own clock - there is nothing to rewind".into();
             self.dirty_frame = true;
@@ -674,7 +679,7 @@ impl App {
                 pane: self.panes.iter().position(|shown| shown.scene == scene.id),
                 playing: playing_scene == Some(scene.id),
                 dirty: scene.dirty,
-                rewind: scene.rewind,
+                rewind: scene.rewind && self.scene_capabilities(scene.id).allow_eval_restart,
                 collab: self.collab_chip_for(scene.id),
                 web_compat: self.scene_is_web_strudel_compat(scene),
                 pad: scene.pad.map(Pad::label),

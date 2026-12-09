@@ -149,11 +149,6 @@ pub struct Scene {
     /// the answer and every way of playing it - a pad, ^S, a click -
     /// reads the same one.
     pub rewind: bool,
-    /// Enforce web-Strudel / Flok compatibility on this scene: lints out
-    /// Rustel-only extensions and dims + strikes them out in Reference &
-    /// Autocomplete. Automatically enabled while attached to a Flok session
-    /// and toggleable locally on any `.strudel` scene.
-    pub web_strudel_compat: bool,
 }
 
 impl Scene {
@@ -179,7 +174,6 @@ impl Scene {
             latest_save: None,
             pad: None,
             rewind: false,
-            web_strudel_compat: false,
         })
     }
 

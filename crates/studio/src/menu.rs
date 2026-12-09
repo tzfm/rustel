@@ -1337,6 +1337,8 @@ pub struct MenuContext<'a> {
     pub can_smart_action: bool,
     /// The scene on screen is played from its own cycle zero.
     pub scene_rewinds: bool,
+    /// Whether the active scene allows rewinding / restarting from cycle 0.
+    pub allow_eval_restart: bool,
     /// The language the scene on screen is written in.
     pub scene_language: Language,
     /// The scene on screen is attached to a live shared session.
@@ -1613,13 +1615,13 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             MenuItem::new(
                 MenuItemKind::Toggle {
                     id: MenuAction::SceneRewind,
-                    on: cx.scene_rewinds,
+                    on: cx.scene_rewinds && cx.allow_eval_restart,
                 },
                 "Rewind on play",
                 'y',
                 hint(BindAction::SceneRewind),
             )
-            .enabled(!cx.on_prebake),
+            .enabled(!cx.on_prebake && cx.allow_eval_restart),
             MenuItem::heading(&collab_heading),
             MenuItem::action(MenuAction::CreateCollab, "Create…", 'e', "")
                 .enabled(cx.has_collab_servers),
@@ -1729,7 +1731,8 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 "Rewind update",
                 'w',
                 hint(BindAction::RewindEvaluate),
-            ),
+            )
+            .enabled(cx.allow_eval_restart),
             MenuItem::action(MenuAction::Stop, "Stop", 's', with_alias(BindAction::Stop)),
             MenuItem::separator(),
             MenuItem::action(
@@ -2086,6 +2089,7 @@ mod tests {
             has_selection: true,
             can_smart_action: true,
             scene_rewinds: false,
+            allow_eval_restart: true,
             scene_language: Language::Strudel,
             in_collab_session: false,
             has_collab_servers: true,

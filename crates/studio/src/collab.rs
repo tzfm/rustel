@@ -40,6 +40,49 @@ impl CollabDialect {
     }
 }
 
+/// Centralized capability policy for a scene, derived from whether it is in a
+/// shared room and which dialect subset that room enforces.
+///
+/// One owner answers every room and dialect question across menus, evaluation,
+/// linting, and reference panels so rules cannot drift apart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SceneCapabilities {
+    /// The scene is attached to a live shared collaboration room.
+    pub in_room: bool,
+    /// Enforce strict web-Strudel / Flok dialect compatibility.
+    pub web_strudel_subset: bool,
+    /// Allow rewinding / restarting from cycle 0 (`Rewind update`, `Rewind on play`).
+    pub allow_eval_restart: bool,
+    /// Allow auto-evaluate on typing pause.
+    pub allow_auto_evaluate: bool,
+    /// Isolate tempo to the score's own declaration (or default 0.5 cps) instead
+    /// of inheriting the running engine tempo from another scene.
+    pub isolate_tempo: bool,
+}
+
+impl SceneCapabilities {
+    /// Normal local scene: full Rustel features, inherits running tempo.
+    pub const FULL: Self = Self {
+        in_room: false,
+        web_strudel_subset: false,
+        allow_eval_restart: true,
+        allow_auto_evaluate: true,
+        isolate_tempo: false,
+    };
+
+    /// Shared collaboration scene with the given dialect subset.
+    pub const fn for_room(dialect: CollabDialect) -> Self {
+        let web_strudel = dialect.enforces_web_strudel();
+        Self {
+            in_room: true,
+            web_strudel_subset: web_strudel,
+            allow_eval_restart: !web_strudel,
+            allow_auto_evaluate: false,
+            isolate_tempo: true,
+        }
+    }
+}
+
 /// One replacement in editor bytes. Edits come in order: each one's offset
 /// is in the text left by the edit before it.
 #[derive(Clone, Debug, Eq, PartialEq)]

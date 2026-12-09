@@ -622,15 +622,8 @@ impl App {
             }
             next
         };
-        let mut next = next;
-        let web_compat = self.is_current_web_strudel_compat();
-        if let Some(panel) = next.as_mut()
-            && panel.web_strudel_compat != web_compat
-        {
-            panel.web_strudel_compat = web_compat;
-            panel.refresh(&self.reference);
-        }
         self.reference_panel = next;
+        self.sync_reference_compat();
         // A panel that opens can preview chords and scales, and those play
         // on the piano bank, which decodes on first use: asking at the
         // open gives the decode a browse's worth of head start, so the
