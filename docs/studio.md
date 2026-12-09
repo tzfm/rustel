@@ -1381,22 +1381,24 @@ In the session:
   Flok page.
 - Undo and redo take back only your own edits.
 - Ctrl+S plays the session's score for everyone in it, as Ctrl+Enter does
-  on the Flok page. When someone else plays it, Studio plays it too. Auto
-  evaluate stays off in shared sessions so half-typed edits never broadcast.
+  on the Flok page. When someone else plays it, Studio plays it too, if
+  the text they played is in the session's text or is a panic's `silence`.
+  Auto evaluate stays off in shared sessions so half-typed edits never
+  broadcast.
 - Each configured server defines its own dialect subset (`strudel` or
   `rustel`). Servers using the `strudel` subset (including the default Flok
   entry) refuse Rustel-only calls, disable Rewind update and Rewind on play,
   and dim Rustel-only entries in the reference and suggestions so the score
   stays playable in the browser.
 - Tempo in a shared session comes from the session's own score text. If the
-  score calls `setcps`, `setcpm`, or `setbpm`, that tempo plays and publishes
-  to Ableton Link as usual. If the score sets no tempo, Studio plays it at
-  0.5 cps (120 bpm) instead of carrying over a faster or slower tempo from a
-  local scene, and that fallback does not push a tempo change to Link. Local
-  scenes outside a room continue to inherit the running tempo when you switch
-  between them. MIDI clock input and Ableton Link still own the tempo when
-  enabled. Flok has no shared network clock, so each participant's scheduler
-  runs locally.
+  score calls `setcps`, `setcpm`, or `setbpm`, that tempo plays. If the score
+  sets no tempo, Studio plays it at 0.5 cps (120 bpm) instead of carrying
+  over a faster or slower tempo from a local scene. Either way the tempo
+  stays on your computer: it pushes no tempo change to Ableton Link. Local
+  scenes outside a session keep the running tempo when you switch between
+  them. MIDI clock input and Ableton Link still own the tempo when enabled.
+  Flok has no shared network clock, so each participant's scheduler runs
+  locally.
 - Samples and helpers in a shared session must be portable across machines.
   Built-in defaults, General MIDI soundfonts, synths, and remote `samples(...)`
   declared in the score itself pass. Local `samples('local:...')` specs, files
@@ -1407,6 +1409,23 @@ In the session:
   emits a note rather than a refusal because peers still hear the default.
   Bank aliases renamed in Settings apply locally only. Remote `samples(...)`
   in a shared session still go through the normal permission prompt.
+
+Anyone in a session can write its text, so Studio gives that text less
+reach than your own scores. A session's score makes sound on your computer
+and nothing else, in both subsets:
+
+- It plays synths, built-in samples, soundfonts, and the samples its own
+  `samples(...)` calls load.
+- It loads no Csound orchestra, SuperCollider code, VST plugin, or script
+  import.
+- It sends nothing over MIDI, OSC, MQTT, or a serial port, and opens no
+  visuals window.
+- It changes no theme, and its tempo moves no Ableton Link tempo.
+
+A call it cannot make, such as `loadCsound`, refuses with a message that
+says why, and the score before it keeps playing. An export of a session's scene has the
+same limits. When you leave the session, the scene keeps its text, and
+that text then plays with your own permissions. Read it before you play it.
 
 Joining a session automatically opens the Collab panel beside the score.
 The title row shows the platform and connection status beside the close
