@@ -8,12 +8,7 @@ impl Widget for SettingsSheetView<'_> {
             return;
         };
         let theme = self.theme;
-        super::super::view::clear_overlay(
-            buffer,
-            panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        draw_border(buffer, panel, theme);
+        super::super::view::draw_sheet(buffer, panel, theme);
         let tab_style = |page| {
             if self.sheet.page == page {
                 Style::default()

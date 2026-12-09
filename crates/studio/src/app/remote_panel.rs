@@ -3,7 +3,7 @@
 use super::remote_edit::{RemoteEdit, RemoteField};
 use super::*;
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, BorderType, Widget};
+use ratatui::widgets::Widget;
 
 #[derive(Clone, Copy, Debug)]
 struct PanelGeometry {
@@ -109,28 +109,16 @@ impl Widget for RemotePanelView<'_> {
         };
         let area = geometry.area;
         let theme = self.theme;
-        crate::graphics::cover_images(area);
-        view::clear_overlay(
+        view::draw_sheet(buffer, area, theme);
+        view::draw_sheet_title(
             buffer,
             area,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme.rule).bg(theme.overlay))
-            .render(area, buffer);
-        buffer.set_stringn(
-            area.x + 2,
-            area.y,
             if geometry.compact {
-                " remote "
+                "remote"
             } else {
-                " remote control "
+                "remote control"
             },
-            usize::from(area.width.saturating_sub(4)),
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
+            theme,
         );
         let inner_x = area.x + 2;
         let inner_width = usize::from(area.width.saturating_sub(4));

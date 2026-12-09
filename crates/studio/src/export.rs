@@ -23,7 +23,6 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthStr;
 
-use super::devices::draw_border;
 use super::prebake::{self, PrebakeScope};
 use super::theme::Theme;
 use rustel_runtime::samples::{GlobalSource, SampleLibrary, ScoreSampleAccess};
@@ -1213,21 +1212,12 @@ impl Widget for ExportSheetView<'_> {
         let panel = layout.panel;
         let theme = self.theme;
         let sheet = self.sheet;
-        super::view::clear_overlay(
+        super::view::draw_sheet(buffer, panel, theme);
+        super::view::draw_sheet_title(
             buffer,
             panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        draw_border(buffer, panel, theme);
-        let title = format!(" export - {} ", sheet.scene_name);
-        buffer.set_stringn(
-            panel.x + 2,
-            panel.y,
-            &title,
-            usize::from(panel.width.saturating_sub(4)),
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
+            &format!("export - {}", sheet.scene_name),
+            theme,
         );
         let x = panel.x + 2;
         let width = usize::from(panel.width.saturating_sub(4));

@@ -1720,6 +1720,71 @@ pub(crate) fn clear_surface(buffer: &mut Buffer, area: Rect, style: Style) {
     buffer.set_style(area, style);
 }
 
+/// Opens a sheet over the frame: `area` becomes the `overlay` surface over
+/// text and images, inside a rounded border in `rule`.
+pub(crate) fn draw_sheet(buffer: &mut Buffer, area: Rect, theme: &Theme) {
+    clear_overlay(
+        buffer,
+        area,
+        Style::default().bg(theme.overlay).fg(theme.foreground),
+    );
+    draw_border(
+        buffer,
+        area,
+        Style::default().fg(theme.rule).bg(theme.overlay),
+    );
+}
+
+/// Writes a sheet's title into its top border, two cells in, with a space
+/// each side, in bold `accent`. The title stops at the room inside the
+/// corners.
+pub(crate) fn draw_sheet_title(buffer: &mut Buffer, area: Rect, title: &str, theme: &Theme) {
+    let style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD);
+    let end = area.right().saturating_sub(2);
+    let mut x = area.x.saturating_add(2);
+    for part in [" ", title, " "] {
+        x = buffer
+            .set_stringn(x, area.y, part, usize::from(end.saturating_sub(x)), style)
+            .0;
+    }
+}
+
+/// A rounded border along the edges of `area`, in `style`. The cells inside
+/// stay as they are.
+pub(crate) fn draw_border(buffer: &mut Buffer, area: Rect, style: Style) {
+    if area.width < 2 || area.height < 2 {
+        return;
+    }
+    let right = area.right() - 1;
+    let bottom = area.bottom() - 1;
+    for x in area.x..area.right() {
+        for y in [area.y, bottom] {
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.set_symbol("─").set_style(style);
+            }
+        }
+    }
+    for y in area.y..area.bottom() {
+        for x in [area.x, right] {
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.set_symbol("│").set_style(style);
+            }
+        }
+    }
+    for (x, y, symbol) in [
+        (area.x, area.y, "╭"),
+        (right, area.y, "╮"),
+        (area.x, bottom, "╰"),
+        (right, bottom, "╯"),
+    ] {
+        if let Some(cell) = buffer.cell_mut((x, y)) {
+            cell.set_symbol(symbol).set_style(style);
+        }
+    }
+}
+
 /// Shortens `text` to `max_width` cells, ending with a single-cell ellipsis
 /// when it does not already fit. Cuts on display width, never on byte or
 /// char count, so a wide character is never split in two; a string that

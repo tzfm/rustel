@@ -812,22 +812,8 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
             return;
         };
         let theme = self.theme;
-        super::view::clear_overlay(
-            buffer,
-            panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        super::devices::draw_border(buffer, panel, theme);
-        let bold = Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD);
-        buffer.set_stringn(
-            panel.x + 2,
-            panel.y,
-            format!(" {} ", self.picker.title),
-            usize::from(panel.width.saturating_sub(4)),
-            bold,
-        );
+        super::view::draw_sheet(buffer, panel, theme);
+        super::view::draw_sheet_title(buffer, panel, &self.picker.title, theme);
         // The field: lit while it has the keys, its text drawn as a
         // selection while it is only offered.
         let label = self.picker.label;

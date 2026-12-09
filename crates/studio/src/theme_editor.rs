@@ -1004,12 +1004,7 @@ impl ThemeEditorView<'_> {
             }
             return;
         };
-        super::view::clear_overlay(
-            buffer,
-            area,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        super::devices::draw_border(buffer, area, theme);
+        super::view::draw_sheet(buffer, area, theme);
         let tab_style = |active: bool| {
             if active {
                 Style::default()
@@ -1124,25 +1119,12 @@ fn render_picker(editor: &ThemeEditor, area: Rect, buffer: &mut Buffer, theme: &
         return;
     };
     let sheet = picker_sheet(area);
-    super::view::clear_overlay(
-        buffer,
-        sheet,
-        Style::default().bg(theme.surface).fg(theme.foreground),
-    );
-    super::devices::draw_border(buffer, sheet, theme);
+    super::view::draw_sheet(buffer, sheet, theme);
     let label = COLORS
         .get(picker.field)
         .map(|field| field.label)
         .unwrap_or("colour");
-    buffer.set_stringn(
-        sheet.x + 2,
-        sheet.y,
-        format!(" {label} "),
-        usize::from(sheet.width.saturating_sub(4)),
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD),
-    );
+    super::view::draw_sheet_title(buffer, sheet, label, theme);
     for row in 0..PICKER_ROWS {
         for column in 0..PICKER_COLUMNS {
             let x = sheet.x + 2 + (column * 2) as u16;
@@ -1185,26 +1167,13 @@ fn render_save_sheet(editor: &ThemeEditor, area: Rect, buffer: &mut Buffer, them
         width,
         6,
     );
-    super::view::clear_overlay(
-        buffer,
-        sheet,
-        Style::default().bg(theme.surface).fg(theme.foreground),
-    );
-    super::devices::draw_border(buffer, sheet, theme);
+    super::view::draw_sheet(buffer, sheet, theme);
     let title = if saving.closing {
-        " unsaved changes "
+        "unsaved changes"
     } else {
-        " save theme "
+        "save theme"
     };
-    buffer.set_stringn(
-        sheet.x + 2,
-        sheet.y,
-        title,
-        title.len(),
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD),
-    );
+    super::view::draw_sheet_title(buffer, sheet, title, theme);
     buffer.set_stringn(
         sheet.x + 2,
         sheet.y + 1,

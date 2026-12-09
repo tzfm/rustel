@@ -894,12 +894,7 @@ impl ratatui::widgets::Widget for SetPanelView<'_> {
                     let Some((sheet, list)) = self.panel.sheet_geometry(area) else {
                         return;
                     };
-                    super::view::clear_surface(
-                        buffer,
-                        sheet,
-                        Style::default().bg(theme.overlay).fg(theme.foreground),
-                    );
-                    super::devices::draw_border(buffer, sheet, theme);
+                    super::view::draw_sheet(buffer, sheet, theme);
                     let title = Rect::new(sheet.x + 2, sheet.y, sheet.width.saturating_sub(4), 1);
                     let details = Rect::new(
                         list.x,

@@ -2055,21 +2055,8 @@ impl ratatui::widgets::Widget for ThemePickerView<'_> {
             return;
         };
         let theme = self.theme;
-        super::view::clear_overlay(
-            buffer,
-            panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        super::devices::draw_border(buffer, panel, theme);
-        buffer.set_stringn(
-            panel.x + 2,
-            panel.y,
-            " theme ",
-            usize::from(panel.width.saturating_sub(4)),
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        );
+        super::view::draw_sheet(buffer, panel, theme);
+        super::view::draw_sheet_title(buffer, panel, "theme", theme);
         let match_count = self.picker.match_count();
         let position = if match_count == 0 {
             " 0/0 ".to_owned()

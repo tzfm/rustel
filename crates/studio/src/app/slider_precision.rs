@@ -1,7 +1,7 @@
 //! An expanded absolute fader and exact entry share the inline control's value.
 use super::*;
 use ratatui::style::Style;
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 
 #[derive(Clone, Debug)]
 pub(super) struct PrecisionSlider {
@@ -102,15 +102,8 @@ impl PrecisionView {
         cursor_visible: bool,
     ) {
         let area = geometry(frame.area());
-        super::super::graphics::cover_images(area);
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Slider ")
-                .style(Style::default().bg(theme.overlay).fg(theme.foreground)),
-            area,
-        );
+        view::draw_sheet(frame.buffer_mut(), area, theme);
+        view::draw_sheet_title(frame.buffer_mut(), area, "Slider", theme);
         let Some((rail, y)) = track(area) else { return };
         let mut line = |row: u16, text: String, colour| {
             frame.render_widget(

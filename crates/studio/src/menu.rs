@@ -1190,7 +1190,11 @@ pub fn render_dropdowns(
             *rect,
             Style::default().bg(theme.surface).fg(theme.foreground),
         );
-        draw_border(buffer, *rect, theme);
+        super::view::draw_border(
+            buffer,
+            *rect,
+            Style::default().fg(theme.muted).bg(theme.surface),
+        );
         let shown = visible_rows(*rect);
         let scroll = state.scroll_at(depth);
         let inner = rect.width.saturating_sub(2);
@@ -1285,28 +1289,6 @@ pub fn render_dropdowns(
                 Style::default().fg(theme.muted),
             );
         }
-    }
-}
-
-fn draw_border(buffer: &mut Buffer, rect: Rect, theme: &Theme) {
-    if rect.width < 2 || rect.height < 2 {
-        return;
-    }
-    let style = Style::default().fg(theme.muted).bg(theme.surface);
-    let inner = usize::from(rect.width.saturating_sub(2));
-    let top = format!("\u{256d}{}\u{256e}", "\u{2500}".repeat(inner));
-    let bottom = format!("\u{2570}{}\u{256f}", "\u{2500}".repeat(inner));
-    buffer.set_stringn(rect.x, rect.y, top, usize::from(rect.width), style);
-    buffer.set_stringn(
-        rect.x,
-        rect.bottom() - 1,
-        bottom,
-        usize::from(rect.width),
-        style,
-    );
-    for y in rect.y + 1..rect.bottom() - 1 {
-        buffer.set_stringn(rect.x, y, "\u{2502}", 1, style);
-        buffer.set_stringn(rect.right() - 1, y, "\u{2502}", 1, style);
     }
 }
 

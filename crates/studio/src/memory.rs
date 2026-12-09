@@ -828,12 +828,7 @@ impl Widget for MemoryView<'_> {
             return;
         }
         let theme = self.theme;
-        super::view::clear_overlay(
-            buffer,
-            area,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        super::devices::draw_border(buffer, area, theme);
+        super::view::draw_sheet(buffer, area, theme);
         let muted = Style::default().fg(theme.muted);
         let plain = Style::default().fg(theme.foreground);
         // The title as the log's is set, and the close mark at the other

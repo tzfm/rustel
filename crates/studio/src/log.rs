@@ -19,7 +19,6 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthStr;
 
-use super::devices::draw_border;
 use super::editor::{ByteOffset, Editor, GridRect, ScreenRow, Selection};
 use super::engine::StudioDeviceInfo;
 use super::theme::Theme;
@@ -1049,12 +1048,7 @@ impl Widget for LogPanelView<'_> {
         };
         let (memory_area, list) = Self::split_for_memory(panel, full_list);
         let theme = self.theme;
-        super::view::clear_overlay(
-            buffer,
-            panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        draw_border(buffer, panel, theme);
+        super::view::draw_sheet(buffer, panel, theme);
         let divider = list.right() + 1;
         for y in panel.y + 1..panel.bottom().saturating_sub(1) {
             buffer.set_string(divider, y, "│", Style::default().fg(theme.rule));

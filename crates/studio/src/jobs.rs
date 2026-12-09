@@ -12,7 +12,6 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::devices::draw_border;
 use super::theme::Theme;
 
 /// One background task as the list and chip read it.
@@ -198,26 +197,13 @@ impl Widget for JobsPanelView<'_> {
             return;
         };
         let theme = self.theme;
-        super::view::clear_overlay(
-            buffer,
-            panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        draw_border(buffer, panel, theme);
+        super::view::draw_sheet(buffer, panel, theme);
         let title = if self.jobs.is_empty() {
-            " background jobs - none running ".to_owned()
+            "background jobs - none running".to_owned()
         } else {
-            format!(" {} background jobs ", jobs_mark())
+            format!("{} background jobs", jobs_mark())
         };
-        buffer.set_stringn(
-            panel.x + 2,
-            panel.y,
-            title,
-            usize::from(panel.width.saturating_sub(4)),
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        );
+        super::view::draw_sheet_title(buffer, panel, &title, theme);
         if self.jobs.is_empty() {
             buffer.set_stringn(
                 list.x,
