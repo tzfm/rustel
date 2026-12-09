@@ -32,23 +32,16 @@ pub const MAX_ACTIVITY_ENTRIES: usize = 100;
 pub enum CollabAction {
     CopyLink,
     CopySessionName,
-    OpenInBrowser,
     LeaveSession,
 }
 
 impl CollabAction {
-    pub const ALL: [Self; 4] = [
-        Self::CopyLink,
-        Self::CopySessionName,
-        Self::OpenInBrowser,
-        Self::LeaveSession,
-    ];
+    pub const ALL: [Self; 3] = [Self::CopyLink, Self::CopySessionName, Self::LeaveSession];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::CopyLink => "Copy link",
             Self::CopySessionName => "Copy session name",
-            Self::OpenInBrowser => "Open in browser",
             Self::LeaveSession => "Leave session",
         }
     }
@@ -136,6 +129,7 @@ pub struct CollabParts {
     pub title: Rect,
     pub close: Rect,
     pub body: Rect,
+    pub link: Rect,
     pub hint: Rect,
     pub actions: [Option<Rect>; CollabAction::ALL.len()],
     pub activity_header_y: Option<u16>,
@@ -166,8 +160,15 @@ pub fn parts(area: Rect, data: &CollabPanelData<'_>) -> Option<CollabParts> {
         y += 1; // dialect + extra details
     }
     let url_width = width.saturating_sub(1).max(1);
+    let link_start_y = y;
     let link_lines = wrap_url(data.link, url_width).len().max(1);
     y = y.saturating_add(link_lines as u16).min(bottom);
+    let link = Rect::new(
+        body.x,
+        link_start_y,
+        url_width.min(usize::from(body.width)) as u16,
+        y.saturating_sub(link_start_y),
+    );
 
     // Subtle spacer before actions when room allows.
     if y.saturating_add(CollabAction::ALL.len() as u16 + 1) <= bottom {
@@ -220,6 +221,7 @@ pub fn parts(area: Rect, data: &CollabPanelData<'_>) -> Option<CollabParts> {
         title,
         close,
         body,
+        link,
         hint,
         actions,
         activity_header_y,
@@ -230,6 +232,26 @@ pub fn parts(area: Rect, data: &CollabPanelData<'_>) -> Option<CollabParts> {
 /// Whether `(x, y)` hits the panel's close button `×`.
 pub fn close_at(area: Rect, data: &CollabPanelData<'_>, x: u16, y: u16) -> bool {
     parts(area, data).is_some_and(|p| p.close.contains((x, y).into()))
+}
+
+/// Whether `(x, y)` hits the clickable session URL in the panel.
+pub fn link_at(area: Rect, data: &CollabPanelData<'_>, x: u16, y: u16) -> bool {
+    if !data.link.starts_with("http") {
+        return false;
+    }
+    let Some(p) = parts(area, data) else {
+        return false;
+    };
+    if !p.link.contains((x, y).into()) {
+        return false;
+    }
+    let row = usize::from(y.saturating_sub(p.link.y));
+    let chunks = wrap_url(data.link, usize::from(p.link.width).max(1));
+    let Some(chunk) = chunks.get(row) else {
+        return false;
+    };
+    let col = usize::from(x.saturating_sub(p.link.x));
+    col < chunk.width()
 }
 
 /// Which quick action `(x, y)` hits, if any.
@@ -341,19 +363,21 @@ impl Widget for CollabPanelView<'_> {
         }
 
         // Wrapped session URL with a 1-column right margin so no character
-        // ever clips against the panel edge.
+        // ever clips against the panel edge; web links render underlined as
+        // directly clickable.
         let url_width = width.saturating_sub(1).max(1);
+        let url_style = if self.data.link.starts_with("http") {
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::UNDERLINED)
+        } else {
+            Style::default().fg(theme.accent)
+        };
         for chunk in wrap_url(self.data.link, url_width) {
             if y >= bottom {
                 break;
             }
-            buffer.set_stringn(
-                body.x,
-                y,
-                &chunk,
-                url_width,
-                Style::default().fg(theme.accent),
-            );
+            buffer.set_stringn(body.x, y, &chunk, url_width, url_style);
             y += 1;
         }
 
@@ -782,9 +806,17 @@ mod tests {
         assert!(text.contains("https://flok.cc/s/rustel-jam"), "{text}");
         assert!(text.contains("Copy link"), "{text}");
         assert!(text.contains("Copy session name"), "{text}");
-        assert!(text.contains("Open in browser"), "{text}");
+        assert!(!text.contains("Open in browser"), "{text}");
         assert!(text.contains("Leave session"), "{text}");
         assert!(text.contains("Users (2)"), "{text}");
+        let p = parts(area, &data).expect("parts");
+        assert!(
+            buf.cell((p.link.x, p.link.y))
+                .expect("link cell")
+                .modifier
+                .contains(Modifier::UNDERLINED),
+            "web URL must render underlined"
+        );
         assert!(text.contains("sam (you)"), "{text}");
         assert!(text.contains("alice"), "{text}");
         assert!(text.contains("Activity"), "{text}");
@@ -826,12 +858,17 @@ mod tests {
     }
 
     #[test]
-    fn hit_testing_matches_close_and_action_rows() {
+    fn hit_testing_matches_close_link_and_action_rows() {
         let activity = VecDeque::new();
         let data = sample_data(&activity);
         let area = Rect::new(10, 2, COLLAB_PANEL_WIDTH, 24);
         let p = parts(area, &data).expect("parts");
         assert!(close_at(area, &data, p.close.x, p.close.y));
+        assert!(link_at(area, &data, p.link.x, p.link.y));
+        assert!(
+            !link_at(area, &data, p.link.right() - 1, p.link.y),
+            "trailing blank space past the URL must not hit link_at"
+        );
         for (idx, action) in CollabAction::ALL.iter().enumerate() {
             let r = p.actions[idx].expect("action rect");
             assert_eq!(action_at(area, &data, r.x + 1, r.y), Some(*action));

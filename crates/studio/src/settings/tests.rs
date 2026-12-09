@@ -2595,10 +2595,10 @@ fn every_tab_has_its_own_click_strip() {
         assert_eq!(at(86), Some(SettingsPage::Permissions));
         assert_eq!(at(87), None);
         assert_eq!(at(88), Some(SettingsPage::Collab));
-        assert_eq!(at(102), Some(SettingsPage::Collab));
-        assert_eq!(at(103), None);
-        assert_eq!(at(104), Some(SettingsPage::About));
-        assert_eq!(at(110), Some(SettingsPage::About));
+        assert_eq!(at(95), Some(SettingsPage::Collab));
+        assert_eq!(at(96), None);
+        assert_eq!(at(97), Some(SettingsPage::About));
+        assert_eq!(at(103), Some(SettingsPage::About));
     }
     #[cfg(not(feature = "vst"))]
     {
@@ -2610,18 +2610,18 @@ fn every_tab_has_its_own_click_strip() {
         assert_eq!(at(80), Some(SettingsPage::Permissions));
         assert_eq!(at(81), None);
         assert_eq!(at(82), Some(SettingsPage::Collab));
-        assert_eq!(at(96), Some(SettingsPage::Collab));
-        assert_eq!(at(97), None);
-        assert_eq!(at(98), Some(SettingsPage::About));
-        assert_eq!(at(104), Some(SettingsPage::About));
+        assert_eq!(at(89), Some(SettingsPage::Collab));
+        assert_eq!(at(90), None);
+        assert_eq!(at(91), Some(SettingsPage::About));
+        assert_eq!(at(97), Some(SettingsPage::About));
     }
     assert_eq!(at(11), None, "the gap between tabs is nobody's");
     assert_eq!(at(24), None);
     assert_eq!(at(34), None);
     assert_eq!(at(45), None);
 
-    // At 70 columns the tabs lose their padding, and the ones past the
-    // edge are gone rather than half drawn. Each one that stays whole
+    // At 70 columns the tabs lose their padding and overflow past the right
+    // edge with a `›` indicator rather than being half drawn. Each visible tab
     // answers to a click on its own label, and the corner stays.
     let area = Rect::new(0, 0, 70, 40);
     let (panel, _) = SettingsSheetView::geometry(area).expect("fits");
@@ -2634,7 +2634,7 @@ fn every_tab_has_its_own_click_strip() {
     let title: String = (panel.x..panel.right())
         .map(|x| buffer[(x, panel.y)].symbol())
         .collect();
-    assert!(title.ends_with('╮'), "{title}");
+    assert!(title.ends_with("›╮"), "{title}");
     for (label, page) in [
         ("general", SettingsPage::Settings),
         ("appearance", SettingsPage::Appearance),
@@ -2644,8 +2644,6 @@ fn every_tab_has_its_own_click_strip() {
         #[cfg(feature = "vst")]
         ("vst", SettingsPage::Vst),
         ("reference", SettingsPage::Reference),
-        #[cfg(not(feature = "vst"))]
-        ("permissions", SettingsPage::Permissions),
     ] {
         let column = title[..title.find(label).expect(label)].chars().count() as u16;
         for dx in 0..label.len() as u16 {
@@ -2653,13 +2651,26 @@ fn every_tab_has_its_own_click_strip() {
             assert_eq!(click, Some(page), "{label} in {title}");
         }
     }
-    // A column narrower the permissions tab no longer fits whole, so it
-    // is gone rather than half drawn, and it is not click-stripped
-    // either.
-    let area = Rect::new(0, 0, 69, 40);
+    assert!(
+        !title.contains("permissions"),
+        "a tab that cannot fit whole before the overflow marker is not half drawn: {title}"
+    );
+    assert_eq!(
+        SettingsSheet::tab_at(area, panel.right() - 2, panel.y),
+        None,
+        "overflow marker is not click-stripped as a tab"
+    );
+}
+
+#[test]
+fn narrow_tab_strip_scrolls_to_keep_collab_visible_and_clickable() {
+    let area = Rect::new(0, 0, 68, 40);
     let (panel, _) = SettingsSheetView::geometry(area).expect("fits");
+    let mut sheet = SettingsSheet::default();
+    sheet.show_page(SettingsPage::Collab);
+
     let buffer = render_sheet(
-        SettingsSheet::default(),
+        sheet,
         &UiSettings::default(),
         &TerminalFeatures::default(),
         area,
@@ -2669,13 +2680,55 @@ fn every_tab_has_its_own_click_strip() {
         .collect();
     assert!(title.ends_with('╮'), "{title}");
     assert!(
-        !title.contains("permissions"),
-        "a tab that cannot fit whole is not half drawn: {title}"
+        title.contains('‹'),
+        "scrolled narrow strip should show left overflow marker: {title}"
     );
+    let collab_col = title[..title
+        .find("collab")
+        .unwrap_or_else(|| panic!("expected `collab` visible in scrolled strip: {title}"))]
+        .chars()
+        .count() as u16;
+    for dx in 0.."collab".len() as u16 {
+        assert_eq!(
+            sheet.tab_at_in(area, panel.x + collab_col + dx, panel.y),
+            Some(SettingsPage::Collab),
+            "every column of rendered `collab` tab must be clickable in {title}"
+        );
+    }
+    // Another visible tab on the scrolled strip (`permissions`) also matches
+    // its exact rendered position, and stepping to `about` brings it in view.
+    let perm_col = title[..title
+        .find("permissions")
+        .unwrap_or_else(|| panic!("expected `permissions` beside `collab` in {title}"))]
+        .chars()
+        .count() as u16;
     assert_eq!(
-        SettingsSheet::tab_at(area, panel.x + 61, panel.y),
-        None,
-        "and it is not click-stripped either"
+        sheet.tab_at_in(area, panel.x + perm_col, panel.y),
+        Some(SettingsPage::Permissions)
+    );
+    sheet.show_page(SettingsPage::About);
+    let about_buf = render_sheet(
+        sheet,
+        &UiSettings::default(),
+        &TerminalFeatures::default(),
+        area,
+    );
+    let about_title: String = (panel.x..panel.right())
+        .map(|x| about_buf[(x, panel.y)].symbol())
+        .collect();
+    assert!(about_title.contains('‹'), "{about_title}");
+    assert!(
+        !about_title.contains('›'),
+        "at the rightmost tab there is no right overflow: {about_title}"
+    );
+    let about_col = about_title[..about_title
+        .find("about")
+        .unwrap_or_else(|| panic!("expected `about` visible in {about_title}"))]
+        .chars()
+        .count() as u16;
+    assert_eq!(
+        sheet.tab_at_in(area, panel.x + about_col, panel.y),
+        Some(SettingsPage::About)
     );
 }
 

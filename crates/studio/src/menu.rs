@@ -1343,7 +1343,10 @@ pub struct MenuContext<'a> {
     pub in_collab_session: bool,
     /// At least one collaboration server is configured in Settings.
     pub has_collab_servers: bool,
-    /// The Session Details panel is currently visible for the active scene.
+    /// When exactly one collaboration server is configured, its platform name
+    /// (for the `Collab (<name>)` heading in the Scene menu); `None` for 0 or 2+.
+    pub single_collab_platform: Option<&'static str>,
+    /// The Collab side panel is currently visible for the active scene.
     pub collab_panel_open: bool,
     pub can_add_scene: bool,
     pub on_prebake: bool,
@@ -1536,6 +1539,10 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
         MenuItem::action(MenuAction::Quit, "Quit", 'q', hint(BindAction::Quit)),
     ]);
     let file = Menu::new("File", 'F', file_items);
+    let collab_heading = match cx.single_collab_platform {
+        Some(name) => format!("Collab ({name})"),
+        None => "Collab".to_owned(),
+    };
     let scene = Menu::new(
         "Scene",
         'S',
@@ -1613,7 +1620,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 hint(BindAction::SceneRewind),
             )
             .enabled(!cx.on_prebake),
-            MenuItem::heading("Collab"),
+            MenuItem::heading(&collab_heading),
             MenuItem::action(MenuAction::CreateCollab, "Create…", 'e', "")
                 .enabled(cx.has_collab_servers),
             MenuItem::action(MenuAction::JoinCollab, "Join…", 'i', "")
@@ -2082,6 +2089,7 @@ mod tests {
             scene_language: Language::Strudel,
             in_collab_session: false,
             has_collab_servers: true,
+            single_collab_platform: Some("Flok"),
             collab_panel_open: false,
             can_add_scene: true,
             on_prebake: false,

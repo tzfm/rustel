@@ -16,7 +16,7 @@ use super::*;
 use crate::collab::{ByteEdit, CollabDialect, CollabEvent, CollabStatus, Session};
 use crate::collab_panel::{
     ActivityEntry, CollabAction, CollabPanel, CollabPanelData, CollabPerson, MAX_ACTIVITY_ENTRIES,
-    action_at, close_at, current_hhmm, max_activity_scroll,
+    action_at, close_at, current_hhmm, link_at, max_activity_scroll,
 };
 use crate::editor::{ByteOffset, Edit, EditOrigin, Revision, SharedStep, Transaction};
 use crate::prefs::CollabServerPref;
@@ -226,6 +226,16 @@ impl App {
     /// Whether at least one collaboration server is configured.
     pub(super) fn has_collab_servers(&self) -> bool {
         !self.prefs.collab_servers().is_empty()
+    }
+
+    /// When exactly one collaboration server is configured, return its
+    /// platform name for the Scene menu heading (`Collab (<name>)`).
+    pub(super) fn single_collab_platform_name(&self) -> Option<&'static str> {
+        let servers = self.prefs.collab_servers();
+        match servers.as_slice() {
+            [only] => Some(crate::collab::platform(&only.platform).name()),
+            _ => None,
+        }
     }
 
     /// Snapshot for the Settings > Collaboration tab.
@@ -466,7 +476,6 @@ impl App {
         match action {
             CollabAction::CopyLink => self.copy_flok_link(),
             CollabAction::CopySessionName => self.copy_collab_session_name(),
-            CollabAction::OpenInBrowser => self.open_flok_room(),
             CollabAction::LeaveSession => self.request_leave_collab_session(),
         }
     }
@@ -516,10 +525,14 @@ impl App {
         if !self.collab_panel_visible() || !within(area, x, y) {
             return false;
         }
-        let hit = self
-            .collab_panel_data()
-            .map(|data| (close_at(area, &data, x, y), action_at(area, &data, x, y)));
-        let Some((closed, action)) = hit else {
+        let hit = self.collab_panel_data().map(|data| {
+            (
+                close_at(area, &data, x, y),
+                link_at(area, &data, x, y),
+                action_at(area, &data, x, y),
+            )
+        });
+        let Some((closed, clicked_link, action)) = hit else {
             return false;
         };
         if closed {
@@ -529,7 +542,9 @@ impl App {
         }
         self.focus_panel(PanelKind::Collab);
         self.pointer = Some(Pointer::Panel);
-        if let Some(action) = action {
+        if clicked_link {
+            self.open_flok_room();
+        } else if let Some(action) = action {
             let id = self.scenes.current().id;
             if let Some(panel) = self
                 .collab_sessions
@@ -1675,7 +1690,7 @@ mod tests {
         assert!(text.contains("ana"), "{text}");
         assert!(text.contains("Copy link"), "{text}");
         assert!(text.contains("Copy session name"), "{text}");
-        assert!(text.contains("Open in browser"), "{text}");
+        assert!(!text.contains("Open in browser"), "{text}");
         assert!(text.contains("Leave session"), "{text}");
 
         // Switching to a non-collab scene hides the panel automatically.
@@ -1729,16 +1744,21 @@ mod tests {
         assert!(!app.collab_panel_visible());
         assert_eq!(app.focus, crate::app::focus::Focus::Editor);
 
-        // Reopen and click Leave session -> must open confirmation dialog first!
+        // Reopen and verify the displayed URL is directly hit-testable as a clickable link.
         app.toggle_collab_panel();
         let _ = paint_frame(&mut app, 130, 32);
-        let leave_rect = {
+        let (link_rect, leave_rect) = {
             let data = app.collab_panel_data().expect("data");
-            crate::collab_panel::parts(app.regions.collab, &data)
-                .expect("parts")
-                .actions[3]
-                .expect("leave rect")
+            let p = crate::collab_panel::parts(app.regions.collab, &data).expect("parts");
+            assert!(crate::collab_panel::link_at(
+                app.regions.collab,
+                &data,
+                p.link.x,
+                p.link.y
+            ));
+            (p.link, p.actions[2].expect("leave rect"))
         };
+        assert!(!link_rect.is_empty());
         app.handle_terminal_event(Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: leave_rect.x + 2,
@@ -1898,6 +1918,8 @@ mod tests {
         };
 
         // 1. Default (1 server configured, not in session):
+        // heading dynamically reflects the single configured platform (`Collab (Flok)`),
+        // while individual action rows stay platform-agnostic and Web-Strudel compat is gone.
         let menu = scene_menu(&app);
         for item in &menu.items {
             assert!(
@@ -1905,11 +1927,13 @@ mod tests {
                 "Web-Strudel compat must not appear in Scene menu: {:?}",
                 item.label
             );
-            assert!(
-                !item.label.contains("Flok"),
-                "Scene menu must stay platform-agnostic: {:?}",
-                item.label
-            );
+            if item.kind != MenuItemKind::Separator {
+                assert!(
+                    !item.label.contains("Flok"),
+                    "Scene menu action items must stay platform-agnostic: {:?}",
+                    item.label
+                );
+            }
             assert!(
                 item.id() != Some(MenuAction::CollabPanel),
                 "Collab panel toggle belongs in View menu, not Scene menu"
@@ -1918,8 +1942,8 @@ mod tests {
         assert!(
             menu.items
                 .iter()
-                .any(|i| i.kind == MenuItemKind::Separator && i.label == "Collab"),
-            "missing Collab heading"
+                .any(|i| i.kind == MenuItemKind::Separator && i.label == "Collab (Flok)"),
+            "expected dynamic `Collab (Flok)` heading when 1 server is configured"
         );
         let find = |menu: &crate::menu::Menu, action: MenuAction| {
             menu.items
@@ -1940,14 +1964,36 @@ mod tests {
             "View > Collab panel must be disabled on non-collab scenes"
         );
 
-        // 2. When 0 servers are configured: Create… and Join… are grayed out.
+        // 2. When 2+ servers are configured: heading reverts to plain `Collab`.
+        app.finish_add_collab_server("wss://jam.example.org")
+            .expect("add second server");
+        let menu_two = scene_menu(&app);
+        assert!(
+            menu_two
+                .items
+                .iter()
+                .any(|i| i.kind == MenuItemKind::Separator && i.label == "Collab"),
+            "expected plain `Collab` heading when 2+ servers are configured"
+        );
+        assert!(find(&menu_two, MenuAction::CreateCollab).enabled);
+        assert!(find(&menu_two, MenuAction::JoinCollab).enabled);
+
+        // 3. When 0 servers are configured: plain `Collab` heading, Create… and Join… grayed out.
+        app.remove_collab_server(1);
         app.remove_collab_server(0);
         assert!(app.prefs.collab_servers().is_empty());
         let menu_zero = scene_menu(&app);
+        assert!(
+            menu_zero
+                .items
+                .iter()
+                .any(|i| i.kind == MenuItemKind::Separator && i.label == "Collab"),
+            "expected plain `Collab` heading when 0 servers are configured"
+        );
         assert!(!find(&menu_zero, MenuAction::CreateCollab).enabled);
         assert!(!find(&menu_zero, MenuAction::JoinCollab).enabled);
 
-        // 3. When in a shared session: View > Collab panel and Scene > Collab > Leave are enabled.
+        // 4. When in a shared session: View > Collab panel and Scene > Collab > Leave are enabled.
         let _left = in_a_room(&mut app);
         let menu_in = scene_menu(&app);
         assert!(find(&menu_in, MenuAction::LeaveCollab).enabled);
@@ -2254,7 +2300,7 @@ mod tests {
             .expect("sheet")
             .show_page(crate::settings::SettingsPage::Collab);
         let frame = paint_frame(&mut app, 120, 32);
-        assert!(frame.contains("collaboration"), "{frame}");
+        assert!(frame.contains("collab"), "{frame}");
         assert!(frame.contains("display name"), "{frame}");
         assert!(frame.contains("wss://flok.cc"), "{frame}");
         assert!(frame.contains("subset: strudel"), "{frame}");

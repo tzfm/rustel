@@ -303,6 +303,7 @@ impl App {
             scene_language: self.scenes.current().language(),
             in_collab_session: self.is_current_flok_collab(),
             has_collab_servers: self.has_collab_servers(),
+            single_collab_platform: self.single_collab_platform_name(),
             collab_panel_open: self.collab_panel_visible(),
             can_add_scene: self.scenes.score_count() < super::super::scenes::MAX_SCENES,
             on_prebake: self.current_prebake().is_some(),

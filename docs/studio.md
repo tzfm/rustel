@@ -1388,13 +1388,13 @@ In the session:
   suggestions so the score stays playable in the browser.
 
 Joining a session automatically opens the Collab panel beside the score.
-The panel shows the platform and connection status, the full join link, the
-dialect subset and pane details, quick actions (Copy link, Copy session
-name, Open in browser, Leave session), the colour-coded participant list,
-and a live scrolling activity feed of joins, leaves, and evaluations. Toggle
-it from View ▸ Collab panel, click `×`, or press Esc while it is focused;
-it hides automatically when switching to a non-collab scene and returns when
-switching back.
+The panel shows the platform and connection status, the clickable join link
+(click to open in your browser), the dialect subset and pane details, quick
+actions (Copy link, Copy session name, Leave session), the colour-coded
+participant list, and a live scrolling activity feed of joins, leaves, and
+evaluations. Toggle it from View ▸ Collab panel, click `×`, or press Esc
+while it is focused; it hides automatically when switching to a non-collab
+scene and returns when switching back.
 
 To leave a session, pick Leave session in the Collab panel, choose Scene ▸
 Collab ▸ Leave (both ask for confirmation first), or close the scene's tab

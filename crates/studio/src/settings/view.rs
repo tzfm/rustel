@@ -23,15 +23,36 @@ impl Widget for SettingsSheetView<'_> {
                 Style::default().fg(theme.muted)
             }
         };
-        // A tab stops short of the right border.
+        // A tab stops short of the right border; overflow indicators show when
+        // the strip scrolls horizontally on narrow terminals.
         let right = panel.width.saturating_sub(1);
-        for (start, label, page) in tab_spans(panel.width) {
+        let tabs = tab_layout(panel.width, self.sheet.page);
+        let indicator_style = Style::default().fg(theme.muted);
+        if tabs.left_overflow && panel.width > 3 {
+            buffer.set_stringn(
+                panel.x + 2,
+                panel.y,
+                super::super::terminal::symbol("‹"),
+                1,
+                indicator_style,
+            );
+        }
+        for (start, label, page) in tabs.spans {
             buffer.set_stringn(
                 panel.x + start,
                 panel.y,
                 &label,
                 usize::from(right.saturating_sub(start)),
                 tab_style(page),
+            );
+        }
+        if tabs.right_overflow && panel.width > 3 {
+            buffer.set_stringn(
+                panel.x + panel.width.saturating_sub(2),
+                panel.y,
+                super::super::terminal::symbol("›"),
+                1,
+                indicator_style,
             );
         }
         if self.sheet.page == SettingsPage::About {

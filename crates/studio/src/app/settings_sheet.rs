@@ -366,8 +366,8 @@ impl App {
     /// row is a button. Returns true when one of them took the press; the
     /// rest of the sheet is claimed by `claim_settings_sheet`.
     pub(super) fn click_settings_sheet(&mut self, x: u16, y: u16) -> bool {
-        if self.settings_sheet.is_some()
-            && let Some(page) = SettingsSheet::tab_at(self.settings_sheet_frame(), x, y)
+        if let Some(sheet) = self.settings_sheet
+            && let Some(page) = sheet.tab_at_in(self.settings_sheet_frame(), x, y)
         {
             self.focus_panel(PanelKind::Settings);
             self.pointer = Some(Pointer::Panel);

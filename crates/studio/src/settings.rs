@@ -891,36 +891,100 @@ const TABS: &[(SettingsPage, &str, u16)] = &[
     #[cfg(not(feature = "vst"))]
     (SettingsPage::Permissions, "permissions", 68),
     #[cfg(feature = "vst")]
-    (SettingsPage::Collab, "collaboration", 88),
+    (SettingsPage::Collab, "collab", 88),
     #[cfg(not(feature = "vst"))]
-    (SettingsPage::Collab, "collaboration", 82),
+    (SettingsPage::Collab, "collab", 82),
     #[cfg(feature = "vst")]
-    (SettingsPage::About, "about", 104),
+    (SettingsPage::About, "about", 97),
     #[cfg(not(feature = "vst"))]
-    (SettingsPage::About, "about", 98),
+    (SettingsPage::About, "about", 91),
 ];
 
-/// A narrow title row drops the tab padding and uses one-column gaps, and
-/// drops any tab that cannot fit whole after that: half a label is not a
-/// label. The Tab key still reaches every page at any width.
-fn tab_spans(width: u16) -> Vec<(u16, String, SettingsPage)> {
+/// Placed top-bar tabs for a sheet width and active page, plus whether tabs
+/// extend off the left or right edge of the strip.
+pub(super) struct TabStripLayout {
+    pub(super) spans: Vec<(u16, String, SettingsPage)>,
+    pub(super) left_overflow: bool,
+    pub(super) right_overflow: bool,
+}
+
+/// Lay out the top tab strip for `width` keeping `active` visible.
+///
+/// Wide terminals show every tab with single-space padding; medium widths drop
+/// padding to fit every tab whole; narrow widths scroll horizontally around
+/// `active` with `‹` / `›` overflow indicators, never drawing a half label.
+pub(super) fn tab_layout(width: u16, active: SettingsPage) -> TabStripLayout {
     let (_, label, start) = TABS[TABS.len() - 1];
     if start + label.len() as u16 + 2 < width {
-        return TABS
-            .iter()
-            .map(|&(page, label, start)| (start, format!(" {label} "), page))
-            .collect();
+        return TabStripLayout {
+            spans: TABS
+                .iter()
+                .map(|&(page, label, start)| (start, format!(" {label} "), page))
+                .collect(),
+            left_overflow: false,
+            right_overflow: false,
+        };
     }
-    let mut start = 2;
-    TABS.iter()
-        .filter_map(|&(page, label, _)| {
-            let span = (start, label.to_owned(), page);
-            start += label.len() as u16 + 1;
-            // The next tab's start sits one past this label's last column,
-            // so this test is whether the label clears the right border.
-            (start <= width).then_some(span)
-        })
-        .collect()
+
+    let right_edge = width.saturating_sub(1);
+    let fit_compact = |from: usize, start_x: u16, limit: u16| -> Vec<(u16, String, SettingsPage)> {
+        let mut x = start_x;
+        let mut out = Vec::new();
+        for &(page, label, _) in &TABS[from..] {
+            let len = label.len() as u16;
+            if x.saturating_add(len) > limit {
+                break;
+            }
+            out.push((x, label.to_owned(), page));
+            x = x.saturating_add(len + 1);
+        }
+        out
+    };
+
+    // If every unpadded tab fits without scrolling, draw them all with no markers.
+    let all_compact = fit_compact(0, 2, right_edge);
+    if all_compact.len() == TABS.len() {
+        return TabStripLayout {
+            spans: all_compact,
+            left_overflow: false,
+            right_overflow: false,
+        };
+    }
+
+    // Narrower than all unpadded tabs: scroll horizontally so `active` stays visible.
+    let active_index = TABS
+        .iter()
+        .position(|&(page, _, _)| page == active)
+        .unwrap_or(0);
+    let fit_window = |from: usize| -> (Vec<(u16, String, SettingsPage)>, bool) {
+        let start_x = if from > 0 { 4 } else { 2 };
+        let full = fit_compact(from, start_x, right_edge);
+        if from + full.len() == TABS.len() {
+            return (full, false);
+        }
+        // Leave `›` at `width - 2` and a 1-col gap before it (`limit = width - 3`).
+        let right_limit = width.saturating_sub(3);
+        let clipped = fit_compact(from, start_x, right_limit);
+        (clipped, true)
+    };
+
+    let mut from = 0;
+    loop {
+        let (mut spans, right_overflow) = fit_window(from);
+        if active_index < from + spans.len() || from >= active_index {
+            if spans.is_empty() {
+                let (page, label, _) = TABS[active_index];
+                let start_x = if from > 0 { 4 } else { 2 };
+                spans.push((start_x, label.to_owned(), page));
+            }
+            return TabStripLayout {
+                spans,
+                left_overflow: from > 0,
+                right_overflow,
+            };
+        }
+        from += 1;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -2170,14 +2234,30 @@ impl SettingsSheet {
         }
     }
 
-    /// The row under a pointer, when it is over one.
-    /// The page a click on the header tabs means, if it lands on one.
+    /// The page a click on the header tabs means for the default first tab.
     pub fn tab_at(available: Rect, x: u16, y: u16) -> Option<SettingsPage> {
+        Self::tab_at_for_page(available, SettingsPage::Settings, x, y)
+    }
+
+    /// The page a click on this sheet's header tabs means, respecting any
+    /// horizontal scroll applied to keep the active tab visible.
+    pub fn tab_at_in(&self, available: Rect, x: u16, y: u16) -> Option<SettingsPage> {
+        Self::tab_at_for_page(available, self.page, x, y)
+    }
+
+    /// The page a click on the header tabs means when `active` is selected.
+    pub fn tab_at_for_page(
+        available: Rect,
+        active: SettingsPage,
+        x: u16,
+        y: u16,
+    ) -> Option<SettingsPage> {
         let (panel, _) = SettingsSheetView::geometry(available)?;
         if y != panel.y {
             return None;
         }
-        tab_spans(panel.width)
+        tab_layout(panel.width, active)
+            .spans
             .into_iter()
             .find(|(start, label, _)| {
                 x >= panel.x + start && x < panel.x + start + label.len() as u16
