@@ -27,8 +27,12 @@ pub(super) const FROM_THE_ROOM: &str = "session";
 
 /// How long an evaluation from the session waits for its text to arrive.
 /// The text and the evaluation can travel apart, so the evaluation can
-/// come first.
+/// come first. One whose text never arrives does not play.
 const TEXT_WAIT: Duration = Duration::from_secs(1);
+
+/// What a panic in the web editor sends: it stops the sound, and it is the
+/// one evaluation that plays with no text of its own in the session.
+const PANIC: &str = "silence";
 
 /// The longest name the others see on a caret.
 const MAX_NAME_CHARS: usize = 32;
@@ -1493,9 +1497,9 @@ impl App {
         self.submit_lint();
     }
 
-    /// Play what someone evaluated, once their text has arrived. A body that
-    /// is not the scene's text, such as a panic's `silence`, plays as sent
-    /// once the wait is over.
+    /// Play what someone evaluated, once their text has arrived. Only text
+    /// that everyone in the session can read plays: the scene's text, a
+    /// block of it, or a panic. Anything else ends unplayed after the wait.
     fn play_heard_evaluation(&mut self, id: SceneId) {
         // If another scene is actively playing on our speakers, record the
         // peer's evaluation in the collab scene's activity/state without
@@ -1517,7 +1521,19 @@ impl App {
         };
         let text = scene.editor.source();
         let arrived = text.trim_end() == body.trim_end();
-        if !arrived && heard_at.elapsed() < TEXT_WAIT {
+        let shown = arrived
+            || body.trim() == PANIC
+            || (!body.trim().is_empty() && text.contains(body.as_str()));
+        if !shown {
+            if heard_at.elapsed() >= TEXT_WAIT
+                && let Some((user, _, _)) = shared.heard.take()
+            {
+                self.log.push(
+                    LogLevel::Warn,
+                    "session",
+                    format!("{user} evaluated text the session does not have - it did not play"),
+                );
+            }
             return;
         }
         let Some((user, body, _)) = shared.heard.take() else {
@@ -2827,6 +2843,26 @@ mod tests {
         app.leave_current_collab_session();
         let (_left_r, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Rustel, vec![]);
         assert!(app.current_scene_capabilities().allow_eval_restart);
+    }
+
+    #[test]
+    fn a_peer_evaluation_plays_only_text_the_session_has() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        replace_current_source(&mut app, "$: s(\"bd\")");
+        let (_left, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Rustel, vec![]);
+        let id = app.scenes.current().id;
+        let waited = Instant::now() - super::TEXT_WAIT;
+        let plays = |app: &mut crate::app::App, body: &str| {
+            app.inflight.clear();
+            app.pending_evaluation = None;
+            let shared = app.collab_sessions.get_mut(&id).expect("shared");
+            shared.heard = Some(("mallory".into(), body.into(), waited));
+            app.play_heard_evaluation(id);
+            !app.inflight.is_empty() || app.pending_evaluation.is_some()
+        };
+        assert!(!plays(&mut app, "await loadCsound(`instr 1\nendin`)"));
+        assert!(plays(&mut app, "$: s(\"bd\")"));
     }
 
     #[test]
