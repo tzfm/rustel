@@ -55,9 +55,6 @@ use layout::{
 use selection::{map_offset, map_offset_shapes};
 
 pub const DEFAULT_MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
-/// Line-comment marker. Scores are JavaScript, so this is not configurable.
-const COMMENT_MARKER: &str = "//";
-const COMMENT_PREFIX: &str = "// ";
 /// Edit groups retained for mapping evaluated source ranges forward. Past
 /// this a highlight from a very old revision is simply dropped, which is what
 /// the renderer already does for an unknown generation.
@@ -79,6 +76,9 @@ pub struct EditorConfig {
     pub history: HistoryConfig,
     pub tab_width: u8,
     pub wheel_rows: usize,
+    /// What opens a line comment in the text's language, or `None` for a
+    /// language with no comments.
+    pub line_comment: Option<&'static str>,
 }
 
 impl Default for EditorConfig {
@@ -88,6 +88,7 @@ impl Default for EditorConfig {
             history: HistoryConfig::default(),
             tab_width: layout::DEFAULT_TAB_WIDTH,
             wheel_rows: DEFAULT_WHEEL_ROWS,
+            line_comment: Some("//"),
         }
     }
 }
@@ -458,6 +459,11 @@ impl Editor {
 
     /// Long lines continue on the next row, or run off the edge and
     /// scroll sideways. Turning wrap on brings the scroll back to the left.
+    /// Comment lines with `marker`. `None` leaves lines as they are.
+    pub fn set_line_comment(&mut self, marker: Option<&'static str>) {
+        self.config.line_comment = marker;
+    }
+
     pub fn set_wrap(&mut self, wrap: bool) {
         if self.viewport.wrap == wrap {
             return;
@@ -1184,6 +1190,9 @@ impl Editor {
         lines: Vec<usize>,
         moment: HistoryMoment,
     ) -> Result<bool, EditorError> {
+        let Some(marker) = self.config.line_comment else {
+            return Ok(false);
+        };
         let mut content = Vec::with_capacity(lines.len());
         for line in lines {
             let start = self.document.line_start(line);
@@ -1203,7 +1212,7 @@ impl Editor {
         }
         let all_commented = substantive
             .iter()
-            .all(|(_, text, indent)| text[*indent..].starts_with(COMMENT_MARKER));
+            .all(|(_, text, indent)| text[*indent..].starts_with(marker));
 
         let mut edits = Vec::new();
         if all_commented {
@@ -1211,11 +1220,7 @@ impl Editor {
                 let rest = &text[*indent..];
                 // Remove the marker and the single space a commenting pass
                 // adds, but never a second space the author typed.
-                let removed = if rest.starts_with(COMMENT_PREFIX) {
-                    COMMENT_PREFIX.len()
-                } else {
-                    COMMENT_MARKER.len()
-                };
+                let removed = marker.len() + usize::from(rest[marker.len()..].starts_with(' '));
                 let from = ByteOffset(start.0 + indent);
                 edits.push(Edit::new(from..ByteOffset(from.0 + removed), String::new()));
             }
@@ -1227,7 +1232,7 @@ impl Editor {
                 .unwrap_or(0);
             for (start, _, _) in substantive {
                 let at = ByteOffset(start.0 + column);
-                edits.push(Edit::new(at..at, COMMENT_PREFIX));
+                edits.push(Edit::new(at..at, format!("{marker} ")));
             }
         }
         if edits.is_empty() {

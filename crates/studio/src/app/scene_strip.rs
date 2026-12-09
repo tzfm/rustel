@@ -925,6 +925,30 @@ mod tests {
             assert_eq!(app.editor().source(), "// @lang strudel\ns [bd sd]\n");
         }
 
+        /// Ctrl+/ comments a line the way the scene's language does.
+        #[test]
+        fn a_comment_follows_the_scene_language() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.ui_settings.sync_name_from_metadata = false;
+            app.new_scene(false);
+            app.dispatch_editor(Command::InsertText("d1 $ s \"bd\"".into()))
+                .expect("edit");
+
+            for (language, commented) in [
+                (Language::Tidal, "-- d1 $ s \"bd\""),
+                (Language::Strudel, "// d1 $ s \"bd\""),
+            ] {
+                app.set_scene_language(language);
+                app.dispatch_editor(Command::ToggleComment)
+                    .expect("comment");
+                assert_eq!(app.editor().source(), commented, "{language:?}");
+                app.dispatch_editor(Command::ToggleComment)
+                    .expect("uncomment");
+                assert_eq!(app.editor().source(), "d1 $ s \"bd\"", "{language:?}");
+            }
+        }
+
         /// The setting can be turned off: with it off, a title names no
         /// file.
         #[test]

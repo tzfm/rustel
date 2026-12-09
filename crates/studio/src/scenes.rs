@@ -159,10 +159,10 @@ impl Scene {
         source: &str,
         persisted: bool,
     ) -> Result<Self, EditorError> {
-        Ok(Self {
+        let mut scene = Self {
             id,
             kind,
-            path,
+            path: PathBuf::new(),
             editor: Editor::new(source)?,
             minimap: Minimap::default(),
             saved_source_revision: if persisted {
@@ -174,7 +174,17 @@ impl Scene {
             latest_save: None,
             pad: None,
             rewind: false,
-        })
+        };
+        scene.set_path(path);
+        Ok(scene)
+    }
+
+    /// Point the scene at `path`. Its extension names the language, so the
+    /// editor comments lines the way that language does.
+    pub(crate) fn set_path(&mut self, path: PathBuf) {
+        self.path = path;
+        self.editor
+            .set_line_comment(crate::metadata::line_comment(self.language()));
     }
 
     /// What the chip shows: a score's file stem, what a prebake is, or the
@@ -1053,7 +1063,7 @@ impl SceneSet {
         let from = std::mem::replace(&mut self.directory, target.clone());
         for scene in &mut self.scenes {
             if let Ok(rest) = scene.path.strip_prefix(&from) {
-                scene.path = target.join(rest);
+                scene.set_path(target.join(rest));
             }
         }
         Ok(target)
@@ -1261,8 +1271,8 @@ impl SceneSet {
         if !scene.is_replay() {
             return Err(SceneError::Prebake);
         }
-        scene.path = path.to_path_buf();
         scene.editor = Editor::new(text)?;
+        scene.set_path(path.to_path_buf());
         // The new document restarts at revision zero, the cache key.
         scene.minimap = Minimap::default();
         scene.saved_source_revision = source_revision(text);
@@ -1569,7 +1579,7 @@ impl SceneSet {
         if scene.path.exists() {
             std::fs::rename(&scene.path, &target)?;
         }
-        scene.path = target;
+        scene.set_path(target);
         Ok(())
     }
 
@@ -1596,7 +1606,7 @@ impl SceneSet {
         if scene.path.exists() {
             std::fs::rename(&scene.path, &target)?;
         }
-        scene.path = target;
+        scene.set_path(target);
         Ok(())
     }
 

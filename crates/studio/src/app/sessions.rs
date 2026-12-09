@@ -459,7 +459,7 @@ impl App {
         }
         for scene in self.scenes.scenes_mut() {
             if scene.is_replay() && scene.path == old {
-                scene.path = new.clone();
+                scene.set_path(new.clone());
             }
         }
         self.close_set_prompt();
