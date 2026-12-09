@@ -17,7 +17,7 @@
 //! plays it from.
 use super::*;
 use ratatui::style::Style;
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 use rustel_runtime::lint::scan;
 use unicode_width::UnicodeWidthStr;
 
@@ -1374,15 +1374,8 @@ pub(super) fn render(
     caret: Option<(u16, u16)>,
 ) {
     let area = geometry(frame.area(), anchor, rows.len() as u16);
-    super::super::graphics::cover_images(area);
-    frame.render_widget(Clear, area);
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(" \u{2318} quick action ")
-            .style(Style::default().bg(theme.overlay).fg(theme.foreground)),
-        area,
-    );
+    view::draw_sheet(frame.buffer_mut(), area, theme);
+    view::draw_sheet_title(frame.buffer_mut(), area, "\u{2318} quick action", theme);
     for (at, row) in rows.iter().enumerate() {
         let y = area.y + 1 + at as u16;
         if y + 1 >= area.bottom() {

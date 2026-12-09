@@ -2,7 +2,7 @@
 
 use super::*;
 use ratatui::style::Style;
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 
 #[derive(Clone, Debug)]
 pub(super) struct ReplayEdit {
@@ -87,18 +87,16 @@ impl ReplayEdit {
         cursor_visible: bool,
     ) {
         let area = geometry(frame.area());
-        super::super::graphics::cover_images(area);
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(if self.duration.is_some() {
-                    " Block duration "
-                } else {
-                    " Delete block "
-                })
-                .style(Style::default().fg(theme.foreground).bg(theme.overlay)),
+        view::draw_sheet(frame.buffer_mut(), area, theme);
+        view::draw_sheet_title(
+            frame.buffer_mut(),
             area,
+            if self.duration.is_some() {
+                "Block duration"
+            } else {
+                "Delete block"
+            },
+            theme,
         );
         let mut line = |offset: u16, text: String, colour| {
             if area.height > offset + 1 {

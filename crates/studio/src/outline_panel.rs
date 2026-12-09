@@ -351,12 +351,12 @@ impl Widget for OutlineView<'_> {
             ["", ""]
         };
         for (row, hint) in hints.iter().enumerate() {
-            buffer.set_stringn(
-                parts.hint.x,
+            super::view::draw_hint_line(
+                buffer,
+                parts.hint,
                 parts.hint.y + row as u16,
-                hint,
-                usize::from(parts.hint.width),
-                muted,
+                hint.split(super::view::HINT_GAP),
+                theme,
             );
         }
     }

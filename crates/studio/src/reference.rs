@@ -224,6 +224,9 @@ pub enum ReferenceScope {
     /// SuperCollider UGens, SynthDefs, and patterns in `.scd` scenes.
     #[cfg(feature = "supercollider")]
     SuperCollider,
+    /// Pattern names in `.tidal` scenes, where a name Tidal spells its own
+    /// way finds the library entry it stands for: `up` finds `note`.
+    Tidal,
 }
 
 impl ReferenceScope {

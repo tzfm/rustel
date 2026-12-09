@@ -624,10 +624,6 @@ fn eval_tidal_builtin<'js>(
 ) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
     match name {
         "True" => return Ok(Some(rquickjs::Value::new_bool(ctx.clone(), true))),
-        // Tidal's `up` has been `note` since 1.0. The same word outside
-        // Tidal is an extension that writes controls, which a Tidal score
-        // never means.
-        "up" => return Ok(Some(ctx.globals().get("note")?)),
         "False" => return Ok(Some(rquickjs::Value::new_bool(ctx.clone(), false))),
         "not" => {
             let f = Function::new(
@@ -751,7 +747,9 @@ fn eval_get<'js>(
     if let Some(builtin) = eval_tidal_builtin(ctx, name)? {
         return Ok(builtin);
     }
-    let value: rquickjs::Value = ctx.globals().get(name)?;
+    let value: rquickjs::Value = ctx
+        .globals()
+        .get(rustel_transpiler::tidal_library_name(name))?;
     if value.is_undefined() {
         return Err(rquickjs::Exception::throw_reference(
             ctx,

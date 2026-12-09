@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Clear, Paragraph, Widget};
+use ratatui::widgets::{Paragraph, Widget};
 
 use super::editor::Revision;
 use super::number_form::{SliderForm, field_value_x, short_number};
@@ -551,12 +551,12 @@ impl Widget for KnobsView<'_> {
         }
         if self.focused {
             for (row, line) in self.hint().iter().enumerate() {
-                buffer.set_stringn(
-                    parts.hint.x,
+                super::view::draw_hint_line(
+                    buffer,
+                    parts.hint,
                     parts.hint.y + row as u16,
-                    line,
-                    usize::from(parts.hint.width),
-                    Style::default().fg(theme.muted),
+                    line.split(super::view::HINT_GAP),
+                    theme,
                 );
             }
         }
@@ -756,12 +756,8 @@ impl KnobsView<'_> {
         let theme = self.theme;
         let rows = adding.rows();
         let sheet = add_sheet(area, rows.len());
-        super::graphics::cover_images(sheet);
-        Clear.render(sheet, buffer);
-        ratatui::widgets::Block::bordered()
-            .title(" add a knob ")
-            .style(Style::default().bg(theme.overlay).fg(theme.foreground))
-            .render(sheet, buffer);
+        super::view::draw_sheet(buffer, sheet, theme);
+        super::view::draw_sheet_title(buffer, sheet, "add a knob", theme);
         let inner = Rect::new(
             sheet.x + 1,
             sheet.y + 1,
@@ -812,12 +808,8 @@ impl KnobsView<'_> {
     fn draw_edit_form(&self, buffer: &mut ratatui::buffer::Buffer, area: Rect, editing: &KnobEdit) {
         let theme = self.theme;
         let sheet = edit_sheet(area, &editing.form);
-        super::graphics::cover_images(sheet);
-        Clear.render(sheet, buffer);
-        ratatui::widgets::Block::bordered()
-            .title(" edit the knob ")
-            .style(Style::default().bg(theme.overlay).fg(theme.foreground))
-            .render(sheet, buffer);
+        super::view::draw_sheet(buffer, sheet, theme);
+        super::view::draw_sheet_title(buffer, sheet, "edit the knob", theme);
         let mut rows = editing.form.rows();
         rows.push(match &editing.form.error {
             Some(problem) => format!("  \u{26a0} {problem}"),

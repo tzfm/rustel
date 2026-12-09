@@ -55,29 +55,6 @@ pub(super) fn aliases_text(entry: &Entry, query: &str) -> String {
     text
 }
 
-/// The shortcut hints at a tab's foot. Omit trailing segments that do not
-/// fit so each visible hint stays complete.
-fn render_footer(buffer: &mut Buffer, inner: Rect, y: u16, segments: &[&str], theme: &Theme) {
-    if y < inner.y || y >= inner.bottom() || inner.width == 0 {
-        return;
-    }
-    let width = usize::from(inner.width);
-    let mut line = String::new();
-    for segment in segments {
-        let segment = super::super::keybinds::shortcut_label(segment);
-        let candidate = if line.is_empty() {
-            segment.into_owned()
-        } else {
-            format!("{line} · {segment}")
-        };
-        if candidate.chars().count() > width {
-            break;
-        }
-        line = candidate;
-    }
-    buffer.set_stringn(inner.x, y, line, width, Style::default().fg(theme.muted));
-}
-
 /// The rendered label also determines where its forward history arrow is hit.
 #[cfg(feature = "hydra")]
 pub(super) fn generator_action_label(action: super::super::ideas::Action) -> String {
@@ -404,13 +381,13 @@ impl ReferenceView<'_> {
         } else {
             &[&return_hint, "Esc closes"]
         };
-        render_footer(buffer, inner, layout.footer, segments, theme);
+        super::super::view::draw_hint_line(buffer, inner, layout.footer, segments, theme);
         if self.focused && panel.tab == Tab::Generator {
-            render_footer(
+            super::super::view::draw_hint_line(
                 buffer,
                 inner,
                 layout.scope,
-                &["g Generate", "v Similar", "c Copy"],
+                ["g Generate", "v Similar", "c Copy"],
                 theme,
             );
         }
@@ -917,7 +894,7 @@ impl ReferenceView<'_> {
                     "Enter takes it",
                 ]
             };
-            render_footer(buffer, inner, inner.bottom() - 1, segments, theme);
+            super::super::view::draw_hint_line(buffer, inner, inner.bottom() - 1, segments, theme);
         }
     }
 
@@ -1033,7 +1010,7 @@ impl ReferenceView<'_> {
                     "Enter takes it",
                 ]
             };
-            render_footer(buffer, inner, inner.bottom() - 1, segments, theme);
+            super::super::view::draw_hint_line(buffer, inner, inner.bottom() - 1, segments, theme);
         }
     }
 
@@ -1250,7 +1227,7 @@ impl ReferenceView<'_> {
             } else {
                 &["↑↓ move", "→ loads or opens", "← folds", "Enter inserts"]
             };
-            render_footer(buffer, inner, inner.bottom() - 1, segments, theme);
+            super::super::view::draw_hint_line(buffer, inner, inner.bottom() - 1, segments, theme);
         }
     }
 
@@ -1631,30 +1608,30 @@ impl ReferenceView<'_> {
         if list.height > 0 {
             if !self.focused {
                 let return_hint = self.return_hint();
-                render_footer(
+                super::super::view::draw_hint_line(
                     buffer,
                     inner,
                     inner.bottom() - 1,
-                    &[&return_hint, "Esc closes"],
+                    [&return_hint, "Esc closes"],
                     theme,
                 );
                 return;
             }
             if self.panel.confirm_delete.is_some() {
-                render_footer(
+                super::super::view::draw_hint_line(
                     buffer,
                     inner,
                     inner.bottom() - 1,
-                    &["Enter deletes", "Esc cancels"],
+                    ["Enter deletes", "Esc cancels"],
                     theme,
                 );
                 return;
             }
-            render_footer(
+            super::super::view::draw_hint_line(
                 buffer,
                 inner,
                 inner.bottom() - 2,
-                &[
+                [
                     "↑↓ move",
                     "Alt+A auto",
                     "→ expand or preview",
@@ -1710,7 +1687,7 @@ impl ReferenceView<'_> {
                 "/ categories",
                 "right-click copies",
             ]);
-            render_footer(buffer, inner, inner.bottom() - 1, &actions, theme);
+            super::super::view::draw_hint_line(buffer, inner, inner.bottom() - 1, &actions, theme);
         }
     }
 
@@ -2024,12 +2001,12 @@ impl ReferenceView<'_> {
                     "Esc closes",
                 ]
             } else {
-                // The column is narrow and `render_footer` drops segments
+                // The column is narrow and `draw_hint_line` drops segments
                 // from the right, so the filter hint goes last: it is the
                 // one a reader can also find in the docs.
                 &["↑↓ move", "→ or Enter opens", "Esc closes", "tag:… filters"]
             };
-            render_footer(buffer, inner, inner.bottom() - 1, segments, theme);
+            super::super::view::draw_hint_line(buffer, inner, inner.bottom() - 1, segments, theme);
         }
     }
 
@@ -2128,6 +2105,6 @@ impl ReferenceView<'_> {
                 ],
             }
         };
-        render_footer(buffer, inner, inner.bottom() - 1, segments, theme);
+        super::super::view::draw_hint_line(buffer, inner, inner.bottom() - 1, segments, theme);
     }
 }

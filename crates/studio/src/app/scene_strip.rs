@@ -231,6 +231,10 @@ impl App {
                 self.rebuild_slider_spans();
                 self.persist_manifest();
                 self.refresh_set_panel(None);
+                // A new scene is there to be written, so the keyboard goes
+                // to it, not to a panel that held it before.
+                self.focus = Focus::Editor;
+                self.settle_focus();
                 self.status = format!(
                     "scene {} - {} ({}, written beside the set); {} names it",
                     index + 1,
@@ -721,6 +725,21 @@ mod tests {
             assert_eq!(app.scenes.current().language(), Language::Strudel);
         }
 
+        /// Ctrl+N over an open reference gives the keyboard to the new
+        /// scene, and the reference stays open.
+        #[test]
+        fn a_new_scene_takes_the_keyboard() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.toggle_reference_at_caret();
+            assert_eq!(app.focus, Focus::Panel(PanelKind::Reference));
+
+            crate::app::tests::support::press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+            crate::app::tests::support::type_text(&mut app, "xy");
+            assert_eq!(app.editor().source(), "xy");
+            assert!(app.reference_panel.is_some());
+        }
+
         /// A rename moves the scene file and saves its new path in the manifest.
         #[test]
         fn renaming_a_new_scene_keeps_its_file_and_manifest_in_step() {
@@ -939,6 +958,30 @@ mod tests {
             app.ui_settings.sync_name_from_metadata = false;
             app.set_scene_language(Language::Mondo);
             assert_eq!(app.editor().source(), "// @lang strudel\ns [bd sd]\n");
+        }
+
+        /// Ctrl+/ comments a line the way the scene's language does.
+        #[test]
+        fn a_comment_follows_the_scene_language() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.ui_settings.sync_name_from_metadata = false;
+            app.new_scene(false);
+            app.dispatch_editor(Command::InsertText("d1 $ s \"bd\"".into()))
+                .expect("edit");
+
+            for (language, commented) in [
+                (Language::Tidal, "-- d1 $ s \"bd\""),
+                (Language::Strudel, "// d1 $ s \"bd\""),
+            ] {
+                app.set_scene_language(language);
+                app.dispatch_editor(Command::ToggleComment)
+                    .expect("comment");
+                assert_eq!(app.editor().source(), commented, "{language:?}");
+                app.dispatch_editor(Command::ToggleComment)
+                    .expect("uncomment");
+                assert_eq!(app.editor().source(), "d1 $ s \"bd\"", "{language:?}");
+            }
         }
 
         /// The setting can be turned off: with it off, a title names no

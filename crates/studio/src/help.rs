@@ -900,27 +900,14 @@ impl Widget for HelpView<'_> {
             return;
         };
         let theme = self.theme;
-        super::view::clear_overlay(
-            buffer,
-            panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        super::devices::draw_border(buffer, panel, theme);
+        super::view::draw_sheet(buffer, panel, theme);
 
-        let title = " keyboard help ";
-        buffer.set_stringn(
-            panel.x + 2,
-            panel.y,
-            title,
-            usize::from(panel.width.saturating_sub(4)),
-            Style::default()
-                .fg(theme.accent)
-                .bg(theme.overlay)
-                .add_modifier(Modifier::BOLD),
-        );
+        let title = "keyboard help";
+        super::view::draw_sheet_title(buffer, panel, title, theme);
         let context_title = format!(" {} ", self.context.title());
         let context_width = UnicodeWidthStr::width(context_title.as_str()) as u16;
-        if panel.width > context_width + UnicodeWidthStr::width(title) as u16 + 5 {
+        // The title takes a space each side.
+        if panel.width > context_width + UnicodeWidthStr::width(title) as u16 + 7 {
             buffer.set_stringn(
                 panel.right().saturating_sub(context_width + 2),
                 panel.y,

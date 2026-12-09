@@ -24,7 +24,6 @@ use rustel_runtime::{
     EnginePressureSnapshot,
 };
 
-use super::devices::draw_border;
 use super::editor::{EditorKeybindings, KeyboardCapabilities};
 use super::engine::StudioDeviceInfo;
 use super::graphics::{RenderingMode, Tier};

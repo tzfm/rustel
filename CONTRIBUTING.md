@@ -55,6 +55,20 @@ merely test internal implementation details.
 
 We cannot control what tools contributors use, and we do not care or want to know about them. Do not mention bots or automated tooling in PRs, commits, or code, and do not submit generated slop or bloatware. Everything here needs to stay human, lean, and intentional. Low-effort automated submissions will be closed and blocked.
 
+## Studio interface
+
+Every change to the Studio interface follows the
+[Studio design system](crates/studio/DESIGN_SYSTEM.md). The document maps
+each component and each interaction pattern of Studio. It names the module
+that owns each one.
+
+- Reuse a listed component or pattern. Call its owner. Do not copy its
+  code.
+- A pull request that adds a component or a pattern that the document does
+  not list adds it to the document, with the reason that no listed entry
+  fits.
+- A new component that duplicates a listed one is refused.
+
 ## Before opening a pull request
 
 Run:
@@ -204,6 +218,10 @@ for the code that every feature uses (`keyboard.rs`, `mouse.rs`, `render.rs`,
 Each of those files is an `impl App` block of its own. A method another file
 calls is `pub(super)`, which keeps it inside the `app` module; everything else
 is private to its file.
+
+What each surface draws, and how it answers keys and the pointer, is in the
+[Studio design system](crates/studio/DESIGN_SYSTEM.md). See
+[Studio interface](#studio-interface).
 
 To trace a behavior, start at `app/event_loop.rs`, which pumps background
 work, dispatches terminal events and decides when to draw. Keys and pointer

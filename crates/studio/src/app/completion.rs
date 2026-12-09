@@ -114,6 +114,9 @@ impl App {
         if self.scenes.current().language() == Language::SuperCollider {
             return ReferenceScope::SuperCollider;
         }
+        if self.scenes.current().language() == Language::Tidal {
+            return ReferenceScope::Tidal;
+        }
         let source = self.editor().source();
         #[cfg(feature = "hydra")]
         if super::hydra_scope::in_hydra_code(&source, at.0, |name| {
@@ -256,7 +259,11 @@ impl App {
             Language::Tidal => {
                 let line = source[..caret.0].rfind('\n').map_or(0, |at| at + 1);
                 let (open, quote) = open_quote(&source.as_bytes()[line..caret.0])?;
-                let callee = word_ending(&source[..line + open])?;
+                let word = word_ending(&source[..line + open])?;
+                let callee = match rustel_transpiler::tidal_library_name(&word) {
+                    same if same == word => word,
+                    other => other.to_owned(),
+                };
                 (line + open + 1, quote, callee)
             }
             #[cfg(feature = "supercollider")]
@@ -2225,6 +2232,26 @@ mod tests {
             app.insert_reference_name("fast".into())
                 .expect("the name lands");
             assert_eq!(app.editor().source(), "d1 $ s \"bd\" # fast");
+        }
+
+        /// In a Tidal scene, Ctrl+D on a name Tidal spells its own way
+        /// opens the entry it stands for: Tidal's `up` is `note`.
+        #[test]
+        fn a_tidal_name_opens_the_entry_it_stands_for() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            app.set_scene_language(Language::Tidal);
+            app.dispatch_editor(Command::InsertText("d1 $ up \"0 12\" # s \"casio\"".into()))
+                .expect("seed");
+            app.editor_mut()
+                .set_selection(Selection::caret(ByteOffset(6)))
+                .expect("caret");
+            app.toggle_reference_at_caret();
+            let panel = app.reference_panel.as_ref().expect("documentation");
+            assert_eq!(panel.scope, crate::reference::ReferenceScope::Tidal);
+            let mut panel = panel.clone();
+            assert!(panel.collapse());
+            assert_eq!(panel.selected_result(), app.reference.lookup("note"));
         }
 
         /// The token a chosen name replaces is the one the caret stands in,

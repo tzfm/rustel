@@ -3,7 +3,7 @@
 use super::remote_edit::{RemoteEdit, RemoteField};
 use super::*;
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, BorderType, Widget};
+use ratatui::widgets::Widget;
 
 #[derive(Clone, Copy, Debug)]
 struct PanelGeometry {
@@ -91,15 +91,7 @@ fn token_label(token: &str, revealed: bool, width: usize) -> String {
     if !revealed {
         return "••••••••".into();
     }
-    let mut chars = token.chars();
-    let visible: String = chars.by_ref().take(width).collect();
-    if chars.next().is_none() {
-        visible
-    } else {
-        let mut clipped: String = token.chars().take(width.saturating_sub(1)).collect();
-        clipped.push('…');
-        clipped
-    }
+    view::ellipsize(token, u16::try_from(width).unwrap_or(u16::MAX))
 }
 
 impl Widget for RemotePanelView<'_> {
@@ -109,28 +101,16 @@ impl Widget for RemotePanelView<'_> {
         };
         let area = geometry.area;
         let theme = self.theme;
-        crate::graphics::cover_images(area);
-        view::clear_overlay(
+        view::draw_sheet(buffer, area, theme);
+        view::draw_sheet_title(
             buffer,
             area,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme.rule).bg(theme.overlay))
-            .render(area, buffer);
-        buffer.set_stringn(
-            area.x + 2,
-            area.y,
             if geometry.compact {
-                " remote "
+                "remote"
             } else {
-                " remote control "
+                "remote control"
             },
-            usize::from(area.width.saturating_sub(4)),
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
+            theme,
         );
         let inner_x = area.x + 2;
         let inner_width = usize::from(area.width.saturating_sub(4));
@@ -249,21 +229,29 @@ impl Widget for RemotePanelView<'_> {
                 theme.muted,
             );
         }
-        write(
-            buffer,
-            area.bottom() - 2,
-            if self.edit.is_some() {
-                if geometry.compact {
-                    "Enter save Esc"
-                } else {
-                    "Enter saves · Esc cancels · Ctrl/Cmd+A selects all"
-                }
-            } else if geometry.compact {
-                "↑↓ Enter Esc"
+        let hint: &[&str] = if self.edit.is_some() {
+            if geometry.compact {
+                &["Enter save Esc"]
             } else {
-                "↑/↓ Tab choose · Enter acts · R reveal · C copy · Esc closes"
-            },
-            theme.muted,
+                &["Enter saves", "Esc cancels", "Ctrl/Cmd+A selects all"]
+            }
+        } else if geometry.compact {
+            &["↑↓ Enter Esc"]
+        } else {
+            &[
+                "↑/↓ Tab choose",
+                "Enter acts",
+                "R reveal",
+                "C copy",
+                "Esc closes",
+            ]
+        };
+        view::draw_hint_line(
+            buffer,
+            Rect::new(inner_x, area.y, area.width.saturating_sub(4), area.height),
+            area.bottom() - 2,
+            hint,
+            theme,
         );
     }
 }

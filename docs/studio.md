@@ -181,6 +181,13 @@ is written in the language of the current one. A snippet from the reference
 is Strudel, so it plays alone and does not play under a score in another
 language.
 
+Tidal tutorials use sounds from the full Dirt-Samples, such as `sn`, `arpy`
+and `drum`. Studio ships the same 10 Dirt-Samples sounds as Strudel, so a
+Tidal score with those names plays them silent and says the sound is not
+loaded. To play them in every scene, add `github:tidalcycles/dirt-samples`
+in Settings ▸ Samples. Studio fetches each sound the first time a score
+plays it.
+
 Update saves the scene and plays it. Scene > Save saves the scene and keeps
 what plays. It renames the file to the score's `@title` and `@lang` first, as
 an update does. Save has no default shortcut. You can assign one in Settings >
@@ -584,7 +591,9 @@ Two shortcuts open the reference panel for the caret position:
 
 A Mondo or Tidal score has no call brackets, and Ctrl+F reads its arguments
 the way the language writes them: `s b` in Mondo or `s "b"` in Tidal lists
-sounds. A chosen function goes in as its name, as in `# fast`.
+sounds. A chosen function goes in as its name, as in `# fast`. In a Tidal
+scene, a name Tidal spells its own way finds the entry it stands for:
+Ctrl+D on `up` opens `note`.
 
 **Ctrl+Space** does the same as Ctrl+F in a terminal that sends it. macOS
 keeps Ctrl+Space for input sources by default. The menus and Settings show

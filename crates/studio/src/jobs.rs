@@ -10,9 +10,7 @@ use ratatui::{
     style::{Modifier, Style},
     widgets::Widget,
 };
-use unicode_width::UnicodeWidthStr;
 
-use super::devices::draw_border;
 use super::theme::Theme;
 
 /// One background task as the list and chip read it.
@@ -198,26 +196,13 @@ impl Widget for JobsPanelView<'_> {
             return;
         };
         let theme = self.theme;
-        super::view::clear_overlay(
-            buffer,
-            panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        draw_border(buffer, panel, theme);
+        super::view::draw_sheet(buffer, panel, theme);
         let title = if self.jobs.is_empty() {
-            " background jobs - none running ".to_owned()
+            "background jobs - none running".to_owned()
         } else {
-            format!(" {} background jobs ", jobs_mark())
+            format!("{} background jobs", jobs_mark())
         };
-        buffer.set_stringn(
-            panel.x + 2,
-            panel.y,
-            title,
-            usize::from(panel.width.saturating_sub(4)),
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        );
+        super::view::draw_sheet_title(buffer, panel, &title, theme);
         if self.jobs.is_empty() {
             buffer.set_stringn(
                 list.x,
@@ -260,18 +245,22 @@ impl Widget for JobsPanelView<'_> {
                 );
             }
         }
-        let hint = if self.jobs.len() > usize::from(list.height) {
-            "PgUp/PgDn page · Esc closes"
+        let hint: &[&str] = if self.jobs.len() > usize::from(list.height) {
+            &["PgUp/PgDn page", "Esc closes"]
         } else {
-            "Esc closes"
+            &["Esc closes"]
         };
-        let hint_width = UnicodeWidthStr::width(hint) as u16;
-        buffer.set_stringn(
-            panel.x + 2,
+        super::view::draw_hint_line(
+            buffer,
+            Rect::new(
+                panel.x + 2,
+                panel.y,
+                panel.width.saturating_sub(4),
+                panel.height,
+            ),
             panel.bottom().saturating_sub(1),
             hint,
-            usize::from(hint_width.min(panel.width.saturating_sub(4))),
-            Style::default().fg(theme.muted),
+            theme,
         );
     }
 }

@@ -1786,6 +1786,105 @@ pub(crate) fn clear_surface(buffer: &mut Buffer, area: Rect, style: Style) {
     buffer.set_style(area, style);
 }
 
+/// Opens a sheet over the frame: `area` becomes the `overlay` surface over
+/// text and images, inside a rounded border in `rule`.
+pub(crate) fn draw_sheet(buffer: &mut Buffer, area: Rect, theme: &Theme) {
+    clear_overlay(
+        buffer,
+        area,
+        Style::default().bg(theme.overlay).fg(theme.foreground),
+    );
+    draw_border(
+        buffer,
+        area,
+        Style::default().fg(theme.rule).bg(theme.overlay),
+    );
+}
+
+/// Writes a sheet's title into its top border, two cells in, with a space
+/// each side, in bold `accent`. The title stops at the room inside the
+/// corners.
+pub(crate) fn draw_sheet_title(buffer: &mut Buffer, area: Rect, title: &str, theme: &Theme) {
+    let style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD);
+    let end = area.right().saturating_sub(2);
+    let mut x = area.x.saturating_add(2);
+    for part in [" ", title, " "] {
+        x = buffer
+            .set_stringn(x, area.y, part, usize::from(end.saturating_sub(x)), style)
+            .0;
+    }
+}
+
+/// The separator between the segments of a hint line.
+pub(crate) const HINT_GAP: &str = " · ";
+
+/// A hint line: key hints joined by ` · ` on row `y` of `area`, in `muted`.
+/// Each segment shows whole or not at all. The first segment that does not
+/// fit ends the line, so the most needed hint goes first. Modifier words
+/// take their compact labels, such as `^` for Ctrl.
+pub(crate) fn draw_hint_line<S: AsRef<str>>(
+    buffer: &mut Buffer,
+    area: Rect,
+    y: u16,
+    segments: impl IntoIterator<Item = S>,
+    theme: &Theme,
+) {
+    if y < area.y || y >= area.bottom() || area.width == 0 {
+        return;
+    }
+    let room = usize::from(area.width);
+    let mut line = String::new();
+    let mut width = 0;
+    for segment in segments {
+        let segment = super::keybinds::shortcut_label(segment.as_ref());
+        let gap = if line.is_empty() { "" } else { HINT_GAP };
+        let wanted = width + UnicodeWidthStr::width(gap) + UnicodeWidthStr::width(segment.as_ref());
+        if wanted > room {
+            break;
+        }
+        line.push_str(gap);
+        line.push_str(&segment);
+        width = wanted;
+    }
+    buffer.set_stringn(area.x, y, line, room, Style::default().fg(theme.muted));
+}
+
+/// A rounded border along the edges of `area`, in `style`. The cells inside
+/// stay as they are.
+pub(crate) fn draw_border(buffer: &mut Buffer, area: Rect, style: Style) {
+    if area.width < 2 || area.height < 2 {
+        return;
+    }
+    let right = area.right() - 1;
+    let bottom = area.bottom() - 1;
+    for x in area.x..area.right() {
+        for y in [area.y, bottom] {
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.set_symbol("─").set_style(style);
+            }
+        }
+    }
+    for y in area.y..area.bottom() {
+        for x in [area.x, right] {
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.set_symbol("│").set_style(style);
+            }
+        }
+    }
+    for (x, y, symbol) in [
+        (area.x, area.y, "╭"),
+        (right, area.y, "╮"),
+        (area.x, bottom, "╰"),
+        (right, bottom, "╯"),
+    ] {
+        if let Some(cell) = buffer.cell_mut((x, y)) {
+            cell.set_symbol(symbol).set_style(style);
+        }
+    }
+}
+
 /// Shortens `text` to `max_width` cells, ending with a single-cell ellipsis
 /// when it does not already fit. Cuts on display width, never on byte or
 /// char count, so a wide character is never split in two; a string that
@@ -1810,6 +1909,30 @@ pub(super) fn ellipsize(text: &str, max_width: u16) -> String {
     }
     kept.push('…');
     kept
+}
+
+/// Shortens `text` to `max_width` cells from the front: the ellipsis takes
+/// the first cell and the end of the text stays. A path keeps its file
+/// name this way. Cuts on display width, like [`ellipsize`].
+pub(super) fn ellipsize_front(text: &str, max_width: u16) -> String {
+    if UnicodeWidthStr::width(text) <= usize::from(max_width) {
+        return text.to_owned();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    let budget = usize::from(max_width) - 1;
+    let mut start = text.len();
+    let mut width = 0usize;
+    for (at, ch) in text.char_indices().rev() {
+        let glyph_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if width + glyph_width > budget {
+            break;
+        }
+        start = at;
+        width += glyph_width;
+    }
+    format!("…{}", &text[start..])
 }
 
 #[cfg(test)]
@@ -3642,5 +3765,27 @@ mod tests {
                 cell.modifier
             );
         }
+    }
+
+    /// A hint line shows each segment whole or not at all, measured in
+    /// cells, so a narrow row loses its last keys rather than half a word.
+    #[test]
+    fn a_hint_line_drops_whole_segments_that_do_not_fit() {
+        let area = Rect::new(0, 0, 30, 1);
+        let mut buffer = Buffer::empty(area);
+        let segments = ["↑↓ move", "→ or Enter opens", "Esc closes"];
+        draw_hint_line(&mut buffer, area, 0, segments, &theme());
+        let row: String = (0..area.width)
+            .map(|x| buffer.cell((x, 0)).unwrap().symbol())
+            .collect();
+        assert_eq!(row.trim_end(), "↑↓ move · → or Enter opens");
+    }
+
+    /// A path keeps its end, and a wide character counts two cells.
+    #[test]
+    fn a_front_ellipsis_keeps_the_end_in_cells() {
+        assert_eq!(ellipsize_front("~/sets/first.wav", 10), "…first.wav");
+        assert_eq!(ellipsize_front("曲/first.wav", 11), "…/first.wav");
+        assert_eq!(ellipsize_front("first.wav", 9), "first.wav");
     }
 }

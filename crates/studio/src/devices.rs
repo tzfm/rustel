@@ -1525,29 +1525,13 @@ impl Widget for DevicePanelView<'_> {
             return;
         };
         let panel = geometry.area;
-        super::view::clear_overlay(
-            buffer,
-            panel,
-            Style::default()
-                .bg(self.theme.overlay)
-                .fg(self.theme.foreground),
-        );
-        draw_border(buffer, panel, self.theme);
-
+        super::view::draw_sheet(buffer, panel, self.theme);
         let title = if self.scanning {
-            " devices - scanning… "
+            "devices - scanning…"
         } else {
-            " devices "
+            "devices"
         };
-        buffer.set_stringn(
-            panel.x + 2,
-            panel.y,
-            title,
-            usize::from(panel.width.saturating_sub(4)),
-            Style::default()
-                .fg(self.theme.accent)
-                .add_modifier(Modifier::BOLD),
-        );
+        super::view::draw_sheet_title(buffer, panel, title, self.theme);
 
         let mut cursor = geometry.tabs.x;
         for kind in DeviceKind::ALL {
@@ -1680,67 +1664,38 @@ impl Widget for DevicePanelView<'_> {
             }
         }
 
-        let hint = match self.panel.kind {
-            DeviceKind::AudioOutput => "Enter plays through it · Tab switches · Esc closes",
-            DeviceKind::AudioInput => "Enter makes it s(\"in\") · none turns it off · Esc closes",
-            DeviceKind::Gamepad => {
-                "click copies gamepad(n) and stays · Enter copies and closes · Esc closes"
-            }
-            DeviceKind::Midi => "Space ticks · ←/→ col/clock/ms · -/+ port ms · Del resets",
-            DeviceKind::Link => "Space joins or leaves · off at each start · Tab next",
+        let hint: &[&str] = match self.panel.kind {
+            DeviceKind::AudioOutput => &["Enter plays through it", "Tab switches", "Esc closes"],
+            DeviceKind::AudioInput => &[
+                "Enter makes it s(\"in\")",
+                "none turns it off",
+                "Esc closes",
+            ],
+            DeviceKind::Gamepad => &[
+                "click copies gamepad(n) and stays",
+                "Enter copies and closes",
+                "Esc closes",
+            ],
+            DeviceKind::Midi => &[
+                "Space ticks",
+                "←/→ col/clock/ms",
+                "-/+ port ms",
+                "Del resets",
+            ],
+            DeviceKind::Link => &["Space joins or leaves", "off at each start", "Tab next"],
         };
-        buffer.set_stringn(
-            panel.x + 2,
+        super::view::draw_hint_line(
+            buffer,
+            Rect::new(
+                panel.x + 2,
+                panel.y,
+                panel.width.saturating_sub(4),
+                panel.height,
+            ),
             panel.bottom().saturating_sub(2),
             hint,
-            usize::from(panel.width.saturating_sub(4)),
-            Style::default().fg(self.theme.muted),
+            self.theme,
         );
-    }
-}
-
-pub(super) fn draw_border(buffer: &mut Buffer, area: Rect, theme: &Theme) {
-    if area.width < 2 || area.height < 2 {
-        return;
-    }
-    // A panel sits over whatever was drawn there; every cell of it is
-    // blanked first, or the stage shows through around its text.
-    for y in area.y..area.bottom() {
-        for x in area.x..area.right() {
-            if let Some(cell) = buffer.cell_mut((x, y)) {
-                cell.set_symbol(" ")
-                    .set_style(Style::default().bg(theme.overlay).fg(theme.foreground));
-            }
-        }
-    }
-    let style = Style::default().fg(theme.rule).bg(theme.overlay);
-    let right = area.right() - 1;
-    let bottom = area.bottom() - 1;
-    for x in area.x..area.right() {
-        if let Some(cell) = buffer.cell_mut((x, area.y)) {
-            cell.set_symbol("─").set_style(style);
-        }
-        if let Some(cell) = buffer.cell_mut((x, bottom)) {
-            cell.set_symbol("─").set_style(style);
-        }
-    }
-    for y in area.y..area.bottom() {
-        if let Some(cell) = buffer.cell_mut((area.x, y)) {
-            cell.set_symbol("│").set_style(style);
-        }
-        if let Some(cell) = buffer.cell_mut((right, y)) {
-            cell.set_symbol("│").set_style(style);
-        }
-    }
-    for (x, y, symbol) in [
-        (area.x, area.y, "╭"),
-        (right, area.y, "╮"),
-        (area.x, bottom, "╰"),
-        (right, bottom, "╯"),
-    ] {
-        if let Some(cell) = buffer.cell_mut((x, y)) {
-            cell.set_symbol(symbol).set_style(style);
-        }
     }
 }
 

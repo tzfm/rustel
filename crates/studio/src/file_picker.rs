@@ -853,22 +853,8 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
             return;
         };
         let theme = self.theme;
-        super::view::clear_overlay(
-            buffer,
-            panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        super::devices::draw_border(buffer, panel, theme);
-        let bold = Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD);
-        buffer.set_stringn(
-            panel.x + 2,
-            panel.y,
-            format!(" {} ", self.picker.title),
-            usize::from(panel.width.saturating_sub(4)),
-            bold,
-        );
+        super::view::draw_sheet(buffer, panel, theme);
+        super::view::draw_sheet_title(buffer, panel, &self.picker.title, theme);
         if self.picker.choice_only {
             if let Some(note) = &self.picker.prompt_note {
                 buffer.set_stringn(
@@ -938,17 +924,11 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
         let width = usize::from(list.width);
         let heading = match &self.picker.browser {
             Some(browser) => {
-                let shown = browser.dir.display().to_string();
                 // The end of a long path is the part that says where.
-                let excess = shown
-                    .chars()
-                    .count()
-                    .saturating_sub(width.saturating_sub(2));
-                if excess > 0 {
-                    format!("…{}", shown.chars().skip(excess + 1).collect::<String>())
-                } else {
-                    shown
-                }
+                super::view::ellipsize_front(
+                    &browser.dir.display().to_string(),
+                    list.width.saturating_sub(2),
+                )
             }
             None if !self.picker.browsable && self.picker.path.contains(['\n', '\r']) => {
                 format!(
@@ -1030,42 +1010,33 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
                 Style::default().fg(theme.error),
             );
         }
-        let hint = if self.picker.choice_only {
+        let verb = &self.picker.verb;
+        let enter = format!("Enter {verb}");
+        let copy;
+        let hint: &[&str] = if self.picker.choice_only {
             if self.picker.candidates.len() <= 1 {
-                format!("Enter {} · Esc cancels", self.picker.verb)
+                &[&enter, "Esc cancels"]
             } else {
-                format!("↑/↓ choose · Enter {} · Esc cancels", self.picker.verb)
+                &["↑/↓ choose", &enter, "Esc cancels"]
             }
         } else if self.picker.typing
             && self.picker.selection().is_some()
-            && let Some(copy) = self.copy_hint
+            && let Some(key) = self.copy_hint
         {
-            format!(
-                "{copy} copy selection · Enter {} · Esc back",
-                self.picker.verb
-            )
+            copy = format!("{key} copy selection");
+            &[&copy, &enter, "Esc back"]
         } else if self.picker.browsing() {
-            format!(
-                "Enter opens a folder / {} · Backspace up · Tab back · Esc back",
-                self.picker.verb
-            )
+            copy = format!("Enter opens a folder / {verb}");
+            &[&copy, "Backspace up", "Tab back", "Esc back"]
         } else if self.picker.typing && self.picker.browsable {
-            format!("Enter {} · Tab browses there · Esc back", self.picker.verb)
+            &[&enter, "Tab browses there", "Esc back"]
         } else if self.picker.typing {
-            format!("Enter {} · Esc back", self.picker.verb)
+            &[&enter, "Esc back"]
         } else {
-            format!(
-                "Enter {} · Tab browses · type a path · Esc back",
-                self.picker.verb
-            )
+            &[&enter, "Tab browses", "type a path", "Esc back"]
         };
-        buffer.set_stringn(
-            list.x,
-            error_y + 1,
-            &hint,
-            usize::from(list.width),
-            Style::default().fg(theme.muted),
-        );
+        let hint_row = Rect::new(list.x, error_y + 1, list.width, 1);
+        super::view::draw_hint_line(buffer, hint_row, hint_row.y, hint, theme);
     }
 }
 

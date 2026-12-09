@@ -335,9 +335,9 @@ impl<'a> Lexer<'a> {
         // Longest first, so `||+` is not read as `||` and `+`.
         const MULTI: &[&str] = &[
             "||**", "|**|", "|**", "**|", "||+", "||-", "||*", "||/", "||%", "||<", "||>", "|%|",
-            "|<|", "|%", "%|", "|<", "<|", "**", "|+|", "|-|", "|*|", "|/|", "|>|", "|#|", "|+",
-            "+|", "|-", "-|", "|*", "*|", "|/", "/|", "|>", ">|", "|#", "#|", "~>", "<~", "<$>",
-            "->", "..", "++", "==", "/=", "<=", ">=", "&&", "||",
+            "|<|", "|%", "%|", "|<", "<|", "**", "::", "=>", "|+|", "|-|", "|*|", "|/|", "|>|",
+            "|#|", "|+", "+|", "|-", "-|", "|*", "*|", "|/", "/|", "|>", ">|", "|#", "#|", "~>",
+            "<~", "<$>", "->", "..", "++", "==", "/=", "<=", ">=", "&&", "||",
         ];
         for op in MULTI {
             if self.rest().starts_with(op) {
@@ -389,6 +389,16 @@ fn operator_info(op: &str) -> Option<(u8, Assoc)> {
         "." => (9, Assoc::Right),
         _ => return None,
     })
+}
+
+/// The library name a Tidal name stands for. Tidal spells a few of the
+/// library's functions its own way: `up` has been `note` since Tidal 1.0.
+/// Outside Tidal, `up` is an extension that writes controls.
+pub fn tidal_library_name(name: &str) -> &str {
+    match name {
+        "up" => "note",
+        other => other,
+    }
 }
 
 /// A parsed Tidal program consisting of top-level bindings and expressions.
@@ -652,6 +662,9 @@ impl Parser {
             if !braced && !bindings.is_empty() && tok.col < block_col {
                 break;
             }
+            if self.skip_signature((!braced).then_some(block_col)) {
+                continue;
+            }
             let Some((name, params, after_eq)) = self.try_binding_head() else {
                 if !bindings.is_empty() && !braced {
                     break;
@@ -679,6 +692,9 @@ impl Parser {
         layout_col: Option<usize>,
         out: &mut Vec<Stmt>,
     ) -> Result<(), String> {
+        if self.skip_signature(layout_col) {
+            return Ok(());
+        }
         if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::KwLet)) {
             self.bump(); // 'let'
             let bindings = self.parse_binding_block()?;
@@ -717,8 +733,67 @@ impl Parser {
     fn parse_expr(&mut self, min_prec: u8, layout_col: Option<usize>) -> Result<Expr, String> {
         self.enter()?;
         let res = self.parse_expr_inner(min_prec, layout_col);
+        // `e :: Type` reads as `e`: a type changes nothing here.
+        if min_prec == 0
+            && res.is_ok()
+            && self.at_signature_colons()
+            && !layout_col.is_some_and(|col| self.is_stmt_boundary(col))
+        {
+            self.bump();
+            self.skip_type(layout_col);
+        }
         self.leave();
         res
+    }
+
+    fn at_signature_colons(&self) -> bool {
+        matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Op(op)) if op == "::")
+    }
+
+    /// Skip a type signature, `name :: Type`, which binds nothing.
+    fn skip_signature(&mut self, layout_col: Option<usize>) -> bool {
+        let signature = matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Ident(_)))
+            && matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(TokenKind::Op(op)) if op == "::"
+            );
+        if signature {
+            self.bump();
+            self.bump();
+            self.skip_type(layout_col);
+        }
+        signature
+    }
+
+    /// Skip the type after `::`, up to what ends it: a closing bracket, a
+    /// comma, `=`, a keyword, or the next statement.
+    fn skip_type(&mut self, layout_col: Option<usize>) {
+        let mut depth = 0usize;
+        while let Some(token) = self.peek() {
+            let (opens, closes, ends) = match token.kind {
+                TokenKind::LParen | TokenKind::LBracket => (true, false, false),
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    (false, true, depth == 0)
+                }
+                TokenKind::Comma
+                | TokenKind::Semi
+                | TokenKind::Equals
+                | TokenKind::KwIn
+                | TokenKind::KwWhere
+                | TokenKind::KwThen
+                | TokenKind::KwElse => (false, false, depth == 0),
+                _ => (false, false, false),
+            };
+            if ends || (depth == 0 && layout_col.is_some_and(|col| self.is_stmt_boundary(col))) {
+                return;
+            }
+            if opens {
+                depth += 1;
+            } else if closes {
+                depth = depth.saturating_sub(1);
+            }
+            self.bump();
+        }
     }
 
     fn parse_expr_inner(

@@ -19,7 +19,6 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthStr;
 
-use super::devices::draw_border;
 use super::editor::{ByteOffset, Editor, GridRect, ScreenRow, Selection};
 use super::engine::StudioDeviceInfo;
 use super::theme::Theme;
@@ -1049,12 +1048,7 @@ impl Widget for LogPanelView<'_> {
         };
         let (memory_area, list) = Self::split_for_memory(panel, full_list);
         let theme = self.theme;
-        super::view::clear_overlay(
-            buffer,
-            panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        draw_border(buffer, panel, theme);
+        super::view::draw_sheet(buffer, panel, theme);
         let divider = list.right() + 1;
         for y in panel.y + 1..panel.bottom().saturating_sub(1) {
             buffer.set_string(divider, y, "│", Style::default().fg(theme.rule));
@@ -1191,24 +1185,24 @@ impl Widget for LogPanelView<'_> {
         let copy = self
             .keybinds
             .hint_binding(super::keybinds::BindAction::Copy)
-            .map(|binding| format!(" · {} copies", binding.hint()))
-            .unwrap_or_default();
+            .map(|binding| format!("{} copies", binding.hint()));
         // Docked, the band has keys of its own - `e` for the other edge,
         // `-` and `+` for its height - said early, where a narrow band
         // still shows them, and Esc leaves the log where it is.
-        let (band, leave) = if self.docked {
-            ("e top/bottom · -/+ height · ", "Esc to the score")
+        let mut hint: Vec<&str> = if self.docked {
+            vec!["e top/bottom", "-/+ height", "Esc to the score"]
         } else {
-            ("", "Esc closes")
+            vec!["Esc closes"]
         };
-        let hint =
-            format!("{band}{leave} · {follows} · ↑↓ wheel scroll · drag selects{copy} · {showing}");
-        buffer.set_stringn(
-            list.x,
+        hint.extend([follows.as_str(), "↑↓ wheel scroll", "drag selects"]);
+        hint.extend(copy.as_deref());
+        hint.push(&showing);
+        super::view::draw_hint_line(
+            buffer,
+            Rect::new(list.x, panel.y, log_list.width, panel.height),
             panel.bottom().saturating_sub(2),
             &hint,
-            usize::from(log_list.width),
-            Style::default().fg(theme.muted),
+            theme,
         );
     }
 }

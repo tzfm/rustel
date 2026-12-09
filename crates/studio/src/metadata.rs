@@ -147,6 +147,12 @@ impl Comments {
     }
 }
 
+/// What opens a line comment in `language`, which the editor puts in front
+/// of a line to comment it. Mini-notation has none.
+pub(crate) fn line_comment(language: Language) -> Option<&'static str> {
+    Comments::of(language).lines.first().copied()
+}
+
 /// Where the first field with this key sits in a score's text: the bytes of
 /// its whole line, newline included, of its line comment marker, if it is
 /// in one, and of its value.

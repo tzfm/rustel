@@ -23,7 +23,6 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthStr;
 
-use super::devices::draw_border;
 use super::prebake::{self, PrebakeScope};
 use super::theme::Theme;
 use rustel_runtime::samples::{GlobalSource, SampleLibrary, ScoreSampleAccess};
@@ -215,25 +214,6 @@ struct Texts {
 
 fn radio(on: bool, text: &str) -> String {
     format!("{} {text}", if on { "●" } else { "○" })
-}
-
-/// The last `room` columns of `text`, with an ellipsis where the front
-/// went: on a path the name is the part being typed.
-fn tail(text: &str, room: usize) -> String {
-    if UnicodeWidthStr::width(text) <= room {
-        return text.to_owned();
-    }
-    let mut kept = String::new();
-    let mut width = 0;
-    for character in text.chars().rev() {
-        let next = width + UnicodeWidthStr::width(character.encode_utf8(&mut [0; 4]) as &str);
-        if next + 1 > room {
-            break;
-        }
-        width = next;
-        kept.insert(0, character);
-    }
-    format!("…{kept}")
 }
 
 /// The open sheet.
@@ -1217,21 +1197,12 @@ impl Widget for ExportSheetView<'_> {
         let panel = layout.panel;
         let theme = self.theme;
         let sheet = self.sheet;
-        super::view::clear_overlay(
+        super::view::draw_sheet(buffer, panel, theme);
+        super::view::draw_sheet_title(
             buffer,
             panel,
-            Style::default().bg(theme.overlay).fg(theme.foreground),
-        );
-        draw_border(buffer, panel, theme);
-        let title = format!(" export - {} ", sheet.scene_name);
-        buffer.set_stringn(
-            panel.x + 2,
-            panel.y,
-            &title,
-            usize::from(panel.width.saturating_sub(4)),
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
+            &format!("export - {}", sheet.scene_name),
+            theme,
         );
         let x = panel.x + 2;
         let width = usize::from(panel.width.saturating_sub(4));
@@ -1450,31 +1421,50 @@ impl Widget for ExportSheetView<'_> {
         if typing {
             path.push_str(super::terminal::symbol("▏"));
         }
-        let room = usize::from(layout.target.width);
         buffer.set_stringn(
             layout.target.x,
             layout.target.y,
-            tail(&path, room),
-            room,
+            super::view::ellipsize_front(&path, layout.target.width),
+            usize::from(layout.target.width),
             value_style(editing),
         );
-        let hint = if self.vim {
+        let hint: &[&str] = if self.vim {
             if sheet.vim_insert() {
-                "VIM INSERT · Esc returns to Command · Enter renders"
+                &["VIM INSERT", "Esc returns to Command", "Enter renders"]
             } else if sheet.space_changes_a_choice() {
-                "VIM NORMAL · j/k moves · h/l changes · Space toggles · i types · Enter renders · Esc closes"
+                &[
+                    "VIM NORMAL",
+                    "j/k moves",
+                    "h/l changes",
+                    "Space toggles",
+                    "i types",
+                    "Enter renders",
+                    "Esc closes",
+                ]
             } else {
-                "VIM NORMAL · j/k moves · h/l changes · i types · Enter renders · Esc closes"
+                &[
+                    "VIM NORMAL",
+                    "j/k moves",
+                    "h/l changes",
+                    "i types",
+                    "Enter renders",
+                    "Esc closes",
+                ]
             }
         } else {
-            "Tab or click moves · ←/→ or typing changes · Enter renders · Esc closes"
+            &[
+                "Tab or click moves",
+                "←/→ or typing changes",
+                "Enter renders",
+                "Esc closes",
+            ]
         };
-        buffer.set_stringn(
-            x,
+        super::view::draw_hint_line(
+            buffer,
+            Rect::new(x, panel.y, panel.width.saturating_sub(4), panel.height),
             panel.bottom().saturating_sub(2),
             hint,
-            width,
-            Style::default().fg(theme.muted),
+            theme,
         );
     }
 }

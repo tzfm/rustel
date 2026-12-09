@@ -61,10 +61,10 @@ pub(crate) fn launch_chip(scene: &str, cycles: f64, room: usize) -> String {
     if UnicodeWidthStr::width(full.as_str()) <= room {
         return full;
     }
-    let name_room = room.saturating_sub(UnicodeWidthStr::width(tail.as_str()) + 3);
-    if name_room >= 2 {
-        let short: String = scene.chars().take(name_room).collect();
-        return format!("» {short}…{tail}");
+    let name_room = room.saturating_sub(UnicodeWidthStr::width(tail.as_str()) + 2);
+    if name_room >= 3 {
+        let short = ellipsize(scene, u16::try_from(name_room).unwrap_or(u16::MAX));
+        return format!("» {short}{tail}");
     }
     format!("»{tail}")
 }
