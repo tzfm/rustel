@@ -410,10 +410,13 @@ fn eval_app<'js>(
 fn base_op_method(core: &str) -> Option<&'static str> {
     match core {
         ">" | "#" => Some("set"),
+        "<" => Some("keep"),
         "+" => Some("add"),
         "-" => Some("sub"),
         "*" => Some("mul"),
         "/" => Some("div"),
+        "%" => Some("mod"),
+        "**" => Some("pow"),
         _ => None,
     }
 }
@@ -455,17 +458,17 @@ fn eval_op<'js>(
                 rquickjs::Class::instance(ctx.clone(), TidalCompose { left, right })?.into_value(),
             );
         }
+        // `t ~> p` plays `p` later by `t`, and `t <~ p` earlier: the time
+        // is on the left, as in TidalCycles.
         "~>" => {
-            let l = reify_value(ctx, left)?;
-            let r = reify_value(ctx, right)?;
-            let late: Function = l.get("late")?;
-            return late.call((This(l), r));
+            let pattern = reify_value(ctx, right)?;
+            let late: Function = pattern.get("late")?;
+            return late.call((This(pattern), left));
         }
         "<~" => {
-            let l = reify_value(ctx, left)?;
-            let r = reify_value(ctx, right)?;
-            let early: Function = l.get("early")?;
-            return early.call((This(l), r));
+            let pattern = reify_value(ctx, right)?;
+            let early: Function = pattern.get("early")?;
+            return early.call((This(pattern), left));
         }
         "<$>" => {
             let r = reify_value(ctx, right)?;
@@ -548,15 +551,28 @@ fn eval_op<'js>(
         _ => {}
     }
 
-    let bytes = sym.as_bytes();
-    let (core, align) = if bytes.len() == 3 && bytes[0] == b'|' && bytes[2] == b'|' {
-        (&sym[1..2], Some("mix"))
-    } else if bytes.len() == 2 && bytes[0] == b'|' {
-        (&sym[1..2], Some("in"))
-    } else if bytes.len() == 2 && bytes[1] == b'|' {
-        (&sym[0..1], Some("out"))
+    // A bar marks the side the structure comes from: `|+` the left, `+|`
+    // the right, `|+|` both, and `||+` the left with the right squeezed in.
+    let (core, align) = if let Some(core) = sym.strip_prefix("||") {
+        (core, Some("squeeze"))
+    } else if let Some(core) = sym
+        .strip_prefix('|')
+        .and_then(|rest| rest.strip_suffix('|'))
+    {
+        (core, Some("mix"))
+    } else if let Some(core) = sym.strip_prefix('|') {
+        (core, Some("in"))
+    } else if let Some(core) = sym.strip_suffix('|') {
+        (core, Some("out"))
     } else {
         (sym, None)
+    };
+    // Haskell's `%` makes a ratio, so `1%8` is an eighth. With a bar it is
+    // Tidal's modulo.
+    let core = if align.is_none() && core == "%" {
+        "/"
+    } else {
+        core
     };
 
     if align.is_none()
@@ -567,6 +583,7 @@ fn eval_op<'js>(
             "-" => Some(a - b),
             "*" => Some(a * b),
             "/" => Some(a / b),
+            "**" => Some(a.powf(b)),
             _ => None,
         };
         if let Some(val) = res {
@@ -607,6 +624,10 @@ fn eval_tidal_builtin<'js>(
 ) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
     match name {
         "True" => return Ok(Some(rquickjs::Value::new_bool(ctx.clone(), true))),
+        // Tidal's `up` has been `note` since 1.0. The same word outside
+        // Tidal is an extension that writes controls, which a Tidal score
+        // never means.
+        "up" => return Ok(Some(ctx.globals().get("note")?)),
         "False" => return Ok(Some(rquickjs::Value::new_bool(ctx.clone(), false))),
         "not" => {
             let f = Function::new(
