@@ -1432,9 +1432,10 @@ and nothing else, in both subsets:
 - It changes no theme, and its tempo moves no Ableton Link tempo.
 
 A call it cannot make, such as `loadCsound`, refuses with a message that
-says why, and the score before it keeps playing. An export of a session's scene has the
-same limits. When you leave the session, the scene keeps its text, and
-that text then plays with your own permissions. Read it before you play it.
+says why, and the score before it keeps playing. An export of a session's
+scene has the same limits. When you leave the session, the scene keeps its
+text, and that text then plays with your own permissions. Read it before
+you play it.
 
 Joining a session automatically opens the Collab panel beside the score.
 The title row shows the platform and connection status beside the close
