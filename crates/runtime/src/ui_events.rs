@@ -1024,6 +1024,15 @@ pub struct UiEventBatch {
     pub dropped: u64,
 }
 
+/// True when `trace` is an internal SuperCollider FX keepalive ping that should
+/// not be emitted to `--ui-events` clients or Studio event views.
+fn is_internal_sc_keepalive(trace: &ScheduleTraceEvent) -> bool {
+    trace.value_show.as_deref().is_some_and(|s| {
+        s.split_whitespace()
+            .any(|tok| tok.starts_with("_sc_fx_keepalive:"))
+    })
+}
+
 impl UiEventBatch {
     pub fn new(
         device_time: f64,
@@ -1061,6 +1070,7 @@ impl UiEventBatch {
         validate_positive_finite("cps", cps)?;
         let events = traces
             .into_iter()
+            .filter(|trace| !is_internal_sc_keepalive(trace))
             .take(MAX_UI_EVENTS_PER_BATCH + 1)
             .map(|trace| UiScheduledEvent::from_trace(trace, cps))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1092,6 +1102,7 @@ impl UiEventBatch {
         }
         let events = traces
             .into_iter()
+            .filter(|trace| !is_internal_sc_keepalive(trace))
             .map(|trace| UiScheduledEvent::from_owned_trace(trace, cps))
             .collect::<Result<Vec<_>, _>>()?;
         Self::new(

@@ -14,6 +14,8 @@ pub(crate) struct NativeLanguageScore {
     pub(crate) pattern: Pattern,
     pub(crate) has_pattern: bool,
     pub(crate) cps: Option<f64>,
+    #[cfg(feature = "supercollider")]
+    pub(crate) supercollider: Option<rustel_supercollider::CompiledProgram>,
 }
 
 /// Whether `language` evaluates natively without the JavaScript transpiler or
@@ -37,12 +39,16 @@ pub(crate) fn evaluate(
     if language == Language::SuperCollider {
         return Some(
             rustel_supercollider::compile(source)
-                .map(|compiled| NativeLanguageScore {
-                    pattern: compiled.pattern,
-                    has_pattern: compiled.has_pattern,
-                    cps: compiled.cps,
+                .map(|mut compiled| {
+                    let pattern = std::mem::replace(&mut compiled.pattern, rustel_core::silence());
+                    NativeLanguageScore {
+                        pattern,
+                        has_pattern: compiled.has_pattern,
+                        cps: compiled.cps,
+                        supercollider: Some(compiled),
+                    }
                 })
-                .map_err(|err| RuntimeError::Js(err.message)),
+                .map_err(|err| RuntimeError::Message(err.message)),
         );
     }
     let _ = (source, language);

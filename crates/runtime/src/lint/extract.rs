@@ -445,7 +445,7 @@ pub(crate) fn plays_elsewhere(code: &str, literal: &Literal) -> bool {
         .any(|link| {
             matches!(
                 &code[link.name.clone()],
-                "osc" | "csound" | "csoundm" | "vsti"
+                "osc" | "csound" | "csoundm" | "vsti" | "scsynth"
             )
         })
 }

@@ -2354,6 +2354,23 @@ pub fn csound<P: PatOps>(pat: &P, instrument: &Value, midi: bool) -> P {
     })
 }
 
+/// Select a native SuperCollider SynthDef registered in the score via `supercollider\`...\``.
+pub fn scsynth<P: PatOps>(pat: &P, instrument: &Value) -> P {
+    let instrument = if !instrument.js_truthy() {
+        Value::Str("default".into())
+    } else {
+        instrument.clone()
+    };
+    pat.fmap(move |value| {
+        let mut controls = match value {
+            Value::Object(controls) => controls.clone(),
+            value => crate::OrderedMap::from_entries([("value".to_string(), value.clone())]),
+        };
+        controls.insert("scsynth".to_string(), instrument.clone());
+        Value::Object(controls)
+    })
+}
+
 /// The `[a, b, …]` destructuring these four share: a non-array argument is
 /// wrapped, and missing positions are `undefined`.
 fn slots(value: &Value, n: usize) -> Vec<Value> {

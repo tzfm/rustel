@@ -50,56 +50,22 @@ where
     f
 }
 
+const LIMIT_MESSAGE: &str = "Csound orchestra requests exceed the host effect limit";
+
 fn source_limit(ctx: &Ctx<'_>) -> rquickjs::Error {
-    rquickjs::Exception::throw_range(
-        ctx,
-        "Csound orchestra requests exceed the host effect limit",
-    )
+    rquickjs::Exception::throw_range(ctx, LIMIT_MESSAGE)
 }
 
 fn source_text<'js>(ctx: &Ctx<'js>, args: &[rquickjs::Value<'js>]) -> rquickjs::Result<String> {
-    let Some(first) = args.first() else {
-        return Ok(String::new());
-    };
-    if let Some(parts) = first.as_array()
-        && parts.as_object().contains_key("raw")?
-    {
-        if js_array_len(parts)? != args.len() {
-            return Err(throw_type_error(
-                ctx,
-                "loadCSound template substitutions do not match",
-            ));
-        }
-        let mut source = String::new();
-        for (index, argument) in args.iter().enumerate() {
-            let part: String = parts.get(index)?;
-            let substitution = if index == 0 {
-                String::new()
-            } else {
-                rquickjs::Coerced::<String>::from_js(ctx, argument.clone())?.0
-            };
-            let added = part.len().saturating_add(substitution.len());
-            if source.len().saturating_add(added) > MAX_SOURCE_BYTES {
-                return Err(source_limit(ctx));
-            }
-            source
-                .try_reserve(added)
-                .map_err(|_| rquickjs::Error::Allocation)?;
-            source.push_str(&substitution);
-            source.push_str(&part);
-        }
-        return Ok(source);
-    }
-    if first.is_undefined() || first.is_null() {
-        return Ok(String::new());
-    }
-    let Some(source) = first.as_string() else {
-        return Err(throw_type_error(
-            ctx,
-            "loadCSound expects orchestra code as a string or a tagged template",
-        ));
-    };
-    source.to_string()
+    template_source(
+        ctx,
+        args,
+        TemplateMode::Cooked,
+        "loadCSound",
+        "orchestra code",
+        MAX_SOURCE_BYTES,
+        LIMIT_MESSAGE,
+    )
 }
 
 pub(super) fn install<'js>(

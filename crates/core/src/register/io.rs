@@ -202,6 +202,25 @@ const CSOUNDM: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     origin: "rustel",
 };
 
+const SCSYNTH: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
+    name: "scsynth",
+    synonyms: &[],
+    summary: "play an inline SuperCollider SynthDef",
+    description: "Routes each event to a native SuperCollider SynthDef defined in the score with supercollider`...`. Maps note/freq, gain/amp, pan, duration, and matching SynthDef controls (such as lpf/cutoff, lpq/rq, attack, decay, release) directly to the native DSP engine.",
+    params: &[crate::reference::ReferenceParam {
+        name: "instrument",
+        r#type: "string | Pattern",
+        description: "SuperCollider SynthDef name.",
+    }],
+    examples: &[
+        "scd`SynthDef(\\sawtooth, { |out=0, freq=220, amp=0.25, cutoff=1200|\n  var env = EnvGen.kr(Env.perc(0.005, 0.25), doneAction: 2);\n  Out.ar(out, Pan2.ar(RLPF.ar(Saw.ar(freq), cutoff, 0.25) * env * amp, 0));\n}).add;`\nnote(\"c2 eb2 f2 g2\").scsynth(\"sawtooth\")",
+    ],
+    tags: &["audio", "supercollider"],
+    no_autocomplete: false,
+    deprecated: false,
+    origin: "rustel",
+};
+
 pub(super) fn register(r: &mut Registry) {
     add(
         r,
@@ -225,6 +244,17 @@ pub(super) fn register(r: &mut Registry) {
             &pat,
             args.first().unwrap_or(&Value::Undefined),
             true
+        )),
+    );
+    add(
+        r,
+        &["scsynth"],
+        SCSYNTH,
+        2,
+        false,
+        crate::native_combinator!(|args, pat| c::scsynth(
+            &pat,
+            args.first().unwrap_or(&Value::Undefined),
         )),
     );
 

@@ -43,14 +43,29 @@ pub enum TokenKind {
     Dot,
     Assign,
     Plus,
+    PlusPlus,
     Minus,
     Star,
     Slash,
     Percent,
     Bang,
+    Backtick,
+    Hash,
+    Question,
+    At,
     Pow,
     DotDot,
+    Ellipsis,
     Compose,
+    Arrow,
+    LeftArrow,
+    ColonColon,
+    AndAnd,
+    OrOr,
+    Amp,
+    Shl,
+    Shr,
+    ProxyChain,
     Eq,
     Neq,
     Lt,
@@ -130,10 +145,11 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 i += 1;
             }
             if i == name_start {
-                return Err(Diagnostic {
-                    message: "supercollider: expected symbol name after '\\'".to_owned(),
-                    offset: Some(start),
+                tokens.push(Token {
+                    kind: TokenKind::Symbol(String::new()),
+                    span: Span { start, end: i },
                 });
+                continue;
             }
             tokens.push(Token {
                 kind: TokenKind::Symbol(source[name_start..i].to_owned()),
@@ -185,6 +201,31 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
             continue;
         }
 
+        // SuperCollider character literal (`$a`, `$\n`, `$ `) -> single-char string
+        if b == b'$' && i + 1 < len {
+            i += 1;
+            let ch = if bytes[i] == b'\\' && i + 1 < len {
+                i += 1;
+                let c = source[i..].chars().next().unwrap_or(' ');
+                i += c.len_utf8();
+                match c {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    other => other,
+                }
+            } else {
+                let c = source[i..].chars().next().unwrap_or(' ');
+                i += c.len_utf8();
+                c
+            };
+            tokens.push(Token {
+                kind: TokenKind::String(ch.to_string()),
+                span: Span { start, end: i },
+            });
+            continue;
+        }
+
         // Number literal
         if b.is_ascii_digit() || (b == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit()) {
             let mut has_dot = b == b'.';
@@ -219,7 +260,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 message: format!("supercollider: invalid number literal `{slice}`"),
                 offset: Some(start),
             })?;
-            // SuperCollider `0.5pi`, `2pi` numeric suffix.
+            // SuperCollider `0.5pi`, `2pi` numeric suffix, or `2b`/`2bb`/`4s`/`4ss` degree accidentals.
             if i + 2 <= len
                 && bytes[i] == b'p'
                 && bytes[i + 1] == b'i'
@@ -227,6 +268,21 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
             {
                 value *= std::f64::consts::PI;
                 i += 2;
+            } else if !has_dot && i < len && (bytes[i] == b'b' || bytes[i] == b's') {
+                let acc = bytes[i];
+                let mut acc_count = 0usize;
+                while i + acc_count < len && bytes[i + acc_count] == acc && acc_count < 4 {
+                    acc_count += 1;
+                }
+                if i + acc_count == len || !is_ident_continue(bytes[i + acc_count]) {
+                    let delta = 0.1 * acc_count as f64;
+                    value = if acc == b'b' {
+                        value - delta
+                    } else {
+                        value + delta
+                    };
+                    i += acc_count;
+                }
             }
             tokens.push(Token {
                 kind: TokenKind::Number(value),
@@ -248,17 +304,44 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
             continue;
         }
 
+        // Three-character operators
+        if i + 2 < len && b == b'<' && bytes[i + 1] == b'>' && bytes[i + 2] == b'>' {
+            i += 3;
+            tokens.push(Token {
+                kind: TokenKind::ProxyChain,
+                span: Span { start, end: i },
+            });
+            continue;
+        }
+        if i + 2 < len && b == b'.' && bytes[i + 1] == b'.' && bytes[i + 2] == b'.' {
+            i += 3;
+            tokens.push(Token {
+                kind: TokenKind::Ellipsis,
+                span: Span { start, end: i },
+            });
+            continue;
+        }
+
         // Two-character operators
         if i + 1 < len {
             let pair = (b, bytes[i + 1]);
             let two = match pair {
                 (b'*', b'*') => Some(TokenKind::Pow),
+                (b'+', b'+') => Some(TokenKind::PlusPlus),
                 (b'.', b'.') => Some(TokenKind::DotDot),
                 (b'<', b'>') => Some(TokenKind::Compose),
+                (b'-', b'>') => Some(TokenKind::Arrow),
+                (b'<', b'-') => Some(TokenKind::LeftArrow),
+                (b':', b':') => Some(TokenKind::ColonColon),
                 (b'=', b'=') => Some(TokenKind::Eq),
                 (b'!', b'=') => Some(TokenKind::Neq),
                 (b'<', b'=') => Some(TokenKind::Le),
                 (b'>', b'=') => Some(TokenKind::Ge),
+                (b'&', b'&') => Some(TokenKind::AndAnd),
+                (b'|', b'|') => Some(TokenKind::OrOr),
+                (b'<', b'<') => Some(TokenKind::Shl),
+                (b'>', b'>') => Some(TokenKind::Shr),
+                (b'?', b'?') => Some(TokenKind::Question),
                 _ => None,
             };
             if let Some(kind) = two {
@@ -290,8 +373,13 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
             b'/' => TokenKind::Slash,
             b'%' => TokenKind::Percent,
             b'!' => TokenKind::Bang,
+            b'`' => TokenKind::Backtick,
+            b'#' => TokenKind::Hash,
+            b'?' => TokenKind::Question,
+            b'@' => TokenKind::At,
             b'<' => TokenKind::Lt,
             b'>' => TokenKind::Gt,
+            b'&' => TokenKind::Amp,
             _ => {
                 let ch = source[i..].chars().next().unwrap_or('?');
                 return Err(Diagnostic {

@@ -25,6 +25,9 @@ extensions = ["dep:rustel-ext"]
 # complete `rustel-runtime` turns this on alongside `rustel-hydra`, which owns
 # the renderer; lean consumers may leave both out.
 hydra = []
+# Inline `scd` / `supercollider` SynthDef staging in Strudel scores.
+# Enabled by `rustel-runtime/supercollider`; lean builds leave both out.
+supercollider = []
 
 [dependencies]
 rustel-kabel = { path = "../kabel" }

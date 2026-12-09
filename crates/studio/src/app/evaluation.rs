@@ -363,6 +363,10 @@ impl App {
         };
         self.log
             .push_alert(LogLevel::Warn, "check", refused, lint_alert(id));
+        #[cfg(feature = "supercollider")]
+        if language == Language::SuperCollider {
+            self.push_supercollider_post_line(format!("ERROR: {reason}"));
+        }
         self.status = match prebake {
             Some(_) => format!("refused - {reason} · the setup was not applied"),
             None => format!("refused - {reason} · the last good score keeps playing"),
@@ -1204,6 +1208,18 @@ impl App {
                             ErrorOwner::Evaluation,
                             player_facing_error(&diagnostic.message),
                         );
+                        #[cfg(feature = "supercollider")]
+                        if owner
+                            .and_then(|(scene, _)| self.scenes.get(scene))
+                            .is_some_and(|s| {
+                                s.language() == rustel_runtime::Language::SuperCollider
+                            })
+                        {
+                            self.push_supercollider_post_line(format!(
+                                "ERROR: {}",
+                                player_facing_error(&diagnostic.message)
+                            ));
+                        }
                         self.update_failure = owner;
                         // It can arrive before the install's own answer,
                         // which then clears the footer: see `settle_swap`.
@@ -1345,6 +1361,8 @@ impl App {
                     );
                     self.snapshot = Some(*snapshot);
                     self.poll_score_theme();
+                    #[cfg(feature = "supercollider")]
+                    self.poll_supercollider_post();
                     self.dirty_frame = true;
                 }
             }
@@ -1498,6 +1516,17 @@ impl App {
                         .as_ref()
                         .and_then(|sent| self.evaluation_alert(sent.scene, sent.editor_revision));
                     self.log.push_with(LogLevel::Error, "update", full, alert);
+                    #[cfg(feature = "supercollider")]
+                    if sent
+                        .as_ref()
+                        .and_then(|sent| self.scenes.get(sent.scene))
+                        .is_some_and(|s| s.language() == rustel_runtime::Language::SuperCollider)
+                    {
+                        self.push_supercollider_post_line(format!(
+                            "ERROR: {}",
+                            player_facing_error(&failure.message)
+                        ));
+                    }
                     let footer = self
                         .note_untrusted_import(&failure)
                         .or_else(|| self.note_csound_refusal(&failure))
@@ -1519,6 +1548,37 @@ impl App {
             }
         }
         self.dirty_frame = true;
+    }
+
+    #[cfg(feature = "supercollider")]
+    fn poll_supercollider_post(&mut self) {
+        let Some(snap) = self.snapshot.as_ref() else {
+            return;
+        };
+        let generation = snap.session_generation;
+        if self.sc_post_generation == Some(generation) {
+            return;
+        }
+        let lines = Arc::clone(&snap.supercollider_post);
+        let presets = Arc::clone(&snap.supercollider_presets);
+        self.sc_post_generation = Some(generation);
+        self.sc_post_presets = presets;
+        for line in lines.iter() {
+            self.log.push(LogLevel::Info, "sc", line.clone());
+            self.push_supercollider_post_line(line.clone());
+        }
+    }
+
+    #[cfg(feature = "supercollider")]
+    fn push_supercollider_post_line(&mut self, line: String) {
+        const MAX_POST_HISTORY: usize = 200;
+        if line.starts_with("ERROR:") && self.sc_post_log.back().is_some_and(|prev| prev == &line) {
+            return;
+        }
+        self.sc_post_log.push_back(line);
+        while self.sc_post_log.len() > MAX_POST_HISTORY {
+            self.sc_post_log.pop_front();
+        }
     }
 
     /// End the line that promised a swap: the update plays, or the engine

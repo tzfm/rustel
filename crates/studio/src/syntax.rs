@@ -202,7 +202,7 @@ fn classify_supercollider_slice(mut lexer: Lexer, clusters: &[&str]) -> Vec<Toke
             Token::Keyword
         } else if rustel_supercollider::UGEN_NAMES.contains(&word.as_str())
             || called
-            || (after_dot && matches!(word.as_str(), "ar" | "kr" | "ir" | "play" | "add" | "dup"))
+            || (after_dot && rustel_supercollider::METHOD_NAMES.contains(&word.as_str()))
         {
             Token::Function
         } else {

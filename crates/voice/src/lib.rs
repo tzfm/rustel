@@ -2400,11 +2400,60 @@ pub trait SampleLookup {
         Err("this host has no Csound support".into())
     }
 
+    /// Prepares a native SuperCollider insert event outside the audio callback.
+    fn supercollider(
+        &self,
+        _request: &ScVoiceRequest<'_>,
+    ) -> Result<rustel_audio::InsertControls, String> {
+        Err("this host has no SuperCollider support".into())
+    }
+
+    /// Whether `name` matches an active SuperCollider `SynthDef` registered in the score.
+    fn has_supercollider_synth(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Which standard Strudel controls (`pan`, `lpf`/`cutoff`, `hpf`) are already consumed
+    /// by the targeted SuperCollider `SynthDef` so the Rustel voice avoids applying them twice.
+    fn supercollider_consumed_controls(
+        &self,
+        _value: &serde_json::Map<String, serde_json::Value>,
+    ) -> ScConsumedControls {
+        ScConsumedControls::default()
+    }
+
     /// The lowest and highest MIDI notes a loaded soundfont plays, for
     /// `s` and `n`. `None` for any other sound, or a font not loaded yet.
     fn note_range(&self, _s: &str, _n: f64) -> Option<(f64, f64)> {
         None
     }
+}
+
+/// Bit-flags reporting which Strudel controls a SuperCollider `SynthDef` already handles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScConsumedControls {
+    pub pan: bool,
+    pub lpf: bool,
+    pub hpf: bool,
+    pub bpf: bool,
+    pub distort: bool,
+}
+
+/// Complete controls and timing of one native SuperCollider voice event.
+/// Prefix for insert chain IDs isolating each SuperCollider preset onto its own chain.
+pub const SC_CHAIN_ID_PREFIX: u64 = 0x5C00_0000_0000_0000;
+
+/// Compute the insert chain ID for a SuperCollider preset.
+pub const fn sc_chain_id(preset: u32) -> u64 {
+    SC_CHAIN_ID_PREFIX | (preset as u64)
+}
+
+pub struct ScVoiceRequest<'a> {
+    pub value: &'a serde_json::Map<String, serde_json::Value>,
+    pub frequency: f64,
+    pub duration_secs: f64,
+    pub sample_rate: u32,
+    pub target_time: f64,
 }
 
 /// What a note asks of a plugin, in the names the score wrote.
@@ -2728,6 +2777,7 @@ fn resolve_voice_at(
     };
     let mut plays_plugin = false;
     let mut plays_csound = false;
+    let mut plays_sc = false;
     let (frequency, gain, controls, sample, wavetable, synth) = 'sound: {
         match value {
             serde_json::Value::Number(midi) => (
@@ -2770,7 +2820,57 @@ fn resolve_voice_at(
                     );
                 }
                 plays_csound = object.contains_key("csound") || object.contains_key("csoundm");
-                let (gain, velocity) = if plays_csound {
+                let sc_fallback_from_s = !plays_csound
+                    && !object.contains_key("osc")
+                    && !object.contains_key("oscport")
+                    && !object.contains_key("superdirt")
+                    && !object.contains_key("vsti")
+                    && !object.contains_key("bank")
+                    && object
+                        .get("s")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|name| {
+                            if !samples.has_supercollider_synth(name) {
+                                return false;
+                            }
+                            let is_builtin_osc = matches!(
+                                name.to_ascii_lowercase().as_str(),
+                                "sine"
+                                    | "sin"
+                                    | "triangle"
+                                    | "tri"
+                                    | "square"
+                                    | "sqr"
+                                    | "sawtooth"
+                                    | "saw"
+                                    | "user"
+                            );
+                            if is_builtin_osc {
+                                return false;
+                            }
+                            if synth_source(object, duration_secs, target_time)
+                                .ok()
+                                .flatten()
+                                .is_some()
+                            {
+                                return false;
+                            }
+                            matches!(samples.resolve(name, 0.0, 60.0), SampleResolution::Unknown)
+                        });
+                plays_sc = !plays_csound
+                    && !object.contains_key("osc")
+                    && !object.contains_key("oscport")
+                    && !object.contains_key("superdirt")
+                    && !object.contains_key("vsti")
+                    && (object.contains_key("sc_synth")
+                        || object.contains_key("scsynth")
+                        || sc_fallback_from_s);
+                let sc_consumed = if plays_sc {
+                    samples.supercollider_consumed_controls(object)
+                } else {
+                    ScConsumedControls::default()
+                };
+                let (gain, velocity) = if plays_csound || plays_sc {
                     (1.0, 1.0)
                 } else {
                     (
@@ -2779,11 +2879,15 @@ fn resolve_voice_at(
                     )
                 };
                 let postgain = optional_f64(object.get("postgain"), "postgain")?.unwrap_or(1.0);
-                let pan = optional_f64(object.get("pan"), "pan")?
-                    .map(|pan| checked_f32(pan.clamp(0.0, 1.0), "pan"))
-                    .transpose()?;
-                // An external instrument needs no native sound source.
-                plays_plugin = plays_csound || object.contains_key("vsti");
+                let pan = if plays_sc && sc_consumed.pan {
+                    None
+                } else {
+                    optional_f64(object.get("pan"), "pan")?
+                        .map(|pan| checked_f32(pan.clamp(0.0, 1.0), "pan"))
+                        .transpose()?
+                };
+                // An external or native insert instrument needs no default oscillator source.
+                plays_plugin = plays_csound || plays_sc || object.contains_key("vsti");
                 // A `talkit` hap speaks its own sound the same way: the host
                 // renders the text and the sampler plays the result.
                 let speech = if plays_plugin {
@@ -2806,7 +2910,11 @@ fn resolve_voice_at(
                 } else {
                     sample_controls(object, samples)?
                 };
-                let distort = distort_controls(object)?;
+                let distort = if plays_sc && sc_consumed.distort {
+                    None
+                } else {
+                    distort_controls(object)?
+                };
                 let limit = limit_controls(object)?;
                 let delay = delay_controls(object, cps)?;
                 let duck = duck_controls(object)?;
@@ -2830,6 +2938,21 @@ fn resolve_voice_at(
                 // operator frequency, which is a multiple of this.
                 let frequency = if plays_csound {
                     csound::frequency(object)?
+                } else if plays_sc {
+                    match optional_f64(object.get("freq"), "freq")? {
+                        Some(f) if f > 0.0 => checked_frequency(f)?,
+                        _ => match object.get("note") {
+                            Some(serde_json::Value::Number(number)) => {
+                                midi_to_hz(number.as_f64().ok_or_else(|| {
+                                    format!("onset {onset_id} has a non-f64 MIDI note")
+                                })?)?
+                            }
+                            Some(serde_json::Value::String(note)) if !note.is_empty() => {
+                                note_to_hz(note)?
+                            }
+                            _ => 440.0,
+                        },
+                    }
                 } else if sample.is_some() {
                     0.0
                 } else {
@@ -2892,7 +3015,11 @@ fn resolve_voice_at(
                 // explicit `freq` is transposed too, and a sample keeps the 0.0
                 // that marks it as pitched by playback rate.
                 let frequency = match optional_f64(object.get("octave"), "octave")? {
-                    Some(octave) if frequency != 0.0 && !plays_csound => {
+                    Some(octave)
+                        if frequency != 0.0
+                            && !plays_csound
+                            && !(plays_sc && object.contains_key("sc_synth")) =>
+                    {
                         checked_frequency(frequency * 2f64.powf(octave))?
                     }
                     _ => frequency,
@@ -2905,7 +3032,7 @@ fn resolve_voice_at(
                 // plugins already loaded by this host and modulators can target
                 // VST3 parameters and MIDI CCs on the note's chain.
                 let effects = effect_controls(object, samples).map(|effect| effect.map(clocked));
-                let instrument = if plays_csound {
+                let instrument = if plays_csound || plays_sc {
                     None
                 } else {
                     object
@@ -3023,7 +3150,24 @@ fn resolve_voice_at(
                     velocity: checked_f32(velocity, "velocity")?,
                     postgain: checked_f32(postgain, "postgain")?,
                     pan,
-                    filters: filter_controls(object, None)?,
+                    filters: {
+                        let mut filters = filter_controls(object, None)?;
+                        if plays_sc {
+                            if sc_consumed.lpf {
+                                filters.lowpass = None;
+                                filters.lowpass_envelope = None;
+                            }
+                            if sc_consumed.hpf {
+                                filters.highpass = None;
+                                filters.highpass_envelope = None;
+                            }
+                            if sc_consumed.bpf {
+                                filters.bandpass = None;
+                                filters.bandpass_envelope = None;
+                            }
+                        }
+                        filters
+                    },
                     distort,
                     limit,
                     delay,
@@ -3097,7 +3241,7 @@ fn resolve_voice_at(
 
     // An instrument plugin makes the sound of the note. The plugin gets the
     // pitch, velocity and length. The engine applies gain to its output.
-    let (gain, controls) = if plays_csound {
+    let (gain, controls) = if plays_csound || plays_sc {
         (1.0, controls)
     } else if plays_plugin {
         let mut controls = controls;
@@ -3138,7 +3282,7 @@ fn resolve_voice_at(
         )
         .into());
     }
-    if !plays_csound && sample.is_none() && frequency >= f64::from(sample_rate) / 2.0 {
+    if !plays_csound && !plays_sc && sample.is_none() && frequency >= f64::from(sample_rate) / 2.0 {
         return Err(format!(
             "onset {onset_id} frequency {frequency}Hz reaches or exceeds the {sample_rate}Hz Nyquist limit"
         ).into());
@@ -3198,6 +3342,22 @@ fn resolve_voice_at(
                 })?
                 .with_clock(musical_time * cps * 4.0, (cps * 240.0) as f32),
         );
+    } else if plays_sc {
+        let insert = samples
+            .supercollider(&ScVoiceRequest {
+                value: value.as_object().expect("checked control map"),
+                frequency,
+                duration_secs,
+                sample_rate,
+                target_time: source_time,
+            })?
+            .with_clock(musical_time * cps * 4.0, (cps * 240.0) as f32);
+        // Isolate each SuperCollider preset onto its own insert chain so multiple
+        // simultaneous SynthDefs in one .scd score run concurrently without eviction.
+        if controls.insert_chain.is_none() {
+            controls.insert_chain = Some(sc_chain_id(insert.key.preset));
+        }
+        controls.instrument = Some(insert);
     }
     let event = rustel_audio::OnsetEvent::new(
         framed as u64,

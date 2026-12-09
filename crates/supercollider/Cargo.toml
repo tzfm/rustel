@@ -6,13 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish = false
-description = "Native SuperCollider (sclang) frontend, UGen graph compiler, and reference catalogue"
+description = "Native SuperCollider (sclang) frontend, UGen graph compiler, DSP engine, and reference catalogue"
 
 [dependencies]
 libm = "0.2.16"
 rustel-core = { path = "../core", default-features = false }
 rustel-fraction = { path = "../fraction" }
-rustel-kabel = { path = "../kabel" }
 
 [lints]
 workspace = true

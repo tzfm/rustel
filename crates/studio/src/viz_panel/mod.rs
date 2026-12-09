@@ -26,7 +26,7 @@ mod video;
 
 pub use art::{ArtView, art_rows};
 pub use column::{VizAddView, VizDockView};
-pub use events::EventsView;
+pub use events::{EventsView, SuperColliderPost};
 pub use mixer::{
     METER_FLOOR_DB, MixerFacts, MixerFader, MixerStrip, MixerStripKind, MixerView,
     REDUCTION_FULL_DB,

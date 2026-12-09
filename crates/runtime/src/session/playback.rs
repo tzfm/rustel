@@ -676,6 +676,8 @@ impl Session {
         }
         let mut onsets: Vec<OnsetEventJson> = Vec::new();
         let mut csound_saves = Vec::new();
+        #[cfg(feature = "supercollider")]
+        let mut sc_saves: Vec<(f64, std::sync::Arc<crate::supercollider::ScRegistry>)> = Vec::new();
         // The first window whose pattern threw: its span bounced silent, and
         // the report must say so exactly as a single-score render does - a
         // tape is handed to someone else, and "wrote the file" is not the
@@ -766,6 +768,19 @@ impl Session {
                 {
                     csound_saves.push((*at, snapshot));
                 }
+                #[cfg(feature = "supercollider")]
+                {
+                    let sc_snap = self.csound().supercollider_state().snapshot();
+                    if sc_saves.last().is_some_and(|(last, _)| last == at) {
+                        sc_saves.pop();
+                    }
+                    if sc_saves
+                        .last()
+                        .is_none_or(|(_, prev)| !std::sync::Arc::ptr_eq(prev, &sc_snap))
+                    {
+                        sc_saves.push((*at, sc_snap));
+                    }
+                }
             }
             let next = saves
                 .get(index + 1)
@@ -794,7 +809,11 @@ impl Session {
         onsets.dedup_by_key(|onset| onset.onset_id);
         self.require_csound_for(&onsets)?;
         self.ensure_default_samples_for_onsets(&onsets);
-        let csound = self.csound().with_render_timeline(csound_saves);
+        let csound = self.csound().with_render_timeline(
+            csound_saves,
+            #[cfg(feature = "supercollider")]
+            sc_saves,
+        );
 
         // The mp3 door is the same render; only the container differs, so a
         // tape bounced either way is the same audio.

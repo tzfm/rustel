@@ -840,7 +840,7 @@ const MAX_SPEECH_CHARS: usize = 300;
 pub fn talkit_refusal(value: &serde_json::Value) -> Option<String> {
     let object = value.as_object()?;
     let fields = object.get("talkit")?;
-    if ["csound", "csoundm", "vsti"]
+    if ["csound", "csoundm", "vsti", "sc_synth", "scsynth"]
         .iter()
         .any(|key| object.contains_key(*key))
     {
