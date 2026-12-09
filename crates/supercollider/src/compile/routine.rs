@@ -377,7 +377,7 @@ impl ProgramCompiler {
                                             "freq" => {
                                                 next_ev.freq_hz = val.clamp(8.0, 20_000.0);
                                                 next_ev.midi_note =
-                                                    69.0 + 12.0 * (next_ev.freq_hz / 440.0).log2();
+                                                    crate::units::cps_midi(next_ev.freq_hz);
                                             }
                                             "midinote" => {
                                                 next_ev.midi_note = val;
@@ -499,7 +499,7 @@ impl ProgramCompiler {
                                                 "freq" => {
                                                     ev.freq_hz = val;
                                                     ev.midi_note =
-                                                        69.0 + 12.0 * (val.max(1.0) / 440.0).log2();
+                                                        crate::units::cps_midi(val.max(1.0));
                                                 }
                                                 "amp" => {
                                                     ev.amp = val;
@@ -637,7 +637,7 @@ impl ProgramCompiler {
             match k.as_str() {
                 "freq" if v > 0.0 => {
                     ev.freq_hz = v;
-                    ev.midi_note = 69.0 + 12.0 * (v / 440.0).log2();
+                    ev.midi_note = crate::units::cps_midi(v);
                 }
                 "midinote" => {
                     ev.midi_note = v;

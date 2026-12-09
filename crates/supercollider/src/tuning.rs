@@ -289,7 +289,7 @@ impl ScTuning {
             },
             "harmonic" => Self {
                 name: "harmonic".to_owned(),
-                semitones: (1..=24).map(|h| 12.0 * (h as f64).log2()).collect(),
+                semitones: (1..=24).map(|h| 12.0 * libm::log2(h as f64)).collect(),
                 octave_ratio: 2.0,
             },
             "wcalpha" | "carlosalpha" => Self {
@@ -312,7 +312,7 @@ impl ScTuning {
     }
 
     pub fn octave_semitones(&self) -> f64 {
-        12.0 * self.octave_ratio.max(1.01).log2()
+        12.0 * libm::log2(self.octave_ratio.max(1.01))
     }
 
     pub fn step_to_semitone(&self, step: f64) -> f64 {

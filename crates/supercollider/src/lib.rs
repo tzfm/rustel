@@ -17,6 +17,7 @@ pub mod server;
 pub mod tuning;
 pub mod ugen;
 mod ugen_compile;
+mod units;
 
 pub use compile::{
     CompiledProgram, compile, compile_inline_synthdefs, compile_program, join_inline_sources,

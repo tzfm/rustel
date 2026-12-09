@@ -833,7 +833,7 @@ impl StreamCursor {
                 self.index += 1;
                 let u1 = rng.unit().clamp(1e-12, 1.0 - 1e-12);
                 let u2 = rng.unit();
-                let z = (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos();
+                let z = (-2.0 * libm::log(u1)).sqrt() * libm::cos(std::f64::consts::TAU * u2);
                 Some(PatVal::Num(mean + dev * z))
             }
             ValueStream::Meanrand { lo, hi, length } => {
@@ -900,7 +900,7 @@ impl StreamCursor {
                 }
                 self.index += 1;
                 let u = rng.unit().clamp(1e-4, 1.0 - 1e-4);
-                let val = mean + spread * (std::f64::consts::PI * (u - 0.5)).tan();
+                let val = mean + spread * libm::tan(std::f64::consts::PI * (u - 0.5));
                 Some(PatVal::Num(
                     val.clamp(mean - spread * 50.0, mean + spread * 50.0),
                 ))
@@ -910,7 +910,7 @@ impl StreamCursor {
                     return None;
                 }
                 self.index += 1;
-                let l = (-mean.clamp(0.0, 50.0)).exp();
+                let l = libm::exp(-mean.clamp(0.0, 50.0));
                 let mut k = 0usize;
                 let mut p = 1.0;
                 while p > l && k < 256 {
@@ -1485,9 +1485,9 @@ impl StreamCursor {
                     .next_budgeted(event, beat_time, rng, budget)?;
                 let map_scalar = |x: f64| -> f64 {
                     let norm = if *src_exp && *srclo > 0.0 && *srchi > 0.0 && x > 0.0 {
-                        let denom = (*srchi / *srclo).ln();
+                        let denom = libm::log(*srchi / *srclo);
                         if denom.abs() > 1e-12 {
-                            ((x / *srclo).ln() / denom).clamp(0.0, 1.0)
+                            (libm::log(x / *srclo) / denom).clamp(0.0, 1.0)
                         } else {
                             0.0
                         }
@@ -1500,7 +1500,7 @@ impl StreamCursor {
                         }
                     };
                     if *dst_exp && *dstlo > 0.0 && *dsthi > 0.0 {
-                        dstlo * (dsthi / dstlo).powf(norm)
+                        dstlo * libm::pow(dsthi / dstlo, norm)
                     } else {
                         dstlo + norm * (dsthi - dstlo)
                     }
@@ -1586,13 +1586,13 @@ fn apply_stream_bin_op(op: StreamBinOp, a: f64, b: f64) -> f64 {
 
 fn apply_stream_unary_op(kind: UnaryStreamOp, x: f64) -> f64 {
     let out = match kind {
-        UnaryStreamOp::MidiCps => 440.0 * 2.0_f64.powf((x - 69.0) / 12.0),
-        UnaryStreamOp::CpsMidi => 69.0 + 12.0 * (x.max(1e-6) / 440.0).log2(),
-        UnaryStreamOp::DbAmp => 10.0_f64.powf(x / 20.0),
-        UnaryStreamOp::AmpDb => 20.0 * x.max(1e-6).log10(),
-        UnaryStreamOp::MidiRatio => 2.0_f64.powf(x / 12.0),
-        UnaryStreamOp::CpsOct => 4.75 + (x.max(1e-6) / 440.0).log2(),
-        UnaryStreamOp::OctCps => 440.0 * 2.0_f64.powf(x - 4.75),
+        UnaryStreamOp::MidiCps => crate::units::midi_cps(x),
+        UnaryStreamOp::CpsMidi => crate::units::cps_midi(x),
+        UnaryStreamOp::DbAmp => crate::units::db_amp(x),
+        UnaryStreamOp::AmpDb => crate::units::amp_db(x),
+        UnaryStreamOp::MidiRatio => crate::units::midi_ratio(x),
+        UnaryStreamOp::CpsOct => crate::units::cps_oct(x),
+        UnaryStreamOp::OctCps => crate::units::oct_cps(x),
         UnaryStreamOp::Neg => -x,
         UnaryStreamOp::Abs => x.abs(),
         UnaryStreamOp::Floor => x.floor(),
@@ -1707,7 +1707,7 @@ pub fn resolve_event_pitches(event: &HashMap<String, PatVal>) -> Vec<(f64, f64)>
                 .into_iter()
                 .map(|f| {
                     let hz = (f * harmonic + detune).max(1.0);
-                    let midi = 69.0 + 12.0 * (hz / 440.0).log2();
+                    let midi = crate::units::cps_midi(hz);
                     (hz, midi)
                 })
                 .collect();
@@ -1729,8 +1729,7 @@ pub fn resolve_event_pitches(event: &HashMap<String, PatVal>) -> Vec<(f64, f64)>
                 .into_iter()
                 .map(|m| {
                     let midi = m + ctranspose;
-                    let hz =
-                        (440.0 * 2.0_f64.powf((midi - 69.0) / 12.0) * harmonic + detune).max(1.0);
+                    let hz = (crate::units::midi_cps(midi) * harmonic + detune).max(1.0);
                     (hz, midi)
                 })
                 .collect();
@@ -1773,8 +1772,7 @@ pub fn resolve_event_pitches(event: &HashMap<String, PatVal>) -> Vec<(f64, f64)>
                         (step, 12.0)
                     };
                     let midi = 60.0 + (octave - 5.0) * oct_semi + semi + ctranspose;
-                    let hz =
-                        (440.0 * 2.0_f64.powf((midi - 69.0) / 12.0) * harmonic + detune).max(1.0);
+                    let hz = (crate::units::midi_cps(midi) * harmonic + detune).max(1.0);
                     (hz, midi)
                 })
                 .collect();
@@ -1815,8 +1813,7 @@ pub fn resolve_event_pitches(event: &HashMap<String, PatVal>) -> Vec<(f64, f64)>
                     let total_deg = deg + mtranspose;
                     let semi = scale.degree_to_semitone(total_deg);
                     let midi = 60.0 + (octave - 5.0) * oct_semi + semi + root_semi + ctranspose;
-                    let hz =
-                        (440.0 * 2.0_f64.powf((midi - 69.0) / 12.0) * harmonic + detune).max(1.0);
+                    let hz = (crate::units::midi_cps(midi) * harmonic + detune).max(1.0);
                     (hz, midi)
                 })
                 .collect();
@@ -1825,7 +1822,7 @@ pub fn resolve_event_pitches(event: &HashMap<String, PatVal>) -> Vec<(f64, f64)>
 
     // Default C4 (MIDI 60)
     let midi = octave * 12.0 + root + ctranspose;
-    let hz = (440.0 * 2.0_f64.powf((midi - 69.0) / 12.0) * harmonic + detune).max(1.0);
+    let hz = (crate::units::midi_cps(midi) * harmonic + detune).max(1.0);
     vec![(hz, midi)]
 }
 

@@ -460,18 +460,14 @@ impl ProgramCompiler {
             _ => {}
         }
         match (recv, method) {
-            (TopVal::Num(n), "dbamp") => Ok(TopVal::Num(libm::pow(10.0, n / 20.0))),
-            (TopVal::Num(n), "ampdb") => Ok(TopVal::Num(20.0 * n.max(1e-6).log10())),
-            (TopVal::Num(n), "midicps") => {
-                Ok(TopVal::Num(440.0 * libm::pow(2.0, (n - 69.0) / 12.0)))
-            }
-            (TopVal::Num(n), "cpsmidi") => {
-                Ok(TopVal::Num(69.0 + 12.0 * (n.max(1e-6) / 440.0).log2()))
-            }
-            (TopVal::Num(n), "midiratio") => Ok(TopVal::Num(libm::pow(2.0, n / 12.0))),
-            (TopVal::Num(n), "ratiomidi") => Ok(TopVal::Num(12.0 * n.max(1e-6).log2())),
-            (TopVal::Num(n), "cpsoct") => Ok(TopVal::Num(4.75 + (n.max(1e-6) / 440.0).log2())),
-            (TopVal::Num(n), "octcps") => Ok(TopVal::Num(440.0 * libm::pow(2.0, n - 4.75))),
+            (TopVal::Num(n), "dbamp") => Ok(TopVal::Num(crate::units::db_amp(n))),
+            (TopVal::Num(n), "ampdb") => Ok(TopVal::Num(crate::units::amp_db(n))),
+            (TopVal::Num(n), "midicps") => Ok(TopVal::Num(crate::units::midi_cps(n))),
+            (TopVal::Num(n), "cpsmidi") => Ok(TopVal::Num(crate::units::cps_midi(n))),
+            (TopVal::Num(n), "midiratio") => Ok(TopVal::Num(crate::units::midi_ratio(n))),
+            (TopVal::Num(n), "ratiomidi") => Ok(TopVal::Num(crate::units::ratio_midi(n))),
+            (TopVal::Num(n), "cpsoct") => Ok(TopVal::Num(crate::units::cps_oct(n))),
+            (TopVal::Num(n), "octcps") => Ok(TopVal::Num(crate::units::oct_cps(n))),
             (TopVal::Num(n), "squared") => Ok(TopVal::Num(n * n)),
             (TopVal::Num(n), "cubed") => Ok(TopVal::Num(n * n * n)),
             (TopVal::Num(n), "sqrt") => Ok(TopVal::Num(n.max(0.0).sqrt())),
@@ -585,7 +581,7 @@ impl ProgramCompiler {
                     .and_then(|a| self.eval_top_value(&a.value).ok())
                     .and_then(|v| v.as_num())
                     .unwrap_or(0.0);
-                Ok(TopVal::Num(n.hypot(b)))
+                Ok(TopVal::Num(libm::hypot(n, b)))
             }
             (TopVal::Num(n), "atan2") => {
                 let b = args
@@ -593,7 +589,7 @@ impl ProgramCompiler {
                     .and_then(|a| self.eval_top_value(&a.value).ok())
                     .and_then(|v| v.as_num())
                     .unwrap_or(1.0);
-                Ok(TopVal::Num(n.atan2(b)))
+                Ok(TopVal::Num(libm::atan2(n, b)))
             }
             (TopVal::Num(n), "bilin") => {
                 let mut g = |i: usize, def: f64| -> f64 {
@@ -626,10 +622,10 @@ impl ProgramCompiler {
                 let out = if curve.abs() < 1e-4 {
                     out_lo + t * (out_hi - out_lo)
                 } else {
-                    let grow = curve.exp();
+                    let grow = libm::exp(curve);
                     let a = (out_hi - out_lo) / (1.0 - grow);
                     let b = out_lo + a;
-                    b - a * grow.powf(t)
+                    b - a * libm::pow(grow, t)
                 };
                 Ok(TopVal::Num(out))
             }
@@ -646,11 +642,11 @@ impl ProgramCompiler {
                     let t = ((n - in_lo) / (in_hi - in_lo)).clamp(0.0, 1.0);
                     out_lo + t * (out_hi - out_lo)
                 } else {
-                    let grow = curve.exp();
+                    let grow = libm::exp(curve);
                     let a = (in_hi - in_lo) / (1.0 - grow);
                     let b = in_lo + a;
                     let ratio = ((b - n) / a).max(1e-12);
-                    let t = (ratio.ln() / curve).clamp(0.0, 1.0);
+                    let t = (libm::log(ratio) / curve).clamp(0.0, 1.0);
                     out_lo + t * (out_hi - out_lo)
                 };
                 Ok(TopVal::Num(out))
@@ -715,14 +711,14 @@ impl ProgramCompiler {
             (TopVal::Num(n), "reciprocal") => {
                 Ok(TopVal::Num(if n.abs() > 1e-12 { 1.0 / n } else { 0.0 }))
             }
-            (TopVal::Num(n), "sin") => Ok(TopVal::Num(n.sin())),
-            (TopVal::Num(n), "cos") => Ok(TopVal::Num(n.cos())),
-            (TopVal::Num(n), "tan") => Ok(TopVal::Num(n.tan())),
-            (TopVal::Num(n), "tanh") => Ok(TopVal::Num(n.tanh())),
-            (TopVal::Num(n), "exp") => Ok(TopVal::Num(n.exp())),
-            (TopVal::Num(n), "log") => Ok(TopVal::Num(n.max(1e-12).ln())),
-            (TopVal::Num(n), "log2") => Ok(TopVal::Num(n.max(1e-12).log2())),
-            (TopVal::Num(n), "log10") => Ok(TopVal::Num(n.max(1e-12).log10())),
+            (TopVal::Num(n), "sin") => Ok(TopVal::Num(libm::sin(n))),
+            (TopVal::Num(n), "cos") => Ok(TopVal::Num(libm::cos(n))),
+            (TopVal::Num(n), "tan") => Ok(TopVal::Num(libm::tan(n))),
+            (TopVal::Num(n), "tanh") => Ok(TopVal::Num(libm::tanh(n))),
+            (TopVal::Num(n), "exp") => Ok(TopVal::Num(libm::exp(n))),
+            (TopVal::Num(n), "log") => Ok(TopVal::Num(libm::log(n.max(1e-12)))),
+            (TopVal::Num(n), "log2") => Ok(TopVal::Num(libm::log2(n.max(1e-12)))),
+            (TopVal::Num(n), "log10") => Ok(TopVal::Num(libm::log10(n.max(1e-12)))),
             (TopVal::Num(n), "round") => {
                 let step = args
                     .first()
@@ -823,9 +819,9 @@ impl ProgramCompiler {
                     .and_then(|v| v.as_num())
                     .unwrap_or(if dst_exp { 2.0 } else { 1.0 });
                 let norm = if src_exp && sl > 0.0 && sh > 0.0 && n > 0.0 {
-                    let d = (sh / sl).ln();
+                    let d = libm::log(sh / sl);
                     if d.abs() > 1e-12 {
-                        ((n / sl).ln() / d).clamp(0.0, 1.0)
+                        (libm::log(n / sl) / d).clamp(0.0, 1.0)
                     } else {
                         0.0
                     }
@@ -1416,11 +1412,11 @@ impl ProgramCompiler {
                             return it;
                         };
                         let y = match method {
-                            "midicps" => 440.0 * libm::pow(2.0, (x - 69.0) / 12.0),
-                            "cpsmidi" => 69.0 + 12.0 * (x.max(1e-6) / 440.0).log2(),
-                            "dbamp" => libm::pow(10.0, x / 20.0),
-                            "ampdb" => 20.0 * x.max(1e-6).log10(),
-                            "midiratio" => libm::pow(2.0, x / 12.0),
+                            "midicps" => crate::units::midi_cps(x),
+                            "cpsmidi" => crate::units::cps_midi(x),
+                            "dbamp" => crate::units::db_amp(x),
+                            "ampdb" => crate::units::amp_db(x),
+                            "midiratio" => crate::units::midi_ratio(x),
                             "squared" => x * x,
                             "reciprocal" => {
                                 if x.abs() > 1e-12 {

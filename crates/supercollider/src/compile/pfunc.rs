@@ -271,9 +271,9 @@ impl ProgramCompiler {
                     return Ok(Arc::new(move |ev, input| {
                         let x = inner(ev, input).as_f64().unwrap_or(0.0);
                         let norm = if src_exp && sl > 0.0 && sh > 0.0 && x > 0.0 {
-                            let d = (sh / sl).ln();
+                            let d = libm::log(sh / sl);
                             if d.abs() > 1e-12 {
-                                ((x / sl).ln() / d).clamp(0.0, 1.0)
+                                (libm::log(x / sl) / d).clamp(0.0, 1.0)
                             } else {
                                 0.0
                             }
@@ -428,14 +428,14 @@ impl ProgramCompiler {
                     return Ok(Arc::new(move |ev, input| {
                         let x = inner(ev, input).as_f64().unwrap_or(0.0);
                         let y = match m.as_str() {
-                            "midicps" => 440.0 * libm::pow(2.0, (x - 69.0) / 12.0),
-                            "cpsmidi" => 69.0 + 12.0 * (x.max(1e-6) / 440.0).log2(),
-                            "midiratio" => libm::pow(2.0, x / 12.0),
-                            "ratiomidi" => 12.0 * x.max(1e-6).log2(),
-                            "dbamp" => libm::pow(10.0, x / 20.0),
-                            "ampdb" => 20.0 * x.max(1e-6).log10(),
-                            "cpsoct" => (x.max(1e-6) / 440.0).log2() + 4.75,
-                            "octcps" => 440.0 * libm::pow(2.0, x - 4.75),
+                            "midicps" => crate::units::midi_cps(x),
+                            "cpsmidi" => crate::units::cps_midi(x),
+                            "midiratio" => crate::units::midi_ratio(x),
+                            "ratiomidi" => crate::units::ratio_midi(x),
+                            "dbamp" => crate::units::db_amp(x),
+                            "ampdb" => crate::units::amp_db(x),
+                            "cpsoct" => crate::units::cps_oct(x),
+                            "octcps" => crate::units::oct_cps(x),
                             "abs" => x.abs(),
                             "neg" => -x,
                             "round" => x.round(),
@@ -446,14 +446,14 @@ impl ProgramCompiler {
                             "squared" => x * x,
                             "cubed" => x * x * x,
                             "sqrt" => x.max(0.0).sqrt(),
-                            "sin" => x.sin(),
-                            "cos" => x.cos(),
-                            "tan" => x.tan(),
-                            "tanh" => x.tanh(),
-                            "exp" => x.exp(),
-                            "log" => x.max(1e-12).ln(),
-                            "log2" => x.max(1e-12).log2(),
-                            "log10" => x.max(1e-12).log10(),
+                            "sin" => libm::sin(x),
+                            "cos" => libm::cos(x),
+                            "tan" => libm::tan(x),
+                            "tanh" => libm::tanh(x),
+                            "exp" => libm::exp(x),
+                            "log" => libm::log(x.max(1e-12)),
+                            "log2" => libm::log2(x.max(1e-12)),
+                            "log10" => libm::log10(x.max(1e-12)),
                             "reciprocal" => {
                                 if x.abs() > 1e-12 {
                                     1.0 / x
