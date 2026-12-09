@@ -38,13 +38,14 @@ use super::theme::Theme;
 pub(super) use model::plugins_found;
 #[cfg(feature = "vst")]
 use model::vst_lines;
+pub use model::{
+    CollabPage, CollabServerRow, KeybindRow, MAPPING_COLUMNS, PermissionRow, PrecacheKind,
+    PrecacheProgress, SettingsSheetView, SlotGrid, SlotView, SourceCacheProgress, SourceRow,
+    format_cache_bytes, source_cache_state,
+};
 use model::{
     GroupRule, SLOT_HEIGHT, SourceLine, SourceSection, about_content_height, about_report,
-    keybinds_footer_hint, source_lines, terminal_checklist, wrap_words,
-};
-pub use model::{
-    KeybindRow, MAPPING_COLUMNS, PermissionRow, PrecacheKind, PrecacheProgress, SettingsSheetView,
-    SlotGrid, SlotView, SourceCacheProgress, SourceRow, format_cache_bytes, source_cache_state,
+    collab_lines, keybinds_footer_hint, source_lines, terminal_checklist, wrap_words,
 };
 #[cfg(feature = "vst")]
 pub use model::{VstFilter, VstFilterState, VstFolder, VstPage, VstScanned};
@@ -140,10 +141,6 @@ enum Row {
     SetsFolder,
     /// Where finished audio takes are written; Enter chooses a folder.
     RecordingsFolder,
-    /// The platform shared rooms use: Flok is the one there is.
-    RoomPlatform,
-    /// The server new rooms are on: the platform's public one, or your own.
-    RoomServer,
     /// Opens the setup every set runs, kept beside the settings.
     GlobalPrebake,
     /// Opens this set's own setup, kept inside its project file.
@@ -317,8 +314,6 @@ const ROWS: &[Row] = &[
     Row::VideoCeiling,
     Row::PreviewBudget,
     Row::UnusedSampleIdle,
-    Row::RoomPlatform,
-    Row::RoomServer,
     Row::FormatIndent,
     Row::FormatLineWidth,
     Row::FormatChainStyle,
@@ -567,7 +562,6 @@ impl Row {
             | Self::FormatChainStyle
             | Self::FormatLaneSpacing
             | Self::FormatOnSave => "Formatting",
-            Self::RoomPlatform | Self::RoomServer => "Shared sessions",
             Self::SetsFolder
             | Self::RecordingsFolder
             | Self::GlobalPrebake
@@ -651,8 +645,6 @@ impl Row {
             Self::VizEdgeTwo => "visuals 2 edge",
             Self::SetsFolder => "sets folder",
             Self::RecordingsFolder => "recordings folder",
-            Self::RoomPlatform => "session platform",
-            Self::RoomServer => "session server",
             Self::GlobalPrebake => "global prebake",
             Self::LocalPrebake => "local prebake",
             Self::TrimRecordings => "trim recordings",
@@ -748,10 +740,6 @@ impl Row {
             Self::VizEdgeTwo => "where the second visuals dock sits",
             Self::SetsFolder => "where new sets are made · Enter chooses one",
             Self::RecordingsFolder => "where finished takes are saved · Enter chooses one",
-            Self::RoomPlatform => "the service shared sessions use · Enter picks another",
-            Self::RoomServer => {
-                "where new shared sessions are made · Enter changes it · empty is the platform's own"
-            }
             Self::GlobalPrebake => "setup run before every set · Enter opens it",
             Self::LocalPrebake => "this set's own setup · Enter opens it",
             Self::TrimRecordings => "a take's silence is trimmed before it is saved",
@@ -880,6 +868,8 @@ pub enum SettingsPage {
     /// What a score may reach: import origins, sample origins, the local
     /// folder, and native orchestras.
     Permissions,
+    /// Shared-session display name and configured collaboration servers.
+    Collab,
     About,
 }
 
@@ -901,9 +891,13 @@ const TABS: &[(SettingsPage, &str, u16)] = &[
     #[cfg(not(feature = "vst"))]
     (SettingsPage::Permissions, "permissions", 68),
     #[cfg(feature = "vst")]
-    (SettingsPage::About, "about", 88),
+    (SettingsPage::Collab, "collaboration", 88),
     #[cfg(not(feature = "vst"))]
-    (SettingsPage::About, "about", 82),
+    (SettingsPage::Collab, "collaboration", 82),
+    #[cfg(feature = "vst")]
+    (SettingsPage::About, "about", 104),
+    #[cfg(not(feature = "vst"))]
+    (SettingsPage::About, "about", 98),
 ];
 
 /// A narrow title row drops the tab padding and uses one-column gaps, and
@@ -977,6 +971,8 @@ pub struct SettingsSheet {
     /// How many rows the permissions page is showing: the origins, the
     /// switches and the local folder.
     pub permissions_count: usize,
+    /// How many configured collaboration servers the Collaboration page is showing.
+    pub collab_server_count: usize,
     /// How many folders the player added on the vst page, for the same
     /// reason as `source_count`.
     #[cfg(feature = "vst")]
@@ -1049,8 +1045,14 @@ pub enum SettingsAction {
     ChooseSetsFolder,
     /// Enter on the recordings folder row: the sheet hands over to a picker.
     ChooseRecordingsFolder,
-    NextRoomPlatform,
-    ChooseRoomServer,
+    /// Collaboration page actions.
+    EditCollabName,
+    ClearCollabName,
+    AddCollabServer,
+    EditCollabServer(usize),
+    ToggleCollabServerDialect(usize),
+    RemoveCollabServer(usize),
+    ResetCollabServers,
     EditVimMappingsPath,
     ResetVimMappingsPath,
     /// Enter on the sample cache row: empty it. Armed by a first Enter;
@@ -1177,6 +1179,54 @@ impl SettingsSheet {
     /// The permissions page: a list of rows.
     pub(super) const fn shows_permissions(self) -> bool {
         matches!(self.page, SettingsPage::Permissions)
+    }
+
+    /// The collaboration page: display name, 0-to-many servers, and actions.
+    pub(super) const fn shows_collab(self) -> bool {
+        matches!(self.page, SettingsPage::Collab)
+    }
+
+    /// Key handling for the Collaboration tab:
+    /// row 0 = display name, rows 1..=N = servers, row N+1 = + add, row N+2 = reset defaults.
+    fn collab_key(&mut self, code: crossterm::event::KeyCode) -> SettingsAction {
+        use crossterm::event::KeyCode;
+        let servers = self.collab_server_count;
+        let add_row = 1 + servers;
+        let reset_row = add_row + 1;
+        let len = reset_row + 1;
+        let at = self.selected.min(len - 1);
+        let on_name = at == 0;
+        let on_server = at >= 1 && at <= servers;
+        match code {
+            KeyCode::Up => {
+                self.selected = (at + len - 1) % len;
+                SettingsAction::Nothing
+            }
+            KeyCode::Down => {
+                self.selected = (at + 1) % len;
+                SettingsAction::Nothing
+            }
+            KeyCode::Char('a' | '+') => SettingsAction::AddCollabServer,
+            KeyCode::Enter if on_name => SettingsAction::EditCollabName,
+            KeyCode::Backspace | KeyCode::Delete if on_name => SettingsAction::ClearCollabName,
+            KeyCode::Enter | KeyCode::Char('e' | 'E') if on_server => {
+                SettingsAction::EditCollabServer(at - 1)
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if on_server => {
+                SettingsAction::ToggleCollabServerDialect(at - 1)
+            }
+            KeyCode::Backspace | KeyCode::Delete | KeyCode::Char('d' | 'D') if on_server => {
+                SettingsAction::RemoveCollabServer(at - 1)
+            }
+            KeyCode::Enter if at == add_row => SettingsAction::AddCollabServer,
+            KeyCode::Enter if at == reset_row => SettingsAction::ResetCollabServers,
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Char(' ')
+            | KeyCode::Backspace
+            | KeyCode::Delete => SettingsAction::Nothing,
+            _ => SettingsAction::Ignored,
+        }
     }
 
     /// The arrows walk the rows and wrap. Enter allows, Space or either
@@ -1614,6 +1664,7 @@ impl SettingsSheet {
             | SettingsPage::Keybinds
             | SettingsPage::Sources
             | SettingsPage::Permissions
+            | SettingsPage::Collab
             | SettingsPage::About => &[],
             #[cfg(feature = "vst")]
             SettingsPage::Vst => &[],
@@ -1739,6 +1790,14 @@ impl SettingsSheet {
                 .collect(),
             SettingsPage::Permissions => (0..self.permissions_count)
                 .map(|index| (index, index))
+                .collect(),
+            SettingsPage::Collab => collab_lines(self.collab_server_count)
+                .iter()
+                .enumerate()
+                .filter_map(|(line, row)| match row {
+                    SourceLine::Control(index) | SourceLine::Row(index) => Some((line, *index)),
+                    _ => None,
+                })
                 .collect(),
             SettingsPage::Mapping => {
                 let columns = usize::from(MAPPING_COLUMNS);
@@ -1927,8 +1986,6 @@ impl SettingsSheet {
                 | Row::LocalPrebake
                 | Row::SetsFolder
                 | Row::RecordingsFolder
-                | Row::RoomPlatform
-                | Row::RoomServer
                 | Row::CacheDefaults
                 | Row::RefreshSources
                 | Row::SampleCache => {}
@@ -1984,6 +2041,9 @@ impl SettingsSheet {
         {
             return self.permissions_key(code);
         }
+        if self.shows_collab() && !matches!(code, KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab) {
+            return self.collab_key(code);
+        }
         match code {
             KeyCode::Esc => {
                 if self.confirm_reset_keybinds {
@@ -2012,8 +2072,6 @@ impl SettingsSheet {
                     None if row == Some(&Row::RecordingsFolder) => {
                         SettingsAction::ChooseRecordingsFolder
                     }
-                    None if row == Some(&Row::RoomPlatform) => SettingsAction::NextRoomPlatform,
-                    None if row == Some(&Row::RoomServer) => SettingsAction::ChooseRoomServer,
                     None if row == Some(&Row::SampleCache) => SettingsAction::ClearSampleCache,
                     #[cfg(feature = "hydra")]
                     None if row == Some(&Row::HydraWebcam) => {
@@ -2270,6 +2328,9 @@ impl SettingsSheet {
             }
             SettingsPage::Keybinds => self.first_line(shown, &keybind_lines(self.keybind_count)),
             SettingsPage::Permissions => self.first_row(shown, self.permissions_count),
+            SettingsPage::Collab => {
+                self.first_choice(shown, &collab_lines(self.collab_server_count))
+            }
             SettingsPage::Sources => {
                 self.first_sources(shown, self.source_count, self.default_count)
             }
@@ -2341,6 +2402,15 @@ impl SettingsSheet {
         // trusted script does. The list is short; one row of it pays for
         // the whole hint.
         if self.shows_permissions() {
+            return Some((
+                panel,
+                Rect {
+                    height: rows.height.saturating_sub(1),
+                    ..rows
+                },
+            ));
+        }
+        if self.shows_collab() {
             return Some((
                 panel,
                 Rect {
@@ -2436,6 +2506,15 @@ impl SettingsSheet {
             return None;
         }
         let lines = source_lines(self.source_count, self.default_count);
+        self.choice_at(available, x, y, &lines)
+    }
+
+    /// The row under a point while the Collaboration page is up.
+    pub fn collab_row_at(self, available: Rect, x: u16, y: u16) -> Option<usize> {
+        if !self.shows_collab() {
+            return None;
+        }
+        let lines = collab_lines(self.collab_server_count);
         self.choice_at(available, x, y, &lines)
     }
 

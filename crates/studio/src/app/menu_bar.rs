@@ -42,6 +42,7 @@ impl App {
             Focus::Panel(PanelKind::Settings) => match self.settings_sheet {
                 Some(sheet) if sheet.shows_sources() => HelpContext::SettingsSources,
                 Some(sheet) if sheet.shows_permissions() => HelpContext::SettingsPermissions,
+                Some(sheet) if sheet.shows_collab() => HelpContext::SettingsCollab,
                 #[cfg(feature = "vst")]
                 Some(sheet) if sheet.shows_vst() => HelpContext::SettingsVst,
                 Some(sheet) if !sheet.shows_settings() => HelpContext::SettingsAbout,
@@ -57,6 +58,7 @@ impl App {
             Focus::Panel(PanelKind::Mixer) => HelpContext::Mixer,
             Focus::Panel(PanelKind::Knobs) => HelpContext::Knobs,
             Focus::Panel(PanelKind::Outline) => HelpContext::Outline,
+            Focus::Panel(PanelKind::Collab) => HelpContext::Collab,
             Focus::Editor => HelpContext::Editor,
             Focus::Timeline => HelpContext::Timeline,
         }
@@ -299,8 +301,9 @@ impl App {
             can_smart_action: self.smart_action_offers(),
             scene_rewinds: self.scenes.current_rewinds(),
             scene_language: self.scenes.current().language(),
-            in_flok_collab: self.is_current_flok_collab(),
-            web_strudel_compat: self.is_current_web_strudel_compat(),
+            in_collab_session: self.is_current_flok_collab(),
+            has_collab_servers: self.has_collab_servers(),
+            collab_panel_open: self.collab_panel_visible(),
             can_add_scene: self.scenes.score_count() < super::super::scenes::MAX_SCENES,
             on_prebake: self.current_prebake().is_some(),
             can_step_scene: self.scenes.len() > self.panes.len() && self.replay_view.is_none(),
@@ -534,11 +537,10 @@ impl App {
             })?,
             Do::SceneRewind => self.toggle_scene_rewind(),
             Do::SceneLanguage(language) => self.set_scene_language(language),
-            Do::JoinFlok => self.open_set_prompt(SetPrompt::JoinFlok),
-            Do::HostRoom => self.new_collab_session(),
-            Do::OpenFlok => self.open_flok_room(),
-            Do::CopyFlokLink => self.copy_flok_link(),
-            Do::WebStrudelCompat => self.toggle_web_strudel_compat(),
+            Do::CreateCollab => self.new_collab_session(),
+            Do::JoinCollab => self.start_join_collab_session(),
+            Do::SessionPanel => self.toggle_collab_panel(),
+            Do::LeaveCollab => self.leave_current_collab_session(),
             Do::Stop => self.dispatch_editor(Command::Stop)?,
             Do::Record => {
                 self.toggle_take();

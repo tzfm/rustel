@@ -22,7 +22,7 @@ impl Platform for Flok {
     }
 
     fn default_server(&self) -> &'static str {
-        "https://flok.cc"
+        "wss://flok.cc"
     }
 
     fn new_room(&self) -> String {

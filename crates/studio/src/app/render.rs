@@ -255,6 +255,7 @@ impl App {
             rects.push(self.regions.reference);
         }
         rects.push(self.regions.sidebar);
+        rects.push(self.regions.collab);
         rects.extend(self.regions.viz);
         rects.push(self.regions.mixer);
         rects.push(self.regions.memory);
@@ -522,7 +523,7 @@ impl App {
     /// docks and the set panel to the room they got. The regions come back
     /// for the panes to be laid out in.
     fn lay_out_regions(&mut self, terminal_area: Rect) -> StudioRegions {
-        let regions = view::regions_with_footer(
+        let regions = view::regions_with_collab(
             terminal_area,
             view::ChromeLayout::from_settings(&self.ui_settings),
             self.panes.len(),
@@ -537,6 +538,7 @@ impl App {
             self.memory_dock.map(|dock| dock.dock(terminal_area)),
             self.knobs_panel.is_some(),
             self.outline_panel.is_some(),
+            self.collab_panel_visible(),
             self.footer_notice_rows(),
             self.has_piano_notes(),
         );
@@ -551,6 +553,7 @@ impl App {
             // are not on screen.
             Focus::Panel(PanelKind::Knobs) => regions.knobs.is_empty(),
             Focus::Panel(PanelKind::Outline) => regions.outline.is_empty(),
+            Focus::Panel(PanelKind::Collab) => regions.collab.is_empty(),
             _ => false,
         };
         if hidden_focus {
@@ -561,6 +564,7 @@ impl App {
                 Focus::Panel(PanelKind::Set) => "the set panel".to_owned(),
                 Focus::Panel(PanelKind::Log) => "the log".to_owned(),
                 Focus::Panel(PanelKind::Outline) => "the outline".to_owned(),
+                Focus::Panel(PanelKind::Collab) => "the session panel".to_owned(),
                 _ => "the knobs".to_owned(),
             };
             self.status = format!("{panel} has no room on screen - the keys go to the score");
@@ -1184,8 +1188,7 @@ impl App {
             prebake_rows: self.prebake_rows(),
             sets_folder: self.sets_folder_label(),
             recordings_folder: self.recordings_folder_label(),
-            room_platform: self.collab_platform().name().to_owned(),
-            room_server: self.collab_server(),
+            collab_page: self.collab_settings_page(),
             set_limiter: self.set_limiter_label(),
             sample_cache: self.sample_cache_label(),
             precache: self.precache.clone(),
@@ -1360,6 +1363,9 @@ impl App {
                 .as_ref()
                 .and_then(|snapshot| snapshot.score_engine)
                 .map(|engine| engine == rustel_runtime::ScoreEngine::Native),
+            collab: (!self.ui_settings.zen)
+                .then(|| self.collab_panel_view_pair())
+                .flatten(),
             mixer_selection: self.mixer_selection.as_ref(),
             reference_on_top: self.reference_on_top(),
             #[cfg(feature = "hydra")]

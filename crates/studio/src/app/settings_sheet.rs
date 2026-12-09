@@ -503,12 +503,27 @@ impl App {
         // A row of the permissions page: the click chooses it. Permitting
         // and removal stay the keys' work.
         let permissions = self.permission_row_count();
+        let collab_servers = self.prefs.collab_servers().len();
         if let Some(sheet) = self.settings_sheet.as_mut() {
             sheet.permissions_count = permissions;
+            sheet.collab_server_count = collab_servers;
         }
         if let Some(row) = self
             .settings_sheet
             .and_then(|sheet| sheet.permission_row_at(self.settings_sheet_frame(), x, y))
+        {
+            self.focus_panel(PanelKind::Settings);
+            self.pointer = Some(Pointer::Panel);
+            if let Some(sheet) = self.settings_sheet.as_mut() {
+                sheet.select(row);
+                sheet.hold_scroll = true;
+            }
+            self.dirty_frame = true;
+            return true;
+        }
+        if let Some(row) = self
+            .settings_sheet
+            .and_then(|sheet| sheet.collab_row_at(self.settings_sheet_frame(), x, y))
         {
             self.focus_panel(PanelKind::Settings);
             self.pointer = Some(Pointer::Panel);
@@ -662,6 +677,7 @@ impl App {
         // Alt chords, which a learn can neither take nor move).
         sheet.keybind_count = super::super::settings::keybind_count(&self.ui_settings);
         sheet.permissions_count = self.permission_row_count();
+        sheet.collab_server_count = self.prefs.collab_servers().len();
         #[cfg(feature = "vst")]
         self.count_vst_folders(&mut sheet);
         match sheet.key_in_frame(
@@ -887,15 +903,38 @@ impl App {
                 self.sync_settings_webcam_preview();
                 return true;
             }
-            SettingsAction::ChooseRoomServer => {
+            SettingsAction::EditCollabName => {
                 self.settings_sheet = Some(sheet);
-                self.open_set_prompt(SetPrompt::RoomServer);
+                self.open_set_prompt(SetPrompt::CollabDisplayName);
                 return true;
             }
-            SettingsAction::NextRoomPlatform => {
+            SettingsAction::ClearCollabName => {
+                self.clear_collab_display_name();
+            }
+            SettingsAction::AddCollabServer => {
                 self.settings_sheet = Some(sheet);
-                self.next_room_platform();
+                self.start_add_collab_server();
                 return true;
+            }
+            SettingsAction::EditCollabServer(at) => {
+                self.settings_sheet = Some(sheet);
+                self.open_set_prompt(SetPrompt::EditCollabServer(at));
+                return true;
+            }
+            SettingsAction::ToggleCollabServerDialect(at) => {
+                self.toggle_collab_server_dialect(at);
+            }
+            SettingsAction::RemoveCollabServer(at) => {
+                self.remove_collab_server(at);
+                let remaining = self.prefs.collab_servers().len();
+                sheet.collab_server_count = remaining;
+                sheet.selected = sheet.selected.min(remaining + 2);
+            }
+            SettingsAction::ResetCollabServers => {
+                self.reset_collab_servers();
+                let count = self.prefs.collab_servers().len();
+                sheet.collab_server_count = count;
+                sheet.selected = sheet.selected.min(count + 2);
             }
             SettingsAction::EditVimMappingsPath => {
                 self.settings_sheet = Some(sheet);

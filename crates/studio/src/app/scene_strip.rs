@@ -94,6 +94,7 @@ impl App {
         self.end_pointer_gesture();
         self.rebuild_slider_spans();
         self.sync_reference_compat();
+        self.settle_focus();
         self.lint_pending = true;
         // Which tab has the caret is part of how the set was left, so the
         // set file takes it now rather than at some tidy moment that a
@@ -649,6 +650,7 @@ impl App {
         self.end_pointer_gesture();
         self.rebuild_slider_spans();
         self.sync_reference_compat();
+        self.settle_focus();
         self.lint_pending = true;
         self.dirty_frame = true;
     }

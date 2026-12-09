@@ -5,7 +5,7 @@
 
 use ratatui::layout::Rect;
 
-use super::super::{knobs_panel, outline_panel, set_panel, viz_panel};
+use super::super::{collab_panel, knobs_panel, outline_panel, set_panel, viz_panel};
 
 /// Narrowest source pane that still gets a minimap.
 const MINIMAP_MIN_EDITOR_WIDTH: u16 = 64;
@@ -116,6 +116,9 @@ pub struct StudioRegions {
     /// The score outline column, when it is open and the panes keep their
     /// least. Empty in zen.
     pub outline: Rect,
+    /// The shared-session details column, when the active scene is in a
+    /// shared session and the panel is open. Empty in zen.
+    pub collab: Rect,
     /// The notice rows, the status line and, while the footer setting is
     /// on, the meter, orbits and device chips. Empty in zen.
     pub footer: Rect,
@@ -356,6 +359,44 @@ pub fn regions_with_footer(
     notice_rows: u16,
     has_piano_notes: bool,
 ) -> StudioRegions {
+    regions_with_collab(
+        area,
+        chrome,
+        pane_count,
+        reference_open,
+        minimap,
+        sidebar,
+        docks,
+        mixer,
+        log,
+        memory,
+        knobs,
+        outline,
+        false,
+        notice_rows,
+        has_piano_notes,
+    )
+}
+
+/// Full studio layout including the shared-session details column.
+#[allow(clippy::too_many_arguments)]
+pub fn regions_with_collab(
+    area: Rect,
+    chrome: ChromeLayout,
+    pane_count: usize,
+    reference_open: bool,
+    minimap: bool,
+    sidebar: Option<SetSidebar>,
+    docks: [Option<viz_panel::Dock>; viz_panel::DOCKS],
+    mixer: Option<viz_panel::Dock>,
+    log: Option<viz_panel::Dock>,
+    memory: Option<viz_panel::Dock>,
+    knobs: bool,
+    outline: bool,
+    collab: bool,
+    notice_rows: u16,
+    has_piano_notes: bool,
+) -> StudioRegions {
     let mut docks = docks;
     let mut kept_sidebar = sidebar;
     let layout = |docks, sidebar| {
@@ -372,6 +413,7 @@ pub fn regions_with_footer(
             memory,
             knobs,
             outline,
+            collab,
             notice_rows,
             has_piano_notes,
         )
@@ -414,6 +456,7 @@ fn layout_regions(
     memory: Option<viz_panel::Dock>,
     knobs: bool,
     outline: bool,
+    collab: bool,
     notice_rows: u16,
     has_piano_notes: bool,
 ) -> StudioRegions {
@@ -709,6 +752,25 @@ fn layout_regions(
         }
     }
 
+    // The shared-session details column sits on the right while the active
+    // scene is in a shared session. Shrinks gracefully down to its minimum
+    // width before yielding to keep the score readable.
+    let mut collab_area = Rect::default();
+    if collab
+        && !reference_overlays
+        && body.width >= collab_panel::COLLAB_PANEL_MIN_WIDTH + least
+        && body.height >= collab_panel::COLLAB_PANEL_HEIGHT
+    {
+        let width = collab_panel::COLLAB_PANEL_WIDTH.min(body.width.saturating_sub(least));
+        collab_area = Rect::new(
+            body.right().saturating_sub(width),
+            body.y,
+            width,
+            body.height,
+        );
+        body.width = body.width.saturating_sub(width);
+    }
+
     // The score outline stands outside the knobs: it reads the whole
     // score, not the call at the caret. It waits for room the same way.
     let mut outline_area = Rect::default();
@@ -815,6 +877,7 @@ fn layout_regions(
         reference_overlays,
         knobs: knobs_area,
         outline: outline_area,
+        collab: collab_area,
         footer,
     }
 }

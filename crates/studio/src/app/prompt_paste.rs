@@ -199,7 +199,8 @@ impl App {
             | PanelKind::Settings
             | PanelKind::Mixer
             | PanelKind::Memory
-            | PanelKind::Outline => false,
+            | PanelKind::Outline
+            | PanelKind::Collab => false,
         };
         if kept {
             self.dirty_frame = true;

@@ -1009,8 +1009,12 @@ struct App {
     /// The newest finding per scene, in the coordinates of the revision
     /// it was checked at.
     lint: HashMap<SceneId, LintResult>,
-    /// Active Flok (`flok.cc`) collaborative sessions, keyed by scene ID.
+    /// Active shared collaborative sessions, keyed by scene ID.
     collab_sessions: HashMap<SceneId, collab::SharedScene>,
+    /// Server chosen for an in-progress Create / Join flow.
+    pending_collab_server: Option<super::prefs::CollabServerPref>,
+    /// Platform chosen for an in-progress Settings > Collaboration add flow.
+    pending_collab_platform: Option<String>,
     /// A room waiting for the name to join it as.
     pending_session: Option<collab::PendingSession>,
     /// A scene whose close was asked once: closing it leaves its room, so
@@ -1896,6 +1900,8 @@ impl App {
             linter: Linter::spawn().map_err(RuntimeError::Io)?,
             lint: HashMap::new(),
             collab_sessions: HashMap::new(),
+            pending_collab_server: None,
+            pending_collab_platform: None,
             pending_session: None,
             leave_armed: None,
             leave_answer: None,
@@ -2237,7 +2243,7 @@ impl App {
         app.restore_set_levels();
         app.rebuild_slider_spans();
         if let Some(room) = app.options.room.clone()
-            && let Err(reason) = app.ask_flok_name(&room)
+            && let Err(reason) = app.ask_flok_name_from_cli(&room)
         {
             app.set_error(ErrorOwner::Interface, reason);
         }
@@ -2481,7 +2487,7 @@ impl App {
         log: Option<super::viz_panel::Dock>,
         memory: Option<super::viz_panel::Dock>,
     ) -> StudioRegions {
-        view::regions_with_footer(
+        view::regions_with_collab(
             self.frame,
             view::ChromeLayout::from_settings(&self.ui_settings),
             self.panes.len(),
@@ -2494,6 +2500,7 @@ impl App {
             memory,
             self.knobs_panel.is_some(),
             self.outline_panel.is_some(),
+            self.collab_panel_visible(),
             self.footer_notice_rows(),
             self.has_piano_notes(),
         )

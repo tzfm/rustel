@@ -40,6 +40,7 @@ pub enum HelpContext {
     SettingsAbout,
     SettingsSources,
     SettingsPermissions,
+    SettingsCollab,
     #[cfg(feature = "vst")]
     SettingsVst,
     Log,
@@ -56,6 +57,8 @@ pub enum HelpContext {
     Knobs,
     /// The score outline beside the score.
     Outline,
+    /// The shared-session details column beside the score.
+    Collab,
 }
 
 impl HelpContext {
@@ -77,6 +80,7 @@ impl HelpContext {
             Self::SettingsAbout => "settings · about",
             Self::SettingsSources => "settings · samples",
             Self::SettingsPermissions => "settings · permissions",
+            Self::SettingsCollab => "settings · collaboration",
             #[cfg(feature = "vst")]
             Self::SettingsVst => "settings · vst",
             Self::Log => "log",
@@ -89,6 +93,7 @@ impl HelpContext {
             Self::Memory => "memory breakdown",
             Self::Knobs => "knobs",
             Self::Outline => "score outline",
+            Self::Collab => "shared session",
         }
     }
 
@@ -123,6 +128,9 @@ impl HelpContext {
             }
             Self::SettingsPermissions => {
                 "The origins a score imports scripts from with await import('https://...'), and the native orchestra switch. Each row reads on or off. The studio keeps origin trusts; the orchestra switch lasts one run."
+            }
+            Self::SettingsCollab => {
+                "Your display name and the collaboration servers Studio offers when creating or joining a shared session. Each server defines its own dialect subset (strudel or rustel)."
             }
             #[cfg(feature = "vst")]
             Self::SettingsVst => {
@@ -167,6 +175,10 @@ impl HelpContext {
                 "The score as a tree of its statements and calls. Red parts run native, \
                  purple parts need the script engine, in the theme's colours. It reads \
                  the score again when the text changes, and only while it is open."
+            }
+            Self::Collab => {
+                "Details of the active shared session: platform, status, join link, dialect, \
+                 quick actions, everyone in the session, and a live activity feed."
             }
         }
     }
@@ -254,6 +266,14 @@ impl HelpContext {
                 ("↑/↓ · PgUp/PgDn", "choose a node"),
                 ("Enter · click", "put the caret on the node"),
                 ("Esc", "back to the score"),
+            ],
+            Self::Collab => [
+                (
+                    "↑/↓ · Enter",
+                    "choose / run Copy link, Open in browser, or Leave",
+                ),
+                ("PgUp/PgDn · wheel", "scroll the activity feed"),
+                ("Esc · click ×", "hide the session panel"),
             ],
             Self::Set => [
                 (
@@ -351,6 +371,17 @@ impl HelpContext {
                 (
                     "d · Delete",
                     "remove a trusted origin, or dismiss a refused one",
+                ),
+                ("Tab · Esc", "other pages · close"),
+            ],
+            Self::SettingsCollab => [
+                (
+                    "Enter · ←/→ · Space",
+                    "edit name or server · toggle dialect subset",
+                ),
+                (
+                    "a / + · Del / Backspace",
+                    "add a server · clear name or remove server",
                 ),
                 ("Tab · Esc", "other pages · close"),
             ],

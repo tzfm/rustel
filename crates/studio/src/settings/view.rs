@@ -42,6 +42,10 @@ impl Widget for SettingsSheetView<'_> {
             render_permissions(&self, panel, rows, buffer);
             return;
         }
+        if self.sheet.page == SettingsPage::Collab {
+            render_collab(&self, panel, rows, buffer);
+            return;
+        }
         if self.sheet.page == SettingsPage::Mapping {
             render_mapping(&self, panel, rows, buffer);
             return;
@@ -211,8 +215,6 @@ impl Widget for SettingsSheetView<'_> {
                 }
                 Row::SetsFolder => self.sets_folder.clone(),
                 Row::RecordingsFolder => self.recordings_folder.clone(),
-                Row::RoomPlatform => self.room_platform.clone(),
-                Row::RoomServer => self.room_server.clone(),
                 Row::GlobalPrebake => self.prebakes[PrebakeScope::Global.index()].value(),
                 Row::LocalPrebake => self.prebakes[PrebakeScope::Local.index()].value(),
                 Row::SampleCeiling => format!(
@@ -856,6 +858,162 @@ pub(super) fn render_permissions(
     let count = lines.len().min(height);
     let top = panel.bottom().saturating_sub(1 + count as u16);
     for (offset, line) in lines.iter().take(count).enumerate() {
+        buffer.set_stringn(
+            rows.x,
+            top + offset as u16,
+            line,
+            width,
+            Style::default().fg(theme.muted),
+        );
+    }
+}
+
+/// The Collaboration settings page: profile display name, 0-to-many
+/// platforms/servers with per-server dialect subsets, and add/reset actions.
+fn render_collab(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: &mut Buffer) {
+    let theme = view.theme;
+    let width = usize::from(rows.width);
+    let shown = usize::from(rows.height).max(1);
+    let servers = &view.collab.servers;
+    let lines = collab_lines(servers.len());
+    let first = view.sheet.first_choice(shown, &lines);
+    let border = Style::default().fg(theme.muted);
+    let add_row = 1 + servers.len();
+    let reset_row = add_row + 1;
+
+    for (offset, line) in lines.iter().skip(first).take(shown).enumerate() {
+        let y = rows.y + offset as u16;
+        match line {
+            SourceLine::Header { section, first } => {
+                if offset + 1 == shown {
+                    continue;
+                }
+                let rule = if *first {
+                    GroupRule::Opens(section.title())
+                } else {
+                    GroupRule::Between(section.title())
+                };
+                draw_group_border(buffer, rows, y, rule, theme);
+            }
+            SourceLine::Gap => {}
+            #[cfg(feature = "vst")]
+            SourceLine::Detail | SourceLine::NoPresets | SourceLine::Filter => {}
+            SourceLine::Footer => {
+                draw_group_border(buffer, rows, y, GroupRule::Closes, theme);
+            }
+            SourceLine::NoImports => {
+                buffer.set_stringn(rows.x, y, "│", 1, border);
+                buffer.set_stringn(rows.right() - 1, y, "│", 1, border);
+                buffer.set_stringn(
+                    rows.x + 1,
+                    y,
+                    "  no platforms configured · select + add or reset defaults",
+                    width.saturating_sub(2),
+                    Style::default().fg(theme.muted),
+                );
+            }
+            SourceLine::Control(index) => {
+                buffer.set_stringn(rows.x, y, "│", 1, border);
+                buffer.set_stringn(rows.right() - 1, y, "│", 1, border);
+                let content_x = rows.x + 1;
+                let content_width = width.saturating_sub(2);
+                let selected = *index == view.sheet.selected;
+                let marker = if selected {
+                    format!("{} ", super::super::terminal::symbol("▸"))
+                } else {
+                    "  ".to_owned()
+                };
+                let (label, value, explain) = if *index == 0 {
+                    let name = view
+                        .collab
+                        .display_name
+                        .as_deref()
+                        .unwrap_or("not set")
+                        .to_owned();
+                    (
+                        "display name",
+                        name,
+                        "name others see on your caret · Enter edits · Del clears",
+                    )
+                } else if *index == add_row {
+                    (
+                        "+ add",
+                        String::new(),
+                        "add a collaboration platform server",
+                    )
+                } else {
+                    (
+                        "reset defaults",
+                        String::new(),
+                        "restore default Flok server (wss://flok.cc, strudel)",
+                    )
+                };
+                let line_text = if value.is_empty() {
+                    format!("{marker}{label:<16} {explain}")
+                } else {
+                    format!("{marker}{label:<16} {value:<22} {explain}")
+                };
+                let style = if selected {
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.foreground)
+                };
+                buffer.set_stringn(content_x, y, &line_text, content_width, style);
+            }
+            SourceLine::Row(index) => {
+                buffer.set_stringn(rows.x, y, "│", 1, border);
+                buffer.set_stringn(rows.right() - 1, y, "│", 1, border);
+                let content_x = rows.x + 1;
+                let content_width = width.saturating_sub(2);
+                let Some(entry) = servers.get(index.saturating_sub(1)) else {
+                    continue;
+                };
+                let selected = *index == view.sheet.selected;
+                let marker = if selected {
+                    format!("{} ", super::super::terminal::symbol("▸"))
+                } else {
+                    "  ".to_owned()
+                };
+                let dialect = entry.dialect.label();
+                let line_text = format!(
+                    "{marker}{:<10} {:<28} subset: {dialect}",
+                    entry.platform, entry.server
+                );
+                let style = if selected {
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.foreground)
+                };
+                buffer.set_stringn(content_x, y, &line_text, content_width, style);
+            }
+        }
+    }
+
+    let hint = if view.sheet.selected == 0 {
+        "Enter edits display name · Del clears · a/+ adds server · Tab pages · Esc closes"
+    } else if view.sheet.selected >= 1 && view.sheet.selected <= servers.len() {
+        "Enter edits URL · ←/→/Space dialect (strudel/rustel) · Del removes · a/+ adds · Tab pages"
+    } else if view.sheet.selected == add_row {
+        "Enter adds a server · Tab pages · Esc closes"
+    } else if view.sheet.selected == reset_row {
+        "Enter restores default Flok server · Tab pages · Esc closes"
+    } else {
+        "Tab pages · Esc closes"
+    };
+    let footer_lines = wrap_words(hint, width);
+    let height = usize::from(
+        panel
+            .bottom()
+            .saturating_sub(1)
+            .saturating_sub(rows.bottom()),
+    );
+    let count = footer_lines.len().min(height);
+    let top = panel.bottom().saturating_sub(1 + count as u16);
+    for (offset, line) in footer_lines.iter().take(count).enumerate() {
         buffer.set_stringn(
             rows.x,
             top + offset as u16,

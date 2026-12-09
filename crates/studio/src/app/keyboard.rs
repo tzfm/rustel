@@ -456,6 +456,17 @@ impl App {
                     self.handle_outline_key(code)
                 }
             }
+            PanelKind::Collab => {
+                if self.regions.collab.is_empty() {
+                    if code == KeyCode::Esc {
+                        self.focus = Focus::Editor;
+                        self.dirty_frame = true;
+                    }
+                    code == KeyCode::Esc
+                } else {
+                    self.handle_collab_panel_key(code)
+                }
+            }
         })
     }
 

@@ -9,6 +9,37 @@
 pub mod diff;
 mod flok;
 
+/// Which language subset a shared session allows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CollabDialect {
+    /// Pure Web-Strudel compatibility: Rustel-only calls are refused and dimmed.
+    #[default]
+    Strudel,
+    /// Full Rustel feature set.
+    Rustel,
+}
+
+impl CollabDialect {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Strudel => "strudel",
+            Self::Rustel => "rustel",
+        }
+    }
+
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Strudel => Self::Rustel,
+            Self::Rustel => Self::Strudel,
+        }
+    }
+
+    pub const fn enforces_web_strudel(self) -> bool {
+        matches!(self, Self::Strudel)
+    }
+}
+
 /// One replacement in editor bytes. Edits come in order: each one's offset
 /// is in the text left by the edit before it.
 #[derive(Clone, Debug, Eq, PartialEq)]

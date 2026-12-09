@@ -2594,8 +2594,11 @@ fn every_tab_has_its_own_click_strip() {
         assert_eq!(at(74), Some(SettingsPage::Permissions));
         assert_eq!(at(86), Some(SettingsPage::Permissions));
         assert_eq!(at(87), None);
-        assert_eq!(at(88), Some(SettingsPage::About));
-        assert_eq!(at(94), Some(SettingsPage::About));
+        assert_eq!(at(88), Some(SettingsPage::Collab));
+        assert_eq!(at(102), Some(SettingsPage::Collab));
+        assert_eq!(at(103), None);
+        assert_eq!(at(104), Some(SettingsPage::About));
+        assert_eq!(at(110), Some(SettingsPage::About));
     }
     #[cfg(not(feature = "vst"))]
     {
@@ -2606,8 +2609,11 @@ fn every_tab_has_its_own_click_strip() {
         assert_eq!(at(68), Some(SettingsPage::Permissions));
         assert_eq!(at(80), Some(SettingsPage::Permissions));
         assert_eq!(at(81), None);
-        assert_eq!(at(82), Some(SettingsPage::About));
-        assert_eq!(at(88), Some(SettingsPage::About));
+        assert_eq!(at(82), Some(SettingsPage::Collab));
+        assert_eq!(at(96), Some(SettingsPage::Collab));
+        assert_eq!(at(97), None);
+        assert_eq!(at(98), Some(SettingsPage::About));
+        assert_eq!(at(104), Some(SettingsPage::About));
     }
     assert_eq!(at(11), None, "the gap between tabs is nobody's");
     assert_eq!(at(24), None);

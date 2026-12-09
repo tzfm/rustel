@@ -1,18 +1,25 @@
-//! Shared sessions in Studio (Flok today), and Web-Strudel compatibility.
+//! Shared sessions in Studio (Flok today), the Session Details panel, and
+//! per-server dialect compatibility (`strudel` vs `rustel`).
 //!
 //! A scene in a session edits the session's shared text. Its text, its
 //! caret and its evaluations go to the others, and theirs come back. The
 //! scene's undo is the session's, so it undoes only this person's edits.
-//! Closing the scene's tab leaves the session.
+//! Closing the scene's tab or choosing Leave leaves the session.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use ratatui::style::Color;
 use rustel_transpiler::Language;
 
 use super::*;
-use crate::collab::{ByteEdit, CollabEvent, CollabStatus, Platform, Session};
+use crate::collab::{ByteEdit, CollabDialect, CollabEvent, CollabStatus, Session};
+use crate::collab_panel::{
+    ActivityEntry, CollabAction, CollabPanel, CollabPanelData, CollabPerson, MAX_ACTIVITY_ENTRIES,
+    action_at, close_at, current_hhmm, max_activity_scroll,
+};
 use crate::editor::{ByteOffset, Edit, EditOrigin, Revision, SharedStep, Transaction};
+use crate::prefs::CollabServerPref;
 use crate::view::{CollabChip, PeerMark};
 
 /// Why an evaluation is being installed: one someone else sent.
@@ -26,100 +33,533 @@ const TEXT_WAIT: Duration = Duration::from_secs(1);
 /// The longest name the others see on a caret.
 const MAX_NAME_CHARS: usize = 32;
 
+/// Whether a server picker is creating a new session or joining an existing one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CollabPickIntent {
+    Create,
+    Join,
+}
+
 /// A scene in a shared session.
 pub(super) struct SharedScene {
     pub(super) session: Box<dyn Session>,
+    /// Which language subset this session enforces (`strudel` vs `rustel`).
+    pub(super) dialect: CollabDialect,
+    /// Per-session Session Details panel state (auto-opened on join).
+    pub(super) panel: Option<CollabPanel>,
     /// The editor revision the session has, so only new text is sent.
     pushed: Option<Revision>,
     /// An evaluation from the session, waiting for its text: who, what, when.
     heard: Option<(String, String, Instant)>,
     /// The caret the session was last told, in editor bytes.
     caret: Option<(usize, usize)>,
+    /// Whether the session has already reached `Connected` once.
+    was_connected: bool,
+    /// Whether the session is currently in `Reconnecting` (prevents duplicate retry lines).
+    in_reconnecting: bool,
+    /// Last-seen peers by client ID, used to diff join/leave/rename events.
+    known_peers: HashMap<u64, (String, Color)>,
+    /// Bounded chat-like presence and activity feed for the Session panel.
+    pub(super) activity: VecDeque<ActivityEntry>,
+}
+
+impl SharedScene {
+    pub(super) fn new(session: Box<dyn Session>, dialect: CollabDialect) -> Self {
+        let mut known_peers = HashMap::new();
+        for peer in session.peers() {
+            if !peer.name.trim().is_empty() {
+                known_peers.insert(
+                    peer.client,
+                    (
+                        peer.name.clone(),
+                        hex_colour(&peer.colour).unwrap_or(Color::Cyan),
+                    ),
+                );
+            }
+        }
+        let was_connected = *session.status() == CollabStatus::Connected;
+        let in_reconnecting = matches!(session.status(), CollabStatus::Reconnecting(_));
+        Self {
+            session,
+            dialect,
+            panel: Some(CollabPanel::default()),
+            pushed: None,
+            heard: None,
+            caret: None,
+            was_connected,
+            in_reconnecting,
+            known_peers,
+            activity: VecDeque::new(),
+        }
+    }
+
+    pub(super) fn push_activity(&mut self, entry: ActivityEntry) {
+        if self.activity.len() >= MAX_ACTIVITY_ENTRIES {
+            self.activity.pop_front();
+        }
+        self.activity.push_back(entry);
+    }
+
+    fn peer_colour(&self, user: &str) -> Option<Color> {
+        let (me, my_colour) = self.session.me();
+        if me == user {
+            return hex_colour(my_colour);
+        }
+        self.session
+            .peers()
+            .iter()
+            .find(|peer| peer.name == user)
+            .and_then(|peer| hex_colour(&peer.colour))
+            .or_else(|| {
+                self.known_peers
+                    .values()
+                    .find(|(name, _)| name == user)
+                    .map(|(_, colour)| *colour)
+            })
+    }
+
+    /// Diff current `session.peers()` against `known_peers` and log every
+    /// join, leave, and rename in deterministic client-ID order.
+    fn sync_peer_activity(&mut self) {
+        let stamp = current_hhmm();
+        let current_peers: Vec<(u64, String, Color)> = self
+            .session
+            .peers()
+            .iter()
+            .filter(|peer| !peer.name.trim().is_empty())
+            .map(|peer| {
+                (
+                    peer.client,
+                    peer.name.clone(),
+                    hex_colour(&peer.colour).unwrap_or(Color::Cyan),
+                )
+            })
+            .collect();
+        let current_ids: HashSet<u64> = current_peers.iter().map(|(id, _, _)| *id).collect();
+
+        // Detect leaves in deterministic client order.
+        let mut left: Vec<(u64, String, Color)> = self
+            .known_peers
+            .iter()
+            .filter(|(client, _)| !current_ids.contains(client))
+            .map(|(&client, (name, colour))| (client, name.clone(), *colour))
+            .collect();
+        left.sort_by_key(|(client, _, _)| *client);
+        for (client, name, colour) in left {
+            self.known_peers.remove(&client);
+            self.push_activity(ActivityEntry {
+                stamp: stamp.clone(),
+                icon: "○",
+                colour: Some(colour),
+                text: format!("{name} left"),
+            });
+        }
+
+        // Detect joins and renames in deterministic client order.
+        let mut sorted = current_peers;
+        sorted.sort_by_key(|(client, _, _)| *client);
+        for (client, name, colour) in sorted {
+            match self.known_peers.get(&client) {
+                None => {
+                    self.known_peers.insert(client, (name.clone(), colour));
+                    self.push_activity(ActivityEntry {
+                        stamp: stamp.clone(),
+                        icon: "●",
+                        colour: Some(colour),
+                        text: format!("{name} joined"),
+                    });
+                }
+                Some((old_name, _)) if old_name != &name => {
+                    let old_name = old_name.clone();
+                    self.known_peers.insert(client, (name.clone(), colour));
+                    self.push_activity(ActivityEntry {
+                        stamp: stamp.clone(),
+                        icon: "·",
+                        colour: Some(colour),
+                        text: format!("{old_name} is now {name}"),
+                    });
+                }
+                Some(_) => {
+                    self.known_peers.insert(client, (name, colour));
+                }
+            }
+        }
+    }
 }
 
 /// What the name prompt joins once a name is confirmed.
 #[derive(Clone, Debug)]
 pub(super) enum PendingSession {
     /// A room name or link someone gave.
-    Join(String),
+    Join {
+        server: CollabServerPref,
+        room: String,
+    },
     /// A new room this Studio starts.
-    New(String),
+    New {
+        server: CollabServerPref,
+        room: String,
+    },
+}
+
+/// Validate a collaboration server URL for Settings > Collaboration.
+pub(super) fn validate_collab_server_url(raw: &str) -> Result<String, String> {
+    let text = raw.trim().trim_end_matches('/');
+    if text.is_empty() {
+        return Err("type a server address (e.g. wss://flok.cc)".into());
+    }
+    if !text.starts_with("wss://")
+        && !text.starts_with("ws://")
+        && !text.starts_with("https://")
+        && !text.starts_with("http://")
+    {
+        return Err("a server address starts with wss://, ws://, https:// or http://".into());
+    }
+    Ok(text.to_owned())
 }
 
 impl App {
-    /// The platform new sessions use, from the settings.
-    pub(super) fn collab_platform(&self) -> &'static dyn Platform {
-        crate::collab::platform(self.prefs.collab_platform.as_deref().unwrap_or_default())
+    /// Whether at least one collaboration server is configured.
+    pub(super) fn has_collab_servers(&self) -> bool {
+        !self.prefs.collab_servers().is_empty()
     }
 
-    /// The server new sessions use: the one in the settings, else the
-    /// platform's own.
-    pub(super) fn collab_server(&self) -> String {
-        self.prefs
-            .collab_server
-            .clone()
-            .filter(|server| !server.trim().is_empty())
-            .unwrap_or_else(|| self.collab_platform().default_server().to_owned())
-    }
-
-    /// The settings' room server: an address of a server of the platform's
-    /// kind, such as one you run yourself, or empty for the platform's own.
-    pub(super) fn choose_room_server(&mut self, text: &str) {
-        let text = text.trim().trim_end_matches('/');
-        if !text.is_empty() && !text.starts_with("https://") && !text.starts_with("http://") {
-            if let Some((_, picker)) = self.set_prompt.as_mut() {
-                picker.error = Some("a server address starts with https:// or http://".into());
-            }
-            return;
+    /// Snapshot for the Settings > Collaboration tab.
+    pub(super) fn collab_settings_page(&self) -> crate::settings::CollabPage {
+        let servers = self
+            .prefs
+            .collab_servers()
+            .into_iter()
+            .map(|entry| crate::settings::CollabServerRow {
+                platform: crate::collab::platform(&entry.platform).name().to_owned(),
+                server: entry.server,
+                dialect: entry.dialect,
+            })
+            .collect();
+        crate::settings::CollabPage {
+            display_name: self.prefs.flok_name.clone(),
+            servers,
         }
-        let platform = self.collab_platform();
-        self.prefs.collab_server =
-            (!text.is_empty() && text != platform.default_server()).then(|| text.to_owned());
+    }
+
+    /// Save a new display name from Settings > Collaboration.
+    pub(super) fn set_collab_display_name(&mut self, raw: &str) -> Result<(), String> {
+        let name = raw.trim();
+        if name.is_empty() {
+            self.clear_collab_display_name();
+            return Ok(());
+        }
+        if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
+            return Err(format!(
+                "a name is at most {MAX_NAME_CHARS} characters, on one line"
+            ));
+        }
+        self.prefs.flok_name = Some(name.to_owned());
         self.save_prefs_soon();
-        self.close_set_prompt();
-        self.status = format!("new shared sessions are made on {}", self.collab_server());
+        self.status = format!("collaboration display name: {name}");
+        self.dirty_frame = true;
+        Ok(())
+    }
+
+    /// Clear the saved collaboration display name.
+    pub(super) fn clear_collab_display_name(&mut self) {
+        if self.prefs.flok_name.take().is_some() {
+            self.save_prefs_soon();
+            self.status = "collaboration display name cleared".into();
+        } else {
+            self.status = "collaboration display name is not set".into();
+        }
         self.dirty_frame = true;
     }
 
-    /// Step the settings' room platform to the next one this build has. A
-    /// new platform starts on its own public server.
-    pub(super) fn next_room_platform(&mut self) {
+    /// Begin adding a server entry from Settings > Collaboration.
+    /// Auto-selects the sole platform when only one is built in; opens a
+    /// platform picker when multiple platforms exist.
+    pub(super) fn start_add_collab_server(&mut self) {
         let platforms = crate::collab::PLATFORMS;
-        if platforms.len() < 2 {
-            self.status = format!(
-                "{} is the one shared session platform in this build",
-                self.collab_platform().name()
-            );
-            self.dirty_frame = true;
-            return;
+        if platforms.len() <= 1 {
+            let platform = platforms[0];
+            self.pending_collab_platform = Some(platform.id().to_owned());
+            self.open_set_prompt(SetPrompt::AddCollabServer);
+        } else {
+            self.open_set_prompt(SetPrompt::PickCollabPlatform);
         }
-        let current = self.collab_platform().id();
-        let at = platforms
-            .iter()
-            .position(|platform| platform.id() == current)
-            .unwrap_or(0);
-        let next = platforms[(at + 1) % platforms.len()];
-        self.prefs.collab_platform = Some(next.id().to_owned());
-        self.prefs.collab_server = None;
+    }
+
+    /// Continue adding a server after choosing a platform from `PickCollabPlatform`.
+    pub(super) fn choose_collab_platform_for_add(&mut self, platform_id: &str) {
+        let platform = crate::collab::platform(platform_id);
+        self.pending_collab_platform = Some(platform.id().to_owned());
+        self.open_set_prompt(SetPrompt::AddCollabServer);
+    }
+
+    /// Finish adding a server entry from the URL prompt.
+    pub(super) fn finish_add_collab_server(&mut self, raw: &str) -> Result<(), String> {
+        let server = validate_collab_server_url(raw)?;
+        let platform_id = self
+            .pending_collab_platform
+            .take()
+            .unwrap_or_else(|| crate::collab::PLATFORMS[0].id().to_owned());
+        let platform = crate::collab::platform(&platform_id);
+        self.prefs.add_collab_server(CollabServerPref {
+            platform: platform.id().to_owned(),
+            server: server.clone(),
+            dialect: CollabDialect::Strudel,
+        });
         self.save_prefs_soon();
-        self.status = format!("new shared sessions use {}", next.name());
+        self.status = format!("added {} server {server}", platform.name());
+        self.dirty_frame = true;
+        Ok(())
+    }
+
+    /// Finish editing server entry `index` from the URL prompt.
+    pub(super) fn finish_edit_collab_server(
+        &mut self,
+        index: usize,
+        raw: &str,
+    ) -> Result<(), String> {
+        let server = validate_collab_server_url(raw)?;
+        if self.prefs.edit_collab_server(index, server.clone()) {
+            self.save_prefs_soon();
+            self.status = format!("updated collaboration server to {server}");
+            self.dirty_frame = true;
+        }
+        Ok(())
+    }
+
+    /// Toggle server `index`'s dialect subset (`strudel` <-> `rustel`).
+    pub(super) fn toggle_collab_server_dialect(&mut self, index: usize) {
+        if let Some(dialect) = self.prefs.toggle_collab_server_dialect(index) {
+            self.save_prefs_soon();
+            self.status = format!("server dialect subset: {}", dialect.label());
+            self.dirty_frame = true;
+        }
+    }
+
+    /// Remove server `index` from Settings > Collaboration (down to 0 entries).
+    pub(super) fn remove_collab_server(&mut self, index: usize) {
+        if let Some(gone) = self.prefs.remove_collab_server(index) {
+            self.save_prefs_soon();
+            self.status = format!("removed {} ({})", gone.server, gone.dialect.label());
+            self.dirty_frame = true;
+        }
+    }
+
+    /// Restore the built-in default collaboration servers (`Flok`).
+    pub(super) fn reset_collab_servers(&mut self) {
+        self.prefs.reset_collab_servers();
+        self.save_prefs_soon();
+        self.status = "collaboration servers reset to defaults (Flok)".into();
         self.dirty_frame = true;
     }
 
-    /// Whether the active scene is enforcing Web-Strudel / Flok compatibility.
+    /// Whether the active scene is enforcing Web-Strudel compatibility.
     pub(super) fn is_current_web_strudel_compat(&self) -> bool {
         let scene = self.scenes.current();
         self.scene_is_web_strudel_compat(scene)
     }
 
-    /// Whether `scene` is enforcing Web-Strudel / Flok compatibility.
+    /// Whether `scene` is enforcing Web-Strudel compatibility.
     pub(super) fn scene_is_web_strudel_compat(&self, scene: &super::super::scenes::Scene) -> bool {
-        scene.web_strudel_compat || self.collab_sessions.contains_key(&scene.id)
+        if let Some(shared) = self.collab_sessions.get(&scene.id) {
+            shared.dialect.enforces_web_strudel()
+        } else {
+            scene.web_strudel_compat
+        }
     }
 
     /// Whether the active scene is in a shared session.
     pub(super) fn is_current_flok_collab(&self) -> bool {
         self.collab_sessions.contains_key(&self.scenes.current().id)
+    }
+
+    /// Whether the Session Details panel is visible right now: only outside zen,
+    /// while the active scene is in a shared session and its panel is open.
+    pub(super) fn collab_panel_visible(&self) -> bool {
+        !self.ui_settings.zen
+            && self
+                .collab_sessions
+                .get(&self.scenes.current().id)
+                .is_some_and(|shared| shared.panel.is_some())
+    }
+
+    /// Hide the active scene's Session Details panel, returning whether it was open.
+    pub(super) fn hide_current_collab_panel(&mut self) -> bool {
+        let id = self.scenes.current().id;
+        self.collab_sessions
+            .get_mut(&id)
+            .is_some_and(|shared| shared.panel.take().is_some())
+    }
+
+    /// Snapshot of the active scene's shared session for rendering and hit-testing.
+    pub(super) fn collab_panel_data(&self) -> Option<CollabPanelData<'_>> {
+        let shared = self.collab_sessions.get(&self.scenes.current().id)?;
+        Some(Self::collab_panel_data_for(shared))
+    }
+
+    /// Borrow both the active scene's open panel state and its snapshot for rendering.
+    pub(super) fn collab_panel_view_pair(&self) -> Option<(&CollabPanel, CollabPanelData<'_>)> {
+        let shared = self.collab_sessions.get(&self.scenes.current().id)?;
+        let panel = shared.panel.as_ref()?;
+        Some((panel, Self::collab_panel_data_for(shared)))
+    }
+
+    fn collab_panel_data_for(shared: &SharedScene) -> CollabPanelData<'_> {
+        let session = &shared.session;
+        let (my_name, my_colour) = session.me();
+        let mut people = vec![CollabPerson {
+            name: my_name.to_owned(),
+            colour: hex_colour(my_colour).unwrap_or(Color::Cyan),
+            you: true,
+        }];
+        people.extend(session.peers().iter().map(|peer| CollabPerson {
+            name: peer.name.clone(),
+            colour: hex_colour(&peer.colour).unwrap_or(Color::Cyan),
+            you: false,
+        }));
+        CollabPanelData {
+            platform: session.platform().name(),
+            status: session.status(),
+            link: session.link(),
+            dialect: shared.dialect,
+            details: session.details(),
+            people,
+            activity: &shared.activity,
+        }
+    }
+
+    /// Toggle the Session Details panel while the active scene is in a shared session.
+    pub(super) fn toggle_collab_panel(&mut self) {
+        let id = self.scenes.current().id;
+        let Some(is_open) = self
+            .collab_sessions
+            .get(&id)
+            .map(|shared| shared.panel.is_some())
+        else {
+            self.say_not_in_session();
+            return;
+        };
+        if is_open {
+            self.close_panel(PanelKind::Collab);
+            return;
+        }
+        if self.ui_settings.zen {
+            self.status = "session panel: leave zen for the docked session panel".into();
+            self.dirty_frame = true;
+            return;
+        }
+        if let Some(shared) = self.collab_sessions.get_mut(&id) {
+            shared.panel = Some(CollabPanel::default());
+        }
+        self.invalidate_maps();
+        self.focus_panel(PanelKind::Collab);
+        self.status = "session panel opened · ↑/↓ action · Enter run · Esc close".into();
+        self.dirty_frame = true;
+    }
+
+    /// Run one quick action from the Session Details panel.
+    fn run_collab_action(&mut self, action: CollabAction) {
+        match action {
+            CollabAction::CopyLink => self.copy_flok_link(),
+            CollabAction::OpenInBrowser => self.open_flok_room(),
+            CollabAction::LeaveSession => self.leave_current_collab_session(),
+        }
+    }
+
+    /// Keyboard handler for the focused Session Details panel.
+    pub(super) fn handle_collab_panel_key(&mut self, code: KeyCode) -> bool {
+        if !self.collab_panel_visible() || self.regions.collab.is_empty() {
+            self.focus = Focus::Editor;
+            return false;
+        }
+        let max_scroll = self
+            .collab_panel_data()
+            .map_or(0, |data| max_activity_scroll(self.regions.collab, &data));
+        let id = self.scenes.current().id;
+        let Some(panel) = self
+            .collab_sessions
+            .get_mut(&id)
+            .and_then(|shared| shared.panel.as_mut())
+        else {
+            return false;
+        };
+        match code {
+            KeyCode::Up => panel.move_action(-1),
+            KeyCode::Down => panel.move_action(1),
+            KeyCode::Enter => {
+                let action = panel.selected_action();
+                self.run_collab_action(action);
+                return true;
+            }
+            KeyCode::PageUp => panel.scroll_activity(5, max_scroll),
+            KeyCode::PageDown => panel.scroll_activity(-5, max_scroll),
+            KeyCode::Home => panel.jump_activity_top(max_scroll),
+            KeyCode::End => panel.jump_activity_bottom(),
+            KeyCode::Esc => {
+                self.close_panel(PanelKind::Collab);
+                return true;
+            }
+            _ => return false,
+        }
+        self.dirty_frame = true;
+        true
+    }
+
+    /// Left-click handler for the docked Session Details panel.
+    pub(super) fn press_collab_panel(&mut self, x: u16, y: u16) -> bool {
+        let area = self.regions.collab;
+        if !self.collab_panel_visible() || !within(area, x, y) {
+            return false;
+        }
+        let hit = self
+            .collab_panel_data()
+            .map(|data| (close_at(area, &data, x, y), action_at(area, &data, x, y)));
+        let Some((closed, action)) = hit else {
+            return false;
+        };
+        if closed {
+            self.close_panel(PanelKind::Collab);
+            self.pointer = Some(Pointer::Panel);
+            return true;
+        }
+        self.focus_panel(PanelKind::Collab);
+        self.pointer = Some(Pointer::Panel);
+        if let Some(action) = action {
+            let id = self.scenes.current().id;
+            if let Some(panel) = self
+                .collab_sessions
+                .get_mut(&id)
+                .and_then(|shared| shared.panel.as_mut())
+            {
+                panel.select_action(action);
+            }
+            self.run_collab_action(action);
+        }
+        self.dirty_frame = true;
+        true
+    }
+
+    /// Mouse wheel handler over the Session Details panel: scrolls the activity feed.
+    pub(super) fn wheel_collab_panel(&mut self, x: u16, y: u16, direction: f32) -> bool {
+        let area = self.regions.collab;
+        if !self.collab_panel_visible() || !within(area, x, y) {
+            return false;
+        }
+        let max_scroll = self
+            .collab_panel_data()
+            .map_or(0, |data| max_activity_scroll(area, &data));
+        let id = self.scenes.current().id;
+        let Some(panel) = self
+            .collab_sessions
+            .get_mut(&id)
+            .and_then(|shared| shared.panel.as_mut())
+        else {
+            return false;
+        };
+        // Positive direction is wheel up (older entries).
+        panel.scroll_activity(if direction > 0.0 { 3 } else { -3 }, max_scroll);
+        self.dirty_frame = true;
+        true
     }
 
     /// Whether the active `.strudel` scene uses any Rustel-only feature
@@ -255,12 +695,78 @@ impl App {
         }
     }
 
-    /// Start a session of one's own: a new room on the configured server,
-    /// whose link the others need. No browser has to open it.
+    /// Start a session of one's own: picks the configured server (0 -> refused,
+    /// 1 -> auto-selected, 2+ -> picker) and then asks for display name.
     pub(super) fn new_collab_session(&mut self) {
-        let room = self.collab_platform().new_room();
-        self.pending_session = Some(PendingSession::New(room));
+        let servers = self.prefs.collab_servers();
+        match servers.as_slice() {
+            [] => {
+                self.status =
+                    "no collaboration servers configured - add one in Settings > Collaboration"
+                        .into();
+                self.dirty_frame = true;
+            }
+            [only] => self.create_collab_on_server(only.clone()),
+            _ => self.open_set_prompt(SetPrompt::PickCollabServer(CollabPickIntent::Create)),
+        }
+    }
+
+    /// Begin joining an existing session: picks the configured server (0 -> refused,
+    /// 1 -> auto-selected, 2+ -> picker) and then asks for the room or URL.
+    pub(super) fn start_join_collab_session(&mut self) {
+        let servers = self.prefs.collab_servers();
+        match servers.as_slice() {
+            [] => {
+                self.status =
+                    "no collaboration servers configured - add one in Settings > Collaboration"
+                        .into();
+                self.dirty_frame = true;
+            }
+            [only] => {
+                self.pending_collab_server = Some(only.clone());
+                self.open_set_prompt(SetPrompt::JoinFlok);
+            }
+            _ => self.open_set_prompt(SetPrompt::PickCollabServer(CollabPickIntent::Join)),
+        }
+    }
+
+    /// Handle a selection from `SetPrompt::PickCollabServer`.
+    pub(super) fn choose_collab_server_for_session(
+        &mut self,
+        intent: CollabPickIntent,
+        index: usize,
+    ) {
+        let servers = self.prefs.collab_servers();
+        let Some(server) = servers.get(index).cloned() else {
+            self.close_set_prompt();
+            return;
+        };
+        match intent {
+            CollabPickIntent::Create => self.create_collab_on_server(server),
+            CollabPickIntent::Join => {
+                self.pending_collab_server = Some(server);
+                self.open_set_prompt(SetPrompt::JoinFlok);
+            }
+        }
+    }
+
+    fn create_collab_on_server(&mut self, server: CollabServerPref) {
+        let room = crate::collab::platform(&server.platform).new_room();
+        self.pending_session = Some(PendingSession::New { server, room });
         self.open_set_prompt(SetPrompt::FlokName);
+    }
+
+    /// The room is named from `--join` on the command line: allow falling back
+    /// to the default Flok server even if the saved server list is empty.
+    pub(super) fn ask_flok_name_from_cli(&mut self, raw: &str) -> Result<(), String> {
+        let server = self
+            .prefs
+            .collab_servers()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| StudioPrefs::default_collab_servers().remove(0));
+        self.pending_collab_server = Some(server);
+        self.ask_flok_name(raw)
     }
 
     /// The room is named: ask who is joining. The name asked last time is
@@ -270,9 +776,25 @@ impl App {
         if raw.is_empty() {
             return Err("type a session name or link".into());
         }
+        let server = match self.pending_collab_server.clone() {
+            Some(server) => server,
+            None => self
+                .prefs
+                .collab_servers()
+                .into_iter()
+                .next()
+                .ok_or_else(|| {
+                    "no collaboration servers configured - add one in Settings > Collaboration"
+                        .to_owned()
+                })?,
+        };
         // Checked here, where the room can still be retyped.
-        self.collab_platform().check(&self.collab_server(), raw)?;
-        self.pending_session = Some(PendingSession::Join(raw.to_owned()));
+        crate::collab::platform(&server.platform).check(&server.server, raw)?;
+        self.pending_session = Some(PendingSession::Join {
+            server,
+            room: raw.to_owned(),
+        });
+        self.pending_collab_server = None;
         self.open_set_prompt(SetPrompt::FlokName);
         Ok(())
     }
@@ -291,12 +813,12 @@ impl App {
         let pending = self
             .pending_session
             .clone()
-            .ok_or_else(|| "no session to join - pick Join session again".to_owned())?;
-        let (room, new) = match pending {
-            PendingSession::Join(room) => (room, false),
-            PendingSession::New(room) => (room, true),
+            .ok_or_else(|| "no session to join - pick Join again".to_owned())?;
+        let (server, room, new) = match pending {
+            PendingSession::Join { server, room } => (server, room, false),
+            PendingSession::New { server, room } => (server, room, true),
         };
-        self.join_collab(&room, name.to_owned())?;
+        self.join_collab(&server, &room, name.to_owned())?;
         self.pending_session = None;
         if self.prefs.flok_name.as_deref() != Some(name) {
             self.prefs.flok_name = Some(name.to_owned());
@@ -308,10 +830,14 @@ impl App {
         Ok(())
     }
 
-    /// Join a room, by name or link, as `name`.
-    fn join_collab(&mut self, room: &str, name: String) -> Result<(), String> {
-        let platform = self.collab_platform();
-        let server = self.collab_server();
+    /// Join a room, by name or link, as `name` on `server`.
+    fn join_collab(
+        &mut self,
+        server: &CollabServerPref,
+        room: &str,
+        name: String,
+    ) -> Result<(), String> {
+        let platform = crate::collab::platform(&server.platform);
         // The session's text replaces the scene's, so only a clean, empty
         // Strudel scene is reused. Anything else gets a new scene.
         let reuse_current = {
@@ -328,7 +854,7 @@ impl App {
                 super::super::scenes::MAX_SCENES
             ));
         }
-        let session = platform.join(&server, room, name)?;
+        let session = platform.join(&server.server, room, name)?;
         if !reuse_current {
             let before = self.scenes.current().id;
             self.new_scene(false);
@@ -346,22 +872,8 @@ impl App {
         }
         let scene_id = self.scenes.current().id;
         let link = session.link().to_owned();
-        if let Some(scene) = self.scenes.get_mut(scene_id) {
-            scene.web_strudel_compat = true;
-            scene.editor.share_history(true);
-        }
-        self.collab_sessions.insert(
-            scene_id,
-            SharedScene {
-                session,
-                pushed: None,
-                heard: None,
-                caret: None,
-            },
-        );
-        self.sync_reference_compat();
-        self.lint_pending = true;
-        self.last_edit_at = Instant::now();
+        let dialect = server.dialect;
+        self.attach_collab_session(scene_id, session, dialect);
         self.log.push(
             LogLevel::Info,
             "session",
@@ -370,6 +882,61 @@ impl App {
         self.status = format!("joining {link}");
         self.dirty_frame = true;
         Ok(())
+    }
+
+    /// Attach a `Session` to `scene_id`, apply its dialect subset, and
+    /// automatically open the Session Details panel.
+    pub(super) fn attach_collab_session(
+        &mut self,
+        scene_id: SceneId,
+        session: Box<dyn Session>,
+        dialect: CollabDialect,
+    ) {
+        if let Some(scene) = self.scenes.get_mut(scene_id) {
+            scene.web_strudel_compat = dialect.enforces_web_strudel();
+            scene.editor.share_history(true);
+        }
+        let mut shared = SharedScene::new(session, dialect);
+        let platform = shared.session.platform().name();
+        if *shared.session.status() == CollabStatus::Connected {
+            shared.push_activity(ActivityEntry {
+                stamp: current_hhmm(),
+                icon: "●",
+                colour: None,
+                text: format!("connected to {platform}"),
+            });
+        }
+        self.collab_sessions.insert(scene_id, shared);
+        self.invalidate_maps();
+        self.sync_reference_compat();
+        self.lint_pending = true;
+        self.last_edit_at = Instant::now();
+    }
+
+    /// Leave the active scene's shared session cleanly while keeping the scene open.
+    pub(super) fn leave_current_collab_session(&mut self) {
+        let id = self.scenes.current().id;
+        if !self.collab_sessions.contains_key(&id) {
+            self.say_not_in_session();
+            return;
+        }
+        let platform = self
+            .collab_sessions
+            .get(&id)
+            .map_or("shared", |shared| shared.session.platform().name());
+        self.detach_collab_scene(id);
+        if let Some(scene) = self.scenes.get_mut(id) {
+            scene.web_strudel_compat = false;
+            scene.editor.share_history(false);
+        }
+        self.sync_reference_compat();
+        self.lint_pending = true;
+        self.invalidate_maps();
+        if self.focus == Focus::Panel(PanelKind::Collab) {
+            self.focus = Focus::Editor;
+        }
+        self.status = format!("left the {platform} session");
+        self.dirty_frame = true;
     }
 
     /// Whether closing the scene `id` must ask first: it leaves a room,
@@ -431,41 +998,16 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// Toggle local Web-Strudel compatibility mode on the active `.strudel` scene.
-    pub(super) fn toggle_web_strudel_compat(&mut self) {
-        let scene_id = self.scenes.current().id;
-        if self.collab_sessions.contains_key(&scene_id) {
-            self.status = "Web-Strudel compat stays on in a session".into();
-            self.dirty_frame = true;
-            return;
-        }
-        let Some(scene) = self.scenes.get_mut(scene_id) else {
-            return;
-        };
-        if !scene.is_score() || scene.language() != Language::Strudel {
-            self.status = "Web-Strudel compat applies to .strudel scenes".into();
-            self.dirty_frame = true;
-            return;
-        }
-        scene.web_strudel_compat = !scene.web_strudel_compat;
-        let on = scene.web_strudel_compat;
-        self.sync_reference_compat();
-        self.lint_pending = true;
-        self.status = if on {
-            "Web-Strudel compat on - Rustel-only calls are flagged".into()
-        } else {
-            "Web-Strudel compat off".into()
-        };
-        self.dirty_frame = true;
-    }
-
-    /// Leave the room of a scene that is gone.
+    /// Leave the room of a scene that is gone or explicitly left.
     pub(super) fn detach_collab_scene(&mut self, id: SceneId) {
         if let Some(shared) = self.collab_sessions.remove(&id) {
             let link = shared.session.link().to_owned();
             shared.session.leave();
             self.log
                 .push(LogLevel::Info, "session", format!("left {link}"));
+            if !self.collab_panel_visible() && self.focus == Focus::Panel(PanelKind::Collab) {
+                self.focus = Focus::Editor;
+            }
         }
     }
 
@@ -543,14 +1085,37 @@ impl App {
     }
 
     fn take_collab_event(&mut self, id: SceneId, event: CollabEvent) {
-        let link = match self.collab_sessions.get(&id) {
-            Some(shared) => shared.session.link().to_owned(),
+        let (link, platform) = match self.collab_sessions.get(&id) {
+            Some(shared) => (
+                shared.session.link().to_owned(),
+                shared.session.platform().name(),
+            ),
             None => return,
         };
         match event {
             CollabEvent::Status(CollabStatus::Connected) => {
                 self.log
                     .push(LogLevel::Info, "session", format!("connected to {link}"));
+                if let Some(shared) = self.collab_sessions.get_mut(&id) {
+                    let reconnected = shared.in_reconnecting;
+                    shared.in_reconnecting = false;
+                    if !shared.was_connected {
+                        shared.was_connected = true;
+                        shared.push_activity(ActivityEntry {
+                            stamp: current_hhmm(),
+                            icon: "●",
+                            colour: None,
+                            text: format!("connected to {platform}"),
+                        });
+                    } else if reconnected {
+                        shared.push_activity(ActivityEntry {
+                            stamp: current_hhmm(),
+                            icon: "●",
+                            colour: None,
+                            text: format!("reconnected to {platform}"),
+                        });
+                    }
+                }
             }
             CollabEvent::Status(CollabStatus::Reconnecting(reason)) => {
                 self.log.push(
@@ -558,8 +1123,24 @@ impl App {
                     "session",
                     format!("lost {link}: {reason} - reconnecting"),
                 );
+                if let Some(shared) = self.collab_sessions.get_mut(&id)
+                    && !shared.in_reconnecting
+                {
+                    shared.in_reconnecting = true;
+                    shared.push_activity(ActivityEntry {
+                        stamp: current_hhmm(),
+                        icon: "○",
+                        colour: None,
+                        text: "reconnecting…".into(),
+                    });
+                }
             }
-            CollabEvent::Status(CollabStatus::Connecting) | CollabEvent::Peers => {}
+            CollabEvent::Status(CollabStatus::Connecting) => {}
+            CollabEvent::Peers => {
+                if let Some(shared) = self.collab_sessions.get_mut(&id) {
+                    shared.sync_peer_activity();
+                }
+            }
             CollabEvent::Joined(text) => {
                 self.take_room_text(id, &text);
                 let name = self
@@ -579,6 +1160,13 @@ impl App {
             CollabEvent::Edits(edits) => self.apply_room_edits(id, edits),
             CollabEvent::Evaluated { user, body } => {
                 if let Some(shared) = self.collab_sessions.get_mut(&id) {
+                    let colour = shared.peer_colour(&user);
+                    shared.push_activity(ActivityEntry {
+                        stamp: current_hhmm(),
+                        icon: "▶",
+                        colour,
+                        text: format!("{user} ran the score"),
+                    });
                     shared.heard = Some((user, body, Instant::now()));
                 }
             }
@@ -743,6 +1331,14 @@ impl App {
             return;
         }
         if let Some(shared) = self.collab_sessions.get_mut(&scene) {
+            let (name, colour) = shared.session.me();
+            let entry = ActivityEntry {
+                stamp: current_hhmm(),
+                icon: "▶",
+                colour: hex_colour(colour),
+                text: format!("{name} ran the score"),
+            };
+            shared.push_activity(entry);
             shared.session.publish_evaluation(source);
         }
     }
@@ -798,17 +1394,37 @@ mod tests {
         out
     }
 
-    /// A room with no network: what Studio sends is dropped, and leaving is
-    /// recorded so a test can see it.
+    /// A room with no network: what Studio sends is dropped, leaving is
+    struct ScriptedStep {
+        peers: Option<Vec<crate::collab::Peer>>,
+        status: Option<crate::collab::CollabStatus>,
+        event: crate::collab::CollabEvent,
+    }
+
+    type ScriptQueue = std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<ScriptedStep>>>;
+
+    /// A room with no network: leaving is recorded, and scripted peer/status/event
+    /// steps can be pushed into it for deterministic behavior tests.
     struct QuietRoom {
         left: std::rc::Rc<std::cell::Cell<bool>>,
         status: crate::collab::CollabStatus,
         peers: Vec<crate::collab::Peer>,
+        script: ScriptQueue,
     }
 
     impl crate::collab::Session for QuietRoom {
         fn poll(&mut self) -> Vec<crate::collab::CollabEvent> {
-            Vec::new()
+            let mut events = Vec::new();
+            while let Some(step) = self.script.borrow_mut().pop_front() {
+                if let Some(peers) = step.peers {
+                    self.peers = peers;
+                }
+                if let Some(status) = step.status {
+                    self.status = status;
+                }
+                events.push(step.event);
+            }
+            events
         }
         fn push_text(&mut self, _: &str) {}
         fn push_caret(&mut self, _: usize, _: usize) {}
@@ -851,28 +1467,39 @@ mod tests {
         }
     }
 
-    fn in_a_room(app: &mut crate::app::App) -> std::rc::Rc<std::cell::Cell<bool>> {
+    fn in_a_room_with(
+        app: &mut crate::app::App,
+        dialect: crate::collab::CollabDialect,
+        peers: Vec<crate::collab::Peer>,
+    ) -> (std::rc::Rc<std::cell::Cell<bool>>, ScriptQueue) {
         let left = std::rc::Rc::new(std::cell::Cell::new(false));
+        let script: ScriptQueue = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
         let id = app.scenes.current().id;
-        app.collab_sessions.insert(
+        app.attach_collab_session(
             id,
-            super::SharedScene {
-                session: Box::new(QuietRoom {
-                    left: left.clone(),
-                    status: crate::collab::CollabStatus::Connected,
-                    peers: vec![crate::collab::Peer {
-                        client: 7,
-                        name: "ana".into(),
-                        colour: "#ee6352".into(),
-                        caret: None,
-                    }],
-                }),
-                pushed: None,
-                heard: None,
-                caret: None,
-            },
+            Box::new(QuietRoom {
+                left: left.clone(),
+                status: crate::collab::CollabStatus::Connected,
+                peers,
+                script: script.clone(),
+            }),
+            dialect,
         );
-        left
+        (left, script)
+    }
+
+    fn in_a_room(app: &mut crate::app::App) -> std::rc::Rc<std::cell::Cell<bool>> {
+        in_a_room_with(
+            app,
+            crate::collab::CollabDialect::Strudel,
+            vec![crate::collab::Peer {
+                client: 7,
+                name: "ana".into(),
+                colour: "#ee6352".into(),
+                caret: None,
+            }],
+        )
+        .0
     }
 
     fn press(app: &mut crate::app::App, code: crossterm::event::KeyCode, ctrl: bool) {
@@ -884,6 +1511,14 @@ mod tests {
         };
         app.handle_terminal_event(Event::Key(KeyEvent::new(code, modifiers)))
             .expect("key");
+    }
+
+    fn paint_frame(app: &mut crate::app::App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| app.paint_into(frame, Instant::now()).expect("paint frame"))
+            .expect("draw frame");
+        buffer_text(terminal.backend().buffer())
     }
 
     #[test]
@@ -923,7 +1558,7 @@ mod tests {
         app.new_collab_session();
         assert!(matches!(
             &app.pending_session,
-            Some(super::PendingSession::New(room)) if room.starts_with("rustel-")
+            Some(super::PendingSession::New { room, .. }) if room.starts_with("rustel-")
         ));
         assert!(matches!(app.set_prompt, Some((SetPrompt::FlokName, _))));
     }
@@ -945,6 +1580,362 @@ mod tests {
             .map(|person| (person.name.as_str(), person.you))
             .collect();
         assert_eq!(names, [("sam", true), ("ana", false)]);
+    }
+
+    #[test]
+    fn session_panel_auto_opens_hides_on_non_collab_scenes_and_supports_actions() {
+        use crossterm::event::{Event, KeyCode, MouseButton, MouseEvent, MouseEventKind};
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+
+        // Normal scene: no session panel.
+        assert!(!app.collab_panel_visible());
+
+        // Enter a shared session on scene 1 -> panel auto-opens.
+        let left = in_a_room(&mut app);
+        assert!(app.collab_panel_visible());
+        let text = paint_frame(&mut app, 130, 32);
+        assert!(text.contains("Flok · connected"), "{text}");
+        assert!(text.contains("https://flok.cc/s/jam"), "{text}");
+        assert!(text.contains("dialect: strudel · pane 1"), "{text}");
+        assert!(text.contains("Users (2)"), "{text}");
+        assert!(text.contains("sam (you)"), "{text}");
+        assert!(text.contains("ana"), "{text}");
+        assert!(text.contains("Copy link"), "{text}");
+        assert!(text.contains("Open in browser"), "{text}");
+        assert!(text.contains("Leave session"), "{text}");
+
+        // Switching to a non-collab scene hides the panel automatically.
+        app.new_scene(false);
+        assert!(!app.is_current_flok_collab());
+        assert!(!app.collab_panel_visible());
+        let text_non_collab = paint_frame(&mut app, 130, 32);
+        assert!(
+            !text_non_collab.contains("Leave session"),
+            "session panel must hide on non-collab scene:\n{text_non_collab}"
+        );
+
+        // Switching back to the collab scene brings the panel back.
+        app.select_scene(0);
+        assert!(app.collab_panel_visible());
+        let text_back = paint_frame(&mut app, 130, 32);
+        assert!(text_back.contains("Leave session"), "{text_back}");
+
+        // Toggle off via menu action, then toggle back on.
+        app.dispatch_menu_action(crate::menu::MenuAction::SessionPanel)
+            .expect("toggle off");
+        assert!(!app.collab_panel_visible());
+        app.dispatch_menu_action(crate::menu::MenuAction::SessionPanel)
+            .expect("toggle on");
+        assert!(app.collab_panel_visible());
+        assert_eq!(
+            app.focus,
+            crate::app::focus::Focus::Panel(crate::view::PanelKind::Collab)
+        );
+        let _ = paint_frame(&mut app, 130, 32);
+
+        // Keyboard action: Copy link (row 0) copies the session link.
+        press(&mut app, KeyCode::Enter, false);
+        assert!(
+            app.status.contains("copied https://flok.cc/s/jam"),
+            "{}",
+            app.status
+        );
+
+        // Esc while focused closes the panel and returns focus to the score.
+        press(&mut app, KeyCode::Esc, false);
+        assert!(!app.collab_panel_visible());
+        assert_eq!(app.focus, crate::app::focus::Focus::Editor);
+
+        // Reopen and test Leave session via mouse click on its row.
+        app.toggle_collab_panel();
+        let _ = paint_frame(&mut app, 130, 32);
+        let leave_rect = {
+            let data = app.collab_panel_data().expect("data");
+            crate::collab_panel::parts(app.regions.collab, &data)
+                .expect("parts")
+                .actions[2]
+                .expect("leave rect")
+        };
+        app.handle_terminal_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: leave_rect.x + 2,
+            row: leave_rect.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        }))
+        .expect("click leave");
+        assert!(left.get(), "clicking Leave session must leave the room");
+        assert!(!app.is_current_flok_collab());
+        assert!(!app.collab_panel_visible());
+    }
+
+    #[test]
+    fn activity_feed_logs_joins_leaves_evaluations_and_stays_bounded() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let (_left, script) =
+            in_a_room_with(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
+        let scene_id = app.scenes.current().id;
+
+        // 1. Peer joins.
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: Some(vec![crate::collab::Peer {
+                client: 10,
+                name: "alice".into(),
+                colour: "#ee6352".into(),
+                caret: None,
+            }]),
+            status: None,
+            event: crate::collab::CollabEvent::Peers,
+        });
+        app.pump_collab();
+        // 2. Peer evaluates.
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: None,
+            status: None,
+            event: crate::collab::CollabEvent::Evaluated {
+                user: "alice".into(),
+                body: r#"$: s("bd")"#.into(),
+            },
+        });
+        app.pump_collab();
+        // 3. Peer leaves.
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: Some(vec![]),
+            status: None,
+            event: crate::collab::CollabEvent::Peers,
+        });
+        app.pump_collab();
+        // 4. Connection drops and reconnects.
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: None,
+            status: Some(crate::collab::CollabStatus::Reconnecting("dropped".into())),
+            event: crate::collab::CollabEvent::Status(crate::collab::CollabStatus::Reconnecting(
+                "dropped".into(),
+            )),
+        });
+        app.pump_collab();
+        script.borrow_mut().push_back(ScriptedStep {
+            peers: None,
+            status: Some(crate::collab::CollabStatus::Connected),
+            event: crate::collab::CollabEvent::Status(crate::collab::CollabStatus::Connected),
+        });
+        app.pump_collab();
+
+        let shared = app.collab_sessions.get(&scene_id).expect("shared");
+        let texts: Vec<&str> = shared.activity.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "connected to Flok",
+                "alice joined",
+                "alice ran the score",
+                "alice left",
+                "reconnecting…",
+                "reconnected to Flok",
+            ]
+        );
+        // alice's colour is preserved on join, eval, and leave.
+        let alice_rgb = crate::theme::parse_color("#ee6352");
+        assert_eq!(shared.activity[1].colour, alice_rgb);
+        assert_eq!(shared.activity[2].colour, alice_rgb);
+        assert_eq!(shared.activity[3].colour, alice_rgb);
+
+        // Bounded capacity: pushing beyond MAX_ACTIVITY_ENTRIES caps at MAX_ACTIVITY_ENTRIES.
+        for i in 0..(crate::collab_panel::MAX_ACTIVITY_ENTRIES + 25) {
+            script.borrow_mut().push_back(ScriptedStep {
+                peers: None,
+                status: None,
+                event: crate::collab::CollabEvent::Evaluated {
+                    user: format!("u{i}"),
+                    body: "silence".into(),
+                },
+            });
+        }
+        app.pump_collab();
+        let shared = app.collab_sessions.get(&scene_id).expect("shared");
+        assert_eq!(
+            shared.activity.len(),
+            crate::collab_panel::MAX_ACTIVITY_ENTRIES
+        );
+        assert_eq!(
+            shared.activity.back().expect("tail").text,
+            format!(
+                "u{} ran the score",
+                crate::collab_panel::MAX_ACTIVITY_ENTRIES + 24
+            )
+        );
+    }
+
+    #[test]
+    fn scene_collab_menu_has_clean_heading_items_and_zero_flok_or_web_compat_strings() {
+        use crate::menu::{MenuAction, MenuItemKind};
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+
+        let scene_menu = |app: &crate::app::App| {
+            app.menus()
+                .into_iter()
+                .find(|menu| menu.title == "Scene")
+                .expect("Scene menu")
+        };
+
+        // 1. Default (1 server configured, not in session):
+        let menu = scene_menu(&app);
+        for item in &menu.items {
+            assert!(
+                !item.label.contains("Web-Strudel"),
+                "Web-Strudel compat must not appear in Scene menu: {:?}",
+                item.label
+            );
+            assert!(
+                !item.label.contains("Flok"),
+                "Scene menu must stay platform-agnostic: {:?}",
+                item.label
+            );
+        }
+        assert!(
+            menu.items
+                .iter()
+                .any(|i| i.kind == MenuItemKind::Separator && i.label == "Collab"),
+            "missing Collab heading"
+        );
+        let find = |menu: &crate::menu::Menu, action: MenuAction| {
+            menu.items
+                .iter()
+                .find(|i| i.id() == Some(action))
+                .cloned()
+                .unwrap_or_else(|| panic!("missing {action:?}"))
+        };
+        assert!(find(&menu, MenuAction::CreateCollab).enabled);
+        assert!(find(&menu, MenuAction::JoinCollab).enabled);
+        assert!(!find(&menu, MenuAction::SessionPanel).enabled);
+        assert!(!find(&menu, MenuAction::LeaveCollab).enabled);
+
+        // 2. When 0 servers are configured: Create… and Join… are grayed out.
+        app.remove_collab_server(0);
+        assert!(app.prefs.collab_servers().is_empty());
+        let menu_zero = scene_menu(&app);
+        assert!(!find(&menu_zero, MenuAction::CreateCollab).enabled);
+        assert!(!find(&menu_zero, MenuAction::JoinCollab).enabled);
+
+        // 3. When in a shared session: Session panel and Leave are enabled.
+        let _left = in_a_room(&mut app);
+        let menu_in = scene_menu(&app);
+        assert!(find(&menu_in, MenuAction::SessionPanel).enabled);
+        assert!(find(&menu_in, MenuAction::LeaveCollab).enabled);
+    }
+
+    #[test]
+    fn collaboration_settings_tab_manages_zero_one_two_servers_dialects_and_persistence() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+
+        // Default list has 1 entry: Flok / wss://flok.cc / Strudel.
+        let defaults = app.prefs.collab_servers();
+        assert_eq!(defaults.len(), 1);
+        assert_eq!(defaults[0].platform, "flok");
+        assert_eq!(defaults[0].server, "wss://flok.cc");
+        assert_eq!(defaults[0].dialect, crate::collab::CollabDialect::Strudel);
+
+        // Open Settings -> Collaboration tab and verify rendering.
+        app.toggle_settings_sheet();
+        app.settings_sheet
+            .as_mut()
+            .expect("sheet")
+            .show_page(crate::settings::SettingsPage::Collab);
+        let frame = paint_frame(&mut app, 120, 32);
+        assert!(frame.contains("collaboration"), "{frame}");
+        assert!(frame.contains("display name"), "{frame}");
+        assert!(frame.contains("wss://flok.cc"), "{frame}");
+        assert!(frame.contains("subset: strudel"), "{frame}");
+        assert!(frame.contains("+ add"), "{frame}");
+        assert!(frame.contains("reset defaults"), "{frame}");
+
+        // Move down to server 0 and toggle dialect with Space -> rustel.
+        press(&mut app, KeyCode::Down, false);
+        press(&mut app, KeyCode::Char(' '), false);
+        assert_eq!(
+            app.prefs.collab_servers()[0].dialect,
+            crate::collab::CollabDialect::Rustel
+        );
+
+        // Add a second server -> 2 entries exist -> Create / Join opens a server picker.
+        app.finish_add_collab_server("wss://jam.example.org")
+            .expect("add second server");
+        assert_eq!(app.prefs.collab_servers().len(), 2);
+        app.close_settings_sheet();
+        app.new_collab_session();
+        assert!(matches!(
+            app.set_prompt,
+            Some((
+                SetPrompt::PickCollabServer(super::CollabPickIntent::Create),
+                _
+            ))
+        ));
+        app.close_set_prompt();
+        app.start_join_collab_session();
+        assert!(matches!(
+            app.set_prompt,
+            Some((
+                SetPrompt::PickCollabServer(super::CollabPickIntent::Join),
+                _
+            ))
+        ));
+        app.close_set_prompt();
+
+        // Remove both entries down to 0, serialize & deserialize -> 0 entries persist!
+        app.remove_collab_server(1);
+        app.remove_collab_server(0);
+        assert!(app.prefs.collab_servers().is_empty());
+        let json = serde_json::to_string(&app.prefs).expect("serialize prefs");
+        let reloaded: crate::prefs::StudioPrefs =
+            serde_json::from_str(&json).expect("deserialize prefs");
+        assert!(
+            reloaded.collab_servers().is_empty(),
+            "0 configured servers must survive persistence"
+        );
+
+        // Reset defaults brings back default Flok.
+        app.reset_collab_servers();
+        let restored = app.prefs.collab_servers();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].server, "wss://flok.cc");
+        assert_eq!(restored[0].dialect, crate::collab::CollabDialect::Strudel);
+    }
+
+    #[test]
+    fn per_server_dialect_enforces_strudel_subset_or_allows_full_rustel() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+
+        let pure = std::sync::Arc::<str>::from(
+            "register('myGain', (g, pat) => pat.gain(g))\n$: s(\"bd sd\").myGain(0.5)",
+        );
+        let rustel_only = std::sync::Arc::<str>::from(r#"loadCSound("instr 1\nendin")"#);
+
+        // 1. Strudel-subset session refuses Rustel-only calls and allows pure web-Strudel.
+        let (_left, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
+        assert!(app.is_current_web_strudel_compat());
+        let rev = app.scenes.current().editor.revision();
+        assert!(!app.refuse_unclean(rev, &pure));
+        assert!(app.refuse_unclean(rev, &rustel_only));
+        assert!(
+            app.status.contains("Rustel-only"),
+            "refusal status should explain Rustel-only incompatibility: {}",
+            app.status
+        );
+
+        // 2. Rustel-subset session allows Rustel-only calls!
+        app.leave_current_collab_session();
+        let (_left2, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Rustel, vec![]);
+        assert!(!app.is_current_web_strudel_compat());
+        let rev2 = app.scenes.current().editor.revision();
+        assert!(
+            !app.refuse_unclean(rev2, &rustel_only),
+            "Rustel-subset session must allow Rustel-only features"
+        );
     }
 
     #[test]
@@ -983,34 +1974,6 @@ mod tests {
         assert!(
             text.contains("· rustel"),
             "expected `· rustel` in header:\n{text}"
-        );
-    }
-
-    #[test]
-    fn web_strudel_compat_refuses_rustel_only_scores_and_allows_pure_strudel() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-        app.toggle_web_strudel_compat();
-        assert!(app.is_current_web_strudel_compat());
-
-        let pure = std::sync::Arc::<str>::from(
-            "register('myGain', (g, pat) => pat.gain(g))\n$: s(\"bd sd\").myGain(0.5)",
-        );
-        let rev = app.scenes.current().editor.revision();
-        assert!(
-            !app.refuse_unclean(rev, &pure),
-            "pure web-Strudel with register() should not be refused"
-        );
-
-        let rustel_only = std::sync::Arc::<str>::from(r#"loadCSound("instr 1\nendin")"#);
-        assert!(
-            app.refuse_unclean(rev, &rustel_only),
-            "Rustel-only loadCSound must be refused in Web-Strudel compat mode"
-        );
-        assert!(
-            app.status.contains("Rustel-only"),
-            "refusal status should explain Rustel-only incompatibility: {}",
-            app.status
         );
     }
 

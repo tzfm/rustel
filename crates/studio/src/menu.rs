@@ -102,16 +102,14 @@ pub enum MenuAction {
     SceneRewind,
     /// Write this scene in a language: its file takes that extension.
     SceneLanguage(Language),
-    /// Start a new shared room on the configured platform and join it.
-    HostRoom,
-    /// Prompt for a room name or link and join it.
-    JoinFlok,
-    /// Open the active scene's room on the web.
-    OpenFlok,
-    /// Copy the active scene's room link.
-    CopyFlokLink,
-    /// Toggle strict Web-Strudel compatibility mode on a `.strudel` scene.
-    WebStrudelCompat,
+    /// Start a new shared session on a configured server and join it.
+    CreateCollab,
+    /// Prompt for a room name or link and join a shared session.
+    JoinCollab,
+    /// Toggle the Session Details side panel while in a shared session.
+    SessionPanel,
+    /// Leave the active scene's shared session.
+    LeaveCollab,
     Stop,
     Record,
     /// Record a sample from the audio input, or finish the one recording.
@@ -1341,10 +1339,12 @@ pub struct MenuContext<'a> {
     pub scene_rewinds: bool,
     /// The language the scene on screen is written in.
     pub scene_language: Language,
-    /// The scene on screen is attached to a live Flok collab session.
-    pub in_flok_collab: bool,
-    /// Strict Web-Strudel compatibility mode is active on the scene on screen.
-    pub web_strudel_compat: bool,
+    /// The scene on screen is attached to a live shared session.
+    pub in_collab_session: bool,
+    /// At least one collaboration server is configured in Settings.
+    pub has_collab_servers: bool,
+    /// The Session Details panel is currently visible for the active scene.
+    pub collab_panel_open: bool,
     pub can_add_scene: bool,
     pub on_prebake: bool,
     pub can_step_scene: bool,
@@ -1543,7 +1543,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             MenuItem::action(
                 MenuAction::NewScene,
                 "New scene",
-                'n',
+                'w',
                 hint(BindAction::NewScene),
             )
             .enabled(cx.can_add_scene),
@@ -1609,39 +1609,27 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                     on: cx.scene_rewinds,
                 },
                 "Rewind on play",
-                'e',
+                'y',
                 hint(BindAction::SceneRewind),
             )
             .enabled(!cx.on_prebake),
-            MenuItem::separator(),
-            MenuItem::action(MenuAction::HostRoom, "Host a shared session", 'h', ""),
-            MenuItem::action(MenuAction::JoinFlok, "Join a shared session…", 'i', ""),
-            MenuItem::action(
-                MenuAction::OpenFlok,
-                "Open shared session in browser",
-                'b',
-                "",
-            )
-            .enabled(cx.in_flok_collab),
-            MenuItem::action(
-                MenuAction::CopyFlokLink,
-                "Copy shared session link",
-                'y',
-                "",
-            )
-            .enabled(cx.in_flok_collab),
+            MenuItem::heading("Collab"),
+            MenuItem::action(MenuAction::CreateCollab, "Create…", 'e', "")
+                .enabled(cx.has_collab_servers),
+            MenuItem::action(MenuAction::JoinCollab, "Join…", 'i', "")
+                .enabled(cx.has_collab_servers),
             MenuItem::new(
                 MenuItemKind::Toggle {
-                    id: MenuAction::WebStrudelCompat,
-                    on: cx.web_strudel_compat,
+                    id: MenuAction::SessionPanel,
+                    on: cx.collab_panel_open,
                 },
-                "Web-Strudel compat",
-                'w',
+                "Session panel",
+                'n',
                 "",
             )
-            .enabled(
-                !cx.on_prebake && cx.scene_language == Language::Strudel && !cx.in_flok_collab,
-            ),
+            .enabled(cx.in_collab_session),
+            MenuItem::action(MenuAction::LeaveCollab, "Leave", 'v', "")
+                .enabled(cx.in_collab_session),
             MenuItem::heading("Language"),
         ]
         .into_iter()
@@ -2092,8 +2080,9 @@ mod tests {
             can_smart_action: true,
             scene_rewinds: false,
             scene_language: Language::Strudel,
-            in_flok_collab: false,
-            web_strudel_compat: false,
+            in_collab_session: false,
+            has_collab_servers: true,
+            collab_panel_open: false,
             can_add_scene: true,
             on_prebake: false,
             can_step_scene: true,
