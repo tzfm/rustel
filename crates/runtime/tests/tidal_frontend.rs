@@ -87,6 +87,63 @@ fn tidal_evaluates_lanes_operators_sections_lambdas_bindings_and_offsets() {
         "{notes:?}"
     );
 
+    // `t ~> p` plays `p` later by `t` and `t <~ p` earlier, and a section
+    // of either is a function, as in `every 1 (0.25 <~)`.
+    for (score, bd) in [
+        (r#"tidal`0.25 ~> s "bd sn"`"#, Fraction::new(1, 4)),
+        (r#"tidal`(0.25 ~>) $ s "bd sn"`"#, Fraction::new(1, 4)),
+        (r#"tidal`"<0.25>" ~> s "bd sn"`"#, Fraction::new(1, 4)),
+        (r#"tidal`0.25 <~ s "bd sn"`"#, Fraction::new(3, 4)),
+        (
+            r#"tidal`every 1 (0.25 <~) $ s "bd sn"`"#,
+            Fraction::new(3, 4),
+        ),
+    ] {
+        session.evaluate(score).expect(score);
+        let haps = session.query(Fraction::ZERO, Fraction::ONE).expect(score);
+        let starts: Vec<Fraction> = haps
+            .iter()
+            .filter(|h| h.value.as_object().and_then(|o| o.get("s")?.as_str()) == Some("bd"))
+            .filter_map(|h| h.whole().map(|whole| whole.begin))
+            .filter(|begin| *begin >= Fraction::ZERO)
+            .collect();
+        assert_eq!(starts, [bd], "{score}");
+    }
+
+    // Every operator family takes its side from the bars, and `1%4` is a
+    // ratio.
+    for (score, expected) in [
+        (r#"n "0 1" |< n "5 6 7""#, &[0.0, 1.0][..]),
+        (r#"n "0 1" <| n "5 6 7""#, &[0.0, 0.0, 1.0]),
+        (r#"n ("0 5" |% 3)"#, &[0.0, 2.0]),
+        (r#"n ("2" |** 3)"#, &[8.0]),
+        (r#"n "0 1" ||+ n "10 20""#, &[10.0, 20.0, 11.0, 21.0]),
+        (r#"n ("1 2" * 2 |+ (1%4))"#, &[2.25, 4.25]),
+    ] {
+        let score = format!("tidal`{score}`");
+        session.evaluate(&score).expect(&score);
+        let mut haps = session.query(Fraction::ZERO, Fraction::ONE).expect(&score);
+        haps.sort_by_key(|h| h.whole().map(|whole| whole.begin));
+        let values: Vec<f64> = haps
+            .iter()
+            .filter(|h| h.has_onset())
+            .filter_map(|h| h.value.as_object()?.get("n")?.as_f64())
+            .collect();
+        assert_eq!(values, expected, "{score}");
+    }
+
+    // `up` is Tidal's word for `note`.
+    session
+        .evaluate(r#"tidal`up "0 12" # s "arpy"`"#)
+        .expect("evaluate up");
+    let notes: Vec<f64> = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query up")
+        .iter()
+        .filter_map(|h| h.value.as_object()?.get("note")?.as_f64())
+        .collect();
+    assert_eq!(notes, [0.0, 12.0]);
+
     // `superimpose` takes one function, Haskell-style.
     session
         .evaluate(r#"tidal`superimpose (fast 2 . rev) $ s "bd sn hh cp"`"#)
