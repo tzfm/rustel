@@ -2196,6 +2196,26 @@ fn a_mondo_syntax_error_marks_its_place() {
     }
 }
 
+#[test]
+fn a_tidal_syntax_error_marks_its_place() {
+    for (source, mark) in [
+        ("d1 $ s \"bd", "\""),
+        ("d1 $ s \"bd\" )", ")"),
+        ("d1 $ s \"bd\"\nd2 $ fast (2", "2"),
+        ("$: tidal`d1 $ s \"bd`", "\""),
+    ] {
+        let language = if source.starts_with("$:") {
+            Language::Strudel
+        } else {
+            Language::Tidal
+        };
+        let diagnostics = lint(source, language, None);
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+        let marked = &source[diagnostics[0].from..diagnostics[0].to];
+        assert_eq!(marked, mark, "{source}");
+    }
+}
+
 /// The widened MIDI completion range and this check have to agree
 /// about where a name ends, and neither may run past its line.
 #[test]

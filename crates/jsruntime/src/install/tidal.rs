@@ -1159,7 +1159,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, globals: &rquickjs::Object<'js>) -> R
                 MAX_TIDAL_SOURCE_BYTES,
             )?;
             let program = parse_tidal(&source)
-                .map_err(|msg| rquickjs::Exception::throw_syntax(&ctx, &msg))?;
+                .map_err(|error| rquickjs::Exception::throw_syntax(&ctx, &error.message))?;
             eval_program(&ctx, &program, offset)
         },
     )

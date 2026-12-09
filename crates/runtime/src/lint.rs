@@ -243,7 +243,7 @@ fn lint_with_scan(
         Language::Tidal => Some(
             rustel_transpiler::parse_tidal(source)
                 .map(drop)
-                .map_err(|message| (message, None)),
+                .map_err(|error| (error.message, error.offset)),
         ),
         #[cfg(feature = "supercollider")]
         Language::SuperCollider => None,
@@ -475,7 +475,7 @@ fn lint_with_scan(
                 let syntax = match tag {
                     "tidal" => rustel_transpiler::parse_tidal(content)
                         .map(drop)
-                        .map_err(|message| (message, None)),
+                        .map_err(|error| (error.message, error.offset)),
                     "mondo" | "mondolang" | "mondi" => {
                         rustel_transpiler::parse_mondo(content, None, tag == "mondi")
                             .map(drop)

@@ -66,7 +66,9 @@ pub use rustel_score::{
     ScoreProgram, ScoreProperty, ScoreStatement, Written,
 };
 pub use surface_writes::{SurfaceWrites, surface_writes};
-pub use tidal::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
+pub use tidal::{
+    MAX_TIDAL_SOURCE_BYTES, TidalError, TidalExpr, TidalProgram, TidalStmt, parse_tidal,
+};
 
 /// Built-in tagged-template notation languages handled natively by Rustel.
 pub const BUILTIN_LANGUAGES: &[&str] = &["tidal", "mondo", "mondolang", "mondi"];

@@ -64,6 +64,8 @@ struct Lexer<'a> {
     pos: usize,
     line: usize,
     col: usize,
+    /// Where the token being read began: the place a lexing error marks.
+    token_start: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -74,6 +76,7 @@ impl<'a> Lexer<'a> {
             pos: 0,
             line: 0,
             col: 0,
+            token_start: 0,
         }
     }
 
@@ -143,10 +146,12 @@ impl<'a> Lexer<'a> {
         Ok(())
     }
 
-    fn tokenize(mut self) -> Result<Vec<Token>, String> {
+    fn tokenize(&mut self) -> Result<Vec<Token>, String> {
         let mut tokens = Vec::new();
         loop {
+            self.token_start = self.pos;
             self.skip_ws_and_comments()?;
+            self.token_start = self.pos;
             let Some(ch) = self.peek() else {
                 break;
             };
@@ -470,6 +475,15 @@ impl Parser {
 
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.pos)
+    }
+
+    /// Where parsing stopped: the token it could not take, or the last one
+    /// when the snippet ended too soon.
+    fn stopped_at(&self) -> Option<usize> {
+        self.tokens
+            .get(self.pos)
+            .or_else(|| self.tokens.last())
+            .map(|token| token.byte_start)
     }
 
     fn bump(&mut self) -> Option<&Token> {
@@ -1098,18 +1112,40 @@ pub fn tidal_mini_locations(source: &str, base_offset: usize) -> Vec<(usize, usi
     spans
 }
 
-/// Parse a bounded Haskell/Tidal snippet into a native Rust AST.
-pub fn parse_tidal(source: &str) -> Result<TidalProgram, String> {
-    if source.len() > MAX_TIDAL_SOURCE_BYTES {
-        return Err(format!(
-            "tidal: source exceeds {MAX_TIDAL_SOURCE_BYTES} bytes"
-        ));
+/// A Tidal snippet that does not parse: why, and the byte offset in it
+/// where reading stopped, when there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TidalError {
+    pub message: String,
+    pub offset: Option<usize>,
+}
+
+impl std::fmt::Display for TidalError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
     }
-    let tokens = Lexer::new(source).tokenize()?;
+}
+
+/// Parse a bounded Haskell/Tidal snippet into a native Rust AST.
+pub fn parse_tidal(source: &str) -> Result<TidalProgram, TidalError> {
+    if source.len() > MAX_TIDAL_SOURCE_BYTES {
+        return Err(TidalError {
+            message: format!("tidal: source exceeds {MAX_TIDAL_SOURCE_BYTES} bytes"),
+            offset: None,
+        });
+    }
+    let mut lexer = Lexer::new(source);
+    let tokens = lexer.tokenize().map_err(|message| TidalError {
+        message,
+        offset: Some(lexer.token_start),
+    })?;
     if tokens.is_empty() {
         return Ok(TidalProgram { stmts: Vec::new() });
     }
     let mut parser = Parser::new(tokens);
-    let stmts = parser.parse_program()?;
+    let stmts = parser.parse_program().map_err(|message| TidalError {
+        message,
+        offset: parser.stopped_at(),
+    })?;
     Ok(TidalProgram { stmts })
 }
