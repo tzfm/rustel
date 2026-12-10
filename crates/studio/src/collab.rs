@@ -1,11 +1,11 @@
 //! Shared editing sessions: a scene's text, the people in it, and the
-//! evaluations they send, over a collaboration platform.
+//! evaluations they send, over a collaboration protocol.
 //!
-//! Studio talks to a [`Session`] and picks a [`Platform`], the protocol, by
-//! the id the settings keep. A relay server is the one platform today. A
+//! Studio talks to a [`Session`] and picks a [`CollabProtocol`], the protocol, by
+//! the id the settings keep. A relay server is the one protocol today. A
 //! server is data: each entry in the settings names one, such as Flok's
-//! public server. Another protocol is a new module with its own `Platform`
-//! and `Session`, added to [`PLATFORMS`], and nothing else in Studio
+//! public server. Another protocol is a new module with its own `CollabProtocol`
+//! and `Session`, added to [`PROTOCOLS`], and nothing else in Studio
 //! changes.
 
 pub mod diff;
@@ -150,7 +150,7 @@ pub enum CollabEvent {
 }
 
 /// A collaboration service a scene can share its text through.
-pub trait Platform: Sync {
+pub trait CollabProtocol: Sync {
     /// The settings' key for it.
     fn id(&self) -> &'static str;
     /// The protocol's name, where a person picks one.
@@ -209,20 +209,20 @@ pub trait Session {
     /// The text as the session has it, to start over from when an edit
     /// from it could not be placed.
     fn text(&self) -> &str;
-    /// Facts only this platform has, for the session panel.
+    /// Facts only this protocol has, for the session panel.
     fn details(&self) -> Vec<(&'static str, String)>;
 }
 
-/// Every platform Studio can join, the default first.
-pub const PLATFORMS: &[&dyn Platform] = &[&relay::Relay];
+/// Every protocol Studio can join, the default first.
+pub const PROTOCOLS: &[&dyn CollabProtocol] = &[&relay::Relay];
 
-/// The platform the settings name, or the default for a name no build has.
-pub fn platform(id: &str) -> &'static dyn Platform {
-    PLATFORMS
+/// The protocol the settings name, or the default for a name no build has.
+pub fn protocol(id: &str) -> &'static dyn CollabProtocol {
+    PROTOCOLS
         .iter()
         .copied()
-        .find(|platform| platform.id() == id)
-        .unwrap_or(PLATFORMS[0])
+        .find(|protocol| protocol.id() == id)
+        .unwrap_or(PROTOCOLS[0])
 }
 
 /// Eight random hex digits: enough to keep two new rooms apart. A room

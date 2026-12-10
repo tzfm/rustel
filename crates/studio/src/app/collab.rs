@@ -231,7 +231,7 @@ pub(super) enum PendingSession {
 /// In-progress Settings > Collab add-server wizard state.
 #[derive(Clone, Debug)]
 pub(super) struct PendingCollabServerDraft {
-    pub platform: String,
+    pub protocol: String,
     pub name: Option<String>,
     pub server: Option<String>,
 }
@@ -296,7 +296,7 @@ impl App {
             .into_iter()
             .map(|entry| crate::settings::CollabServerRow {
                 name: entry.display_name().to_owned(),
-                platform: crate::collab::platform(&entry.platform).name().to_owned(),
+                protocol: crate::collab::protocol(&entry.protocol).name().to_owned(),
                 server: entry.server,
                 dialect: entry.dialect,
             })
@@ -338,28 +338,28 @@ impl App {
     }
 
     /// Begin adding a server entry from Settings > Collab.
-    /// Auto-selects the sole platform when only one is built in; opens a
-    /// platform picker when multiple platforms exist.
+    /// Auto-selects the sole protocol when only one is built in; opens a
+    /// protocol picker when multiple protocols exist.
     pub(super) fn start_add_collab_server(&mut self) {
-        let platforms = crate::collab::PLATFORMS;
-        if platforms.len() <= 1 {
-            let platform = platforms[0];
+        let protocols = crate::collab::PROTOCOLS;
+        if protocols.len() <= 1 {
+            let protocol = protocols[0];
             self.pending_collab_draft = Some(PendingCollabServerDraft {
-                platform: platform.id().to_owned(),
+                protocol: protocol.id().to_owned(),
                 name: None,
                 server: None,
             });
             self.open_set_prompt(SetPrompt::AddCollabServerName);
         } else {
-            self.open_set_prompt(SetPrompt::PickCollabPlatform);
+            self.open_set_prompt(SetPrompt::PickCollabProtocol);
         }
     }
 
-    /// Continue adding a server after choosing a platform from `PickCollabPlatform`.
-    pub(super) fn choose_collab_platform_for_add(&mut self, platform_id: &str) {
-        let platform = crate::collab::platform(platform_id);
+    /// Continue adding a server after choosing a protocol from `PickCollabProtocol`.
+    pub(super) fn choose_collab_protocol_for_add(&mut self, protocol_id: &str) {
+        let protocol = crate::collab::protocol(protocol_id);
         self.pending_collab_draft = Some(PendingCollabServerDraft {
-            platform: platform.id().to_owned(),
+            protocol: protocol.id().to_owned(),
             name: None,
             server: None,
         });
@@ -375,7 +375,7 @@ impl App {
         let draft = self
             .pending_collab_draft
             .get_or_insert_with(|| PendingCollabServerDraft {
-                platform: crate::collab::PLATFORMS[0].id().to_owned(),
+                protocol: crate::collab::PROTOCOLS[0].id().to_owned(),
                 name: None,
                 server: None,
             });
@@ -387,21 +387,21 @@ impl App {
     /// Step 3 of add wizard: validate the URL and move to the subset picker.
     pub(super) fn submit_add_collab_server_url(&mut self, raw: &str) -> Result<(), String> {
         let server = validate_collab_server_url(raw)?;
-        let platform_id = self
+        let protocol_id = self
             .pending_collab_draft
             .as_ref()
-            .map(|draft| draft.platform.as_str())
-            .unwrap_or_else(|| crate::collab::PLATFORMS[0].id());
+            .map(|draft| draft.protocol.as_str())
+            .unwrap_or_else(|| crate::collab::PROTOCOLS[0].id());
         if self
             .prefs
-            .collab_server_url_taken(platform_id, &server, None)
+            .collab_server_url_taken(protocol_id, &server, None)
         {
             return Err("a server with this URL already exists".into());
         }
         let draft = self
             .pending_collab_draft
             .get_or_insert_with(|| PendingCollabServerDraft {
-                platform: crate::collab::PLATFORMS[0].id().to_owned(),
+                protocol: crate::collab::PROTOCOLS[0].id().to_owned(),
                 name: None,
                 server: None,
             });
@@ -418,39 +418,39 @@ impl App {
         let Some(draft) = self.pending_collab_draft.take() else {
             return Err("no pending server to add".into());
         };
-        let platform = crate::collab::platform(&draft.platform);
+        let protocol = crate::collab::protocol(&draft.protocol);
         let name = draft
             .name
             .unwrap_or_else(|| DEFAULT_COLLAB_SERVER_NAME.to_owned());
         let server = draft
             .server
             .unwrap_or_else(|| DEFAULT_COLLAB_SERVER_URL.to_owned());
-        self.add_collab_server_entry(&name, platform.id(), &server, dialect)
+        self.add_collab_server_entry(&name, protocol.id(), &server, dialect)
     }
 
     /// Validate and append a new collaboration server entry.
     pub(super) fn add_collab_server_entry(
         &mut self,
         raw_name: &str,
-        platform_id: &str,
+        protocol_id: &str,
         raw_url: &str,
         dialect: CollabDialect,
     ) -> Result<(), String> {
         let name = validate_collab_server_name(raw_name)?;
         let server = validate_collab_server_url(raw_url)?;
-        let platform = crate::collab::platform(platform_id);
+        let protocol = crate::collab::protocol(protocol_id);
         if self.prefs.collab_server_name_taken(&name, None) {
             return Err(format!("a server named \"{name}\" already exists"));
         }
         if self
             .prefs
-            .collab_server_url_taken(platform.id(), &server, None)
+            .collab_server_url_taken(protocol.id(), &server, None)
         {
             return Err("a server with this URL already exists".into());
         }
         self.prefs.add_collab_server(CollabServerPref {
             name: name.clone(),
-            platform: platform.id().to_owned(),
+            protocol: protocol.id().to_owned(),
             server: server.clone(),
             dialect,
         });
@@ -485,15 +485,15 @@ impl App {
         raw: &str,
     ) -> Result<(), String> {
         let server = validate_collab_server_url(raw)?;
-        let platform = self
+        let protocol = self
             .prefs
             .collab_servers()
             .get(index)
-            .map(|entry| entry.platform.clone())
-            .unwrap_or_else(|| crate::collab::PLATFORMS[0].id().to_owned());
+            .map(|entry| entry.protocol.clone())
+            .unwrap_or_else(|| crate::collab::PROTOCOLS[0].id().to_owned());
         if self
             .prefs
-            .collab_server_url_taken(&platform, &server, Some(index))
+            .collab_server_url_taken(&protocol, &server, Some(index))
         {
             return Err("a server with this URL already exists".into());
         }
@@ -791,15 +791,15 @@ impl App {
     /// is the session panel's to list.
     pub(super) fn current_collab_header_label(&self) -> Option<String> {
         let shared = self.collab_sessions.get(&self.scenes.current().id)?;
-        let platform = &shared.server;
+        let label = &shared.server;
         Some(match shared.session.status() {
-            CollabStatus::Connecting => format!("{platform} · connecting…"),
+            CollabStatus::Connecting => format!("{label} · connecting…"),
             CollabStatus::Connected => {
                 let count = shared.session.peers().len() + 1;
                 let noun = if count == 1 { "person" } else { "people" };
-                format!("{platform} · {count} {noun}")
+                format!("{label} · {count} {noun}")
             }
-            CollabStatus::Reconnecting(_) => format!("{platform} · reconnecting…"),
+            CollabStatus::Reconnecting(_) => format!("{label} · reconnecting…"),
         })
     }
 
@@ -953,15 +953,15 @@ impl App {
     }
 
     fn host_collab_on_server(&mut self, server: CollabServerPref) {
-        let platform = crate::collab::platform(&server.platform);
+        let protocol = crate::collab::protocol(&server.protocol);
         let language = self.scenes.current().language();
-        if let Err(reason) = platform.plays(language) {
+        if let Err(reason) = protocol.plays(language) {
             self.close_set_prompt();
             self.status = reason;
             self.dirty_frame = true;
             return;
         }
-        let room = platform.new_room();
+        let room = protocol.new_room();
         self.pending_session = Some(PendingSession::New {
             server,
             room,
@@ -1003,7 +1003,7 @@ impl App {
                 })?,
         };
         // Checked here, where the room can still be retyped.
-        crate::collab::platform(&server.platform).check(&server.server, raw)?;
+        crate::collab::protocol(&server.protocol).check(&server.server, raw)?;
         self.pending_session = Some(PendingSession::Join {
             server,
             room: raw.to_owned(),
@@ -1058,7 +1058,7 @@ impl App {
         language: Option<Language>,
         name: String,
     ) -> Result<(), String> {
-        let platform = crate::collab::platform(&server.platform);
+        let protocol = crate::collab::protocol(&server.protocol);
         // The session's text replaces the scene's, so only a clean, empty
         // scene is reused. Anything else gets a new scene.
         let reuse_current = {
@@ -1079,7 +1079,7 @@ impl App {
             language,
             subset: server.dialect,
         });
-        let session = platform.join(&server.server, room, start, name)?;
+        let session = protocol.join(&server.server, room, start, name)?;
         if !reuse_current {
             let before = self.scenes.current().id;
             self.new_scene(false);
@@ -1181,12 +1181,12 @@ impl App {
             self.say_not_in_session();
             return;
         }
-        let platform = self
+        let label = self
             .collab_sessions
             .get(&id)
             .map_or_else(|| "shared".to_owned(), |shared| shared.server.clone());
         self.leave_collab_scene(id);
-        self.status = format!("left the {platform} session");
+        self.status = format!("left the {label} session");
         self.dirty_frame = true;
     }
 
@@ -1213,12 +1213,12 @@ impl App {
             return false;
         }
         self.leave_armed = Some(id);
-        let platform = self
+        let label = self
             .collab_sessions
             .get(&id)
             .map_or("the", |shared| shared.server.as_str());
         self.status = format!(
-            "{} again closes this tab and leaves the {platform} session · the others keep playing",
+            "{} again closes this tab and leaves the {label} session · the others keep playing",
             self.keybinds.hint(BindAction::CloseScene)
         );
         self.dirty_frame = true;
@@ -1384,7 +1384,7 @@ impl App {
     }
 
     fn take_collab_event(&mut self, id: SceneId, event: CollabEvent) {
-        let (link, platform) = match self.collab_sessions.get(&id) {
+        let (link, label) = match self.collab_sessions.get(&id) {
             // Owned: the event below changes the scene that holds them.
             Some(shared) => (shared.session.link().to_owned(), shared.server.clone()),
             None => return,
@@ -1402,14 +1402,14 @@ impl App {
                             stamp: current_hhmm(),
                             icon: "●",
                             colour: None,
-                            text: format!("connected to {platform}"),
+                            text: format!("connected to {label}"),
                         });
                     } else if reconnected {
                         shared.push_activity(ActivityEntry {
                             stamp: current_hhmm(),
                             icon: "●",
                             colour: None,
-                            text: format!("reconnected to {platform}"),
+                            text: format!("reconnected to {label}"),
                         });
                     }
                 }
@@ -2216,7 +2216,7 @@ mod tests {
 
         // 1. Default (1 server configured, not in session):
         // heading dynamically reflects the single configured server (`Collab (Flok)`),
-        // while individual action rows stay platform-agnostic and Web-Strudel compat is gone.
+        // while individual action rows stay protocol-agnostic and Web-Strudel compat is gone.
         let menu = scene_menu(&app);
         for item in &menu.items {
             assert!(
@@ -2227,7 +2227,7 @@ mod tests {
             if item.kind != MenuItemKind::Separator {
                 assert!(
                     !item.label.contains("Flok"),
-                    "Scene menu action items must stay platform-agnostic: {:?}",
+                    "Scene menu action items must stay protocol-agnostic: {:?}",
                     item.label
                 );
             }
@@ -2592,7 +2592,7 @@ mod tests {
         let defaults = app.prefs.collab_servers();
         assert_eq!(defaults.len(), 1);
         assert_eq!(defaults[0].display_name(), "Flok");
-        assert_eq!(defaults[0].platform, "relay");
+        assert_eq!(defaults[0].protocol, "relay");
         assert_eq!(defaults[0].server, "wss://flok.cc");
         assert_eq!(defaults[0].dialect, crate::collab::CollabDialect::Strudel);
 

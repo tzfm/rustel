@@ -674,7 +674,7 @@ impl App {
                     SetPrompt::OpenSet
                         | SetPrompt::OpenRecent
                         | SetPrompt::PickCollabServer(_)
-                        | SetPrompt::PickCollabPlatform
+                        | SetPrompt::PickCollabProtocol
                 ) {
                     picker.click_row(row, Instant::now())
                 } else {
@@ -856,7 +856,7 @@ impl App {
                 SetPrompt::SetsFolder
                     | SetPrompt::RecordingsFolder
                     | SetPrompt::CollabDisplayName
-                    | SetPrompt::PickCollabPlatform
+                    | SetPrompt::PickCollabProtocol
                     | SetPrompt::AddCollabServerName
                     | SetPrompt::AddCollabServerUrl
                     | SetPrompt::AddCollabServerDialect
@@ -889,7 +889,7 @@ impl App {
             SetPrompt::SetsFolder
                 | SetPrompt::RecordingsFolder
                 | SetPrompt::CollabDisplayName
-                | SetPrompt::PickCollabPlatform
+                | SetPrompt::PickCollabProtocol
                 | SetPrompt::AddCollabServerName
                 | SetPrompt::AddCollabServerUrl
                 | SetPrompt::AddCollabServerDialect
@@ -989,23 +989,23 @@ impl App {
                 }
                 picker
             }
-            SetPrompt::PickCollabPlatform => {
-                let candidates: Vec<Candidate> = crate::collab::PLATFORMS
+            SetPrompt::PickCollabProtocol => {
+                let candidates: Vec<Candidate> = crate::collab::PROTOCOLS
                     .iter()
-                    .map(|platform| Candidate {
-                        label: platform.name().to_owned(),
+                    .map(|protocol| Candidate {
+                        label: protocol.name().to_owned(),
                         detail: String::new(),
-                        path: PathBuf::from(platform.id()),
+                        path: PathBuf::from(protocol.id()),
                     })
                     .collect();
                 let mut picker = FilePicker::new(
-                    "choose a collaboration platform",
+                    "choose a collaboration protocol",
                     "adds a server for it",
                     candidates,
                     std::path::Path::new("."),
                 );
                 picker.browsable = false;
-                picker.label = "platform";
+                picker.label = "protocol";
                 picker
             }
             SetPrompt::AddCollabServerName => {
@@ -1020,16 +1020,16 @@ impl App {
                 picker
             }
             SetPrompt::AddCollabServerUrl => {
-                let platform = crate::collab::platform(
+                let protocol = crate::collab::protocol(
                     self.pending_collab_draft
                         .as_ref()
-                        .map(|draft| draft.platform.as_str())
+                        .map(|draft| draft.protocol.as_str())
                         .unwrap_or_default(),
                 );
                 let mut picker = FilePicker::literal("add collaboration server: URL", "next");
                 picker.label = "server";
                 if !self.prefs.collab_server_url_taken(
-                    platform.id(),
+                    protocol.id(),
                     crate::prefs::DEFAULT_COLLAB_SERVER_URL,
                     None,
                 ) {
@@ -1130,9 +1130,9 @@ impl App {
                         let label = format!("{} · {}", entry.display_name(), entry.server);
                         // The protocol is worth naming only when there is a
                         // choice of them.
-                        let detail = if crate::collab::PLATFORMS.len() > 1 {
-                            let platform = crate::collab::platform(&entry.platform).name();
-                            format!("{platform} · subset: {}", entry.dialect.label())
+                        let detail = if crate::collab::PROTOCOLS.len() > 1 {
+                            let protocol = crate::collab::protocol(&entry.protocol).name();
+                            format!("{protocol} · subset: {}", entry.dialect.label())
                         } else {
                             format!("subset: {}", entry.dialect.label())
                         };
@@ -1299,8 +1299,8 @@ impl App {
                 "display name - type the name others see · empty clears · Enter saves · Esc back"
                     .into()
             }
-            SetPrompt::PickCollabPlatform => {
-                "choose a collaboration platform - Enter picks it · Esc back".into()
+            SetPrompt::PickCollabProtocol => {
+                "choose a collaboration protocol - Enter picks it · Esc back".into()
             }
             SetPrompt::AddCollabServerName => {
                 "server name - type a label for this server · Enter next · Esc back".into()
@@ -1392,7 +1392,7 @@ impl App {
                     SetPrompt::JoinCollab
                         | SetPrompt::CollabName
                         | SetPrompt::PickCollabServer(_)
-                        | SetPrompt::PickCollabPlatform
+                        | SetPrompt::PickCollabProtocol
                         | SetPrompt::AddCollabServerName
                         | SetPrompt::AddCollabServerUrl
                         | SetPrompt::AddCollabServerDialect
@@ -1469,9 +1469,9 @@ impl App {
                         }
                     }
                 }
-                SetPrompt::PickCollabPlatform => {
+                SetPrompt::PickCollabProtocol => {
                     let id = path.to_string_lossy().into_owned();
-                    self.choose_collab_platform_for_add(&id);
+                    self.choose_collab_protocol_for_add(&id);
                 }
                 SetPrompt::AddCollabServerName => {
                     let name = path.to_string_lossy().into_owned();
@@ -2613,8 +2613,8 @@ pub(super) enum SetPrompt {
     RecordingsFolder,
     /// Display name for shared sessions, for Settings > Collaboration.
     CollabDisplayName,
-    /// Platform picker when adding a server and multiple platforms exist.
-    PickCollabPlatform,
+    /// Protocol picker when adding a server and multiple protocols exist.
+    PickCollabProtocol,
     /// Add-server wizard step 1: user-visible server name.
     AddCollabServerName,
     /// Add-server wizard step 2: server URL.

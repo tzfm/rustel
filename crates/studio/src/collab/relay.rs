@@ -8,14 +8,14 @@ mod link;
 mod room;
 mod target;
 
-use super::{ByteEdit, CollabEvent, CollabStatus, NewSession, Peer, Platform, Session};
+use super::{ByteEdit, CollabEvent, CollabProtocol, CollabStatus, NewSession, Peer, Session};
 use client::CollabSession;
 use rustel_transpiler::Language;
 use target::{parse_target, plays_only, target_of};
 
 pub struct Relay;
 
-impl Platform for Relay {
+impl CollabProtocol for Relay {
     fn id(&self) -> &'static str {
         "relay"
     }

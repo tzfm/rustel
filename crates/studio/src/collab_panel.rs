@@ -1,4 +1,4 @@
-//! Dedicated shared-session details panel: platform and connection state,
+//! Dedicated shared-session details panel: protocol and connection state,
 //! join link, dialect subset, quick actions, participant list, and a live
 //! chat-like presence and activity feed.
 //!
@@ -153,7 +153,7 @@ pub fn parts(area: Rect, data: &CollabPanelData<'_>) -> Option<CollabParts> {
     let bottom = body.bottom();
     let width = usize::from(body.width);
 
-    // 1. Session details: dialect/details, wrapped link (platform + status sit on the title row).
+    // 1. Session details: dialect/details, wrapped link (protocol + status sit on the title row).
     if y < bottom {
         y += 1; // dialect + extra details
     }
@@ -297,7 +297,7 @@ impl Widget for CollabPanelView<'_> {
             buffer.set_stringn(p.rule.x, y, "│", 1, rule_style);
         }
 
-        // Title row: platform + connection status + clickable close control.
+        // Title row: protocol + connection status + clickable close control.
         let (dot_color, status_text) = match self.data.status {
             CollabStatus::Connected => (theme.ok, "connected"),
             CollabStatus::Connecting => (theme.warn, "connecting…"),
@@ -335,7 +335,7 @@ impl Widget for CollabPanelView<'_> {
 
         let mut y = body.y;
 
-        // 1. Dialect subset + extra platform details.
+        // 1. Dialect subset + extra protocol details.
         if y < bottom {
             let mut meta = vec![format!("subset: {}", self.data.dialect.label())];
             for (key, value) in &self.data.details {
