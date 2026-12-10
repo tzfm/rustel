@@ -588,7 +588,7 @@ impl App {
                 }
             }
             Do::Split => self.toggle_split(),
-            Do::HopPane => self.hop_pane(),
+            Do::HopPane => self.hop_pane(1),
             Do::SwitchPanel => self.rotate_panel_focus(),
             // The menu row is drawn with a tick, so it turns off as readily
             // as it turns on - the mixer's row beside it always has. F9

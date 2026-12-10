@@ -37,6 +37,8 @@ pub(super) struct Panes {
     list: Vec<Pane>,
     focused: usize,
     playing: Option<usize>,
+    /// The most panes the grid opens.
+    cap: usize,
 }
 
 impl Panes {
@@ -46,6 +48,15 @@ impl Panes {
             list: vec![Pane::on(scene)],
             focused: 0,
             playing: None,
+            cap: view::MAX_PANES,
+        }
+    }
+
+    /// What the layout reads about the panes.
+    pub(super) fn grid(&self) -> view::PaneGrid {
+        view::PaneGrid {
+            focused: self.focused,
+            ..view::PaneGrid::even(self.list.len())
         }
     }
 
@@ -110,6 +121,40 @@ impl Panes {
         self.focused = 0;
         if self.playing != Some(0) {
             self.playing = None;
+        }
+    }
+
+    /// Close pane `index`, never the last one. The caret and the playing
+    /// pane move with the panes after it; a closed focused pane hands the
+    /// caret to the pane that takes its place.
+    fn remove(&mut self, index: usize) {
+        if self.list.len() < 2 || index >= self.list.len() {
+            return;
+        }
+        self.list.remove(index);
+        if self.focused > index || self.focused == self.list.len() {
+            self.focused -= 1;
+        }
+        self.playing = match self.playing {
+            Some(playing) if playing == index => None,
+            Some(playing) if playing > index => Some(playing - 1),
+            playing => playing,
+        };
+    }
+
+    /// Close every pane that shows a scene another pane shows, keeping the
+    /// focused pane's copy, and otherwise the first.
+    fn drop_repeats(&mut self) {
+        for index in (0..self.list.len()).rev() {
+            let scene = self.list[index].scene;
+            let keep = if self.list[self.focused].scene == scene {
+                self.focused
+            } else {
+                self.position(scene).unwrap_or(index)
+            };
+            if index != keep {
+                self.remove(index);
+            }
         }
     }
 }
@@ -267,8 +312,10 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// F10: the caret to the other pane. A click does the same.
-    pub(super) fn hop_pane(&mut self) {
+    /// F10 and the bracket chords: the caret to the next pane, or with a
+    /// negative `step` to the one before, wrapping round. A pane off screen
+    /// comes on screen with its page.
+    pub(super) fn hop_pane(&mut self, step: isize) {
         if self.panes.len() < 2 {
             self.status = format!(
                 "one pane - {} splits the editor",
@@ -277,18 +324,27 @@ impl App {
             self.dirty_frame = true;
             return;
         }
-        let other = 1 - self.panes.focused();
-        self.focus_pane(other);
+        let len = self.panes.len() as isize;
+        let next = (self.panes.focused() as isize + step).rem_euclid(len) as usize;
+        self.focus_pane(next);
     }
 
-    /// Ctrl+E: open the second pane on the next scene, or close it again.
-    /// A tape has the studio to itself, so under one the second pane is a
-    /// second window on the tape.
+    /// Ctrl+E: with one pane, open another; in a grid, close the focused
+    /// pane.
     pub(super) fn toggle_split(&mut self) {
         if self.panes.len() > 1 {
-            self.close_split();
-            return;
+            self.close_pane();
+        } else {
+            self.open_pane();
         }
+    }
+
+    /// Open a pane on the next scene that no pane shows, making a new scene
+    /// when every scene is on screen, and give it the caret. With no free
+    /// slot on screen, that scene goes into the focused pane instead.
+    ///
+    /// A tape has the studio to itself, so no pane opens beside one.
+    pub(super) fn open_pane(&mut self) {
         if self.replay_view.is_some() {
             self.status = format!(
                 "the tape has the studio to itself - {} goes back to the set",
@@ -297,53 +353,85 @@ impl App {
             self.dirty_frame = true;
             return;
         }
-        if self.panes.len() == 1 {
-            let len = self.scenes.len();
-            if len < 2 {
-                // One scene and a wish for two panes: make the second scene
-                // right here, the way Ctrl+N then Ctrl+E would.
+        let len = self.scenes.len();
+        let current = self.scenes.current_index();
+        let next = (1..len)
+            .map(|offset| (current + offset) % len)
+            .find(|&index| !self.panes.shows(self.scenes.scenes()[index].id));
+        if !self.grid_has_room() {
+            match next {
+                Some(index) => {
+                    self.select_scene(index);
+                    self.status = format!(
+                        "no room for another pane - {} shows here; {} closes this pane",
+                        self.scenes.current().name(),
+                        self.shortcut_or_menu(BindAction::Split, "View > Close this pane")
+                    );
+                }
+                None => {
+                    self.status = "no room for another pane, and every scene is on screen".into()
+                }
+            }
+            self.dirty_frame = true;
+            return;
+        }
+        let (scene, made) = match next {
+            Some(index) => (self.scenes.scenes()[index].id, false),
+            // Every scene on screen and a wish for another pane: make the
+            // scene right here, the way Ctrl+N then Ctrl+E would.
+            None => {
                 let language = self.scenes.current().language();
                 match self.scenes.create("", language) {
                     Ok(id) => {
                         self.persist_manifest();
-                        let pane = self.panes.push(id);
-                        self.focus_pane(pane);
-                        self.save_manifest_soon();
-                        self.status = format!(
-                            "split onto a new scene - {} hops panes, {} names it, {} closes the split",
-                            self.shortcut_or_menu(BindAction::HopPane, "View > Switch pane"),
-                            self.shortcut_or_menu(BindAction::RenameScene, "Scene > Rename scene"),
-                            self.shortcut_or_menu(BindAction::Split, "View > Close the split")
-                        );
+                        (id, true)
                     }
-                    Err(error) => self.status = format!("split: {error}"),
+                    Err(error) => {
+                        self.status = format!("split: {error}");
+                        self.dirty_frame = true;
+                        return;
+                    }
                 }
-                self.dirty_frame = true;
-                return;
             }
-            let next = (self.scenes.current_index() + 1) % len;
-            let scene = self.scenes.scenes()[next].id;
-            let pane = self.panes.push(scene);
-            self.focus_pane(pane);
-            self.save_manifest_soon();
-            self.status = format!(
-                "split - {} hops between panes, {} closes the split",
-                self.shortcut_or_menu(BindAction::HopPane, "View > Switch pane"),
-                self.shortcut_or_menu(BindAction::Split, "View > Close the split")
-            );
-        }
+        };
+        let pane = self.panes.push(scene);
+        self.focus_pane(pane);
+        self.save_manifest_soon();
+        let hop = self.shortcut_or_menu(BindAction::HopPane, "View > Switch pane");
+        let close = self.shortcut_or_menu(BindAction::Split, "View > Close this pane");
+        self.status = if made {
+            format!(
+                "split onto a new scene - {hop} hops panes, {} names it, {close} closes this pane",
+                self.shortcut_or_menu(BindAction::RenameScene, "Scene > Rename scene"),
+            )
+        } else {
+            format!("split - {hop} hops between panes, {close} closes this pane")
+        };
     }
 
-    /// Ctrl+E again: back to one pane. The right pane's scene stays in the
-    /// set and keeps playing if it was. (Hopping panes is ^⇧E and F10.)
-    pub(super) fn close_split(&mut self) {
+    /// Whether a pane opened now would be on screen: the grid is below its
+    /// cap, and the room the last frame gave the panes holds one more. A
+    /// grid that has not been drawn yet has room.
+    fn grid_has_room(&self) -> bool {
+        let body = self.regions.pane_body;
+        self.panes.len() < self.panes.cap
+            && (body.is_empty()
+                || view::pane_areas(body, view::PaneGrid::even(self.panes.len() + 1)).hidden == 0)
+    }
+
+    /// Close the focused pane. Its scene stays in the set and keeps
+    /// playing if it was; the pane after it takes the caret.
+    pub(super) fn close_pane(&mut self) {
         if self.panes.len() < 2 {
             return;
         }
-        self.panes.keep_first();
-        self.focus_pane(0);
+        self.panes.remove(self.panes.focused());
+        self.focus_pane(self.panes.focused());
         self.save_manifest_soon();
-        self.status = "single pane".into();
+        self.status = match self.panes.len() {
+            1 => "single pane".into(),
+            count => format!("pane closed - {count} panes"),
+        };
     }
 
     /// After the set changed shape, keep every pane on a scene that exists
@@ -356,10 +444,8 @@ impl App {
                 pane.scene = fallback;
             }
         }
-        if self.panes.len() == 2 && self.panes[0].scene == self.panes[1].scene {
-            self.panes.keep_first();
-        }
         self.panes.show(fallback);
+        self.panes.drop_repeats();
         self.invalidate_maps();
     }
 
@@ -388,10 +474,13 @@ impl App {
         if scenes.len() < 2 {
             return;
         }
+        let cap = self.panes.cap;
+        let list: Vec<Pane> = scenes.into_iter().take(cap).map(Pane::on).collect();
         self.panes = Panes {
-            focused: focused.min(scenes.len() - 1),
-            list: scenes.into_iter().map(Pane::on).collect(),
+            focused: focused.min(list.len() - 1),
+            list,
             playing: None,
+            cap,
         };
         // The caret first, so the set's current scene is the focused
         // pane's before anything reconciles the two.
@@ -1144,7 +1233,7 @@ mod tests {
                 [(true, "^⇧[", "^⇧]", false), (false, "^[", "^]", true)]
             {
                 if !split {
-                    app.close_split();
+                    app.close_pane();
                 }
                 for (action, expected) in [
                     (MenuAction::PreviousScene, previous),
@@ -1385,6 +1474,48 @@ mod tests {
             press(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
             assert_eq!(app.panes.len(), 1, "^E closed it");
             assert_eq!(app.status, "single pane");
+        }
+
+        /// Panes open while the screen has room for them. Then the next
+        /// scene goes into the focused pane instead. ^E in a grid closes the
+        /// focused pane, and the pane after it takes its place and the caret.
+        #[test]
+        fn panes_open_while_they_fit_and_close_from_the_focused_one() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            for _ in 0..4 {
+                app.new_scene(false);
+            }
+            app.select_scene(0);
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40))
+                .expect("test terminal");
+            let mut paint = |app: &mut App| {
+                terminal
+                    .draw(|frame| app.paint_into(frame, Instant::now()).expect("frame paints"))
+                    .expect("draw");
+            };
+            paint(&mut app);
+            for _ in 0..3 {
+                app.open_pane();
+                paint(&mut app);
+            }
+            assert_eq!(app.panes.len(), 4, "two rows of two fit in 100 columns");
+            assert_eq!(app.regions.hidden_panes, 0);
+            let shown = app.panes.scenes();
+            app.open_pane();
+            assert_eq!(app.panes.len(), 4, "a fifth pane would not fit");
+            assert!(
+                !shown.contains(&app.scenes.current().id),
+                "the next scene took the focused pane"
+            );
+
+            app.focus_pane(1);
+            let third = app.panes[2].scene;
+            press(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
+            assert_eq!(app.panes.len(), 3);
+            assert_eq!(app.panes.focused(), 1);
+            assert_eq!(app.panes[1].scene, third);
+            assert_eq!(app.scenes.current().id, third);
         }
 
         /// One click in the other pane both focuses it and lands the caret
@@ -2136,7 +2267,7 @@ mod tests {
             // Closing the split is remembered too, rather than leaving the set
             // opening into a layout it no longer has.
             let mut app = reopen(directory.path());
-            app.close_split();
+            app.close_pane();
             assert_eq!(app.panes.len(), 1);
             app.flush_manifest();
             let again = reopen(directory.path());

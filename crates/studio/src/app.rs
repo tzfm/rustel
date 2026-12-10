@@ -2482,7 +2482,7 @@ impl App {
         view::regions_with_collab(
             self.frame,
             view::ChromeLayout::from_settings(&self.ui_settings),
-            self.panes.len(),
+            self.panes.grid(),
             self.reference_panel.is_some(),
             self.ui_settings.minimap,
             self.set_sidebar(),

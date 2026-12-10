@@ -1863,7 +1863,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             MenuItem::action(
                 MenuAction::Split,
                 if cx.split {
-                    "Close the split"
+                    "Close this pane"
                 } else {
                     "Split the editor"
                 },

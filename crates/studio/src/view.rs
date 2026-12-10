@@ -95,8 +95,9 @@ pub use source::slider_track_span;
 pub use source::source_grid;
 
 pub use layout::{
-    ChromeLayout, PaneRegion, SetSidebar, Side, StudioRegions, menu_row, regions, regions_with,
-    regions_with_collab, regions_with_footer,
+    ChromeLayout, MAX_PANES, PaneAreas, PaneGrid, PaneRegion, PaneShares, SetSidebar, Side,
+    StudioRegions, menu_row, pane_areas, regions, regions_with, regions_with_collab,
+    regions_with_footer,
 };
 
 /// A panel that can hold the keyboard. In paint order, back to front -
@@ -685,6 +686,7 @@ impl<'a> PaneView<'a> {
         name: &str,
     ) -> Self {
         Self {
+            index: 0,
             replay: None,
             prebake: None,
             editor,
@@ -788,6 +790,8 @@ impl<'a> StudioView<'a> {
 
 /// One editor pane as drawn this frame.
 pub struct PaneView<'a> {
+    /// Which pane this is: its region, and the colour of its title.
+    pub index: usize,
     pub editor: &'a Editor,
     pub map: &'a ScreenMap,
     pub minimap: &'a Minimap,
@@ -832,7 +836,7 @@ pub struct SnippetPreviewStatus {
 
 /// Everything one frame needs beyond the chrome.
 pub struct StudioView<'a> {
-    /// One or two panes, left to right.
+    /// The panes on screen, in pane order.
     pub panes: Vec<PaneView<'a>>,
     /// Whether overflowing editor panes draw their scrollbars.
     pub show_scrollbars: bool,
@@ -1159,12 +1163,15 @@ pub fn render(
         );
     }
     let mut cursor = None;
-    for (index, pane) in view.panes.iter().enumerate().take(layout.pane_count) {
-        let region = layout.panes[index];
+    for pane in &view.panes {
+        let Some(&region) = layout.panes.get(pane.index) else {
+            continue;
+        };
         if !region.title.is_empty() {
             frame.render_widget(
                 PaneTitle {
-                    index,
+                    index: pane.index,
+                    hidden: if pane.focused { layout.hidden_panes } else { 0 },
                     name: &pane.name,
                     dirty: pane.dirty,
                     playing: pane.playing,
@@ -2536,7 +2543,7 @@ mod tests {
             regions_with_footer(
                 area,
                 ChromeLayout::shown(zen),
-                1,
+                PaneGrid::even(1),
                 true,
                 false,
                 None,
@@ -2900,7 +2907,7 @@ mod tests {
             regions_with_footer(
                 Rect::new(0, 0, width, 40),
                 ChromeLayout::shown(false),
-                2,
+                PaneGrid::even(2),
                 reference,
                 false,
                 sidebar,
@@ -3071,7 +3078,7 @@ mod tests {
             1,
             "one pane keeps the row for the source"
         );
-        let [left, right] = layout.panes;
+        let [left, right, ..] = layout.panes;
         assert_eq!(layout.menu, Rect::new(0, 0, 160, 1));
         assert_eq!(left.title, Rect::new(0, 4, 80, 1));
         assert_eq!(right.title, Rect::new(80, 4, 80, 1));
@@ -3252,7 +3259,7 @@ mod tests {
             regions_with_footer(
                 area,
                 chrome,
-                1,
+                PaneGrid::even(1),
                 false,
                 false,
                 None,
@@ -3337,7 +3344,7 @@ mod tests {
             regions_with_footer(
                 area,
                 chrome,
-                1,
+                PaneGrid::even(1),
                 false,
                 false,
                 None,
@@ -3659,6 +3666,7 @@ mod tests {
                                     ..PaneView::test_default(&left, &left_map, &minimap, "intro")
                                 },
                                 PaneView {
+                                    index: 1,
                                     dirty: true,
                                     ..PaneView::test_default(&right, &right_map, &minimap, "drop")
                                 },

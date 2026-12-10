@@ -182,6 +182,7 @@ fn a_complete_frame_draws_every_surface_in_solid_blocks() {
                     sounding_note: None,
                     audition_loading: None,
                     panes: vec![PaneView {
+                        index: 0,
                         replay: None,
                         prebake: None,
                         editor: &editor,
@@ -493,6 +494,7 @@ fn a_sheet_paints_over_a_visuals_dock() {
                     sounding_note: None,
                     audition_loading: None,
                     panes: vec![PaneView {
+                        index: 0,
                         replay: None,
                         prebake: None,
                         editor: &editor,

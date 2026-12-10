@@ -124,9 +124,9 @@ impl App {
             self.dirty_frame = true;
             return;
         }
-        // Cycling replaces only the focused pane. It skips the scene in the
-        // other pane, so that pane and the musician's caret stay where they
-        // were.
+        // Cycling replaces only the focused pane. It skips the scenes in the
+        // other panes, so those panes and the musician's caret stay where
+        // they were.
         let current = self.scenes.current_index() as isize;
         let next = (1..len).find_map(|offset| {
             let index =
@@ -138,7 +138,7 @@ impl App {
             self.select_scene(next);
         } else {
             self.status = format!(
-                "both scenes are already open - {} adds another",
+                "every scene is already open - {} adds another",
                 self.shortcut_or_menu(BindAction::NewScene, "Scene > New scene")
             );
             self.dirty_frame = true;

@@ -663,6 +663,7 @@ mod tests {
                 app.regions
                     .panes
                     .iter()
+                    .take(app.panes.len())
                     .map(|pane| {
                         let area = pane.editor;
                         (area.top()..area.bottom())

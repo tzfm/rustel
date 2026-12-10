@@ -237,7 +237,7 @@ impl App {
                 Ok(true)
             }
             Do::HopPane => {
-                self.hop_pane();
+                self.hop_pane(1);
                 Ok(true)
             }
             Do::Undo => {
@@ -1048,14 +1048,14 @@ mod tests {
             app.step_scene(1);
             assert!(app.status.contains("^F1 adds another"), "{}", app.status);
             app.toggle_split();
-            for hint in ["^F3 hops panes", "^F2 names it", "^F4 closes the split"] {
+            for hint in ["^F3 hops panes", "^F2 names it", "^F4 closes this pane"] {
                 assert!(app.status.contains(hint), "{}", app.status);
             }
-            app.close_split();
+            app.close_pane();
             app.keybinds.unbind(BindAction::Split);
             app.toggle_split();
             assert!(
-                app.status.contains("View > Close the split"),
+                app.status.contains("View > Close this pane"),
                 "{}",
                 app.status
             );

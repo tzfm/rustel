@@ -3857,7 +3857,7 @@ mod tests {
             let narrow = view::regions_with_footer(
                 Rect::new(0, 0, 70, 40),
                 view::ChromeLayout::shown(false),
-                1,
+                view::PaneGrid::even(1),
                 false,
                 true,
                 app.set_sidebar(),
