@@ -833,8 +833,11 @@ impl App {
         // Nothing played from the replay view goes on a tape: a run is
         // the tape being heard again, and a save in the tab is an edit
         // of a block, not a new one - so a tape never grows for being
-        // replayed.
-        let record = record && !self.replays.contains_key(&scene);
+        // replayed. A shared session's score does not either: a tape plays
+        // back as your own score, and others wrote that text.
+        let record = record
+            && !self.replays.contains_key(&scene)
+            && self.origin_for(scene) == rustel_runtime::ScoreOrigin::Own;
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
         let revision_hash = source_revision(&source);
