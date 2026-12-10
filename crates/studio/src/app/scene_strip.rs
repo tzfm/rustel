@@ -404,16 +404,18 @@ impl App {
             .then_some(language)
     }
 
-    /// Give the current scene's file `language`. A save in flight lands
+    /// Give the file of the scene `id` `language`. A save in flight lands
     /// first, so none writes the old name again. What sounds of the scene
     /// was read in its old language, so its next update reads the text again.
-    fn write_current_in(&mut self, language: Language) -> Result<(), SceneError> {
-        let scene = self.scenes.current();
-        let (id, changes) = (scene.id, scene.language() != language);
+    fn write_scene_in(&mut self, id: SceneId, language: Language) -> Result<(), SceneError> {
+        let changes = self
+            .scenes
+            .get(id)
+            .is_some_and(|scene| scene.language() != language);
         if changes {
             self.wait_for_saves();
         }
-        self.scenes.set_current_language(language)?;
+        self.scenes.set_language(id, language)?;
         if changes {
             // The same text reads otherwise in another language.
             self.lint_pending = true;
@@ -428,8 +430,11 @@ impl App {
     /// file takes that extension. False when the file cannot take it, which
     /// is ribboned like a refused `@title`.
     pub(super) fn write_current_in_declared(&mut self, language: Language) -> bool {
-        let name = self.scenes.current().name().to_owned();
-        let written = match self.write_current_in(language) {
+        let (id, name) = {
+            let scene = self.scenes.current();
+            (scene.id, scene.name().to_owned())
+        };
+        let written = match self.write_scene_in(id, language) {
             Ok(()) => {
                 self.refresh_set_panel(None);
                 self.persist_manifest();
@@ -604,10 +609,18 @@ impl App {
     /// Write the scene on screen in `language`: its file takes that
     /// language's extension, so the file stays the one place that says it.
     pub(super) fn set_scene_language(&mut self, language: Language) {
-        let scene = self.scenes.current();
-        let (scene_id, name, dirty) = (scene.id, scene.name(), scene.dirty);
+        self.set_language_of(self.scenes.current().id, language);
+    }
+
+    /// Write the scene `scene_id` in `language`: its file takes that
+    /// extension, and the set remembers it.
+    pub(super) fn set_language_of(&mut self, scene_id: SceneId, language: Language) {
+        let Some(scene) = self.scenes.get(scene_id) else {
+            return;
+        };
+        let (name, dirty) = (scene.name(), scene.dirty);
         let source = Arc::<str>::from(scene.editor.source());
-        match self.write_current_in(language) {
+        match self.write_scene_in(scene_id, language) {
             Ok(()) => {
                 // The text the editor holds goes to the renamed file.
                 if dirty {

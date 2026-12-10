@@ -10,7 +10,8 @@ mod target;
 
 use super::{ByteEdit, CollabEvent, CollabStatus, Peer, Platform, Session};
 use client::CollabSession;
-use target::parse_target;
+use rustel_transpiler::Language;
+use target::{parse_target, plays_only, target_of};
 
 pub struct Relay;
 
@@ -33,9 +34,23 @@ impl Platform for Relay {
             .map_err(|error| error.to_string())
     }
 
-    fn join(&self, server: &str, room: &str, name: String) -> Result<Box<dyn Session>, String> {
+    fn plays(&self, language: Language) -> Result<(), String> {
+        target_of(language).map(|_| ()).ok_or_else(plays_only)
+    }
+
+    fn join(
+        &self,
+        server: &str,
+        room: &str,
+        language: Option<Language>,
+        name: String,
+    ) -> Result<Box<dyn Session>, String> {
+        let wish = match language {
+            Some(language) => Some(target_of(language).ok_or_else(plays_only)?),
+            None => None,
+        };
         let target = parse_target(server, room).map_err(|error| error.to_string())?;
-        let session = CollabSession::connect(target, name)
+        let session = CollabSession::connect(target, wish, name)
             .map_err(|error| format!("could not reach the server: {error}"))?;
         Ok(Box::new(session))
     }

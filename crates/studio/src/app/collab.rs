@@ -219,10 +219,12 @@ pub(super) enum PendingSession {
         server: CollabServerPref,
         room: String,
     },
-    /// A new room this Studio starts.
+    /// A new room this Studio starts, in the language of the scene it was
+    /// started from.
     New {
         server: CollabServerPref,
         room: String,
+        language: Language,
     },
 }
 
@@ -951,8 +953,20 @@ impl App {
     }
 
     fn create_collab_on_server(&mut self, server: CollabServerPref) {
-        let room = crate::collab::platform(&server.platform).new_room();
-        self.pending_session = Some(PendingSession::New { server, room });
+        let platform = crate::collab::platform(&server.platform);
+        let language = self.scenes.current().language();
+        if let Err(reason) = platform.plays(language) {
+            self.close_set_prompt();
+            self.status = reason;
+            self.dirty_frame = true;
+            return;
+        }
+        let room = platform.new_room();
+        self.pending_session = Some(PendingSession::New {
+            server,
+            room,
+            language,
+        });
         self.open_set_prompt(SetPrompt::CollabName);
     }
 
@@ -1014,36 +1028,43 @@ impl App {
             .pending_session
             .clone()
             .ok_or_else(|| "no session to join - pick Join again".to_owned())?;
-        let (server, room, new) = match pending {
-            PendingSession::Join { server, room } => (server, room, false),
-            PendingSession::New { server, room } => (server, room, true),
+        let (server, room, language) = match pending {
+            PendingSession::Join { server, room } => (server, room, None),
+            PendingSession::New {
+                server,
+                room,
+                language,
+            } => (server, room, Some(language)),
         };
-        self.join_collab(&server, &room, name.to_owned())?;
+        self.join_collab(&server, &room, language, name.to_owned())?;
         self.pending_session = None;
         if self.prefs.collab_name.as_deref() != Some(name) {
             self.prefs.collab_name = Some(name.to_owned());
             self.save_prefs_soon();
         }
-        if new {
+        if language.is_some() {
             self.copy_session_link();
         }
         Ok(())
     }
 
-    /// Join a room, by name or link, as `name` on `server`.
+    /// Join a room, by name or link, as `name` on `server`. A new room
+    /// starts in `language`. A room joined plays the language its pane
+    /// names, which the scene takes when the text arrives.
     fn join_collab(
         &mut self,
         server: &CollabServerPref,
         room: &str,
+        language: Option<Language>,
         name: String,
     ) -> Result<(), String> {
         let platform = crate::collab::platform(&server.platform);
         // The session's text replaces the scene's, so only a clean, empty
-        // Strudel scene is reused. Anything else gets a new scene.
+        // scene is reused. Anything else gets a new scene.
         let reuse_current = {
             let current = self.scenes.current();
             current.is_score()
-                && current.language() == Language::Strudel
+                && language.is_none_or(|language| current.language() == language)
                 && !current.dirty
                 && current.editor.source().trim().is_empty()
                 && !self.collab_sessions.contains_key(&current.id)
@@ -1054,7 +1075,7 @@ impl App {
                 super::super::scenes::MAX_SCENES
             ));
         }
-        let session = platform.join(&server.server, room, name)?;
+        let session = platform.join(&server.server, room, language, name)?;
         if !reuse_current {
             let before = self.scenes.current().id;
             self.new_scene(false);
@@ -1066,8 +1087,10 @@ impl App {
                     self.status
                 ));
             }
-            if self.scenes.current().language() != Language::Strudel {
-                self.set_scene_language(Language::Strudel);
+            if let Some(language) = language
+                && self.scenes.current().language() != language
+            {
+                self.set_scene_language(language);
             }
         }
         let scene_id = self.scenes.current().id;
@@ -1132,6 +1155,14 @@ impl App {
             .collab_sessions
             .get(&id)
             .map_or_else(|| "shared".to_owned(), |shared| shared.server.clone());
+        self.leave_collab_scene(id);
+        self.status = format!("left the {platform} session");
+        self.dirty_frame = true;
+    }
+
+    /// Take the scene `id` out of its session and keep it open as a score
+    /// of its own.
+    fn leave_collab_scene(&mut self, id: SceneId) {
         self.detach_collab_scene(id);
         if let Some(scene) = self.scenes.get_mut(id) {
             scene.editor.share_history(false);
@@ -1139,11 +1170,9 @@ impl App {
         self.sync_reference_compat();
         self.lint_pending = true;
         self.invalidate_maps();
-        if self.focus == Focus::Panel(PanelKind::Collab) {
+        if id == self.scenes.current().id && self.focus == Focus::Panel(PanelKind::Collab) {
             self.focus = Focus::Editor;
         }
-        self.status = format!("left the {platform} session");
-        self.dirty_frame = true;
     }
 
     /// Whether closing the scene `id` must ask first: it leaves a room,
@@ -1379,7 +1408,14 @@ impl App {
                     shared.sync_peer_activity();
                 }
             }
-            CollabEvent::Joined(text) => {
+            CollabEvent::Joined { text, language } => {
+                if self
+                    .scenes
+                    .get(id)
+                    .is_some_and(|scene| scene.language() != language)
+                {
+                    self.set_language_of(id, language);
+                }
                 self.take_room_text(id, &text);
                 let name = self
                     .collab_sessions
@@ -1396,6 +1432,12 @@ impl App {
                 }
             }
             CollabEvent::Edits(edits) => self.apply_room_edits(id, edits),
+            CollabEvent::Refused(reason) => {
+                self.log
+                    .push(LogLevel::Warn, "session", format!("left {link}: {reason}"));
+                self.leave_collab_scene(id);
+                self.status = reason;
+            }
             CollabEvent::Evaluated { user, body } => {
                 if body.len() <= MAX_HEARD_BYTES
                     && let Some(shared) = self.collab_sessions.get_mut(&id)
@@ -1642,6 +1684,7 @@ mod tests {
     use ratatui::layout::Rect;
     use ratatui::style::Modifier;
     use ratatui::widgets::Widget;
+    use rustel_transpiler::Language;
 
     use crate::app::SetPrompt;
     use crate::app::tests::support::app_over;
@@ -2872,6 +2915,28 @@ mod tests {
         app.leave_current_collab_session();
         let (_left_r, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Rustel, vec![]);
         assert!(app.current_scene_capabilities().allow_eval_restart);
+    }
+
+    /// Hosting starts a session in the scene's language, and a language a
+    /// session does not play asks nobody for a name.
+    #[test]
+    fn hosting_refuses_a_language_a_session_does_not_play() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        app.set_scene_language(Language::Tidal);
+        app.new_collab_session();
+        assert!(app.pending_session.is_none());
+        assert_eq!(app.status, "shared sessions play Strudel for now");
+
+        app.set_scene_language(Language::Strudel);
+        app.new_collab_session();
+        assert!(matches!(
+            app.pending_session,
+            Some(super::PendingSession::New {
+                language: Language::Strudel,
+                ..
+            })
+        ));
     }
 
     #[test]

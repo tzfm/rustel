@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::link::{Down, Link, Up};
 use super::room::{EvalMessage, PaneWish, Room, shown_name};
-use super::target::{RelayTarget, eval_topic};
+use super::target::{RelayTarget, eval_topic, language_of, plays_only, targets};
 use crate::collab::{ByteEdit, CollabEvent, CollabStatus, Peer};
 
 const WAITING: usize = 1024;
@@ -20,22 +20,26 @@ pub struct CollabSession {
     /// most `WAITING` of them: past that the socket is stuck, and its
     /// reconnect resyncs the whole document anyway.
     waiting: VecDeque<Up>,
-    eval_topic: String,
 }
 
 impl CollabSession {
-    /// Join `target` as `name`.
-    pub fn connect(target: RelayTarget, name: String) -> std::io::Result<Self> {
-        let eval_topic = eval_topic(&target.room, &target.target);
-        let link = Link::start(
-            target.ws_url.clone(),
-            target.pubsub_url.clone(),
-            vec![eval_topic.clone()],
-        )?;
+    /// Join `target` as `name`, on a pane of the relay target `wish`, or of
+    /// any target Studio plays when `wish` is `None`.
+    pub fn connect(
+        target: RelayTarget,
+        wish: Option<&'static str>,
+        name: String,
+    ) -> std::io::Result<Self> {
+        // The pane's target is known only once the document arrives, so
+        // the evaluations of every target Studio plays are heard.
+        let topics = targets()
+            .map(|relay_target| eval_topic(&target.room, relay_target))
+            .collect();
+        let link = Link::start(target.ws_url.clone(), target.pubsub_url.clone(), topics)?;
         let room = Room::new(
             name,
             PaneWish {
-                target: target.target.clone(),
+                target: wish,
                 doc_id: target.doc_id.clone(),
             },
         );
@@ -45,8 +49,13 @@ impl CollabSession {
             room,
             link,
             waiting: VecDeque::new(),
-            eval_topic,
         })
+    }
+
+    /// The topic of the bound pane's evaluations.
+    fn eval_topic(&self) -> Option<String> {
+        let target = self.room.pane_target()?;
+        Some(eval_topic(&self.target.room, target))
     }
 
     pub fn state(&self) -> &Room {
@@ -84,8 +93,17 @@ impl CollabSession {
                         self.send(Up::Doc(reply));
                     }
                     if let Some(text) = received.joined {
-                        self.set_status(CollabStatus::Connected, &mut events);
-                        events.push(CollabEvent::Joined(text));
+                        let target = self.room.pane_target().unwrap_or_default();
+                        match language_of(target) {
+                            Some(language) => {
+                                self.set_status(CollabStatus::Connected, &mut events);
+                                events.push(CollabEvent::Joined { text, language });
+                            }
+                            None => events.push(CollabEvent::Refused(format!(
+                                "the session's pane plays {target} - {}",
+                                plays_only()
+                            ))),
+                        }
                     } else if !received.edits.is_empty() {
                         events.push(CollabEvent::Edits(received.edits));
                     }
@@ -104,7 +122,7 @@ impl CollabSession {
                     message,
                     from_me,
                 } => {
-                    if from_me || topic != self.eval_topic {
+                    if from_me || Some(topic) != self.eval_topic() {
                         continue;
                     }
                     let Ok(message) = serde_json::from_value::<EvalMessage>(message) else {
@@ -161,7 +179,9 @@ impl CollabSession {
         let Ok(message) = serde_json::to_value(message) else {
             return;
         };
-        let topic = self.eval_topic.clone();
+        let Some(topic) = self.eval_topic() else {
+            return;
+        };
         self.send(Up::Publish { topic, message });
     }
 

@@ -119,8 +119,15 @@ pub enum CollabStatus {
 #[derive(Debug)]
 pub enum CollabEvent {
     Status(CollabStatus),
-    /// The session's text arrived: it replaces whatever the scene held.
-    Joined(String),
+    /// The session's text arrived: it replaces whatever the scene held, and
+    /// the scene plays it in `language`.
+    Joined {
+        text: String,
+        language: rustel_transpiler::Language,
+    },
+    /// The session holds no text that Studio plays: the reason, for the
+    /// status line. The scene leaves it.
+    Refused(String),
     /// Text other people typed.
     Edits(Vec<ByteEdit>),
     /// Someone came, left, or moved their caret.
@@ -142,8 +149,18 @@ pub trait Platform: Sync {
     fn new_room(&self) -> String;
     /// Whether `room`, a name or a link, names a room on `server`.
     fn check(&self, server: &str, room: &str) -> Result<(), String>;
-    /// Join `room`, a name or a link to it, on `server` as `name`.
-    fn join(&self, server: &str, room: &str, name: String) -> Result<Box<dyn Session>, String>;
+    /// Whether a session can play `language`, else why not.
+    fn plays(&self, language: rustel_transpiler::Language) -> Result<(), String>;
+    /// Join `room`, a name or a link to it, on `server` as `name`. A new
+    /// session starts in `language`. `None` joins the session in the
+    /// language it plays, which [`CollabEvent::Joined`] names.
+    fn join(
+        &self,
+        server: &str,
+        room: &str,
+        language: Option<rustel_transpiler::Language>,
+        name: String,
+    ) -> Result<Box<dyn Session>, String>;
 }
 
 /// One scene's place in a session.

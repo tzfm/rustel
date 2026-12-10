@@ -5,10 +5,48 @@
 
 use std::fmt;
 
+use rustel_transpiler::Language;
 use url::Url;
 
-/// The target a pane plays with: the name the web client gives Strudel.
-pub const TARGET: &str = "strudel";
+/// The relay target each scene language plays, one row each, by the names
+/// the web client gives its targets. The first row is the target of a pane
+/// that nothing asks for. A language with no row shares no session yet.
+const TARGETS: &[(Language, &str)] = &[(Language::Strudel, "strudel")];
+
+/// The relay target that plays `language`, if a relay carries it.
+pub fn target_of(language: Language) -> Option<&'static str> {
+    TARGETS
+        .iter()
+        .find(|(row, _)| *row == language)
+        .map(|(_, target)| *target)
+}
+
+/// The language that plays the relay target `target`, if Studio plays it.
+pub fn language_of(target: &str) -> Option<Language> {
+    TARGETS
+        .iter()
+        .find(|(_, row)| row.eq_ignore_ascii_case(target))
+        .map(|(language, _)| *language)
+}
+
+/// The target of a pane that nothing asks for.
+pub fn default_target() -> &'static str {
+    TARGETS[0].1
+}
+
+/// Every relay target Studio plays.
+pub fn targets() -> impl Iterator<Item = &'static str> {
+    TARGETS.iter().map(|(_, target)| *target)
+}
+
+/// What a session refuses a language with: the languages it plays.
+pub fn plays_only() -> String {
+    let labels: Vec<&str> = TARGETS
+        .iter()
+        .map(|(language, _)| language.label())
+        .collect();
+    format!("shared sessions play {} for now", labels.join(" and "))
+}
 
 /// The path segment of a session's shared document on the server.
 const DOC_PATH: &str = "doc";
@@ -40,11 +78,9 @@ pub struct RelayTarget {
     /// Room / session identifier (e.g. `my-jam`).
     pub room: String,
     /// Optional explicit pane document ID (e.g. `"1"` or `"2"`).
-    /// When `None`, the client selects an existing [`TARGET`] pane or
+    /// When `None`, the client selects a pane of a target it plays or
     /// creates one once synced.
     pub doc_id: Option<String>,
-    /// Target language name in the document's `targets` map, [`TARGET`].
-    pub target: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -173,7 +209,6 @@ fn parse_url_target(raw: &str) -> Result<RelayTarget, ParseTargetError> {
         }),
         room,
         doc_id,
-        target: TARGET.to_owned(),
     })
 }
 
@@ -212,7 +247,17 @@ mod tests {
         assert_eq!(target.ws_url, "wss://flok.cc/doc/my-jam");
         assert_eq!(target.room, "my-jam");
         assert_eq!(target.doc_id, None);
-        assert_eq!(target.target, "strudel");
+    }
+
+    /// Strudel shares through the target the web client names `strudel`,
+    /// and a target or a language with no row shares nothing.
+    #[test]
+    fn a_language_shares_through_its_relay_target() {
+        assert_eq!(target_of(Language::Strudel), Some("strudel"));
+        assert_eq!(language_of("Strudel"), Some(Language::Strudel));
+        assert_eq!(language_of("hydra"), None);
+        assert_eq!(target_of(Language::Tidal), None);
+        assert_eq!(plays_only(), "shared sessions play Strudel for now");
     }
 
     #[test]

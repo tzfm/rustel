@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use super::target::{default_target, language_of};
 use crate::collab::{ByteEdit, Peer};
 use yrs::sync::{Awareness, DefaultProtocol, Message, Protocol, SyncMessage};
 use yrs::types::Delta;
@@ -72,7 +73,9 @@ pub struct Received {
 /// The pane this room asked for.
 #[derive(Clone, Debug)]
 pub struct PaneWish {
-    pub target: String,
+    /// The relay target of the language this Studio starts the session in,
+    /// or `None` to take a pane of any target it plays.
+    pub target: Option<&'static str>,
     pub doc_id: Option<String>,
 }
 
@@ -80,6 +83,8 @@ pub struct Room {
     awareness: Awareness,
     wish: PaneWish,
     pane: Option<(String, TextRef)>,
+    /// The relay target of the bound pane.
+    pane_target: Option<String>,
     undo: Option<UndoManager>,
     /// The pane text as the editor holds it.
     mirror: String,
@@ -139,6 +144,7 @@ impl Room {
             awareness: Awareness::new(doc),
             wish,
             pane: None,
+            pane_target: None,
             undo: None,
             mirror: String::new(),
             changes,
@@ -164,6 +170,11 @@ impl Room {
 
     pub fn pane_id(&self) -> Option<&str> {
         self.pane.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    /// The relay target of the bound pane, once the document has arrived.
+    pub fn pane_target(&self) -> Option<&str> {
+        self.pane_target.as_deref()
     }
 
     pub fn peers(&self) -> &[Peer] {
@@ -398,36 +409,42 @@ impl Room {
     }
 
     /// Choose the pane once the server's document has arrived: the one asked
-    /// for, else the first of the wished language, else a new one. Returns
-    /// the update that creates a pane, when one was made.
+    /// for, else the first of the wished target, or of any target Studio
+    /// plays when none is wished, else a new one. Returns the update that
+    /// creates a pane, when one was made.
     fn bind(&mut self) -> Option<Vec<u8>> {
         let doc = self.awareness.doc().clone();
         let targets: MapRef = doc.get_or_insert_map("targets");
-        let (id, created) = {
+        // A new pane plays the wished target, else the default one.
+        let new_target = self.wish.target.unwrap_or_else(default_target);
+        let (id, target, created) = {
             let txn = doc.transact();
             let mut panes = targets
                 .iter(&txn)
                 .map(|(id, target)| (id.to_owned(), target.to_string(&txn)))
                 .collect::<Vec<_>>();
             panes.sort_by(|a, b| pane_order(&a.0, &b.0));
-            match &self.wish.doc_id {
-                Some(id) => (id.clone(), !panes.iter().any(|(pane, _)| pane == id)),
-                None => match panes
-                    .iter()
-                    .find(|(_, target)| target.eq_ignore_ascii_case(&self.wish.target))
-                {
-                    Some((id, _)) => (id.clone(), false),
-                    // After the highest number in use: a removed pane's
-                    // number may be gone while a later one is still there.
-                    None => {
-                        let highest = panes
-                            .iter()
-                            .filter_map(|(id, _)| id.parse::<u32>().ok())
-                            .max()
-                            .unwrap_or(0);
-                        ((highest + 1).to_string(), true)
-                    }
-                },
+            let wished = |target: &str| match self.wish.target {
+                Some(wish) => target.eq_ignore_ascii_case(wish),
+                None => language_of(target).is_some(),
+            };
+            let existing = match &self.wish.doc_id {
+                Some(id) => panes.iter().find(|(pane, _)| pane == id),
+                None => panes.iter().find(|(_, target)| wished(target)),
+            };
+            match (existing, &self.wish.doc_id) {
+                (Some((id, target)), _) => (id.clone(), target.clone(), false),
+                (None, Some(id)) => (id.clone(), new_target.to_owned(), true),
+                // After the highest number in use: a removed pane's number
+                // may be gone while a later one is still there.
+                (None, None) => {
+                    let highest = panes
+                        .iter()
+                        .filter_map(|(id, _)| id.parse::<u32>().ok())
+                        .max()
+                        .unwrap_or(0);
+                    ((highest + 1).to_string(), new_target.to_owned(), true)
+                }
             }
         };
         let text = doc.get_or_insert_text(format!("text:{id}"));
@@ -461,10 +478,12 @@ impl Room {
         self.undo = Some(undo);
         self.pane = Some((id.clone(), text));
         if !created {
+            self.pane_target = Some(target);
             return None;
         }
         let mut txn = doc.transact_mut();
-        targets.insert(&mut txn, id, self.wish.target.as_str());
+        targets.insert(&mut txn, id, target.as_str());
+        self.pane_target = Some(target);
         let update = txn.encode_update_v1();
         drop(txn);
         Some(Message::Sync(SyncMessage::Update(update)).encode_v1())
@@ -701,7 +720,7 @@ mod tests {
         Room::new(
             name.into(),
             PaneWish {
-                target: "strudel".into(),
+                target: None,
                 doc_id: None,
             },
         )
@@ -768,6 +787,39 @@ mod tests {
     fn meet(a: &mut Side, b: &mut Side) {
         let (to_b, to_a) = (a.room.opening(), b.room.opening());
         exchange(a, b, to_b, to_a);
+    }
+
+    /// A joiner takes a pane of a target Studio plays and never a pane of
+    /// another target, unless a link names that pane. Then it is told the
+    /// target, so the session can be refused.
+    #[test]
+    fn a_joiner_binds_a_pane_of_a_target_it_plays() {
+        let server = Doc::new();
+        let targets = server.get_or_insert_map("targets");
+        targets.insert(&mut server.transact_mut(), "1", "hydra");
+        let state = server
+            .transact()
+            .encode_state_as_update_v1(&yrs::StateVector::default());
+        let first_sync = Message::Sync(SyncMessage::SyncStep2(state)).encode_v1();
+        let bound = |doc_id: Option<&str>| {
+            let mut room = Room::new(
+                "ana".into(),
+                PaneWish {
+                    target: None,
+                    doc_id: doc_id.map(str::to_owned),
+                },
+            );
+            assert!(room.receive(&first_sync).joined.is_some());
+            (
+                room.pane_id().map(str::to_owned),
+                room.pane_target().map(str::to_owned),
+            )
+        };
+        assert_eq!(
+            bound(None),
+            (Some("2".into()), Some(default_target().into()))
+        );
+        assert_eq!(bound(Some("1")), (Some("1".into()), Some("hydra".into())));
     }
 
     #[test]
