@@ -52,6 +52,7 @@ pub mod scalar;
 #[cfg_attr(not(feature = "device-audio"), allow(dead_code))]
 pub mod stretch;
 mod supersaw_kernel;
+pub mod time_stretch;
 pub mod tripwire;
 pub mod warp;
 mod wavetable_kernel;

@@ -607,6 +607,7 @@ impl rustel_voice::SampleLookup for ConvertedLookup<'_> {
     crate::delegate_sample_lookup_methods!(
         samples;
         resolve,
+        time_stretch,
         note_range,
         bus_names,
         insert_param,
@@ -657,6 +658,7 @@ impl rustel_voice::SampleLookup for PlannedLookup<'_> {
     crate::delegate_sample_lookup_methods!(
         samples;
         resolve,
+        time_stretch,
         note_range,
         bus_names,
         insert_speech,
@@ -1484,6 +1486,20 @@ impl rustel_voice::SampleLookup for ProbeLookup<'_> {
     fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
         self.touched.set(true);
         self.inner.note_range(s, n)
+    }
+
+    /// A stretch renders on a loader thread, so the rounds that wait for
+    /// samples must see this ask or they stop before the body exists.
+    fn time_stretch(
+        &self,
+        s: &str,
+        n: f64,
+        midi: f64,
+        region: rustel_audio::time_stretch::Region,
+        ratio: f64,
+    ) -> rustel_voice::SampleResolution {
+        self.touched.set(true);
+        self.inner.time_stretch(s, n, midi, region, ratio)
     }
 }
 

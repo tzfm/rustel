@@ -1161,6 +1161,126 @@ mod tests {
         }
     }
 
+    /// What a [`Stretcher`] was asked for: the region, and the ratio.
+    type StretchAsk = (rustel_audio::time_stretch::Region, f64);
+
+    /// A host whose sample is one second long and whose stretch is the ratio
+    /// of the region it was asked for.
+    struct Stretcher {
+        asked: std::cell::RefCell<Vec<StretchAsk>>,
+    }
+
+    impl SampleLookup for Stretcher {
+        fn resolve(&self, _s: &str, _n: f64, _midi: f64) -> SampleResolution {
+            SampleResolution::Found {
+                id: rustel_audio::SampleId(7),
+                transpose: 0.0,
+                duration_secs: 1.0,
+                loop_secs: None,
+                envelope_peak: 1.0,
+                soundfont: false,
+            }
+        }
+
+        fn time_stretch(
+            &self,
+            _s: &str,
+            _n: f64,
+            _midi: f64,
+            region: rustel_audio::time_stretch::Region,
+            ratio: f64,
+        ) -> SampleResolution {
+            self.asked.borrow_mut().push((region, ratio));
+            let source = region.1 - region.0;
+            SampleResolution::Found {
+                id: rustel_audio::SampleId(8),
+                transpose: 0.0,
+                duration_secs: source * ratio,
+                loop_secs: None,
+                envelope_peak: 1.0,
+                soundfont: false,
+            }
+        }
+    }
+
+    #[test]
+    fn time_stretch_plays_the_derived_sample_and_leaves_a_ratio_of_one_alone() {
+        let host = Stretcher {
+            asked: std::cell::RefCell::new(Vec::new()),
+        };
+        let stretched = sample_controls(&object(r#"{"s":"pad","timeStretch":2}"#), &host)
+            .expect("a stretched sample")
+            .expect("a sample");
+        assert_eq!(stretched.sample, rustel_audio::SampleId(8));
+        assert_eq!(
+            stretched.playback_rate, 1.0,
+            "the derived body plays at rate 1"
+        );
+        assert_eq!(*host.asked.borrow(), vec![((0.0, 1.0), 2.0)]);
+        assert_eq!((stretched.begin, stretched.end), (0.0, 1.0));
+
+        // A ratio of one is the sample itself: the host is never asked, so no
+        // extra slot is seated.
+        let unchanged = sample_controls(&object(r#"{"s":"pad","timeStretch":1}"#), &host)
+            .expect("an unchanged sample")
+            .expect("a sample");
+        assert_eq!(unchanged.sample, rustel_audio::SampleId(7));
+        assert_eq!(
+            host.asked.borrow().len(),
+            1,
+            "nothing asked for a ratio of one"
+        );
+    }
+
+    #[test]
+    fn a_slice_plays_its_part_of_the_whole_body_and_a_region_plays_its_own() {
+        let host = Stretcher {
+            asked: std::cell::RefCell::new(Vec::new()),
+        };
+        // `slice(8, 5)` marks its note with `_slices`: the bounds are positions
+        // in the whole sample, so every slice shares one body of the whole.
+        let slice = sample_controls(
+            &object(r#"{"s":"horn","timeStretch":0.5,"begin":0.625,"end":0.75,"_slices":8}"#),
+            &host,
+        )
+        .expect("a stretched slice")
+        .expect("a sample");
+        assert_eq!((slice.begin, slice.end), (0.625, 0.75));
+
+        // A pair the score wrote is the region the body holds, played whole.
+        let region = sample_controls(
+            &object(r#"{"s":"horn","timeStretch":0.5,"begin":0.25,"end":0.75}"#),
+            &host,
+        )
+        .expect("a stretched region")
+        .expect("a sample");
+        assert_eq!((region.begin, region.end), (0.0, 1.0));
+        assert_eq!(
+            *host.asked.borrow(),
+            vec![((0.0, 1.0), 0.5), ((0.25, 0.75), 0.5)]
+        );
+    }
+
+    #[test]
+    fn an_impossible_time_stretch_is_refused_with_its_ratio() {
+        let host = Stretcher {
+            asked: std::cell::RefCell::new(Vec::new()),
+        };
+        for ratio in [0.0, 0.01, 40.0] {
+            let refused = sample_controls(
+                &object(&format!(r#"{{"s":"pad","timeStretch":{ratio}}}"#)),
+                &host,
+            );
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|error| error.to_string().contains("timeStretch")),
+                "{ratio}"
+            );
+        }
+        assert!(host.asked.borrow().is_empty());
+    }
+
     // An invalid duck target reports a notice and is skipped; the voice still plays.
     #[test]
     fn unusable_duck_targets_are_skipped_and_never_refuse_the_voice() {
@@ -2357,6 +2477,26 @@ pub enum SampleResolution {
 
 pub trait SampleLookup {
     fn resolve(&self, s: &str, n: f64, midi: f64) -> SampleResolution;
+
+    /// The same sound rendered at `ratio` times the duration of `region`, with
+    /// its pitch kept, as a sample of its own. `ratio` is a ratio
+    /// [`rustel_audio::time_stretch::settled_ratio`] accepts, and `region` is
+    /// the part of the sample the body holds - a region
+    /// [`rustel_audio::time_stretch::settled_region`] accepts, `(0, 1)` for the
+    /// whole of it.
+    ///
+    /// A host without a stretcher keeps this default, and the control is
+    /// refused rather than silently ignored.
+    fn time_stretch(
+        &self,
+        _s: &str,
+        _n: f64,
+        _midi: f64,
+        _region: rustel_audio::time_stretch::Region,
+        _ratio: f64,
+    ) -> SampleResolution {
+        SampleResolution::Unknown
+    }
 
     /// The bus names of this host. Without them a named bus is refused.
     fn bus_names(&self) -> Option<&BusNames> {

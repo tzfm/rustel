@@ -77,6 +77,7 @@ mod manifest_queue;
 mod sf2;
 mod soundfonts;
 mod speech;
+mod time_stretch;
 use codecs::codec_for;
 #[cfg(test)]
 use codecs::decode_ogg;
@@ -96,6 +97,7 @@ pub use sf2::build_test_sf2;
 use soundfonts::load_font;
 #[cfg(test)]
 use soundfonts::{decode_font, fold_number_arithmetic};
+use time_stretch::{Stretch, StretchedUrl};
 
 /// Tests that change the sample ceiling of the process take turns, so one
 /// does not read a ceiling that another test set.
@@ -993,6 +995,10 @@ enum LoadKind {
     Install {
         id: SampleId,
         decode_rate: DecodeRate,
+        /// Render the decoded body as this stretch before publishing it. The
+        /// loader is the only holder of the PCM, so a stretch asked for after
+        /// publication has nothing to stretch.
+        stretch: Option<Stretch>,
     },
     /// Fetch onto disk only. The live bank is left alone: caching the
     /// whole library is thousands of files, and seating them would
@@ -1229,6 +1235,10 @@ struct Shared {
     /// stays until [`SampleLibrary::forget_decoded`] lets it go; see
     /// `samples::speech`.
     speech: Mutex<HashMap<speech::SpeechKey, UrlState>>,
+    /// Bodies derived by `timeStretch`, by url and ratio. Each renders once
+    /// and stays until [`SampleLibrary::forget_decoded`] lets it go; see
+    /// `samples::time_stretch`.
+    stretched: Mutex<HashMap<StretchedUrl, UrlState>>,
     /// URLs introduced by score text and the exact host grant attached to
     /// each one. Loader threads consult this again at I/O time so a later
     /// refactor cannot validate registration and then fetch with broader
@@ -2588,6 +2598,28 @@ impl SampleLookup for SampleLibrary {
     fn resolve(&self, s: &str, n: f64, midi: f64) -> SampleResolution {
         // A sound the engine asks for is one about to play.
         self.resolve_with_priority(s, n, midi, LoadPriority::Now)
+    }
+
+    fn time_stretch(
+        &self,
+        s: &str,
+        n: f64,
+        midi: f64,
+        region: rustel_audio::time_stretch::Region,
+        ratio: f64,
+    ) -> SampleResolution {
+        self.look_up(s, |named| match named {
+            // A font zone is one recorded note per key; nothing here stretches
+            // it, and the voice says so rather than loading it unstretched.
+            Named::Font(_) => SampleResolution::Unknown,
+            Named::Bank(bank) => match pick_from_bank(bank, n, midi) {
+                Some((url, transpose)) => {
+                    self.stretched_resolution(&url, transpose, region, ratio, LoadPriority::Now)
+                }
+                None => SampleResolution::Failed,
+            },
+        })
+        .unwrap_or(SampleResolution::Unknown)
     }
 
     fn bus_names(&self) -> Option<&rustel_voice::BusNames> {

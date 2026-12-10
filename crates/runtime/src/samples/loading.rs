@@ -281,7 +281,11 @@ pub(super) fn ensure_loading_shared(
     shared.jobs.push(
         LoadJob {
             url: url.clone(),
-            kind: LoadKind::Install { id, decode_rate },
+            kind: LoadKind::Install {
+                id,
+                decode_rate,
+                stretch: None,
+            },
         },
         priority,
     );
@@ -355,6 +359,29 @@ pub(super) fn run_font_loader(
     }
 }
 
+/// A stretch of `url` failed: the row says why, its id goes back, and the
+/// reason is logged once rather than at every onset that asks again.
+fn fail_stretched(
+    shared: &Shared,
+    url: &Arc<str>,
+    stretch: Stretch,
+    id: SampleId,
+    error: impl std::fmt::Display,
+) {
+    shared.stretched.lock().expect("stretched table").insert(
+        StretchedUrl::of(url, stretch),
+        UrlState::Failed { at: Instant::now() },
+    );
+    shared.note_settled();
+    // Nothing ever saw this id: the row said Loading throughout.
+    release_unpublished_id(shared, id);
+    shared
+        .failures
+        .lock()
+        .expect("sample failures")
+        .push(format!("{url} {stretch}: {error}").into());
+}
+
 /// One sample-loader worker: pops jobs until the library closes the line.
 fn run_sample_loader(shared: Weak<Shared>, jobs: Arc<LoadQueue>, dir: PathBuf) {
     while let Some(LoadJob { url, kind }) = jobs.pop() {
@@ -365,7 +392,12 @@ fn run_sample_loader(shared: Weak<Shared>, jobs: Arc<LoadQueue>, dir: PathBuf) {
             FileLimit::of(&url).bytes,
             shared.publication.cancellation(),
         );
-        let LoadKind::Install { id, decode_rate } = kind else {
+        let LoadKind::Install {
+            id,
+            decode_rate,
+            stretch,
+        } = kind
+        else {
             let outcome = fetch_cached_with_budget(&dir, &url, &budget, &shared.publication);
             if let Err(error) = outcome {
                 shared
@@ -415,6 +447,24 @@ fn run_sample_loader(shared: Weak<Shared>, jobs: Arc<LoadQueue>, dir: PathBuf) {
         };
         match outcome {
             Ok(decoded) => {
+                let decoded = match stretch {
+                    // The region is what the score plays, so the region is what
+                    // is rendered: a body of `[a, b]` is the sound a file cut
+                    // to `[a, b]` stretches to.
+                    Some(stretch) => match rustel_audio::time_stretch::stretched_region(
+                        &decoded,
+                        stretch.region,
+                        stretch.ratio,
+                    ) {
+                        Ok(stretched) => stretched,
+                        Err(error) => {
+                            fail_stretched(&shared, &url, stretch, id, error);
+                            jobs.finish_install(&url);
+                            continue;
+                        }
+                    },
+                    None => decoded,
+                };
                 let duration = decoded.frames() as f64 / f64::from(decoded.sample_rate());
                 // The only moment the PCM is in hand: from here the body
                 // goes to the device and is not kept.
@@ -431,16 +481,34 @@ fn run_sample_loader(shared: Weak<Shared>, jobs: Arc<LoadQueue>, dir: PathBuf) {
                     .lock()
                     .expect("ready samples")
                     .push((id, decoded));
-                shared.by_url.write().expect("sample url table").insert(
-                    url.clone(),
-                    UrlState::Ready {
-                        id,
-                        duration_secs: duration,
-                    },
-                );
+                let ready = UrlState::Ready {
+                    id,
+                    duration_secs: duration,
+                };
+                match stretch {
+                    Some(stretch) => {
+                        shared
+                            .stretched
+                            .lock()
+                            .expect("stretched table")
+                            .insert(StretchedUrl::of(&url, stretch), ready);
+                    }
+                    None => {
+                        shared
+                            .by_url
+                            .write()
+                            .expect("sample url table")
+                            .insert(url.clone(), ready);
+                    }
+                }
                 shared.note_settled();
             }
             Err(error) => {
+                if let Some(stretch) = stretch {
+                    fail_stretched(&shared, &url, stretch, id, error);
+                    jobs.finish_install(&url);
+                    continue;
+                }
                 let mut by_url = shared.by_url.write().expect("sample url table");
                 by_url.insert(url.clone(), UrlState::Failed { at: Instant::now() });
                 drop(by_url);
@@ -733,6 +801,7 @@ impl SampleLibrary {
         let shared = Arc::new(Shared {
             by_url: RwLock::new(HashMap::new()),
             speech: Mutex::new(HashMap::new()),
+            stretched: Mutex::new(HashMap::new()),
             score_sources: RwLock::new(HashMap::new()),
             ready: Mutex::new(ReadySamples::default()),
             shapes: Mutex::new(SampleShapes::default()),
@@ -1220,6 +1289,12 @@ impl SampleLibrary {
                 UrlState::Failed { at } if at.elapsed() >= FAILED_RETRY_AFTER => false,
                 _ => forget_ready(state, &mut forgotten),
             });
+        // A stretched body is forgotten with the id it was seated in.
+        self.shared
+            .stretched
+            .lock()
+            .expect("stretched table")
+            .retain(|_, state| forget_ready(state, &mut forgotten));
         {
             let mut ready = self.shared.ready.lock().expect("ready samples");
             for id in &forgotten {
@@ -1374,6 +1449,15 @@ impl SampleLibrary {
                     fonts
                         .values()
                         .any(|state| matches!(state, FontState::Loading))
+                }
+                // A stretch renders a whole body on a loader thread before it
+                // publishes, so an offline wait that ignored these rows would
+                // start rendering before the derived sample exists.
+                || {
+                    let stretched = self.shared.stretched.lock().expect("stretched table");
+                    stretched
+                        .values()
+                        .any(|state| matches!(state, UrlState::Loading))
                 }
                 || self.shared.jobs.has_disk_claims();
             if !pending || started.elapsed() >= deadline {
@@ -2168,6 +2252,273 @@ pub(super) mod tests {
             assert_eq!(same.frames(), 4800);
         }
 
+        /// The stretch runs where the PCM is: a job that carries a stretch
+        /// publishes the stretched body, at its own length and its own pitch,
+        /// and the plain url stays untouched.
+        #[test]
+        fn a_stretch_job_publishes_the_body_at_the_asked_length() {
+            let dir = std::env::temp_dir().join(format!("rustel-stretch-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("a scratch folder");
+            let file = dir.join("tone.wav");
+            std::fs::write(&file, wav_bytes(48_000, 48_000)).expect("a one second tone");
+            let url: Arc<str> = Arc::from(format!("file://{}", file.display()));
+
+            let library = SampleLibrary::empty_without_loading();
+            let asked = library.stretched_resolution(
+                &url,
+                0.0,
+                rustel_audio::time_stretch::WHOLE,
+                2.0,
+                LoadPriority::Now,
+            );
+            assert!(matches!(asked, SampleResolution::Loading));
+            library.shared.jobs.close();
+            run_sample_loader(
+                Arc::downgrade(&library.shared),
+                Arc::clone(&library.shared.jobs),
+                dir.clone(),
+            );
+
+            let found = library.stretched_resolution(
+                &url,
+                0.0,
+                rustel_audio::time_stretch::WHOLE,
+                2.0,
+                LoadPriority::Now,
+            );
+            let SampleResolution::Found {
+                id, duration_secs, ..
+            } = found
+            else {
+                panic!("the derived body was not found");
+            };
+            assert!((duration_secs - 2.0).abs() < 1e-6, "{duration_secs}");
+            let body = library.peek_ready_sample(id).expect("the body waits");
+            assert_eq!(body.frames(), 96_000, "two seconds at 48 kHz");
+            // wav_bytes is a 1 kHz sine, and a stretch keeps its pitch.
+            let middle = &body.pcm()[body.frames() / 4..body.frames() * 3 / 4];
+            let rising = middle
+                .windows(2)
+                .filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0);
+            let hz = rising.count() as f64 * 48_000.0 / middle.len() as f64;
+            assert!((hz - 1000.0).abs() < 20.0, "{hz} Hz after a 2x stretch");
+            // The plain url keeps its own row: nothing was published for it.
+            assert!(
+                !library
+                    .shared
+                    .by_url
+                    .read()
+                    .expect("url table")
+                    .contains_key(&url)
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A stretch of a region seats a body that holds that region: half of
+        /// a one-second file at twice the duration is one second of body, not
+        /// two, and it is the sound the half file would stretch to.
+        #[test]
+        fn a_region_stretch_job_publishes_only_the_region() {
+            let dir =
+                std::env::temp_dir().join(format!("rustel-stretch-region-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("a scratch folder");
+            let file = dir.join("tone.wav");
+            std::fs::write(&file, wav_bytes(48_000, 48_000)).expect("a one second tone");
+            let url: Arc<str> = Arc::from(format!("file://{}", file.display()));
+
+            let library = SampleLibrary::empty_without_loading();
+            let asked =
+                library.stretched_resolution(&url, 0.0, (0.25, 0.75), 2.0, LoadPriority::Now);
+            assert!(matches!(asked, SampleResolution::Loading));
+            library.shared.jobs.close();
+            run_sample_loader(
+                Arc::downgrade(&library.shared),
+                Arc::clone(&library.shared.jobs),
+                dir.clone(),
+            );
+
+            let found =
+                library.stretched_resolution(&url, 0.0, (0.25, 0.75), 2.0, LoadPriority::Now);
+            let SampleResolution::Found {
+                id, duration_secs, ..
+            } = found
+            else {
+                panic!("the derived body was not found");
+            };
+            assert!((duration_secs - 1.0).abs() < 1e-6, "{duration_secs}");
+            let body = library.peek_ready_sample(id).expect("the body waits");
+            assert_eq!(
+                body.frames(),
+                48_000,
+                "half of a one-second tone, twice as long"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// The record a region stretch has to match: a file whose parts are
+        /// different sounds. Four one-second tones, and the two middle seconds
+        /// cut into a file of their own.
+        struct Motif {
+            dir: std::path::PathBuf,
+        }
+
+        impl Motif {
+            fn build() -> Self {
+                let dir =
+                    std::env::temp_dir().join(format!("rustel-region-body-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).expect("a scratch folder");
+                let rate = 48_000usize;
+                let pcm: Vec<f32> = (0..4 * rate)
+                    .map(|frame| {
+                        let hz = [220.0, 330.0, 440.0, 550.0][frame / rate];
+                        0.5 * (std::f32::consts::TAU * hz * frame as f32 / rate as f32).sin()
+                    })
+                    .collect();
+                std::fs::write(dir.join("track.wav"), wav_of(rate as u32, &pcm))
+                    .expect("the track");
+                std::fs::write(
+                    dir.join("cut.wav"),
+                    wav_of(rate as u32, &pcm[rate..3 * rate]),
+                )
+                .expect("the cut");
+                Self { dir }
+            }
+
+            fn url(&self, name: &str) -> Arc<str> {
+                Arc::from(format!("file://{}", self.dir.join(name).display()))
+            }
+        }
+
+        impl Drop for Motif {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        /// A mono 16-bit WAV holding `pcm`, which is how a scratch sample
+        /// reaches the loader in these tests.
+        fn wav_of(rate: u32, pcm: &[f32]) -> Vec<u8> {
+            let mut data = Vec::with_capacity(pcm.len() * 2);
+            for sample in pcm {
+                data.extend_from_slice(&((sample * 32000.0) as i16).to_le_bytes());
+            }
+            let mut wav = Vec::with_capacity(44 + data.len());
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&((36 + data.len()) as u32).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&rate.to_le_bytes());
+            wav.extend_from_slice(&(rate * 2).to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&16u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            wav.extend_from_slice(&data);
+            wav
+        }
+
+        /// Frequency in Hz from the rising zero crossings of the left channel
+        /// between `from` and `to`.
+        fn pitch(left: &[f32], from: usize, to: usize) -> f64 {
+            let crossings: Vec<f64> = (from..to - 1)
+                .filter(|&frame| left[frame] <= 0.0 && left[frame + 1] > 0.0)
+                .map(|frame| {
+                    let (a, b) = (f64::from(left[frame]), f64::from(left[frame + 1]));
+                    frame as f64 + a / (a - b)
+                })
+                .collect();
+            assert!(crossings.len() > 2, "no tone between {from} and {to}");
+            let span = crossings[crossings.len() - 1] - crossings[0];
+            (crossings.len() - 1) as f64 * 48_000.0 / span
+        }
+
+        /// The whole path a score takes: onset value, voice controls, sample
+        /// lookup, the loader's render, and the PCM a backend plays. A region
+        /// stretch must reach the loader as a region - this is the test that
+        /// fails if the region is dropped between the two and the body is the
+        /// whole file instead.
+        #[test]
+        fn a_region_stretch_plays_the_sound_the_cut_file_would() {
+            let motif = Motif::build();
+            let library = SampleLibrary::empty();
+            {
+                let mut custom = library.custom.write().expect("custom banks");
+                custom.insert(
+                    "track".to_owned(),
+                    Bank::Array(vec![motif.url("track.wav")]),
+                );
+                custom.insert("cut".to_owned(), Bank::Array(vec![motif.url("cut.wav")]));
+            }
+            let region = serde_json::json!({
+                "s": "track", "begin": 0.25, "end": 0.75, "timeStretch": 0.5
+            });
+            let cropped = serde_json::json!({ "s": "cut", "timeStretch": 0.5 });
+            let whole = serde_json::json!({ "s": "track", "timeStretch": 0.5 });
+
+            // The plain sample loads first - the voice reads its shape before
+            // it asks for a stretch - and the derived bodies follow on the
+            // next onset. Two rounds of the loader, as a score sees it.
+            let mut backend = rustel_audio::ScalarBackend::new();
+            for _round in 0..3 {
+                for value in [&region, &cropped, &whole] {
+                    let _ = rustel_voice::resolve_voice_with_samples(
+                        value, 1, 1.0, 0.0, 48_000, 1.0, &library,
+                    );
+                }
+                library.wait_until_idle(Duration::from_secs(10));
+                for (id, body) in library.take_ready() {
+                    assert!(
+                        backend.install_sample(id, Box::new(body)).is_ok(),
+                        "body {id:?} installs"
+                    );
+                }
+            }
+            assert!(library.take_failures().is_empty(), "nothing failed to load");
+
+            let mut render = |value: &serde_json::Value| -> Vec<f32> {
+                let onset = rustel_voice::resolve_voice_with_samples(
+                    value, 1, 1.0, 0.0, 48_000, 1.0, &library,
+                )
+                .unwrap_or_else(|error| panic!("{value}: {error}"));
+                let pcm =
+                    rustel_audio::render_pcm(&mut backend, 48_000, 48_000, &[onset]).expect("pcm");
+                pcm.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|frame| frame[0])
+                    .collect()
+            };
+
+            let from_region = render(&region);
+            let from_cut = render(&cropped);
+            let from_whole = render(&whole);
+            assert_eq!(
+                from_region, from_cut,
+                "the region body is not the body the cut file renders"
+            );
+            // The content says which part of the file the body holds: the
+            // region is the middle two tones, the whole file starts a tone
+            // lower.
+            assert!(
+                (pitch(&from_region, 1_000, 23_000) - 330.0).abs() < 2.0,
+                "the region's first tone is {} Hz",
+                pitch(&from_region, 1_000, 23_000)
+            );
+            assert!(
+                (pitch(&from_region, 25_000, 47_000) - 440.0).abs() < 2.0,
+                "the region's second tone is {} Hz",
+                pitch(&from_region, 25_000, 47_000)
+            );
+            assert!(
+                (pitch(&from_whole, 1_000, 23_000) - 220.0).abs() < 2.0,
+                "the whole sample starts at {} Hz",
+                pitch(&from_whole, 1_000, 23_000)
+            );
+        }
+
         #[test]
         fn only_wt_named_banks_decode_at_the_files_rate() {
             assert_eq!(DecodeRate::for_sound("wt_digital"), DecodeRate::Native);
@@ -2341,6 +2692,7 @@ pub(super) mod tests {
             Shared {
                 by_url: RwLock::new(HashMap::new()),
                 speech: Mutex::new(HashMap::new()),
+                stretched: Mutex::new(HashMap::new()),
                 score_sources: RwLock::new(HashMap::new()),
                 ready: Mutex::new(ReadySamples::default()),
                 shapes: Mutex::new(SampleShapes::default()),
