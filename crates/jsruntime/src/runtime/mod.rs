@@ -471,6 +471,9 @@ pub struct JsRuntime {
     /// evaluates but then fails its query probe restores this exact wrapper
     /// so the sounding score keeps its Sidecar and callback roots.
     pub(super) last_good_active: RefCell<Option<rquickjs::Persistent<rquickjs::Value<'static>>>>,
+    /// The score parts that play together in the active slot. See
+    /// [`JsRuntime::stage_part`].
+    parts: RefCell<parts::Parts>,
     /// The timeline offsets of the last good score, from the first
     /// evaluation after its snapshot. A score that does not go in play
     /// gives them back: see [`JsRuntime::restore_last_good_active`].
@@ -978,6 +981,7 @@ mod imports;
 mod inspection;
 mod lowering_gate;
 mod native;
+mod parts;
 mod realm;
 mod teardown;
 
@@ -985,6 +989,7 @@ pub(crate) use lowering_gate::{LoweringDependencies, LoweringGate};
 
 pub use import_surface::ImportScope;
 use import_surface::ImportSurface;
+pub use parts::PartBuild;
 pub(crate) use realm::Realm;
 
 #[cfg(test)]
