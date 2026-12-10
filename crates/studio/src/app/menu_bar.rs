@@ -304,7 +304,7 @@ impl App {
             scene_language: self.scenes.current().language(),
             in_collab_session: self.current_scene_capabilities().in_room,
             has_collab_servers: self.has_collab_servers(),
-            single_collab_platform: self.single_collab_platform_name(),
+            single_collab_server: self.single_collab_server_name(),
             collab_panel_open: self.collab_panel_visible(),
             can_add_scene: self.scenes.score_count() < super::super::scenes::MAX_SCENES,
             on_prebake: self.current_prebake().is_some(),

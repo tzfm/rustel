@@ -1,10 +1,12 @@
 //! Shared editing sessions: a scene's text, the people in it, and the
 //! evaluations they send, over a collaboration platform.
 //!
-//! Studio talks to a [`Session`] and picks a [`Platform`] by the id the
-//! settings keep. Flok is the one platform today. Another is a new module
-//! with its own `Platform` and `Session`, added to [`PLATFORMS`], and
-//! nothing else in Studio changes.
+//! Studio talks to a [`Session`] and picks a [`Platform`], the protocol, by
+//! the id the settings keep. A relay server is the one platform today. A
+//! server is data: each entry in the settings names one, such as Flok's
+//! public server. Another protocol is a new module with its own `Platform`
+//! and `Session`, added to [`PLATFORMS`], and nothing else in Studio
+//! changes.
 
 pub mod diff;
 mod relay;
@@ -49,7 +51,7 @@ impl CollabDialect {
 pub struct SceneCapabilities {
     /// The scene is attached to a live shared collaboration room.
     pub in_room: bool,
-    /// Enforce strict web-Strudel / Flok dialect compatibility.
+    /// Enforce strict compatibility with the Strudel web page.
     pub web_strudel_subset: bool,
     /// Allow rewinding / restarting from cycle 0 (`Rewind update`, `Rewind on play`).
     pub allow_eval_restart: bool,
@@ -134,10 +136,8 @@ pub enum CollabEvent {
 pub trait Platform: Sync {
     /// The settings' key for it.
     fn id(&self) -> &'static str;
-    /// The name people know it by.
+    /// The protocol's name, where a person picks one.
     fn name(&self) -> &'static str;
-    /// The public server a fresh install uses.
-    fn default_server(&self) -> &'static str;
     /// A room name nobody else is likely to have picked.
     fn new_room(&self) -> String;
     /// Whether `room`, a name or a link, names a room on `server`.
@@ -167,7 +167,6 @@ pub trait Session {
     fn peers(&self) -> &[Peer];
     /// This person's name and `#rrggbb` colour as the others see them.
     fn me(&self) -> (&str, &str);
-    fn platform(&self) -> &'static dyn Platform;
     /// The room's name.
     fn room(&self) -> &str;
     /// Where others join: a page to open, else the address to type.
@@ -180,7 +179,7 @@ pub trait Session {
 }
 
 /// Every platform Studio can join, the default first.
-pub const PLATFORMS: &[&dyn Platform] = &[&relay::Flok];
+pub const PLATFORMS: &[&dyn Platform] = &[&relay::Relay];
 
 /// The platform the settings name, or the default for a name no build has.
 pub fn platform(id: &str) -> &'static dyn Platform {

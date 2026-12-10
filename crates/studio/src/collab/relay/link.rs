@@ -1,4 +1,4 @@
-//! The network side of a Flok room: a thread for the document socket and
+//! The network side of a relay session: a thread for the document socket and
 //! one for the evaluation socket, each passing its messages to and from
 //! the interface over bounded channels. They know the framing, not the
 //! document.
@@ -27,8 +27,8 @@ const WRITE_WAIT: Duration = Duration::from_secs(1);
 /// The Yjs client's backoff: 100 ms doubling, at most 2.5 s.
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LAST_RETRY: Duration = Duration::from_millis(2500);
-/// A socket that has said nothing for this long is gone. Flok's servers
-/// ping every 30 s.
+/// A socket that has said nothing for this long is gone. A relay server
+/// pings every 30 s.
 const SILENT_LIMIT: Duration = Duration::from_secs(45);
 /// The largest message a server may send, in bytes. A whole document of a
 /// score fits many times over, and a server that sends more is cut off

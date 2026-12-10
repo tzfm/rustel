@@ -113,7 +113,8 @@ impl CollabPanel {
 
 /// Read-only snapshot rendered by [`CollabPanelView`].
 pub struct CollabPanelData<'a> {
-    pub platform: &'a str,
+    /// The name of the server entry the session joined through.
+    pub server: &'a str,
     pub status: &'a CollabStatus,
     pub link: &'a str,
     pub dialect: CollabDialect,
@@ -310,7 +311,7 @@ impl Widget for CollabPanelView<'_> {
                 theme.foreground
             })
             .add_modifier(Modifier::BOLD);
-        let header = format!(" {} · {status_text}", self.data.platform);
+        let header = format!(" {} · {status_text}", self.data.server);
         buffer.set_stringn(
             p.title.x + 1,
             p.title.y,
@@ -718,7 +719,7 @@ mod tests {
 
     fn sample_data<'a>(activity: &'a VecDeque<ActivityEntry>) -> CollabPanelData<'a> {
         CollabPanelData {
-            platform: "Flok",
+            server: "Flok",
             status: &CollabStatus::Connected,
             link: "https://flok.cc/s/rustel-jam",
             dialect: CollabDialect::Strudel,

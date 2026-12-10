@@ -1,4 +1,4 @@
-//! Shared sessions in Studio (Flok today), the Session Details panel, and
+//! Shared sessions in Studio, the Session Details panel, and
 //! per-server dialect compatibility (`strudel` vs `rustel`).
 //!
 //! A scene in a session edits the session's shared text. Its text, its
@@ -19,7 +19,9 @@ use crate::collab_panel::{
     action_at, close_at, current_hhmm, link_at, max_activity_scroll,
 };
 use crate::editor::{ByteOffset, Edit, EditOrigin, Revision, SharedStep, Transaction};
-use crate::prefs::CollabServerPref;
+use crate::prefs::{
+    CollabServerPref, DEFAULT_COLLAB_SERVER_NAME, DEFAULT_COLLAB_SERVER_URL, default_collab_server,
+};
 use crate::view::{CollabChip, PeerMark};
 
 /// Why an evaluation is being installed: one someone else sent.
@@ -55,6 +57,8 @@ pub(super) enum CollabPickIntent {
 /// A scene in a shared session.
 pub(super) struct SharedScene {
     pub(super) session: Box<dyn Session>,
+    /// The name of the server entry it joined through, as the panels show it.
+    pub(super) server: String,
     /// Which language subset this session enforces (`strudel` vs `rustel`).
     pub(super) dialect: CollabDialect,
     /// Per-session Session Details panel state (auto-opened on join).
@@ -81,7 +85,7 @@ pub(super) struct SharedScene {
 }
 
 impl SharedScene {
-    pub(super) fn new(session: Box<dyn Session>, dialect: CollabDialect) -> Self {
+    pub(super) fn new(session: Box<dyn Session>, server: &CollabServerPref) -> Self {
         let mut known_peers = HashMap::new();
         for peer in session.peers() {
             if !peer.name.trim().is_empty() {
@@ -98,7 +102,8 @@ impl SharedScene {
         let in_reconnecting = matches!(session.status(), CollabStatus::Reconnecting(_));
         Self {
             session,
-            dialect,
+            server: server.display_name().to_owned(),
+            dialect: server.dialect,
             panel: Some(CollabPanel::default()),
             pushed: None,
             heard: None,
@@ -233,7 +238,9 @@ pub(super) struct PendingCollabServerDraft {
 pub(super) fn validate_collab_server_name(raw: &str) -> Result<String, String> {
     let name = raw.trim();
     if name.is_empty() {
-        return Err("type a server name (e.g. Flok, Studio)".into());
+        return Err(format!(
+            "type a server name (e.g. {DEFAULT_COLLAB_SERVER_NAME}, Studio)"
+        ));
     }
     if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
         return Err(format!(
@@ -247,7 +254,9 @@ pub(super) fn validate_collab_server_name(raw: &str) -> Result<String, String> {
 pub(super) fn validate_collab_server_url(raw: &str) -> Result<String, String> {
     let text = raw.trim().trim_end_matches('/');
     if text.is_empty() {
-        return Err("type a server address (e.g. wss://flok.cc)".into());
+        return Err(format!(
+            "type a server address (e.g. {DEFAULT_COLLAB_SERVER_URL})"
+        ));
     }
     if text.chars().any(char::is_whitespace) {
         return Err("a server address cannot contain spaces".into());
@@ -273,7 +282,7 @@ impl App {
 
     /// When exactly one collaboration server is configured, borrow its display
     /// name for the Scene menu heading (`Collab (<name>)`).
-    pub(super) fn single_collab_platform_name(&self) -> Option<&str> {
+    pub(super) fn single_collab_server_name(&self) -> Option<&str> {
         self.prefs.single_collab_server_name()
     }
 
@@ -291,7 +300,7 @@ impl App {
             })
             .collect();
         crate::settings::CollabPage {
-            display_name: self.prefs.flok_name.clone(),
+            display_name: self.prefs.collab_name.clone(),
             servers,
         }
     }
@@ -308,7 +317,7 @@ impl App {
                 "a name is at most {MAX_NAME_CHARS} characters, on one line"
             ));
         }
-        self.prefs.flok_name = Some(name.to_owned());
+        self.prefs.collab_name = Some(name.to_owned());
         self.save_prefs_soon();
         self.status = format!("collaboration display name: {name}");
         self.dirty_frame = true;
@@ -317,7 +326,7 @@ impl App {
 
     /// Clear the saved collaboration display name.
     pub(super) fn clear_collab_display_name(&mut self) {
-        if self.prefs.flok_name.take().is_some() {
+        if self.prefs.collab_name.take().is_some() {
             self.save_prefs_soon();
             self.status = "collaboration display name cleared".into();
         } else {
@@ -408,10 +417,12 @@ impl App {
             return Err("no pending server to add".into());
         };
         let platform = crate::collab::platform(&draft.platform);
-        let name = draft.name.unwrap_or_else(|| platform.name().to_owned());
+        let name = draft
+            .name
+            .unwrap_or_else(|| DEFAULT_COLLAB_SERVER_NAME.to_owned());
         let server = draft
             .server
-            .unwrap_or_else(|| platform.default_server().to_owned());
+            .unwrap_or_else(|| DEFAULT_COLLAB_SERVER_URL.to_owned());
         self.add_collab_server_entry(&name, platform.id(), &server, dialect)
     }
 
@@ -510,11 +521,12 @@ impl App {
         }
     }
 
-    /// Restore the built-in default collaboration servers (`Flok`).
+    /// Restore the built-in default collaboration servers.
     pub(super) fn reset_collab_servers(&mut self) {
         self.prefs.reset_collab_servers();
         self.save_prefs_soon();
-        self.status = "collaboration servers reset to defaults (Flok)".into();
+        self.status =
+            format!("collaboration servers reset to defaults ({DEFAULT_COLLAB_SERVER_NAME})");
         self.dirty_frame = true;
     }
 
@@ -592,7 +604,7 @@ impl App {
             you: false,
         }));
         CollabPanelData {
-            platform: session.platform().name(),
+            server: &shared.server,
             status: session.status(),
             link: session.link(),
             dialect: shared.dialect,
@@ -634,7 +646,7 @@ impl App {
     /// Run one quick action from the Collab panel.
     fn run_collab_action(&mut self, action: CollabAction) {
         match action {
-            CollabAction::CopyLink => self.copy_flok_link(),
+            CollabAction::CopyLink => self.copy_session_link(),
             CollabAction::CopySessionName => self.copy_collab_session_name(),
             CollabAction::LeaveSession => self.request_leave_collab_session(),
         }
@@ -703,7 +715,7 @@ impl App {
         self.focus_panel(PanelKind::Collab);
         self.pointer = Some(Pointer::Panel);
         if clicked_link {
-            self.open_flok_room();
+            self.open_session_page();
         } else if let Some(action) = action {
             let id = self.scenes.current().id;
             if let Some(panel) = self
@@ -777,7 +789,7 @@ impl App {
     /// is the session panel's to list.
     pub(super) fn current_collab_header_label(&self) -> Option<String> {
         let shared = self.collab_sessions.get(&self.scenes.current().id)?;
-        let platform = shared.session.platform().name();
+        let platform = &shared.server;
         Some(match shared.session.status() {
             CollabStatus::Connecting => format!("{platform} · connecting…"),
             CollabStatus::Connected => {
@@ -828,7 +840,7 @@ impl App {
         let id = self.set_panel.as_ref()?.selected_file()?.open?;
         let shared = self.collab_sessions.get(&id)?;
         let session = &shared.session;
-        let mut summary = vec![session.platform().name().to_owned()];
+        let mut summary = vec![shared.server.clone()];
         summary.push(match session.status() {
             CollabStatus::Connecting => "connecting…".to_owned(),
             CollabStatus::Connected => "connected".to_owned(),
@@ -912,7 +924,7 @@ impl App {
             }
             [only] => {
                 self.pending_collab_server = Some(only.clone());
-                self.open_set_prompt(SetPrompt::JoinFlok);
+                self.open_set_prompt(SetPrompt::JoinCollab);
             }
             _ => self.open_set_prompt(SetPrompt::PickCollabServer(CollabPickIntent::Join)),
         }
@@ -933,7 +945,7 @@ impl App {
             CollabPickIntent::Create => self.create_collab_on_server(server),
             CollabPickIntent::Join => {
                 self.pending_collab_server = Some(server);
-                self.open_set_prompt(SetPrompt::JoinFlok);
+                self.open_set_prompt(SetPrompt::JoinCollab);
             }
         }
     }
@@ -941,25 +953,25 @@ impl App {
     fn create_collab_on_server(&mut self, server: CollabServerPref) {
         let room = crate::collab::platform(&server.platform).new_room();
         self.pending_session = Some(PendingSession::New { server, room });
-        self.open_set_prompt(SetPrompt::FlokName);
+        self.open_set_prompt(SetPrompt::CollabName);
     }
 
     /// The room is named from `--join` on the command line: allow falling back
-    /// to the default Flok server even if the saved server list is empty.
-    pub(super) fn ask_flok_name_from_cli(&mut self, raw: &str) -> Result<(), String> {
+    /// to the default server even if the saved server list is empty.
+    pub(super) fn ask_collab_name_from_cli(&mut self, raw: &str) -> Result<(), String> {
         let server = self
             .prefs
             .collab_servers()
             .into_iter()
             .next()
-            .unwrap_or_else(|| StudioPrefs::default_collab_servers().remove(0));
+            .unwrap_or_else(default_collab_server);
         self.pending_collab_server = Some(server);
-        self.ask_flok_name(raw)
+        self.ask_collab_name(raw)
     }
 
     /// The room is named: ask who is joining. The name asked last time is
     /// offered, and Enter takes it.
-    pub(super) fn ask_flok_name(&mut self, raw: &str) -> Result<(), String> {
+    pub(super) fn ask_collab_name(&mut self, raw: &str) -> Result<(), String> {
         let raw = raw.trim();
         if raw.is_empty() {
             return Err("type a session name or link".into());
@@ -983,12 +995,12 @@ impl App {
             room: raw.to_owned(),
         });
         self.pending_collab_server = None;
-        self.open_set_prompt(SetPrompt::FlokName);
+        self.open_set_prompt(SetPrompt::CollabName);
         Ok(())
     }
 
     /// The name is confirmed: remember it for next time and join.
-    pub(super) fn join_flok_as(&mut self, name: &str) -> Result<(), String> {
+    pub(super) fn join_collab_as(&mut self, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("type the name the others see on your caret".into());
@@ -1008,12 +1020,12 @@ impl App {
         };
         self.join_collab(&server, &room, name.to_owned())?;
         self.pending_session = None;
-        if self.prefs.flok_name.as_deref() != Some(name) {
-            self.prefs.flok_name = Some(name.to_owned());
+        if self.prefs.collab_name.as_deref() != Some(name) {
+            self.prefs.collab_name = Some(name.to_owned());
             self.save_prefs_soon();
         }
         if new {
-            self.copy_flok_link();
+            self.copy_session_link();
         }
         Ok(())
     }
@@ -1060,37 +1072,36 @@ impl App {
         }
         let scene_id = self.scenes.current().id;
         let link = session.link().to_owned();
-        let dialect = server.dialect;
-        self.attach_collab_session(scene_id, session, dialect);
+        self.attach_collab_session(scene_id, session, server);
         self.log.push(
             LogLevel::Info,
             "session",
-            format!("joining {} {link}", platform.name()),
+            format!("joining {} {link}", server.display_name()),
         );
         self.status = format!("joining {link}");
         self.dirty_frame = true;
         Ok(())
     }
 
-    /// Attach a `Session` to `scene_id`, apply its dialect subset, and
-    /// automatically open the Session Details panel.
+    /// Attach a `Session` on `server` to `scene_id`, apply the server's
+    /// dialect subset, and automatically open the Session Details panel.
     pub(super) fn attach_collab_session(
         &mut self,
         scene_id: SceneId,
         session: Box<dyn Session>,
-        dialect: CollabDialect,
+        server: &CollabServerPref,
     ) {
         if let Some(scene) = self.scenes.get_mut(scene_id) {
             scene.editor.share_history(true);
         }
-        let mut shared = SharedScene::new(session, dialect);
-        let platform = shared.session.platform().name();
+        let mut shared = SharedScene::new(session, server);
         if *shared.session.status() == CollabStatus::Connected {
+            let text = format!("connected to {}", shared.server);
             shared.push_activity(ActivityEntry {
                 stamp: current_hhmm(),
                 icon: "●",
                 colour: None,
-                text: format!("connected to {platform}"),
+                text,
             });
         }
         self.collab_sessions.insert(scene_id, shared);
@@ -1120,7 +1131,7 @@ impl App {
         let platform = self
             .collab_sessions
             .get(&id)
-            .map_or("shared", |shared| shared.session.platform().name());
+            .map_or_else(|| "shared".to_owned(), |shared| shared.server.clone());
         self.detach_collab_scene(id);
         if let Some(scene) = self.scenes.get_mut(id) {
             scene.editor.share_history(false);
@@ -1146,7 +1157,7 @@ impl App {
         let platform = self
             .collab_sessions
             .get(&id)
-            .map_or("the", |shared| shared.session.platform().name());
+            .map_or("the", |shared| shared.server.as_str());
         self.status = format!(
             "{} again closes this tab and leaves the {platform} session · the others keep playing",
             self.keybinds.hint(BindAction::CloseScene)
@@ -1157,7 +1168,7 @@ impl App {
 
     /// Open the active scene's session on the web, to watch it or share it.
     /// Without a desktop the link goes to the clipboard.
-    pub(super) fn open_flok_room(&mut self) {
+    pub(super) fn open_session_page(&mut self) {
         match self.current_session_link() {
             Some(link) if link.starts_with("http") => {
                 self.reveal_target(RevealTarget::Url(link));
@@ -1171,7 +1182,7 @@ impl App {
     }
 
     /// Put the active scene's session link on the clipboard, to send it.
-    pub(super) fn copy_flok_link(&mut self) {
+    pub(super) fn copy_session_link(&mut self) {
         let Some(link) = self.current_session_link() else {
             self.say_not_in_session();
             return;
@@ -1315,10 +1326,8 @@ impl App {
 
     fn take_collab_event(&mut self, id: SceneId, event: CollabEvent) {
         let (link, platform) = match self.collab_sessions.get(&id) {
-            Some(shared) => (
-                shared.session.link().to_owned(),
-                shared.session.platform().name(),
-            ),
+            // Owned: the event below changes the scene that holds them.
+            Some(shared) => (shared.session.link().to_owned(), shared.server.clone()),
             None => return,
         };
         match event {
@@ -1728,9 +1737,6 @@ mod tests {
         fn me(&self) -> (&str, &str) {
             ("sam", "#30bced")
         }
-        fn platform(&self) -> &'static dyn crate::collab::Platform {
-            crate::collab::platform("flok")
-        }
         fn room(&self) -> &str {
             "jam"
         }
@@ -1767,7 +1773,10 @@ mod tests {
                 script: script.clone(),
                 published_evals: published_evals.clone(),
             }),
-            dialect,
+            &crate::prefs::CollabServerPref {
+                dialect,
+                ..crate::prefs::default_collab_server()
+            },
         );
         (left, script, published_evals)
     }
@@ -1853,7 +1862,7 @@ mod tests {
             &app.pending_session,
             Some(super::PendingSession::New { room, .. }) if room.starts_with("rustel-")
         ));
-        assert!(matches!(app.set_prompt, Some((SetPrompt::FlokName, _))));
+        assert!(matches!(app.set_prompt, Some((SetPrompt::CollabName, _))));
     }
 
     #[test]
@@ -2105,7 +2114,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_collab_menu_has_clean_heading_items_and_zero_flok_or_web_compat_strings() {
+    fn scene_collab_menu_has_clean_heading_items_and_no_server_or_web_compat_strings() {
         use crate::menu::{MenuAction, MenuItemKind};
         let dir = tempfile::tempdir().expect("temp dir");
         let mut app = app_over(dir.path());
@@ -2124,7 +2133,7 @@ mod tests {
         };
 
         // 1. Default (1 server configured, not in session):
-        // heading dynamically reflects the single configured platform (`Collab (Flok)`),
+        // heading dynamically reflects the single configured server (`Collab (Flok)`),
         // while individual action rows stay platform-agnostic and Web-Strudel compat is gone.
         let menu = scene_menu(&app);
         for item in &menu.items {
@@ -2173,7 +2182,7 @@ mod tests {
         // 2. When 2+ servers are configured: heading reverts to plain `Collab`.
         app.add_collab_server_entry(
             "Studio Jam",
-            "flok",
+            "relay",
             "wss://jam.example.org",
             crate::collab::CollabDialect::Strudel,
         )
@@ -2501,7 +2510,7 @@ mod tests {
         let defaults = app.prefs.collab_servers();
         assert_eq!(defaults.len(), 1);
         assert_eq!(defaults[0].display_name(), "Flok");
-        assert_eq!(defaults[0].platform, "flok");
+        assert_eq!(defaults[0].platform, "relay");
         assert_eq!(defaults[0].server, "wss://flok.cc");
         assert_eq!(defaults[0].dialect, crate::collab::CollabDialect::Strudel);
 

@@ -1,18 +1,18 @@
-//! One Studio scene joined to one Flok pane: the room on this thread, the
-//! link on its own, and the queue between them.
+//! One Studio scene joined to one pane of a relay session: the room on
+//! this thread, the link on its own, and the queue between them.
 
 use std::collections::VecDeque;
 use std::time::Instant;
 
 use super::link::{Down, Link, Up};
 use super::room::{EvalMessage, PaneWish, Room, shown_name};
-use super::target::FlokTarget;
+use super::target::{RelayTarget, eval_topic};
 use crate::collab::{ByteEdit, CollabEvent, CollabStatus, Peer};
 
 const WAITING: usize = 1024;
 
 pub struct CollabSession {
-    pub target: FlokTarget,
+    pub target: RelayTarget,
     pub status: CollabStatus,
     room: Room,
     link: Link,
@@ -25,8 +25,8 @@ pub struct CollabSession {
 
 impl CollabSession {
     /// Join `target` as `name`.
-    pub fn connect(target: FlokTarget, name: String) -> std::io::Result<Self> {
-        let eval_topic = format!("session:{}:target:{}:eval", target.room, target.target);
+    pub fn connect(target: RelayTarget, name: String) -> std::io::Result<Self> {
+        let eval_topic = eval_topic(&target.room, &target.target);
         let link = Link::start(
             target.ws_url.clone(),
             target.pubsub_url.clone(),
@@ -152,7 +152,8 @@ impl CollabSession {
         Some(edits)
     }
 
-    /// Ask everyone in the room to play `body`, as Flok's own Ctrl+Enter does.
+    /// Ask everyone in the room to play `body`, as the web client's Ctrl+Enter
+    /// does.
     pub fn publish_evaluation(&mut self, body: &str) {
         let Some(message) = self.room.evaluation(body) else {
             return;

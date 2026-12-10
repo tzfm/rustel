@@ -1,4 +1,4 @@
-//! One Flok pane as Studio sees it: the shared document, the people in it,
+//! One relay pane as Studio sees it: the shared document, the people in it,
 //! and the evaluations they send.
 //!
 //! The room lives on the interface thread beside the editor, so the editor
@@ -22,8 +22,8 @@ use yrs::{
     ReadTxn, StickyIndex, Text, TextRef, Transact, UndoManager,
 };
 
-/// Flok's palette: each person's caret colour, and the light one their
-/// selection takes.
+/// The Flok web client's palette: each person's caret colour, and the light
+/// one their selection takes.
 pub const PALETTE: [&str; 8] = [
     "#30bced", "#6eeb83", "#ffbc42", "#ecd444", "#ee6352", "#9ac2c9", "#8acb88", "#1be7ff",
 ];
@@ -36,7 +36,8 @@ const LOCAL: &str = "rustel";
 /// heard from for 30 s.
 const RENEW_EVERY: Duration = Duration::from_secs(15);
 
-/// Typing within this many milliseconds undoes as one step, as in Flok.
+/// Typing within this many milliseconds undoes as one step, as in the web
+/// client.
 const UNDO_CAPTURE_MS: u64 = 500;
 
 /// An evaluation someone sent, or this Studio sends, for one pane.
@@ -328,7 +329,7 @@ impl Room {
 
     /// Renew this Studio's presence before the browsers forget it.
     ///
-    /// Flok's server passes presence on only when it changes, so the
+    /// A relay server passes presence on only when it changes, so the
     /// renewal carries a count that does. People who go quiet are not
     /// timed out here for the same reason: their renewals never arrive,
     /// and the server says when they leave.
@@ -350,7 +351,8 @@ impl Room {
         Some(Message::Awareness(update).encode_v1())
     }
 
-    /// The evaluation message for text this Studio plays, in Flok's shape.
+    /// The evaluation message for text this Studio plays, in the web
+    /// client's shape.
     pub fn evaluation(&self, body: &str) -> Option<EvalMessage> {
         let id = self.pane_id()?;
         Some(EvalMessage {
@@ -570,7 +572,7 @@ impl Room {
 }
 
 /// A position as the web editor writes it: `type`, `tname`, `item` and
-/// `assoc`, with `null` for the ones that do not apply. Flok's caret code
+/// `assoc`, with `null` for the ones that do not apply. The web client's caret code
 /// tests `item !== null`, so a missing key reads as present and throws,
 /// which turns off every caret on the page.
 fn web_position(sticky: &StickyIndex, pane: &str) -> serde_json::Value {
@@ -644,7 +646,7 @@ fn is_format(character: char) -> bool {
     )
 }
 
-/// Flok numbers panes `"1".."N"`; any other id sorts after them by name.
+/// The web client numbers panes `"1".."N"`; any other id sorts after them by name.
 fn pane_order(a: &str, b: &str) -> std::cmp::Ordering {
     match (a.parse::<u32>(), b.parse::<u32>()) {
         (Ok(a), Ok(b)) => a.cmp(&b),
@@ -880,7 +882,7 @@ mod tests {
         let _ = ben.room.tick(later);
         assert_eq!(ben.room.peers().len(), 1);
 
-        // Flok's server passes on only presence that changed.
+        // A relay server passes on only presence that changed.
         let before = ana.room.awareness.local_state_raw();
         let renewal = ana.room.tick(later).expect("a renewal");
         assert_ne!(ana.room.awareness.local_state_raw(), before);

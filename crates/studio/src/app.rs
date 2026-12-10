@@ -2243,7 +2243,7 @@ impl App {
         app.restore_set_levels();
         app.rebuild_slider_spans();
         if let Some(room) = app.options.room.clone()
-            && let Err(reason) = app.ask_flok_name_from_cli(&room)
+            && let Err(reason) = app.ask_collab_name_from_cli(&room)
         {
             app.set_error(ErrorOwner::Interface, reason);
         }

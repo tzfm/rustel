@@ -959,17 +959,17 @@ impl App {
                 picker.offer(&self.scenes.name());
                 picker
             }
-            SetPrompt::JoinFlok => {
+            SetPrompt::JoinCollab => {
                 let mut picker =
                     FilePicker::literal("join a shared session (its name or link)", "joins it");
                 picker.label = "session";
                 picker
             }
-            SetPrompt::FlokName => {
+            SetPrompt::CollabName => {
                 let mut picker =
                     FilePicker::literal("your name in the session", "joins the session");
                 picker.label = "name";
-                if let Some(name) = self.prefs.flok_name.as_deref() {
+                if let Some(name) = self.prefs.collab_name.as_deref() {
                     picker.offer(name);
                 }
                 picker
@@ -984,7 +984,7 @@ impl App {
             SetPrompt::CollabDisplayName => {
                 let mut picker = FilePicker::literal("display name", "saves your name");
                 picker.label = "name";
-                if let Some(name) = self.prefs.flok_name.as_deref() {
+                if let Some(name) = self.prefs.collab_name.as_deref() {
                     picker.offer(name);
                 }
                 picker
@@ -994,7 +994,7 @@ impl App {
                     .iter()
                     .map(|platform| Candidate {
                         label: platform.name().to_owned(),
-                        detail: platform.default_server().to_owned(),
+                        detail: String::new(),
                         path: PathBuf::from(platform.id()),
                     })
                     .collect();
@@ -1009,16 +1009,13 @@ impl App {
                 picker
             }
             SetPrompt::AddCollabServerName => {
-                let platform = crate::collab::platform(
-                    self.pending_collab_draft
-                        .as_ref()
-                        .map(|draft| draft.platform.as_str())
-                        .unwrap_or_default(),
-                );
                 let mut picker = FilePicker::literal("add collaboration server: name", "next");
                 picker.label = "name";
-                if !self.prefs.collab_server_name_taken(platform.name(), None) {
-                    picker.offer(platform.name());
+                if !self
+                    .prefs
+                    .collab_server_name_taken(crate::prefs::DEFAULT_COLLAB_SERVER_NAME, None)
+                {
+                    picker.offer(crate::prefs::DEFAULT_COLLAB_SERVER_NAME);
                 }
                 picker
             }
@@ -1033,10 +1030,10 @@ impl App {
                 picker.label = "server";
                 if !self.prefs.collab_server_url_taken(
                     platform.id(),
-                    platform.default_server(),
+                    crate::prefs::DEFAULT_COLLAB_SERVER_URL,
                     None,
                 ) {
-                    picker.offer(platform.default_server());
+                    picker.offer(crate::prefs::DEFAULT_COLLAB_SERVER_URL);
                 }
                 picker
             }
@@ -1109,7 +1106,11 @@ impl App {
             SetPrompt::ConfirmResetCollabServers => {
                 let candidates = vec![Candidate {
                     label: "Reset defaults".into(),
-                    detail: "restore default Flok server".into(),
+                    detail: format!(
+                        "restore {} · {}",
+                        crate::prefs::DEFAULT_COLLAB_SERVER_NAME,
+                        crate::prefs::DEFAULT_COLLAB_SERVER_URL
+                    ),
                     path: PathBuf::from("reset"),
                 }];
                 FilePicker::confirm(
@@ -1161,7 +1162,7 @@ impl App {
                     .map(|shared| {
                         format!(
                             "disconnect from {} ({}) · others keep playing",
-                            shared.session.platform().name(),
+                            shared.server,
                             shared.session.room()
                         )
                     })
@@ -1278,11 +1279,11 @@ impl App {
             SetPrompt::RenameSet => {
                 "rename the set - type the new name and press Enter · Esc back".into()
             }
-            SetPrompt::JoinFlok => {
+            SetPrompt::JoinCollab => {
                 "join a shared session - type its name or the link someone sent · Enter goes on · Esc back"
                     .into()
             }
-            SetPrompt::FlokName => {
+            SetPrompt::CollabName => {
                 "your name in the session - others see it beside your caret · Enter joins · Esc back"
                     .into()
             }
@@ -1386,8 +1387,8 @@ impl App {
                 self.renaming_sample = None;
                 if matches!(
                     prompt,
-                    SetPrompt::JoinFlok
-                        | SetPrompt::FlokName
+                    SetPrompt::JoinCollab
+                        | SetPrompt::CollabName
                         | SetPrompt::PickCollabServer(_)
                         | SetPrompt::PickCollabPlatform
                         | SetPrompt::AddCollabServerName
@@ -1396,7 +1397,7 @@ impl App {
                 ) {
                     self.pending_collab_server = None;
                     self.pending_collab_draft = None;
-                    if prompt == SetPrompt::FlokName {
+                    if prompt == SetPrompt::CollabName {
                         self.pending_session = None;
                     }
                 }
@@ -1433,18 +1434,18 @@ impl App {
                     let name = path.to_string_lossy().trim().to_owned();
                     self.rename_set(&name);
                 }
-                SetPrompt::JoinFlok => {
+                SetPrompt::JoinCollab => {
                     let spec = path.to_string_lossy().trim().to_owned();
                     // On success the name prompt takes this one's place.
-                    if let Err(reason) = self.ask_flok_name(&spec)
+                    if let Err(reason) = self.ask_collab_name(&spec)
                         && let Some((_, picker)) = self.set_prompt.as_mut()
                     {
                         picker.error = Some(reason);
                     }
                 }
-                SetPrompt::FlokName => {
+                SetPrompt::CollabName => {
                     let name = path.to_string_lossy().into_owned();
-                    match self.join_flok_as(&name) {
+                    match self.join_collab_as(&name) {
                         Ok(()) => self.close_set_prompt(),
                         Err(reason) => {
                             if let Some((_, picker)) = self.set_prompt.as_mut() {
@@ -2602,10 +2603,10 @@ pub(super) enum SetPrompt {
     /// open: the same landing a dropped `.mid` file gets.
     ImportMidi,
     RenameSet,
-    /// A Flok (`flok.cc`) room name or URL to join as a live collaborative tab.
-    JoinFlok,
+    /// A session name or link to join as a live collaborative tab.
+    JoinCollab,
     /// The name to join that room as: the last one is offered.
-    FlokName,
+    CollabName,
     SetsFolder,
     RecordingsFolder,
     /// Display name for shared sessions, for Settings > Collaboration.

@@ -1,5 +1,7 @@
-//! Flok, the shared live-coding editor (flok.cc, or a Flok server of your
-//! own): its document, presence and evaluation channels.
+//! A relay server: it shares a session's text and people as a Yjs document
+//! over WebSocket, and passes evaluations between clients on a pubsub
+//! channel. It runs no code. Flok servers are relays, and a rustel server
+//! can be one.
 
 mod client;
 mod link;
@@ -8,21 +10,17 @@ mod target;
 
 use super::{ByteEdit, CollabEvent, CollabStatus, Peer, Platform, Session};
 use client::CollabSession;
-use target::parse_flok_target;
+use target::parse_target;
 
-pub struct Flok;
+pub struct Relay;
 
-impl Platform for Flok {
+impl Platform for Relay {
     fn id(&self) -> &'static str {
-        "flok"
+        "relay"
     }
 
     fn name(&self) -> &'static str {
-        "Flok"
-    }
-
-    fn default_server(&self) -> &'static str {
-        "wss://flok.cc"
+        "relay"
     }
 
     fn new_room(&self) -> String {
@@ -30,15 +28,15 @@ impl Platform for Flok {
     }
 
     fn check(&self, server: &str, room: &str) -> Result<(), String> {
-        parse_flok_target(server, room)
+        parse_target(server, room)
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
 
     fn join(&self, server: &str, room: &str, name: String) -> Result<Box<dyn Session>, String> {
-        let target = parse_flok_target(server, room).map_err(|error| error.to_string())?;
+        let target = parse_target(server, room).map_err(|error| error.to_string())?;
         let session = CollabSession::connect(target, name)
-            .map_err(|error| format!("could not start the Flok connection: {error}"))?;
+            .map_err(|error| format!("could not reach the server: {error}"))?;
         Ok(Box::new(session))
     }
 }
@@ -87,10 +85,6 @@ impl Session for CollabSession {
     fn me(&self) -> (&str, &str) {
         let room = self.state();
         (room.name(), room.colour())
-    }
-
-    fn platform(&self) -> &'static dyn Platform {
-        &Flok
     }
 
     fn room(&self) -> &str {

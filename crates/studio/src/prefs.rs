@@ -342,7 +342,7 @@ pub struct StudioPrefs {
     pub recent_sets: Vec<String>,
     /// The name last confirmed for a shared room, offered the next time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flok_name: Option<String>,
+    pub collab_name: Option<String>,
     /// Legacy single-platform choice kept for reading older `studio.json` files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collab_platform: Option<String>,
@@ -350,7 +350,7 @@ pub struct StudioPrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collab_server: Option<String>,
     /// Configured collaboration servers (0 to many). `None` means not yet
-    /// customised and resolves to the built-in default (`Flok` with `strudel`);
+    /// customised and resolves to [`default_collab_server`];
     /// `Some(vec![])` means the user explicitly removed every server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collab_servers: Option<Vec<CollabServerPref>>,
@@ -560,14 +560,31 @@ pub struct SampleSourcePref {
     pub enabled: bool,
 }
 
+/// The name of the server a fresh install offers: Flok's public relay, with
+/// the subset that the Strudel web page plays.
+pub const DEFAULT_COLLAB_SERVER_NAME: &str = "Flok";
+
+/// The address of the server a fresh install offers.
+pub const DEFAULT_COLLAB_SERVER_URL: &str = "wss://flok.cc";
+
+/// The server a fresh install offers, as a settings entry.
+pub fn default_collab_server() -> CollabServerPref {
+    CollabServerPref {
+        name: DEFAULT_COLLAB_SERVER_NAME.to_owned(),
+        platform: super::collab::PLATFORMS[0].id().to_owned(),
+        server: DEFAULT_COLLAB_SERVER_URL.to_owned(),
+        dialect: super::collab::CollabDialect::Strudel,
+    }
+}
+
 /// One configured collaboration server, as `studio.json` keeps it.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct CollabServerPref {
     /// User-visible server label (e.g. `"Flok"`, `"Studio Jam"`).
-    /// Falls back to the platform's built-in name when blank.
+    /// Falls back to the server address when blank.
     #[serde(default)]
     pub name: String,
-    /// Platform id from [`crate::collab::PLATFORMS`], e.g. `"flok"`.
+    /// Platform id from [`crate::collab::PLATFORMS`], e.g. `"relay"`.
     pub platform: String,
     /// Server address, e.g. `"wss://flok.cc"`.
     pub server: String,
@@ -581,7 +598,7 @@ impl CollabServerPref {
     pub fn display_name(&self) -> &str {
         let trimmed = self.name.trim();
         if trimmed.is_empty() {
-            super::collab::platform(&self.platform).name()
+            self.server.trim()
         } else {
             trimmed
         }
@@ -864,38 +881,24 @@ impl StudioPrefs {
         self.editor_opacity = None;
     }
 
-    /// Built-in default collaboration server list: Flok with the Strudel subset.
+    /// Built-in default collaboration server list: [`default_collab_server`].
     pub fn default_collab_servers() -> Vec<CollabServerPref> {
-        let default = super::collab::PLATFORMS[0];
-        vec![CollabServerPref {
-            name: default.name().to_owned(),
-            platform: default.id().to_owned(),
-            server: default.default_server().to_owned(),
-            dialect: super::collab::CollabDialect::Strudel,
-        }]
+        vec![default_collab_server()]
     }
 
     /// Configured collaboration servers: the saved list when customised
     /// (including an explicitly emptied 0-entry list), else a legacy
-    /// single-server migration, else the built-in default (`Flok`).
+    /// single-server migration, else [`default_collab_server`].
     pub fn collab_servers(&self) -> Vec<CollabServerPref> {
         if let Some(servers) = &self.collab_servers {
             return servers.clone();
         }
         if self.collab_platform.is_some() || self.collab_server.is_some() {
             let platform = super::collab::platform(self.collab_platform.as_deref().unwrap_or(""));
-            let server = self
-                .collab_server
-                .as_deref()
-                .map(str::trim)
-                .filter(|server| !server.is_empty())
-                .unwrap_or_else(|| platform.default_server())
-                .to_owned();
             return vec![CollabServerPref {
-                name: platform.name().to_owned(),
                 platform: platform.id().to_owned(),
-                server,
-                dialect: super::collab::CollabDialect::Strudel,
+                server: self.legacy_collab_server().to_owned(),
+                ..default_collab_server()
             }];
         }
         Self::default_collab_servers()
@@ -910,11 +913,16 @@ impl StudioPrefs {
                 _ => None,
             };
         }
-        if self.collab_platform.is_some() || self.collab_server.is_some() {
-            let platform = super::collab::platform(self.collab_platform.as_deref().unwrap_or(""));
-            return Some(platform.name());
-        }
-        Some(super::collab::PLATFORMS[0].name())
+        Some(DEFAULT_COLLAB_SERVER_NAME)
+    }
+
+    /// The server of the legacy single-server choice, else the default's.
+    fn legacy_collab_server(&self) -> &str {
+        self.collab_server
+            .as_deref()
+            .map(str::trim)
+            .filter(|server| !server.is_empty())
+            .unwrap_or(DEFAULT_COLLAB_SERVER_URL)
     }
 
     /// Whether another server entry already uses `name` (case-insensitive).
@@ -1001,7 +1009,7 @@ impl StudioPrefs {
         (index < servers.len()).then(|| servers.remove(index))
     }
 
-    /// Restore the built-in default collaboration servers (`Flok`).
+    /// Restore the built-in default collaboration servers.
     pub fn reset_collab_servers(&mut self) {
         self.collab_servers = None;
         self.collab_platform = None;

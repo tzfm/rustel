@@ -1,31 +1,49 @@
-//! Flok room links and names, and where they lead on the server.
+//! Session links and names, and where they lead on a relay server.
+//!
+//! The paths, the target name and the evaluation topic follow the Flok web
+//! client, so a person on its page and a person in Studio share one session.
 
 use std::fmt;
 
 use url::Url;
 
-/// Default Flok pane target bound by Studio.
-pub const DEFAULT_FLOK_TARGET: &str = "strudel";
+/// The target a pane plays with: the name the web client gives Strudel.
+pub const TARGET: &str = "strudel";
 
-/// Parsed connection details for a Flok collaborative session.
+/// The path segment of a session's shared document on the server.
+const DOC_PATH: &str = "doc";
+
+/// The path segment of a session's page in the browser.
+const PAGE_PATH: &str = "s";
+
+/// The path of the server's evaluation channel.
+const PUBSUB_PATH: &str = "pubsub";
+
+/// The channel topic that carries the evaluations of `target` panes in
+/// `room`.
+pub fn eval_topic(room: &str, target: &str) -> String {
+    format!("session:{room}:target:{target}:eval")
+}
+
+/// Where one session lives on a relay server.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FlokTarget {
+pub struct RelayTarget {
     /// Full WebSocket URL including the `y-websocket` room path
     /// (e.g. `wss://flok.cc/doc/my-jam`).
     pub ws_url: String,
-    /// Flok's evaluation channel (`wss://flok.cc/pubsub`); `None` for a
-    /// bare `y-websocket` server, which has no such channel.
+    /// The server's evaluation channel (`wss://flok.cc/pubsub`); `None` for
+    /// a bare `y-websocket` server, which has no such channel.
     pub pubsub_url: Option<String>,
-    /// The room's page in the browser (`https://flok.cc/s/<room>`); `None`
-    /// for a bare `y-websocket` server, which has no page.
+    /// The session's page in the browser (`https://flok.cc/s/<room>`);
+    /// `None` for a bare `y-websocket` server, which has no page.
     pub web_url: Option<String>,
     /// Room / session identifier (e.g. `my-jam`).
     pub room: String,
-    /// Optional explicit Flok pane document ID (e.g. `"1"` or `"2"`).
-    /// When `None`, the client selects an existing `"strudel"` pane or
+    /// Optional explicit pane document ID (e.g. `"1"` or `"2"`).
+    /// When `None`, the client selects an existing [`TARGET`] pane or
     /// creates one once synced.
     pub doc_id: Option<String>,
-    /// Target language name in Flok's `targets` map (defaults to `"strudel"`).
+    /// Target language name in the document's `targets` map, [`TARGET`].
     pub target: String,
 }
 
@@ -41,32 +59,31 @@ pub enum ParseTargetError {
 impl fmt::Display for ParseTargetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => write!(f, "enter a Flok session name or link"),
+            Self::Empty => write!(f, "enter a session name or link"),
             Self::InvalidRoom(room) => write!(
                 f,
-                "invalid Flok session name '{room}' (use letters, digits, '-' or '_')"
+                "invalid session name '{room}' (use letters, digits, '-' or '_')"
             ),
-            Self::InvalidUrl(err) => write!(f, "invalid Flok URL: {err}"),
+            Self::InvalidUrl(err) => write!(f, "invalid session link: {err}"),
             Self::UnsupportedScheme(scheme) => {
                 write!(
                     f,
                     "unsupported URL scheme '{scheme}' (use https, http, wss, or ws)"
                 )
             }
-            Self::MissingRoom => write!(
-                f,
-                "Flok link is missing a session name (expected /s/<name>)"
-            ),
+            Self::MissingRoom => {
+                write!(f, "the link is missing a session name (expected /s/<name>)")
+            }
         }
     }
 }
 
 impl std::error::Error for ParseTargetError {}
 
-/// Parse a Flok room name, browser session URL (`https://flok.cc/s/<room>`),
+/// Parse a session name, browser session URL (`https://flok.cc/s/<room>`),
 /// or direct `y-websocket` endpoint (`wss://host/doc/<room>` or `ws://...`).
-/// A bare room name is a room on `server`, such as `https://flok.cc`.
-pub fn parse_flok_target(server: &str, raw: &str) -> Result<FlokTarget, ParseTargetError> {
+/// A bare session name is a session on `server`, such as `https://flok.cc`.
+pub fn parse_target(server: &str, raw: &str) -> Result<RelayTarget, ParseTargetError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ParseTargetError::Empty);
@@ -93,12 +110,12 @@ pub fn parse_flok_target(server: &str, raw: &str) -> Result<FlokTarget, ParseTar
     let room = trimmed.split_once('#').map_or(trimmed, |(room, _)| room);
     validate_room_name(room)?;
     parse_url_target(&format!(
-        "{}/s/{trimmed}",
+        "{}/{PAGE_PATH}/{trimmed}",
         server.trim().trim_end_matches('/')
     ))
 }
 
-fn parse_url_target(raw: &str) -> Result<FlokTarget, ParseTargetError> {
+fn parse_url_target(raw: &str) -> Result<RelayTarget, ParseTargetError> {
     let parsed = Url::parse(raw).map_err(|err| ParseTargetError::InvalidUrl(err.to_string()))?;
     let ws_scheme = match parsed.scheme() {
         "https" | "wss" => "wss",
@@ -118,30 +135,26 @@ fn parse_url_target(raw: &str) -> Result<FlokTarget, ParseTargetError> {
         .map(|s| s.filter(|seg| !seg.is_empty()).collect())
         .unwrap_or_default();
 
-    let (ws_path, room, flok) = match segments.as_slice() {
-        // Incomplete Flok paths without a room segment
-        ["s"] | ["doc"] => return Err(ParseTargetError::MissingRoom),
-        // Browser URL: https://flok.cc/s/<room>
-        ["s", room] | ["s", room, ..] => {
-            validate_room_name(room)?;
-            (format!("/doc/{room}"), (*room).to_owned(), true)
-        }
-        // Direct Flok y-websocket URL: wss://flok.cc/doc/<room>
-        ["doc", room] | ["doc", room, ..] => {
-            validate_room_name(room)?;
-            (format!("/doc/{room}"), (*room).to_owned(), true)
-        }
+    // `relay` is a server with an evaluation channel and a page, unlike a
+    // bare `y-websocket` server.
+    let (room, relay) = match segments.as_slice() {
+        // Incomplete paths without a room segment
+        [PAGE_PATH] | [DOC_PATH] => return Err(ParseTargetError::MissingRoom),
+        // Browser URL: https://flok.cc/s/<room>, or the document URL:
+        // wss://flok.cc/doc/<room>
+        [PAGE_PATH | DOC_PATH, room, ..] => (*room, true),
         // Generic y-websocket URL: ws://host:1234/<room>
-        [room] if matches!(parsed.scheme(), "ws" | "wss") => {
-            validate_room_name(room)?;
-            (format!("/{room}"), (*room).to_owned(), false)
-        }
+        [room] if matches!(parsed.scheme(), "ws" | "wss") => (*room, false),
         // Bare host with room path under http(s), e.g. https://flok.cc/<room>
-        [room] => {
-            validate_room_name(room)?;
-            (format!("/doc/{room}"), (*room).to_owned(), true)
-        }
+        [room] => (*room, true),
         _ => return Err(ParseTargetError::MissingRoom),
+    };
+    validate_room_name(room)?;
+    let room = room.to_owned();
+    let ws_path = if relay {
+        format!("/{DOC_PATH}/{room}")
+    } else {
+        format!("/{room}")
     };
 
     let doc_id = parsed
@@ -151,16 +164,16 @@ fn parse_url_target(raw: &str) -> Result<FlokTarget, ParseTargetError> {
         .or_else(|| parsed.fragment().and_then(extract_doc_id_from_kv))
         .filter(|id| !id.is_empty());
 
-    Ok(FlokTarget {
+    Ok(RelayTarget {
         ws_url: format!("{ws_scheme}://{host_port}{ws_path}"),
-        pubsub_url: flok.then(|| format!("{ws_scheme}://{host_port}/pubsub")),
-        web_url: flok.then(|| {
+        pubsub_url: relay.then(|| format!("{ws_scheme}://{host_port}/{PUBSUB_PATH}")),
+        web_url: relay.then(|| {
             let scheme = if ws_scheme == "wss" { "https" } else { "http" };
-            format!("{scheme}://{host_port}/s/{room}")
+            format!("{scheme}://{host_port}/{PAGE_PATH}/{room}")
         }),
         room,
         doc_id,
-        target: DEFAULT_FLOK_TARGET.to_owned(),
+        target: TARGET.to_owned(),
     })
 }
 
@@ -193,9 +206,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_standard_flok_https_url() {
-        let target = parse_flok_target("https://flok.cc", "https://flok.cc/s/my-jam")
-            .expect("valid flok URL");
+    fn parses_a_session_page_url() {
+        let target =
+            parse_target("https://flok.cc", "https://flok.cc/s/my-jam").expect("valid session URL");
         assert_eq!(target.ws_url, "wss://flok.cc/doc/my-jam");
         assert_eq!(target.room, "my-jam");
         assert_eq!(target.doc_id, None);
@@ -203,23 +216,21 @@ mod tests {
     }
 
     #[test]
-    fn parses_bare_room_name_to_flok_cc() {
-        let target =
-            parse_flok_target("https://flok.cc", "late_night-01").expect("valid bare room");
+    fn parses_a_bare_session_name_on_the_server() {
+        let target = parse_target("https://flok.cc", "late_night-01").expect("valid bare room");
         assert_eq!(target.ws_url, "wss://flok.cc/doc/late_night-01");
         assert_eq!(target.room, "late_night-01");
     }
 
     #[test]
     fn parses_custom_ws_server_and_explicit_doc_id() {
-        let target =
-            parse_flok_target("https://flok.cc", "ws://127.0.0.1:3000/doc/local-jam?doc=2")
-                .expect("valid ws URL");
+        let target = parse_target("https://flok.cc", "ws://127.0.0.1:3000/doc/local-jam?doc=2")
+            .expect("valid ws URL");
         assert_eq!(target.ws_url, "ws://127.0.0.1:3000/doc/local-jam");
         assert_eq!(target.room, "local-jam");
         assert_eq!(target.doc_id.as_deref(), Some("2"));
 
-        let generic = parse_flok_target("https://flok.cc", "ws://127.0.0.1:1234/test-room")
+        let generic = parse_target("https://flok.cc", "ws://127.0.0.1:1234/test-room")
             .expect("generic ws URL");
         assert_eq!(generic.ws_url, "ws://127.0.0.1:1234/test-room");
         assert_eq!(generic.room, "test-room");
@@ -227,7 +238,7 @@ mod tests {
 
     #[test]
     fn parses_shorthand_host_path_and_fragment_doc() {
-        let target = parse_flok_target("https://flok.cc", "flok.cc/s/synth-club#doc=3")
+        let target = parse_target("https://flok.cc", "flok.cc/s/synth-club#doc=3")
             .expect("valid shorthand with fragment");
         assert_eq!(target.ws_url, "wss://flok.cc/doc/synth-club");
         assert_eq!(target.room, "synth-club");
@@ -237,19 +248,19 @@ mod tests {
     #[test]
     fn rejects_empty_and_invalid_inputs() {
         assert_eq!(
-            parse_flok_target("https://flok.cc", "   "),
+            parse_target("https://flok.cc", "   "),
             Err(ParseTargetError::Empty)
         );
         assert!(matches!(
-            parse_flok_target("https://flok.cc", "ftp://flok.cc/s/jam"),
+            parse_target("https://flok.cc", "ftp://flok.cc/s/jam"),
             Err(ParseTargetError::UnsupportedScheme(_))
         ));
         assert!(matches!(
-            parse_flok_target("https://flok.cc", "https://flok.cc/s/"),
+            parse_target("https://flok.cc", "https://flok.cc/s/"),
             Err(ParseTargetError::MissingRoom)
         ));
         assert!(matches!(
-            parse_flok_target("https://flok.cc", "bad room name"),
+            parse_target("https://flok.cc", "bad room name"),
             Err(ParseTargetError::InvalidRoom(_))
         ));
     }
