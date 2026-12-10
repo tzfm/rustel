@@ -130,7 +130,7 @@ impl HelpContext {
                 "The origins a score imports scripts from with await import('https://...'), and the native orchestra switch. Each row reads on or off. The studio keeps origin trusts; the orchestra switch lasts one run."
             }
             Self::SettingsCollab => {
-                "Your display name and the collaboration servers Studio offers when creating or joining a shared session. Each server defines its own dialect subset (strudel or rustel)."
+                "Your display name and the collaboration servers Studio offers when you host or join a shared session. A session you host uses its server's subset, strudel or rustel."
             }
             #[cfg(feature = "vst")]
             Self::SettingsVst => {
@@ -375,10 +375,7 @@ impl HelpContext {
                 ("Tab · Esc", "other pages · close"),
             ],
             Self::SettingsCollab => [
-                (
-                    "Enter · ←/→ · Space",
-                    "edit name or server · toggle dialect subset",
-                ),
+                ("Enter · ←/→ · Space", "edit name or server · toggle subset"),
                 (
                     "a / + · Del / Backspace",
                     "add a server · clear name or remove server",

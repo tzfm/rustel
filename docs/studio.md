@@ -1394,11 +1394,12 @@ In the session:
   the text they played is in the session's text or is a panic's `silence`.
   Auto evaluate stays off in shared sessions so half-typed edits never
   broadcast.
-- Each configured server defines its own dialect subset (`strudel` or
-  `rustel`). Servers using the `strudel` subset (including the default Flok
-  entry) refuse Rustel-only calls, disable Rewind update and Rewind on play,
-  and dim Rustel-only entries in the reference and suggestions so the score
-  stays playable in the browser.
+- Each configured server has a subset, `strudel` or `rustel`. A session
+  you host uses the subset of its server, and everyone who joins it uses
+  that subset too, whatever their own entry says. A session started on the
+  Flok page uses `strudel`. The `strudel` subset refuses Rustel-only calls,
+  disables Rewind update and Rewind on play, and dims Rustel-only entries in
+  the reference and suggestions, so the score stays playable in the browser.
 - Tempo in a shared session comes from the session's own score text. If the
   score calls `setcps`, `setcpm`, or `setbpm`, that tempo plays. If the score
   sets no tempo, Studio plays it at 0.5 cps (120 bpm) instead of carrying
@@ -1439,7 +1440,7 @@ you play it.
 
 Joining a session automatically opens the Collab panel beside the score.
 The title row shows the platform and connection status beside the close
-button. Below it sit the dialect subset and pane details, the clickable join
+button. Below it sit the subset and pane details, the clickable join
 link (click to open in your browser), quick actions (Copy link, Copy session
 name, Leave session), the colour-coded participant list, and a live scrolling
 activity feed of joins, leaves, and evaluations. Toggle it from View ▸ Collab

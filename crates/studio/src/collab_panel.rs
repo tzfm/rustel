@@ -337,7 +337,7 @@ impl Widget for CollabPanelView<'_> {
 
         // 1. Dialect subset + extra platform details.
         if y < bottom {
-            let mut meta = vec![format!("dialect: {}", self.data.dialect.label())];
+            let mut meta = vec![format!("subset: {}", self.data.dialect.label())];
             for (key, value) in &self.data.details {
                 meta.push(format!("{key} {value}"));
             }
@@ -781,7 +781,7 @@ mod tests {
         .render(area, &mut buf);
         let text = buffer_text(&buf);
         assert!(text.contains("Flok · connected"), "{text}");
-        assert!(text.contains("dialect: strudel · pane 1"), "{text}");
+        assert!(text.contains("subset: strudel · pane 1"), "{text}");
         assert!(text.contains("https://flok.cc/s/rustel-jam"), "{text}");
         assert!(text.contains("Copy link"), "{text}");
         assert!(text.contains("Copy session name"), "{text}");

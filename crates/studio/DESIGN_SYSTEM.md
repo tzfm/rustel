@@ -1102,7 +1102,7 @@ in each shared scene of `App.collab_sessions`, keys and mouse in
 
 ```text
 │● Flok · connected                  ×
-│dialect: strudel · pane 1
+│subset: strudel · pane 1
 │https://flok.cc/s/rustel-1a2b3c4d
 │▸ Copy link
 │  Copy session name

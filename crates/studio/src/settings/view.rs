@@ -879,7 +879,7 @@ pub(super) fn render_permissions(
 }
 
 /// The Collaboration settings page: profile display name and 0-to-many
-/// servers with per-server dialect subsets.
+/// servers with per-server subsets.
 fn render_collab(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: &mut Buffer) {
     let theme = view.theme;
     let width = usize::from(rows.width);

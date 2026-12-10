@@ -505,11 +505,11 @@ impl App {
         Ok(())
     }
 
-    /// Toggle server `index`'s dialect subset (`strudel` <-> `rustel`).
+    /// Toggle server `index`'s subset (`strudel` <-> `rustel`).
     pub(super) fn toggle_collab_server_dialect(&mut self, index: usize) {
         if let Some(dialect) = self.prefs.toggle_collab_server_dialect(index) {
             self.save_prefs_soon();
-            self.status = format!("server dialect subset: {}", dialect.label());
+            self.status = format!("server subset: {}", dialect.label());
             self.dirty_frame = true;
         }
     }
@@ -1981,7 +1981,7 @@ mod tests {
         let text = paint_frame(&mut app, 130, 32);
         assert!(text.contains("Flok · connected"), "{text}");
         assert!(text.contains("https://flok.cc/s/jam"), "{text}");
-        assert!(text.contains("dialect: strudel · pane 1"), "{text}");
+        assert!(text.contains("subset: strudel · pane 1"), "{text}");
         assert!(text.contains("Users (2)"), "{text}");
         assert!(text.contains("sam (you)"), "{text}");
         assert!(text.contains("ana"), "{text}");
