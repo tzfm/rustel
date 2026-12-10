@@ -84,7 +84,7 @@ const DETAIL_ROWS: usize = 6;
 /// and everyone in it with their colour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoomDetails {
-    /// `Flok · connected · pane 1`.
+    /// `<server> · connected · pane 1`.
     pub summary: String,
     pub link: String,
     pub people: Vec<RoomPerson>,

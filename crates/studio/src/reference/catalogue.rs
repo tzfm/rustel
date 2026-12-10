@@ -85,7 +85,7 @@ impl Entry {
         self.heading() == "supercollider"
     }
 
-    /// Whether this entry is Rustel-only and unavailable in web Strudel / Flok.
+    /// Whether this entry is Rustel-only and unavailable on the Strudel web page.
     pub fn is_rustel_only(&self) -> bool {
         rustel_runtime::lint::is_rustel_only_entry(
             &self.name,

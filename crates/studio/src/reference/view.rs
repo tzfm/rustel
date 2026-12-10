@@ -1948,7 +1948,7 @@ impl ReferenceView<'_> {
                 );
                 summary_x = summary_x.saturating_add(label.len() as u16 + 1);
             }
-            // A Rustel-only entry in Web-Strudel / Flok collab mode carries an
+            // A Rustel-only entry in Web-Strudel compat mode carries an
             // explicit `[Rustel only]` tag beside its dimmed, crossed-out name.
             if let Some(label) = unavailable_tag
                 && summary_x < list.right()

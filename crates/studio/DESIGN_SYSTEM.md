@@ -1118,8 +1118,9 @@ in each shared scene of `App.collab_sessions`, keys and mouse in
 
 - It opens when a scene joins a shared session, and shows only while the
   current scene is in one. 38 columns, at least 24.
-- The dot is `ok` when connected and `warn` while it connects. Each person
-  has the colour the session gave them.
+- The title names the server entry that the session joined through, from
+  Settings ▸ collab. The dot is `ok` when connected and `warn` while it
+  connects. Each person has the colour the session gave them.
 - The selected action is `selection_text` on `selection`, BOLD. Leave
   session is `warn`.
 - Keys: `Up` and `Down` choose an action. `Enter` runs it. `PgUp`, `PgDn`,

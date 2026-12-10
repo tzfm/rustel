@@ -197,7 +197,7 @@ pub struct PeerMark {
     /// Editor bytes; equal when nothing is selected.
     pub anchor: usize,
     pub head: usize,
-    /// This person's own caret: only the name is drawn, as Flok does, since
+    /// This person's own caret: only the name is drawn, as the web client does, since
     /// the terminal draws the caret and the selection.
     pub own: bool,
 }
@@ -329,7 +329,7 @@ impl RecordingChip {
     }
 }
 
-/// Live Flok collaboration metadata shown on a scene chip.
+/// Live shared-session metadata shown on a scene chip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollabChip {
     /// Everyone in the room, this person included.
@@ -364,7 +364,7 @@ pub struct SceneChip {
     /// one. The chip says so because it changes what every way of
     /// playing this scene does: a pad, ^S, a click.
     pub rewind: bool,
-    /// Active Flok collaboration session on this scene.
+    /// Active shared session on this scene.
     pub collab: Option<CollabChip>,
     /// Strict web-Strudel compatibility mode active on this scene.
     pub web_compat: bool,
@@ -405,7 +405,7 @@ pub struct StudioChrome<'a> {
     pub prebake: Option<PrebakeScope>,
     /// The tab on screen is a tape opened to replay.
     pub replay: bool,
-    /// Compact Flok collab indicator for the active scene, if attached.
+    /// Compact shared-session indicator for the active scene, if attached.
     pub collab_label: Option<String>,
     /// The room the set panel's selected score is in.
     pub set_room: Option<super::set_panel::RoomDetails>,

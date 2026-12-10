@@ -329,7 +329,7 @@ impl Widget for EditorPane<'_> {
     }
 }
 
-/// Other people's selections, carets and names, as Flok draws them: the
+/// Other people's selections, carets and names, as the web client draws them: the
 /// selection in a light tint of their colour, the caret cell in their
 /// colour, and their name in black on that colour just below the caret,
 /// or above it on the pane's last row.
@@ -451,7 +451,7 @@ fn caret_cell(rows: &[&TextRow], head: usize, left: u16) -> Option<(u16, u16)> {
     end_of_row
 }
 
-/// A quarter of `colour` over `background`, Flok's light selection.
+/// A quarter of `colour` over `background`, the web client's light selection.
 fn tint(colour: Color, background: Color) -> Color {
     match (colour, background) {
         (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) => {

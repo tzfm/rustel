@@ -1,4 +1,4 @@
-//! Web-Strudel / Flok compatibility checks and Rustel-dialect detection.
+//! Compatibility checks for the Strudel web page, and Rustel-dialect detection.
 //!
 //! A single catalog defines which callable names and built-in sounds exist
 //! only in Rustel (shipped extensions, native plugins/engines, hardware I/O,
@@ -18,18 +18,18 @@ use super::{
 };
 
 /// Native host, engine, I/O, and Studio helper names that exist in Rustel
-/// rather than upstream web Strudel / Flok.
+/// rather than on the upstream Strudel web page.
 const RUSTEL_ONLY_HOST_NAMES: &[&str] = &[
     // Native VST3 plugins
     "vst",
     "vsti",
-    // Native Csound integration (unavailable in Flok's web Strudel target)
+    // Native Csound integration (unavailable on the Strudel web page)
     "loadCSound",
     "loadOrc",
     "csound",
     "csoundm",
-    // Native broker and controller I/O. Flok's Strudel loads
-    // `@strudel/serial`, so `serial` is not on this list.
+    // Native broker and controller I/O. The Strudel web page that shared
+    // sessions use loads `@strudel/serial`, so `serial` is not on this list.
     "mqtt",
     "gamepad",
     // Native voice brickwall limiter
@@ -41,7 +41,7 @@ const RUSTEL_ONLY_HOST_NAMES: &[&str] = &[
 ];
 
 /// Built-in sound names that exist in Rustel's native voice engine but not
-/// in upstream web Strudel / Flok.
+/// on the upstream Strudel web page.
 const RUSTEL_ONLY_SOUNDS: &[&str] = &[
     // Native blue noise generator
     "blue", // Native audio input channel
@@ -120,19 +120,20 @@ fn rustel_only_name_set() -> &'static HashSet<String> {
 }
 
 /// Whether `name` is a Rustel-only function, control, or extension unavailable
-/// in standard web Strudel / Flok.
+/// on the standard Strudel web page.
 pub fn is_rustel_only_name(name: &str) -> bool {
     rustel_only_name_set().contains(name)
 }
 
-/// Whether `sound` is a Rustel-only built-in sound unavailable in standard web
-/// Strudel / Flok.
+/// Whether `sound` is a Rustel-only built-in sound unavailable on the
+/// standard Strudel web page.
 pub fn is_rustel_only_sound(sound: &str) -> bool {
     RUSTEL_ONLY_SOUNDS.contains(&sound)
 }
 
-/// Whether a reference catalog entry is Rustel-only (unavailable in web Strudel
-/// / Flok), checked consistently from the same catalog used by strict linting.
+/// Whether a reference catalog entry is Rustel-only (unavailable on the
+/// Strudel web page), checked consistently from the same catalog used by
+/// strict linting.
 pub fn is_rustel_only_entry(
     name: &str,
     synonyms: &[String],
@@ -166,7 +167,7 @@ pub fn uses_rustel_only_features(source: &str, language: Language) -> bool {
         .unwrap_or(false)
 }
 
-/// Emit strict Web-Strudel / Flok compatibility diagnostics for a non-Strudel
+/// Emit strict Strudel web page compatibility diagnostics for a non-Strudel
 /// scene language.
 pub(super) fn check_non_strudel_language(
     source: &str,
@@ -196,7 +197,7 @@ pub(super) fn check_non_strudel_language(
     });
 }
 
-/// Append strict Web-Strudel / Flok compatibility diagnostics for a Strudel
+/// Append strict Strudel web page compatibility diagnostics for a Strudel
 /// score into `diagnostics`.
 pub(super) fn check_strudel_compat(
     source: &str,

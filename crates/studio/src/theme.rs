@@ -918,7 +918,7 @@ impl Theme {
         self.replay.unwrap_or(self.warn)
     }
 
-    /// The colour a Flok collab or web-Strudel compat tab wears.
+    /// The colour a shared-session or web-Strudel compat tab wears.
     ///
     /// Rotates the theme's accent a third of the way around the colour wheel
     /// (distinct from pane 0 at 0° and pane 1 at +60°) and adjusts lightness

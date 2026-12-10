@@ -579,7 +579,7 @@ pub struct ReferencePanel {
     /// wanting one is a reason to make room for it, not a reason to be
     /// told it does not exist.
     pub snippets_last: bool,
-    /// When true (Flok collab or local Web-Strudel compat mode), web-Strudel
+    /// When true (a shared session or local Web-Strudel compat mode), web-Strudel
     /// suggestions rank first and Rustel-only entries render dimmed and
     /// crossed out with a `[Rustel only]` label.
     pub web_strudel_compat: bool,

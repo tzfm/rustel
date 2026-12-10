@@ -105,7 +105,7 @@ pub struct LintContext {
     /// audience. `None` is an unprobed machine, which judges nothing.
     pub midi_inputs: Option<Vec<String>>,
     pub midi_outputs: Option<Vec<String>>,
-    /// Enforce strict web-Strudel / Flok compatibility: flag Rustel-only
+    /// Enforce strict compatibility with the Strudel web page: flag Rustel-only
     /// extensions, host plugins/engines, hardware I/O, and sounds as errors.
     pub web_strudel_compat: bool,
     /// The score is shared with other machines in a collaboration room: refuse
