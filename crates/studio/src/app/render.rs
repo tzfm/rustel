@@ -50,12 +50,10 @@ struct FrameInputs {
     jobs_note: Option<String>,
 }
 
-/// What the visuals read for this frame: what the pictures may do, the room
-/// each dock asks for, the mix's level, the seconds of sound the widgets
-/// animate on, and Hydra's camera. The chrome reads them; the view takes them
-/// over.
+/// What the visuals read for this frame: what the pictures may do, the mix's
+/// level, the seconds of sound the widgets animate on, and Hydra's camera.
+/// The chrome reads them; the view takes them over.
 struct VisualReadings {
-    dock_extents: [u16; DOCKS],
     mix_level: f32,
     motion: super::super::viz_panel::Motion,
     sound_seconds: f32,
@@ -421,7 +419,7 @@ impl App {
         // the composed buffer inside the same scope, before the terminal can
         // swap it.
         let frame = out;
-        view::render(frame, view, chrome);
+        view::render(frame, &regions, view, chrome);
         let slider_glyphs = parts.slider_glyphs(frame.buffer_mut());
         // `render` draws from the view and the chrome alone, never from the
         // theme's visual, which is lent to the paint half once they are done.
@@ -814,8 +812,6 @@ impl App {
         // the same one the bar is drawn on.
         let menu_row = self.menu_row();
         let menu_state = self.menu.clone();
-        let dock_extents: [u16; DOCKS] =
-            std::array::from_fn(|index| self.dock_extent_for_view(index));
         let set_name = self.scenes.name();
         let mix_level = self.mix_level();
         let now = Instant::now();
@@ -854,7 +850,6 @@ impl App {
                 jobs_note,
             },
             VisualReadings {
-                dock_extents,
                 mix_level,
                 motion,
                 sound_seconds,
@@ -1321,7 +1316,6 @@ impl App {
                     set_name: &inputs.set_name,
                     level: visuals.mix_level,
                     seconds: visuals.sound_seconds,
-                    extent: visuals.dock_extents[index],
                 })
             }),
             viz_focus: self.viz_focus,

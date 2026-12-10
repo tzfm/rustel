@@ -990,7 +990,7 @@ pub struct StudioView<'a> {
 }
 
 /// What a visuals dock draws from: its state, its widgets, the set's
-/// name, the mix's level, and the room it asks the layout for.
+/// name and the mix's level.
 pub struct VizView<'a> {
     pub panel: &'a super::viz_panel::VizPanel,
     pub widgets: &'a [super::viz_panel::WidgetSpec],
@@ -1000,17 +1000,6 @@ pub struct VizView<'a> {
     /// How long the studio has had sound, in seconds: the clock the
     /// widgets animate on, which stops while the set does.
     pub seconds: f32,
-    /// Cells across for a column, rows for a band.
-    pub extent: u16,
-}
-
-impl VizView<'_> {
-    fn dock(&self) -> super::viz_panel::Dock {
-        super::viz_panel::Dock {
-            edge: self.panel.edge,
-            extent: self.extent,
-        }
-    }
 }
 
 /// The room the settings sheet anchors against: the frame short of the
@@ -1119,44 +1108,19 @@ fn outline_landing(buffer: &mut Buffer, room: Rect, theme: &Theme) {
     }
 }
 
-pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<'_>) {
+/// Draw one studio frame into the regions the app laid out for it. The app
+/// computes `layout` once a frame and hit-tests the pointer against the
+/// same regions, so a surface takes clicks exactly where it is drawn.
+pub fn render(
+    frame: &mut Frame<'_>,
+    layout: &StudioRegions,
+    view: StudioView<'_>,
+    chrome: StudioChrome<'_>,
+) {
     let area = frame.area();
     let theme = chrome.theme;
     let toast = chrome.toast;
     frame.render_widget(Backdrop { theme }, area);
-    let layout = regions_with_collab(
-        area,
-        ChromeLayout {
-            zen: chrome.zen,
-            menu: chrome.show_menu,
-            header: chrome.show_header,
-            beat_line: chrome.beat_line != settings::BeatLineStyle::Off,
-            footer: chrome.show_footer,
-        },
-        view.panes.len(),
-        view.reference.is_some(),
-        settings::minimap(),
-        view.set_panel.map(|panel| SetSidebar {
-            side: if settings::set_panel_right() {
-                Side::Right
-            } else {
-                Side::Left
-            },
-            width: panel.width,
-        }),
-        [
-            view.viz[0].as_ref().map(VizView::dock),
-            view.viz[1].as_ref().map(VizView::dock),
-        ],
-        view.mixer_panel.map(super::mixer_panel::MixerPanel::dock),
-        view.log.and_then(|(_, panel)| log_dock(panel, area)),
-        view.memory.as_ref().map(|(_, dock)| *dock),
-        view.knobs.is_some(),
-        view.outline.is_some(),
-        view.collab.is_some(),
-        u16::from(chrome.error.is_some()) + u16::from(chrome.audio_warning.is_some()),
-        chrome.piano_notes.is_some(),
-    );
     if !layout.menu.is_empty() {
         menu::render_bar(
             frame.buffer_mut(),
@@ -1240,9 +1204,9 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
             editor_area = rest;
         }
         // Recreate the app's reservation after the replay strip has taken
-        // its rows. The renderer builds its own base layout, so the app's
-        // stored hit rectangle is not present in `layout`; deriving it from
-        // the same editor extent keeps paint, map and mouse on one row.
+        // its rows. `layout` is the base layout, before the app reserved
+        // the row for its hit tests; deriving it from the same editor
+        // extent keeps paint, map and mouse on one row.
         let horizontal_scrollbar = if view.show_scrollbars
             && pane.editor.horizontal_scroll_extent().is_some()
             && editor_area.height > 1
@@ -3536,6 +3500,7 @@ mod tests {
                 chrome.evaluation_flash = true;
                 render(
                     frame,
+                    &layout,
                     StudioView::test_default(
                         vec![PaneView {
                             playing: true,
@@ -3591,6 +3556,7 @@ mod tests {
             .draw(|frame| {
                 render(
                     frame,
+                    &layout,
                     StudioView {
                         help_open: true,
                         ..StudioView::test_default(
@@ -3636,6 +3602,7 @@ mod tests {
             .draw(|frame| {
                 render(
                     frame,
+                    &layout,
                     StudioView {
                         panel: Some(DevicePanel::default()),
                         ..StudioView::test_default(
@@ -3681,6 +3648,7 @@ mod tests {
             .draw(|frame| {
                 render(
                     frame,
+                    &layout,
                     StudioView {
                         reference: Some((&reference, &panel, false)),
                         ..StudioView::test_default(
