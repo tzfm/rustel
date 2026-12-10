@@ -327,6 +327,32 @@ pub(super) const STRETCH: ControlRow = ControlRow {
     },
 };
 
+pub(super) const TIME_STRETCH: ControlRow = ControlRow {
+    names: &["timeStretch"],
+    aliases: &[],
+    reference: ReferenceEntry {
+        name: "timeStretch",
+        synonyms: &[],
+        summary: "Play a sample for longer or shorter without changing its pitch.",
+        description: "A Rustel-only control. Renders the sample once at value times its length, with its pitch unchanged, and plays that body: 2 is twice as long, 0.5 is half, 1 is the sample itself. Applies to samples, not to soundfonts, live input, wavetables or synth voices. Accepted from 0.0625 to 16. Distinct from `stretch`, which shifts a voice's pitch and keeps its speed.",
+        params: &[
+            ReferenceParam {
+                name: "ratio",
+                r#type: "number | Pattern",
+                description: "output duration / input duration, from `0.0625` to `16`. 1.0 plays the sample unchanged.",
+            },
+        ],
+        examples: &[
+            "s(\"brk\").timeStretch(2)",
+            "s(\"swpad\").timeStretch(\"<1 0.5 1 1.5>\")",
+        ],
+        tags: &["samples", "audio", "timing"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+};
+
 pub(super) const UNIT: ControlRow = ControlRow {
     names: &["unit"],
     aliases: &[],

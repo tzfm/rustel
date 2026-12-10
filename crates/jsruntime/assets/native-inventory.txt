@@ -783,6 +783,7 @@ global sz control
 global tag combinator tag
 global take combinator take
 global time signal
+global timeStretch control
 global timecat stepcat
 global toBipolar combinator toBipolar
 global topic control
@@ -1697,6 +1698,7 @@ method sysexid control sysexid
 method sz control roomsize
 method tag registered tag
 method take registered take
+method timeStretch control timeStretch
 method toBipolar registered toBipolar
 method topic control topic
 method trans registered transpose

@@ -4455,6 +4455,7 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
+ "signalsmith-stretch",
  "windows-sys 0.61.2",
 ]
 
@@ -5160,6 +5161,14 @@ checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
  "errno",
  "libc",
+]
+
+[[package]]
+name = "signalsmith-stretch"
+version = "0.1.0"
+source = "git+https://github.com/tzfm/signalsmith-stretch-rs?rev=0dc1067c4c01db9a18c6f88ff67b5aabd7749ed2#0dc1067c4c01db9a18c6f88ff67b5aabd7749ed2"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]

@@ -786,6 +786,7 @@ impl SampleLookup for Lookup<'_> {
     crate::delegate_sample_lookup_methods!(
         samples;
         resolve,
+        time_stretch,
         note_range,
         bus_names,
         insert,
@@ -870,6 +871,7 @@ impl SampleLookup for ValidationLookup<'_> {
     crate::delegate_sample_lookup_methods!(
         inner;
         resolve,
+        time_stretch,
         note_range,
         bus_names,
         insert,

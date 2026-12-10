@@ -5024,6 +5024,7 @@ pub(super) mod tests {
                 kind: LoadKind::Install {
                     id: SampleId(0),
                     decode_rate: DecodeRate::Native,
+                    stretch: None,
                 },
             };
             queue.push(job("bet-a"), LoadPriority::Bet);

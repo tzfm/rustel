@@ -363,6 +363,7 @@ const ROWS: &[ControlRow] = &[
     dynamics::COMPRESSOR_RELEASE,
     samples::SPEED,
     samples::STRETCH,
+    samples::TIME_STRETCH,
     samples::UNIT,
     osc::SQUIZ,
     effects::VOWEL,

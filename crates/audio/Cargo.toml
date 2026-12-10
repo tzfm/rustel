@@ -22,6 +22,11 @@ rustel-kabel = { path = "../kabel" }
 # Plans and scratch are allocated at generation time on the producer side; the
 # audio callback only executes preplanned transforms.
 rustfft = "6"
+# MIT. Whole-buffer time stretch (`timeStretch`) for decoded samples: a
+# phase vocoder with a spectral envelope estimate, built on the `rustfft`
+# above. The pure-Rust port of Signalsmith Stretch, so the build needs no C++
+# toolchain or libclang and the WebAssembly audio core can carry it too.
+signalsmith-stretch = { git = "https://github.com/tzfm/signalsmith-stretch-rs", rev = "0dc1067c4c01db9a18c6f88ff67b5aabd7749ed2" }
 cpal = { version = "=0.18.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]

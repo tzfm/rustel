@@ -14,6 +14,18 @@ macro_rules! delegate_sample_lookup_methods {
             self.$field.resolve(s, n, midi)
         }
     };
+    (@one $field:tt, time_stretch) => {
+        fn time_stretch(
+            &self,
+            s: &str,
+            n: f64,
+            midi: f64,
+            region: rustel_audio::time_stretch::Region,
+            ratio: f64,
+        ) -> rustel_voice::SampleResolution {
+            self.$field.time_stretch(s, n, midi, region, ratio)
+        }
+    };
     (@one $field:tt, note_range) => {
         fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
             self.$field.note_range(s, n)

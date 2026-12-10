@@ -28,6 +28,7 @@ serde
 serde_core
 serde_derive
 serde_json
+signalsmith-stretch
 strength_reduce
 syn
 transpose

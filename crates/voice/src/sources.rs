@@ -1255,6 +1255,52 @@ pub(super) fn sample_controls(
     if !(0.0..=1.0).contains(&begin) || !(0.0..=1.0).contains(&end) || end <= begin {
         return Err(slice_refusal(begin, end).into());
     }
+    // A stretch renders one body and plays a part of it. `slice` and `splice`
+    // mark their notes with `_slices`, and their bounds are positions in the
+    // whole sample, so every slice plays its part of one body of the whole.
+    // Any other pair names the region the body holds, and the body plays whole.
+    let (id, natural_duration_secs, (begin, end)) =
+        match optional_f64(object.get("timeStretch"), "timeStretch")? {
+            None => (id, natural_duration_secs, (begin, end)),
+            Some(_) if soundfont => {
+                return Err(VoiceError::InvalidControl(
+                "timeStretch: a gm_* zone plays one recorded note per key and cannot be stretched"
+                    .into(),
+            ));
+            }
+            // A ratio of one is the sample itself: no render, no extra slot.
+            Some(ratio) if rustel_audio::time_stretch::settled_ratio(ratio)? == 1.0 => {
+                (id, natural_duration_secs, (begin, end))
+            }
+            Some(ratio) => {
+                let (region, part) = if object.contains_key("_slices") {
+                    (rustel_audio::time_stretch::WHOLE, (begin, end))
+                } else {
+                    ((begin, end), (0.0, 1.0))
+                };
+                match samples.time_stretch(name, n, midi, region, ratio) {
+                    SampleResolution::Found {
+                        id, duration_secs, ..
+                    } => (id, duration_secs, part),
+                    SampleResolution::Loading => {
+                        // Never fatal, like a sample that has not finished loading.
+                        return Err(VoiceError::SampleLoading(format!(
+                            "sample \"{name}:{n}\" is still stretching"
+                        )));
+                    }
+                    SampleResolution::Failed => {
+                        return Err(VoiceError::SampleFailed(format!(
+                            "sample \"{name}:{n}\" could not be stretched to {ratio}x"
+                        )));
+                    }
+                    SampleResolution::Unknown => {
+                        return Err(VoiceError::InvalidControl(format!(
+                            "timeStretch: this host cannot stretch sample \"{name}\""
+                        )));
+                    }
+                }
+            }
+        };
     // `playbackRate = |speed| * 2^(transpose/12)`; the library already
     // derived `transpose` from this hap's midi and the bank's shape.
     // `unit: 'c'` scales the rate by the buffer duration; other units are
