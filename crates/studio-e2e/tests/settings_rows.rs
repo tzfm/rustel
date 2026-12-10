@@ -842,6 +842,7 @@ fn tab_cycles_the_pages_and_wraps() {
         "add folder",           // vst
         "OSC / SuperDirt",      // reference
         "native orchestras",    // trust: the switch is on from the start
+        "shown to peers",       // collaboration: the display name row
         "Terminal: rustel-e2e", // about
         "launch on",            // and back to general
     ] {
