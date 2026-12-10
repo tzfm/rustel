@@ -40,6 +40,19 @@ pub(crate) fn score_surface_objects<'js>(
     Ok(objects)
 }
 
+/// The function a `register()` call published under `name`, or undefined.
+/// The score scope holds it, not the globals: Mondo reads names there, as
+/// Strudel's Mondo evaluator reads `strudelScope`.
+pub(crate) fn registered_function<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    match registration::surface_objects(ctx)? {
+        Some([_, scope]) => scope.get(name),
+        None => Ok(js_util::undefined(ctx)),
+    }
+}
+
 /// Define `name` on a surface object, or remove the name when `value` is
 /// undefined. No setter runs.
 pub(crate) fn put_back_surface_name<'js>(
