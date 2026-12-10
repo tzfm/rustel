@@ -7,7 +7,7 @@
 //! nothing else in Studio changes.
 
 pub mod diff;
-mod flok;
+mod relay;
 
 /// Which language subset a shared session allows.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -180,7 +180,7 @@ pub trait Session {
 }
 
 /// Every platform Studio can join, the default first.
-pub const PLATFORMS: &[&dyn Platform] = &[&flok::Flok];
+pub const PLATFORMS: &[&dyn Platform] = &[&relay::Flok];
 
 /// The platform the settings name, or the default for a name no build has.
 pub fn platform(id: &str) -> &'static dyn Platform {
