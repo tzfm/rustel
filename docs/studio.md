@@ -1360,7 +1360,7 @@ a live-coding editor people share in the browser. Studio joins a session as
 one more person, so nobody needs the Flok page open, and anyone can still
 join from it.
 
-To start a session of your own, pick Scene ▸ Collab ▸ Create…. Studio
+To start a session of your own, pick Scene ▸ Collab ▸ Host…. Studio
 makes a new session, asks for your name, joins it and copies its link, such
 as `https://flok.cc/s/rustel-3f9a1c2b`. Send that link to the others.
 
@@ -1456,8 +1456,8 @@ Flok (`wss://flok.cc`, `strudel` subset). Press `a` to add a server (name,
 URL, and subset), `n` to rename, Enter or `e` to edit the URL, Left, Right,
 or Space to toggle the subset, `d` or Delete to remove after confirmation,
 and `r` to reset defaults after confirmation. Duplicate server names and URLs
-are refused. Removing all servers disables Create… and Join… in the Scene
-menu. When one server is configured, Create… and Join… use it directly. When
+are refused. Removing all servers disables Host… and Join… in the Scene
+menu. When one server is configured, Host… and Join… use it directly. When
 two or more exist, Studio asks which server to use.
 
 A shared session is not a session tape. The tapes under `sessions` in the

@@ -1600,12 +1600,12 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                     on: cx.scene_rewinds && cx.allow_eval_restart,
                 },
                 "Rewind on play",
-                'y',
+                'e',
                 hint(BindAction::SceneRewind),
             )
             .enabled(!cx.on_prebake && cx.allow_eval_restart),
             MenuItem::heading(&collab_heading),
-            MenuItem::action(MenuAction::CreateCollab, "Create…", 'e', "")
+            MenuItem::action(MenuAction::CreateCollab, "Host…", 'h', "")
                 .enabled(cx.has_collab_servers),
             MenuItem::action(MenuAction::JoinCollab, "Join…", 'i', "")
                 .enabled(cx.has_collab_servers),

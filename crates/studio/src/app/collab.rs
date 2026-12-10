@@ -2189,7 +2189,7 @@ mod tests {
         assert!(find(&menu_two, MenuAction::CreateCollab).enabled);
         assert!(find(&menu_two, MenuAction::JoinCollab).enabled);
 
-        // 3. When 0 servers are configured: plain `Collab` heading, Create… and Join… grayed out.
+        // 3. When 0 servers are configured: plain `Collab` heading, Host… and Join… grayed out.
         app.remove_collab_server(1);
         app.remove_collab_server(0);
         assert!(app.prefs.collab_servers().is_empty());
