@@ -138,6 +138,41 @@ fn a_method_only_function_is_piped_in_mondo() {
     assert!(session.evaluate("mondo`setcpm # call 0 120`").is_err());
 }
 
+/// A function a prebake registers is a Mondo name like any other: piped,
+/// chosen from a pattern of functions, and over a built-in it replaces.
+#[test]
+fn a_registered_function_is_a_mondo_name() {
+    let mut session = Session::new().expect("session");
+    session
+        .evaluate_prebake(
+            "register('twice', (n, pat) => pat.fast(n))\n\
+             register('ply', (n, pat) => pat.slow(n))",
+        )
+        .expect("prebake");
+    let mut first_cycle = |source: &str| -> Vec<String> {
+        session
+            .evaluate(source)
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        session
+            .query(Fraction::ZERO, Fraction::ONE)
+            .expect("query")
+            .iter()
+            .map(|hap| hap.value.show())
+            .collect()
+    };
+    for (strudel, mondo) in [
+        (r#"note("0 4").twice(2)"#, "mondo`note [0 4] # twice 2`"),
+        (
+            r#"note("0 4").twice(2)"#,
+            "mondo`note [0 4] # <twice fast> 2`",
+        ),
+        (r#"note("0 4").ply(2)"#, "mondo`note [0 4] # ply 2`"),
+    ] {
+        let expected = first_cycle(strudel);
+        assert_eq!(first_cycle(mondo), expected, "{mondo}");
+    }
+}
+
 /// A free function takes a piped pattern last and acts on it, as its
 /// method does on the pattern it is called on.
 #[test]

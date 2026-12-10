@@ -424,12 +424,17 @@ fn mondo_lib_lookup<'js>(
 }
 
 /// What a name outside the score's own bindings means: one of Mondo's own
-/// words, else a global, else undefined.
+/// words, else a function `register()` published, else a global, else
+/// undefined.
 fn global_binding<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<rquickjs::Value<'js>> {
-    match mondo_lib_lookup(ctx, name)? {
-        Some(found) => Ok(found),
-        None => ctx.globals().get(name),
+    if let Some(found) = mondo_lib_lookup(ctx, name)? {
+        return Ok(found);
     }
+    let registered = crate::surface::registered_function(ctx, name)?;
+    if !registered.is_undefined() {
+        return Ok(registered);
+    }
+    ctx.globals().get(name)
 }
 
 fn eval_symbol<'js>(
