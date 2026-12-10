@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use super::target::{default_target, language_of};
-use crate::collab::{ByteEdit, Peer};
+use crate::collab::{ByteEdit, CollabDialect, Peer};
 use yrs::sync::{Awareness, DefaultProtocol, Message, Protocol, SyncMessage};
 use yrs::types::Delta;
 use yrs::types::text::TextEvent;
@@ -76,8 +76,15 @@ pub struct PaneWish {
     /// The relay target of the language this Studio starts the session in,
     /// or `None` to take a pane of any target it plays.
     pub target: Option<&'static str>,
+    /// The subset a pane this Studio makes starts with, or `None` to take
+    /// the subset of the pane it finds.
+    pub subset: Option<CollabDialect>,
     pub doc_id: Option<String>,
 }
+
+/// The document map that holds each pane's subset, by pane id. The Strudel
+/// web page reads only its own maps, so it never sees this one.
+const SUBSETS: &str = "subsets";
 
 pub struct Room {
     awareness: Awareness,
@@ -175,6 +182,17 @@ impl Room {
     /// The relay target of the bound pane, once the document has arrived.
     pub fn pane_target(&self) -> Option<&str> {
         self.pane_target.as_deref()
+    }
+
+    /// The subset of the bound pane, if its host wrote one. Read from the
+    /// document each time: the host's write can arrive after the bind.
+    pub fn pane_subset(&self) -> Option<CollabDialect> {
+        let (id, _) = self.pane.as_ref()?;
+        let doc = self.awareness.doc();
+        let subsets: MapRef = doc.get_or_insert_map(SUBSETS);
+        let txn = doc.transact();
+        let subset = subsets.get(&txn, id)?;
+        CollabDialect::from_label(&subset.to_string(&txn))
     }
 
     pub fn peers(&self) -> &[Peer] {
@@ -415,6 +433,7 @@ impl Room {
     fn bind(&mut self) -> Option<Vec<u8>> {
         let doc = self.awareness.doc().clone();
         let targets: MapRef = doc.get_or_insert_map("targets");
+        let subsets: MapRef = doc.get_or_insert_map(SUBSETS);
         // A new pane plays the wished target, else the default one.
         let new_target = self.wish.target.unwrap_or_else(default_target);
         let (id, target, created) = {
@@ -482,6 +501,9 @@ impl Room {
             return None;
         }
         let mut txn = doc.transact_mut();
+        if let Some(subset) = self.wish.subset {
+            subsets.insert(&mut txn, id.clone(), subset.label());
+        }
         targets.insert(&mut txn, id, target.as_str());
         self.pane_target = Some(target);
         let update = txn.encode_update_v1();
@@ -721,6 +743,7 @@ mod tests {
             name.into(),
             PaneWish {
                 target: None,
+                subset: None,
                 doc_id: None,
             },
         )
@@ -806,6 +829,7 @@ mod tests {
                 "ana".into(),
                 PaneWish {
                     target: None,
+                    subset: None,
                     doc_id: doc_id.map(str::to_owned),
                 },
             );
@@ -820,6 +844,27 @@ mod tests {
             (Some("2".into()), Some(default_target().into()))
         );
         assert_eq!(bound(Some("1")), (Some("1".into()), Some("hydra".into())));
+    }
+
+    /// A joiner takes the subset that the session's host wrote with its
+    /// pane, whatever its own settings say.
+    #[test]
+    fn a_joiner_takes_the_subset_its_host_wrote() {
+        let mut host = Side {
+            room: Room::new(
+                "ana".into(),
+                PaneWish {
+                    target: Some(default_target()),
+                    subset: Some(CollabDialect::Rustel),
+                    doc_id: None,
+                },
+            ),
+            editor: String::new(),
+        };
+        let mut guest = Side::new("ben");
+        meet(&mut host, &mut guest);
+        assert_eq!(guest.room.pane_id(), host.room.pane_id());
+        assert_eq!(guest.room.pane_subset(), Some(CollabDialect::Rustel));
     }
 
     #[test]

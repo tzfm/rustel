@@ -1075,7 +1075,11 @@ impl App {
                 super::super::scenes::MAX_SCENES
             ));
         }
-        let session = platform.join(&server.server, room, language, name)?;
+        let start = language.map(|language| crate::collab::NewSession {
+            language,
+            subset: server.dialect,
+        });
+        let session = platform.join(&server.server, room, start, name)?;
         if !reuse_current {
             let before = self.scenes.current().id;
             self.new_scene(false);
@@ -1106,6 +1110,31 @@ impl App {
         Ok(())
     }
 
+    /// What the server of a session is called here: the saved entry whose
+    /// host the session's link names, else that host. A link can lead to a
+    /// server other than the entry it was joined through.
+    fn server_label(&self, link: &str, joined_through: &CollabServerPref) -> String {
+        let host = |address: &str| {
+            let url = url::Url::parse(address).ok()?;
+            let host = url.host_str()?;
+            Some(match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            })
+        };
+        let Some(link_host) = host(link) else {
+            return joined_through.display_name().to_owned();
+        };
+        if host(&joined_through.server).as_deref() == Some(link_host.as_str()) {
+            return joined_through.display_name().to_owned();
+        }
+        self.prefs
+            .collab_servers()
+            .iter()
+            .find(|entry| host(&entry.server).as_deref() == Some(link_host.as_str()))
+            .map_or(link_host, |entry| entry.display_name().to_owned())
+    }
+
     /// Attach a `Session` on `server` to `scene_id`, apply the server's
     /// dialect subset, and automatically open the Session Details panel.
     pub(super) fn attach_collab_session(
@@ -1118,6 +1147,7 @@ impl App {
             scene.editor.share_history(true);
         }
         let mut shared = SharedScene::new(session, server);
+        shared.server = self.server_label(shared.session.link(), server);
         if *shared.session.status() == CollabStatus::Connected {
             let text = format!("connected to {}", shared.server);
             shared.push_activity(ActivityEntry {
@@ -1408,7 +1438,16 @@ impl App {
                     shared.sync_peer_activity();
                 }
             }
-            CollabEvent::Joined { text, language } => {
+            CollabEvent::Joined {
+                text,
+                language,
+                subset,
+            } => {
+                // The session's subset, whatever this Studio's server entry
+                // says: everyone in it checks the text alike.
+                if let Some(shared) = self.collab_sessions.get_mut(&id) {
+                    shared.dialect = subset;
+                }
                 if self
                     .scenes
                     .get(id)

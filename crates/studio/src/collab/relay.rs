@@ -8,7 +8,7 @@ mod link;
 mod room;
 mod target;
 
-use super::{ByteEdit, CollabEvent, CollabStatus, Peer, Platform, Session};
+use super::{ByteEdit, CollabEvent, CollabStatus, NewSession, Peer, Platform, Session};
 use client::CollabSession;
 use rustel_transpiler::Language;
 use target::{parse_target, plays_only, target_of};
@@ -42,11 +42,14 @@ impl Platform for Relay {
         &self,
         server: &str,
         room: &str,
-        language: Option<Language>,
+        start: Option<NewSession>,
         name: String,
     ) -> Result<Box<dyn Session>, String> {
-        let wish = match language {
-            Some(language) => Some(target_of(language).ok_or_else(plays_only)?),
+        let wish = match start {
+            Some(start) => Some((
+                target_of(start.language).ok_or_else(plays_only)?,
+                start.subset,
+            )),
             None => None,
         };
         let target = parse_target(server, room).map_err(|error| error.to_string())?;

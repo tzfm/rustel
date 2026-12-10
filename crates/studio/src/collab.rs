@@ -30,6 +30,13 @@ impl CollabDialect {
         }
     }
 
+    /// The subset a label names, as [`Self::label`] writes it.
+    pub fn from_label(label: &str) -> Option<Self> {
+        [Self::Strudel, Self::Rustel]
+            .into_iter()
+            .find(|subset| subset.label().eq_ignore_ascii_case(label))
+    }
+
     pub const fn toggle(self) -> Self {
         match self {
             Self::Strudel => Self::Rustel,
@@ -124,6 +131,9 @@ pub enum CollabEvent {
     Joined {
         text: String,
         language: rustel_transpiler::Language,
+        /// The subset the session's host chose. A session with none, such
+        /// as one started on the Strudel web page, is [`CollabDialect::Strudel`].
+        subset: CollabDialect,
     },
     /// The session holds no text that Studio plays: the reason, for the
     /// status line. The scene leaves it.
@@ -152,15 +162,23 @@ pub trait Platform: Sync {
     /// Whether a session can play `language`, else why not.
     fn plays(&self, language: rustel_transpiler::Language) -> Result<(), String>;
     /// Join `room`, a name or a link to it, on `server` as `name`. A new
-    /// session starts in `language`. `None` joins the session in the
-    /// language it plays, which [`CollabEvent::Joined`] names.
+    /// session starts as `start` says. `None` joins the session in the
+    /// language and subset it has, which [`CollabEvent::Joined`] names.
     fn join(
         &self,
         server: &str,
         room: &str,
-        language: Option<rustel_transpiler::Language>,
+        start: Option<NewSession>,
         name: String,
     ) -> Result<Box<dyn Session>, String>;
+}
+
+/// What a session that this Studio hosts starts as. Everyone who joins it
+/// takes both from the session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NewSession {
+    pub language: rustel_transpiler::Language,
+    pub subset: CollabDialect,
 }
 
 /// One scene's place in a session.

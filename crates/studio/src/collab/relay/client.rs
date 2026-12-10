@@ -7,7 +7,7 @@ use std::time::Instant;
 use super::link::{Down, Link, Up};
 use super::room::{EvalMessage, PaneWish, Room, shown_name};
 use super::target::{RelayTarget, eval_topic, language_of, plays_only, targets};
-use crate::collab::{ByteEdit, CollabEvent, CollabStatus, Peer};
+use crate::collab::{ByteEdit, CollabDialect, CollabEvent, CollabStatus, Peer};
 
 const WAITING: usize = 1024;
 
@@ -23,11 +23,11 @@ pub struct CollabSession {
 }
 
 impl CollabSession {
-    /// Join `target` as `name`, on a pane of the relay target `wish`, or of
-    /// any target Studio plays when `wish` is `None`.
+    /// Join `target` as `name`, on a new pane of the relay target and subset
+    /// `wish`, or on a pane of any target Studio plays when `wish` is `None`.
     pub fn connect(
         target: RelayTarget,
-        wish: Option<&'static str>,
+        wish: Option<(&'static str, CollabDialect)>,
         name: String,
     ) -> std::io::Result<Self> {
         // The pane's target is known only once the document arrives, so
@@ -39,7 +39,8 @@ impl CollabSession {
         let room = Room::new(
             name,
             PaneWish {
-                target: wish,
+                target: wish.map(|(relay_target, _)| relay_target),
+                subset: wish.map(|(_, subset)| subset),
                 doc_id: target.doc_id.clone(),
             },
         );
@@ -97,7 +98,11 @@ impl CollabSession {
                         match language_of(target) {
                             Some(language) => {
                                 self.set_status(CollabStatus::Connected, &mut events);
-                                events.push(CollabEvent::Joined { text, language });
+                                events.push(CollabEvent::Joined {
+                                    text,
+                                    language,
+                                    subset: self.room.pane_subset().unwrap_or_default(),
+                                });
                             }
                             None => events.push(CollabEvent::Refused(format!(
                                 "the session's pane plays {target} - {}",
