@@ -103,7 +103,7 @@ pub enum MenuAction {
     /// Write this scene in a language: its file takes that extension.
     SceneLanguage(Language),
     /// Start a new shared session on a configured server and join it.
-    CreateCollab,
+    HostCollab,
     /// Prompt for a room name or link and join a shared session.
     JoinCollab,
     /// Leave the active scene's shared session.
@@ -1605,7 +1605,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             )
             .enabled(!cx.on_prebake && cx.allow_eval_restart),
             MenuItem::heading(&collab_heading),
-            MenuItem::action(MenuAction::CreateCollab, "Host…", 'h', "")
+            MenuItem::action(MenuAction::HostCollab, "Host…", 'h', "")
                 .enabled(cx.has_collab_servers),
             MenuItem::action(MenuAction::JoinCollab, "Join…", 'i', "")
                 .enabled(cx.has_collab_servers),

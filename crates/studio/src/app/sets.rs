@@ -1127,12 +1127,14 @@ impl App {
                     .into_iter()
                     .enumerate()
                     .map(|(index, entry)| {
-                        let platform = crate::collab::platform(&entry.platform).name();
                         let label = format!("{} · {}", entry.display_name(), entry.server);
-                        let detail = if entry.display_name().eq_ignore_ascii_case(platform) {
-                            format!("subset: {}", entry.dialect.label())
-                        } else {
+                        // The protocol is worth naming only when there is a
+                        // choice of them.
+                        let detail = if crate::collab::PLATFORMS.len() > 1 {
+                            let platform = crate::collab::platform(&entry.platform).name();
                             format!("{platform} · subset: {}", entry.dialect.label())
+                        } else {
+                            format!("subset: {}", entry.dialect.label())
                         };
                         Candidate {
                             label,
@@ -1142,11 +1144,11 @@ impl App {
                     })
                     .collect();
                 let (title, verb) = match intent {
-                    super::collab::CollabPickIntent::Create => {
-                        ("create shared session on", "uses this server")
+                    super::collab::CollabPickIntent::Host => {
+                        ("host a shared session on", "uses this server")
                     }
                     super::collab::CollabPickIntent::Join => {
-                        ("join shared session on", "uses this server")
+                        ("join a shared session on", "uses this server")
                     }
                 };
                 let mut picker =

@@ -1030,7 +1030,7 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
             &[&copy, "Backspace up", "Tab back", "Esc back"]
         } else if self.picker.typing && self.picker.browsable {
             &[&enter, "Tab browses there", "Esc back"]
-        } else if self.picker.typing {
+        } else if self.picker.typing || !self.picker.browsable {
             &[&enter, "Esc back"]
         } else {
             &[&enter, "Tab browses", "type a path", "Esc back"]

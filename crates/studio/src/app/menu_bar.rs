@@ -539,7 +539,7 @@ impl App {
             })?,
             Do::SceneRewind => self.toggle_scene_rewind(),
             Do::SceneLanguage(language) => self.set_scene_language(language),
-            Do::CreateCollab => self.new_collab_session(),
+            Do::HostCollab => self.new_collab_session(),
             Do::JoinCollab => self.start_join_collab_session(),
             Do::CollabPanel => self.toggle_collab_panel(),
             Do::LeaveCollab => self.request_leave_collab_session(),

@@ -47,10 +47,10 @@ const PANIC: &str = "silence";
 /// The longest name the others see on a caret.
 const MAX_NAME_CHARS: usize = 32;
 
-/// Whether a server picker is creating a new session or joining an existing one.
+/// Whether a server picker hosts a new session or joins an existing one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CollabPickIntent {
-    Create,
+    Host,
     Join,
 }
 
@@ -908,8 +908,8 @@ impl App {
                         .into();
                 self.dirty_frame = true;
             }
-            [only] => self.create_collab_on_server(only.clone()),
-            _ => self.open_set_prompt(SetPrompt::PickCollabServer(CollabPickIntent::Create)),
+            [only] => self.host_collab_on_server(only.clone()),
+            _ => self.open_set_prompt(SetPrompt::PickCollabServer(CollabPickIntent::Host)),
         }
     }
 
@@ -944,7 +944,7 @@ impl App {
             return;
         };
         match intent {
-            CollabPickIntent::Create => self.create_collab_on_server(server),
+            CollabPickIntent::Host => self.host_collab_on_server(server),
             CollabPickIntent::Join => {
                 self.pending_collab_server = Some(server);
                 self.open_set_prompt(SetPrompt::JoinCollab);
@@ -952,7 +952,7 @@ impl App {
         }
     }
 
-    fn create_collab_on_server(&mut self, server: CollabServerPref) {
+    fn host_collab_on_server(&mut self, server: CollabServerPref) {
         let platform = crate::collab::platform(&server.platform);
         let language = self.scenes.current().language();
         if let Err(reason) = platform.plays(language) {
@@ -2210,7 +2210,7 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| panic!("missing {action:?}"))
         };
-        assert!(find(&menu, MenuAction::CreateCollab).enabled);
+        assert!(find(&menu, MenuAction::HostCollab).enabled);
         assert!(find(&menu, MenuAction::JoinCollab).enabled);
         assert!(!find(&menu, MenuAction::LeaveCollab).enabled);
 
@@ -2238,7 +2238,7 @@ mod tests {
                 .any(|i| i.kind == MenuItemKind::Separator && i.label == "Collab"),
             "expected plain `Collab` heading when 2+ servers are configured"
         );
-        assert!(find(&menu_two, MenuAction::CreateCollab).enabled);
+        assert!(find(&menu_two, MenuAction::HostCollab).enabled);
         assert!(find(&menu_two, MenuAction::JoinCollab).enabled);
 
         // 3. When 0 servers are configured: plain `Collab` heading, Host… and Join… grayed out.
@@ -2253,7 +2253,7 @@ mod tests {
                 .any(|i| i.kind == MenuItemKind::Separator && i.label == "Collab"),
             "expected plain `Collab` heading when 0 servers are configured"
         );
-        assert!(!find(&menu_zero, MenuAction::CreateCollab).enabled);
+        assert!(!find(&menu_zero, MenuAction::HostCollab).enabled);
         assert!(!find(&menu_zero, MenuAction::JoinCollab).enabled);
 
         // 4. When in a shared session: View > Collab panel and Scene > Collab > Leave are enabled.
@@ -2647,7 +2647,7 @@ mod tests {
         assert!(matches!(
             app.set_prompt,
             Some((
-                SetPrompt::PickCollabServer(super::CollabPickIntent::Create),
+                SetPrompt::PickCollabServer(super::CollabPickIntent::Host),
                 _
             ))
         ));
