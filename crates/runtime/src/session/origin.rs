@@ -69,6 +69,7 @@ impl Origins {
 
 impl super::Session {
     /// Whether the score in play may reach past the sound of this machine.
+    #[cfg(feature = "vst")]
     pub(super) fn score_in_play_reaches_host(&self) -> bool {
         self.origins.of(self.generation()).reaches_host()
     }
