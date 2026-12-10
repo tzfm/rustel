@@ -85,6 +85,16 @@ impl Entry {
         self.heading() == "supercollider"
     }
 
+    /// Whether this entry is Rustel-only and unavailable on the Strudel web page.
+    pub fn is_rustel_only(&self) -> bool {
+        rustel_runtime::lint::is_rustel_only_entry(
+            &self.name,
+            &self.synonyms,
+            &self.origin,
+            &self.tags,
+        )
+    }
+
     /// The signature line: `lpf(frequency)` plus its other names.
     pub fn signature(&self) -> String {
         // Snippets, vocabulary words (sounds, scales, chords, values) and

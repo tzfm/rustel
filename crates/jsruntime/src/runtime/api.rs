@@ -64,6 +64,7 @@ impl JsRuntime {
             cps_init: Cell::new(0.5),
             heap_limit_init: Cell::new(DEFAULT_JS_MEMORY_LIMIT),
             effect_policy_init: Cell::new(EffectPolicy::NONE),
+            shared_score: Cell::new(false),
             loaded_imports: OnceCell::new(),
             import_surface: RefCell::default(),
             timeline_state: OnceCell::new(),
@@ -249,6 +250,21 @@ impl JsRuntime {
         match self.bridge.get() {
             Some(bridge) => bridge.effect_policy.get(),
             None => self.effect_policy_init.get(),
+        }
+    }
+
+    /// Evaluate the next scores as text from a shared session, or as the
+    /// performer's own again: see [`EffectPolicy::SHARED`].
+    pub fn set_shared_score(&self, shared: bool) {
+        self.shared_score.set(shared);
+    }
+
+    /// The effects a score evaluation may stage.
+    pub(super) fn score_policy(&self) -> EffectPolicy {
+        if self.shared_score.get() {
+            EffectPolicy::SHARED
+        } else {
+            EffectPolicy::SCORE
         }
     }
 

@@ -179,7 +179,7 @@ fn picker_key_inner(
             picker.delete_forward();
             PickerKey::Handled
         }
-        KeyCode::Char(character) if !primary && !character.is_control() => {
+        KeyCode::Char(character) if !primary && !character.is_control() && !picker.choice_only => {
             // A letter while browsing is a path being typed: the browser
             // gives way to the field.
             if picker.browsing() {

@@ -35,7 +35,14 @@ use std::sync::OnceLock;
 use crate::samples::SampleLibrary;
 
 mod input_channels;
+mod room;
 pub mod scan;
+mod web_strudel;
+
+pub use room::room_plays;
+pub use web_strudel::{
+    is_rustel_only_entry, is_rustel_only_name, is_rustel_only_sound, uses_rustel_only_features,
+};
 
 /// Diagnostics reported per check; a score with more problems than this
 /// has one problem, and it is the first one.
@@ -98,6 +105,13 @@ pub struct LintContext {
     /// audience. `None` is an unprobed machine, which judges nothing.
     pub midi_inputs: Option<Vec<String>>,
     pub midi_outputs: Option<Vec<String>>,
+    /// Enforce strict compatibility with the Strudel web page: flag Rustel-only
+    /// extensions, host plugins/engines, hardware I/O, and sounds as errors.
+    pub web_strudel_compat: bool,
+    /// The score is shared with other machines in a collaboration room: refuse
+    /// local-only samples (`local:`, Settings packs, set folder, other scenes'
+    /// imports) and personal setup helpers that peers do not have.
+    pub room: bool,
 }
 
 impl LintContext {
@@ -207,6 +221,10 @@ fn lint_with_scan(
     // consume the diagnostic budget before a real error is encountered.
     let mut notes = Vec::new();
     if language == Language::Mini {
+        if context.web_strudel_compat {
+            web_strudel::check_non_strudel_language(source, language, &mut diagnostics);
+            return diagnostics;
+        }
         if let Err(error) = rustel_mini::mini(source) {
             let from = clamp_boundary(source, error.offset);
             diagnostics.push(Diagnostic {
@@ -222,6 +240,10 @@ fn lint_with_scan(
     // the checks below read.
     #[cfg(feature = "supercollider")]
     if language == Language::SuperCollider {
+        if context.web_strudel_compat {
+            web_strudel::check_non_strudel_language(source, language, &mut diagnostics);
+            return diagnostics;
+        }
         if let Err(error) = rustel_supercollider::compile(source) {
             let (from, to) = character_at(source, error.offset.unwrap_or(0));
             diagnostics.push(Diagnostic {
@@ -249,6 +271,10 @@ fn lint_with_scan(
         Language::SuperCollider => None,
     };
     if let Some(parsed) = parsed {
+        if context.web_strudel_compat {
+            web_strudel::check_non_strudel_language(source, language, &mut diagnostics);
+            return diagnostics;
+        }
         if let Err((message, offset)) = parsed {
             // Marked where the parser stopped, or the whole score when it
             // does not say.
@@ -434,9 +460,16 @@ fn lint_with_scan(
         }
     }
     let registers_samples = imports.iter().any(|import| match &import.spec {
-        Some(spec) => !library.is_some_and(|library| library.knows_samples_source(spec)),
+        Some(spec) => {
+            !(context.room && crate::samples::is_local_folder_spec(spec))
+                && !library.is_some_and(|library| library.knows_samples_source(spec))
+        }
         None => import.keys.is_none(),
     });
+    if context.room {
+        let cap = MAX_DIAGNOSTICS.saturating_sub(diagnostics.len());
+        diagnostics.extend(room::local_samples_imports(&imports).take(cap));
+    }
     // The names a failed import would have brought are left alone, as under
     // a map still on its way.
     if let Some(library) = library {
@@ -642,7 +675,11 @@ fn lint_with_scan(
                             let without = library.banks_missing_sound(head, &banks);
                             if without.len() == banks.len() {
                                 return refusal(unknown_sound_message(
-                                    head, library, &banks, &map_names,
+                                    head,
+                                    library,
+                                    &banks,
+                                    &map_names,
+                                    context.room.then_some(&imports[..]),
                                 ));
                             }
                             if !without.is_empty() {
@@ -660,8 +697,48 @@ fn lint_with_scan(
                                     ),
                                 ));
                             }
+                            if context.room {
+                                let mut room_note: Option<(Level, String)> = None;
+                                let mut any_room_playable = false;
+                                let mut first_local_refusal: Option<(Level, String)> = None;
+                                for bank in &banks {
+                                    let full = format!("{bank}_{head}");
+                                    if let Some(prov) = library.provenance_of(&full) {
+                                        match room::check_sound_in_room(
+                                            &full, &prov, &imports, library,
+                                        ) {
+                                            None => any_room_playable = true,
+                                            Some((Level::Note, msg)) => {
+                                                any_room_playable = true;
+                                                room_note.get_or_insert((Level::Note, msg));
+                                            }
+                                            Some(err) => {
+                                                first_local_refusal.get_or_insert(err);
+                                            }
+                                        }
+                                    }
+                                }
+                                if !any_room_playable && let Some(err) = first_local_refusal {
+                                    return Some(err);
+                                }
+                                if let Some(note) = room_note {
+                                    return Some(note);
+                                }
+                            }
                         } else if !library.knows_sound(head) {
-                            return refusal(unknown_sound_message(head, library, &[], &map_names));
+                            return refusal(unknown_sound_message(
+                                head,
+                                library,
+                                &[],
+                                &map_names,
+                                context.room.then_some(&imports[..]),
+                            ));
+                        } else if context.room
+                            && let Some(prov) = library.provenance_of(head)
+                            && let Some(finding) =
+                                room::check_sound_in_room(head, &prov, &imports, library)
+                        {
+                            return Some(finding);
                         }
                         let index = word.split(':').nth(1)?;
                         // `bd:1ssd` is not a sample number, and the engine would
@@ -696,9 +773,21 @@ fn lint_with_scan(
                     });
                 }
                 "bank" if registers_samples || registers_bank_aliases => None,
-                "bank" => sounds
-                    .filter(|library| !library.knows_bank(head))
-                    .map(|library| unknown_bank_message(head, library)),
+                "bank" => sounds.and_then(|library| {
+                    if !library.knows_bank(head) {
+                        Some(unknown_bank_message(
+                            head,
+                            library,
+                            context.room.then_some(&imports[..]),
+                        ))
+                    } else if context.room && !room::bank_plays_in_room(head, &imports, library) {
+                        Some(format!(
+                            "bank \"{head}\" plays only on this machine - the room cannot hear it"
+                        ))
+                    } else {
+                        None
+                    }
+                }),
                 // The LFO shapes the voice refuses by name: a word that is not
                 // one of them silences the voice when it plays, so it is an
                 // error now. A number picks a shape by its index.
@@ -821,12 +910,20 @@ fn lint_with_scan(
                 registered.insert(name.to_owned());
             }
         }
-        for name in output
-            .registrations
-            .names
-            .iter()
-            .chain(context.setup_names.iter())
-        {
+        // In a shared room, personal setup (prebake) helpers are not available
+        // on peers' machines: keep them out of `registered` and flag them with
+        // a dedicated setup-only error instead of silently accepting them.
+        let mut setup_only = HashSet::new();
+        for name in &context.setup_names {
+            if context.room {
+                setup_only.insert(name.to_owned());
+                setup_only.insert(format!("_{name}"));
+            } else {
+                registered.insert(name.to_owned());
+                registered.insert(format!("_{name}"));
+            }
+        }
+        for name in &output.registrations.names {
             registered.insert(name.to_owned());
             // Public register() can also install a raw `_name` method on
             // Pattern.prototype. The checker does not execute the callback to
@@ -841,11 +938,14 @@ fn lint_with_scan(
         // for calls that follow it.
         let definitions = rustel_transpiler::setup_definitions(source);
         registered.extend(definitions.names);
-        let legacy_dynamic = context.setup_has_dynamic_names
+        let legacy_dynamic = !context.room
+            && context.setup_has_dynamic_names
             && !context.setup_has_dynamic_globals
             && !context.setup_has_dynamic_methods;
-        let setup_dynamic_globals = context.setup_has_dynamic_globals || legacy_dynamic;
-        let setup_dynamic_methods = context.setup_has_dynamic_methods || legacy_dynamic;
+        let setup_dynamic_globals =
+            (!context.room && context.setup_has_dynamic_globals) || legacy_dynamic;
+        let setup_dynamic_methods =
+            (!context.room && context.setup_has_dynamic_methods) || legacy_dynamic;
         let min_offset = |left: Option<usize>, right: Option<usize>| match (left, right) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -875,11 +975,7 @@ fn lint_with_scan(
         // A KabelSalat graph has its own node names and local registrations.
         // The graph compiler resolves them when an event is queried. The
         // score checker does not execute graph code or guess its namespace.
-        let in_graph = |at: usize| {
-            let calls = &output.kabelsalat_calls;
-            let after = calls.partition_point(|call| call.stringified.start <= at);
-            after > 0 && calls[after - 1].stringified.contains(&at)
-        };
+        let in_graph = |at: usize| in_kabelsalat_graph(&output.kabelsalat_calls, at);
         let unknown: Vec<(usize, usize)> = unknown_calls(source, known, &registered)
             .into_iter()
             .filter(|&(from, _)| {
@@ -914,9 +1010,14 @@ fn lint_with_scan(
             {
                 continue;
             }
+            let message = if context.room && setup_only.contains(name.as_str()) {
+                format!("'{name}' comes from your setup - the room does not have it")
+            } else {
+                format!("unknown name `{name}`")
+            };
             diagnostics.push(Diagnostic {
                 level: Level::Value,
-                message: format!("unknown name `{name}`"),
+                message,
                 from: span.start,
                 to: span.end,
             });
@@ -934,9 +1035,15 @@ fn lint_with_scan(
                 }
             })
             .unwrap_or_else(|| {
-                if scan::dot_before(source, from).is_none() && pattern_method_only_names().contains(name) {
+                if context.room && setup_only.contains(name) {
+                    format!("'{name}' comes from your setup - the room does not have it")
+                } else if scan::dot_before(source, from).is_none()
+                    && pattern_method_only_names().contains(name)
+                {
                     format!("`{name}` is a pattern method - write `.{name}()`, not `{name}(…)`")
-                } else if scan::dot_before(source, from).is_some() && global_only_names().contains(name) {
+                } else if scan::dot_before(source, from).is_some()
+                    && global_only_names().contains(name)
+                {
                     format!(
                         "`{name}` builds a pattern of its own - write `{name}(…)` first, not `.{name}(…)`, and chain the rest after it"
                     )
@@ -1028,6 +1135,15 @@ fn lint_with_scan(
                 to: declaration.to.min(source.len()),
             });
         }
+    }
+
+    if context.web_strudel_compat && context.mode == LintMode::Score {
+        let setup_names: &[String] = if context.room {
+            &[]
+        } else {
+            &context.setup_names
+        };
+        web_strudel::check_strudel_compat(source, setup_names, &output, &mut diagnostics);
     }
 
     if diagnostics
@@ -1381,15 +1497,32 @@ fn unknown_sound_message(
     library: &SampleLibrary,
     banks: &[String],
     map_names: &[String],
+    room_imports: Option<&[crate::sounds::SamplesImport]>,
 ) -> String {
     let mut matcher = ClosestOwned::new(head);
     if banks.is_empty() {
-        library.visit_sound_names(|name| matcher.consider(name));
+        if let Some(imports) = room_imports {
+            library.visit_sound_names_with_provenance(|name, prov| {
+                if prov.shadows_default || room::room_plays(name, &prov, imports, Some(library)) {
+                    matcher.consider(name);
+                }
+            });
+        } else {
+            library.visit_sound_names(|name| matcher.consider(name));
+        }
         for name in map_names {
             matcher.consider(name);
         }
     } else {
-        library.visit_bank_sound_names(banks, |name| matcher.consider(name));
+        if let Some(imports) = room_imports {
+            library.visit_bank_sound_names_with_provenance(banks, |sound, full, prov| {
+                if prov.shadows_default || room::room_plays(full, &prov, imports, Some(library)) {
+                    matcher.consider(sound);
+                }
+            });
+        } else {
+            library.visit_bank_sound_names(banks, |name| matcher.consider(name));
+        }
         if !map_names.is_empty() {
             for bank in banks {
                 let bank_lower = bank.to_lowercase();
@@ -1407,9 +1540,21 @@ fn unknown_sound_message(
     }
 }
 
-fn unknown_bank_message(head: &str, library: &SampleLibrary) -> String {
+fn unknown_bank_message(
+    head: &str,
+    library: &SampleLibrary,
+    room_imports: Option<&[crate::sounds::SamplesImport]>,
+) -> String {
     let mut matcher = ClosestOwned::new(head);
-    library.visit_bank_names(|name| matcher.consider(name));
+    if let Some(imports) = room_imports {
+        library.visit_bank_names_with_provenance(|bank, key, prov| {
+            if prov.shadows_default || room::room_plays(key, &prov, imports, Some(library)) {
+                matcher.consider(bank);
+            }
+        });
+    } else {
+        library.visit_bank_names(|name| matcher.consider(name));
+    }
     match matcher.finish() {
         Some(near) => format!("unknown bank \"{head}\" - did you mean \"{near}\"?"),
         None => format!("unknown bank \"{head}\""),
@@ -1682,6 +1827,15 @@ fn extract_inline_synthdef_names(source: &str) -> Vec<String> {
 
 mod catalog;
 mod extract;
+
+/// Whether `at` is inside a KabelSalat graph's code. Its node names and
+/// local registrations are the graph compiler's, resolved when an event is
+/// queried; the score checks neither run graph code nor guess its names.
+pub(super) fn in_kabelsalat_graph(calls: &[rustel_transpiler::KabelsalatSpan], at: usize) -> bool {
+    let after = calls.partition_point(|call| call.stringified.start <= at);
+    after > 0 && calls[after - 1].stringified.contains(&at)
+}
+
 #[cfg(test)]
 mod tests;
 

@@ -54,10 +54,12 @@ impl StudioEngine {
         }
         if result.is_err() {
             self.session.clear_next_from_zero();
+            self.session.clear_next_origin();
         }
         // Taken by the install; one that never ran leaves it for nobody.
         // The document stays for the next install.
         self.next_install.preview = false;
+        self.next_install.origin = rustel_runtime::ScoreOrigin::Own;
         result
     }
 
@@ -218,6 +220,7 @@ impl StudioEngine {
         self.shield_evaluation()?;
         #[cfg(feature = "vst")]
         let waits = self.waits_for_sounds();
+        self.apply_install_mark(&mark);
         let (generation_before, generation_after) = {
             let live = self.live.as_ref().expect("checked live playback");
             self.session
@@ -232,7 +235,6 @@ impl StudioEngine {
             #[cfg(feature = "vst")]
             let generation_after = {
                 self.session.set_plugin_wait(waits);
-                self.session.set_plugin_document(mark.document);
                 let reloaded =
                     self.session
                         .reload_live(source, language, transport.stopped_flag(), clock)?;
@@ -305,9 +307,12 @@ impl StudioEngine {
         source: &str,
         language: Language,
         from_cycle: f64,
-        document: u64,
+        mark: InstallMark,
     ) -> Option<bool> {
-        if !self.plays_plugins(source, language) {
+        // Text from a shared session plays no plugin, so it has nothing to
+        // prepare, and it runs nowhere before its own install.
+        if mark.origin != rustel_runtime::ScoreOrigin::Own || !self.plays_plugins(source, language)
+        {
             return Some(false);
         }
         // A new score that waits for its first window publishes it before
@@ -321,7 +326,7 @@ impl StudioEngine {
             return Some(false);
         }
         self.session.set_plugin_wait(self.waits_for_sounds());
-        self.session.set_plugin_document(document);
+        self.session.set_plugin_document(mark.document);
         let live = self.live.as_ref().expect("checked live playback");
         let transport = self.session.transport();
         let _ = self.session.prepare_reload(
@@ -367,8 +372,8 @@ impl StudioEngine {
         } else {
             pending.boundary_cycle
         };
-        let document = pending.mark.document;
-        let Some(ran) = self.prepare_live(&source, language, from_cycle, document) else {
+        let mark = pending.mark;
+        let Some(ran) = self.prepare_live(&source, language, from_cycle, mark) else {
             return;
         };
         if let Some(pending) = self.pending_launch.as_mut() {
@@ -559,8 +564,7 @@ impl StudioEngine {
             .set_continuity_margin(device.continuity_margin_seconds());
 
         let transport = self.session.transport();
-        #[cfg(feature = "vst")]
-        self.session.set_plugin_document(mark.document);
+        self.apply_install_mark(&mark);
         let evaluation = self.session.reload_at_cancellable(
             source,
             language,
@@ -782,12 +786,26 @@ impl StudioEngine {
         self.next_install = InstallMark {
             preview: true,
             document: rustel_runtime::PREVIEW_DOCUMENT,
+            origin: rustel_runtime::ScoreOrigin::Own,
         };
         let started = self
             .evaluate_and_start("silence", Language::Strudel)
             .map(drop);
         self.next_install.document = document;
         started
+    }
+
+    /// Apply one install's document and origin marks to the session.
+    pub(super) fn apply_install_mark(&mut self, mark: &InstallMark) {
+        #[cfg(feature = "vst")]
+        self.session.set_plugin_document(mark.document);
+        self.session.set_next_origin(mark.origin);
+    }
+
+    /// Say whose text the next install runs: see
+    /// [`rustel_runtime::ScoreOrigin`].
+    pub fn mark_next_install_origin(&mut self, origin: rustel_runtime::ScoreOrigin) {
+        self.next_install.origin = origin;
     }
 
     /// Say whether the score handed over next is a snippet previewed under

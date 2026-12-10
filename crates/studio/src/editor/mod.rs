@@ -353,6 +353,20 @@ pub struct Editor {
     vim: vim::VimState,
     vim_remap: vim::remap::RemapState,
     find: find::FindState,
+    /// Undo and redo asked of a shared text, for its owner to carry out:
+    /// `None` while the editor keeps its own history.
+    shared_steps: Option<Vec<SharedStep>>,
+}
+
+/// The most undos or redos one Vim count asks of a shared text.
+pub(crate) const MAX_SHARED_STEPS: usize = 100;
+
+/// An undo or redo of a text other people edit too. Only the person's own
+/// edits undo, so the shared document, not this editor, owns the history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SharedStep {
+    Undo,
+    Redo,
 }
 
 impl Editor {
@@ -382,7 +396,29 @@ impl Editor {
             vim: vim::VimState::default(),
             vim_remap: vim::remap::RemapState::default(),
             find: find::FindState::default(),
+            shared_steps: None,
         })
+    }
+
+    /// Hand undo and redo to the shared text's owner, or take them back.
+    /// The history starts over either way: steps made in a room are not
+    /// this editor's to undo alone, and the room's are not the steps from
+    /// before it.
+    pub fn share_history(&mut self, shared: bool) {
+        self.shared_steps = shared.then(Vec::new);
+        self.history = History::new(self.config.history);
+    }
+
+    pub fn history_is_shared(&self) -> bool {
+        self.shared_steps.is_some()
+    }
+
+    /// The undos and redos asked for since the last call.
+    pub fn take_shared_steps(&mut self) -> Vec<SharedStep> {
+        self.shared_steps
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     pub fn document(&self) -> &Document {
@@ -527,12 +563,14 @@ impl Editor {
         }
     }
 
+    /// In a shared text the room keeps the history, so undo is always
+    /// worth asking for there.
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.shared_steps.is_some() || self.history.can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.shared_steps.is_some() || self.history.can_redo()
     }
 
     pub fn undo_depth(&self) -> usize {
@@ -836,7 +874,17 @@ impl Editor {
         transaction: Transaction,
         moment: HistoryMoment,
     ) -> Result<(), EditorError> {
-        self.apply_transaction_as(transaction, moment, false)
+        self.apply_transaction_as(transaction, moment, false, false)
+    }
+
+    /// Apply edits from a remote collaborative peer without dragging the local
+    /// caret into insertions at the caret or jumping the local viewport scroll.
+    pub fn apply_remote_transaction(
+        &mut self,
+        transaction: Transaction,
+        moment: HistoryMoment,
+    ) -> Result<(), EditorError> {
+        self.apply_transaction_as(transaction, moment, false, true)
     }
 
     /// [`Self::apply_transaction`], undone together with the step before
@@ -846,7 +894,7 @@ impl Editor {
         transaction: Transaction,
         moment: HistoryMoment,
     ) -> Result<(), EditorError> {
-        self.apply_transaction_as(transaction, moment, true)
+        self.apply_transaction_as(transaction, moment, true, false)
     }
 
     fn apply_transaction_as(
@@ -854,6 +902,7 @@ impl Editor {
         mut transaction: Transaction,
         moment: HistoryMoment,
         into_last_step: bool,
+        remote: bool,
     ) -> Result<(), EditorError> {
         let moment = self.mode_history_transaction(&mut transaction, moment);
         transaction
@@ -871,10 +920,13 @@ impl Editor {
             return Ok(());
         }
         let before = self.selections.clone();
-        let after = transaction
-            .selection_after
-            .clone()
-            .unwrap_or_else(|| before.map_through(&transaction.edits));
+        let after = transaction.selection_after.clone().unwrap_or_else(|| {
+            if remote {
+                before.map_through_remote(&transaction.edits)
+            } else {
+                before.map_through(&transaction.edits)
+            }
+        });
         // Offsets kept beside the selection follow the edit with it, so an
         // edit Vim did not make, such as a slider's, leaves them on the same
         // text. An edit that places its own selection ends Visual instead.
@@ -915,11 +967,17 @@ impl Editor {
         }
         self.virtual_rows = virtual_rows;
         self.drag = None;
-        self.ensure_primary_visible();
+        if !remote {
+            self.ensure_primary_visible();
+        }
         Ok(())
     }
 
     pub fn undo(&mut self) -> Result<bool, EditorError> {
+        if let Some(steps) = self.shared_steps.as_mut() {
+            steps.push(SharedStep::Undo);
+            return Ok(true);
+        }
         let before = self.document.revision();
         let Some(change) = self.history.undo(&mut self.document)? else {
             return Ok(false);
@@ -938,6 +996,10 @@ impl Editor {
     }
 
     pub fn redo(&mut self) -> Result<bool, EditorError> {
+        if let Some(steps) = self.shared_steps.as_mut() {
+            steps.push(SharedStep::Redo);
+            return Ok(true);
+        }
         let before = self.document.revision();
         let Some(change) = self.history.redo(&mut self.document)? else {
             return Ok(false);

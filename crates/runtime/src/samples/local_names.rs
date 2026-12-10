@@ -55,15 +55,24 @@ pub(super) fn lookup<T>(
     name: &str,
     take: impl FnOnce(Named<'_>) -> T,
 ) -> Option<T> {
+    lookup_layered(shared, name, |_, named| take(named))
+}
+
+pub(super) fn lookup_layered<T>(
+    shared: &Shared,
+    name: &str,
+    take: impl FnOnce(LookupLayer<'_>, Named<'_>) -> T,
+) -> Option<T> {
     let name = name.to_lowercase();
     let custom = shared.custom_file_names.read().expect("custom filenames");
     let global = shared.global_file_names.read().expect("global filenames");
-    let bank = match (custom.get(&name), global.get(&name)) {
-        (Some(Some(a)), Some(Some(b))) if same_file(a, b) => a,
-        (Some(Some(a)), None) | (None, Some(Some(a))) => a,
+    let (layer, bank) = match (custom.get(&name), global.get(&name)) {
+        (Some(Some(a)), Some(Some(b))) if same_file(a, b) => (LookupLayer::LocalSet, a),
+        (Some(Some(a)), None) => (LookupLayer::LocalSet, a),
+        (None, Some(Some(a))) => (LookupLayer::LocalGlobal, a),
         _ => return None,
     };
-    Some(take(Named::Bank(bank)))
+    Some(take(layer, Named::Bank(bank)))
 }
 
 /// Visit every unambiguous local filename stem [`lookup`] can resolve.

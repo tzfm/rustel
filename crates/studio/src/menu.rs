@@ -102,6 +102,12 @@ pub enum MenuAction {
     SceneRewind,
     /// Write this scene in a language: its file takes that extension.
     SceneLanguage(Language),
+    /// Start a new shared session on a configured server and join it.
+    HostCollab,
+    /// Prompt for a room name or link and join a shared session.
+    JoinCollab,
+    /// Leave the active scene's shared session.
+    LeaveCollab,
     Stop,
     Record,
     /// Record a sample from the audio input, or finish the one recording.
@@ -118,6 +124,8 @@ pub enum MenuAction {
     Docs,
     PianoMode,
     SetPanel,
+    /// Toggle the Collab side panel while in a shared session.
+    CollabPanel,
     VizPanel,
     VizPanelTwo,
     /// The inline visualizers under their calls in the score.
@@ -1311,8 +1319,19 @@ pub struct MenuContext<'a> {
     pub can_smart_action: bool,
     /// The scene on screen is played from its own cycle zero.
     pub scene_rewinds: bool,
+    /// Whether the active scene allows rewinding / restarting from cycle 0.
+    pub allow_eval_restart: bool,
     /// The language the scene on screen is written in.
     pub scene_language: Language,
+    /// The scene on screen is attached to a live shared session.
+    pub in_collab_session: bool,
+    /// At least one collaboration server is configured in Settings.
+    pub has_collab_servers: bool,
+    /// When exactly one collaboration server is configured, its display name
+    /// (for the `Collab (<name>)` heading in the Scene menu); `None` for 0 or 2+.
+    pub single_collab_server: Option<&'a str>,
+    /// The Collab side panel is currently visible for the active scene.
+    pub collab_panel_open: bool,
     pub can_add_scene: bool,
     pub on_prebake: bool,
     pub can_step_scene: bool,
@@ -1504,6 +1523,10 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
         MenuItem::action(MenuAction::Quit, "Quit", 'q', hint(BindAction::Quit)),
     ]);
     let file = Menu::new("File", 'F', file_items);
+    let collab_heading = match cx.single_collab_server {
+        Some(name) => format!("Collab ({name})"),
+        None => "Collab".to_owned(),
+    };
     let scene = Menu::new(
         "Scene",
         'S',
@@ -1574,13 +1597,20 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             MenuItem::new(
                 MenuItemKind::Toggle {
                     id: MenuAction::SceneRewind,
-                    on: cx.scene_rewinds,
+                    on: cx.scene_rewinds && cx.allow_eval_restart,
                 },
                 "Rewind on play",
                 'e',
                 hint(BindAction::SceneRewind),
             )
-            .enabled(!cx.on_prebake),
+            .enabled(!cx.on_prebake && cx.allow_eval_restart),
+            MenuItem::heading(&collab_heading),
+            MenuItem::action(MenuAction::HostCollab, "Host…", 'h', "")
+                .enabled(cx.has_collab_servers),
+            MenuItem::action(MenuAction::JoinCollab, "Join…", 'i', "")
+                .enabled(cx.has_collab_servers),
+            MenuItem::action(MenuAction::LeaveCollab, "Leave", 'v', "")
+                .enabled(cx.in_collab_session),
             MenuItem::heading("Language"),
         ]
         .into_iter()
@@ -1683,7 +1713,8 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 "Rewind update",
                 'w',
                 hint(BindAction::RewindEvaluate),
-            ),
+            )
+            .enabled(cx.allow_eval_restart),
             MenuItem::action(MenuAction::Stop, "Stop", 's', with_alias(BindAction::Stop)),
             MenuItem::separator(),
             MenuItem::action(
@@ -1794,6 +1825,16 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             ),
             MenuItem::new(
                 MenuItemKind::Toggle {
+                    id: MenuAction::CollabPanel,
+                    on: cx.collab_panel_open,
+                },
+                "Collab panel",
+                'p',
+                "",
+            )
+            .enabled(cx.in_collab_session),
+            MenuItem::new(
+                MenuItemKind::Toggle {
                     id: MenuAction::VizPanel,
                     on: cx.viz_panels[0],
                 },
@@ -1826,7 +1867,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 } else {
                     "Split the editor"
                 },
-                'p',
+                't',
                 hint(BindAction::Split),
             ),
             MenuItem::action(
@@ -2030,7 +2071,12 @@ mod tests {
             has_selection: true,
             can_smart_action: true,
             scene_rewinds: false,
+            allow_eval_restart: true,
             scene_language: Language::Strudel,
+            in_collab_session: false,
+            has_collab_servers: true,
+            single_collab_server: Some("Flok"),
+            collab_panel_open: false,
             can_add_scene: true,
             on_prebake: false,
             can_step_scene: true,

@@ -1361,8 +1361,8 @@ fn stand_in(fancy: &'static str) -> &'static str {
 fn stand_in_char(fancy: char) -> Option<&'static str> {
     Some(match fancy {
         '⇧' => "↑", // ^ already spells Ctrl; the arrow still reads as Shift.
-        '▸' | '▶' | '▷' | '»' | '↳' => ">",
-        '◀' => "<",
+        '▸' | '▶' | '▷' | '»' | '›' | '↳' => ">",
+        '◀' | '‹' => "<",
         '▮' => "|",
         '▏' | '▕' => "|",
         '▾' => "v",

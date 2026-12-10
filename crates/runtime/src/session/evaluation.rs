@@ -207,8 +207,16 @@ impl Session {
             return Ok(());
         }
 
+        let specifiers = rustel_transpiler::script_imports(source);
+        // Text from a shared session runs no script of its own choosing.
+        if scope == ImportScope::Score && !self.next_origin.reaches_host() && !specifiers.is_empty()
+        {
+            return Err(RuntimeError::Message(
+                rustel_jsruntime::SHARED_SCORE_POLICY.into(),
+            ));
+        }
         // Approve every import first, so a refusal leaves the others unrun.
-        let imports = rustel_transpiler::script_imports(source)
+        let imports = specifiers
             .into_iter()
             .map(|specifier| {
                 let target = self
@@ -661,6 +669,16 @@ impl Session {
         if language == Language::Mini {
             return self.parse_mini_score(source, cancellation, seed);
         }
+        let shared = !self.next_origin.reaches_host();
+        #[cfg(feature = "supercollider")]
+        if shared && language == Language::SuperCollider {
+            return Err(RuntimeError::Message(
+                rustel_jsruntime::SHARED_SCORE_POLICY.into(),
+            ));
+        }
+        // Each score evaluation sets the flag first, so a panic that skips
+        // the reset below leaves no policy for the next one.
+        self.js.set_shared_score(shared);
         self.claim_core_settings();
         self.ensure_sample_library_for_durations(source);
         if self.samples.is_none() && source.contains("loadSoundfont") {
@@ -668,7 +686,10 @@ impl Session {
         }
         // The score surface installs when JavaScript first runs: a score the
         // native tier evaluates needs none.
-        self.js.set_cps(self.scheduler.cps());
+        self.js.set_cps(
+            self.effective_cps(None)
+                .unwrap_or_else(|| self.scheduler.cps()),
+        );
         let cycle = seed.map_or_else(|| self.evaluation_cycle(), |(_, _, cycle)| cycle);
         self.js.set_cycle_time(cycle);
         #[cfg(feature = "device-audio")]
@@ -690,6 +711,7 @@ impl Session {
                     )
                 })
         };
+        self.js.set_shared_score(false);
         if evaluated.is_err() {
             // The playing score keeps the names of its own imports.
             self.js.show_last_good_imports();
@@ -1017,7 +1039,9 @@ impl Session {
                 // the calls the score ran load at the next look at the plugin
                 // copies, after the copies of the lanes that play.
                 #[cfg(feature = "vst")]
-                self.keep_ran_plugins(&effects.plugins);
+                if self.next_origin.reaches_host() {
+                    self.keep_ran_plugins(&effects.plugins);
+                }
                 let csound = match seed {
                     Some((_, snapshot, _)) => self.csound_stage_from(snapshot, &effects.csound),
                     None => self.csound_stage(&effects.csound),
@@ -1203,7 +1227,10 @@ impl Session {
         if let Some(earliest_now) = earliest_now {
             Self::validate_live_score_clock("budget", earliest_now)?;
         }
-        let realtime_cps = Self::evaluated_realtime_cps(&evaluated, self.scheduler.cps());
+        let fallback_cps = self
+            .effective_cps(None)
+            .unwrap_or_else(|| self.scheduler.cps());
+        let realtime_cps = Self::evaluated_realtime_cps(&evaluated, fallback_cps);
         let probe_started = Instant::now();
         let probe = self.probe_evaluated_replacement(&evaluated, restart_transport, true);
         let probe_elapsed = probe_started.elapsed();
@@ -1302,8 +1329,11 @@ impl Session {
             } => candidate.supercollider_preset_names(),
             _ => &[],
         };
+        let fallback_cps = self
+            .effective_cps(None)
+            .unwrap_or_else(|| self.scheduler.cps());
         let realtime_cps = (replacing_active && enforce_realtime_throughput)
-            .then(|| Self::evaluated_realtime_cps(evaluated, self.scheduler.cps()))
+            .then(|| Self::evaluated_realtime_cps(evaluated, fallback_cps))
             .flatten();
         let result = self.probe_live_replacement(
             pattern,
@@ -1382,6 +1412,7 @@ impl Session {
         let continuity = (replacing_active && !self.transport.is_stopped())
             .then(|| self.scheduler.cycle_at_time(now));
         let from_zero = std::mem::take(&mut self.next_from_zero);
+        let origin = std::mem::take(&mut self.next_origin);
         // The takeover instant. A quantised rewind takes over exactly on its
         // line: the consumer's pre-armed cut sounds there, and a margin
         // after the line would replay the beat the line already had. An
@@ -1541,14 +1572,15 @@ impl Session {
                     gamepad,
                     ..
                 } = effects;
-                let cps = cps.filter(|cps| {
+                let declared_cps = cps.filter(|cps| {
                     debug_assert!(
                         cps.is_finite() && *cps > 0.0,
                         "score cps effect must be finite and greater than zero"
                     );
                     cps.is_finite() && *cps > 0.0
                 });
-                let generation = match (overlap_cycle, cps) {
+                let effective_cps = declared_cps.or_else(|| origin.unset_cps());
+                let generation = match (overlap_cycle, effective_cps) {
                     // A continuous replacement queries from the edit instant
                     // and carries the outgoing generation's overlap onsets
                     // across the takeover (see `replace_pattern_continued`).
@@ -1558,9 +1590,14 @@ impl Session {
                     (None, cps) => self.scheduler.replace_pattern(pattern, now, cps),
                 };
                 debug_assert_eq!(generation, expected_generation);
-                if let Some(cps) = cps {
+                self.origins.record(generation, origin);
+                if let Some(cps) = effective_cps {
                     self.config.cps = cps;
                     self.score_cps = cps;
+                }
+                // The tempo of a shared session stays on this machine: no
+                // outside clock follows it.
+                if declared_cps.is_some() && origin.reaches_host() {
                     self.score_tempo_sets = self.score_tempo_sets.wrapping_add(1);
                 }
                 // A query of the new score reads the new tempo from `getCps()`.
@@ -1604,6 +1641,7 @@ impl Session {
                     overlap_cycle,
                     takeover_edge,
                     key_takeover_cycle,
+                    origin,
                 )?;
                 if let Some(settings) = settings.as_ref() {
                     self.js.adopt_runtime_settings(settings);
@@ -2195,6 +2233,7 @@ impl Session {
             generation,
             source,
             language,
+            origin: self.origins.of(generation),
             settings: self.js.snapshot_published_runtime_settings(),
             csound: self.csound_snapshot(),
             cps: self.scheduler.cps(),
@@ -2267,6 +2306,8 @@ impl Session {
         // lanes finds its number and its chain.
         #[cfg(feature = "vst")]
         self.lanes.set_reading(previous.document);
+        // A shared session's score comes back with no more reach than it had.
+        self.next_origin = previous.origin;
         let attempt = self.evaluate_live_score_cancellable_seeded(
             &previous.source,
             previous.language,
@@ -2575,6 +2616,7 @@ impl Session {
     /// the immediate rewind has only this.
     fn forget_failed_reload_intent(&mut self) {
         self.next_from_zero = false;
+        self.next_origin = ScoreOrigin::Own;
     }
 
     /// [`Self::reload_at_cancellable`] for a playing device: the score installs
@@ -4740,5 +4782,64 @@ endin`";
             )
             .expect_err("pattern-less .scd should fail playable evaluation");
         assert!(matches!(err, RuntimeError::NoPattern), "got {err:?}");
+    }
+
+    #[test]
+    fn a_shared_score_keeps_its_tempo_here_and_reaches_nothing_else() {
+        let mut session = Session::new().expect("session");
+        let cancelled = AtomicBool::new(false);
+        session
+            .reload_at_cancellable(
+                "setcpm(140)\n$: s(\"bd\")",
+                Language::Strudel,
+                0.0,
+                &cancelled,
+            )
+            .expect("own score");
+        let sets = session.score_tempo_sets();
+
+        // A shared score with no tempo plays at the default, and its own
+        // tempo moves no outside clock.
+        session.set_next_origin(ScoreOrigin::Shared);
+        session
+            .reload_at_cancellable("$: s(\"bd sd\")", Language::Strudel, 1.0, &cancelled)
+            .expect("shared score");
+        assert!((session.cps() - DEFAULT_CPS).abs() < 1e-9);
+        session.set_next_origin(ScoreOrigin::Shared);
+        session
+            .reload_at_cancellable(
+                "setcpm(70)\n$: s(\"bd\")",
+                Language::Strudel,
+                2.0,
+                &cancelled,
+            )
+            .expect("shared score with a tempo");
+        assert!((session.cps() - 70.0 / 60.0).abs() < 1e-9);
+        assert_eq!(session.score_tempo_sets(), sets);
+
+        // An orchestra under any of its names, or a script, refuses.
+        for text in [
+            "await loadCsound(`instr 1\nendin`)\n$: s(\"bd\")",
+            "await loadcsound(`instr 1\nendin`)\n$: s(\"bd\")",
+            "await import('https://example.com/x.js')\n$: s(\"bd\")",
+        ] {
+            session.set_next_origin(ScoreOrigin::Shared);
+            let refused = session
+                .reload_at_cancellable(text, Language::Strudel, 3.0, &cancelled)
+                .expect_err(text);
+            assert!(
+                refused
+                    .to_string()
+                    .contains(rustel_jsruntime::SHARED_SCORE_POLICY),
+                "{text}: {refused}"
+            );
+        }
+
+        // A refused reload clears the origin: the performer's own score plays
+        // at the tempo running.
+        session
+            .reload_at_cancellable("$: s(\"hh\")", Language::Strudel, 4.0, &cancelled)
+            .expect("own score after a refusal");
+        assert!((session.cps() - 70.0 / 60.0).abs() < 1e-9);
     }
 }

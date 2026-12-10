@@ -456,6 +456,7 @@ pub(crate) fn panel_takes_list_navigation(app: &App, kind: PanelKind) -> bool {
         | PanelKind::Reference
         | PanelKind::Knobs
         | PanelKind::Outline
+        | PanelKind::Collab
         | PanelKind::Theme
         | PanelKind::Export
         | PanelKind::Memory => true,

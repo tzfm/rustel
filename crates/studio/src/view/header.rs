@@ -1,4 +1,5 @@
 use super::*;
+use rustel_transpiler::Language;
 
 /// Where the header drew its warning badge this frame, packed x/y/width, so
 /// the pointer can ask without replicating the header's flowing layout.
@@ -332,10 +333,24 @@ impl Widget for Header<'_, '_> {
             ),
             None => crate::scenes::score_name(self.chrome.path),
         };
-        // A score says its language, dimmed after its name.
+        // A score says its language, dimmed after its name. For `.strudel`
+        // scenes, the dialect flips automatically to `rustel` whenever the
+        // buffer uses Rustel-only extensions, and stays `strudel` for pure
+        // web-Strudel scores (including `register(...)`).
         let tag = if self.chrome.prebake.is_none() && !self.chrome.replay {
-            let language = crate::scenes::scene_language(self.chrome.path);
-            format!(" \u{b7} {}", language.unwrap_or_default().extension())
+            let language = crate::scenes::scene_language(self.chrome.path).unwrap_or_default();
+            let dialect = if language == Language::Strudel && self.chrome.rustel_dialect {
+                "rustel"
+            } else {
+                language.extension()
+            };
+            if let Some(collab) = &self.chrome.collab_label {
+                format!(" \u{b7} {collab} \u{b7} {dialect}")
+            } else if self.chrome.web_compat {
+                format!(" \u{b7} web \u{b7} {dialect}")
+            } else {
+                format!(" \u{b7} {dialect}")
+            }
         } else {
             String::new()
         };
@@ -436,18 +451,22 @@ impl Widget for Header<'_, '_> {
             theme.mini
         } else if self.chrome.replay {
             theme.replay_colour()
+        } else if self.chrome.collab_label.is_some() || self.chrome.web_compat {
+            theme.collab_colour()
         } else {
             theme.muted
         });
+        let tag_style = if self.chrome.collab_label.is_some() || self.chrome.web_compat {
+            Style::default().fg(theme.collab_colour())
+        } else {
+            Style::default().fg(theme.muted).add_modifier(Modifier::DIM)
+        };
         let file_width = (width(&file) + width(tag) + width(&dirty)) as u16;
         let file_x = area.right().saturating_sub(file_width + 1);
         let mut x = file_x;
         for (text, style) in [
             (file.as_str(), style),
-            (
-                tag,
-                Style::default().fg(theme.muted).add_modifier(Modifier::DIM),
-            ),
+            (tag, tag_style),
             (dirty.as_str(), style),
         ] {
             buffer.set_stringn(x, area.y, text, width(text), style);

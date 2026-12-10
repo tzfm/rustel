@@ -1472,7 +1472,35 @@ impl ReferenceView<'_> {
                     )
                 }
             };
-            let style = if selected {
+            let sound_rustel_only = self.panel.web_strudel_compat
+                && match sound_row {
+                    SoundRow::Bank(index) | SoundRow::Variant(index, _) => self
+                        .panel
+                        .sounds
+                        .get(*index)
+                        .is_some_and(|s| rustel_runtime::lint::is_rustel_only_sound(&s.name)),
+                    _ => false,
+                };
+            let sound_local_only = !sound_rustel_only
+                && match sound_row {
+                    SoundRow::Bank(index) | SoundRow::Variant(index, _) => self
+                        .panel
+                        .sounds
+                        .get(*index)
+                        .is_some_and(|s| self.panel.sound_local_only(s)),
+                    _ => false,
+                };
+            let sound_unavailable = sound_rustel_only || sound_local_only;
+            let style = if sound_unavailable {
+                let base = Style::default()
+                    .fg(theme.muted)
+                    .add_modifier(Modifier::DIM | Modifier::CROSSED_OUT);
+                if selected {
+                    base.bg(theme.selection)
+                } else {
+                    base
+                }
+            } else if selected {
                 Style::default()
                     .fg(theme.fill_text())
                     .bg(theme.accent)
@@ -1496,7 +1524,11 @@ impl ReferenceView<'_> {
             let loading_here = self.loading.as_deref().is_some_and(|sound| {
                 self.panel.sound_of(*sound_row, true).as_deref() == Some(sound)
             });
-            let tag = if loading_here {
+            let tag = if sound_rustel_only {
+                Some(("[Rustel only]", theme.muted))
+            } else if sound_local_only {
+                Some(("[local only]", theme.muted))
+            } else if loading_here {
                 // A little life while the sample fetches: the frame loop is
                 // already ticking with the engine's snapshots.
                 let spin = spinner_glyph();
@@ -1816,17 +1848,33 @@ impl ReferenceView<'_> {
             let Some(&index) = self.panel.results.get(position) else {
                 continue;
             };
-            let (name, summary, snippet) = match &self.panel.vocabulary {
+            let (name, summary, snippet, unavailable_tag) = match &self.panel.vocabulary {
                 Some(vocabulary) => match vocabulary.names.get(index) {
-                    Some(name) => (
-                        name.as_str(),
-                        vocabulary
-                            .details
-                            .get(index)
-                            .map(String::as_str)
-                            .unwrap_or(""),
-                        false,
-                    ),
+                    Some(name) => {
+                        let tag = if vocabulary.subject == "sounds" {
+                            if self.panel.web_strudel_compat
+                                && rustel_runtime::lint::is_rustel_only_sound(name)
+                            {
+                                Some("[Rustel only]")
+                            } else if self.panel.sound_name_local_only(name) {
+                                Some("[local only]")
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        (
+                            name.as_str(),
+                            vocabulary
+                                .details
+                                .get(index)
+                                .map(String::as_str)
+                                .unwrap_or(""),
+                            false,
+                            tag,
+                        )
+                    }
                     None => continue,
                 },
                 None => match self.reference.entry(index) {
@@ -1834,12 +1882,24 @@ impl ReferenceView<'_> {
                         entry.spelling_for(&self.panel.query),
                         entry.summary.as_str(),
                         entry.snippet.is_some(),
+                        (self.panel.web_strudel_compat && entry.is_rustel_only())
+                            .then_some("[Rustel only]"),
                     ),
                     None => continue,
                 },
             };
+            let rustel_only = unavailable_tag.is_some();
             let selected = geometry.first_row + row == self.panel.selected;
-            let name_style = if selected {
+            let name_style = if rustel_only {
+                let base = Style::default()
+                    .fg(theme.muted)
+                    .add_modifier(Modifier::DIM | Modifier::CROSSED_OUT);
+                if selected {
+                    base.bg(theme.selection)
+                } else {
+                    base
+                }
+            } else if selected {
                 Style::default()
                     .fg(theme.fill_text())
                     .bg(theme.accent)
@@ -1888,20 +1948,35 @@ impl ReferenceView<'_> {
                 );
                 summary_x = summary_x.saturating_add(label.len() as u16 + 1);
             }
-            if !summary.is_empty() && summary_x < list.right() {
-                let room = usize::from(list.right() - summary_x);
-                let summary = &elide(&strip_inline_ticks(summary), room);
+            // A Rustel-only entry in Web-Strudel compat mode carries an
+            // explicit `[Rustel only]` tag beside its dimmed, crossed-out name.
+            if let Some(label) = unavailable_tag
+                && summary_x < list.right()
+            {
                 buffer.set_stringn(
                     summary_x,
                     y,
-                    summary,
-                    room,
+                    label,
+                    usize::from(list.right() - summary_x),
+                    Style::default().fg(theme.muted).add_modifier(Modifier::DIM),
+                );
+                summary_x = summary_x.saturating_add(label.len() as u16 + 1);
+            }
+            if !summary.is_empty() && summary_x < list.right() {
+                let room = usize::from(list.right() - summary_x);
+                let summary = &elide(&strip_inline_ticks(summary), room);
+                let summary_style = if rustel_only {
+                    Style::default()
+                        .fg(theme.muted)
+                        .add_modifier(Modifier::DIM | Modifier::CROSSED_OUT)
+                } else {
                     Style::default().fg(if selected {
                         theme.foreground
                     } else {
                         theme.muted
-                    }),
-                );
+                    })
+                };
+                buffer.set_stringn(summary_x, y, summary, room, summary_style);
             }
         }
         if list.height > 0 {
@@ -1944,7 +2019,8 @@ impl ReferenceView<'_> {
         // Drawing consumes the same lines hit-testing and copying read, from
         // the one producer, so the three can never disagree about what sits
         // on a row.
-        let lines = entry_body(entry, width);
+        let lines = self.panel.entry_lines(entry, width);
+        let rustel_only_compat = self.panel.web_strudel_compat && entry.is_rustel_only();
         let body = entry_body_area(inner);
         let max_scroll = lines.len().saturating_sub(usize::from(body.height)) as u16;
         let scroll = scroll.min(max_scroll);
@@ -1961,6 +2037,9 @@ impl ReferenceView<'_> {
                 render_code_line(buffer, body.x, y, body.width, &line.text, theme);
             } else {
                 let style = match line.kind {
+                    BodyKind::Signature if rustel_only_compat => Style::default()
+                        .fg(theme.muted)
+                        .add_modifier(Modifier::DIM | Modifier::CROSSED_OUT),
                     BodyKind::Signature => Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),

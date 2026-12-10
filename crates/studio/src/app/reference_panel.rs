@@ -623,6 +623,7 @@ impl App {
             next
         };
         self.reference_panel = next;
+        self.sync_reference_compat();
         // A panel that opens can preview chords and scales, and those play
         // on the piano bank, which decodes on first use: asking at the
         // open gives the decode a browse's worth of head start, so the

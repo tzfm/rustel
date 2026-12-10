@@ -1094,7 +1094,41 @@ Node colours come from `Theme::engine(native)`. A `│` in `accent` marks the
 statement at the caret. Keys: `Up` and `Down` move. `Enter` moves the caret to the
 node. `Esc` returns to the score. Zen refuses to open the column.
 
-### 4.26 Mixer band
+### 4.26 Collab column
+
+Owner: `collab_panel::CollabPanelView`. State: `collab_panel::CollabPanel`
+in each shared scene of `App.collab_sessions`, keys and mouse in
+`app/collab.rs`.
+
+```text
+│● Flok · connected                  ×
+│subset: strudel · pane 1
+│https://flok.cc/s/rustel-1a2b3c4d
+│▸ Copy link
+│  Copy session name
+│  Leave session
+│── Users (2) ────────────────────────
+│● ann (you)
+│● ben
+│── Activity ─────────────────────────
+│ben joined
+│↑/↓ action · Enter runs
+│PgUp/PgDn feed · Esc closes
+```
+
+- It opens when a scene joins a shared session, and shows only while the
+  current scene is in one. 38 columns, at least 24.
+- The title names the server entry that the session joined through, from
+  Settings ▸ collab. The dot is `ok` when connected and `warn` while it
+  connects. Each person has the colour the session gave them.
+- The selected action is `selection_text` on `selection`, BOLD. Leave
+  session is `warn`.
+- Keys: `Up` and `Down` choose an action. `Enter` runs it. `PgUp`, `PgDn`,
+  `Home` and `End` scroll the activity feed. `Esc` closes the column.
+- Mouse: a press on `×` closes it. A press on the link opens the session
+  page in the browser. A press on an action runs it.
+
+### 4.27 Mixer band
 
 Owner: `mixer_panel::MixerPanelView`. State: `mixer_panel::MixerPanel` in
 `App.mixer_panel`, `App.mixer`, keys in `app/mixer.rs`.
@@ -1117,7 +1151,7 @@ Owner: `mixer_panel::MixerPanelView`. State: `mixer_panel::MixerPanel` in
 - Mouse: a press selects a strip. A drag moves a fader. The wheel moves
   0.5 dB.
 
-### 4.27 Visuals docks
+### 4.28 Visuals docks
 
 Owner: `viz_panel::VizDockView`, `viz_panel::VizAddView`, widgets in
 `viz_panel/`. State: `viz_panel::VizPanel` in `App.viz_docks`, keys in
@@ -1141,7 +1175,7 @@ Owner: `viz_panel::VizDockView`, `viz_panel::VizAddView`, widgets in
   change its style. `Space` changes its colour. `a` adds. `Delete` removes. `e`
   moves the dock. `+` and `-` resize. `Esc` returns to the score.
 
-### 4.28 Log, jobs and memory breakdown
+### 4.29 Log, jobs and memory breakdown
 
 | Surface | Owner | State | Opens from |
 | --- | --- | --- | --- |
@@ -1166,7 +1200,7 @@ Owner: `viz_panel::VizDockView`, `viz_panel::VizAddView`, widgets in
 - Jobs: `⠋ background jobs`, one row for each job, `nothing in the
   background right now` when empty. The hint sits on the bottom border.
 
-### 4.29 Replay timeline
+### 4.30 Replay timeline
 
 Owner: `replay.rs` `TimelineView`, `TimelineShortcuts`, `split_timeline`.
 State: `replay::ReplayTab`, keys in `app/replay_tabs.rs`.
@@ -1183,7 +1217,7 @@ Each block is 12 columns. `Alt+T` focuses the timeline. `Left` and `Right`
 choose a block. `Enter` plays it. `T` edits its duration. `Delete` asks before
 it removes it. `Esc` returns to the editor.
 
-### 4.30 Group boxes inside a panel
+### 4.31 Group boxes inside a panel
 
 | Box | Owner |
 | --- | --- |
@@ -1196,7 +1230,7 @@ it removes it. `Esc` returns to the editor.
 A group box separates parts of one surface. It never holds the keyboard on
 its own.
 
-### 4.31 Text fields and carets
+### 4.32 Text fields and carets
 
 | Field | Owner | Caret |
 | --- | --- | --- |
@@ -1213,7 +1247,7 @@ its own.
 Studio lights at most one terminal caret in a frame. A focused panel takes
 it into its field, or hides it. New fields use the file picker's field.
 
-### 4.32 Spinners and progress
+### 4.33 Spinners and progress
 
 | Element | Owner | Look |
 | --- | --- | --- |
@@ -1555,6 +1589,7 @@ code. Do not add another copy.
 | Status wording | closed versus hidden versus silent, `learn cancelled` versus `learn called off`, copy messages as toast or status, `Command` versus `NORMAL` for the Vim mode, three panel name tables (`PanelKind::label`, focus walk statuses, `app/render.rs`), the same literal copied in two to six places | 5.13 | Open |
 | Hint wording | `Esc close`, `Esc closes`, `Esc: close`, `Esc back`, `Esc score`, `Esc themes`, `Tab pages`, `Tab: pages`, `Tab tabs`, colons in the keybinds footer | 5.12 | Open |
 | Empty states | `- empty -`, `nothing to mix yet`, `no {thing} named "q"`, `· no match`, `nothing in the folder to offer`, `select a sound` | `{what} - {how to add one}`, such as `none yet · a adds a folder` | Open |
+| `Esc` on the collab column | `app/collab.rs` closes the column, where the other docked columns give the keyboard back to the score | 5.4 | Open |
 | Toast copies the status | `app/remote_panel.rs`, `app/remote_edit.rs` write the same text to both | 5.13 | Open |
 
 ## 7. How to add or change UI

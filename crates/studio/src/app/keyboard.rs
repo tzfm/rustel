@@ -456,6 +456,17 @@ impl App {
                     self.handle_outline_key(code)
                 }
             }
+            PanelKind::Collab => {
+                if self.regions.collab.is_empty() {
+                    if code == KeyCode::Esc {
+                        self.focus = Focus::Editor;
+                        self.dirty_frame = true;
+                    }
+                    code == KeyCode::Esc
+                } else {
+                    self.handle_collab_panel_key(code)
+                }
+            }
         })
     }
 
@@ -474,7 +485,15 @@ impl App {
         // first cannot skip the answer.
         let quit_status =
             (self.quit_armed && answers_armed_quit(&terminal_event)).then(|| self.status.clone());
+        // An armed leave is answered by this press too: a second close
+        // confirms it, and anything else calls it off.
+        if answers_armed_quit(&terminal_event) {
+            self.leave_answer = self.leave_armed.take();
+        }
         let result = self.route_terminal_event(terminal_event, true);
+        if let Some(asked) = self.leave_answer.take() {
+            self.call_off_leave(asked);
+        }
         if let Some(status) = quit_status {
             self.call_off_quit(&status);
         }

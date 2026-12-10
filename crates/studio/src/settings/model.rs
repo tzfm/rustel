@@ -93,6 +93,8 @@ pub struct SettingsSheetView<'a> {
     pub sets_folder: String,
     /// Where finished audio takes are written, as the row should read.
     pub recordings_folder: String,
+    /// The Collaboration page: display name and configured servers.
+    pub collab: CollabPage,
     /// What the open set says about the limiter, when it says anything.
     ///
     /// The limiter rows are the studio's default. A set with a limiter of
@@ -147,6 +149,7 @@ impl<'a> SettingsSheetView<'a> {
             prebakes: [PrebakeRow::default(); 2],
             sets_folder: String::new(),
             recordings_folder: String::new(),
+            collab: CollabPage::default(),
             set_limiter: None,
             sample_cache: String::new(),
             precache: None,
@@ -574,12 +577,30 @@ pub(super) enum SourceLine {
     Filter,
 }
 
-/// Which boxed section a sources-page or vst-page header names.
+/// One configured collaboration server, as the Collaboration settings page shows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CollabServerRow {
+    pub name: String,
+    pub platform: String,
+    pub server: String,
+    pub dialect: crate::collab::CollabDialect,
+}
+
+/// Snapshot of the Collaboration settings page.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CollabPage {
+    pub display_name: Option<String>,
+    pub servers: Vec<CollabServerRow>,
+}
+
+/// Which boxed section a sources-page, collab-page, or vst-page header names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SourceSection {
     Cache,
     User,
     Defaults,
+    CollabProfile,
+    CollabServers,
     #[cfg(feature = "vst")]
     Plugins,
     #[cfg(feature = "vst")]
@@ -598,6 +619,8 @@ impl SourceSection {
             Self::Cache => "sample cache",
             Self::User => "user samples",
             Self::Defaults => "default samples",
+            Self::CollabProfile => "profile",
+            Self::CollabServers => "servers",
             #[cfg(feature = "vst")]
             Self::Plugins => "plugins",
             #[cfg(feature = "vst")]
@@ -625,6 +648,30 @@ pub(super) fn source_lines(imported: usize, shipped: usize) -> Vec<SourceLine> {
         imported,
         shipped,
     )
+}
+
+/// Lines on the Collaboration settings page: profile (`display name`) and
+/// configured servers (0 to many). Add and reset live in footer key hints.
+pub(super) fn collab_lines(servers: usize) -> Vec<SourceLine> {
+    use SourceSection::{CollabProfile, CollabServers};
+    let mut lines = Vec::with_capacity(servers + 6);
+    lines.push(SourceLine::Header {
+        section: CollabProfile,
+        first: true,
+    });
+    lines.push(SourceLine::Control(0));
+    lines.push(SourceLine::Gap);
+    lines.push(SourceLine::Header {
+        section: CollabServers,
+        first: false,
+    });
+    if servers == 0 {
+        lines.push(SourceLine::NoImports);
+    } else {
+        lines.extend((1..1 + servers).map(SourceLine::Row));
+    }
+    lines.push(SourceLine::Footer);
+    lines
 }
 
 /// The lines of the vst page in order: the actions, the folders the player

@@ -3,6 +3,23 @@
 use super::*;
 
 impl ReferencePanel {
+    /// An entry's wrapped rows as this panel shows them: drawing, hit
+    /// testing and copying all read these, so a selection copies what it
+    /// covers. In Web-Strudel compat a Rustel-only entry says so under its
+    /// signature.
+    pub fn entry_lines(&self, entry: &Entry, width: usize) -> Vec<BodyLine> {
+        let mut lines = entry_body(entry, width);
+        if self.web_strudel_compat && entry.is_rustel_only() {
+            let notice = BodyLine {
+                text: "[Rustel only] unavailable in web Strudel and Flok rooms".to_owned(),
+                kind: BodyKind::Origin,
+                code: Vec::new(),
+            };
+            lines.insert(usize::from(!lines.is_empty()), notice);
+        }
+        lines
+    }
+
     /// The selectable text block under the pointer, if any: the open
     /// entry's body, or the selected snippet's code rows.
     pub fn text_block_at(
@@ -38,7 +55,8 @@ impl ReferencePanel {
                     return None;
                 }
                 let entry = reference.entry(index)?;
-                let mut lines: Vec<String> = entry_body(entry, usize::from(inner.width))
+                let mut lines: Vec<String> = self
+                    .entry_lines(entry, usize::from(inner.width))
                     .into_iter()
                     .map(|line| line.text)
                     .collect();
@@ -111,7 +129,8 @@ impl ReferencePanel {
                 }
                 let entry = reference.entry(index)?;
                 let area = entry_body_area(inner);
-                let mut lines: Vec<String> = entry_body(entry, usize::from(width))
+                let mut lines: Vec<String> = self
+                    .entry_lines(entry, usize::from(width))
                     .into_iter()
                     .map(|line| line.text)
                     .collect();

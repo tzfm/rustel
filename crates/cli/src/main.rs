@@ -388,6 +388,7 @@ fn run_command(
             cps,
             lang,
             link,
+            room,
             theme,
             list_themes,
             probe_terminal,
@@ -466,6 +467,7 @@ fn run_command(
                 output_buffer_frames: buffer_frames,
                 input,
                 link,
+                room,
                 cancellation: Some(cancellation),
                 recording,
                 build_features: BUILD_FEATURES,
@@ -2398,6 +2400,23 @@ mod tests {
             .to_string();
         assert!(help.contains("--remote-control"));
         assert!(help.contains("--auth-token"));
+        assert!(help.contains("--join"));
+
+        let with_room = Cli::try_parse_from([
+            product::COMMAND_NAME,
+            "studio",
+            "--join",
+            "https://flok.cc/s/my-jam",
+        ])
+        .expect("studio --join parses")
+        .command;
+        assert!(matches!(
+            with_room,
+            Command::Studio {
+                room: Some(room),
+                ..
+            } if room == "https://flok.cc/s/my-jam"
+        ));
     }
 
     #[test]

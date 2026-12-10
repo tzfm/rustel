@@ -2082,6 +2082,34 @@ impl SampleLibrary {
             || serde_json::to_string(spec).is_ok_and(|quoted| sources.contains(&quoted))
     }
 
+    /// Whether a registered `samples(spec)` import (or a Settings pack with
+    /// the exact same spec) brought sound `name` (matched case-insensitively).
+    pub fn import_brought_sound(&self, spec: &str, name: &str) -> bool {
+        {
+            let tables = self
+                .shared
+                .source_tables
+                .lock()
+                .expect("samples source tables");
+            let list = tables.brought.get(spec).or_else(|| {
+                serde_json::to_string(spec)
+                    .ok()
+                    .and_then(|quoted| tables.brought.get(&quoted))
+            });
+            if let Some(names) = list
+                && names.iter().any(|entry| entry.eq_ignore_ascii_case(name))
+            {
+                return true;
+            }
+        }
+        // Also check Settings global packs when the score explicitly writes
+        // the same remote spec as a configured Settings pack.
+        let source_of = self.shared.global_source_of.read().expect("global sources");
+        source_of
+            .iter()
+            .any(|(key, src)| key.eq_ignore_ascii_case(name) && src.as_ref() == spec)
+    }
+
     /// Source status for the Studio catalogue worker's next snapshot.
     pub fn browser_source_states(&self) -> HashMap<String, SourceState> {
         self.shared
@@ -2206,6 +2234,29 @@ impl SampleLibrary {
     pub(crate) fn note_samples_source_for_tests(&self, spec: &str) {
         let map = serde_json::to_string(spec).expect("a string");
         self.shared.note_source_standing(&map, SourceState::Ready);
+    }
+
+    /// Record which sound names a `samples(spec)` import brought, for offline
+    /// tests that register banks via `register_trusted_custom`.
+    #[cfg(test)]
+    pub(crate) fn note_samples_source_brought_for_tests(&self, spec: &str, names: &[&str]) {
+        self.note_samples_source_for_tests(spec);
+        let boxed: Box<[Arc<str>]> = names.iter().map(|&n| Arc::<str>::from(n)).collect();
+        {
+            let mut tables = self
+                .shared
+                .source_tables
+                .lock()
+                .expect("samples source tables");
+            if let Ok(quoted) = serde_json::to_string(spec) {
+                tables.brought.insert(quoted, boxed.clone());
+            }
+            tables.brought.insert(spec.to_owned(), boxed);
+        }
+        let mut owners = self.shared.bank_owners.write().expect("bank owners");
+        for &name in names {
+            owners.insert(name.to_owned(), BankOwner::Import(Arc::from(spec)));
+        }
     }
 
     /// Where a `samples("…")` stands, for tests that cannot fetch.

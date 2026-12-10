@@ -145,6 +145,8 @@ pub(super) struct PendingEvaluation {
     pub(super) live_reinstall: bool,
     /// Whether it carries a snippet preview, which leaves the score in play.
     pub(super) preview: bool,
+    /// Whose text this evaluation runs.
+    pub(super) origin: rustel_runtime::ScoreOrigin,
     /// The live numbers carried atomically into the engine with this
     /// evaluation, when the scene has live numbers.
     pub(super) live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
@@ -379,6 +381,11 @@ impl App {
     /// options last for this dispatch only: a dispatch that queues no
     /// evaluation leaves none of them for a later one.
     pub(super) fn evaluate_with(&mut self, request: LaunchRequest) -> Result<(), RuntimeError> {
+        if request.rewind && !self.current_scene_capabilities().allow_eval_restart {
+            self.status = "rewind update is unavailable in strudel-subset collab sessions".into();
+            self.dirty_frame = true;
+            return Ok(());
+        }
         self.next_evaluation = request;
         let dispatched = self.dispatch_editor(Command::Evaluate);
         self.next_evaluation = LaunchRequest::default();
@@ -432,6 +439,11 @@ impl App {
         }
         let scene = self.scenes.current();
         if !scene.is_score() {
+            return;
+        }
+        // Shared sessions evaluate only on explicit update presses so live
+        // typing never auto-evaluates half-typed edits or spams the room.
+        if !self.scene_capabilities(scene.id).allow_auto_evaluate {
             return;
         }
         // While another score plays, the typing pause applies nothing: an
@@ -624,6 +636,11 @@ impl App {
                 update.source.len()
             ),
         );
+        // A room plays every press, even one that changes nothing here. A
+        // typing pause or a watched file stays here: nobody pressed anything.
+        if update.explicit {
+            self.share_evaluation(scene, &update.source, update.source_kind);
+        }
         if update.explicit && !after_prebake {
             // Nothing to install: the sounding score is already this one, byte
             // for byte. Said rather than silently dropped, because pressing
@@ -639,13 +656,19 @@ impl App {
             // so the same bytes are exactly what it is for. Refusing it would
             // mean "stop first to restart it" - the thing a rewind update
             // exists to save you from.
-            let rewinding = update.request.rewind
-                || self
-                    .scenes
-                    .get(scene)
-                    .is_some_and(|scene| scene.rewind && scene.is_score());
+            let caps = self.scene_capabilities(scene);
+            let rewinding = caps.allow_eval_restart
+                && (update.request.rewind
+                    || self
+                        .scenes
+                        .get(scene)
+                        .is_some_and(|scene| scene.rewind && scene.is_score()));
+            // In a shared session, another peer may already have evaluated this
+            // exact text; an explicit press here still runs and plays locally
+            // rather than being blocked as unchanged.
             if !update.is_replay
                 && !rewinding
+                && !caps.in_room
                 && self.install_would_be_redundant(scene, &update.source)
             {
                 self.rebind_unchanged_score(scene, update.revision, Arc::clone(&update.source));
@@ -669,9 +692,10 @@ impl App {
             // the same kind of launch again would cancel it and take the next
             // line. A rewind still replaces a join: starting from the top is a
             // different launch.
-            if self
-                .launch_arming
-                .armed_with(scene, &source_revision(&update.source))
+            if !caps.in_room
+                && self
+                    .launch_arming
+                    .armed_with(scene, &source_revision(&update.source))
                 && (!rewinding || self.launch_arming.starts_from_zero())
             {
                 if !update.is_replay {
@@ -845,17 +869,19 @@ impl App {
         // joins wherever the clock happened to stand. One pad mapped to
         // one scene therefore does the right thing without a second pad
         // for the rewinding kind.
-        let flagged = self
-            .scenes
-            .get(scene)
-            .is_some_and(|scene| scene.rewind && scene.is_score());
+        let allow_restart = self.scene_capabilities(scene).allow_eval_restart;
+        let flagged = allow_restart
+            && self
+                .scenes
+                .get(scene)
+                .is_some_and(|scene| scene.rewind && scene.is_score());
         // A preview that wants its beginning plants the flag itself before
         // calling; the gate must not swallow it - a restart sent ahead of
         // the install cannot say which install it is for, so the flag on
         // the install is the only way a snippet reliably starts at its
         // start. The scene's ⟲ stays a property of the set: a preview
         // under a score joins the set's cycle and must not yank its clock.
-        let rewind = !replaying && (request.rewind || (!auditioning && flagged));
+        let rewind = !replaying && ((allow_restart && request.rewind) || (!auditioning && flagged));
         // Armed only when there is a line to wait for: stopped, the engine
         // plays a quantised request at once, and an arming here would be a
         // countdown to nothing.
@@ -888,6 +914,7 @@ impl App {
             self.launch_arming.dropped_unsent(pending.request_id);
             self.finish_evaluation_request(pending.request_id, None);
         }
+        let origin = self.origin_for(scene);
         self.pending_evaluation = Some(PendingEvaluation {
             request_id,
             scene,
@@ -898,6 +925,7 @@ impl App {
             record,
             live_reinstall: request.live_reinstall,
             preview,
+            origin,
             live_numbers,
         });
         if !request.live_reinstall {
@@ -1003,6 +1031,7 @@ impl App {
                 pending.launch,
                 pending.rewind,
                 document,
+                pending.origin,
             )
         } else {
             self.worker.try_evaluate_document_with_live_numbers(
@@ -1013,6 +1042,7 @@ impl App {
                 pending.launch,
                 pending.rewind,
                 document,
+                pending.origin,
                 pending.live_numbers.clone(),
             )
         };
@@ -2321,6 +2351,7 @@ mod tests {
                     record: true,
                     live_reinstall: false,
                     preview: false,
+                    origin: rustel_runtime::ScoreOrigin::Own,
                     live_numbers: None,
                 },
             );
@@ -2543,6 +2574,7 @@ mod tests {
                         record: true,
                         live_reinstall: false,
                         preview: false,
+                        origin: rustel_runtime::ScoreOrigin::Own,
                         live_numbers: None,
                     },
                 );
@@ -2879,6 +2911,7 @@ mod tests {
                     record: false,
                     live_reinstall: false,
                     preview: false,
+                    origin: rustel_runtime::ScoreOrigin::Own,
                     live_numbers: None,
                 },
             );
@@ -3166,6 +3199,7 @@ mod tests {
                     record: false,
                     live_reinstall: false,
                     preview: false,
+                    origin: rustel_runtime::ScoreOrigin::Own,
                     live_numbers: None,
                 },
             );

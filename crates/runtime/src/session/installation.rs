@@ -339,6 +339,7 @@ impl Session {
             None,
             None,
             key_takeover_cycle,
+            ScoreOrigin::Own,
         );
         if result.is_ok()
             && let Some(settings) = settings
@@ -364,6 +365,7 @@ impl Session {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn install_pattern_at(
         &mut self,
         pattern: Pattern,
@@ -372,6 +374,7 @@ impl Session {
         overlap_cycle: Option<(f64, f64)>,
         takeover_edge: Option<f64>,
         key_takeover_cycle: f64,
+        origin: ScoreOrigin,
     ) -> Result<(), RuntimeError> {
         // A new score: its missing channels are its own news.
         self.input_warnings_reported.clear();
@@ -391,13 +394,21 @@ impl Session {
         self.js
             .commit_empty_midi_input_generation(expected_generation)
             .map_err(RuntimeError::Js)?;
-        let generation = match overlap_cycle {
-            Some(overlap) => {
-                self.replace_pattern_continued(pattern, now, None, overlap, takeover_edge)
+        let fallback_cps = origin.unset_cps();
+        let generation = match (overlap_cycle, fallback_cps) {
+            (Some(overlap), cps) => {
+                self.replace_pattern_continued(pattern, now, cps, overlap, takeover_edge)
             }
-            None => self.scheduler.set_pattern(pattern, now),
+            (None, Some(cps)) => self.scheduler.replace_pattern(pattern, now, Some(cps)),
+            (None, None) => self.scheduler.set_pattern(pattern, now),
         };
         debug_assert_eq!(generation, expected_generation);
+        self.origins.record(generation, origin);
+        if let Some(cps) = fallback_cps {
+            self.config.cps = cps;
+            self.score_cps = cps;
+            self.js.set_cps(self.scheduler.cps());
+        }
         if restart_transport {
             self.js.clear_midi_keys();
             self.transport.start();

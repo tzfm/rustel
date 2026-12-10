@@ -259,10 +259,12 @@ impl App {
             sheet.source_count = self.prefs.sample_sources.len();
             sheet.default_count = self.shipped_sources.len();
             sheet.permissions_count = self.permission_row_count();
-            if SettingsSheet::tab_at(settings_frame, x, y).is_some()
+            sheet.collab_server_count = self.prefs.collab_servers().len();
+            if sheet.tab_at_in(settings_frame, x, y).is_some()
                 || sheet.shows_settings() && sheet.row_at_for(settings_frame, x, y).is_some()
                 || sheet.source_row_at(settings_frame, x, y).is_some()
                 || sheet.permission_row_at(settings_frame, x, y).is_some()
+                || sheet.collab_row_at(settings_frame, x, y).is_some()
             {
                 return POINTER;
             }
@@ -334,6 +336,17 @@ impl App {
         }
         if let Some(shape) = self.memory_dock_shape(x, y) {
             return shape;
+        }
+        if self.collab_panel_visible() && within(self.regions.collab, x, y) {
+            if self.collab_panel_data().is_some_and(|data| {
+                super::super::collab_panel::close_at(self.regions.collab, &data, x, y)
+                    || super::super::collab_panel::link_at(self.regions.collab, &data, x, y)
+                    || super::super::collab_panel::action_at(self.regions.collab, &data, x, y)
+                        .is_some()
+            }) {
+                return POINTER;
+            }
+            return DEFAULT;
         }
         if self.scene_chip_at(x, y).is_some() || self.orbit_chip_at(x, y).is_some() {
             return POINTER;

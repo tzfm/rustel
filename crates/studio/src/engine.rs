@@ -1074,14 +1074,18 @@ struct InstallMark {
     /// reads it. See [`StudioEngine::mark_next_install_document`]. It stays
     /// for each install until the next mark.
     document: u64,
+    /// Whose text this install runs: see [`rustel_runtime::ScoreOrigin`].
+    /// One install takes it; the next starts back at the performer's own.
+    origin: rustel_runtime::ScoreOrigin,
 }
 
 impl InstallMark {
-    /// The mark of one install. The preview goes with the install, and the
-    /// document stays for the next.
+    /// The mark of one install. The preview and the origin go with the
+    /// install, and the document stays for the next.
     fn take(&mut self) -> Self {
         let mark = *self;
         self.preview = false;
+        self.origin = rustel_runtime::ScoreOrigin::Own;
         mark
     }
 }

@@ -1060,6 +1060,15 @@ pub(crate) fn render_scalar_pcm_with_refusals(
     ))
 }
 
+/// True when `onset` plays through a plugin or a Csound instrument: code
+/// that runs outside the voice engine.
+pub(crate) fn plays_outside_the_voice(onset: &OnsetEventJson) -> bool {
+    matches!(&onset.value, crate::ValueJson::Raw(value)
+        if crate::csound::plays_csound(value)
+            || value.get("vst").is_some()
+            || value.get("vsti").is_some())
+}
+
 /// True when a note of `onsets` plays a Csound score event.
 pub(crate) fn has_csound<'a>(onsets: impl IntoIterator<Item = &'a OnsetEventJson>) -> bool {
     onsets

@@ -159,6 +159,7 @@ use rustel_runtime::{ProcessMonitor, ProcessStats, RuntimeError, SessionConfig};
 mod args;
 mod audio_advisory;
 mod bank_context;
+mod collab;
 mod completion;
 mod controllers;
 mod device_picker;
@@ -380,6 +381,8 @@ pub struct StudioOptions {
     /// Join the Link session at start. Not kept between runs: joining is
     /// a thing done on purpose, each time.
     pub link: bool,
+    /// A shared room to join at start, by name or link.
+    pub room: Option<String>,
     /// Optional process-level cancellation observed by the UI loop. CLI
     /// frontends use this to turn SIGINT/SIGTERM into graceful restoration.
     pub cancellation: Option<Arc<AtomicBool>>,
@@ -433,6 +436,7 @@ impl StudioOptions {
             output_buffer_frames: None,
             input: None,
             link: false,
+            room: None,
             cancellation: None,
             recording: None,
             build_features: &[],
@@ -1005,6 +1009,22 @@ struct App {
     /// The newest finding per scene, in the coordinates of the revision
     /// it was checked at.
     lint: HashMap<SceneId, LintResult>,
+    /// Active shared collaborative sessions, keyed by scene ID.
+    collab_sessions: HashMap<SceneId, collab::SharedScene>,
+    /// Server chosen for an in-progress Create / Join flow.
+    pending_collab_server: Option<super::prefs::CollabServerPref>,
+    /// Draft server being assembled in the Settings > Collab add wizard.
+    pending_collab_draft: Option<collab::PendingCollabServerDraft>,
+    /// A room waiting for the name to join it as.
+    pending_session: Option<collab::PendingSession>,
+    /// A scene whose close was asked once: closing it leaves its room, so
+    /// the next close confirms and anything else calls it off.
+    leave_armed: Option<SceneId>,
+    /// While one keypress is handled, the scene that press confirms leaving.
+    leave_answer: Option<SceneId>,
+    /// The header's dialect word for one text revision: the check parses
+    /// the score, and the header is drawn every frame.
+    dialect: std::cell::Cell<Option<(SceneId, Revision, bool)>>,
     /// The text changed since it was last handed to the linter.
     lint_pending: bool,
     /// An edit paused and auto evaluate is owed a look at the text, once
@@ -1879,6 +1899,13 @@ impl App {
             plugin_memory: Vec::new(),
             linter: Linter::spawn().map_err(RuntimeError::Io)?,
             lint: HashMap::new(),
+            collab_sessions: HashMap::new(),
+            pending_collab_server: None,
+            pending_collab_draft: None,
+            pending_session: None,
+            leave_armed: None,
+            leave_answer: None,
+            dialect: std::cell::Cell::new(None),
             // Check what was opened before anything is typed.
             lint_pending: true,
             auto_evaluate_due: false,
@@ -2215,6 +2242,11 @@ impl App {
         // And at the levels it was left at, rather than at unity.
         app.restore_set_levels();
         app.rebuild_slider_spans();
+        if let Some(room) = app.options.room.clone()
+            && let Err(reason) = app.ask_collab_name_from_cli(&room)
+        {
+            app.set_error(ErrorOwner::Interface, reason);
+        }
         Ok(app)
     }
 
@@ -2455,7 +2487,7 @@ impl App {
         log: Option<super::viz_panel::Dock>,
         memory: Option<super::viz_panel::Dock>,
     ) -> StudioRegions {
-        view::regions_with_footer(
+        view::regions_with_collab(
             self.frame,
             view::ChromeLayout::from_settings(&self.ui_settings),
             self.panes.len(),
@@ -2468,6 +2500,7 @@ impl App {
             memory,
             self.knobs_panel.is_some(),
             self.outline_panel.is_some(),
+            self.collab_panel_visible(),
             self.footer_notice_rows(),
             self.has_piano_notes(),
         )
@@ -2501,6 +2534,7 @@ impl App {
     }
 
     fn forget_scene(&mut self, id: SceneId) {
+        self.detach_collab_scene(id);
         self.scene_visits.retain(|visited| *visited != id);
         self.lint.remove(&id);
         self.live_sliders.remove(&id);

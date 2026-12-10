@@ -322,8 +322,17 @@ pub struct FilePicker {
     pub browser: Option<Browser>,
     /// Whether there is anything to browse for: a name prompt has not.
     pub browsable: bool,
+    /// The field is text, not a path: Enter takes it as typed, empty
+    /// included, and `~` is not a home folder.
+    pub literal: bool,
     /// The choice is a folder: the browser offers the folder it is in.
     pub folders: bool,
+    /// Fixed choice list only (e.g. a confirmation dialog): no text field and
+    /// no typing mode.
+    pub choice_only: bool,
+    /// Optional explanatory line drawn in place of the input field when
+    /// `choice_only` is set.
+    pub prompt_note: Option<String>,
 
     /// Why the last choice was refused, from the caller.
     pub error: Option<String>,
@@ -356,7 +365,10 @@ impl FilePicker {
             home: home.to_path_buf(),
             browser: None,
             browsable: true,
+            literal: false,
             folders: false,
+            choice_only: false,
+            prompt_note: None,
             error: None,
             scroll: std::cell::Cell::new(0),
             hold_scroll: false,
@@ -380,10 +392,33 @@ impl FilePicker {
         picker
     }
 
+    /// A prompt for words that go to other people or to a server, such as
+    /// a name: taken exactly as typed, since a `~` there is a character.
+    pub fn literal(title: &str, verb: &str) -> Self {
+        let mut picker = Self::text(title, verb);
+        picker.literal = true;
+        picker
+    }
+
     /// A prompt for a line of text.
     pub fn text(title: &str, verb: &str) -> Self {
         let mut picker = Self::naming(title, verb);
         picker.label = "text";
+        picker
+    }
+
+    /// A fixed-choice confirmation dialog: no text field, no browsing.
+    pub fn confirm(
+        title: &str,
+        note: impl Into<String>,
+        verb: &str,
+        candidates: Vec<Candidate>,
+    ) -> Self {
+        let mut picker = Self::new(title, verb, candidates, Path::new("."));
+        picker.browsable = false;
+        picker.choice_only = true;
+        picker.typing = false;
+        picker.prompt_note = Some(note.into());
         picker
     }
 
@@ -599,6 +634,9 @@ impl FilePicker {
     /// The character index under a pointer on the field's row, if the
     /// pointer is on the field: past the text counts as its end.
     pub fn field_at(&self, available: Rect, x: u16, y: u16) -> Option<usize> {
+        if self.choice_only {
+            return None;
+        }
         let (area, list) = self.geometry(available)?;
         if y != area.y + 1 || x < list.x || x >= list.right() {
             return None;
@@ -657,6 +695,9 @@ impl FilePicker {
     pub fn choice(&self) -> Option<PickerChoice> {
         if self.typing {
             let typed = self.path.trim();
+            if self.literal {
+                return Some(PickerChoice::Typed(PathBuf::from(typed)));
+            }
             (!typed.is_empty()).then(|| PickerChoice::Typed(expand_home(typed)))
         } else if let Some(browser) = &self.browser {
             browser
@@ -814,58 +855,70 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
         let theme = self.theme;
         super::view::draw_sheet(buffer, panel, theme);
         super::view::draw_sheet_title(buffer, panel, &self.picker.title, theme);
-        // The field: lit while it has the keys, its text drawn as a
-        // selection while it is only offered.
-        let label = self.picker.label;
-        let start = list.x + label.len() as u16 + 2;
-        let display = FieldDisplay::new(&self.picker.path);
-        let (first, scrolled) = display.scroll(
-            self.picker.caret,
-            self.picker.typing,
-            usize::from(list.right().saturating_sub(start)),
-        );
-        let field = if self.picker.path.is_empty() && !self.picker.typing {
-            format!("{label}: / to type one")
+        if self.picker.choice_only {
+            if let Some(note) = &self.picker.prompt_note {
+                buffer.set_stringn(
+                    list.x,
+                    panel.y + 1,
+                    note,
+                    usize::from(list.width),
+                    Style::default().fg(theme.foreground),
+                );
+            }
         } else {
-            format!("{label}: {}", display.text_from_character(first))
-        };
-        buffer.set_stringn(
-            list.x,
-            panel.y + 1,
-            &field,
-            usize::from(list.width),
-            if self.picker.typing {
-                Style::default().fg(theme.foreground)
+            // The field: lit while it has the keys, its text drawn as a
+            // selection while it is only offered.
+            let label = self.picker.label;
+            let start = list.x + label.len() as u16 + 2;
+            let display = FieldDisplay::new(&self.picker.path);
+            let (first, scrolled) = display.scroll(
+                self.picker.caret,
+                self.picker.typing,
+                usize::from(list.right().saturating_sub(start)),
+            );
+            let field = if self.picker.path.is_empty() && !self.picker.typing {
+                format!("{label}: / to type one")
             } else {
-                Style::default().fg(theme.muted)
-            },
-        );
-        // The selection in the selection colours, and the caret as a
-        // reversed cell - over the character it stands before, or the
-        // space after the text.
-        if self.picker.typing {
-            let cell = |index: usize| {
-                let column = display.column(index).saturating_sub(scrolled);
-                start.saturating_add(column.min(usize::from(u16::MAX)) as u16)
+                format!("{label}: {}", display.text_from_character(first))
             };
-            if let Some(span) = self.picker.selection() {
-                let from = cell(span.start);
-                let to = cell(span.end).min(list.right());
-                if from < to {
+            buffer.set_stringn(
+                list.x,
+                panel.y + 1,
+                &field,
+                usize::from(list.width),
+                if self.picker.typing {
+                    Style::default().fg(theme.foreground)
+                } else {
+                    Style::default().fg(theme.muted)
+                },
+            );
+            // The selection in the selection colours, and the caret as a
+            // reversed cell - over the character it stands before, or the
+            // space after the text.
+            if self.picker.typing {
+                let cell = |index: usize| {
+                    let column = display.column(index).saturating_sub(scrolled);
+                    start.saturating_add(column.min(usize::from(u16::MAX)) as u16)
+                };
+                if let Some(span) = self.picker.selection() {
+                    let from = cell(span.start);
+                    let to = cell(span.end).min(list.right());
+                    if from < to {
+                        buffer.set_style(
+                            Rect::new(from, panel.y + 1, to - from, 1),
+                            Style::default()
+                                .fg(theme.selection_text)
+                                .bg(theme.selection),
+                        );
+                    }
+                }
+                let caret = cell(self.picker.caret);
+                if caret < list.right() {
                     buffer.set_style(
-                        Rect::new(from, panel.y + 1, to - from, 1),
-                        Style::default()
-                            .fg(theme.selection_text)
-                            .bg(theme.selection),
+                        Rect::new(caret, panel.y + 1, 1, 1),
+                        Style::default().add_modifier(Modifier::REVERSED),
                     );
                 }
-            }
-            let caret = cell(self.picker.caret);
-            if caret < list.right() {
-                buffer.set_style(
-                    Rect::new(caret, panel.y + 1, 1, 1),
-                    Style::default().add_modifier(Modifier::REVERSED),
-                );
             }
         }
         let width = usize::from(list.width);
@@ -960,7 +1013,13 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
         let verb = &self.picker.verb;
         let enter = format!("Enter {verb}");
         let copy;
-        let hint: &[&str] = if self.picker.typing
+        let hint: &[&str] = if self.picker.choice_only {
+            if self.picker.candidates.len() <= 1 {
+                &[&enter, "Esc cancels"]
+            } else {
+                &["↑/↓ choose", &enter, "Esc cancels"]
+            }
+        } else if self.picker.typing
             && self.picker.selection().is_some()
             && let Some(key) = self.copy_hint
         {
@@ -971,7 +1030,7 @@ impl ratatui::widgets::Widget for FilePickerView<'_> {
             &[&copy, "Backspace up", "Tab back", "Esc back"]
         } else if self.picker.typing && self.picker.browsable {
             &[&enter, "Tab browses there", "Esc back"]
-        } else if self.picker.typing {
+        } else if self.picker.typing || !self.picker.browsable {
             &[&enter, "Esc back"]
         } else {
             &[&enter, "Tab browses", "type a path", "Esc back"]

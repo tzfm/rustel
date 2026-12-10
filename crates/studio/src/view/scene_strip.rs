@@ -166,7 +166,19 @@ fn chip_text(index: usize, chip: &SceneChip, renaming: Option<&str>) -> String {
         .armed
         .map(|cycles| format!(" in {cycles:.1}"))
         .unwrap_or_default();
-    format!("{marker}{number} {name}{rewind}{pad}{dirty}{errors}{armed} ")
+    let badge = if let Some(collab) = &chip.collab {
+        let icon = crate::terminal::symbol("◆");
+        if collab.connected {
+            format!(" {icon}{}", collab.people)
+        } else {
+            format!(" {icon}…")
+        }
+    } else if chip.web_compat {
+        " WEB".to_owned()
+    } else {
+        String::new()
+    };
+    format!("{marker}{number} {name}{badge}{rewind}{pad}{dirty}{errors}{armed} ")
 }
 
 /// The scene strip: one chip per scene, the current one lit, the sounding
@@ -248,6 +260,8 @@ impl Widget for SceneStrip<'_> {
                 Some(theme.mini)
             } else if chip.replay {
                 Some(theme.replay_colour())
+            } else if chip.collab.is_some() || chip.web_compat {
+                Some(theme.collab_colour())
             } else {
                 None
             };
@@ -426,6 +440,8 @@ mod tests {
             armed: None,
             prebake: None,
             replay: false,
+            collab: None,
+            web_compat: false,
         }
     }
 
@@ -481,6 +497,8 @@ mod tests {
                 pad: Some("c1/10".into()),
                 errors: false,
                 armed: None,
+                collab: None,
+                web_compat: false,
             },
             SceneChip {
                 replay: false,
@@ -494,6 +512,8 @@ mod tests {
                 pad: None,
                 errors: true,
                 armed: None,
+                collab: None,
+                web_compat: false,
             },
         ];
         let area = Rect::new(0, 1, 120, 1);
@@ -664,6 +684,8 @@ mod tests {
                     armed: None,
                     prebake: None,
                     replay: false,
+                    collab: None,
+                    web_compat: false,
                 })
                 .collect();
             let theme = Theme::built_in_default();
@@ -714,6 +736,8 @@ mod tests {
                 pad: None,
                 errors: false,
                 armed: None,
+                collab: None,
+                web_compat: false,
             },
             SceneChip {
                 replay: false,
@@ -727,6 +751,8 @@ mod tests {
                 pad: None,
                 errors: false,
                 armed: None,
+                collab: None,
+                web_compat: false,
             },
             SceneChip {
                 replay: false,
@@ -740,6 +766,8 @@ mod tests {
                 pad: None,
                 errors: false,
                 armed: None,
+                collab: None,
+                web_compat: false,
             },
         ];
         let area = Rect::new(0, 1, 120, 1);
@@ -792,6 +820,8 @@ mod tests {
             pad: None,
             errors: false,
             armed: None,
+            collab: None,
+            web_compat: false,
         }];
         let mut bindings = Keybinds::default();
         for (action, chord) in [
@@ -854,5 +884,61 @@ mod tests {
                 "unbound action advertised in {text}"
             );
         }
+    }
+
+    #[test]
+    fn collab_and_web_compat_tabs_use_theme_aware_collab_colour_and_badges() {
+        for name in Theme::available_names() {
+            if let Some(theme) = Theme::built_in(&name) {
+                let colour = theme.collab_colour();
+                assert_ne!(
+                    colour, theme.background,
+                    "collab colour must contrast with background in theme {name}"
+                );
+            }
+        }
+
+        let theme = Theme::built_in_default();
+        let chips = vec![
+            SceneChip {
+                collab: Some(crate::view::CollabChip {
+                    people: 2,
+                    connected: true,
+                }),
+                web_compat: true,
+                ..strip_chip("jam", true)
+            },
+            SceneChip {
+                collab: None,
+                web_compat: true,
+                ..strip_chip("portable", false)
+            },
+        ];
+        let area = Rect::new(0, 0, 120, 1);
+        let mut buffer = Buffer::empty(area);
+        SceneStrip {
+            keybinds: &crate::keybinds::Keybinds::default(),
+            chips: &chips,
+            mode: &SceneStripMode::Idle,
+            split: false,
+            capabilities: KeyboardCapabilities::enhanced(),
+            theme: &theme,
+        }
+        .render(area, &mut buffer);
+
+        let hits = scene_strip_hits(area, &chips);
+        let text = text_of(&buffer);
+        assert!(text.contains("◆2"), "expected the room badge in {text}");
+        assert!(text.contains("WEB"), "expected WEB badge in {text}");
+        assert_eq!(
+            buffer.cell((hits[0].x, 0)).expect("collab tab cell").bg,
+            theme.collab_colour(),
+            "active collab tab should fill with theme.collab_colour()"
+        );
+        assert_eq!(
+            buffer.cell((hits[1].x, 0)).expect("web compat tab cell").fg,
+            theme.collab_colour(),
+            "inactive web-compat tab should use theme.collab_colour()"
+        );
     }
 }

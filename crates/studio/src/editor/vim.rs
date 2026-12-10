@@ -563,7 +563,13 @@ impl Editor {
             } else {
                 let count = self.vim_take_count();
                 self.vim_escape()?;
-                for _ in 0..count.min(self.redo_depth()) {
+                // A shared text's history is the room's: its depth is not known here.
+                let steps = if self.history_is_shared() {
+                    count.min(super::MAX_SHARED_STEPS)
+                } else {
+                    count.min(self.redo_depth())
+                };
+                for _ in 0..steps {
                     self.redo()?;
                 }
                 self.vim_normalize_caret()?;
@@ -977,7 +983,12 @@ impl Editor {
     /// was made from, and Normal keeps a caret at its start, where Vim
     /// puts the cursor.
     fn vim_undo(&mut self, count: usize) -> Result<(), EditorError> {
-        let steps = count.min(self.undo_depth());
+        // A shared text's history is the room's: its depth is not known here.
+        let steps = if self.history_is_shared() {
+            count.min(super::MAX_SHARED_STEPS)
+        } else {
+            count.min(self.undo_depth())
+        };
         for _ in 0..steps {
             self.undo()?;
         }
@@ -2307,6 +2318,26 @@ mod tests {
     /// `u` after a Visual change puts the caret where the change began,
     /// as Vim does, and so does `:undo`. Both once left it at the end of
     /// the old selection.
+    #[test]
+    fn a_shared_text_hands_vim_undo_and_redo_to_its_room() {
+        use crate::editor::SharedStep;
+        let mut editor = Editor::new("abc def").expect("editor");
+        editor.set_keybindings(EditorKeybindings::Vim);
+        editor.share_history(true);
+        for character in ['d', 'w'] {
+            press(&mut editor, KeyCode::Char(character), KeyModifiers::NONE);
+        }
+        press(&mut editor, KeyCode::Char('2'), KeyModifiers::NONE);
+        press(&mut editor, KeyCode::Char('u'), KeyModifiers::NONE);
+        press(&mut editor, KeyCode::Char('r'), KeyModifiers::CONTROL);
+        // The text stays as typed: the room undoes, then sends the change.
+        assert_eq!(editor.source(), "def");
+        assert_eq!(
+            editor.take_shared_steps(),
+            [SharedStep::Undo, SharedStep::Undo, SharedStep::Redo]
+        );
+    }
+
     #[test]
     fn undo_after_a_visual_change_puts_the_caret_at_its_start() {
         let mut editor = Editor::new("abc def").expect("editor");

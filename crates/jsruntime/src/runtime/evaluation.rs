@@ -1350,7 +1350,7 @@ impl JsRuntime {
                 }
             }
             let policy = if allow_score_effects {
-                EffectPolicy::SCORE
+                self.score_policy()
             } else {
                 EffectPolicy::NONE
             };
@@ -1392,7 +1392,7 @@ impl JsRuntime {
         let effect_transaction = EffectTransactionOwner::enter(
             self,
             if allow_score_effects {
-                EffectPolicy::SCORE
+                self.score_policy()
             } else {
                 EffectPolicy::NONE
             },

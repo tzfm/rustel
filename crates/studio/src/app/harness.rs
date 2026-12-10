@@ -170,6 +170,7 @@ impl Studio {
             // The log is one file for every set, in the session directory
             // the environment pins - never in the runner's real home.
             memory_clipboard: true,
+            room: None,
         };
         studio_options
             .session

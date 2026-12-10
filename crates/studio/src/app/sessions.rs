@@ -543,6 +543,7 @@ mod tests {
                 record: true,
                 live_reinstall: false,
                 preview: false,
+                origin: rustel_runtime::ScoreOrigin::Own,
                 live_numbers: None,
             };
             let pending = request(2);
@@ -924,6 +925,7 @@ mod tests {
                         record: true,
                         live_reinstall: false,
                         preview: false,
+                        origin: rustel_runtime::ScoreOrigin::Own,
                         live_numbers: None,
                     },
                 );

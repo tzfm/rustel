@@ -79,6 +79,25 @@ pub struct FileRow {
 /// detail is cut, with a count of what did not fit.
 const DETAIL_ROWS: usize = 6;
 
+/// A shared room a scene is in, as the details block shows it: the
+/// platform and how the connection stands, the link the others join by,
+/// and everyone in it with their colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomDetails {
+    /// `<server> · connected · pane 1`.
+    pub summary: String,
+    pub link: String,
+    pub people: Vec<RoomPerson>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomPerson {
+    pub name: String,
+    pub colour: ratatui::style::Color,
+    /// This Studio's own person.
+    pub you: bool,
+}
+
 /// The `/` filter: what it holds, and whether the box still has the
 /// keyboard. While it stands, the list hides the scores it does not
 /// answer. The sessions fold and the tapes under it are not filtered:
@@ -845,6 +864,55 @@ fn size_label(bytes: u64) -> String {
     }
 }
 
+/// A room's details under the rule: its summary and link, then one row a
+/// person with a dot in their colour, the last row counting who did not fit.
+fn draw_room(buffer: &mut Buffer, details: Rect, room: &RoomDetails, theme: &Theme) {
+    let width = usize::from(details.width);
+    let rows = usize::from(details.height).saturating_sub(1);
+    let muted = Style::default().fg(theme.muted);
+    let mut lines: Vec<(Option<ratatui::style::Color>, String, Style)> = vec![
+        (
+            None,
+            room.summary.clone(),
+            Style::default().fg(theme.foreground),
+        ),
+        (None, room.link.clone(), muted),
+    ];
+    let room_for_people = rows.saturating_sub(lines.len());
+    let shown = if room.people.len() > room_for_people {
+        room_for_people.saturating_sub(1)
+    } else {
+        room.people.len()
+    };
+    for person in room.people.iter().take(shown) {
+        let name = if person.you {
+            format!("{} (you)", person.name)
+        } else {
+            person.name.clone()
+        };
+        lines.push((
+            Some(person.colour),
+            name,
+            Style::default().fg(theme.foreground),
+        ));
+    }
+    if shown < room.people.len() {
+        lines.push((None, format!("+{} more", room.people.len() - shown), muted));
+    }
+    for (row, (dot, text, style)) in lines.into_iter().take(rows).enumerate() {
+        let y = details.y + 1 + row as u16;
+        match dot {
+            Some(colour) => {
+                buffer.set_stringn(details.x, y, "●", 1, Style::default().fg(colour));
+                buffer.set_stringn(details.x + 2, y, &text, width.saturating_sub(2), style);
+            }
+            None => {
+                buffer.set_stringn(details.x, y, &text, width, style);
+            }
+        }
+    }
+}
+
 pub struct SetPanelView<'a> {
     pub panel: &'a SetPanel,
     pub theme: &'a Theme,
@@ -859,6 +927,8 @@ pub struct SetPanelView<'a> {
     /// with it too, so the panel moves the way the rest of the studio
     /// does.
     pub caret_lit: bool,
+    /// The room the selected score is in, which its details show.
+    pub room: Option<&'a RoomDetails>,
 }
 
 impl ratatui::widgets::Widget for SetPanelView<'_> {
@@ -1019,12 +1089,16 @@ impl ratatui::widgets::Widget for SetPanelView<'_> {
                 Style::default().fg(theme.rule),
             );
         }
+        if let Some(room) = self.room {
+            draw_room(buffer, details, room, theme);
+        }
         for (row, text) in self
             .panel
             .foot_detail_rows()
             .iter()
             .take(usize::from(details.height).saturating_sub(1))
             .enumerate()
+            .filter(|_| self.room.is_none())
         {
             buffer.set_stringn(
                 details.x,
@@ -1384,6 +1458,7 @@ mod selection_tests {
                 focused: true,
                 keybinds: &crate::keybinds::Keybinds::default(),
                 caret_lit,
+                room: None,
             }
             .render(AREA, &mut buffer);
             let texts: Vec<String> = (0..AREA.height)
@@ -1468,6 +1543,7 @@ mod tests {
             focused,
             keybinds: &crate::keybinds::Keybinds::default(),
             caret_lit: true,
+            room: None,
         }
         .render(area, &mut buffer);
         (0..area.height)

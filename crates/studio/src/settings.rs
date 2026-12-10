@@ -37,13 +37,14 @@ use super::theme::Theme;
 pub(super) use model::plugins_found;
 #[cfg(feature = "vst")]
 use model::vst_lines;
+pub use model::{
+    CollabPage, CollabServerRow, KeybindRow, MAPPING_COLUMNS, PermissionRow, PrecacheKind,
+    PrecacheProgress, SettingsSheetView, SlotGrid, SlotView, SourceCacheProgress, SourceRow,
+    format_cache_bytes, source_cache_state,
+};
 use model::{
     GroupRule, SLOT_HEIGHT, SourceLine, SourceSection, about_content_height, about_report,
-    keybinds_footer_hint, source_lines, terminal_checklist, wrap_words,
-};
-pub use model::{
-    KeybindRow, MAPPING_COLUMNS, PermissionRow, PrecacheKind, PrecacheProgress, SettingsSheetView,
-    SlotGrid, SlotView, SourceCacheProgress, SourceRow, format_cache_bytes, source_cache_state,
+    collab_lines, keybinds_footer_hint, source_lines, terminal_checklist, wrap_words,
 };
 #[cfg(feature = "vst")]
 pub use model::{VstFilter, VstFilterState, VstFolder, VstPage, VstScanned};
@@ -866,6 +867,8 @@ pub enum SettingsPage {
     /// What a score may reach: import origins, sample origins, the local
     /// folder, and native orchestras.
     Permissions,
+    /// Shared-session display name and configured collaboration servers.
+    Collab,
     About,
 }
 
@@ -887,32 +890,100 @@ const TABS: &[(SettingsPage, &str, u16)] = &[
     #[cfg(not(feature = "vst"))]
     (SettingsPage::Permissions, "permissions", 68),
     #[cfg(feature = "vst")]
-    (SettingsPage::About, "about", 88),
+    (SettingsPage::Collab, "collab", 88),
     #[cfg(not(feature = "vst"))]
-    (SettingsPage::About, "about", 82),
+    (SettingsPage::Collab, "collab", 82),
+    #[cfg(feature = "vst")]
+    (SettingsPage::About, "about", 97),
+    #[cfg(not(feature = "vst"))]
+    (SettingsPage::About, "about", 91),
 ];
 
-/// A narrow title row drops the tab padding and uses one-column gaps, and
-/// drops any tab that cannot fit whole after that: half a label is not a
-/// label. The Tab key still reaches every page at any width.
-fn tab_spans(width: u16) -> Vec<(u16, String, SettingsPage)> {
+/// Placed top-bar tabs for a sheet width and active page, plus whether tabs
+/// extend off the left or right edge of the strip.
+pub(super) struct TabStripLayout {
+    pub(super) spans: Vec<(u16, String, SettingsPage)>,
+    pub(super) left_overflow: bool,
+    pub(super) right_overflow: bool,
+}
+
+/// Lay out the top tab strip for `width` keeping `active` visible.
+///
+/// Wide terminals show every tab with single-space padding; medium widths drop
+/// padding to fit every tab whole; narrow widths scroll horizontally around
+/// `active` with `‹` / `›` overflow indicators, never drawing a half label.
+pub(super) fn tab_layout(width: u16, active: SettingsPage) -> TabStripLayout {
     let (_, label, start) = TABS[TABS.len() - 1];
     if start + label.len() as u16 + 2 < width {
-        return TABS
-            .iter()
-            .map(|&(page, label, start)| (start, format!(" {label} "), page))
-            .collect();
+        return TabStripLayout {
+            spans: TABS
+                .iter()
+                .map(|&(page, label, start)| (start, format!(" {label} "), page))
+                .collect(),
+            left_overflow: false,
+            right_overflow: false,
+        };
     }
-    let mut start = 2;
-    TABS.iter()
-        .filter_map(|&(page, label, _)| {
-            let span = (start, label.to_owned(), page);
-            start += label.len() as u16 + 1;
-            // The next tab's start sits one past this label's last column,
-            // so this test is whether the label clears the right border.
-            (start <= width).then_some(span)
-        })
-        .collect()
+
+    let right_edge = width.saturating_sub(1);
+    let fit_compact = |from: usize, start_x: u16, limit: u16| -> Vec<(u16, String, SettingsPage)> {
+        let mut x = start_x;
+        let mut out = Vec::new();
+        for &(page, label, _) in &TABS[from..] {
+            let len = label.len() as u16;
+            if x.saturating_add(len) > limit {
+                break;
+            }
+            out.push((x, label.to_owned(), page));
+            x = x.saturating_add(len + 1);
+        }
+        out
+    };
+
+    // If every unpadded tab fits without scrolling, draw them all with no markers.
+    let all_compact = fit_compact(0, 2, right_edge);
+    if all_compact.len() == TABS.len() {
+        return TabStripLayout {
+            spans: all_compact,
+            left_overflow: false,
+            right_overflow: false,
+        };
+    }
+
+    // Narrower than all unpadded tabs: scroll horizontally so `active` stays visible.
+    let active_index = TABS
+        .iter()
+        .position(|&(page, _, _)| page == active)
+        .unwrap_or(0);
+    let fit_window = |from: usize| -> (Vec<(u16, String, SettingsPage)>, bool) {
+        let start_x = if from > 0 { 4 } else { 2 };
+        let full = fit_compact(from, start_x, right_edge);
+        if from + full.len() == TABS.len() {
+            return (full, false);
+        }
+        // Leave `›` at `width - 2` and a 1-col gap before it (`limit = width - 3`).
+        let right_limit = width.saturating_sub(3);
+        let clipped = fit_compact(from, start_x, right_limit);
+        (clipped, true)
+    };
+
+    let mut from = 0;
+    loop {
+        let (mut spans, right_overflow) = fit_window(from);
+        if active_index < from + spans.len() || from >= active_index {
+            if spans.is_empty() {
+                let (page, label, _) = TABS[active_index];
+                let start_x = if from > 0 { 4 } else { 2 };
+                spans.push((start_x, label.to_owned(), page));
+            }
+            return TabStripLayout {
+                spans,
+                left_overflow: from > 0,
+                right_overflow,
+            };
+        }
+        from += 1;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -963,6 +1034,8 @@ pub struct SettingsSheet {
     /// How many rows the permissions page is showing: the origins, the
     /// switches and the local folder.
     pub permissions_count: usize,
+    /// How many configured collaboration servers the Collaboration page is showing.
+    pub collab_server_count: usize,
     /// How many folders the player added on the vst page, for the same
     /// reason as `source_count`.
     #[cfg(feature = "vst")]
@@ -1035,6 +1108,15 @@ pub enum SettingsAction {
     ChooseSetsFolder,
     /// Enter on the recordings folder row: the sheet hands over to a picker.
     ChooseRecordingsFolder,
+    /// Collaboration page actions.
+    EditCollabName,
+    ClearCollabName,
+    AddCollabServer,
+    RenameCollabServer(usize),
+    EditCollabServer(usize),
+    ToggleCollabServerDialect(usize),
+    RemoveCollabServer(usize),
+    ResetCollabServers,
     EditVimMappingsPath,
     ResetVimMappingsPath,
     /// Enter on the sample cache row: empty it. Armed by a first Enter;
@@ -1161,6 +1243,52 @@ impl SettingsSheet {
     /// The permissions page: a list of rows.
     pub(super) const fn shows_permissions(self) -> bool {
         matches!(self.page, SettingsPage::Permissions)
+    }
+
+    /// The collaboration page: display name, 0-to-many servers, and actions.
+    pub(super) const fn shows_collab(self) -> bool {
+        matches!(self.page, SettingsPage::Collab)
+    }
+
+    /// Key handling for the Collaboration tab:
+    /// row 0 = display name, rows 1..=N = servers.
+    fn collab_key(&mut self, code: crossterm::event::KeyCode) -> SettingsAction {
+        use crossterm::event::KeyCode;
+        let servers = self.collab_server_count;
+        let len = 1 + servers;
+        let at = self.selected.min(len - 1);
+        let on_name = at == 0;
+        let on_server = at >= 1 && at <= servers;
+        match code {
+            KeyCode::Up => {
+                self.selected = (at + len - 1) % len;
+                SettingsAction::Nothing
+            }
+            KeyCode::Down => {
+                self.selected = (at + 1) % len;
+                SettingsAction::Nothing
+            }
+            KeyCode::Char('a' | 'A' | '+') => SettingsAction::AddCollabServer,
+            KeyCode::Char('r' | 'R') => SettingsAction::ResetCollabServers,
+            KeyCode::Enter if on_name => SettingsAction::EditCollabName,
+            KeyCode::Backspace | KeyCode::Delete if on_name => SettingsAction::ClearCollabName,
+            KeyCode::Enter | KeyCode::Char('e' | 'E') if on_server => {
+                SettingsAction::EditCollabServer(at - 1)
+            }
+            KeyCode::Char('n' | 'N') if on_server => SettingsAction::RenameCollabServer(at - 1),
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if on_server => {
+                SettingsAction::ToggleCollabServerDialect(at - 1)
+            }
+            KeyCode::Backspace | KeyCode::Delete | KeyCode::Char('d' | 'D') if on_server => {
+                SettingsAction::RemoveCollabServer(at - 1)
+            }
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Char(' ')
+            | KeyCode::Backspace
+            | KeyCode::Delete => SettingsAction::Nothing,
+            _ => SettingsAction::Ignored,
+        }
     }
 
     /// The arrows walk the rows and wrap. Enter allows, Space or either
@@ -1598,6 +1726,7 @@ impl SettingsSheet {
             | SettingsPage::Keybinds
             | SettingsPage::Sources
             | SettingsPage::Permissions
+            | SettingsPage::Collab
             | SettingsPage::About => &[],
             #[cfg(feature = "vst")]
             SettingsPage::Vst => &[],
@@ -1723,6 +1852,14 @@ impl SettingsSheet {
                 .collect(),
             SettingsPage::Permissions => (0..self.permissions_count)
                 .map(|index| (index, index))
+                .collect(),
+            SettingsPage::Collab => collab_lines(self.collab_server_count)
+                .iter()
+                .enumerate()
+                .filter_map(|(line, row)| match row {
+                    SourceLine::Control(index) | SourceLine::Row(index) => Some((line, *index)),
+                    _ => None,
+                })
                 .collect(),
             SettingsPage::Mapping => {
                 let columns = usize::from(MAPPING_COLUMNS);
@@ -1966,6 +2103,9 @@ impl SettingsSheet {
         {
             return self.permissions_key(code);
         }
+        if self.shows_collab() && !matches!(code, KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab) {
+            return self.collab_key(code);
+        }
         match code {
             KeyCode::Esc => {
                 if self.confirm_reset_keybinds {
@@ -2092,14 +2232,30 @@ impl SettingsSheet {
         }
     }
 
-    /// The row under a pointer, when it is over one.
-    /// The page a click on the header tabs means, if it lands on one.
+    /// The page a click on the header tabs means for the default first tab.
     pub fn tab_at(available: Rect, x: u16, y: u16) -> Option<SettingsPage> {
+        Self::tab_at_for_page(available, SettingsPage::Settings, x, y)
+    }
+
+    /// The page a click on this sheet's header tabs means, respecting any
+    /// horizontal scroll applied to keep the active tab visible.
+    pub fn tab_at_in(&self, available: Rect, x: u16, y: u16) -> Option<SettingsPage> {
+        Self::tab_at_for_page(available, self.page, x, y)
+    }
+
+    /// The page a click on the header tabs means when `active` is selected.
+    pub fn tab_at_for_page(
+        available: Rect,
+        active: SettingsPage,
+        x: u16,
+        y: u16,
+    ) -> Option<SettingsPage> {
         let (panel, _) = SettingsSheetView::geometry(available)?;
         if y != panel.y {
             return None;
         }
-        tab_spans(panel.width)
+        tab_layout(panel.width, active)
+            .spans
             .into_iter()
             .find(|(start, label, _)| {
                 x >= panel.x + start && x < panel.x + start + label.len() as u16
@@ -2250,6 +2406,9 @@ impl SettingsSheet {
             }
             SettingsPage::Keybinds => self.first_line(shown, &keybind_lines(self.keybind_count)),
             SettingsPage::Permissions => self.first_row(shown, self.permissions_count),
+            SettingsPage::Collab => {
+                self.first_choice(shown, &collab_lines(self.collab_server_count))
+            }
             SettingsPage::Sources => {
                 self.first_sources(shown, self.source_count, self.default_count)
             }
@@ -2321,6 +2480,15 @@ impl SettingsSheet {
         // trusted script does. The list is short; one row of it pays for
         // the whole hint.
         if self.shows_permissions() {
+            return Some((
+                panel,
+                Rect {
+                    height: rows.height.saturating_sub(1),
+                    ..rows
+                },
+            ));
+        }
+        if self.shows_collab() {
             return Some((
                 panel,
                 Rect {
@@ -2416,6 +2584,15 @@ impl SettingsSheet {
             return None;
         }
         let lines = source_lines(self.source_count, self.default_count);
+        self.choice_at(available, x, y, &lines)
+    }
+
+    /// The row under a point while the Collaboration page is up.
+    pub fn collab_row_at(self, available: Rect, x: u16, y: u16) -> Option<usize> {
+        if !self.shows_collab() {
+            return None;
+        }
+        let lines = collab_lines(self.collab_server_count);
         self.choice_at(available, x, y, &lines)
     }
 

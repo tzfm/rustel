@@ -557,6 +557,7 @@ mod tests {
                     record: false,
                     live_reinstall: false,
                     preview: false,
+                    origin: rustel_runtime::ScoreOrigin::Own,
                     live_numbers: None,
                 },
             );

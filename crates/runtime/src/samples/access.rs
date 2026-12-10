@@ -559,6 +559,15 @@ impl Shorthand {
     }
 }
 
+/// Whether `spec` names a local filesystem folder or `local:` / `file:` source
+/// that remote peers in a shared room cannot load.
+pub fn is_local_folder_spec(spec: &str) -> bool {
+    let trimmed = spec.trim_ascii();
+    trimmed.to_ascii_lowercase().starts_with("file:")
+        || matches!(read_source(trimmed, ""), SampleSource::LocalFolder(_))
+        || source_is_local(trimmed)
+}
+
 /// Read a source string the way every caller needs it: spellings resolved
 /// first, then either a folder or a URL. `subpath` is what a `github:`
 /// shorthand asks for - the manifest name when a map is being fetched, and

@@ -579,6 +579,14 @@ pub struct ReferencePanel {
     /// wanting one is a reason to make room for it, not a reason to be
     /// told it does not exist.
     pub snippets_last: bool,
+    /// When true (a shared session or local Web-Strudel compat mode), web-Strudel
+    /// suggestions rank first and Rustel-only entries render dimmed and
+    /// crossed out with a `[Rustel only]` label.
+    pub web_strudel_compat: bool,
+    /// When `Some`, the active scene is in a shared room whose score declares
+    /// these `samples(...)` imports. Sounds unavailable to the room render
+    /// dimmed and crossed out with `[local only]` and cannot be inserted.
+    pub room_imports: Option<Vec<rustel_runtime::sounds::SamplesImport>>,
     pub scope: ReferenceScope,
     /// The row the cursor is on - a row of [`ReferencePanel::browse_rows`],
     /// not a position in `results`, because a grouped list has headings
@@ -830,7 +838,11 @@ pub struct ReferenceView<'a> {
 
 #[cfg(test)]
 impl<'a> ReferenceView<'a> {
-    fn test_default(reference: &'a Reference, panel: &'a ReferencePanel, theme: &'a Theme) -> Self {
+    pub(crate) fn test_default(
+        reference: &'a Reference,
+        panel: &'a ReferencePanel,
+        theme: &'a Theme,
+    ) -> Self {
         static KEYBINDS: std::sync::OnceLock<super::keybinds::Keybinds> =
             std::sync::OnceLock::new();
         Self {

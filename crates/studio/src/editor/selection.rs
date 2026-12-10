@@ -152,6 +152,27 @@ impl SelectionSet {
             .collect();
         Self::new(ranges, self.primary)
     }
+
+    /// Map selections through edits made by a remote peer: insertions at the
+    /// local caret stay after it (`associate_after = false`) so another
+    /// player's typing never drags the local cursor forward.
+    pub(crate) fn map_through_remote(&self, edits: &[Edit]) -> Self {
+        let ranges = self
+            .ranges
+            .iter()
+            .map(|selection| {
+                if selection.is_empty() {
+                    return Selection::caret(map_offset(selection.head, edits, false));
+                }
+                Selection {
+                    anchor: map_offset(selection.anchor, edits, false),
+                    head: map_offset(selection.head, edits, false),
+                    goal_column: selection.goal_column,
+                }
+            })
+            .collect();
+        Self::new(ranges, self.primary)
+    }
 }
 
 /// Map a pre-transaction position into the resulting document.

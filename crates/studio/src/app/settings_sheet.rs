@@ -366,8 +366,8 @@ impl App {
     /// row is a button. Returns true when one of them took the press; the
     /// rest of the sheet is claimed by `claim_settings_sheet`.
     pub(super) fn click_settings_sheet(&mut self, x: u16, y: u16) -> bool {
-        if self.settings_sheet.is_some()
-            && let Some(page) = SettingsSheet::tab_at(self.settings_sheet_frame(), x, y)
+        if let Some(sheet) = self.settings_sheet
+            && let Some(page) = sheet.tab_at_in(self.settings_sheet_frame(), x, y)
         {
             self.focus_panel(PanelKind::Settings);
             self.pointer = Some(Pointer::Panel);
@@ -503,12 +503,27 @@ impl App {
         // A row of the permissions page: the click chooses it. Permitting
         // and removal stay the keys' work.
         let permissions = self.permission_row_count();
+        let collab_servers = self.prefs.collab_servers().len();
         if let Some(sheet) = self.settings_sheet.as_mut() {
             sheet.permissions_count = permissions;
+            sheet.collab_server_count = collab_servers;
         }
         if let Some(row) = self
             .settings_sheet
             .and_then(|sheet| sheet.permission_row_at(self.settings_sheet_frame(), x, y))
+        {
+            self.focus_panel(PanelKind::Settings);
+            self.pointer = Some(Pointer::Panel);
+            if let Some(sheet) = self.settings_sheet.as_mut() {
+                sheet.select(row);
+                sheet.hold_scroll = true;
+            }
+            self.dirty_frame = true;
+            return true;
+        }
+        if let Some(row) = self
+            .settings_sheet
+            .and_then(|sheet| sheet.collab_row_at(self.settings_sheet_frame(), x, y))
         {
             self.focus_panel(PanelKind::Settings);
             self.pointer = Some(Pointer::Panel);
@@ -662,6 +677,7 @@ impl App {
         // Alt chords, which a learn can neither take nor move).
         sheet.keybind_count = super::super::settings::keybind_count(&self.ui_settings);
         sheet.permissions_count = self.permission_row_count();
+        sheet.collab_server_count = self.prefs.collab_servers().len();
         #[cfg(feature = "vst")]
         self.count_vst_folders(&mut sheet);
         match sheet.key_in_frame(
@@ -885,6 +901,42 @@ impl App {
                 self.open_set_prompt(SetPrompt::RecordingsFolder);
                 #[cfg(feature = "hydra")]
                 self.sync_settings_webcam_preview();
+                return true;
+            }
+            SettingsAction::EditCollabName => {
+                self.settings_sheet = Some(sheet);
+                self.open_set_prompt(SetPrompt::CollabDisplayName);
+                return true;
+            }
+            SettingsAction::ClearCollabName => {
+                self.clear_collab_display_name();
+            }
+            SettingsAction::AddCollabServer => {
+                self.settings_sheet = Some(sheet);
+                self.start_add_collab_server();
+                return true;
+            }
+            SettingsAction::RenameCollabServer(at) => {
+                self.settings_sheet = Some(sheet);
+                self.open_set_prompt(SetPrompt::RenameCollabServer(at));
+                return true;
+            }
+            SettingsAction::EditCollabServer(at) => {
+                self.settings_sheet = Some(sheet);
+                self.open_set_prompt(SetPrompt::EditCollabServer(at));
+                return true;
+            }
+            SettingsAction::ToggleCollabServerDialect(at) => {
+                self.toggle_collab_server_dialect(at);
+            }
+            SettingsAction::RemoveCollabServer(at) => {
+                self.settings_sheet = Some(sheet);
+                self.open_set_prompt(SetPrompt::ConfirmRemoveCollabServer(at));
+                return true;
+            }
+            SettingsAction::ResetCollabServers => {
+                self.settings_sheet = Some(sheet);
+                self.open_set_prompt(SetPrompt::ConfirmResetCollabServers);
                 return true;
             }
             SettingsAction::EditVimMappingsPath => {

@@ -295,6 +295,15 @@ impl Widget for EditorPane<'_> {
             }
         }
 
+        draw_peers(
+            buffer,
+            self.map,
+            self.decorations.peers,
+            theme,
+            self.area,
+            gutter,
+        );
+
         for (id, (y, height, offset, full_height)) in virtual_groups {
             let visual_area = Rect::new(
                 self.area.x.saturating_add(gutter),
@@ -317,6 +326,140 @@ impl Widget for EditorPane<'_> {
                 );
             }
         }
+    }
+}
+
+/// Other people's selections, carets and names, as the web client draws them: the
+/// selection in a light tint of their colour, the caret cell in their
+/// colour, and their name in black on that colour just below the caret,
+/// or above it on the pane's last row.
+fn draw_peers(
+    buffer: &mut Buffer,
+    map: &ScreenMap,
+    peers: &[crate::view::PeerMark],
+    theme: &Theme,
+    area: Rect,
+    gutter: u16,
+) {
+    if peers.is_empty() {
+        return;
+    }
+    let rows = map
+        .rows()
+        .iter()
+        .filter_map(|row| match row {
+            ScreenRow::Text(row) => Some(row),
+            ScreenRow::Virtual(_) => None,
+        })
+        .collect::<Vec<_>>();
+    let left = area.x.saturating_add(gutter);
+    // Name tags already drawn, as `(row, from, to)`: two carets in one
+    // place set their tags side by side rather than one over the other.
+    let mut tags: Vec<(u16, u16, u16)> = Vec::new();
+    for peer in peers {
+        let tint = tint(peer.colour, theme.background);
+        let (from, to) = (peer.anchor.min(peer.head), peer.anchor.max(peer.head));
+        if from < to && !peer.own {
+            for row in &rows {
+                for cell in &row.cells {
+                    if cell.bytes.start.0 < to && cell.bytes.end.0 > from {
+                        for x in cell.screen_x.clone() {
+                            if let Some(spot) = buffer.cell_mut((x, row.screen_y)) {
+                                spot.set_bg(tint);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let Some((x, y)) = caret_cell(&rows, peer.head, left) else {
+            continue;
+        };
+        if !peer.own
+            && x < area.right()
+            && let Some(spot) = buffer.cell_mut((x, y))
+        {
+            spot.set_bg(peer.colour).set_fg(Color::Black);
+        }
+        let label = format!(" {} ", peer.name);
+        let width = u16::try_from(unicode_width::UnicodeWidthStr::width(label.as_str()))
+            .unwrap_or(u16::MAX);
+        // Below the caret, else above it, where that row has no text; else
+        // after the end of the caret's own line. A tag never hides code.
+        let clear = |row: u16| {
+            row >= area.y
+                && row < area.bottom()
+                && free_from(map, row, left).is_some_and(|free| x >= free)
+        };
+        let (mut x, label_y) = if clear(y + 1) {
+            (x, y + 1)
+        } else if y > area.y && clear(y - 1) {
+            (x, y - 1)
+        } else {
+            let free = free_from(map, y, left).unwrap_or(x);
+            (x.max(free).saturating_add(1), y)
+        };
+        while let Some(&(_, _, to)) = tags
+            .iter()
+            .find(|&&(row, from, to)| row == label_y && x < to && from < x.saturating_add(width))
+        {
+            x = to.saturating_add(1);
+        }
+        let room = area.right().saturating_sub(x) as usize;
+        if room == 0 {
+            continue;
+        }
+        tags.push((label_y, x, x.saturating_add(width)));
+        let style = Style::default()
+            .bg(peer.colour)
+            .fg(Color::Black)
+            .add_modifier(Modifier::BOLD);
+        buffer.set_stringn(x, label_y, label, room, style);
+    }
+}
+
+/// The first column on screen row `y` past its text, or `None` for a row
+/// that holds something other than text.
+fn free_from(map: &ScreenMap, y: u16, left: u16) -> Option<u16> {
+    match map.rows().iter().find(|row| row.screen_y() == y) {
+        Some(ScreenRow::Text(row)) => Some(
+            row.cells
+                .last()
+                .map_or(left.saturating_add(row.hanging), |cell| cell.screen_x.end),
+        ),
+        Some(ScreenRow::Virtual(_)) => None,
+        None => Some(left),
+    }
+}
+
+/// The screen cell of a caret at byte `head`: the cell that starts there,
+/// else the column after a row that ends there.
+fn caret_cell(rows: &[&TextRow], head: usize, left: u16) -> Option<(u16, u16)> {
+    let mut end_of_row = None;
+    for row in rows {
+        if let Some(cell) = row.cells.iter().find(|cell| cell.bytes.start.0 == head) {
+            return Some((cell.screen_x.start, row.screen_y));
+        }
+        if row.content.end.0 == head {
+            let x = row
+                .cells
+                .last()
+                .map_or(left.saturating_add(row.hanging), |cell| cell.screen_x.end);
+            end_of_row = Some((x, row.screen_y));
+        }
+    }
+    end_of_row
+}
+
+/// A quarter of `colour` over `background`, the web client's light selection.
+fn tint(colour: Color, background: Color) -> Color {
+    match (colour, background) {
+        (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) => {
+            let mix = |c: u8, base: u8| ((u16::from(c) + 3 * u16::from(base)) / 4) as u8;
+            Color::Rgb(mix(r, br), mix(g, bg), mix(b, bb))
+        }
+        (Color::Rgb(r, g, b), _) => Color::Rgb(r / 4, g / 4, b / 4),
+        (other, _) => other,
     }
 }
 
@@ -1275,6 +1418,71 @@ mod tests {
 
     /// Render one source row through the decoration pipeline and return the
     /// style landing on the cell for byte `offset`.
+    #[test]
+    fn name_tags_at_one_caret_sit_side_by_side() {
+        let theme = theme();
+        let mut editor = Editor::new("s(\"bd\")\n").unwrap();
+        let area = Rect::new(0, 0, 40, 4);
+        let grid = source_grid(&editor, area, true);
+        editor.set_view_size(usize::from(grid.width), usize::from(grid.height));
+        let map = editor.screen_map(grid).unwrap();
+        let mut buffer = Buffer::empty(area);
+        let mark = |name: &str, own| crate::view::PeerMark {
+            name: name.into(),
+            colour: Color::Rgb(48, 188, 237),
+            anchor: 2,
+            head: 2,
+            own,
+        };
+        let marks = [mark("ana", false), mark("sam", true)];
+        let gutter = gutter_width(&editor, true);
+        draw_peers(&mut buffer, &map, &marks, &theme, area, gutter);
+        let row: String = (0..area.width)
+            .map(|x| buffer.cell((x, 1)).expect("cell").symbol())
+            .collect();
+        assert!(row.contains(" ana ") && row.contains(" sam "), "{row}");
+    }
+
+    /// A caret at the end of a line over a longer one keeps its tag on its
+    /// own line, after the text, so the line below stays readable.
+    #[test]
+    fn a_name_tag_never_covers_code() {
+        let theme = theme();
+        let source = "s(\"bd\")\nnote(\"c e g\")\n";
+        let mut editor = Editor::new(source).unwrap();
+        let area = Rect::new(0, 0, 40, 4);
+        let grid = source_grid(&editor, area, true);
+        editor.set_view_size(usize::from(grid.width), usize::from(grid.height));
+        let map = editor.screen_map(grid).unwrap();
+        let mut buffer = Buffer::empty(area);
+        let gutter = gutter_width(&editor, true);
+        let line = |buffer: &Buffer, y: u16| -> String {
+            (0..area.width)
+                .map(|x| buffer.cell((x, y)).expect("cell").symbol())
+                .collect()
+        };
+        let mark = crate::view::PeerMark {
+            name: "ana".into(),
+            colour: Color::Rgb(48, 188, 237),
+            anchor: 7,
+            head: 7,
+            own: false,
+        };
+        draw_peers(&mut buffer, &map, &[mark], &theme, area, gutter);
+        assert_eq!(
+            line(&buffer, 1).trim(),
+            "",
+            "the longer line below stays clear"
+        );
+        let tag = line(&buffer, 0)
+            .find(" ana ")
+            .expect("tag on the caret's line");
+        assert!(
+            tag > usize::from(gutter) + 7,
+            "the tag starts past the text"
+        );
+    }
+
     fn styled_cell(
         theme: &Theme,
         source: &str,

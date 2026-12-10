@@ -163,6 +163,7 @@ impl App {
         self.drive_mapped_faders(Instant::now());
         self.drain_lint();
         self.pump_theme_editor();
+        self.pump_collab();
         #[cfg(feature = "hydra")]
         self.sync_theme_sketch();
         // A sketch drawing for the terminal is a moving picture, so the

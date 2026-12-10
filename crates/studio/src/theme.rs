@@ -918,6 +918,31 @@ impl Theme {
         self.replay.unwrap_or(self.warn)
     }
 
+    /// The colour a shared-session or web-Strudel compat tab wears.
+    ///
+    /// Rotates the theme's accent a third of the way around the colour wheel
+    /// (distinct from pane 0 at 0° and pane 1 at +60°) and adjusts lightness
+    /// until it meets the accent contrast floor on both dark and light themes.
+    /// Terminal-palette and monochrome themes fall back to the theme's own
+    /// `event` or `ok` slot.
+    pub fn collab_colour(&self) -> Color {
+        true_rgb(self.accent)
+            .filter(|rgb| {
+                let (_, saturation, _) = to_hsl(*rgb);
+                saturation >= 0.08
+            })
+            .map_or(self.event, |rgb| {
+                let (hue, saturation, lightness) = to_hsl(rgb);
+                readable(
+                    (hue + 240.0) % 360.0,
+                    saturation.max(0.45),
+                    lightness,
+                    self.background,
+                    ACCENT_CONTRAST,
+                )
+            })
+    }
+
     /// The colour of a pane: its tab on the strip, and its title. The first
     /// pane wears the accent. The second wears the accent's hue turned a
     /// sixth of the way round the colour wheel, with its saturation and

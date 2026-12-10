@@ -8,6 +8,8 @@ pub mod app;
 mod background;
 mod bounded_file;
 mod catalogue;
+pub mod collab;
+pub mod collab_panel;
 mod config;
 pub mod crash;
 pub mod devices;

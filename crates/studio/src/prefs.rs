@@ -340,6 +340,20 @@ pub struct StudioPrefs {
     /// The sets opened lately, newest first, for File > Open recent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_sets: Vec<String>,
+    /// The name last confirmed for a shared room, offered the next time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collab_name: Option<String>,
+    /// Legacy single-platform choice kept for reading older `studio.json` files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collab_platform: Option<String>,
+    /// Legacy single-server choice kept for reading older `studio.json` files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collab_server: Option<String>,
+    /// Configured collaboration servers (0 to many). `None` means not yet
+    /// customised and resolves to [`default_collab_server`];
+    /// `Some(vec![])` means the user explicitly removed every server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collab_servers: Option<Vec<CollabServerPref>>,
     /// Whether the set panel was open, so it comes back open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_panel: Option<bool>,
@@ -544,6 +558,71 @@ pub struct SampleSourcePref {
     /// next week does not have to be found again.
     #[serde(default = "yes")]
     pub enabled: bool,
+}
+
+/// The name of the server a fresh install offers: Flok's public relay, with
+/// the subset that the Strudel web page plays.
+pub const DEFAULT_COLLAB_SERVER_NAME: &str = "Flok";
+
+/// The address of the server a fresh install offers.
+pub const DEFAULT_COLLAB_SERVER_URL: &str = "wss://flok.cc";
+
+/// The server a fresh install offers, as a settings entry.
+pub fn default_collab_server() -> CollabServerPref {
+    CollabServerPref {
+        name: DEFAULT_COLLAB_SERVER_NAME.to_owned(),
+        platform: super::collab::PLATFORMS[0].id().to_owned(),
+        server: DEFAULT_COLLAB_SERVER_URL.to_owned(),
+        dialect: super::collab::CollabDialect::Strudel,
+    }
+}
+
+/// One configured collaboration server, as `studio.json` keeps it.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct CollabServerPref {
+    /// User-visible server label (e.g. `"Flok"`, `"Studio Jam"`).
+    /// Falls back to the server address when blank.
+    #[serde(default)]
+    pub name: String,
+    /// Platform id from [`crate::collab::PLATFORMS`], e.g. `"relay"`.
+    pub platform: String,
+    /// Server address, e.g. `"wss://flok.cc"`.
+    pub server: String,
+    /// Dialect subset enforced when joining via this entry.
+    #[serde(default)]
+    pub dialect: super::collab::CollabDialect,
+}
+
+impl CollabServerPref {
+    /// Label shown in Settings, pickers, and menus.
+    pub fn display_name(&self) -> &str {
+        let trimmed = self.name.trim();
+        if trimmed.is_empty() {
+            self.server.trim()
+        } else {
+            trimmed
+        }
+    }
+}
+
+/// Normalize a collaboration server URL for duplicate checks: trim whitespace
+/// and trailing slashes, and fold the scheme and host to lowercase.
+pub fn normalize_collab_server_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let (authority, tail) = match rest.find('/') {
+            Some(slash) => (&rest[..slash], &rest[slash..]),
+            None => (rest, ""),
+        };
+        format!(
+            "{}://{}{}",
+            scheme.to_ascii_lowercase(),
+            authority.to_ascii_lowercase(),
+            tail
+        )
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
 }
 
 /// Add `aliases` to the source `into`. An alias already set there wins.
@@ -800,6 +879,141 @@ impl StudioPrefs {
         self.backdrop_opacity = None;
         self.interface_opacity = None;
         self.editor_opacity = None;
+    }
+
+    /// Built-in default collaboration server list: [`default_collab_server`].
+    pub fn default_collab_servers() -> Vec<CollabServerPref> {
+        vec![default_collab_server()]
+    }
+
+    /// Configured collaboration servers: the saved list when customised
+    /// (including an explicitly emptied 0-entry list), else a legacy
+    /// single-server migration, else [`default_collab_server`].
+    pub fn collab_servers(&self) -> Vec<CollabServerPref> {
+        if let Some(servers) = &self.collab_servers {
+            return servers.clone();
+        }
+        if self.collab_platform.is_some() || self.collab_server.is_some() {
+            let platform = super::collab::platform(self.collab_platform.as_deref().unwrap_or(""));
+            return vec![CollabServerPref {
+                platform: platform.id().to_owned(),
+                server: self.legacy_collab_server().to_owned(),
+                ..default_collab_server()
+            }];
+        }
+        Self::default_collab_servers()
+    }
+
+    /// When exactly one collaboration server is configured, borrow its display
+    /// name for the Scene menu heading (`Collab (<name>)`).
+    pub fn single_collab_server_name(&self) -> Option<&str> {
+        if let Some(servers) = &self.collab_servers {
+            return match servers.as_slice() {
+                [only] => Some(only.display_name()),
+                _ => None,
+            };
+        }
+        Some(DEFAULT_COLLAB_SERVER_NAME)
+    }
+
+    /// The server of the legacy single-server choice, else the default's.
+    fn legacy_collab_server(&self) -> &str {
+        self.collab_server
+            .as_deref()
+            .map(str::trim)
+            .filter(|server| !server.is_empty())
+            .unwrap_or(DEFAULT_COLLAB_SERVER_URL)
+    }
+
+    /// Whether another server entry already uses `name` (case-insensitive).
+    pub fn collab_server_name_taken(&self, name: &str, exclude: Option<usize>) -> bool {
+        let needle = name.trim();
+        self.collab_servers()
+            .iter()
+            .enumerate()
+            .any(|(idx, entry)| {
+                exclude != Some(idx) && entry.display_name().eq_ignore_ascii_case(needle)
+            })
+    }
+
+    /// Whether another server entry on `platform` already uses `server`.
+    pub fn collab_server_url_taken(
+        &self,
+        platform: &str,
+        server: &str,
+        exclude: Option<usize>,
+    ) -> bool {
+        let needle = normalize_collab_server_url(server);
+        self.collab_servers()
+            .iter()
+            .enumerate()
+            .any(|(idx, entry)| {
+                exclude != Some(idx)
+                    && entry.platform == platform
+                    && normalize_collab_server_url(&entry.server) == needle
+            })
+    }
+
+    fn ensure_collab_servers_mut(&mut self) -> &mut Vec<CollabServerPref> {
+        if self.collab_servers.is_none() {
+            let current = self.collab_servers();
+            self.collab_servers = Some(current);
+            self.collab_platform = None;
+            self.collab_server = None;
+        }
+        self.collab_servers
+            .as_mut()
+            .expect("collab_servers initialized above")
+    }
+
+    /// Append a configured collaboration server.
+    pub fn add_collab_server(&mut self, entry: CollabServerPref) {
+        self.ensure_collab_servers_mut().push(entry);
+    }
+
+    /// Update the display name of entry `index`. Returns whether it existed.
+    pub fn rename_collab_server(&mut self, index: usize, name: String) -> bool {
+        let servers = self.ensure_collab_servers_mut();
+        if let Some(entry) = servers.get_mut(index) {
+            entry.name = name;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Update the server URL of entry `index`. Returns whether it existed.
+    pub fn edit_collab_server(&mut self, index: usize, server: String) -> bool {
+        let servers = self.ensure_collab_servers_mut();
+        if let Some(entry) = servers.get_mut(index) {
+            entry.server = server;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Toggle the dialect subset of entry `index` (`strudel` <-> `rustel`).
+    pub fn toggle_collab_server_dialect(
+        &mut self,
+        index: usize,
+    ) -> Option<super::collab::CollabDialect> {
+        let entry = self.ensure_collab_servers_mut().get_mut(index)?;
+        entry.dialect = entry.dialect.toggle();
+        Some(entry.dialect)
+    }
+
+    /// Remove entry `index` (down to 0 entries).
+    pub fn remove_collab_server(&mut self, index: usize) -> Option<CollabServerPref> {
+        let servers = self.ensure_collab_servers_mut();
+        (index < servers.len()).then(|| servers.remove(index))
+    }
+
+    /// Restore the built-in default collaboration servers.
+    pub fn reset_collab_servers(&mut self) {
+        self.collab_servers = None;
+        self.collab_platform = None;
+        self.collab_server = None;
     }
 
     /// Replace the imported sources, keeping their order.

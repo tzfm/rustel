@@ -55,6 +55,7 @@ pub(super) enum RotationStop {
     Reference,
     Knobs,
     Outline,
+    Collab,
 }
 
 impl App {
@@ -74,6 +75,7 @@ impl App {
             PanelKind::Memory => self.memory_dock.is_some(),
             PanelKind::Knobs => self.knobs_panel.is_some(),
             PanelKind::Outline => self.outline_panel.is_some(),
+            PanelKind::Collab => self.collab_panel_visible(),
         }
     }
 
@@ -196,6 +198,9 @@ impl App {
         if self.outline_panel.is_some() && !self.regions.outline.is_empty() {
             stops.push(RotationStop::Outline);
         }
+        if self.collab_panel_visible() && !self.regions.collab.is_empty() {
+            stops.push(RotationStop::Collab);
+        }
         if stops.len() == 1 {
             self.status = "nothing open to walk the keyboard round - just the score".into();
             self.dirty_frame = true;
@@ -212,6 +217,7 @@ impl App {
             Focus::Panel(PanelKind::Reference) => Some(RotationStop::Reference),
             Focus::Panel(PanelKind::Knobs) => Some(RotationStop::Knobs),
             Focus::Panel(PanelKind::Outline) => Some(RotationStop::Outline),
+            Focus::Panel(PanelKind::Collab) => Some(RotationStop::Collab),
             // A panel outside the rotation - a sheet - has
             // no place in this order; walking from it starts the rotation
             // over at its first stop rather than guessing where it fits.
@@ -290,6 +296,12 @@ impl App {
                 self.status = "keyboard on the outline".into();
                 self.arm_focus_rotation_flash(RotationStop::Outline);
             }
+            RotationStop::Collab => {
+                self.focus = Focus::Editor;
+                self.focus_panel(PanelKind::Collab);
+                self.status = "keyboard on the collab panel".into();
+                self.arm_focus_rotation_flash(RotationStop::Collab);
+            }
         }
     }
 
@@ -329,6 +341,7 @@ impl App {
             RotationStop::Reference => self.regions.reference,
             RotationStop::Knobs => self.regions.knobs,
             RotationStop::Outline => self.regions.outline,
+            RotationStop::Collab => self.regions.collab,
         };
         (!room.is_empty()).then_some(room)
     }
@@ -516,6 +529,12 @@ impl App {
                 if self.outline_panel.take().is_some() {
                     self.invalidate_maps();
                     self.status = "outline hidden".into();
+                }
+            }
+            PanelKind::Collab => {
+                if self.hide_current_collab_panel() {
+                    self.invalidate_maps();
+                    self.status = "session panel hidden · Scene > Session panel reopens it".into();
                 }
             }
         }

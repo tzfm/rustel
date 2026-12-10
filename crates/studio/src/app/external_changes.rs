@@ -263,6 +263,11 @@ impl App {
 
     /// Read one open scene's file into the editor.
     fn reload_open_scene(&mut self, scene_id: SceneId, path: &Path) -> ReloadOutcome {
+        // A scene attached to a shared session takes its edits from the
+        // session, not from another local process writing the same file.
+        if self.collab_sessions.contains_key(&scene_id) {
+            return ReloadOutcome::Refused;
+        }
         let Ok(source) = bounded_file::read_to_string(path, MAX_DOCUMENT_BYTES) else {
             return ReloadOutcome::Refused;
         };

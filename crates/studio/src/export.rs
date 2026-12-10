@@ -673,6 +673,9 @@ pub struct ExportScore {
     pub source: String,
     /// The language of `source`, from its scene's file.
     pub language: Language,
+    /// Whose text `source` is: a shared session's text bounces with no more
+    /// reach than it plays with.
+    pub origin: rustel_runtime::ScoreOrigin,
     pub prebakes: [String; 2],
     pub csound: rustel_runtime::CsoundSnapshot,
     pub samples: ExportSamples,
@@ -938,6 +941,7 @@ fn render(
     session.restore_csound_snapshot(&csound);
     // A score that defines no pattern is refused, as the CLI export refuses
     // it, rather than written as a silent file.
+    session.set_next_origin(score.origin);
     session
         .evaluate_playable_cancellable(
             &score.source,
@@ -1480,6 +1484,7 @@ mod tests {
         ExportScore {
             source: source.into(),
             language: Default::default(),
+            origin: Default::default(),
             prebakes: no_prebakes(),
             csound: rustel_runtime::CsoundSnapshot::default(),
             samples: ExportSamples::default(),
@@ -2034,6 +2039,7 @@ mod tests {
                 ExportScore {
                     source: "$: s('sine').gain(half())".into(),
                     language: Default::default(),
+                    origin: Default::default(),
                     prebakes,
                     csound: rustel_runtime::CsoundSnapshot::default(),
                     samples: ExportSamples::default(),

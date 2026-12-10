@@ -803,6 +803,10 @@ pub(crate) enum Command {
         #[cfg(feature = "remote-control")]
         #[arg(long, value_name = "TOKEN", requires = "remote_control", value_parser = rustel_studio::parse_auth_token)]
         auth_token: Option<String>,
+        /// Join a shared session at start, by its name or link
+        /// (`https://flok.cc/s/<name>`). Studio asks for your name first.
+        #[arg(long = "join", value_name = "NAME_OR_LINK")]
+        room: Option<String>,
         /// Not a studio flag. Accepted so the refusal can say where the
         /// studio's own prebakes live, rather than clap's "unexpected
         /// argument" sending someone to look for a file that is not the

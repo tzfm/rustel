@@ -48,6 +48,7 @@ pub use lookup::closest_note_key;
 pub(crate) use lookup::strip_bank_prefix;
 use lookup::*;
 mod manifests;
+pub use access::is_local_folder_spec;
 pub use cache::{
     clear_sample_cache, clear_score_sample_cache, sample_cache_dir, sample_cache_usage,
     score_sample_cache_dir,
@@ -426,6 +427,16 @@ impl SoundOrigin {
             Self::Global => "global",
         }
     }
+}
+
+/// Where a playable sound name currently resolves from, in playback order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SoundProvenance {
+    pub origin: SoundOrigin,
+    /// Source spec that brought this bank (`samples("…")` or Settings pack), if any.
+    pub import: Option<Arc<str>>,
+    /// Whether a pinned default bank or General MIDI font also exists under this name.
+    pub shadows_default: bool,
 }
 
 /// What kind of sound a browser files an entry under: the pinned banks
@@ -1172,6 +1183,10 @@ struct SourceTables {
     /// Maps whose job published under a policy that held their banks back,
     /// until that job says it landed.
     held_back: HashSet<String>,
+    /// Sound names each score `samples("…")` import brought (keyed by the
+    /// quoted JSON map text), so room linting knows exactly which names a
+    /// given import introduced even when multiple imports overlap.
+    brought: HashMap<String, Box<[Arc<str>]>>,
 }
 
 impl SourceTables {
@@ -1206,6 +1221,7 @@ impl SourceTables {
             self.sources.remove(&oldest);
             self.withdrawn.remove(&oldest);
             self.held_back.remove(&oldest);
+            self.brought.remove(&oldest);
         }
         previous
     }
@@ -1216,6 +1232,7 @@ impl SourceTables {
         self.states.retain(|map, _| !gone(map));
         self.sources.retain(|map| !gone(map));
         self.withdrawn.retain(|map| !gone(map));
+        self.brought.retain(|map, _| !gone(map));
         self.order.retain(|map| !gone(map));
         self.bytes = self.order.iter().map(String::len).sum();
     }
@@ -1672,6 +1689,17 @@ fn copy_preload_specs(names: &[String]) -> Result<Vec<String>, String> {
 
 /// What a name resolves to, and the order of the search.
 ///
+/// Which table satisfied a [`look_up_named_layered`] hit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LookupLayer<'a> {
+    Custom(&'a str),
+    Global(&'a str),
+    Font,
+    Default,
+    LocalSet,
+    LocalGlobal,
+}
+
 /// The order is: a score's own `samples(...)` and the open set's folder,
 /// then the sources the player imported in Settings, then a General MIDI
 /// font, then the pinned banks. This is the order playback uses. The library
@@ -1684,27 +1712,39 @@ fn look_up_named_direct<T>(
     gm: &HashMap<String, Vec<Arc<str>>>,
     banks: &RwLock<HashMap<String, Bank>>,
     name: &str,
-    take: &mut Option<impl FnOnce(Named<'_>) -> T>,
+    take: &mut Option<impl FnOnce(LookupLayer<'_>, Named<'_>) -> T>,
 ) -> Option<T> {
     {
         let custom = custom.read().expect("custom banks");
-        if let Some(bank) = custom.get(name) {
-            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+        if let Some((key, bank)) = custom.get_key_value(name) {
+            return Some((take.take().expect("take once"))(
+                LookupLayer::Custom(key),
+                Named::Bank(bank),
+            ));
         }
     }
     {
         let global = global.read().expect("global banks");
-        if let Some(bank) = global.get(name) {
-            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+        if let Some((key, bank)) = global.get_key_value(name) {
+            return Some((take.take().expect("take once"))(
+                LookupLayer::Global(key),
+                Named::Bank(bank),
+            ));
         }
     }
     if let Some(fonts) = gm.get(name) {
-        return Some((take.take().expect("take once"))(Named::Font(fonts)));
+        return Some((take.take().expect("take once"))(
+            LookupLayer::Font,
+            Named::Font(fonts),
+        ));
     }
     {
         let banks = banks.read().expect("default banks");
         if let Some(bank) = banks.get(name) {
-            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+            return Some((take.take().expect("take once"))(
+                LookupLayer::Default,
+                Named::Bank(bank),
+            ));
         }
     }
 
@@ -1712,29 +1752,38 @@ fn look_up_named_direct<T>(
     let folded_entry = |candidate: &str| candidate.to_lowercase() == folded;
     {
         let custom = custom.read().expect("custom banks");
-        if let Some(bank) = custom.get(&folded).or_else(|| {
+        if let Some((key, bank)) = custom.get_key_value(&folded).or_else(|| {
             custom
                 .iter()
-                .find_map(|(name, bank)| folded_entry(name).then_some(bank))
+                .find_map(|(k, bank)| folded_entry(k).then_some((k, bank)))
         }) {
-            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+            return Some((take.take().expect("take once"))(
+                LookupLayer::Custom(key),
+                Named::Bank(bank),
+            ));
         }
     }
     {
         let global = global.read().expect("global banks");
-        if let Some(bank) = global.get(&folded).or_else(|| {
+        if let Some((key, bank)) = global.get_key_value(&folded).or_else(|| {
             global
                 .iter()
-                .find_map(|(name, bank)| folded_entry(name).then_some(bank))
+                .find_map(|(k, bank)| folded_entry(k).then_some((k, bank)))
         }) {
-            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+            return Some((take.take().expect("take once"))(
+                LookupLayer::Global(key),
+                Named::Bank(bank),
+            ));
         }
     }
     if let Some(fonts) = gm.get(&folded).or_else(|| {
         gm.iter()
             .find_map(|(name, fonts)| folded_entry(name).then_some(fonts))
     }) {
-        return Some((take.take().expect("take once"))(Named::Font(fonts)));
+        return Some((take.take().expect("take once"))(
+            LookupLayer::Font,
+            Named::Font(fonts),
+        ));
     }
     {
         let banks = banks.read().expect("default banks");
@@ -1743,20 +1792,23 @@ fn look_up_named_direct<T>(
                 .iter()
                 .find_map(|(name, bank)| folded_entry(name).then_some(bank))
         }) {
-            return Some((take.take().expect("take once"))(Named::Bank(bank)));
+            return Some((take.take().expect("take once"))(
+                LookupLayer::Default,
+                Named::Bank(bank),
+            ));
         }
     }
     None
 }
 
-fn look_up_named<T>(
+fn look_up_named_layered<T>(
     custom: &RwLock<HashMap<String, Bank>>,
     global: &RwLock<HashMap<String, Bank>>,
     gm: &HashMap<String, Vec<Arc<str>>>,
     banks: &RwLock<HashMap<String, Bank>>,
     shared: &Shared,
     name: &str,
-    take: impl FnOnce(Named<'_>) -> T,
+    take: impl FnOnce(LookupLayer<'_>, Named<'_>) -> T,
 ) -> Option<T> {
     // Exact spelling wins first, in layer order. If it misses, repeat that
     // same layer order case-insensitively. Imported and score banks are
@@ -1766,9 +1818,10 @@ fn look_up_named<T>(
     if name.starts_with("__sf2:") {
         let custom_sf2 = shared.custom_soundfonts.read().expect("custom soundfonts");
         if let Some(entry) = custom_sf2.get(name) {
-            return Some((take.take().expect("take once"))(Named::Font(
-                &entry.preset_keys,
-            )));
+            return Some((take.take().expect("take once"))(
+                LookupLayer::Font,
+                Named::Font(&entry.preset_keys),
+            ));
         }
     }
     if let Some(found) = look_up_named_direct(custom, global, gm, banks, name, &mut take) {
@@ -1794,7 +1847,21 @@ fn look_up_named<T>(
             }
         }
     }
-    local_names::lookup(shared, name, take.expect("take unused"))
+    local_names::lookup_layered(shared, name, take.expect("take unused"))
+}
+
+fn look_up_named<T>(
+    custom: &RwLock<HashMap<String, Bank>>,
+    global: &RwLock<HashMap<String, Bank>>,
+    gm: &HashMap<String, Vec<Arc<str>>>,
+    banks: &RwLock<HashMap<String, Bank>>,
+    shared: &Shared,
+    name: &str,
+    take: impl FnOnce(Named<'_>) -> T,
+) -> Option<T> {
+    look_up_named_layered(custom, global, gm, banks, shared, name, |_, named| {
+        take(named)
+    })
 }
 
 /// What warming a name turned out to mean: files to fetch, or font files

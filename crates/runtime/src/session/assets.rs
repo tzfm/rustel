@@ -618,7 +618,8 @@ impl Session {
         ceiling: Duration,
         tries: bool,
     ) -> usize {
-        if !self.plugins_live() {
+        // A shared session's score builds no plugin copy.
+        if !self.plugins_live() || !self.score_in_play_reaches_host() {
             return 0;
         }
         let now = Instant::now();

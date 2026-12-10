@@ -177,6 +177,8 @@ impl ReferencePanel {
             results: Vec::new(),
             extended_from: 0,
             snippets_last: false,
+            web_strudel_compat: false,
+            room_imports: None,
             scope: ReferenceScope::All,
             selected: 0,
             rows: Vec::new(),
@@ -362,11 +364,53 @@ impl ReferencePanel {
                 .filter(|bank| bank.only_compatible)
                 .map_or(vocabulary.names.len(), |bank| bank.count);
             self.results = vocabulary.rank(self.query.trim(), count);
+            if (self.web_strudel_compat || self.room_imports.is_some())
+                && vocabulary.subject == "sounds"
+            {
+                let results = std::mem::take(&mut self.results);
+                let mut compat = Vec::with_capacity(results.len());
+                let mut blocked = Vec::new();
+                for index in results {
+                    let is_blocked = vocabulary.names.get(index).is_some_and(|name| {
+                        (self.web_strudel_compat
+                            && rustel_runtime::lint::is_rustel_only_sound(name))
+                            || self.sound_name_local_only(name)
+                    });
+                    if is_blocked {
+                        blocked.push(index);
+                    } else {
+                        compat.push(index);
+                    }
+                }
+                compat.extend(blocked);
+                self.results = compat;
+            }
             self.extended_from = self.results.len();
         } else {
             let ranked = reference.rank_in(&self.query, self.snippets_last, self.scope);
             self.results = ranked.results;
             self.extended_from = ranked.extended_from;
+            if self.web_strudel_compat {
+                // Keep web-Strudel entries ahead of Rustel-only entries in both
+                // primary and extended match slices while preserving rank order.
+                let split = self.extended_from.min(self.results.len());
+                let mut reordered = Vec::with_capacity(self.results.len());
+                for slice in [&self.results[..split], &self.results[split..]] {
+                    let mut compat = Vec::new();
+                    let mut rustel = Vec::new();
+                    for &index in slice {
+                        let is_rustel = reference.entry(index).is_some_and(Entry::is_rustel_only);
+                        if is_rustel {
+                            rustel.push(index);
+                        } else {
+                            compat.push(index);
+                        }
+                    }
+                    reordered.extend(compat);
+                    reordered.extend(rustel);
+                }
+                self.results = reordered;
+            }
         }
         self.rows = self.with_alias_rows(reference, self.grouped_rows(reference));
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
@@ -1353,17 +1397,26 @@ impl ReferencePanel {
             };
         }
         if let Some(vocabulary) = &self.vocabulary {
-            return self
+            let Some(name) = self
                 .selected_result()
                 .and_then(|index| vocabulary.names.get(index))
-                .map(|name| PanelAction::Insert(name.clone()))
-                .unwrap_or(PanelAction::Nothing);
+            else {
+                return PanelAction::Nothing;
+            };
+            if vocabulary.subject == "sounds"
+                && ((self.web_strudel_compat && rustel_runtime::lint::is_rustel_only_sound(name))
+                    || self.sound_name_local_only(name))
+            {
+                return PanelAction::Nothing;
+            }
+            return PanelAction::Insert(name.clone());
         }
         if self.tab == Tab::Samples {
             // Enter on a group opens and closes it, like a shelf; on a
             // sound it does what the panel was opened for: puts the name
             // in the score, or on the clipboard.
-            match self.sound_rows().get(self.sound_selected).copied() {
+            let selected_row = self.sound_rows().get(self.sound_selected).copied();
+            match selected_row {
                 Some(SoundRow::Category(position)) => {
                     self.keeping_place(|panel| panel.toggle_category(position));
                     return PanelAction::Nothing;
@@ -1372,12 +1425,19 @@ impl ReferencePanel {
                     self.keeping_place(|panel| panel.toggle_family(family));
                     return PanelAction::Nothing;
                 }
-                _ => {}
+                Some(SoundRow::Bank(index) | SoundRow::Variant(index, _)) => {
+                    if let Some(entry) = self.sounds.get(index) {
+                        let rustel_only = self.web_strudel_compat
+                            && rustel_runtime::lint::is_rustel_only_sound(&entry.name);
+                        if rustel_only || self.sound_local_only(entry) {
+                            return PanelAction::Nothing;
+                        }
+                    }
+                }
+                None => return PanelAction::Nothing,
             }
-            return self
-                .sound_rows()
-                .get(self.sound_selected)
-                .and_then(|row| self.sound_of(*row, false))
+            return selected_row
+                .and_then(|row| self.sound_of(row, false))
                 .map(|name| match self.intent {
                     PanelIntent::Insert => PanelAction::Insert(name),
                     PanelIntent::Copy => PanelAction::Copy(name),

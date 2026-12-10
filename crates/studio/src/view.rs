@@ -96,7 +96,7 @@ pub use source::source_grid;
 
 pub use layout::{
     ChromeLayout, PaneRegion, SetSidebar, Side, StudioRegions, menu_row, regions, regions_with,
-    regions_with_footer,
+    regions_with_collab, regions_with_footer,
 };
 
 /// A panel that can hold the keyboard. In paint order, back to front -
@@ -124,6 +124,8 @@ pub enum PanelKind {
     Knobs,
     /// The score outline column.
     Outline,
+    /// The shared-session details column.
+    Collab,
 }
 
 impl PanelKind {
@@ -144,6 +146,7 @@ impl PanelKind {
             Self::Memory => "memory",
             Self::Knobs => "knobs",
             Self::Outline => "outline",
+            Self::Collab => "session",
         }
     }
 }
@@ -181,6 +184,22 @@ pub struct Decorations<'a> {
     pub brackets: &'a [(usize, usize, bool)],
     /// Tempo calls the score makes that an outside clock overrides.
     pub overridden: &'a [(usize, usize)],
+    /// Other people's carets in a shared room.
+    pub peers: &'a [PeerMark],
+}
+
+/// Someone else's caret and selection in a shared text, with the name the
+/// room shows beside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeerMark {
+    pub name: String,
+    pub colour: Color,
+    /// Editor bytes; equal when nothing is selected.
+    pub anchor: usize,
+    pub head: usize,
+    /// This person's own caret: only the name is drawn, as the web client does, since
+    /// the terminal draws the caret and the selection.
+    pub own: bool,
 }
 
 /// Whether the scene being edited would play perfectly on the next update:
@@ -310,6 +329,14 @@ impl RecordingChip {
     }
 }
 
+/// Live shared-session metadata shown on a scene chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollabChip {
+    /// Everyone in the room, this person included.
+    pub people: usize,
+    pub connected: bool,
+}
+
 /// One chip of the scene strip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneChip {
@@ -337,6 +364,10 @@ pub struct SceneChip {
     /// one. The chip says so because it changes what every way of
     /// playing this scene does: a pad, ^S, a click.
     pub rewind: bool,
+    /// Active shared session on this scene.
+    pub collab: Option<CollabChip>,
+    /// Strict web-Strudel compatibility mode active on this scene.
+    pub web_compat: bool,
 }
 
 /// What the strip is doing besides showing chips.
@@ -374,6 +405,14 @@ pub struct StudioChrome<'a> {
     pub prebake: Option<PrebakeScope>,
     /// The tab on screen is a tape opened to replay.
     pub replay: bool,
+    /// Compact shared-session indicator for the active scene, if attached.
+    pub collab_label: Option<String>,
+    /// The room the set panel's selected score is in.
+    pub set_room: Option<super::set_panel::RoomDetails>,
+    /// Active `.strudel` scene uses Rustel-only extensions (`rustel` dialect pill).
+    pub rustel_dialect: bool,
+    /// Active scene has Web-Strudel compatibility mode enabled.
+    pub web_compat: bool,
     pub theme: &'a Theme,
     pub playing: bool,
     /// What the pictures may do: follow the mix, hold the last of it, or
@@ -685,6 +724,7 @@ impl<'a> StudioView<'a> {
             prebake_rows: [PrebakeRow::default(); 2],
             sets_folder: String::new(),
             recordings_folder: String::new(),
+            collab_page: Default::default(),
             set_limiter: None,
             sample_cache: String::new(),
             precache: None,
@@ -735,6 +775,7 @@ impl<'a> StudioView<'a> {
             knobs: None,
             outline: None,
             outline_native: None,
+            collab: None,
             mixer_selection: None,
             reference_on_top: false,
             theme_camera: None,
@@ -809,6 +850,8 @@ pub struct StudioView<'a> {
     pub sets_folder: String,
     /// Where finished audio takes are written, for the settings sheet's row.
     pub recordings_folder: String,
+    /// Collaboration settings page snapshot (display name and configured servers).
+    pub collab_page: super::settings::CollabPage,
     /// What the open set says about the limiter, when it says anything -
     /// the sheet's two limiter rows are the studio's default, and a set
     /// with its own is not using them.
@@ -920,6 +963,12 @@ pub struct StudioView<'a> {
     pub outline: Option<&'a super::outline_panel::OutlinePanel>,
     /// What ran the score last, for the outline's title.
     pub outline_native: Option<bool>,
+    /// The shared-session details column, while the active scene is in a
+    /// shared session and the panel is open.
+    pub collab: Option<(
+        &'a super::collab_panel::CollabPanel,
+        super::collab_panel::CollabPanelData<'a>,
+    )>,
     /// A drag selection over the mixer's devices block, painted while its
     /// rows are still the ones on screen.
     pub mixer_selection: Option<&'a super::mixer_panel::MixerSelection>,
@@ -1075,7 +1124,7 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
     let theme = chrome.theme;
     let toast = chrome.toast;
     frame.render_widget(Backdrop { theme }, area);
-    let layout = regions_with_footer(
+    let layout = regions_with_collab(
         area,
         ChromeLayout {
             zen: chrome.zen,
@@ -1104,6 +1153,7 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
         view.memory.as_ref().map(|(_, dock)| *dock),
         view.knobs.is_some(),
         view.outline.is_some(),
+        view.collab.is_some(),
         u16::from(chrome.error.is_some()) + u16::from(chrome.audio_warning.is_some()),
         chrome.piano_notes.is_some(),
     );
@@ -1405,6 +1455,7 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
                 focused: view.focused_panel == Some(PanelKind::Set),
                 keybinds: chrome.keybinds,
                 caret_lit: chrome.caret_visible,
+                room: chrome.set_room.as_ref(),
             },
             area,
         );
@@ -1480,6 +1531,20 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
             area,
         );
     }
+    if let Some((panel, ref data)) = view.collab
+        && !layout.collab.is_empty()
+    {
+        frame.render_widget(
+            super::collab_panel::CollabPanelView {
+                panel,
+                data,
+                theme,
+                focused: view.focused_panel == Some(PanelKind::Collab),
+                area: layout.collab,
+            },
+            area,
+        );
+    }
     // The reference always covers docked visuals. Raising another sheet
     // only changes its position relative to sheets; it must not expose the
     // ends of full-width visual bands behind the reference column.
@@ -1550,6 +1615,7 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
                 prebakes: view.prebake_rows,
                 sets_folder: view.sets_folder.clone(),
                 recordings_folder: view.recordings_folder.clone(),
+                collab: view.collab_page,
                 set_limiter: view.set_limiter.clone(),
                 sample_cache: view.sample_cache.clone(),
                 precache: view.precache.clone(),
@@ -2021,6 +2087,10 @@ mod tests {
             registry: rustel_runtime::capability_registry(),
             build_features: &[],
             replay: false,
+            collab_label: None,
+            set_room: None,
+            rustel_dialect: false,
+            web_compat: false,
             menus: &[],
             menu: None,
             prebake: None,

@@ -1586,7 +1586,15 @@ impl SceneSet {
     /// Write the current scene in `language`: its file takes that
     /// language's extension and keeps its name.
     pub fn set_current_language(&mut self, language: Language) -> Result<(), SceneError> {
-        let scene = &mut self.scenes[self.current];
+        self.set_language(self.scenes[self.current].id, language)
+    }
+
+    /// [`Self::set_current_language`] for the scene `id`, wherever it is.
+    /// A scene that is gone has nothing to write.
+    pub fn set_language(&mut self, id: SceneId, language: Language) -> Result<(), SceneError> {
+        let Some(scene) = self.get_mut(id) else {
+            return Ok(());
+        };
         if !scene.is_score() {
             return Err(SceneError::Prebake);
         }

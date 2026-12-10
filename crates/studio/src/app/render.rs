@@ -36,6 +36,7 @@ struct FrameInputs {
     overridden_ranges: Vec<Vec<(usize, usize)>>,
     bracket_ranges: Vec<Vec<(usize, usize, bool)>>,
     lint_ranges: Vec<Vec<(usize, usize)>>,
+    peer_marks: Vec<Vec<view::PeerMark>>,
     flashing: bool,
     locating_caret: Option<f32>,
     playing_scene: Option<SceneId>,
@@ -254,6 +255,7 @@ impl App {
             rects.push(self.regions.reference);
         }
         rects.push(self.regions.sidebar);
+        rects.push(self.regions.collab);
         rects.extend(self.regions.viz);
         rects.push(self.regions.mixer);
         rects.push(self.regions.memory);
@@ -521,7 +523,7 @@ impl App {
     /// docks and the set panel to the room they got. The regions come back
     /// for the panes to be laid out in.
     fn lay_out_regions(&mut self, terminal_area: Rect) -> StudioRegions {
-        let regions = view::regions_with_footer(
+        let regions = view::regions_with_collab(
             terminal_area,
             view::ChromeLayout::from_settings(&self.ui_settings),
             self.panes.len(),
@@ -536,6 +538,7 @@ impl App {
             self.memory_dock.map(|dock| dock.dock(terminal_area)),
             self.knobs_panel.is_some(),
             self.outline_panel.is_some(),
+            self.collab_panel_visible(),
             self.footer_notice_rows(),
             self.has_piano_notes(),
         );
@@ -550,6 +553,7 @@ impl App {
             // are not on screen.
             Focus::Panel(PanelKind::Knobs) => regions.knobs.is_empty(),
             Focus::Panel(PanelKind::Outline) => regions.outline.is_empty(),
+            Focus::Panel(PanelKind::Collab) => regions.collab.is_empty(),
             _ => false,
         };
         if hidden_focus {
@@ -560,6 +564,7 @@ impl App {
                 Focus::Panel(PanelKind::Set) => "the set panel".to_owned(),
                 Focus::Panel(PanelKind::Log) => "the log".to_owned(),
                 Focus::Panel(PanelKind::Outline) => "the outline".to_owned(),
+                Focus::Panel(PanelKind::Collab) => "the collab panel".to_owned(),
                 _ => "the knobs".to_owned(),
             };
             self.status = format!("{panel} has no room on screen - the keys go to the score");
@@ -748,6 +753,11 @@ impl App {
             .iter()
             .map(|pane| self.lint_ranges(pane.scene))
             .collect::<Vec<_>>();
+        let peer_marks = self
+            .panes
+            .iter()
+            .map(|pane| self.peer_marks_for(pane.scene))
+            .collect::<Vec<_>>();
         let flashing = self
             .evaluation_flash
             .as_ref()
@@ -830,6 +840,7 @@ impl App {
                 overridden_ranges,
                 bracket_ranges,
                 lint_ranges,
+                peer_marks,
                 flashing,
                 locating_caret,
                 playing_scene,
@@ -897,6 +908,10 @@ impl App {
             build_features: self.options.build_features,
             prebake: scene.prebake(),
             replay: scene.is_replay(),
+            collab_label: self.current_collab_header_label(),
+            set_room: self.set_panel_room(),
+            rustel_dialect: self.current_scene_uses_rustel_dialect(),
+            web_compat: self.is_current_web_strudel_compat(),
             path: &scene.path,
             set_name: &inputs.set_name,
             theme: &self.theme,
@@ -1119,6 +1134,7 @@ impl App {
                         brackets: &inputs.bracket_ranges[index],
                         caret_shape,
                         overridden: &inputs.overridden_ranges[index],
+                        peers: &inputs.peer_marks[index],
                     }
                 } else {
                     Decorations {
@@ -1127,6 +1143,7 @@ impl App {
                         brackets: &inputs.bracket_ranges[index],
                         caret_shape,
                         overridden: &inputs.overridden_ranges[index],
+                        peers: &inputs.peer_marks[index],
                         ..Decorations::default()
                     }
                 };
@@ -1171,6 +1188,7 @@ impl App {
             prebake_rows: self.prebake_rows(),
             sets_folder: self.sets_folder_label(),
             recordings_folder: self.recordings_folder_label(),
+            collab_page: self.collab_settings_page(),
             set_limiter: self.set_limiter_label(),
             sample_cache: self.sample_cache_label(),
             precache: self.precache.clone(),
@@ -1345,6 +1363,9 @@ impl App {
                 .as_ref()
                 .and_then(|snapshot| snapshot.score_engine)
                 .map(|engine| engine == rustel_runtime::ScoreEngine::Native),
+            collab: (!self.ui_settings.zen)
+                .then(|| self.collab_panel_view_pair())
+                .flatten(),
             mixer_selection: self.mixer_selection.as_ref(),
             reference_on_top: self.reference_on_top(),
             #[cfg(feature = "hydra")]

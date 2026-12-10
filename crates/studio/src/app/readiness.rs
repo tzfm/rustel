@@ -292,6 +292,9 @@ impl App {
         // nothing playing for it to move: a chip drawn over a call the
         // engine has never seen would look live and do nothing.
         self.lint.insert(scene, result);
+        if scene == self.scenes.current().id && self.reference_panel.is_some() {
+            self.sync_reference_compat();
+        }
         // The imports the score names are fetched as the checker sees
         // them - the fetch an evaluation would make - so their banks are
         // in the browser to look at, and their names judged, before the
@@ -816,6 +819,9 @@ impl App {
         // Empty means unprobed, and an unprobed machine judges nothing.
         context.midi_inputs = self.lint_midi_ports(MidiDirection::In);
         context.midi_outputs = self.lint_midi_ports(MidiDirection::Out);
+        let caps = self.scene_capabilities(scene.id);
+        context.web_strudel_compat = caps.web_strudel_subset;
+        context.room = caps.in_room;
         Arc::new(context)
     }
 }
@@ -1134,6 +1140,7 @@ mod tests {
                     record: false,
                     live_reinstall: false,
                     preview: false,
+                    origin: rustel_runtime::ScoreOrigin::Own,
                     live_numbers: None,
                 },
             );

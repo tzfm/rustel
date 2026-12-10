@@ -18,9 +18,21 @@ impl Widget for SettingsSheetView<'_> {
                 Style::default().fg(theme.muted)
             }
         };
-        // A tab stops short of the right border.
+        // A tab stops short of the right border; overflow indicators show when
+        // the strip scrolls horizontally on narrow terminals.
         let right = panel.width.saturating_sub(1);
-        for (start, label, page) in tab_spans(panel.width) {
+        let tabs = tab_layout(panel.width, self.sheet.page);
+        let indicator_style = Style::default().fg(theme.muted);
+        if tabs.left_overflow && panel.width > 3 {
+            buffer.set_stringn(
+                panel.x + 2,
+                panel.y,
+                super::super::terminal::symbol("‹"),
+                1,
+                indicator_style,
+            );
+        }
+        for (start, label, page) in tabs.spans {
             buffer.set_stringn(
                 panel.x + start,
                 panel.y,
@@ -29,12 +41,25 @@ impl Widget for SettingsSheetView<'_> {
                 tab_style(page),
             );
         }
+        if tabs.right_overflow && panel.width > 3 {
+            buffer.set_stringn(
+                panel.x + panel.width.saturating_sub(2),
+                panel.y,
+                super::super::terminal::symbol("›"),
+                1,
+                indicator_style,
+            );
+        }
         if self.sheet.page == SettingsPage::About {
             render_about(&self, panel, rows, buffer);
             return;
         }
         if self.sheet.page == SettingsPage::Permissions {
             render_permissions(&self, panel, rows, buffer);
+            return;
+        }
+        if self.sheet.page == SettingsPage::Collab {
+            render_collab(&self, panel, rows, buffer);
             return;
         }
         if self.sheet.page == SettingsPage::Mapping {
@@ -843,6 +868,128 @@ pub(super) fn render_permissions(
     let count = lines.len().min(height);
     let top = panel.bottom().saturating_sub(1 + count as u16);
     for (offset, line) in lines.iter().take(count).enumerate() {
+        buffer.set_stringn(
+            rows.x,
+            top + offset as u16,
+            line,
+            width,
+            Style::default().fg(theme.muted),
+        );
+    }
+}
+
+/// The Collaboration settings page: profile display name and 0-to-many
+/// servers with per-server subsets.
+fn render_collab(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: &mut Buffer) {
+    let theme = view.theme;
+    let width = usize::from(rows.width);
+    let shown = usize::from(rows.height).max(1);
+    let servers = &view.collab.servers;
+    let lines = collab_lines(servers.len());
+    let first = view.sheet.first_choice(shown, &lines);
+    let border = Style::default().fg(theme.muted);
+
+    for (offset, line) in lines.iter().skip(first).take(shown).enumerate() {
+        let y = rows.y + offset as u16;
+        match line {
+            SourceLine::Header { section, first } => {
+                if offset + 1 == shown {
+                    continue;
+                }
+                let rule = if *first {
+                    GroupRule::Opens(section.title())
+                } else {
+                    GroupRule::Between(section.title())
+                };
+                draw_group_border(buffer, rows, y, rule, theme);
+            }
+            SourceLine::Gap => {}
+            #[cfg(feature = "vst")]
+            SourceLine::Detail | SourceLine::NoPresets | SourceLine::Filter => {}
+            SourceLine::Footer => {
+                draw_group_border(buffer, rows, y, GroupRule::Closes, theme);
+            }
+            SourceLine::NoImports => {
+                buffer.set_stringn(rows.x, y, "│", 1, border);
+                buffer.set_stringn(rows.right() - 1, y, "│", 1, border);
+                buffer.set_stringn(
+                    rows.x + 1,
+                    y,
+                    "  no servers configured",
+                    width.saturating_sub(2),
+                    Style::default().fg(theme.muted),
+                );
+            }
+            SourceLine::Control(index) => {
+                buffer.set_stringn(rows.x, y, "│", 1, border);
+                buffer.set_stringn(rows.right() - 1, y, "│", 1, border);
+                let content_x = rows.x + 1;
+                let content_width = width.saturating_sub(2);
+                let selected = *index == view.sheet.selected;
+                let marker = if selected {
+                    format!("{} ", super::super::terminal::symbol("▸"))
+                } else {
+                    "  ".to_owned()
+                };
+                let name = view.collab.display_name.as_deref().unwrap_or("not set");
+                let line_text = format!("{marker}{:<16} {name:<22} shown to peers", "display name");
+                let style = if selected {
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.foreground)
+                };
+                buffer.set_stringn(content_x, y, &line_text, content_width, style);
+            }
+            SourceLine::Row(index) => {
+                buffer.set_stringn(rows.x, y, "│", 1, border);
+                buffer.set_stringn(rows.right() - 1, y, "│", 1, border);
+                let content_x = rows.x + 1;
+                let content_width = width.saturating_sub(2);
+                let Some(entry) = servers.get(index.saturating_sub(1)) else {
+                    continue;
+                };
+                let selected = *index == view.sheet.selected;
+                let marker = if selected {
+                    format!("{} ", super::super::terminal::symbol("▸"))
+                } else {
+                    "  ".to_owned()
+                };
+                let dialect = entry.dialect.label();
+                let line_text = format!(
+                    "{marker}{:<14} {:<28} subset: {dialect}",
+                    entry.name, entry.server
+                );
+                let style = if selected {
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.foreground)
+                };
+                buffer.set_stringn(content_x, y, &line_text, content_width, style);
+            }
+        }
+    }
+
+    let hint = if view.sheet.selected == 0 {
+        "a adds · r resets · Enter edits · Del clears · Tab pages · Esc closes"
+    } else if view.sheet.selected >= 1 && view.sheet.selected <= servers.len() {
+        "a adds · r resets · Enter edits URL · n renames · ←/→/Space subset · d removes · Tab pages"
+    } else {
+        "a adds · r resets · Tab pages · Esc closes"
+    };
+    let footer_lines = wrap_words(hint, width);
+    let height = usize::from(
+        panel
+            .bottom()
+            .saturating_sub(1)
+            .saturating_sub(rows.bottom()),
+    );
+    let count = footer_lines.len().min(height);
+    let top = panel.bottom().saturating_sub(1 + count as u16);
+    for (offset, line) in footer_lines.iter().take(count).enumerate() {
         buffer.set_stringn(
             rows.x,
             top + offset as u16,

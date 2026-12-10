@@ -264,118 +264,188 @@ pub(super) fn replaced_engine_names(source: &str, mode: LintMode) -> Vec<(usize,
         .collect()
 }
 
+/// A score's code read for calls: its identifiers, what the score itself
+/// declares or defines, and where it calls something. The unknown-call
+/// check and the Web-Strudel check both read calls this one way.
+pub(super) struct CallSites<'a> {
+    source: &'a str,
+    /// The source with strings and comments blanked, offsets kept.
+    pub(super) code: String,
+    pub(super) identifiers: Vec<(usize, usize)>,
+    /// Words declared as variables: `const slider = …` is not the engine's
+    /// `slider`, and nor is what is called on it.
+    pub(super) declared: HashSet<String>,
+    /// Words the score defines as a function, class or method.
+    pub(super) defined: HashSet<String>,
+    /// Words the score mentions without calling them: a const, a
+    /// parameter, a key.
+    pub(super) mentioned: HashSet<String>,
+}
+
+/// One call: `name(…)`, `.name(…)` or the tagged template `` name`…` ``.
+pub(super) struct Call<'c> {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) name: &'c str,
+    pub(super) method: bool,
+}
+
+impl<'a> CallSites<'a> {
+    pub(super) fn new(source: &'a str) -> Self {
+        let code = code_only(source);
+        let bytes = code.as_bytes();
+        let mut identifiers = Vec::new();
+        let mut index = 0;
+        while index < bytes.len() {
+            if let Some(name) = scan::identifier_at(&code, index) {
+                index = name.end;
+                identifiers.push((name.start, name.end));
+            } else if bytes[index].is_ascii_digit() {
+                // `2e3` and `0x1f` must not leave `e3` or `x1f` behind.
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'.')
+                {
+                    index += 1;
+                }
+            } else {
+                index += 1;
+            }
+        }
+        let mut sites = Self {
+            source,
+            code,
+            identifiers,
+            declared: HashSet::new(),
+            defined: HashSet::new(),
+            mentioned: HashSet::new(),
+        };
+        for index in 0..sites.identifiers.len() {
+            let (start, end) = sites.identifiers[index];
+            let name = sites.code[start..end].to_owned();
+            if matches!(sites.word_before(start), Some("const" | "let" | "var")) {
+                sites.declared.insert(name.clone());
+            }
+            match sites.open_paren_after(end) {
+                // A name with no call parenthesis is mentioned rather than
+                // called. A name followed by a backtick is a tagged
+                // template, which is a call: `` tidal`c4` `` must not pass a
+                // checker that catches `tidal("c4")`.
+                None if sites.next_non_space_raw(end) != Some(b'`') => {
+                    sites.mentioned.insert(name);
+                }
+                Some(open) if sites.is_definition(open, start) => {
+                    sites.defined.insert(name);
+                }
+                _ => {}
+            }
+        }
+        sites
+    }
+
+    /// Every call that is not a definition, in source order.
+    pub(super) fn calls(&self) -> impl Iterator<Item = Call<'_>> {
+        self.identifiers.iter().filter_map(|&(start, end)| {
+            let called = self.next_non_space(end) == Some(b'(')
+                || self.next_non_space_raw(end) == Some(b'`');
+            if !called
+                || self
+                    .open_paren_after(end)
+                    .is_some_and(|open| self.is_definition(open, start))
+            {
+                return None;
+            }
+            Some(Call {
+                start,
+                end,
+                name: &self.code[start..end],
+                method: scan::dot_before(&self.code, start).is_some(),
+            })
+        })
+    }
+
+    /// The receiver of a method call, `receiver.name(`, with its start.
+    pub(super) fn receiver(&self, call: &Call<'_>) -> Option<(usize, &str)> {
+        let dot = scan::dot_before(&self.code, call.start)?;
+        let receiver = scan::name_before(&self.code, dot)?;
+        self.identifiers
+            .iter()
+            .find(|&&(_, end)| end == receiver.end)
+            .map(|&(from, to)| (from, &self.code[from..to]))
+    }
+
+    fn next_non_space(&self, at: usize) -> Option<u8> {
+        self.code
+            .as_bytes()
+            .get(scan::space_after(&self.code, at))
+            .copied()
+    }
+
+    /// The same question, asked of the original source. Blanking replaces a
+    /// template with spaces, backticks included, so a tag's backtick is not
+    /// in `code`. Blanking keeps every byte in place, so the offsets match.
+    fn next_non_space_raw(&self, at: usize) -> Option<u8> {
+        self.source
+            .as_bytes()
+            .get(scan::space_after(self.source, at))
+            .copied()
+    }
+
+    /// The index of the '(' that follows `end`, when one does.
+    fn open_paren_after(&self, end: usize) -> Option<usize> {
+        let at = scan::space_after(&self.code, end);
+        (self.code.as_bytes().get(at) == Some(&b'(')).then_some(at)
+    }
+
+    /// A definition rather than a call: `NAME(args) { … }` - the call form
+    /// followed by a block - is an ES `function`, a class method, or an
+    /// object-literal method, none of which the engine resolves by name.
+    /// So is `function NAME(` and `class NAME(`.
+    fn is_definition(&self, open: usize, start: usize) -> bool {
+        matches!(self.word_before(start), Some("function" | "class"))
+            || matching_paren(&self.code, open).is_some_and(|close| {
+                self.code
+                    .as_bytes()
+                    .get(scan::space_after(&self.code, close + 1))
+                    == Some(&b'{')
+            })
+    }
+
+    /// The identifier token ending just before `start`, if any.
+    fn word_before(&self, start: usize) -> Option<&str> {
+        let end = scan::space_before(&self.code, start);
+        self.identifiers
+            .iter()
+            .find(|&&(_, token_end)| token_end == end)
+            .map(|&(from, to)| &self.code[from..to])
+    }
+}
+
 pub(super) fn unknown_calls(
     source: &str,
     known: &HashSet<String>,
     registered: &HashSet<String>,
 ) -> Vec<(usize, usize)> {
-    let code = code_only(source);
-    let bytes = code.as_bytes();
-    let mut identifiers = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        if let Some(name) = scan::identifier_at(&code, index) {
-            index = name.end;
-            identifiers.push((name.start, name.end));
-        } else if bytes[index].is_ascii_digit() {
-            // `2e3` and `0x1f` must not leave `e3` or `x1f` behind.
-            while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'.')
-            {
-                index += 1;
-            }
-        } else {
-            index += 1;
-        }
-    }
-    let next_non_space = |at: usize| bytes.get(scan::space_after(&code, at)).copied();
-    // The same question, asked of the original source. Blanking replaces a
-    // template with spaces, backticks included, so a tag's backtick is not
-    // in `code`. Blanking keeps every byte in place, so the offsets match.
-    let next_non_space_raw = |at: usize| {
-        source
-            .as_bytes()
-            .get(scan::space_after(source, at))
-            .copied()
-    };
-    // The index of the '(' that follows `end`, when one does.
-    let open_paren_after = |end: usize| {
-        let at = scan::space_after(&code, end);
-        (bytes.get(at) == Some(&b'(')).then_some(at)
-    };
-    // A definition rather than a call: `NAME(args) { … }` - the call form
-    // followed by a block - is an ES `function`, a class method, or an
-    // object-literal method, none of which the engine resolves by name.
-    let is_definition = |open: usize| {
-        matching_paren(&code, open)
-            .is_some_and(|close| bytes.get(scan::space_after(&code, close + 1)) == Some(&b'{'))
-    };
-    // The identifier token ending just before `start`, if any: the keyword
-    // in front of a `function NAME` / `class NAME` declaration.
-    let word_before = |start: usize| {
-        let end = scan::space_before(&code, start);
-        identifiers
-            .iter()
-            .find(|&&(_, token_end)| token_end == end)
-            .map(|&(from, to)| &code[from..to])
-    };
-    // A word the score uses as anything but a call (a const, a parameter,
-    // a key) is the score's own, whatever it is called; so is one it
-    // defines as a function or method.
-    let mut defined = HashSet::new();
-    // A word the score DECLARES as a variable, specifically. `const slider =
-    // document.createElement('input')` is not the engine's `slider`, so what
-    // is called on it is not the engine's either.
-    let mut declared = HashSet::new();
-    for &(start, end) in &identifiers {
-        let name = &code[start..end];
-        if matches!(
-            word_before(start),
-            Some("const") | Some("let") | Some("var")
-        ) {
-            declared.insert(name);
-        }
-        match open_paren_after(end) {
-            // A name with no call parenthesis is something the score
-            // mentions rather than calls, so it counts as defined. A name
-            // followed by a backtick is a tagged template, which is a call:
-            // it must not define itself, or `` tidal`c4` `` would pass a
-            // checker that catches `tidal("c4")`.
-            None if next_non_space_raw(end) != Some(b'`') => {
-                defined.insert(name);
-            }
-            None => {}
-            Some(open)
-                if is_definition(open)
-                    || matches!(word_before(start), Some("function") | Some("class")) =>
-            {
-                defined.insert(name);
-            }
-            // A call that defines nothing. Its own arm rather than an `if`
-            // inside the one above, because the guard can fail and the match
-            // still has to be exhaustive.
-            Some(_) => {}
-        }
-    }
+    let sites = CallSites::new(source);
+    // A word the score uses as anything but a call is the score's own,
+    // whatever it is called; so is one it defines as a function or method.
+    let defined = |name: &str| sites.defined.contains(name) || sites.mentioned.contains(name);
+    let declared = |name: &str| sites.declared.contains(name);
     let mut unknown = Vec::new();
-    for &(start, end) in &identifiers {
-        // A call, written either way. A tagged template is a call:
-        // `` tag`...` `` runs `tag`. Strudel's alternative notations use
-        // that form (`` tidal`c4` ``) and this engine implements none of
-        // them, so an unknown tag is an unknown call.
-        if next_non_space(end) != Some(b'(') && next_non_space_raw(end) != Some(b'`') {
-            continue;
-        }
-        let name = &code[start..end];
-        let method = scan::dot_before(&code, start).is_some();
+    for call in sites.calls() {
+        let Call {
+            start,
+            end,
+            name,
+            method,
+        } = call;
         // `log` is a method on a pattern, not a global. A bare `log(x)`
         // inside a callback throws `log is not defined` in the engine, so
         // the checker reports a method-only name called as a free function.
         if !method
             && pattern_method_only_names().contains(name)
             && !registered.contains(name)
-            && !defined.contains(name)
-            && !declared.contains(name)
+            && !defined(name)
+            && !declared(name)
             && !JAVASCRIPT_GLOBALS.contains(&name)
         {
             unknown.push((start, end));
@@ -387,8 +457,8 @@ pub(super) fn unknown_calls(
         if method
             && global_only_names().contains(name)
             && !registered.contains(name)
-            && !defined.contains(name)
-            && !declared.contains(name)
+            && !defined(name)
+            && !declared(name)
             && !JAVASCRIPT_METHODS.contains(&name)
         {
             unknown.push((start, end));
@@ -397,7 +467,7 @@ pub(super) fn unknown_calls(
         if known.contains(name)
             || registered.contains(name)
             || JAVASCRIPT_GLOBALS.contains(&name)
-            || defined.contains(name)
+            || defined(name)
             || name.starts_with(|c: char| c.is_ascii_uppercase())
         {
             continue;
@@ -408,31 +478,25 @@ pub(super) fn unknown_calls(
             }
             // `Math.floor(`, `console.log(`, `JSON.parse(`: the receiver is
             // JavaScript's, not the engine's.
-            let dot = scan::dot_before(&code, start).unwrap_or(0);
-            if let Some(receiver) = scan::name_before(&code, dot) {
-                let receiver = identifiers
-                    .iter()
-                    .find(|&&(_, end)| end == receiver.end)
-                    .map(|&(from, to)| (from, &code[from..to]));
-                // `node.summingNode.gain.setValueAtTime(…)`: the receiver is
-                // the whole chain, not the `gain` control that ends it. What
-                // an expression carries is not knowable from the text, so
-                // nothing is claimed about what may be called on it.
-                let chained =
-                    receiver.is_some_and(|(from, _)| scan::dot_before(&code, from).is_some());
-                if chained {
-                    continue;
-                }
-                if receiver.is_some_and(|(_, receiver)| {
-                    JAVASCRIPT_GLOBALS.contains(&receiver)
-                        || receiver.starts_with(|c: char| c.is_ascii_uppercase())
-                        || declared.contains(receiver)
-                        || (defined.contains(receiver)
-                            && !known.contains(receiver)
-                            && !registered.contains(receiver))
-                }) {
-                    continue;
-                }
+            let receiver = sites.receiver(&call);
+            // `node.summingNode.gain.setValueAtTime(…)`: the receiver is
+            // the whole chain, not the `gain` control that ends it. What
+            // an expression carries is not knowable from the text, so
+            // nothing is claimed about what may be called on it.
+            let chained =
+                receiver.is_some_and(|(from, _)| scan::dot_before(&sites.code, from).is_some());
+            if chained {
+                continue;
+            }
+            if receiver.is_some_and(|(_, receiver)| {
+                JAVASCRIPT_GLOBALS.contains(&receiver)
+                    || receiver.starts_with(|c: char| c.is_ascii_uppercase())
+                    || declared(receiver)
+                    || (defined(receiver)
+                        && !known.contains(receiver)
+                        && !registered.contains(receiver))
+            }) {
+                continue;
             }
         }
         unknown.push((start, end));

@@ -347,7 +347,7 @@ impl Session {
         let wants = match &evaluated {
             EvaluatedScore::Score {
                 pattern, settings, ..
-            } => {
+            } if self.next_origin.reaches_host() => {
                 let cps = Self::evaluated_realtime_cps(&evaluated, self.scheduler.cps());
                 // The evaluation took time from the cover of the score in
                 // play. The read gets only the rest, as at the commit seam.
@@ -368,9 +368,10 @@ impl Session {
                     &shadow,
                 )
             }
-            // A score with no pattern plays no plugin. It has no plan of its
-            // own, so the plan of the text before ends, as at the commit seam.
-            EvaluatedScore::Native { .. } => {
+            // A score with no pattern, or of a shared session, plays no
+            // plugin. It has no plan of its own, so the plan of the text
+            // before ends, as at the commit seam.
+            EvaluatedScore::Score { .. } | EvaluatedScore::Native { .. } => {
                 self.forget_plugin_plan();
                 Vec::new()
             }
@@ -597,7 +598,12 @@ impl Session {
             self.plan_lead = Some(0.0);
             return Ok(Some(Vec::new()));
         };
-        if !self.plugins_live() || self.generation() == 0 || self.transport.is_stopped() {
+        // A shared session's score plays no plugin, so it has no plan.
+        if !self.plugins_live()
+            || self.generation() == 0
+            || self.transport.is_stopped()
+            || !self.next_origin.reaches_host()
+        {
             self.forget_plugin_plan();
             self.plan_lead = Some(0.0);
             return Ok(Some(Vec::new()));
@@ -931,7 +937,12 @@ impl Session {
         // until the next commit. A look of a score that panicked panics
         // again. So a look runs only with no restored source, and a panic in
         // a look never parks the score in play.
-        if !self.ran_plugin_calls || !self.plugins_live() || self.recovered_source.is_some() {
+        // A shared session's score builds no plugin copy.
+        if !self.ran_plugin_calls
+            || !self.plugins_live()
+            || self.recovered_source.is_some()
+            || !self.score_in_play_reaches_host()
+        {
             return Duration::ZERO;
         }
         if mode == LiveQueryBudgetMode::InitialPrefill {
