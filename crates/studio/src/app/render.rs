@@ -737,7 +737,7 @@ impl App {
             .iter()
             .enumerate()
             .map(|(index, pane)| {
-                if index != self.focused || !settings::brackets() {
+                if index != self.panes.focused() || !settings::brackets() {
                     return Vec::new();
                 }
                 self.scenes
@@ -1152,16 +1152,16 @@ impl App {
                     name: scene.name(),
                     dirty: scene.dirty,
                     playing: inputs.playing_scene == Some(pane.scene),
-                    focused: index == self.focused,
+                    focused: index == self.panes.focused(),
                     flash: flash_pulse.filter(|_| {
                         self.evaluation_flash
                             .as_ref()
                             .is_some_and(|flash| flash.pane == index && flash.scene == pane.scene)
                     }),
-                    locate_flash: (index == self.focused)
+                    locate_flash: (index == self.panes.focused())
                         .then_some(inputs.locating_caret)
                         .flatten(),
-                    timeline_focus: index == self.focused && self.focus == Focus::Timeline,
+                    timeline_focus: index == self.panes.focused() && self.focus == Focus::Timeline,
                     line_numbers: self.ui_settings.line_numbers,
                     language: scene.language(),
                 })

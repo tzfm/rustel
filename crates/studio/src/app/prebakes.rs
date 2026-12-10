@@ -312,12 +312,12 @@ impl App {
             Ok(id) => {
                 // Already showing in the other pane: the caret goes there,
                 // exactly as selecting a scene does.
-                if let Some(other) = self.panes.iter().position(|pane| pane.scene == id)
-                    && other != self.focused
+                if let Some(other) = self.panes.position(id)
+                    && other != self.panes.focused()
                 {
                     self.focus_pane(other);
                 } else {
-                    self.panes[self.focused].scene = id;
+                    self.panes.show(id);
                     self.reconcile_panes();
                 }
                 self.strip_mode = SceneStripMode::Idle;

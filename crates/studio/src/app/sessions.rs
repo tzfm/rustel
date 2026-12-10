@@ -1024,7 +1024,7 @@ mod tests {
             let caret = app.editor().primary_selection();
             let viewport = app.editor().viewport();
             app.audible_scene = Some(scene);
-            app.playing_pane = Some(0);
+            app.panes.mark_playing();
             app.next_evaluation.launch = Launch::Quantised { unit_cycles: 4.0 };
             app.pending_recording = Some(73);
             let launch = app.next_evaluation.launch;
@@ -1038,7 +1038,7 @@ mod tests {
             assert_eq!(app.editor().viewport(), viewport);
             assert_eq!(app.installed_revision, Some(hash));
             assert_eq!(app.audible_scene, Some(scene));
-            assert_eq!(app.playing_pane, Some(0));
+            assert_eq!(app.panes.playing(), Some(0));
             assert_eq!(app.next_evaluation.launch, launch);
             assert_eq!(app.pending_recording, Some(73));
             assert!(app.pending_evaluation.is_none() && app.inflight.is_empty());

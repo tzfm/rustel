@@ -843,7 +843,10 @@ impl App {
             .focused_map()
             .and_then(|map| map.cell_for_offset(crate::editor::ByteOffset(caret)))
             .map_or(
-                (self.regions.panes[self.focused].editor.x, self.frame.y),
+                (
+                    self.regions.panes[self.panes.focused()].editor.x,
+                    self.frame.y,
+                ),
                 |cell| (cell.x, cell.y),
             );
         let sample = self

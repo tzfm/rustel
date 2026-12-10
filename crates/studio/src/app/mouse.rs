@@ -464,7 +464,7 @@ impl App {
         if self.press_vertical_scrollbar(x, y) {
             return Ok(true);
         }
-        if within(self.regions.panes[self.focused].minimap, x, y) {
+        if within(self.regions.panes[self.panes.focused()].minimap, x, y) {
             self.press_minimap(y);
             return Ok(true);
         }
@@ -742,7 +742,7 @@ impl App {
         // not: in a split, the other scene rolls without the caret
         // leaving its own.
         if let Some(index) = self.pane_at(x, y)
-            && index != self.focused
+            && index != self.panes.focused()
             && within(self.regions.panes[index].editor, x, y)
         {
             self.scroll_pane(index, f64::from(direction));
@@ -824,7 +824,7 @@ impl App {
 
         let mut cleared = false;
         if owner != TextSurface::Score {
-            let scenes: Vec<SceneId> = self.panes.iter().map(|pane| pane.scene).collect();
+            let scenes = self.panes.scenes();
             for scene in scenes {
                 if let Some(scene) = self.scenes.get_mut(scene) {
                     cleared |= collapse(&mut scene.editor);

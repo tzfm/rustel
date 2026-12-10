@@ -250,7 +250,7 @@ use mixer::{
     orbits_in_source,
 };
 use mouse::{Pointer, TextSurface, widen_selection};
-use panes::{HorizontalScrollbarGrab, Pane, reserve_horizontal_scrollbar};
+use panes::{HorizontalScrollbarGrab, Panes, reserve_horizontal_scrollbar};
 use persistence::PREFS_DEBOUNCE;
 use pointer_shape::{SHAPE_DEFAULT, SHAPE_GRABBING, SHAPE_POINTER, SHAPE_TEXT};
 use prebakes::{DeferredScoreUpdate, PrebakePreparation, PrebakeRequest};
@@ -945,16 +945,13 @@ struct App {
     /// only while the player keeps it, and nothing of it persists.
     #[cfg(feature = "video")]
     video_windows: Vec<video_window::VideoWindow>,
-    /// One or two panes, left to right. The focused one holds the caret and
-    /// is always the set's current scene.
-    panes: Vec<Pane>,
+    /// The editor's panes. The focused one holds the caret and is always
+    /// the set's current scene.
+    panes: Panes,
     /// The set's panes as they were when a tape took the studio: a replay
     /// has the strip and the panes to itself, and closing it puts the set
     /// back the way it was. `None` in the set view.
     replay_view: Option<SetStash>,
-    focused: usize,
-    /// The pane the last update was sent from: where a launch lands.
-    playing_pane: Option<usize>,
     reference: Reference,
     reference_panel: Option<ReferencePanel>,
     #[cfg(feature = "hydra")]
@@ -1861,13 +1858,8 @@ impl App {
             visual,
             #[cfg(feature = "video")]
             video_windows: Vec::new(),
-            panes: vec![Pane {
-                scene: first_scene,
-                last_map: None,
-            }],
+            panes: Panes::single(first_scene),
             replay_view: None,
-            focused: 0,
-            playing_pane: None,
             reference: Reference::load(engine_knows()),
             reference_panel: None,
             #[cfg(feature = "hydra")]

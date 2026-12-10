@@ -594,7 +594,7 @@ impl App {
         // disk, exactly as a watched set behaves. A file that already holds
         // the text is left alone, so playing a set you only opened does not
         // touch it.
-        self.playing_pane = Some(self.focused);
+        self.panes.mark_playing();
         let scene = update.scene;
         // A replay tab's text is one block. Updates save normal tapes; live
         // recorder and debug tapes keep edits in the tab. On a replay ^S also

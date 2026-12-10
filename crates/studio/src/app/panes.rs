@@ -21,6 +21,131 @@ pub(super) struct Pane {
     pub(super) last_map: Option<ScreenMap>,
 }
 
+impl Pane {
+    fn on(scene: SceneId) -> Self {
+        Self {
+            scene,
+            last_map: None,
+        }
+    }
+}
+
+/// The editor's panes in order: the scene each one shows, the pane with the
+/// caret, and the pane the last update came from. The list only changes
+/// here, so the caret and the playing pane always name a pane that exists.
+pub(super) struct Panes {
+    list: Vec<Pane>,
+    focused: usize,
+    playing: Option<usize>,
+}
+
+impl Panes {
+    /// One pane, on `scene`.
+    pub(super) fn single(scene: SceneId) -> Self {
+        Self {
+            list: vec![Pane::on(scene)],
+            focused: 0,
+            playing: None,
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, Pane> {
+        self.list.iter()
+    }
+
+    pub(super) fn iter_mut(&mut self) -> std::slice::IterMut<'_, Pane> {
+        self.list.iter_mut()
+    }
+
+    pub(super) fn get(&self, index: usize) -> Option<&Pane> {
+        self.list.get(index)
+    }
+
+    /// The pane with the caret.
+    pub(super) fn focused(&self) -> usize {
+        self.focused
+    }
+
+    /// The pane the last update was sent from: where a launch lands.
+    pub(super) fn playing(&self) -> Option<usize> {
+        self.playing
+    }
+
+    /// The update just sent came from the pane with the caret.
+    pub(super) fn mark_playing(&mut self) {
+        self.playing = Some(self.focused);
+    }
+
+    /// The pane showing `scene`.
+    pub(super) fn position(&self, scene: SceneId) -> Option<usize> {
+        self.list.iter().position(|pane| pane.scene == scene)
+    }
+
+    pub(super) fn shows(&self, scene: SceneId) -> bool {
+        self.position(scene).is_some()
+    }
+
+    /// The scene of each pane, in order.
+    pub(super) fn scenes(&self) -> Vec<SceneId> {
+        self.list.iter().map(|pane| pane.scene).collect()
+    }
+
+    /// The pane with the caret shows `scene` from now on.
+    pub(super) fn show(&mut self, scene: SceneId) {
+        self.list[self.focused].scene = scene;
+    }
+
+    fn push(&mut self, scene: SceneId) -> usize {
+        self.list.push(Pane::on(scene));
+        self.list.len() - 1
+    }
+
+    /// Back to the first pane alone. Its scene stays.
+    pub(super) fn keep_first(&mut self) {
+        self.list.truncate(1);
+        self.focused = 0;
+        if self.playing != Some(0) {
+            self.playing = None;
+        }
+    }
+}
+
+impl std::ops::Index<usize> for Panes {
+    type Output = Pane;
+
+    fn index(&self, index: usize) -> &Pane {
+        &self.list[index]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Panes {
+    fn index_mut(&mut self, index: usize) -> &mut Pane {
+        &mut self.list[index]
+    }
+}
+
+impl<'a> IntoIterator for &'a Panes {
+    type Item = &'a Pane;
+    type IntoIter = std::slice::Iter<'a, Pane>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Panes {
+    type Item = &'a mut Pane;
+    type IntoIter = std::slice::IterMut<'a, Pane>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter_mut()
+    }
+}
+
 impl App {
     /// The pane a screen point is over, if the layout still agrees with the
     /// panes there are. `regions` is refreshed only by a draw, and the event
@@ -34,7 +159,7 @@ impl App {
     }
 
     pub(super) fn focused_map(&self) -> Option<&ScreenMap> {
-        self.panes[self.focused].last_map.as_ref()
+        self.panes[self.panes.focused()].last_map.as_ref()
     }
 
     /// Every pane's map is stale once the text, the layout or the viewport
@@ -56,10 +181,10 @@ impl App {
         // Which pane has the caret is part of how the set was left, so a
         // hop owes the set file a write - debounced, because a hand going
         // back and forth between two panes is one thought, not six.
-        if self.focused != index {
+        if self.panes.focused != index {
             self.save_manifest_soon();
         }
-        self.focused = index;
+        self.panes.focused = index;
         let scene = self.panes[index].scene;
         if let Some(position) = self.scenes.index_of(scene) {
             self.scenes.select(position);
@@ -83,7 +208,7 @@ impl App {
             // A title focuses its pane and nothing else. Claim it
             // before an unfocused pane forwards its first click to
             // the editor, where Shift extends a selection.
-            if pane != self.focused {
+            if pane != self.panes.focused() {
                 self.focus_pane(pane);
             }
             self.armed_slider = None;
@@ -107,7 +232,7 @@ impl App {
         y: u16,
     ) -> Result<bool, RuntimeError> {
         if let Some(index) = self.pane_at(x, y)
-            && index != self.focused
+            && index != self.panes.focused()
         {
             // The pane's map from the last frame still describes
             // what was clicked: keep it through the focus change,
@@ -152,7 +277,7 @@ impl App {
             self.dirty_frame = true;
             return;
         }
-        let other = 1 - self.focused;
+        let other = 1 - self.panes.focused();
         self.focus_pane(other);
     }
 
@@ -181,11 +306,8 @@ impl App {
                 match self.scenes.create("", language) {
                     Ok(id) => {
                         self.persist_manifest();
-                        self.panes.push(Pane {
-                            scene: id,
-                            last_map: None,
-                        });
-                        self.focus_pane(1);
+                        let pane = self.panes.push(id);
+                        self.focus_pane(pane);
                         self.save_manifest_soon();
                         self.status = format!(
                             "split onto a new scene - {} hops panes, {} names it, {} closes the split",
@@ -201,11 +323,8 @@ impl App {
             }
             let next = (self.scenes.current_index() + 1) % len;
             let scene = self.scenes.scenes()[next].id;
-            self.panes.push(Pane {
-                scene,
-                last_map: None,
-            });
-            self.focus_pane(1);
+            let pane = self.panes.push(scene);
+            self.focus_pane(pane);
             self.save_manifest_soon();
             self.status = format!(
                 "split - {} hops between panes, {} closes the split",
@@ -221,10 +340,7 @@ impl App {
         if self.panes.len() < 2 {
             return;
         }
-        self.panes.truncate(1);
-        if self.playing_pane == Some(1) {
-            self.playing_pane = None;
-        }
+        self.panes.keep_first();
         self.focus_pane(0);
         self.save_manifest_soon();
         self.status = "single pane".into();
@@ -241,13 +357,9 @@ impl App {
             }
         }
         if self.panes.len() == 2 && self.panes[0].scene == self.panes[1].scene {
-            self.panes.truncate(1);
-            if self.playing_pane == Some(1) {
-                self.playing_pane = None;
-            }
-            self.focused = 0;
+            self.panes.keep_first();
         }
-        self.panes[self.focused].scene = fallback;
+        self.panes.show(fallback);
         self.invalidate_maps();
     }
 
@@ -258,8 +370,8 @@ impl App {
         if self.replay_view.is_some() {
             return;
         }
-        let panes: Vec<SceneId> = self.panes.iter().map(|pane| pane.scene).collect();
-        self.scenes.set_panes(&panes, self.focused);
+        self.scenes
+            .set_panes(&self.panes.scenes(), self.panes.focused());
     }
 
     /// Open the panes the set was left in: the scores, left to right, and
@@ -276,18 +388,14 @@ impl App {
         if scenes.len() < 2 {
             return;
         }
-        self.panes = scenes
-            .into_iter()
-            .map(|scene| Pane {
-                scene,
-                last_map: None,
-            })
-            .collect();
-        self.playing_pane = None;
+        self.panes = Panes {
+            focused: focused.min(scenes.len() - 1),
+            list: scenes.into_iter().map(Pane::on).collect(),
+            playing: None,
+        };
         // The caret first, so the set's current scene is the focused
         // pane's before anything reconciles the two.
-        self.focused = focused.min(self.panes.len() - 1);
-        self.focus_pane(self.focused);
+        self.focus_pane(self.panes.focused());
         self.reconcile_panes();
     }
 
@@ -326,7 +434,7 @@ impl App {
     /// A press or a drag on the scrollbar: the page goes where the pointer
     /// is along the bar, as on the minimap.
     pub(super) fn press_scrollbar(&mut self, y: u16) {
-        let bar = self.regions.panes[self.focused].scrollbar;
+        let bar = self.regions.panes[self.panes.focused()].scrollbar;
         if bar.height < 2 {
             return;
         }
@@ -383,7 +491,7 @@ impl App {
     /// where the pointer is along the bar and grabs the bar, and the drag
     /// that follows keeps it. Returns true when it took the press.
     pub(super) fn press_vertical_scrollbar(&mut self, x: u16, y: u16) -> bool {
-        if self.vertical_scrollbar_at(self.focused, x, y) {
+        if self.vertical_scrollbar_at(self.panes.focused(), x, y) {
             self.press_scrollbar(y);
             self.pointer = Some(Pointer::Scrollbar);
             return true;
@@ -396,7 +504,7 @@ impl App {
     /// took the press.
     pub(super) fn press_horizontal_scrollbar(&mut self, x: u16, y: u16) -> bool {
         if let Some(pane) = self.horizontal_scrollbar_at(x, y) {
-            if pane != self.focused {
+            if pane != self.panes.focused() {
                 self.focus_pane(pane);
             }
             let scene = self.panes[pane].scene;
@@ -468,7 +576,7 @@ impl App {
                 MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
             )
         {
-            match self.panes.iter().position(|pane| pane.scene == scene) {
+            match self.panes.position(scene) {
                 Some(pane) => self.drag_horizontal_scrollbar(pane, x, grab),
                 None => self.pointer = None,
             }
@@ -630,7 +738,7 @@ impl App {
     /// like a scrollbar thumb; anywhere else it jumps there first, and the
     /// drag that follows keeps that spot under the pointer.
     pub(super) fn press_minimap(&mut self, y: u16) {
-        let minimap = self.regions.panes[self.focused].minimap;
+        let minimap = self.regions.panes[self.panes.focused()].minimap;
         let row = self.scenes.current().minimap.line_at(minimap, y);
         let top = self.editor().viewport().top_row;
         let page_rows = self.editor().viewport().page_rows;
@@ -644,7 +752,7 @@ impl App {
     }
 
     pub(super) fn drag_minimap(&mut self, y: u16, grab_rows: usize) {
-        let minimap = self.regions.panes[self.focused].minimap;
+        let minimap = self.regions.panes[self.panes.focused()].minimap;
         let row = self.scenes.current().minimap.line_at(minimap, y);
         self.scroll_to_row(row.saturating_sub(grab_rows));
     }
@@ -757,7 +865,7 @@ mod tests {
                 let directory = tempfile::tempdir().unwrap();
                 let mut app = split_app(directory.path());
                 app.focus_pane(focused);
-                app.playing_pane = Some(1 - clicked);
+                app.panes.playing = Some(1 - clicked);
                 map_panes(&mut app);
                 let scenes: Vec<_> = app.panes.iter().map(|pane| pane.scene).collect();
                 let title = app.regions.panes[clicked].title;
@@ -775,9 +883,9 @@ mod tests {
                 );
                 // What it does do: the caret moves to that pane, and nothing else
                 // about the set changes.
-                assert_eq!(app.focused, clicked);
+                assert_eq!(app.panes.focused(), clicked);
                 assert_eq!(app.scenes.current().id, scenes[clicked]);
-                assert_eq!(app.playing_pane, Some(1 - clicked), "and nothing plays");
+                assert_eq!(app.panes.playing(), Some(1 - clicked), "and nothing plays");
                 assert_eq!(
                     app.panes.iter().map(|pane| pane.scene).collect::<Vec<_>>(),
                     scenes
@@ -814,7 +922,7 @@ mod tests {
                     .unwrap();
                 let before = app.scenes.get(scene).unwrap().editor.source();
                 click(&mut app, target.x, target.y, KeyModifiers::SHIFT);
-                assert_eq!(app.focused, pane);
+                assert_eq!(app.panes.focused(), pane);
                 assert_eq!(
                     app.editor().primary_selection(),
                     Selection::range(ByteOffset(2), ByteOffset(7))
@@ -887,13 +995,13 @@ mod tests {
             let mut app = navigation_app(directory.path(), 4, true);
             let visible: Vec<_> = app.panes.iter().map(|pane| pane.scene).collect();
             let states = editor_states(&app);
-            app.playing_pane = Some(1);
+            app.panes.playing = Some(1);
             app.audible_scene = Some(visible[1]);
             let launch = app.next_evaluation.launch;
 
             for (glyph, expected) in [(']', 1), (']', 0), ('[', 1), ('[', 0)] {
                 press(&mut app, KeyCode::Char(glyph), KeyModifiers::CONTROL);
-                assert_eq!(app.focused, expected);
+                assert_eq!(app.panes.focused(), expected);
                 assert_eq!(app.scenes.current().id, visible[expected]);
                 assert_eq!(
                     app.panes.iter().map(|pane| pane.scene).collect::<Vec<_>>(),
@@ -901,7 +1009,7 @@ mod tests {
                 );
             }
             assert_eq!(editor_states(&app), states);
-            assert_eq!(app.playing_pane, Some(1));
+            assert_eq!(app.panes.playing(), Some(1));
             assert_eq!(app.audible_scene, Some(visible[1]));
             assert_eq!(app.next_evaluation.launch, launch);
             assert!(app.pending_evaluation.is_none() && app.inflight.is_empty());
@@ -916,7 +1024,7 @@ mod tests {
                 let ids: Vec<_> = app.scenes.scenes().iter().map(|scene| scene.id).collect();
                 let other = app.panes[1 - focused].scene;
                 let states = editor_states(&app);
-                app.playing_pane = Some(1 - focused);
+                app.panes.playing = Some(1 - focused);
                 app.audible_scene = Some(other);
                 let launch = app.next_evaluation.launch;
                 for (code, modifiers, index) in [
@@ -936,13 +1044,13 @@ mod tests {
                     (KeyCode::F(6), KeyModifiers::NONE, focused),
                 ] {
                     press(&mut app, code, modifiers);
-                    assert_eq!(app.focused, focused);
+                    assert_eq!(app.panes.focused(), focused);
                     assert_eq!(app.scenes.current().id, ids[index]);
                     assert_eq!(app.panes[focused].scene, ids[index]);
                     assert_eq!(app.panes[1 - focused].scene, other);
                 }
                 assert_eq!(editor_states(&app), states);
-                assert_eq!(app.playing_pane, Some(1 - focused));
+                assert_eq!(app.panes.playing(), Some(1 - focused));
                 assert_eq!(app.audible_scene, Some(other));
                 assert_eq!(app.next_evaluation.launch, launch);
                 assert!(app.pending_evaluation.is_none() && app.inflight.is_empty());
@@ -974,7 +1082,11 @@ mod tests {
 
             // The caret is in the right pane. The third scene is in the left.
             click(&mut app, 2);
-            assert_eq!(app.focused, 0, "the caret went to the pane that has it");
+            assert_eq!(
+                app.panes.focused(),
+                0,
+                "the caret went to the pane that has it"
+            );
             assert_eq!(app.scenes.current().id, ids[2]);
             assert_eq!(
                 app.panes.iter().map(|pane| pane.scene).collect::<Vec<_>>(),
@@ -984,7 +1096,7 @@ mod tests {
 
             // And back, by the tab of the right pane.
             click(&mut app, 3);
-            assert_eq!(app.focused, 1);
+            assert_eq!(app.panes.focused(), 1);
             assert_eq!(app.scenes.current().id, ids[3]);
         }
 
@@ -1005,7 +1117,7 @@ mod tests {
             ] {
                 press(&mut app, code, modifiers);
                 assert_eq!(app.scenes.current_index(), index);
-                assert_eq!(app.focused, 0);
+                assert_eq!(app.panes.focused(), 0);
             }
             app.capabilities = KeyboardCapabilities::legacy();
             press(&mut app, KeyCode::F(6), KeyModifiers::NONE);
@@ -1022,7 +1134,7 @@ mod tests {
             let visible: Vec<_> = app.panes.iter().map(|pane| pane.scene).collect();
             for code in [KeyCode::F(6), KeyCode::F(7)] {
                 press(&mut app, code, KeyModifiers::NONE);
-                assert_eq!(app.focused, 0);
+                assert_eq!(app.panes.focused(), 0);
                 assert_eq!(
                     app.panes.iter().map(|pane| pane.scene).collect::<Vec<_>>(),
                     visible
@@ -1113,7 +1225,7 @@ mod tests {
                     app.handle_terminal_event(Event::Key(key)).unwrap();
                 }
             }
-            assert_eq!(app.focused, 0);
+            assert_eq!(app.panes.focused(), 0);
             assert_eq!(app.scenes.current_index(), 0);
             assert_eq!(editor_states(&app), states);
         }
@@ -1126,7 +1238,7 @@ mod tests {
             let mut app = navigation_app(directory.path(), 3, true);
             app.help = Some(HelpState::default());
             press(&mut app, KeyCode::Char(']'), KeyModifiers::CONTROL);
-            assert_eq!(app.focused, 0);
+            assert_eq!(app.panes.focused(), 0);
             app.help = None;
             app.begin_rename();
             press(&mut app, KeyCode::F(7), KeyModifiers::NONE);
@@ -1152,7 +1264,7 @@ mod tests {
             app.focus = Focus::Panel(PanelKind::Settings);
             press(&mut app, KeyCode::Char(']'), KeyModifiers::CONTROL);
             // Settings owns the keyboard; navigation must not focus a covered pane.
-            assert_eq!(app.focused, 0);
+            assert_eq!(app.panes.focused(), 0);
             assert_eq!(app.focus, Focus::Panel(PanelKind::Settings));
             assert_eq!(app.prefs.sample_sources, sources);
             assert_eq!(app.settings_sheet.unwrap().selected, 0);
@@ -1207,7 +1319,8 @@ mod tests {
             for (glyph, expected) in [(']', 1), (']', 0), ('[', 1), ('[', 0)] {
                 press(&mut app, KeyCode::Char(glyph), KeyModifiers::CONTROL);
                 assert_eq!(
-                    app.focused, expected,
+                    app.panes.focused(),
+                    expected,
                     "zen with a split must hop panes, not step scenes"
                 );
                 assert_eq!(app.scenes.current().id, visible[expected]);
@@ -1266,9 +1379,9 @@ mod tests {
             press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
             press(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
             assert_eq!(app.panes.len(), 2, "^E opened the split");
-            assert_eq!(app.focused, 1);
+            assert_eq!(app.panes.focused(), 1);
             press(&mut app, KeyCode::F(10), KeyModifiers::NONE);
-            assert_eq!(app.focused, 0, "F10 hopped");
+            assert_eq!(app.panes.focused(), 0, "F10 hopped");
             press(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
             assert_eq!(app.panes.len(), 1, "^E closed it");
             assert_eq!(app.status, "single pane");
@@ -1289,7 +1402,7 @@ mod tests {
             app.scenes.get_mut(other_scene).expect("scene").editor =
                 Editor::new(&source).expect("editor");
             press(&mut app, KeyCode::F(10), KeyModifiers::NONE);
-            assert_eq!(app.focused, 0);
+            assert_eq!(app.panes.focused(), 0);
             let other_scene = app.panes[1].scene;
             app.frame = Rect::new(0, 0, 160, 40);
             app.regions = view::regions(app.frame, false, 2, false, true, None, None);
@@ -1314,7 +1427,7 @@ mod tests {
                 }))
                 .expect("mouse");
             }
-            assert_eq!(app.focused, 1, "the click focused the pane");
+            assert_eq!(app.panes.focused(), 1, "the click focused the pane");
             assert_eq!(app.scenes.current().id, other_scene);
             let head = app.editor().primary_selection().head;
             let line = app.editor().document().line_of(head).expect("a line");
@@ -2006,7 +2119,7 @@ mod tests {
 
             let again = reopen(directory.path());
             assert_eq!(names(&again), before, "the same scores, in the same panes");
-            assert_eq!(again.focused, 0, "and the caret where it was left");
+            assert_eq!(again.panes.focused(), 0, "and the caret where it was left");
 
             // The other pane, remembered as itself: two panes can hold the
             // same score, so the name alone could not say which you were in.
@@ -2018,7 +2131,7 @@ mod tests {
                 "the caret moved"
             );
             app.flush_manifest();
-            assert_eq!(reopen(directory.path()).focused, 1);
+            assert_eq!(reopen(directory.path()).panes.focused(), 1);
 
             // Closing the split is remembered too, rather than leaving the set
             // opening into a layout it no longer has.
@@ -2078,8 +2191,8 @@ mod tests {
             let selection = app.editor().primary_selection();
             assert!(!selection.is_empty(), "a score drag is live");
 
-            let bar = app.regions.panes[app.focused].scrollbar;
-            assert!(app.vertical_scrollbar_at(app.focused, bar.x, bar.y));
+            let bar = app.regions.panes[app.panes.focused()].scrollbar;
+            assert!(app.vertical_scrollbar_at(app.panes.focused(), bar.x, bar.y));
             assert!(
                 bar.x >= score.x + score.width,
                 "the bar is right of the grid"

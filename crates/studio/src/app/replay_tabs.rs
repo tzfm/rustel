@@ -10,10 +10,8 @@ use super::*;
 
 /// The set view as a tape found it, given back when the tape closes.
 pub(super) struct SetStash {
-    panes: Vec<Pane>,
-    focused: usize,
+    panes: Panes,
     pub(super) current: SceneId,
-    playing_pane: Option<usize>,
 }
 
 impl App {
@@ -42,20 +40,8 @@ impl App {
             }
         };
         let text = tab.selected_source().to_owned();
-        // The set as it stands, to give back when the tape closes.
-        let stash = SetStash {
-            panes: self
-                .panes
-                .iter()
-                .map(|pane| Pane {
-                    scene: pane.scene,
-                    last_map: None,
-                })
-                .collect(),
-            focused: self.focused,
-            current: self.scenes.current().id,
-            playing_pane: self.playing_pane,
-        };
+        // The scene the set is on, to give back when the tape closes.
+        let current = self.scenes.current().id;
         // One replay tab: choosing another tape replaces what it shows,
         // the run of the old one stopping with it.
         let opened = match self.scenes.replay_scene() {
@@ -70,13 +56,8 @@ impl App {
                 // The tape has the studio to itself: one pane, its own
                 // strip; the set's panes wait in the stash.
                 if self.replay_view.is_none() {
-                    self.replay_view = Some(stash);
-                    self.panes = vec![Pane {
-                        scene: id,
-                        last_map: None,
-                    }];
-                    self.focused = 0;
-                    self.playing_pane = None;
+                    let panes = std::mem::replace(&mut self.panes, Panes::single(id));
+                    self.replay_view = Some(SetStash { panes, current });
                 }
                 self.settle_focus();
                 self.land_on_current_scene();
@@ -200,8 +181,6 @@ impl App {
                 // pane, and the scene the caret was on.
                 if let Some(stash) = self.replay_view.take() {
                     self.panes = stash.panes;
-                    self.focused = stash.focused.min(self.panes.len().saturating_sub(1));
-                    self.playing_pane = stash.playing_pane;
                     if let Some(position) = self.scenes.index_of(stash.current) {
                         self.scenes.select(position);
                     }
@@ -256,7 +235,7 @@ impl App {
             && self
                 .regions
                 .panes
-                .get(self.focused)
+                .get(self.panes.focused())
                 .is_some_and(|pane| !pane.timeline.is_empty())
     }
 
@@ -264,7 +243,7 @@ impl App {
     /// laid out - the screenful PgUp and PgDn move by. `None` while the
     /// focused pane has no timeline on screen.
     pub(super) fn timeline_page(&self) -> Option<usize> {
-        let strip = self.regions.panes.get(self.focused)?.timeline;
+        let strip = self.regions.panes.get(self.panes.focused())?.timeline;
         (strip.width > 0).then(|| ReplayTab::blocks_across(strip.width))
     }
 
@@ -466,7 +445,7 @@ impl App {
     /// the timeline the keyboard. Returns true when it took the press.
     pub(super) fn click_timeline_block(&mut self, x: u16, y: u16) -> bool {
         if let Some((pane, id, block)) = self.timeline_block_at(x, y) {
-            if pane != self.focused {
+            if pane != self.panes.focused() {
                 self.focus_pane(pane);
             }
             self.load_replay_block(id, block);

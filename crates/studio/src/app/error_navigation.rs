@@ -371,7 +371,7 @@ mod tests {
             let left = app.scenes.current().id;
             let left_selection = app.editor().primary_selection();
             app.toggle_split();
-            assert_eq!(app.focused, 1);
+            assert_eq!(app.panes.focused(), 1);
             let source = format!("{}{}bad", "// filler\n".repeat(60), " ".repeat(170));
             let at = source.find("bad").unwrap();
             app.scenes.current_mut().editor = Editor::new(&source).unwrap();
@@ -428,7 +428,7 @@ mod tests {
                 );
                 assert!(app.settings_sheet.is_none());
                 assert_eq!(app.focus, Focus::Editor);
-                assert_eq!(app.focused, 1);
+                assert_eq!(app.panes.focused(), 1);
                 assert_eq!(
                     app.scenes.get(left).unwrap().editor.primary_selection(),
                     left_selection
@@ -623,7 +623,7 @@ mod tests {
             cache(&mut app, Vec::new());
             jump(&mut app);
             assert_eq!(app.scenes.current().id, scene);
-            assert_eq!(app.focused, 0);
+            assert_eq!(app.panes.focused(), 0);
             assert_eq!(app.editor().primary_selection().head, ByteOffset(9));
             assert_eq!(
                 app.scenes.get(other).unwrap().editor.primary_selection(),
