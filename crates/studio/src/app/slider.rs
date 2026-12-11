@@ -481,8 +481,8 @@ impl App {
         true
     }
 
-    /// Arm the slider `offset` places from the armed one, in score order,
-    /// and bring the caret to it. At either end the armed one stays.
+    /// Arm the slider `offset` places from the armed one, in score order.
+    /// At either end the armed one stays.
     fn arm_neighbour_slider(&mut self, scene: SceneId, call_from: usize, offset: isize) {
         let mut chips = self.live_chips(scene);
         chips.sort_by_key(|chip| chip.call.start);
@@ -496,12 +496,9 @@ impl App {
         }
     }
 
-    /// Arm a slider from the keyboard, as a click on it does, and bring the
-    /// caret to it.
+    /// Arm a slider from the keyboard, as a click on it does. The caret
+    /// stays where it is.
     fn arm_slider(&mut self, scene: SceneId, chip: &LiveChip) {
-        let _ = self
-            .editor_mut()
-            .set_selection(crate::editor::Selection::caret(ByteOffset(chip.call.start)));
         self.armed_slider = Some((scene, chip.call.start));
         self.status = self.slider_hint(chip.span.value, chip.span.step, chip.travel);
         self.dirty_frame = true;
@@ -913,10 +910,10 @@ impl App {
 
 /// Keyboard steps closer together than this make one run: a held key.
 const SLIDER_KEY_RUN_GAP: Duration = Duration::from_millis(150);
-/// A run's reach doubles after this many steps, about a fifth of a second
-/// of key repeat.
-const SLIDER_KEY_STEPS_PER_DOUBLING: u32 = 6;
-const SLIDER_KEY_MAX_SPEED: f64 = 8.0;
+/// A run's reach doubles after this many steps, about a tenth of a second
+/// of key repeat. Taps a little apart never accelerate.
+const SLIDER_KEY_STEPS_PER_DOUBLING: u32 = 3;
+const SLIDER_KEY_MAX_SPEED: f64 = 16.0;
 
 /// The last keyboard step on a slider, which a held key's next one extends.
 #[derive(Clone, Copy, Debug)]
@@ -3408,7 +3405,7 @@ mod tests {
 
             press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
             assert_eq!(app.armed_slider, Some((scene, second)));
-            assert_eq!(app.editor().primary_selection().head.0, second);
+            assert_eq!(app.editor().primary_selection().head.0, caret);
             press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
             assert_eq!(app.armed_slider, Some((scene, second)), "the last stays");
             press(&mut app, KeyCode::Up, KeyModifiers::NONE);
@@ -3426,12 +3423,12 @@ mod tests {
             );
             app.armed_slider = Some((scene, call));
             let mut steps = Vec::new();
-            for _ in 0..20 {
+            for _ in 0..15 {
                 let before = value(&app, scene, call);
                 press(&mut app, KeyCode::Right, KeyModifiers::NONE);
                 steps.push(value(&app, scene, call) - before);
             }
-            assert_eq!(steps[19], steps[0] * 8.0, "{steps:?}");
+            assert_eq!(steps[14], steps[0] * 16.0, "{steps:?}");
             app.slider_key_run = None;
             let before = value(&app, scene, call);
             press(&mut app, KeyCode::Right, KeyModifiers::NONE);

@@ -639,7 +639,7 @@ $: s("bd").lpf(─────█──────────────(800,
   slider armed, `Left` and `Right` move one notch (`h` and `l` in Vim's
   Normal), Shift moves one step, `Up` and `Down` (`k` and `j`) arm the
   slider before or after it, `Enter` opens the precision popup, `Esc` lets
-  go. A held key's step doubles every few repeats, up to eight times. In
+  go. A held key's step doubles every three repeats, up to sixteen times. In
   Vim's Normal an armed slider takes every plain key, so no motion runs
   under it.
 - Mouse: a press moves the knob there and arms the slider. Drag moves it.
