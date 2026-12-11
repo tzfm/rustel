@@ -171,7 +171,7 @@ pub fn write_crash_file(
     directory: &std::path::Path,
 ) -> std::io::Result<std::path::PathBuf> {
     let stamp =
-        rustel_runtime::session_log::dashed_local_time(rustel_runtime::session_log::unix_now());
+        rustel_runtime::session_log::dashed_timestamp(rustel_runtime::session_log::unix_now());
     let path = directory.join(format!("crash-{stamp}.md"));
     std::fs::create_dir_all(directory)?;
     let mut file = std::fs::File::create(&path)?;

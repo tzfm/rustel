@@ -1596,7 +1596,7 @@ mod tests {
     #[test]
     fn a_take_is_named_like_its_tape() {
         let name = take_filename(0, Some(Path::new("/sets/live.strudel")));
-        let stamp = rustel_runtime::session_log::dashed_local_time(0);
+        let stamp = rustel_runtime::session_log::dashed_timestamp(0);
         assert_eq!(name, format!("live-{stamp}.wav"));
     }
 

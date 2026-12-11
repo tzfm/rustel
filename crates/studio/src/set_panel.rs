@@ -814,7 +814,7 @@ fn saved_at(path: &Path) -> Option<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs() as i64;
-    readable_stamp(&rustel_runtime::session_log::dashed_local_time(seconds))
+    readable_stamp(&rustel_runtime::session_log::dashed_timestamp(seconds))
 }
 
 /// Whether a score's row answers the filter: its name, or any value its

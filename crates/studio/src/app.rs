@@ -593,7 +593,7 @@ fn today() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_secs() as i64)
         .unwrap_or(0);
-    rustel_runtime::session_log::dashed_local_time(seconds)
+    rustel_runtime::session_log::dashed_timestamp(seconds)
         .chars()
         .take(10)
         .collect()

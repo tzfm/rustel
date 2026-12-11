@@ -786,7 +786,7 @@ pub fn default_session_filename(unix_seconds: i64, score: Option<&Path>) -> Stri
         .unwrap_or_else(|| "session".to_string());
     format!(
         "{stem}-{}{}",
-        dashed_local_time(unix_seconds),
+        dashed_timestamp(unix_seconds),
         product::SESSION_FILE_SUFFIX
     )
 }
@@ -797,7 +797,7 @@ pub fn default_session_filename(unix_seconds: i64, score: Option<&Path>) -> Stri
 pub fn default_score_filename(unix_seconds: i64) -> String {
     format!(
         "{}{}",
-        dashed_local_time(unix_seconds),
+        dashed_timestamp(unix_seconds),
         product::SCORE_FILE_SUFFIX
     )
 }
@@ -805,7 +805,7 @@ pub fn default_score_filename(unix_seconds: i64) -> String {
 /// `2026-08-18T11-32-05` - the sortable, colon-free form shared by tape and
 /// score filenames, in the machine's local time: a name is read by the person
 /// who played the set. The tape's header keeps the exact UTC instant.
-pub fn dashed_local_time(unix_seconds: i64) -> String {
+pub fn dashed_timestamp(unix_seconds: i64) -> String {
     let (year, month, day, hour, minute, second) = local_time(unix_seconds);
     format!("{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}")
 }
@@ -1259,7 +1259,7 @@ mod tests {
             default_session_filename(1_787_063_525, Some(Path::new("/srv/sets/song.strudel"))),
             format!(
                 "song-{}{}",
-                dashed_local_time(1_787_063_525),
+                dashed_timestamp(1_787_063_525),
                 product::SESSION_FILE_SUFFIX
             )
         );
