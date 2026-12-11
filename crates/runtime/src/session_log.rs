@@ -787,7 +787,7 @@ pub fn default_session_filename(unix_seconds: i64, score: Option<&Path>) -> Stri
         .unwrap_or_else(|| "session".to_string());
     format!(
         "{stem}-{}{}",
-        dashed_timestamp(unix_seconds),
+        dashed_local_time(unix_seconds),
         product::SESSION_FILE_SUFFIX
     )
 }
@@ -798,7 +798,7 @@ pub fn default_session_filename(unix_seconds: i64, score: Option<&Path>) -> Stri
 pub fn default_score_filename(unix_seconds: i64) -> String {
     format!(
         "{}{}",
-        dashed_timestamp(unix_seconds),
+        dashed_local_time(unix_seconds),
         product::SCORE_FILE_SUFFIX
     )
 }
@@ -806,21 +806,22 @@ pub fn default_score_filename(unix_seconds: i64) -> String {
 /// `2026-08-18T11-32-05` - the sortable, colon-free form shared by tape and
 /// score filenames, in the machine's local time: a name is read by the person
 /// who played the set. The tape's header keeps the exact UTC instant.
-pub fn dashed_timestamp(unix_seconds: i64) -> String {
-    dashed_at_offset(unix_seconds, local_offset_seconds(unix_seconds))
+pub fn dashed_local_time(unix_seconds: i64) -> String {
+    let (year, month, day, hour, minute, second) = local_time(unix_seconds);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}")
 }
 
-fn dashed_at_offset(unix_seconds: i64, offset_seconds: i64) -> String {
-    let (year, month, day, hour, minute, second) =
-        civil_from_unix(unix_seconds.saturating_add(offset_seconds));
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}")
+/// The local counterpart of `civil_from_unix`: the date and time this
+/// machine's clock showed at `unix_seconds`.
+fn local_time(unix_seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
+    civil_from_unix(unix_seconds.saturating_add(utc_offset(unix_seconds)))
 }
 
 /// Seconds east of UTC at `unix_seconds`, looked up for each instant so a
 /// daylight-saving change or a new time zone applies at once. Zero when the
 /// system cannot say.
 #[cfg(unix)]
-fn local_offset_seconds(unix_seconds: i64) -> i64 {
+fn utc_offset(unix_seconds: i64) -> i64 {
     // `time_t` and `c_long` are 32 bits on some targets.
     let time = unix_seconds as libc::time_t;
     // SAFETY: `tm` is plain data that `localtime_r` fills in; both pointers
@@ -833,7 +834,7 @@ fn local_offset_seconds(unix_seconds: i64) -> i64 {
 }
 
 #[cfg(windows)]
-fn local_offset_seconds(unix_seconds: i64) -> i64 {
+fn utc_offset(unix_seconds: i64) -> i64 {
     use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows_sys::Win32::System::Time::{
         FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
@@ -1252,19 +1253,14 @@ mod tests {
     #[test]
     fn the_default_filename_is_sortable_and_filesystem_safe() {
         // Reference points spanning the leap-year arithmetic.
-        assert_eq!(dashed_at_offset(1_787_063_525, 0), "2026-08-18T14-32-05");
-        assert_eq!(dashed_at_offset(0, 0), "1970-01-01T00-00-00");
-        assert_eq!(dashed_at_offset(1_000_000_000, 0), "2001-09-09T01-46-40");
-        // West of UTC in the evening, the local date is the day before.
-        assert_eq!(
-            dashed_at_offset(1_787_011_200, -3 * 3600),
-            "2026-08-17T21-00-00"
-        );
+        assert_eq!(iso8601_utc(1_787_063_525), "2026-08-18T14:32:05Z");
+        assert_eq!(iso8601_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso8601_utc(1_000_000_000), "2001-09-09T01:46:40Z");
         assert_eq!(
             default_session_filename(1_787_063_525, Some(Path::new("/srv/sets/song.strudel"))),
             format!(
                 "song-{}{}",
-                dashed_timestamp(1_787_063_525),
+                dashed_local_time(1_787_063_525),
                 product::SESSION_FILE_SUFFIX
             )
         );

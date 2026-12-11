@@ -1499,7 +1499,7 @@ mod tests {
             Path::new("/sets/exports"),
             0,
         );
-        let stamp = rustel_runtime::session_log::dashed_timestamp(0);
+        let stamp = rustel_runtime::session_log::dashed_local_time(0);
         assert_eq!(
             sheet.target,
             Path::new(&format!("/sets/exports/drums-{stamp}.wav"))
