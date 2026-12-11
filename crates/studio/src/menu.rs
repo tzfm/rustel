@@ -132,6 +132,12 @@ pub enum MenuAction {
     Visualizers,
     Split,
     HopPane,
+    /// Open another pane on the next scene no pane shows.
+    OpenPane,
+    /// The focused pane fills the panes' room, or every pane comes back.
+    ZoomPane,
+    /// Give every pane the same room.
+    EqualPanes,
     SwitchPanel,
     Log,
     Jobs,
@@ -1357,6 +1363,8 @@ pub struct MenuContext<'a> {
     /// The inline visualizers under their calls are shown.
     pub visualizers: bool,
     pub split: bool,
+    /// The focused pane fills the panes' room.
+    pub zoomed: bool,
     pub zen: bool,
     /// The mixer panel is open.
     pub mixer: bool,
@@ -1878,6 +1886,29 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             )
             .enabled(cx.split),
             MenuItem::action(
+                MenuAction::OpenPane,
+                "Another pane",
+                'h',
+                hint(BindAction::OpenPane),
+            ),
+            MenuItem::new(
+                MenuItemKind::Toggle {
+                    id: MenuAction::ZoomPane,
+                    on: cx.zoomed,
+                },
+                "Full-size pane",
+                'f',
+                hint(BindAction::ZoomPane),
+            )
+            .enabled(cx.split),
+            MenuItem::action(
+                MenuAction::EqualPanes,
+                "Equal panes",
+                'q',
+                hint(BindAction::EqualPanes),
+            )
+            .enabled(cx.split),
+            MenuItem::action(
                 MenuAction::SwitchPanel,
                 "Switch panel",
                 'c',
@@ -2092,6 +2123,7 @@ mod tests {
             viz_panels: [false, false],
             visualizers: true,
             split: false,
+            zoomed: false,
             zen: false,
             mixer: false,
             log: false,
@@ -2350,6 +2382,9 @@ mod tests {
             (BindAction::PianoMode, MenuAction::PianoMode),
             (BindAction::SetPanel, MenuAction::SetPanel),
             (BindAction::HopPane, MenuAction::HopPane),
+            (BindAction::OpenPane, MenuAction::OpenPane),
+            (BindAction::ZoomPane, MenuAction::ZoomPane),
+            (BindAction::EqualPanes, MenuAction::EqualPanes),
             (BindAction::FocusPanels, MenuAction::SwitchPanel),
             (BindAction::Log, MenuAction::Log),
             (BindAction::Mixer, MenuAction::Mixer),

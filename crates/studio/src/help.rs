@@ -691,6 +691,14 @@ fn shortcut_rows_with_keybinds(
             "split: the caret to the next pane",
         ),
         HelpRow::new(
+            shortcut_or_menu(keybinds, BindAction::OpenPane, "View > Another pane"),
+            "open another pane, up to 16",
+        ),
+        HelpRow::new(
+            shortcut_or_menu(keybinds, BindAction::ZoomPane, "View > Full-size pane"),
+            "split: the focused pane fills the room, or every pane comes back",
+        ),
+        HelpRow::new(
             hint(BindAction::FocusPanels),
             "switch focus between visible panels",
         ),

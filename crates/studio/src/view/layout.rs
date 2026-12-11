@@ -192,6 +192,55 @@ pub struct PaneAreas {
     pub hidden: usize,
 }
 
+/// A way the caret moves from one pane to another.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Toward {
+    Left,
+    Down,
+    Up,
+    Right,
+}
+
+impl PaneAreas {
+    /// The pane on screen next to `from` in the direction `toward`: the
+    /// nearest one on that side that shares rows with it (or columns, up
+    /// and down), the one whose middle is closest to `from`'s first.
+    pub fn toward(&self, from: usize, toward: Toward) -> Option<usize> {
+        let here = *self.areas.get(from).filter(|area| !area.is_empty())?;
+        let middle = |start: u16, length: u16| u32::from(start) * 2 + u32::from(length);
+        self.areas
+            .iter()
+            .enumerate()
+            .filter(|&(index, area)| index != from && !area.is_empty())
+            .filter_map(|(index, area)| {
+                let across_rows = area.y < here.bottom() && here.y < area.bottom();
+                let across_columns = area.x < here.right() && here.x < area.right();
+                let (gap, offset) = match toward {
+                    Toward::Left if across_rows && area.right() <= here.x => (
+                        here.x - area.right(),
+                        middle(area.y, area.height).abs_diff(middle(here.y, here.height)),
+                    ),
+                    Toward::Right if across_rows && area.x >= here.right() => (
+                        area.x - here.right(),
+                        middle(area.y, area.height).abs_diff(middle(here.y, here.height)),
+                    ),
+                    Toward::Up if across_columns && area.bottom() <= here.y => (
+                        here.y - area.bottom(),
+                        middle(area.x, area.width).abs_diff(middle(here.x, here.width)),
+                    ),
+                    Toward::Down if across_columns && area.y >= here.bottom() => (
+                        area.y - here.bottom(),
+                        middle(area.x, area.width).abs_diff(middle(here.x, here.width)),
+                    ),
+                    _ => return None,
+                };
+                Some(((gap, offset), index))
+            })
+            .min()
+            .map(|(_, index)| index)
+    }
+}
+
 /// Lay the panes of `grid` out in `body`, the room they share.
 ///
 /// One pane takes all of it. Two stand side by side. More stand in two

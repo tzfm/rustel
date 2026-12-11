@@ -96,7 +96,7 @@ pub use source::source_grid;
 
 pub use layout::{
     ChromeLayout, MAX_PANES, PaneAreas, PaneGrid, PaneRegion, PaneShares, SetSidebar, Side,
-    StudioRegions, menu_row, pane_areas, regions, regions_with, regions_with_collab,
+    StudioRegions, Toward, menu_row, pane_areas, regions, regions_with, regions_with_collab,
     regions_with_footer,
 };
 

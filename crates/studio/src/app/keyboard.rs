@@ -988,6 +988,12 @@ impl App {
                         | BindAction::NextScene
                         | BindAction::HopPane
                         | BindAction::Split
+                        | BindAction::OpenPane
+                        | BindAction::ClosePane
+                        | BindAction::PaneLeft
+                        | BindAction::PaneDown
+                        | BindAction::PaneUp
+                        | BindAction::PaneRight
                 )
             );
         if !changes_scene && self.smart_action_key(&contextual) {

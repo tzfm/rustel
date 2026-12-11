@@ -30,13 +30,23 @@ impl Pane {
     }
 }
 
+/// Columns a pane's border moves for one press, as a docked panel's does.
+const PANE_STEP_COLUMNS: u16 = 4;
+
+/// Rows the border between the pane rows moves for one press.
+const PANE_STEP_ROWS: u16 = 2;
+
 /// The editor's panes in order: the scene each one shows, the pane with the
-/// caret, and the pane the last update came from. The list only changes
-/// here, so the caret and the playing pane always name a pane that exists.
+/// caret, the pane the last update came from, how they share the room and
+/// whether the focused one fills it. The list only changes here, so the
+/// caret and the playing pane always name a pane that exists, and a grid
+/// that gains or loses a pane starts even and unzoomed.
 pub(super) struct Panes {
     list: Vec<Pane>,
     focused: usize,
     playing: Option<usize>,
+    shares: view::PaneShares,
+    zoomed: bool,
     /// The most panes the grid opens.
     cap: usize,
 }
@@ -48,6 +58,8 @@ impl Panes {
             list: vec![Pane::on(scene)],
             focused: 0,
             playing: None,
+            shares: view::PaneShares::EVEN,
+            zoomed: false,
             cap: view::MAX_PANES,
         }
     }
@@ -55,9 +67,22 @@ impl Panes {
     /// What the layout reads about the panes.
     pub(super) fn grid(&self) -> view::PaneGrid {
         view::PaneGrid {
+            count: self.list.len(),
             focused: self.focused,
-            ..view::PaneGrid::even(self.list.len())
+            zoomed: self.zoomed,
+            shares: self.shares,
         }
+    }
+
+    /// Whether the focused pane fills the panes' room.
+    pub(super) fn zoomed(&self) -> bool {
+        self.zoomed
+    }
+
+    /// A grid that gained or lost a pane starts even and unzoomed.
+    fn reshaped(&mut self) {
+        self.shares = view::PaneShares::EVEN;
+        self.zoomed = false;
     }
 
     pub(super) fn len(&self) -> usize {
@@ -112,12 +137,14 @@ impl Panes {
 
     fn push(&mut self, scene: SceneId) -> usize {
         self.list.push(Pane::on(scene));
+        self.reshaped();
         self.list.len() - 1
     }
 
     /// Back to the first pane alone. Its scene stays.
     pub(super) fn keep_first(&mut self) {
         self.list.truncate(1);
+        self.reshaped();
         self.focused = 0;
         if self.playing != Some(0) {
             self.playing = None;
@@ -132,6 +159,7 @@ impl Panes {
             return;
         }
         self.list.remove(index);
+        self.reshaped();
         if self.focused > index || self.focused == self.list.len() {
             self.focused -= 1;
         }
@@ -423,6 +451,8 @@ impl App {
     /// playing if it was; the pane after it takes the caret.
     pub(super) fn close_pane(&mut self) {
         if self.panes.len() < 2 {
+            self.status = "one pane - nothing to close".into();
+            self.dirty_frame = true;
             return;
         }
         self.panes.remove(self.panes.focused());
@@ -432,6 +462,178 @@ impl App {
             1 => "single pane".into(),
             count => format!("pane closed - {count} panes"),
         };
+    }
+
+    /// Where the panes stand in the room the last frame gave them, as if
+    /// none were zoomed: what the caret moves through and a resize acts on.
+    fn unzoomed_panes(&self) -> view::PaneAreas {
+        view::pane_areas(
+            self.regions.pane_body,
+            view::PaneGrid {
+                zoomed: false,
+                ..self.panes.grid()
+            },
+        )
+    }
+
+    /// The caret to the pane next to the focused one on that side. A
+    /// zoomed pane hands the zoom on to the pane it lands on.
+    pub(super) fn focus_pane_toward(&mut self, toward: view::Toward) {
+        match self.unzoomed_panes().toward(self.panes.focused(), toward) {
+            Some(pane) => self.focus_pane(pane),
+            None => {
+                self.status = format!(
+                    "no pane {}",
+                    match toward {
+                        view::Toward::Left => "to the left",
+                        view::Toward::Down => "below",
+                        view::Toward::Up => "above",
+                        view::Toward::Right => "to the right",
+                    }
+                );
+                self.dirty_frame = true;
+            }
+        }
+    }
+
+    /// The focused pane fills the panes' room, or every pane comes back.
+    pub(super) fn toggle_pane_zoom(&mut self) {
+        if self.panes.len() < 2 {
+            self.status = "one pane - it already fills the room".into();
+        } else {
+            self.panes.zoomed = !self.panes.zoomed;
+            self.status = if self.panes.zoomed {
+                format!(
+                    "zoomed - {} shows every pane",
+                    self.shortcut_or_menu(BindAction::ZoomPane, "View > Full-size pane")
+                )
+            } else {
+                "every pane on screen".into()
+            };
+            self.invalidate_maps();
+        }
+        self.dirty_frame = true;
+    }
+
+    /// Every pane gets the same room again.
+    pub(super) fn equal_panes(&mut self) {
+        self.status = if self.panes.shares == view::PaneShares::EVEN {
+            "the panes already share the room evenly".into()
+        } else {
+            self.panes.shares = view::PaneShares::EVEN;
+            self.invalidate_maps();
+            "equal panes".into()
+        };
+        self.dirty_frame = true;
+    }
+
+    /// Why the focused pane's borders cannot move now, if they cannot.
+    fn pane_resize_refusal(&self, laid: &view::PaneAreas) -> Option<String> {
+        if self.panes.len() < 2 {
+            Some("one pane - nothing to resize".into())
+        } else if self.panes.zoomed {
+            Some(format!(
+                "zoomed - {} shows every pane to resize",
+                self.shortcut_or_menu(BindAction::ZoomPane, "View > Full-size pane")
+            ))
+        } else if laid.hidden > 0 {
+            Some(format!(
+                "{} panes are off screen - a wider terminal shows their borders",
+                laid.hidden
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Widen or narrow the focused pane by [`PANE_STEP_COLUMNS`], at the
+    /// border it shares with the pane on its right, or on its left when it
+    /// ends the row.
+    pub(super) fn resize_pane_width(&mut self, grow: bool) {
+        let laid = self.unzoomed_panes();
+        if let Some(refusal) = self.pane_resize_refusal(&laid) {
+            self.status = refusal;
+            self.dirty_frame = true;
+            return;
+        }
+        let focused = self.panes.focused();
+        let here = laid.areas[focused];
+        let step = |width: u16, wider: bool| {
+            if wider {
+                width.saturating_add(PANE_STEP_COLUMNS)
+            } else {
+                width.saturating_sub(PANE_STEP_COLUMNS)
+            }
+        };
+        let moved = if let Some(right) = laid.toward(focused, view::Toward::Right) {
+            let span = here.width + laid.areas[right].width;
+            self.panes
+                .shares
+                .move_column_border(focused, right, span, step(here.width, grow))
+        } else if let Some(left) = laid.toward(focused, view::Toward::Left) {
+            let there = laid.areas[left];
+            let span = there.width + here.width;
+            self.panes
+                .shares
+                .move_column_border(left, focused, span, step(there.width, !grow))
+        } else {
+            self.status = "this pane has its row to itself".into();
+            self.dirty_frame = true;
+            return;
+        };
+        let width = self.unzoomed_panes().areas[focused].width;
+        self.status = if moved {
+            format!("pane · {width} columns")
+        } else {
+            format!(
+                "pane is as {} as it goes",
+                if grow { "wide" } else { "narrow" }
+            )
+        };
+        self.after_pane_resize();
+    }
+
+    /// Make the focused pane's row taller or shorter by
+    /// [`PANE_STEP_ROWS`], at the border between the rows.
+    pub(super) fn resize_pane_height(&mut self, grow: bool) {
+        let laid = self.unzoomed_panes();
+        if let Some(refusal) = self.pane_resize_refusal(&laid) {
+            self.status = refusal;
+            self.dirty_frame = true;
+            return;
+        }
+        let focused = self.panes.focused();
+        let body = self.regions.pane_body;
+        let top_rows = laid.areas[0].height;
+        if top_rows >= body.height {
+            self.status = "one row of panes - nothing to make taller".into();
+            self.dirty_frame = true;
+            return;
+        }
+        // Growing a top pane moves the border down; growing a bottom
+        // pane moves it up.
+        let down = grow == (laid.areas[focused].y == body.y);
+        let top_rows = if down {
+            top_rows.saturating_add(PANE_STEP_ROWS)
+        } else {
+            top_rows.saturating_sub(PANE_STEP_ROWS)
+        };
+        let moved = self.panes.shares.move_row_border(body.height, top_rows);
+        let height = self.unzoomed_panes().areas[focused].height;
+        self.status = if moved {
+            format!("pane · {height} rows")
+        } else {
+            format!(
+                "pane is as {} as it goes",
+                if grow { "tall" } else { "short" }
+            )
+        };
+        self.after_pane_resize();
+    }
+
+    fn after_pane_resize(&mut self) {
+        self.invalidate_maps();
+        self.dirty_frame = true;
     }
 
     /// After the set changed shape, keep every pane on a scene that exists
@@ -480,6 +682,8 @@ impl App {
             focused: focused.min(list.len() - 1),
             list,
             playing: None,
+            shares: view::PaneShares::EVEN,
+            zoomed: false,
             cap,
         };
         // The caret first, so the set's current scene is the focused
@@ -1516,6 +1720,71 @@ mod tests {
             assert_eq!(app.panes.focused(), 1);
             assert_eq!(app.panes[1].scene, third);
             assert_eq!(app.scenes.current().id, third);
+        }
+
+        /// In a grid of three the caret moves by direction between the panes
+        /// on screen. A resize moves the focused pane's border, equal panes
+        /// even it out again, and zoom gives the focused pane the whole room.
+        #[test]
+        fn the_caret_moves_by_direction_and_the_focused_pane_resizes_and_zooms() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.new_scene(false);
+            app.new_scene(false);
+            app.select_scene(0);
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 40))
+                .expect("test terminal");
+            let mut paint = |app: &mut App| {
+                terminal
+                    .draw(|frame| app.paint_into(frame, Instant::now()).expect("frame paints"))
+                    .expect("draw");
+                terminal.backend().buffer().clone()
+            };
+            paint(&mut app);
+            for _ in 0..2 {
+                app.open_pane();
+                paint(&mut app);
+            }
+            assert_eq!(app.panes.len(), 3);
+            let act = |app: &mut App, action| {
+                app.dispatch_bind_action(action, false).expect("action");
+            };
+            app.focus_pane(0);
+            for (action, focused) in [
+                (BindAction::PaneRight, 1),
+                (BindAction::PaneDown, 2),
+                (BindAction::PaneUp, 0),
+                (BindAction::PaneLeft, 0),
+            ] {
+                act(&mut app, action);
+                assert_eq!(app.panes.focused(), focused, "{action:?}");
+            }
+            assert_eq!(app.status, "no pane to the left");
+
+            let area = |app: &App, pane: usize| app.regions.panes[pane].area;
+            let (width, height) = (area(&app, 0).width, area(&app, 0).height);
+            act(&mut app, BindAction::PaneWider);
+            act(&mut app, BindAction::PaneTaller);
+            paint(&mut app);
+            assert_eq!(area(&app, 0).width, width + 4);
+            assert_eq!(area(&app, 1).width, 160 - width - 4);
+            assert_eq!(area(&app, 0).height, height + 2);
+            act(&mut app, BindAction::EqualPanes);
+            paint(&mut app);
+            assert_eq!((area(&app, 0).width, area(&app, 0).height), (width, height));
+
+            act(&mut app, BindAction::ZoomPane);
+            let buffer = paint(&mut app);
+            assert_eq!(area(&app, 0), app.regions.pane_body);
+            assert!(area(&app, 1).is_empty() && area(&app, 2).is_empty());
+            let title = app.regions.panes[0].title;
+            let row: String = (title.x..title.right())
+                .map(|x| buffer[(x, title.y)].symbol())
+                .collect();
+            assert!(row.contains("+2 hidden"), "{row}");
+            act(&mut app, BindAction::ZoomPane);
+            paint(&mut app);
+            assert_eq!(app.regions.hidden_panes, 0);
         }
 
         /// One click in the other pane both focuses it and lands the caret

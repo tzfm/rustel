@@ -105,6 +105,18 @@ impl App {
                     | Do::LogSticky
                     | Do::Split
                     | Do::HopPane
+                    | Do::OpenPane
+                    | Do::ClosePane
+                    | Do::PaneLeft
+                    | Do::PaneDown
+                    | Do::PaneUp
+                    | Do::PaneRight
+                    | Do::PaneWider
+                    | Do::PaneNarrower
+                    | Do::PaneTaller
+                    | Do::PaneShorter
+                    | Do::EqualPanes
+                    | Do::ZoomPane
             )
         {
             self.status = "the settings have the keyboard - Esc closes them".into();
@@ -238,6 +250,39 @@ impl App {
             }
             Do::HopPane => {
                 self.hop_pane(1);
+                Ok(true)
+            }
+            Do::OpenPane => {
+                self.open_pane();
+                Ok(true)
+            }
+            Do::ClosePane => {
+                self.close_pane();
+                Ok(true)
+            }
+            Do::PaneLeft | Do::PaneDown | Do::PaneUp | Do::PaneRight => {
+                self.focus_pane_toward(match action {
+                    Do::PaneLeft => view::Toward::Left,
+                    Do::PaneDown => view::Toward::Down,
+                    Do::PaneUp => view::Toward::Up,
+                    _ => view::Toward::Right,
+                });
+                Ok(true)
+            }
+            Do::PaneWider | Do::PaneNarrower => {
+                self.resize_pane_width(action == Do::PaneWider);
+                Ok(true)
+            }
+            Do::PaneTaller | Do::PaneShorter => {
+                self.resize_pane_height(action == Do::PaneTaller);
+                Ok(true)
+            }
+            Do::EqualPanes => {
+                self.equal_panes();
+                Ok(true)
+            }
+            Do::ZoomPane => {
+                self.toggle_pane_zoom();
                 Ok(true)
             }
             Do::Undo => {
