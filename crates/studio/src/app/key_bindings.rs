@@ -340,6 +340,8 @@ impl App {
                 self.toggle_zen();
                 Ok(true)
             }
+            // The caret's: off a slider the key keeps its own meaning.
+            Do::ArmSlider => Ok(self.arm_slider_at_caret()),
             Do::MasterUp => {
                 self.nudge_master_gain_db(VOLUME_KEY_STEP_DB);
                 Ok(true)

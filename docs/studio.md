@@ -62,7 +62,7 @@ Use these alternatives if the terminal or operating system takes a shortcut.
 | Find in the score | ^⇧Y; Ctrl+Shift+F2 where the terminal keeps it |
 | Devices | ^P |
 | Master volume | ^⇧↑ / ^⇧↓; Ctrl+F12 / Ctrl+F11 |
-| Slider under the caret | Alt+↑ / Alt+↓ |
+| Slider under the caret | Alt+↑ / Alt+↓; Alt+Enter arms the nearest |
 | Quick action at the caret | ^J |
 | Knobs column | ^⇧K; View ▸ Knobs |
 | Zen mode | ^K or F11 |
@@ -733,6 +733,17 @@ $: s("bd sd").gain(slider(0.5, 0, 1, 0.01))
 
 Update the score to activate its controls. Drag a slider, scroll over it, or
 press Alt+Up / Alt+Down with the caret on it. Keyboard changes use its step.
+
+A click on a slider arms it. So does Alt+Enter, which takes the slider under
+the caret or else the nearest one, and leaves the caret where it is. Left and Right
+move an armed slider a notch, Shift+Left and Shift+Right a step, Up and Down arm the
+slider before or after it, Enter opens exact entry and Esc lets it go. A held
+key moves it further the longer it is held. In Vim's Normal mode, `h`, `l`,
+`k` and `j` do what the arrows do, `H` and `L` what Shift+Left and
+Shift+Right do, and the other keys wait until Esc lets the slider go. Alt+Enter
+arms only in Normal mode: in Insert the letters are text. Settings ▸ Keybinds
+can move Alt+Enter to another key, and a vimrc line such as
+`nnoremap <Space>s <Action:arm-slider>` gives it a Vim key.
 A live change updates the code and is recorded in the session tape.
 
 A slider placed directly on `gain`, `lpf` or `lpq` also moves notes already
