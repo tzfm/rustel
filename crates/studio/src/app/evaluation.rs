@@ -147,6 +147,8 @@ pub(super) struct PendingEvaluation {
     pub(super) preview: bool,
     /// Whose text this evaluation runs.
     pub(super) origin: rustel_runtime::ScoreOrigin,
+    /// The part of a stack it replaces, or `None` for a whole score.
+    pub(super) part: Option<rustel_runtime::PartId>,
     /// The live numbers carried atomically into the engine with this
     /// evaluation, when the scene has live numbers.
     pub(super) live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
@@ -925,6 +927,7 @@ impl App {
             self.finish_evaluation_request(pending.request_id, None);
         }
         let origin = self.origin_for(scene);
+        let part = self.part_for(scene);
         self.pending_evaluation = Some(PendingEvaluation {
             request_id,
             scene,
@@ -936,6 +939,7 @@ impl App {
             live_reinstall: request.live_reinstall,
             preview,
             origin,
+            part,
             live_numbers,
         });
         if !request.live_reinstall {
@@ -1053,6 +1057,7 @@ impl App {
                 pending.rewind,
                 document,
                 pending.origin,
+                pending.part,
                 pending.live_numbers.clone(),
             )
         };
@@ -2362,6 +2367,7 @@ mod tests {
                     live_reinstall: false,
                     preview: false,
                     origin: rustel_runtime::ScoreOrigin::Own,
+                    part: None,
                     live_numbers: None,
                 },
             );
@@ -2585,6 +2591,7 @@ mod tests {
                         live_reinstall: false,
                         preview: false,
                         origin: rustel_runtime::ScoreOrigin::Own,
+                        part: None,
                         live_numbers: None,
                     },
                 );
@@ -2922,6 +2929,7 @@ mod tests {
                     live_reinstall: false,
                     preview: false,
                     origin: rustel_runtime::ScoreOrigin::Own,
+                    part: None,
                     live_numbers: None,
                 },
             );
@@ -3210,6 +3218,7 @@ mod tests {
                     live_reinstall: false,
                     preview: false,
                     origin: rustel_runtime::ScoreOrigin::Own,
+                    part: None,
                     live_numbers: None,
                 },
             );

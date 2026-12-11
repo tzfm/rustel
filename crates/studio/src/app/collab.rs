@@ -645,6 +645,15 @@ impl App {
         self.scene_capabilities(scene).origin
     }
 
+    /// The part of the session's stack a scene plays as: each pane Studio
+    /// plays is one part, so its update replaces only its own. `None` for
+    /// a scene outside a session, which plays as a whole score.
+    pub(super) fn part_for(&self, scene: SceneId) -> Option<rustel_runtime::PartId> {
+        let pane = self.collab.as_ref()?.pane_of(scene)?;
+        pane.language?;
+        Some(rustel_runtime::PartId(scene.0))
+    }
+
     /// Whether a session is attached or on its way, which Leave and the
     /// Collab panel answer to.
     pub(super) fn in_collab_session(&self) -> bool {
@@ -1733,6 +1742,27 @@ impl App {
             return;
         };
         let Some(at) = view.index_of(pane) else {
+            return;
+        };
+        // A pane that played leaves the stack silent: its part plays
+        // `silence` before its scene goes, while it is still a part.
+        let entry = &view.panes[at];
+        if entry.played.is_some() || entry.last_room_source.is_some() {
+            let scene = entry.scene;
+            if let Some(revision) = self.scenes.get(scene).map(|scene| scene.editor.revision()) {
+                self.play_pane(DeferredScoreUpdate {
+                    scene,
+                    revision,
+                    source: Arc::from(PANIC),
+                    request: LaunchRequest::default(),
+                    explicit: true,
+                    is_replay: false,
+                    write_scene: false,
+                    source_kind: FROM_THE_ROOM,
+                });
+            }
+        }
+        let Some(view) = self.collab.as_mut() else {
             return;
         };
         let scene = view.panes.remove(at).scene;

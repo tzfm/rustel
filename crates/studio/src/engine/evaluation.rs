@@ -230,29 +230,44 @@ impl StudioEngine {
             let generation_before = self.session.generation();
             let transport = self.session.transport();
             let clock = || live.device.clock_seconds();
+            // A part of a stack plays at once: a stack has no plugin lanes.
             // In the async mode an edit plays at once, and a note plays
             // with no plugin until its copy is ready.
-            #[cfg(feature = "vst")]
-            let generation_after = {
-                self.session.set_plugin_wait(waits);
-                let reloaded =
-                    self.session
-                        .reload_live(source, language, transport.stopped_flag(), clock)?;
-                match reloaded {
-                    rustel_runtime::LiveReload::Installed(generation) => generation,
-                    rustel_runtime::LiveReload::Waiting => {
-                        self.next_install = mark;
-                        return Ok(None);
+            let generation_after = if let Some(part) = mark.part {
+                self.session.reload_part_with_clock_cancellable(
+                    part,
+                    source,
+                    language,
+                    transport.stopped_flag(),
+                    clock,
+                )?
+            } else {
+                #[cfg(feature = "vst")]
+                let generation_after = {
+                    self.session.set_plugin_wait(waits);
+                    let reloaded = self.session.reload_live(
+                        source,
+                        language,
+                        transport.stopped_flag(),
+                        clock,
+                    )?;
+                    match reloaded {
+                        rustel_runtime::LiveReload::Installed(generation) => generation,
+                        rustel_runtime::LiveReload::Waiting => {
+                            self.next_install = mark;
+                            return Ok(None);
+                        }
                     }
-                }
+                };
+                #[cfg(not(feature = "vst"))]
+                let generation_after = self.session.reload_with_clock_cancellable(
+                    source,
+                    language,
+                    transport.stopped_flag(),
+                    clock,
+                )?;
+                generation_after
             };
-            #[cfg(not(feature = "vst"))]
-            let generation_after = self.session.reload_with_clock_cancellable(
-                source,
-                language,
-                transport.stopped_flag(),
-                clock,
-            )?;
             (generation_before, generation_after)
         };
         let live = self
@@ -565,12 +580,21 @@ impl StudioEngine {
 
         let transport = self.session.transport();
         self.apply_install_mark(&mark);
-        let evaluation = self.session.reload_at_cancellable(
-            source,
-            language,
-            device.clock_seconds(),
-            transport.stopped_flag(),
-        );
+        let evaluation = match mark.part {
+            Some(part) => self.session.reload_part_at_cancellable(
+                part,
+                source,
+                language,
+                device.clock_seconds(),
+                transport.stopped_flag(),
+            ),
+            None => self.session.reload_at_cancellable(
+                source,
+                language,
+                device.clock_seconds(),
+                transport.stopped_flag(),
+            ),
+        };
         let generation = match evaluation {
             Ok(generation) => generation,
             Err(error) => {
@@ -787,6 +811,7 @@ impl StudioEngine {
             preview: true,
             document: rustel_runtime::PREVIEW_DOCUMENT,
             origin: rustel_runtime::ScoreOrigin::Own,
+            part: None,
         };
         let started = self
             .evaluate_and_start("silence", Language::Strudel)
@@ -806,6 +831,12 @@ impl StudioEngine {
     /// [`rustel_runtime::ScoreOrigin`].
     pub fn mark_next_install_origin(&mut self, origin: rustel_runtime::ScoreOrigin) {
         self.next_install.origin = origin;
+    }
+
+    /// Say which part of a stack the score handed over next replaces, or
+    /// `None` for a whole score: see [`rustel_runtime::PartId`].
+    pub fn mark_next_install_part(&mut self, part: Option<rustel_runtime::PartId>) {
+        self.next_install.part = part;
     }
 
     /// Say whether the score handed over next is a snippet previewed under
