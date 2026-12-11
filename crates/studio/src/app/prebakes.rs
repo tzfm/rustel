@@ -65,6 +65,9 @@ impl App {
     /// Copy the active score to the clipboard with only the prebake statements
     /// it directly or transitively uses inlined after any leading metadata header.
     pub(super) fn copy_score_with_prebakes(&mut self) {
+        if self.refuse_local_only(LocalOnly::Prebakes) {
+            return;
+        }
         if self.current_prebake().is_some() {
             return;
         }
@@ -282,6 +285,9 @@ impl App {
     /// Show a prebake in the focused pane, from the settings sheet, the
     /// Options menu, or a learnt chord.
     pub(super) fn open_prebake(&mut self, scope: PrebakeScope) {
+        if self.refuse_local_only(LocalOnly::Prebakes) {
+            return;
+        }
         // The theme editor keeps an unsaved draft. Say so instead of
         // closing it and putting the theme back.
         if self.theme_editor.is_some() {

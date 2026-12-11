@@ -332,7 +332,7 @@ impl RecordingChip {
 /// Live shared-session metadata shown on a scene chip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollabChip {
-    /// Everyone in the room, this person included.
+    /// Everyone in the scene's pane, this person included.
     pub people: usize,
     pub connected: bool,
 }

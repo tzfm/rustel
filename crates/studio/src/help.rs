@@ -177,8 +177,8 @@ impl HelpContext {
                  the score again when the text changes, and only while it is open."
             }
             Self::Collab => {
-                "Details of the active shared session in the Collab panel: platform, status, \
-                 join link, dialect, quick actions, everyone in the session, and a live activity feed."
+                "The shared session in the Collab panel: server, status, join link, subset, \
+                 quick actions, everyone in the session with their pane, and a live activity feed."
             }
         }
     }
@@ -270,10 +270,10 @@ impl HelpContext {
             Self::Collab => [
                 (
                     "↑/↓ · Enter",
-                    "choose / run Copy link, Open in browser, or Leave",
+                    "choose / run Copy link, Copy session name, or Leave",
                 ),
                 ("PgUp/PgDn · wheel", "scroll the activity feed"),
-                ("Esc · click ×", "hide the session panel"),
+                ("Esc · click ×", "hide the collab panel"),
             ],
             Self::Set => [
                 (

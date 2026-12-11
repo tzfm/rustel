@@ -202,7 +202,7 @@ impl App {
         }
         self.last_edit_at = Instant::now();
         self.lint_pending = true;
-        if !self.collab_sessions.contains_key(&scene_id) {
+        if self.scene_capabilities(scene_id).allow_auto_evaluate {
             self.auto_evaluate_due = true;
         }
         self.readiness_due = Some((scene_id, self.last_edit_at + READINESS_SETTLE));
@@ -256,6 +256,10 @@ impl App {
                     write_scene: true,
                     source_kind: "update",
                 };
+                if self.in_collab_view() {
+                    self.evaluate_pane(update);
+                    return Ok(());
+                }
                 match self.prepare_prebakes_for_score(update) {
                     PrebakePreparation::Ready(update) => {
                         self.finish_score_update(update, false);

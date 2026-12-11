@@ -509,11 +509,14 @@ impl App {
     /// Delete on a line asks: the panel names what would go, and Enter
     /// lets it, Esc keeps it. The tape being written cannot go.
     fn ask_delete_set_line(&mut self) {
-        let Some((name, _, recording)) = self.set_line_target() else {
+        let Some((name, path, recording)) = self.set_line_target() else {
             return;
         };
         if recording {
             self.refuse_live_tape_delete();
+            return;
+        }
+        if self.delete_pane_line(&path, false) {
             return;
         }
         if let Some(panel) = self.set_panel.as_mut() {
@@ -553,6 +556,9 @@ impl App {
         let line = self.set_panel.as_ref().and_then(SetPanel::selected_line);
         if recording {
             self.refuse_live_tape_delete();
+            return;
+        }
+        if self.delete_pane_line(&path, true) {
             return;
         }
         // Resolved before the delete, which takes the tab off the strip.
@@ -798,6 +804,9 @@ impl App {
     /// folder, with a starter scene, taken up at once. Studio asks only
     /// when a score of the open set could not be saved.
     pub(super) fn new_set(&mut self) {
+        if self.refuse_local_only(LocalOnly::SwitchSet) {
+            return;
+        }
         // Checked first, so a refused switch does not leave a new folder.
         if let Some(name) = self.score_not_on_disk() {
             self.ask_to_leave(name, SetSwitch::New);
@@ -841,6 +850,16 @@ impl App {
     /// Open a set or source picker, retaining the initiating focus even
     /// when a bank chooser leads into another naming prompt.
     pub(super) fn open_set_prompt(&mut self, prompt: SetPrompt) {
+        let local_only = match prompt {
+            SetPrompt::OpenSet | SetPrompt::OpenRecent => Some(LocalOnly::SwitchSet),
+            SetPrompt::ImportStrudel | SetPrompt::ImportMidi | SetPrompt::AddSampleSource => {
+                Some(LocalOnly::ImportFiles)
+            }
+            _ => None,
+        };
+        if local_only.is_some_and(|action| self.refuse_local_only(action)) {
+            return;
+        }
         // A prompt is the panel's next question, and it takes the
         // keyboard: the search box stands down, and its vim modes with
         // it, so a letter the prompt is waiting for cannot land in the
@@ -1158,20 +1177,10 @@ impl App {
                 picker
             }
             SetPrompt::ConfirmLeaveCollab => {
-                let note = self
-                    .collab_sessions
-                    .get(&self.scenes.current().id)
-                    .map(|shared| {
-                        format!(
-                            "disconnect from {} ({}) · others keep playing",
-                            shared.server,
-                            shared.session.room()
-                        )
-                    })
-                    .unwrap_or_else(|| "disconnect from this shared session?".into());
+                let note = self.collab_leave_note();
                 let candidates = vec![Candidate {
                     label: "Leave session".into(),
-                    detail: "disconnect this scene".into(),
+                    detail: "the set stays, as yours".into(),
                     path: PathBuf::from("leave"),
                 }];
                 FilePicker::confirm("leave shared session?", note, "confirms", candidates)
@@ -1572,7 +1581,7 @@ impl App {
                     let confirmed = path == std::path::Path::new("leave");
                     self.close_set_prompt();
                     if confirmed {
-                        self.leave_current_collab_session();
+                        self.leave_collab_session();
                     } else {
                         self.status = "stayed in the shared session".into();
                     }
@@ -1827,6 +1836,9 @@ impl App {
     /// Keyed by name, so the names come back on an import, and an open
     /// score goes out as it stands, unsaved edits included.
     pub(super) fn export_patterns(&mut self) {
+        if self.refuse_local_only(LocalOnly::Export) {
+            return;
+        }
         let set = &self.scenes;
         let mut patterns = serde_json::Map::new();
         for file in set.folder_files() {
@@ -2076,6 +2088,11 @@ impl App {
 
     /// Put the current set down as it is and take up `set`.
     fn take_up_set(&mut self, mut set: SceneSet, verb: &str) {
+        // A shared session's panes are scenes of its set: the set going
+        // down leaves the session.
+        if self.in_collab_view() {
+            self.leave_collab_session();
+        }
         // A limiter mode still settling was chosen on this set, so it lands
         // here before the set is put down rather than on the one after.
         self.settle_limiter_mode();
@@ -2605,7 +2622,7 @@ pub(super) enum SetPrompt {
     /// open: the same landing a dropped `.mid` file gets.
     ImportMidi,
     RenameSet,
-    /// A session name or link to join as a live collaborative tab.
+    /// A session name or link to join.
     JoinCollab,
     /// The name to join that room as: the last one is offered.
     CollabName,
@@ -2631,7 +2648,7 @@ pub(super) enum SetPrompt {
     ConfirmResetCollabServers,
     /// Pick which configured server to Create or Join a shared session on.
     PickCollabServer(super::collab::CollabPickIntent),
-    /// Confirm before leaving the active scene's shared session.
+    /// Confirm before leaving the shared session.
     ConfirmLeaveCollab,
     /// The folder `samples('local:')` reads, for the permissions page.
     LocalSampleFolder,

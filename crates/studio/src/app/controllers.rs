@@ -47,6 +47,9 @@ pub(super) struct StickRun {
 
 impl App {
     pub(super) fn begin_learn(&mut self) {
+        if self.refuse_local_only(LocalOnly::LearnPad) {
+            return;
+        }
         if self.scenes.current().is_replay() {
             self.status = "a replay has no pad - pads launch scenes".into();
             self.dirty_frame = true;

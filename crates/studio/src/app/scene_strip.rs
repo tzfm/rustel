@@ -186,6 +186,14 @@ impl App {
     }
 
     pub(super) fn new_scene(&mut self, duplicate: bool) {
+        // A shared session's set has a scene for each pane, so a new
+        // scene there is a new pane, for everyone.
+        if !duplicate && self.in_collab_view() {
+            return self.new_pane();
+        }
+        if duplicate && self.refuse_local_only(LocalOnly::DuplicateScene) {
+            return;
+        }
         // A new scene is the set's; a tape gives the studio back first.
         if self.replay_view.is_some() && !duplicate {
             self.close_replay();
@@ -257,6 +265,9 @@ impl App {
     }
 
     pub(super) fn begin_rename(&mut self) {
+        if self.refuse_local_only(LocalOnly::RenameScene) {
+            return;
+        }
         if self.scenes.current().is_replay() {
             self.status = "a replay is named by its tape".into();
             self.dirty_frame = true;
@@ -320,7 +331,13 @@ impl App {
     /// worker leaves the name to the next update. A score with no `@title`,
     /// or one that already names its file, is left alone without a word.
     pub(super) fn sync_name_from_metadata(&mut self) {
-        if !self.ui_settings.sync_name_from_metadata {
+        // A pane keeps the name the session gives it.
+        if !self.ui_settings.sync_name_from_metadata
+            || self
+                .current_scene_capabilities()
+                .allows(LocalOnly::RenameScene)
+                .is_err()
+        {
             return;
         }
         let scene = self.scenes.current();
@@ -503,9 +520,7 @@ impl App {
     /// Close a score's tab, the current one or another. `keep` is the set
     /// panel row to select afterwards; `None` selects the current scene's.
     fn close_score(&mut self, id: SceneId, keep: Option<PathBuf>) {
-        // Closing a scene in a room leaves the room, which the others see:
-        // the first close asks, the second goes.
-        if self.closing_leaves_session(id) {
+        if self.refuse_local_only(LocalOnly::CloseScene) {
             return;
         }
         // A dirty scene is written before it closes, and the file stays in
@@ -579,9 +594,7 @@ impl App {
     /// wants to be played - there is no second pad for the rewinding
     /// kind, and no setting that quietly changes what every key does.
     pub(super) fn toggle_scene_rewind(&mut self) {
-        if !self.current_scene_capabilities().allow_eval_restart {
-            self.status = "rewind on play is unavailable in strudel-subset collab sessions".into();
-            self.dirty_frame = true;
+        if self.refuse_local_only(LocalOnly::Rewind) {
             return;
         }
         if self.scenes.current().is_replay() {
@@ -609,6 +622,9 @@ impl App {
     /// Write the scene on screen in `language`: its file takes that
     /// language's extension, so the file stays the one place that says it.
     pub(super) fn set_scene_language(&mut self, language: Language) {
+        if self.refuse_local_only(LocalOnly::SceneLanguage) {
+            return;
+        }
         self.set_language_of(self.scenes.current().id, language);
     }
 
@@ -696,7 +712,11 @@ impl App {
                 pane: self.panes.iter().position(|shown| shown.scene == scene.id),
                 playing: playing_scene == Some(scene.id),
                 dirty: scene.dirty,
-                rewind: scene.rewind && self.scene_capabilities(scene.id).allow_eval_restart,
+                rewind: scene.rewind
+                    && self
+                        .scene_capabilities(scene.id)
+                        .allows(LocalOnly::Rewind)
+                        .is_ok(),
                 collab: self.collab_chip_for(scene.id),
                 web_compat: self.scene_is_web_strudel_compat(scene),
                 pad: scene.pad.map(Pad::label),

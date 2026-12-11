@@ -80,6 +80,7 @@ use crossterm::event::{
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::collab::LocalOnly;
 use super::crash;
 use super::devices::{
     DeviceKind, DevicePanel, DevicePanelView, DeviceScanner, MidiDirection, MidiPanelRow,
@@ -1009,19 +1010,14 @@ struct App {
     /// The newest finding per scene, in the coordinates of the revision
     /// it was checked at.
     lint: HashMap<SceneId, LintResult>,
-    /// Active shared collaborative sessions, keyed by scene ID.
-    collab_sessions: HashMap<SceneId, collab::SharedScene>,
+    /// The shared session this Studio is in, with the set of its panes.
+    collab: Option<collab::CollabView>,
     /// Server chosen for an in-progress Create / Join flow.
     pending_collab_server: Option<super::prefs::CollabServerPref>,
     /// Draft server being assembled in the Settings > Collab add wizard.
     pending_collab_draft: Option<collab::PendingCollabServerDraft>,
     /// A room waiting for the name to join it as.
     pending_session: Option<collab::PendingSession>,
-    /// A scene whose close was asked once: closing it leaves its room, so
-    /// the next close confirms and anything else calls it off.
-    leave_armed: Option<SceneId>,
-    /// While one keypress is handled, the scene that press confirms leaving.
-    leave_answer: Option<SceneId>,
     /// The header's dialect word for one text revision: the check parses
     /// the score, and the header is drawn every frame.
     dialect: std::cell::Cell<Option<(SceneId, Revision, bool)>>,
@@ -1899,12 +1895,10 @@ impl App {
             plugin_memory: Vec::new(),
             linter: Linter::spawn().map_err(RuntimeError::Io)?,
             lint: HashMap::new(),
-            collab_sessions: HashMap::new(),
+            collab: None,
             pending_collab_server: None,
             pending_collab_draft: None,
             pending_session: None,
-            leave_armed: None,
-            leave_answer: None,
             dialect: std::cell::Cell::new(None),
             // Check what was opened before anything is typed.
             lint_pending: true,
@@ -2534,7 +2528,6 @@ impl App {
     }
 
     fn forget_scene(&mut self, id: SceneId) {
-        self.detach_collab_scene(id);
         self.scene_visits.retain(|visited| *visited != id);
         self.lint.remove(&id);
         self.live_sliders.remove(&id);

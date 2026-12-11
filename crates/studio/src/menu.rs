@@ -106,7 +106,7 @@ pub enum MenuAction {
     HostCollab,
     /// Prompt for a room name or link and join a shared session.
     JoinCollab,
-    /// Leave the active scene's shared session.
+    /// Leave the shared session; its set stays as yours.
     LeaveCollab,
     Stop,
     Record,
@@ -1319,11 +1319,12 @@ pub struct MenuContext<'a> {
     pub can_smart_action: bool,
     /// The scene on screen is played from its own cycle zero.
     pub scene_rewinds: bool,
-    /// Whether the active scene allows rewinding / restarting from cycle 0.
-    pub allow_eval_restart: bool,
+    /// What the scene on screen may do: a shared session's set greys
+    /// what [`crate::collab::LocalOnly`] names.
+    pub scene_caps: crate::collab::SceneCapabilities,
     /// The language the scene on screen is written in.
     pub scene_language: Language,
-    /// The scene on screen is attached to a live shared session.
+    /// A shared session is attached or on its way.
     pub in_collab_session: bool,
     /// At least one collaboration server is configured in Settings.
     pub has_collab_servers: bool,
@@ -1396,6 +1397,11 @@ pub struct MenuContext<'a> {
 }
 
 impl MenuContext<'_> {
+    /// Whether the scene on screen may do `action`.
+    fn allows(&self, action: crate::collab::LocalOnly) -> bool {
+        self.scene_caps.allows(action).is_ok()
+    }
+
     /// Menu accelerators use the same effective binding as dispatch and settings.
     pub fn chord_hint(&self, action: super::keybinds::BindAction) -> String {
         self.keybinds.hint(action)
@@ -1476,17 +1482,21 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
     // directions, so it is one collapsible group rather than two rows that
     // name their subject again: choosing the header opens the group right
     // in this list, and choosing it again folds it away.
+    use crate::collab::LocalOnly;
     let mut file_items = vec![
-        MenuItem::action(MenuAction::NewSet, "New set", 'n', ""),
+        MenuItem::action(MenuAction::NewSet, "New set", 'n', "")
+            .enabled(cx.allows(LocalOnly::SwitchSet)),
         MenuItem::action(MenuAction::NewSession, "New session", 'e', "n in set panel")
-            .enabled(cx.can_record_session),
+            .enabled(cx.can_record_session && cx.allows(LocalOnly::Tapes)),
         MenuItem::action(
             MenuAction::OpenSet,
             "Open set\u{2026}",
             'o',
             hint(BindAction::OpenSet),
-        ),
-        MenuItem::action(MenuAction::OpenRecent, "Open recent\u{2026}", 'r', ""),
+        )
+        .enabled(cx.allows(LocalOnly::SwitchSet)),
+        MenuItem::action(MenuAction::OpenRecent, "Open recent\u{2026}", 'r', "")
+            .enabled(cx.allows(LocalOnly::SwitchSet)),
         MenuItem::new(
             MenuItemKind::Group {
                 id: MenuAction::StrudelPatterns,
@@ -1499,12 +1509,17 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
     ];
     if cx.patterns_menu_open {
         file_items.extend([
-            MenuItem::action(MenuAction::ImportStrudel, "Import\u{2026}", 'i', "").indented(),
-            MenuItem::action(MenuAction::ExportPatterns, "Export\u{2026}", 'x', "").indented(),
+            MenuItem::action(MenuAction::ImportStrudel, "Import\u{2026}", 'i', "")
+                .indented()
+                .enabled(cx.allows(LocalOnly::ImportFiles)),
+            MenuItem::action(MenuAction::ExportPatterns, "Export\u{2026}", 'x', "")
+                .indented()
+                .enabled(cx.allows(LocalOnly::Export)),
         ]);
     }
     file_items.extend([
-        MenuItem::action(MenuAction::ImportMidi, "Import MIDI\u{2026}", 'm', ""),
+        MenuItem::action(MenuAction::ImportMidi, "Import MIDI\u{2026}", 'm', "")
+            .enabled(cx.allows(LocalOnly::ImportFiles)),
         MenuItem::action(MenuAction::RenameSet, "Rename set\u{2026}", 'a', "")
             .enabled(!cx.recording),
         MenuItem::separator(),
@@ -1544,14 +1559,14 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 'd',
                 with_alias(BindAction::DuplicateScene),
             )
-            .enabled(cx.can_add_scene && !cx.on_prebake),
+            .enabled(cx.can_add_scene && !cx.on_prebake && cx.allows(LocalOnly::DuplicateScene)),
             MenuItem::action(
                 MenuAction::RenameScene,
                 "Rename scene",
                 'r',
                 hint(BindAction::RenameScene),
             )
-            .enabled(!cx.on_prebake),
+            .enabled(!cx.on_prebake && cx.allows(LocalOnly::RenameScene)),
             // ^S saves too, but it plays: this one keeps what is sounding.
             MenuItem::action(
                 MenuAction::SaveScene,
@@ -1564,7 +1579,8 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 "Close scene",
                 'c',
                 hint(BindAction::CloseScene),
-            ),
+            )
+            .enabled(cx.allows(LocalOnly::CloseScene)),
             // Closing keeps the file; this is the one that does not. It
             // asks twice, the way Quit does.
             MenuItem::action(MenuAction::DeleteScene, "Delete scene", 't', "")
@@ -1581,7 +1597,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 'l',
                 hint(BindAction::LearnPad),
             )
-            .enabled(cx.can_learn_pad && !cx.on_prebake),
+            .enabled(cx.can_learn_pad && !cx.on_prebake && cx.allows(LocalOnly::LearnPad)),
             MenuItem::action(
                 MenuAction::ForgetPad,
                 "Forget pad",
@@ -1597,18 +1613,18 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             MenuItem::new(
                 MenuItemKind::Toggle {
                     id: MenuAction::SceneRewind,
-                    on: cx.scene_rewinds && cx.allow_eval_restart,
+                    on: cx.scene_rewinds && cx.allows(LocalOnly::Rewind),
                 },
                 "Rewind on play",
                 'e',
                 hint(BindAction::SceneRewind),
             )
-            .enabled(!cx.on_prebake && cx.allow_eval_restart),
+            .enabled(!cx.on_prebake && cx.allows(LocalOnly::Rewind)),
             MenuItem::heading(&collab_heading),
             MenuItem::action(MenuAction::HostCollab, "Host…", 'h', "")
-                .enabled(cx.has_collab_servers),
+                .enabled(cx.has_collab_servers && !cx.in_collab_session),
             MenuItem::action(MenuAction::JoinCollab, "Join…", 'i', "")
-                .enabled(cx.has_collab_servers),
+                .enabled(cx.has_collab_servers && !cx.in_collab_session),
             MenuItem::action(MenuAction::LeaveCollab, "Leave", 'v', "")
                 .enabled(cx.in_collab_session),
             MenuItem::heading("Language"),
@@ -1624,7 +1640,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 language_mnemonic(language),
                 "",
             )
-            .enabled(!cx.on_prebake)
+            .enabled(!cx.on_prebake && cx.allows(LocalOnly::SceneLanguage))
         }))
         .collect(),
     );
@@ -1647,7 +1663,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 'b',
                 hint(BindAction::CopyWithPrebakes),
             )
-            .enabled(!cx.on_prebake),
+            .enabled(!cx.on_prebake && cx.allows(LocalOnly::Prebakes)),
             // Never greyed: the only honest emptiness test round-trips the
             // desktop pasteboard, which is far too costly to run while
             // painting a menu, and an empty clipboard already says so in the
@@ -1714,7 +1730,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 'w',
                 hint(BindAction::RewindEvaluate),
             )
-            .enabled(cx.allow_eval_restart),
+            .enabled(cx.allows(LocalOnly::Rewind)),
             MenuItem::action(MenuAction::Stop, "Stop", 's', with_alias(BindAction::Stop)),
             MenuItem::separator(),
             MenuItem::action(
@@ -1736,14 +1752,15 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 },
                 'a',
                 hint(BindAction::RecordSample),
-            ),
+            )
+            .enabled(cx.recording_sample || cx.allows(LocalOnly::RecordSample)),
             MenuItem::action(
                 MenuAction::Export,
                 "Export\u{2026}",
                 'e',
                 hint(BindAction::Export),
             )
-            .enabled(!cx.on_prebake),
+            .enabled(!cx.on_prebake && cx.allows(LocalOnly::Export)),
             // Greyed until there is one: an export or a take, shown in
             // the file manager.
             MenuItem::action(
@@ -2004,13 +2021,15 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 "Global prebake",
                 'g',
                 hint(BindAction::OpenGlobalPrebake),
-            ),
+            )
+            .enabled(cx.allows(LocalOnly::Prebakes)),
             MenuItem::action(
                 MenuAction::LocalPrebake,
                 "Local prebake",
                 'l',
                 hint(BindAction::OpenLocalPrebake),
-            ),
+            )
+            .enabled(cx.allows(LocalOnly::Prebakes)),
             MenuItem::action(
                 MenuAction::Devices,
                 "Devices\u{2026}",
@@ -2071,7 +2090,7 @@ mod tests {
             has_selection: true,
             can_smart_action: true,
             scene_rewinds: false,
-            allow_eval_restart: true,
+            scene_caps: crate::collab::SceneCapabilities::FULL,
             scene_language: Language::Strudel,
             in_collab_session: false,
             has_collab_servers: true,

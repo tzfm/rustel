@@ -89,6 +89,9 @@ impl App {
     }
 
     pub(super) fn new_session_at(&mut self, seconds: i64) {
+        if self.refuse_local_only(LocalOnly::Tapes) {
+            return;
+        }
         if self.options.recording.is_none() {
             self.status = "session recording is disabled for this run".into();
             self.dirty_frame = true;

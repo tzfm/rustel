@@ -381,9 +381,7 @@ impl App {
     /// options last for this dispatch only: a dispatch that queues no
     /// evaluation leaves none of them for a later one.
     pub(super) fn evaluate_with(&mut self, request: LaunchRequest) -> Result<(), RuntimeError> {
-        if request.rewind && !self.current_scene_capabilities().allow_eval_restart {
-            self.status = "rewind update is unavailable in strudel-subset collab sessions".into();
-            self.dirty_frame = true;
+        if request.rewind && self.refuse_local_only(LocalOnly::Rewind) {
             return Ok(());
         }
         self.next_evaluation = request;
@@ -569,10 +567,16 @@ impl App {
         // rollback anyway.
         // A score whose `@lang` names another language is read in that one,
         // and its file takes the language only once the text is clean in it:
-        // the evaluation that follows reads the language off the file.
-        let declared = (update.write_scene && !update.is_replay)
-            .then(|| self.declared_language(update.scene, &update.source))
-            .flatten();
+        // the evaluation that follows reads the language off the file. A
+        // pane plays the language the session gives it, whatever it says.
+        let declared = (update.write_scene
+            && !update.is_replay
+            && self
+                .scene_capabilities(update.scene)
+                .allows(LocalOnly::SceneLanguage)
+                .is_ok())
+        .then(|| self.declared_language(update.scene, &update.source))
+        .flatten();
         let language = declared.unwrap_or_else(|| {
             self.scenes
                 .get(update.scene)
@@ -657,7 +661,7 @@ impl App {
             // mean "stop first to restart it" - the thing a rewind update
             // exists to save you from.
             let caps = self.scene_capabilities(scene);
-            let rewinding = caps.allow_eval_restart
+            let rewinding = caps.allows(LocalOnly::Rewind).is_ok()
                 && (update.request.rewind
                     || self
                         .scenes
@@ -872,7 +876,10 @@ impl App {
         // joins wherever the clock happened to stand. One pad mapped to
         // one scene therefore does the right thing without a second pad
         // for the rewinding kind.
-        let allow_restart = self.scene_capabilities(scene).allow_eval_restart;
+        let allow_restart = self
+            .scene_capabilities(scene)
+            .allows(LocalOnly::Rewind)
+            .is_ok();
         let flagged = allow_restart
             && self
                 .scenes

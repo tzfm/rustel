@@ -532,9 +532,9 @@ impl App {
                 }
             }
             PanelKind::Collab => {
-                if self.hide_current_collab_panel() {
+                if self.hide_collab_panel() {
                     self.invalidate_maps();
-                    self.status = "session panel hidden · Scene > Session panel reopens it".into();
+                    self.status = "collab panel hidden · View > Collab panel reopens it".into();
                 }
             }
         }

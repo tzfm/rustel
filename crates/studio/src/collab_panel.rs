@@ -2,8 +2,8 @@
 //! join link, dialect subset, quick actions, participant list, and a live
 //! chat-like presence and activity feed.
 //!
-//! Opens automatically when a scene enters a shared session and is only
-//! visible while the active scene is in one.
+//! Opens when a shared session is attached, and shows each person with the
+//! pane their caret is in.
 
 use std::collections::VecDeque;
 
@@ -53,6 +53,8 @@ pub struct CollabPerson {
     pub name: String,
     pub colour: Color,
     pub you: bool,
+    /// The pane their caret is in, when Studio can place it.
+    pub pane: Option<String>,
 }
 
 /// One event line in the chat-like presence and activity feed.
@@ -425,8 +427,13 @@ impl Widget for CollabPanelView<'_> {
                 }
                 buffer.set_stringn(body.x, y, "●", 1, Style::default().fg(person.colour));
                 let suffix = if person.you { " (you)" } else { "" };
+                let pane = person
+                    .pane
+                    .as_deref()
+                    .map(|pane| format!(" · pane {pane}"))
+                    .unwrap_or_default();
                 let text = super::view::ellipsize(
-                    &format!(" {}{suffix}", person.name),
+                    &format!(" {}{suffix}{pane}", person.name),
                     body.width.saturating_sub(1),
                 );
                 let style = if person.you {
@@ -729,11 +736,13 @@ mod tests {
                     name: "sam".into(),
                     colour: Color::Rgb(0x30, 0xbc, 0xed),
                     you: true,
+                    pane: Some("1".into()),
                 },
                 CollabPerson {
                     name: "alice".into(),
                     colour: Color::Rgb(0xee, 0x63, 0x52),
                     you: false,
+                    pane: None,
                 },
             ],
             activity,

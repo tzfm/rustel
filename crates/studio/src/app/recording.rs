@@ -206,6 +206,10 @@ impl App {
     /// A take and a sample are one recorder to the player: while one runs
     /// the other is refused, and the footer says which to finish.
     pub(super) fn toggle_sample(&mut self) {
+        // A sample already recording still finishes.
+        if self.sample_take.is_none() && self.refuse_local_only(LocalOnly::RecordSample) {
+            return;
+        }
         if self.pending_sample.is_some() {
             self.status = "engine busy - press again".into();
             self.dirty_frame = true;

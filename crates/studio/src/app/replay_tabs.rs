@@ -26,6 +26,9 @@ impl App {
     /// Open a tape as a replay tab at the end of the strip, on its first
     /// block; one already open is selected.
     pub(super) fn open_replay_tab(&mut self, path: &std::path::Path) {
+        if self.refuse_local_only(LocalOnly::Tapes) {
+            return;
+        }
         if let Some(index) = self.scenes.replay_index(path) {
             self.select_scene(index);
             self.settle_focus();
