@@ -16,6 +16,7 @@ pub(super) const SHAPE_POINTER: &str = "pointer";
 pub(super) const SHAPE_TEXT: &str = "text";
 pub(super) const SHAPE_GRABBING: &str = "grabbing";
 const SHAPE_EW_RESIZE: &str = "ew-resize";
+const SHAPE_NS_RESIZE: &str = "ns-resize";
 
 /// The name a terminal wants for a pointer shape. The protocol is kitty's
 /// (OSC 22) and its names are CSS's, which Ghostty shares; iTerm2
@@ -30,10 +31,21 @@ pub(super) fn pointer_shape_name(terminal: &str, shape: &'static str) -> &'stati
             SHAPE_TEXT => "xterm",
             SHAPE_GRABBING => "fleur",
             SHAPE_EW_RESIZE => "sb_h_double_arrow",
+            SHAPE_NS_RESIZE => "sb_v_double_arrow",
             _ => "arrow",
         }
     } else {
         shape
+    }
+}
+
+impl PaneBorder {
+    /// The double arrow along the way the border moves.
+    pub(super) fn shape(self) -> &'static str {
+        match self {
+            PaneBorder::Column { .. } => SHAPE_EW_RESIZE,
+            PaneBorder::Row { .. } => SHAPE_NS_RESIZE,
+        }
     }
 }
 
@@ -58,6 +70,7 @@ impl App {
             | Pointer::Knobs { .. }
             | Pointer::TimelineBar { .. } => Some(SHAPE_GRABBING),
             Pointer::BlockStart { .. } => Some(SHAPE_EW_RESIZE),
+            Pointer::PaneBorder(border) => Some(border.shape()),
             Pointer::Editor
             | Pointer::ThemeCode
             | Pointer::Log
@@ -376,6 +389,9 @@ impl App {
         }
         if self.timeline_bar_at(x, y).is_some() || self.timeline_block_at(x, y).is_some() {
             return POINTER;
+        }
+        if let Some(border) = self.pane_border_at(x, y) {
+            return border.shape();
         }
         if let Some(index) = self.pane_at(x, y) {
             let pane = &self.regions.panes[index];

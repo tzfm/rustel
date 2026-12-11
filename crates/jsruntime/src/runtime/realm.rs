@@ -64,6 +64,11 @@ impl Realm {
             stack.as_object().set_prototype(None)?;
             let score_candidate = rquickjs::Array::new(ctx.clone())?;
             score_candidate.as_object().set_prototype(None)?;
+            let parts = rquickjs::Array::new(ctx.clone())?;
+            parts.as_object().set_prototype(None)?;
+            parts.set(0, rquickjs::Value::new_null(ctx.clone()))?;
+            let part_candidate = rquickjs::Array::new(ctx.clone())?;
+            part_candidate.as_object().set_prototype(None)?;
             let repl_tempo_surface = rquickjs::Array::new(ctx.clone())?;
             repl_tempo_surface.as_object().set_prototype(None)?;
             let slider_sets = rquickjs::Array::new(ctx.clone())?;
@@ -87,6 +92,8 @@ impl Realm {
                 active,
                 stack,
                 score_candidate,
+                parts,
+                part_candidate,
                 repl_tempo_surface,
                 slider_sets,
                 voicing_sets,

@@ -74,6 +74,9 @@ pub fn parse_scene_language(name: &str) -> Result<Language, String> {
         })
 }
 
+/// The name of the first scene of a set the studio makes.
+const FIRST_SCENE: &str = "scene 1";
+
 /// Scenes a set may hold. Sixteen is what a pad controller offers a hand.
 pub const MAX_SCENES: usize = 16;
 
@@ -921,7 +924,7 @@ impl SceneSet {
                     format!("cannot create {}: {error}", path.display()),
                 )
             })?;
-            return Self::started(path.to_path_buf(), starter);
+            return Self::started(path.to_path_buf(), FIRST_SCENE, starter);
         }
         if path.is_dir() {
             let mut set = Self::empty(path.to_path_buf());
@@ -999,16 +1002,30 @@ impl SceneSet {
         std::fs::create_dir_all(root)?;
         let directory = free_set_folder(root, day);
         std::fs::create_dir(&directory)?;
-        Self::started(directory, starter.into())
+        Self::started(directory, FIRST_SCENE, starter.into())
+    }
+
+    /// A new set: a folder named `folder` under `root`, or the first free
+    /// variant of it, with its first scene `scene` written into it.
+    pub fn create_named_in<'a>(
+        root: &Path,
+        folder: &str,
+        scene: &str,
+        starter: impl Into<Starter<'a>>,
+    ) -> Result<Self, SceneError> {
+        std::fs::create_dir_all(root)?;
+        let directory = free_set_folder(root, folder);
+        std::fs::create_dir(&directory)?;
+        Self::started(directory, scene, starter.into())
     }
 
     /// A folder the studio just made, with one starter scene written into it.
-    fn started(directory: PathBuf, starter: Starter<'_>) -> Result<Self, SceneError> {
+    fn started(directory: PathBuf, scene: &str, starter: Starter<'_>) -> Result<Self, SceneError> {
         let mut set = Self::empty(directory);
         // Made by the studio, the folder is a set from the start: its
         // project file is written as soon as there is one to write.
         set.has_manifest = true;
-        let file = set.free_path("scene 1", starter.language);
+        let file = set.free_path(scene, starter.language);
         std::fs::write(&file, starter.text)?;
         set.push(file, starter.text, true)?;
         Ok(set)
@@ -1469,6 +1486,29 @@ impl SceneSet {
             .map(|number| format!("scene {number}"))
             .find(|candidate| self.by_name(candidate).is_none() && !self.file_named(candidate))
             .expect("a free numbered scene name");
+        let path = self
+            .directory
+            .join(format!("{name}.{}", language.extension()));
+        self.create_at(source, path)
+    }
+
+    /// A new scene named `name` with `source` in `language`, written to
+    /// disk, placed after the current one and selected.
+    pub fn create_named(
+        &mut self,
+        name: &str,
+        source: &str,
+        language: Language,
+    ) -> Result<SceneId, SceneError> {
+        if self.score_count() >= MAX_SCENES {
+            return Err(SceneError::Full);
+        }
+        if !valid_name(name) {
+            return Err(SceneError::BadName(name.to_owned()));
+        }
+        if self.by_name(name).is_some() || self.file_named(name) {
+            return Err(SceneError::NameTaken(name.to_owned()));
+        }
         let path = self
             .directory
             .join(format!("{name}.{}", language.extension()));

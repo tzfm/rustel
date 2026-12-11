@@ -1,9 +1,9 @@
-//! Dedicated shared-session details panel: platform and connection state,
+//! Dedicated shared-session details panel: protocol and connection state,
 //! join link, dialect subset, quick actions, participant list, and a live
 //! chat-like presence and activity feed.
 //!
-//! Opens automatically when a scene enters a shared session and is only
-//! visible while the active scene is in one.
+//! Opens when a shared session is attached, and shows each person with the
+//! pane their caret is in.
 
 use std::collections::VecDeque;
 
@@ -53,6 +53,8 @@ pub struct CollabPerson {
     pub name: String,
     pub colour: Color,
     pub you: bool,
+    /// The pane their caret is in, when Studio can place it.
+    pub pane: Option<String>,
 }
 
 /// One event line in the chat-like presence and activity feed.
@@ -153,7 +155,7 @@ pub fn parts(area: Rect, data: &CollabPanelData<'_>) -> Option<CollabParts> {
     let bottom = body.bottom();
     let width = usize::from(body.width);
 
-    // 1. Session details: dialect/details, wrapped link (platform + status sit on the title row).
+    // 1. Session details: dialect/details, wrapped link (protocol + status sit on the title row).
     if y < bottom {
         y += 1; // dialect + extra details
     }
@@ -297,7 +299,7 @@ impl Widget for CollabPanelView<'_> {
             buffer.set_stringn(p.rule.x, y, "│", 1, rule_style);
         }
 
-        // Title row: platform + connection status + clickable close control.
+        // Title row: protocol + connection status + clickable close control.
         let (dot_color, status_text) = match self.data.status {
             CollabStatus::Connected => (theme.ok, "connected"),
             CollabStatus::Connecting => (theme.warn, "connecting…"),
@@ -335,7 +337,7 @@ impl Widget for CollabPanelView<'_> {
 
         let mut y = body.y;
 
-        // 1. Dialect subset + extra platform details.
+        // 1. Dialect subset + extra protocol details.
         if y < bottom {
             let mut meta = vec![format!("subset: {}", self.data.dialect.label())];
             for (key, value) in &self.data.details {
@@ -425,8 +427,13 @@ impl Widget for CollabPanelView<'_> {
                 }
                 buffer.set_stringn(body.x, y, "●", 1, Style::default().fg(person.colour));
                 let suffix = if person.you { " (you)" } else { "" };
+                let pane = person
+                    .pane
+                    .as_deref()
+                    .map(|pane| format!(" · pane {pane}"))
+                    .unwrap_or_default();
                 let text = super::view::ellipsize(
-                    &format!(" {}{suffix}", person.name),
+                    &format!(" {}{suffix}{pane}", person.name),
                     body.width.saturating_sub(1),
                 );
                 let style = if person.you {
@@ -729,11 +736,13 @@ mod tests {
                     name: "sam".into(),
                     colour: Color::Rgb(0x30, 0xbc, 0xed),
                     you: true,
+                    pane: Some("1".into()),
                 },
                 CollabPerson {
                     name: "alice".into(),
                     colour: Color::Rgb(0xee, 0x63, 0x52),
                     you: false,
+                    pane: None,
                 },
             ],
             activity,

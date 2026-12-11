@@ -12,6 +12,7 @@ mod installation;
 mod live_numbers;
 mod origin;
 mod output;
+mod parts;
 mod query;
 mod scheduling;
 
@@ -68,6 +69,7 @@ use crate::score_import::ScoreImportAccess;
 use crate::websocket::ScoreWebSocketAccess;
 
 pub use origin::ScoreOrigin;
+pub use parts::PartId;
 pub const DEFAULT_CPS: f64 = 0.5;
 /// The scheduling horizon a fresh session keeps ahead of the clock, in seconds.
 pub const DEFAULT_HORIZON: f64 = 0.5;
@@ -1196,6 +1198,9 @@ pub struct Session {
     /// Whose text the next live reload runs. Consumed by that reload;
     /// cleared if the reload fails or cancels.
     next_origin: ScoreOrigin,
+    /// What the next install does to the parts that play together: see
+    /// [`Self::evaluate_part`]. Set only for the length of one part install.
+    next_part: Option<parts::PartChange>,
     /// Whose text each recent install ran: see [`origin::Origins`].
     origins: origin::Origins,
     /// The cycle of the newest scheduling window, with the transport's stop
@@ -1472,6 +1477,7 @@ impl Session {
             takeover_override: None,
             next_from_zero: false,
             next_origin: ScoreOrigin::Own,
+            next_part: None,
             origins: origin::Origins::default(),
             newest_window: None,
             #[cfg(feature = "device-audio")]

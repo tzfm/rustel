@@ -172,6 +172,8 @@ pub struct ScheduleTraceEvent {
     pub sample: Option<TraceSampleWalk>,
     /// Stable score lane id when opt-in lane tracking is active.
     pub lane: Option<u32>,
+    /// The score part whose text made the onset, when parts play together.
+    pub score_part: Option<u64>,
     /// Sound or sample name (`s` or `sound`), bounded to `MAX_TRACE_TEXT_BYTES`.
     pub sound: Option<String>,
     pub ui_visuals: u64,
@@ -337,6 +339,7 @@ impl ScheduleTraceEvent {
             gain: None,
             sample: None,
             lane: hap.lane_context(),
+            score_part: hap.score_part_context(),
             sound: trace_visual_text(&hap.value, "s")
                 .or_else(|| trace_visual_text(&hap.value, "sound")),
             ui_visuals: hap.ui_visuals_context(),
@@ -2981,6 +2984,7 @@ mod tests {
                 gain: None,
                 sample: None,
                 lane: None,
+                score_part: None,
                 sound: None,
                 ui_visuals: 0,
                 context: vec![(4, 8), (13, 21)],

@@ -328,6 +328,7 @@ mod tests {
                     live_reinstall: false,
                     preview: false,
                     origin: rustel_runtime::ScoreOrigin::Own,
+                    part: None,
                     live_numbers: None,
                 },
             );
@@ -363,6 +364,7 @@ mod tests {
                         live_reinstall: false,
                         preview: false,
                         origin: rustel_runtime::ScoreOrigin::Own,
+                        part: None,
                         live_numbers: None,
                     },
                 );

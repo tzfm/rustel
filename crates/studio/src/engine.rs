@@ -1077,6 +1077,9 @@ struct InstallMark {
     /// Whose text this install runs: see [`rustel_runtime::ScoreOrigin`].
     /// One install takes it; the next starts back at the performer's own.
     origin: rustel_runtime::ScoreOrigin,
+    /// The part of a stack the install replaces, or `None` for a whole
+    /// score: see [`rustel_runtime::PartId`]. One install takes it.
+    part: Option<rustel_runtime::PartId>,
 }
 
 impl InstallMark {
@@ -1086,6 +1089,7 @@ impl InstallMark {
         let mark = *self;
         self.preview = false;
         self.origin = rustel_runtime::ScoreOrigin::Own;
+        self.part = None;
         mark
     }
 }

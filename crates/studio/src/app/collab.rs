@@ -1,10 +1,20 @@
-//! Shared sessions in Studio, the Session Details panel, and
-//! per-server dialect compatibility (`strudel` vs `rustel`).
+//! Shared sessions in Studio: the collab view, the Collab panel, and
+//! per-server subsets (`strudel` vs `rustel`).
 //!
-//! A scene in a session edits the session's shared text. Its text, its
-//! caret and its evaluations go to the others, and theirs come back. The
-//! scene's undo is the session's, so it undoes only this person's edits.
-//! Closing the scene's tab or choosing Leave leaves the session.
+//! Hosting or joining a session makes a set of its own, named after the
+//! server and the day, with one scene for each pane of the session. While
+//! the session is attached, that set is the collab view: each pane's text,
+//! caret and evaluations go to the others and theirs come back, each
+//! pane's undo is the session's, and what a set of your own does with
+//! files and other sets is locked ([`LocalOnly`]). Leaving keeps the set
+//! as an ordinary set of your own.
+//!
+//! ```text
+//! Host / Join --> Joining (the set from before on screen)
+//!                    |  first pane arrives: its set opens
+//!                    v
+//!                  InSet (pane N = scene "pane N") --> Leave: a set of your own
+//! ```
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -13,7 +23,10 @@ use ratatui::style::Color;
 use rustel_transpiler::Language;
 
 use super::*;
-use crate::collab::{ByteEdit, CollabDialect, CollabEvent, CollabStatus, Session};
+use crate::collab::{
+    ByteEdit, CollabDialect, CollabEvent, CollabProtocol, CollabStatus, LocalOnly,
+    SceneCapabilities, Session,
+};
 use crate::collab_panel::{
     ActivityEntry, CollabAction, CollabPanel, CollabPanelData, CollabPerson, MAX_ACTIVITY_ENTRIES,
     action_at, close_at, current_hhmm, link_at, max_activity_scroll,
@@ -32,8 +45,9 @@ pub(super) const FROM_THE_ROOM: &str = "session";
 /// come first. One whose text never arrives does not play.
 const TEXT_WAIT: Duration = Duration::from_secs(1);
 
-/// The shortest time between two evaluations from the session that play
-/// here. One that comes sooner waits, and a newer one takes its place.
+/// The shortest time between two evaluations of one pane from the session
+/// that play here. One that comes sooner waits, and a newer one takes its
+/// place.
 const PLAY_GAP: Duration = Duration::from_millis(250);
 
 /// The largest evaluation from the session that plays here, in bytes. A
@@ -54,74 +68,132 @@ pub(super) enum CollabPickIntent {
     Join,
 }
 
-/// A scene in a shared session.
-pub(super) struct SharedScene {
-    pub(super) session: Box<dyn Session>,
-    /// The name of the server entry it joined through, as the panels show it.
-    pub(super) server: String,
-    /// Which language subset this session enforces (`strudel` vs `rustel`).
-    pub(super) dialect: CollabDialect,
-    /// Per-session Session Details panel state (auto-opened on join).
-    pub(super) panel: Option<CollabPanel>,
-    /// The editor revision the session has, so only new text is sent.
-    pushed: Option<Revision>,
-    /// An evaluation from the session, waiting for its text: who, what, when.
-    heard: Option<(String, String, Instant)>,
-    /// When an evaluation from the session last played here.
-    played: Option<Instant>,
-    /// The caret the session was last told, in editor bytes.
-    caret: Option<(usize, usize)>,
-    /// Whether the session has already reached `Connected` once.
-    was_connected: bool,
-    /// Whether the session is currently in `Reconnecting` (prevents duplicate retry lines).
-    in_reconnecting: bool,
-    /// Last-seen peers by client ID, used to diff join/leave/rename events.
+/// The shared session this Studio is in, with the set that holds its panes.
+pub(super) struct CollabView {
+    session: Box<dyn Session>,
+    protocol: &'static dyn CollabProtocol,
+    /// The server as the panels name it.
+    server: String,
+    stage: Stage,
+    /// The Collab panel, while it is open.
+    panel: Option<CollabPanel>,
+    /// Joins, leaves and evaluations, for the Collab panel. Bounded.
+    activity: VecDeque<ActivityEntry>,
+    /// Last-seen peers by client id, to tell joins, leaves and renames apart.
     known_peers: HashMap<u64, (String, Color)>,
-    /// Bounded chat-like presence and activity feed for the Collab panel.
-    pub(super) activity: VecDeque<ActivityEntry>,
-    /// Last score body evaluated by the room (locally published or received
-    /// from a peer), used to let local resume play without re-broadcasting.
-    pub(super) last_room_source: Option<String>,
+    /// Whether the session has reached `Connected` once.
+    was_connected: bool,
+    /// Whether the session is reconnecting now, so the feed says it once.
+    in_reconnecting: bool,
+    /// The pane a link named, selected once the document has arrived.
+    focus: Option<String>,
+    /// This Studio asked for a pane: the next one to arrive is selected.
+    adding: bool,
+    /// The caret the session was last told: its scene and editor bytes.
+    caret: Option<(SceneId, usize, usize)>,
+    /// The session's panes, in the order the session lists them.
+    panes: Vec<PaneScene>,
 }
 
-impl SharedScene {
-    pub(super) fn new(session: Box<dyn Session>, server: &CollabServerPref) -> Self {
-        let mut known_peers = HashMap::new();
-        for peer in session.peers() {
-            if !peer.name.trim().is_empty() {
-                known_peers.insert(
-                    peer.client,
-                    (
-                        peer.name.clone(),
-                        hex_colour(&peer.colour).unwrap_or(Color::Cyan),
-                    ),
-                );
-            }
-        }
+/// Where a session stands on screen.
+enum Stage {
+    /// The set from before stays on screen until the first pane arrives.
+    /// That pane starts a set named `folder` under the sets folder. A host
+    /// copies the session's link then.
+    Joining { folder: String, hosting: bool },
+    /// The session's set is the one on screen.
+    InSet,
+}
+
+/// One pane of the session and the scene that holds its text.
+struct PaneScene {
+    pane: String,
+    scene: SceneId,
+    /// The protocol's name for what the pane holds.
+    kind: String,
+    /// What Studio plays it in; `None` for a kind Studio does not play.
+    language: Option<Language>,
+    /// The editor revision the session has, so only new text is sent.
+    pushed: Option<Revision>,
+    /// An evaluation from the session, waiting for its text.
+    heard: Option<Heard>,
+    /// When an evaluation from the session last played here.
+    played: Option<Instant>,
+    /// The text last evaluated in the pane, here or by someone else: a
+    /// press of the same text plays it here without sending it again.
+    last_room_source: Option<String>,
+}
+
+/// An evaluation someone sent: who, what, and when it arrived.
+struct Heard {
+    user: String,
+    body: String,
+    at: Instant,
+}
+
+impl CollabView {
+    fn new(
+        session: Box<dyn Session>,
+        protocol: &'static dyn CollabProtocol,
+        server: String,
+        stage: Stage,
+    ) -> Self {
+        let known_peers = session
+            .peers()
+            .iter()
+            .filter(|peer| !peer.name.trim().is_empty())
+            .map(|peer| {
+                let colour = hex_colour(&peer.colour).unwrap_or(Color::Cyan);
+                (peer.client, (peer.name.clone(), colour))
+            })
+            .collect();
         let was_connected = *session.status() == CollabStatus::Connected;
         let in_reconnecting = matches!(session.status(), CollabStatus::Reconnecting(_));
-        Self {
+        let mut view = Self {
             session,
-            server: server.display_name().to_owned(),
-            dialect: server.dialect,
+            protocol,
+            server,
+            stage,
             panel: Some(CollabPanel::default()),
-            pushed: None,
-            heard: None,
-            played: None,
-            caret: None,
+            activity: VecDeque::new(),
+            known_peers,
             was_connected,
             in_reconnecting,
-            known_peers,
-            activity: VecDeque::new(),
-            last_room_source: None,
+            focus: None,
+            adding: false,
+            caret: None,
+            panes: Vec::new(),
+        };
+        if was_connected {
+            let text = format!("connected to {}", view.server);
+            view.note(None, "●", text);
         }
+        view
     }
 
-    pub(super) fn push_activity(&mut self, entry: ActivityEntry) {
+    /// Whether the session's set is the one on screen.
+    fn in_set(&self) -> bool {
+        matches!(self.stage, Stage::InSet)
+    }
+
+    fn pane_of(&self, scene: SceneId) -> Option<&PaneScene> {
+        self.panes.iter().find(|pane| pane.scene == scene)
+    }
+
+    fn index_of(&self, pane: &str) -> Option<usize> {
+        self.panes.iter().position(|entry| entry.pane == pane)
+    }
+
+    fn note(&mut self, colour: Option<Color>, icon: &'static str, text: String) {
         if self.activity.len() >= MAX_ACTIVITY_ENTRIES {
             self.activity.pop_front();
         }
-        self.activity.push_back(entry);
+        self.activity.push_back(ActivityEntry {
+            stamp: current_hhmm(),
+            icon,
+            colour,
+            text,
+        });
     }
 
     fn peer_colour(&self, user: &str) -> Option<Color> {
@@ -142,10 +214,9 @@ impl SharedScene {
             })
     }
 
-    /// Diff current `session.peers()` against `known_peers` and log every
-    /// join, leave, and rename in deterministic client-ID order.
+    /// Diff the session's peers against `known_peers` and log every join,
+    /// leave, and rename in client order.
     fn sync_peer_activity(&mut self) {
-        let stamp = current_hhmm();
         let current_peers: Vec<(u64, String, Color)> = self
             .session
             .peers()
@@ -160,8 +231,6 @@ impl SharedScene {
             })
             .collect();
         let current_ids: HashSet<u64> = current_peers.iter().map(|(id, _, _)| *id).collect();
-
-        // Detect leaves in deterministic client order.
         let mut left: Vec<(u64, String, Color)> = self
             .known_peers
             .iter()
@@ -171,44 +240,38 @@ impl SharedScene {
         left.sort_by_key(|(client, _, _)| *client);
         for (client, name, colour) in left {
             self.known_peers.remove(&client);
-            self.push_activity(ActivityEntry {
-                stamp: stamp.clone(),
-                icon: "○",
-                colour: Some(colour),
-                text: format!("{name} left"),
-            });
+            self.note(Some(colour), "○", format!("{name} left"));
         }
-
-        // Detect joins and renames in deterministic client order.
         let mut sorted = current_peers;
         sorted.sort_by_key(|(client, _, _)| *client);
         for (client, name, colour) in sorted {
-            match self.known_peers.get(&client) {
-                None => {
-                    self.known_peers.insert(client, (name.clone(), colour));
-                    self.push_activity(ActivityEntry {
-                        stamp: stamp.clone(),
-                        icon: "●",
-                        colour: Some(colour),
-                        text: format!("{name} joined"),
-                    });
+            match self.known_peers.insert(client, (name.clone(), colour)) {
+                None => self.note(Some(colour), "●", format!("{name} joined")),
+                Some((old_name, _)) if old_name != name => {
+                    self.note(Some(colour), "·", format!("{old_name} is now {name}"));
                 }
-                Some((old_name, _)) if old_name != &name => {
-                    let old_name = old_name.clone();
-                    self.known_peers.insert(client, (name.clone(), colour));
-                    self.push_activity(ActivityEntry {
-                        stamp: stamp.clone(),
-                        icon: "·",
-                        colour: Some(colour),
-                        text: format!("{old_name} is now {name}"),
-                    });
-                }
-                Some(_) => {
-                    self.known_peers.insert(client, (name, colour));
-                }
+                Some(_) => {}
             }
         }
     }
+}
+
+/// The folder a session's set is made in: the server's name and the day,
+/// as `flok-collab-2026-12-10`.
+fn collab_set_folder(server: &str, day: &str) -> String {
+    let slug: String = server
+        .trim()
+        .chars()
+        .filter_map(|character| match character {
+            'a'..='z' | '0'..='9' | '-' => Some(character),
+            'A'..='Z' => Some(character.to_ascii_lowercase()),
+            ' ' => Some('-'),
+            _ => None,
+        })
+        .collect();
+    let slug = slug.trim_matches('-');
+    let slug = if slug.is_empty() { "shared" } else { slug };
+    format!("{slug}-collab-{day}")
 }
 
 /// What the name prompt joins once a name is confirmed.
@@ -231,7 +294,7 @@ pub(super) enum PendingSession {
 /// In-progress Settings > Collab add-server wizard state.
 #[derive(Clone, Debug)]
 pub(super) struct PendingCollabServerDraft {
-    pub platform: String,
+    pub protocol: String,
     pub name: Option<String>,
     pub server: Option<String>,
 }
@@ -296,7 +359,7 @@ impl App {
             .into_iter()
             .map(|entry| crate::settings::CollabServerRow {
                 name: entry.display_name().to_owned(),
-                platform: crate::collab::platform(&entry.platform).name().to_owned(),
+                protocol: crate::collab::protocol(&entry.protocol).name().to_owned(),
                 server: entry.server,
                 dialect: entry.dialect,
             })
@@ -338,28 +401,28 @@ impl App {
     }
 
     /// Begin adding a server entry from Settings > Collab.
-    /// Auto-selects the sole platform when only one is built in; opens a
-    /// platform picker when multiple platforms exist.
+    /// Auto-selects the sole protocol when only one is built in; opens a
+    /// protocol picker when multiple protocols exist.
     pub(super) fn start_add_collab_server(&mut self) {
-        let platforms = crate::collab::PLATFORMS;
-        if platforms.len() <= 1 {
-            let platform = platforms[0];
+        let protocols = crate::collab::PROTOCOLS;
+        if protocols.len() <= 1 {
+            let protocol = protocols[0];
             self.pending_collab_draft = Some(PendingCollabServerDraft {
-                platform: platform.id().to_owned(),
+                protocol: protocol.id().to_owned(),
                 name: None,
                 server: None,
             });
             self.open_set_prompt(SetPrompt::AddCollabServerName);
         } else {
-            self.open_set_prompt(SetPrompt::PickCollabPlatform);
+            self.open_set_prompt(SetPrompt::PickCollabProtocol);
         }
     }
 
-    /// Continue adding a server after choosing a platform from `PickCollabPlatform`.
-    pub(super) fn choose_collab_platform_for_add(&mut self, platform_id: &str) {
-        let platform = crate::collab::platform(platform_id);
+    /// Continue adding a server after choosing a protocol from `PickCollabProtocol`.
+    pub(super) fn choose_collab_protocol_for_add(&mut self, protocol_id: &str) {
+        let protocol = crate::collab::protocol(protocol_id);
         self.pending_collab_draft = Some(PendingCollabServerDraft {
-            platform: platform.id().to_owned(),
+            protocol: protocol.id().to_owned(),
             name: None,
             server: None,
         });
@@ -375,7 +438,7 @@ impl App {
         let draft = self
             .pending_collab_draft
             .get_or_insert_with(|| PendingCollabServerDraft {
-                platform: crate::collab::PLATFORMS[0].id().to_owned(),
+                protocol: crate::collab::PROTOCOLS[0].id().to_owned(),
                 name: None,
                 server: None,
             });
@@ -387,21 +450,21 @@ impl App {
     /// Step 3 of add wizard: validate the URL and move to the subset picker.
     pub(super) fn submit_add_collab_server_url(&mut self, raw: &str) -> Result<(), String> {
         let server = validate_collab_server_url(raw)?;
-        let platform_id = self
+        let protocol_id = self
             .pending_collab_draft
             .as_ref()
-            .map(|draft| draft.platform.as_str())
-            .unwrap_or_else(|| crate::collab::PLATFORMS[0].id());
+            .map(|draft| draft.protocol.as_str())
+            .unwrap_or_else(|| crate::collab::PROTOCOLS[0].id());
         if self
             .prefs
-            .collab_server_url_taken(platform_id, &server, None)
+            .collab_server_url_taken(protocol_id, &server, None)
         {
             return Err("a server with this URL already exists".into());
         }
         let draft = self
             .pending_collab_draft
             .get_or_insert_with(|| PendingCollabServerDraft {
-                platform: crate::collab::PLATFORMS[0].id().to_owned(),
+                protocol: crate::collab::PROTOCOLS[0].id().to_owned(),
                 name: None,
                 server: None,
             });
@@ -418,39 +481,39 @@ impl App {
         let Some(draft) = self.pending_collab_draft.take() else {
             return Err("no pending server to add".into());
         };
-        let platform = crate::collab::platform(&draft.platform);
+        let protocol = crate::collab::protocol(&draft.protocol);
         let name = draft
             .name
             .unwrap_or_else(|| DEFAULT_COLLAB_SERVER_NAME.to_owned());
         let server = draft
             .server
             .unwrap_or_else(|| DEFAULT_COLLAB_SERVER_URL.to_owned());
-        self.add_collab_server_entry(&name, platform.id(), &server, dialect)
+        self.add_collab_server_entry(&name, protocol.id(), &server, dialect)
     }
 
     /// Validate and append a new collaboration server entry.
     pub(super) fn add_collab_server_entry(
         &mut self,
         raw_name: &str,
-        platform_id: &str,
+        protocol_id: &str,
         raw_url: &str,
         dialect: CollabDialect,
     ) -> Result<(), String> {
         let name = validate_collab_server_name(raw_name)?;
         let server = validate_collab_server_url(raw_url)?;
-        let platform = crate::collab::platform(platform_id);
+        let protocol = crate::collab::protocol(protocol_id);
         if self.prefs.collab_server_name_taken(&name, None) {
             return Err(format!("a server named \"{name}\" already exists"));
         }
         if self
             .prefs
-            .collab_server_url_taken(platform.id(), &server, None)
+            .collab_server_url_taken(protocol.id(), &server, None)
         {
             return Err("a server with this URL already exists".into());
         }
         self.prefs.add_collab_server(CollabServerPref {
             name: name.clone(),
-            platform: platform.id().to_owned(),
+            protocol: protocol.id().to_owned(),
             server: server.clone(),
             dialect,
         });
@@ -485,15 +548,15 @@ impl App {
         raw: &str,
     ) -> Result<(), String> {
         let server = validate_collab_server_url(raw)?;
-        let platform = self
+        let protocol = self
             .prefs
             .collab_servers()
             .get(index)
-            .map(|entry| entry.platform.clone())
-            .unwrap_or_else(|| crate::collab::PLATFORMS[0].id().to_owned());
+            .map(|entry| entry.protocol.clone())
+            .unwrap_or_else(|| crate::collab::PROTOCOLS[0].id().to_owned());
         if self
             .prefs
-            .collab_server_url_taken(&platform, &server, Some(index))
+            .collab_server_url_taken(&protocol, &server, Some(index))
         {
             return Err("a server with this URL already exists".into());
         }
@@ -532,17 +595,38 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// Centralized capability policy for `scene_id`.
-    pub(super) fn scene_capabilities(&self, scene_id: SceneId) -> crate::collab::SceneCapabilities {
-        match self.collab_sessions.get(&scene_id) {
-            Some(shared) => crate::collab::SceneCapabilities::for_room(shared.dialect),
-            None => crate::collab::SceneCapabilities::FULL,
+    /// Capability policy for `scene`: a scene of a shared session's set
+    /// follows the session, read live, and any other scene is your own.
+    pub(super) fn scene_capabilities(&self, scene: SceneId) -> SceneCapabilities {
+        match &self.collab {
+            Some(view) if view.in_set() && self.scenes.get(scene).is_some() => {
+                SceneCapabilities::for_room(view.session.subset())
+            }
+            _ => SceneCapabilities::FULL,
         }
     }
 
     /// Centralized capability policy for the active scene.
-    pub(super) fn current_scene_capabilities(&self) -> crate::collab::SceneCapabilities {
+    pub(super) fn current_scene_capabilities(&self) -> SceneCapabilities {
         self.scene_capabilities(self.scenes.current().id)
+    }
+
+    /// Whether the set on screen is a shared session's.
+    pub(super) fn in_collab_view(&self) -> bool {
+        self.collab.as_ref().is_some_and(CollabView::in_set)
+    }
+
+    /// Refuse `action` with its one line while the set on screen is a
+    /// shared session's. Returns whether it refused.
+    pub(super) fn refuse_local_only(&mut self, action: LocalOnly) -> bool {
+        match self.current_scene_capabilities().allows(action) {
+            Ok(()) => false,
+            Err(reason) => {
+                self.status = reason.into();
+                self.dirty_frame = true;
+                true
+            }
+        }
     }
 
     /// Whether the active scene is enforcing Web-Strudel compatibility.
@@ -561,69 +645,82 @@ impl App {
         self.scene_capabilities(scene).origin
     }
 
-    /// Whether the Session Details panel is visible right now: only outside zen,
-    /// while the active scene is in a shared session and its panel is open.
+    /// The part of the session's stack a scene plays as: each pane Studio
+    /// plays is one part, so its update replaces only its own. `None` for
+    /// a scene outside a session, which plays as a whole score.
+    pub(super) fn part_for(&self, scene: SceneId) -> Option<rustel_runtime::PartId> {
+        let pane = self.collab.as_ref()?.pane_of(scene)?;
+        pane.language?;
+        Some(rustel_runtime::PartId(scene.0))
+    }
+
+    /// Whether a session is attached or on its way, which Leave and the
+    /// Collab panel answer to.
+    pub(super) fn in_collab_session(&self) -> bool {
+        self.collab.is_some()
+    }
+
+    /// Whether the Collab panel is visible right now: outside zen, while a
+    /// session is attached and its panel is open.
     pub(super) fn collab_panel_visible(&self) -> bool {
         !self.ui_settings.zen
             && self
-                .collab_sessions
-                .get(&self.scenes.current().id)
-                .is_some_and(|shared| shared.panel.is_some())
+                .collab
+                .as_ref()
+                .is_some_and(|view| view.panel.is_some())
     }
 
-    /// Hide the active scene's Session Details panel, returning whether it was open.
-    pub(super) fn hide_current_collab_panel(&mut self) -> bool {
-        let id = self.scenes.current().id;
-        self.collab_sessions
-            .get_mut(&id)
-            .is_some_and(|shared| shared.panel.take().is_some())
+    /// Hide the Collab panel, returning whether it was open.
+    pub(super) fn hide_collab_panel(&mut self) -> bool {
+        self.collab
+            .as_mut()
+            .is_some_and(|view| view.panel.take().is_some())
     }
 
-    /// Snapshot of the active scene's shared session for rendering and hit-testing.
+    /// Snapshot of the session for rendering and hit-testing.
     pub(super) fn collab_panel_data(&self) -> Option<CollabPanelData<'_>> {
-        let shared = self.collab_sessions.get(&self.scenes.current().id)?;
-        Some(Self::collab_panel_data_for(shared))
+        let view = self.collab.as_ref()?;
+        Some(self.collab_panel_data_for(view))
     }
 
-    /// Borrow both the active scene's open panel state and its snapshot for rendering.
+    /// Borrow both the open panel state and its snapshot for rendering.
     pub(super) fn collab_panel_view_pair(&self) -> Option<(&CollabPanel, CollabPanelData<'_>)> {
-        let shared = self.collab_sessions.get(&self.scenes.current().id)?;
-        let panel = shared.panel.as_ref()?;
-        Some((panel, Self::collab_panel_data_for(shared)))
+        let view = self.collab.as_ref()?;
+        let panel = view.panel.as_ref()?;
+        Some((panel, self.collab_panel_data_for(view)))
     }
 
-    fn collab_panel_data_for(shared: &SharedScene) -> CollabPanelData<'_> {
-        let session = &shared.session;
+    fn collab_panel_data_for<'a>(&self, view: &'a CollabView) -> CollabPanelData<'a> {
+        let session = &view.session;
         let (my_name, my_colour) = session.me();
         let mut people = vec![CollabPerson {
             name: my_name.to_owned(),
             colour: hex_colour(my_colour).unwrap_or(Color::Cyan),
             you: true,
+            pane: view
+                .pane_of(self.scenes.current().id)
+                .map(|pane| pane.pane.clone()),
         }];
         people.extend(session.peers().iter().map(|peer| CollabPerson {
             name: peer.name.clone(),
             colour: hex_colour(&peer.colour).unwrap_or(Color::Cyan),
             you: false,
+            pane: peer.pane.clone(),
         }));
         CollabPanelData {
-            server: &shared.server,
+            server: &view.server,
             status: session.status(),
             link: session.link(),
-            dialect: shared.dialect,
+            dialect: session.subset(),
             details: session.details(),
             people,
-            activity: &shared.activity,
+            activity: &view.activity,
         }
     }
 
-    /// Toggle the Session Details panel while the active scene is in a shared session.
+    /// Toggle the Collab panel while a session is attached.
     pub(super) fn toggle_collab_panel(&mut self) {
-        let id = self.scenes.current().id;
-        let Some(is_open) = self
-            .collab_sessions
-            .get(&id)
-            .map(|shared| shared.panel.is_some())
-        else {
+        let Some(is_open) = self.collab.as_ref().map(|view| view.panel.is_some()) else {
             self.say_not_in_session();
             return;
         };
@@ -636,13 +733,17 @@ impl App {
             self.dirty_frame = true;
             return;
         }
-        if let Some(shared) = self.collab_sessions.get_mut(&id) {
-            shared.panel = Some(CollabPanel::default());
+        if let Some(view) = self.collab.as_mut() {
+            view.panel = Some(CollabPanel::default());
         }
         self.invalidate_maps();
         self.focus_panel(PanelKind::Collab);
         self.status = "collab panel opened · ↑/↓ action · Enter runs · Esc closes".into();
         self.dirty_frame = true;
+    }
+
+    fn collab_panel_mut(&mut self) -> Option<&mut CollabPanel> {
+        self.collab.as_mut()?.panel.as_mut()
     }
 
     /// Run one quick action from the Collab panel.
@@ -654,7 +755,7 @@ impl App {
         }
     }
 
-    /// Keyboard handler for the focused Session Details panel.
+    /// Keyboard handler for the focused Collab panel.
     pub(super) fn handle_collab_panel_key(&mut self, code: KeyCode) -> bool {
         if !self.collab_panel_visible() || self.regions.collab.is_empty() {
             self.focus = Focus::Editor;
@@ -663,12 +764,7 @@ impl App {
         let max_scroll = self
             .collab_panel_data()
             .map_or(0, |data| max_activity_scroll(self.regions.collab, &data));
-        let id = self.scenes.current().id;
-        let Some(panel) = self
-            .collab_sessions
-            .get_mut(&id)
-            .and_then(|shared| shared.panel.as_mut())
-        else {
+        let Some(panel) = self.collab_panel_mut() else {
             return false;
         };
         match code {
@@ -693,7 +789,7 @@ impl App {
         true
     }
 
-    /// Left-click handler for the docked Session Details panel.
+    /// Left-click handler for the docked Collab panel.
     pub(super) fn press_collab_panel(&mut self, x: u16, y: u16) -> bool {
         let area = self.regions.collab;
         if !self.collab_panel_visible() || !within(area, x, y) {
@@ -719,12 +815,7 @@ impl App {
         if clicked_link {
             self.open_session_page();
         } else if let Some(action) = action {
-            let id = self.scenes.current().id;
-            if let Some(panel) = self
-                .collab_sessions
-                .get_mut(&id)
-                .and_then(|shared| shared.panel.as_mut())
-            {
+            if let Some(panel) = self.collab_panel_mut() {
                 panel.select_action(action);
             }
             self.run_collab_action(action);
@@ -733,7 +824,7 @@ impl App {
         true
     }
 
-    /// Mouse wheel handler over the Session Details panel: scrolls the activity feed.
+    /// Mouse wheel handler over the Collab panel: scrolls the activity feed.
     pub(super) fn wheel_collab_panel(&mut self, x: u16, y: u16, direction: f32) -> bool {
         let area = self.regions.collab;
         if !self.collab_panel_visible() || !within(area, x, y) {
@@ -742,12 +833,7 @@ impl App {
         let max_scroll = self
             .collab_panel_data()
             .map_or(0, |data| max_activity_scroll(area, &data));
-        let id = self.scenes.current().id;
-        let Some(panel) = self
-            .collab_sessions
-            .get_mut(&id)
-            .and_then(|shared| shared.panel.as_mut())
-        else {
+        let Some(panel) = self.collab_panel_mut() else {
             return false;
         };
         // Positive direction is wheel up (older entries).
@@ -778,44 +864,55 @@ impl App {
         rustel
     }
 
-    /// The scene strip's badge for a scene in a session.
+    /// The scene strip's badge for a pane's scene: the people in that pane.
     pub(super) fn collab_chip_for(&self, id: SceneId) -> Option<CollabChip> {
-        let shared = self.collab_sessions.get(&id)?;
+        let view = self.collab.as_ref()?;
+        let pane = view.pane_of(id)?;
+        let here = usize::from(self.scenes.current().id == id);
+        let others = view
+            .session
+            .peers()
+            .iter()
+            .filter(|peer| peer.pane.as_deref() == Some(pane.pane.as_str()))
+            .count();
         Some(CollabChip {
-            people: shared.session.peers().len() + 1,
-            connected: *shared.session.status() == CollabStatus::Connected,
+            people: others + here,
+            connected: *view.session.status() == CollabStatus::Connected,
         })
     }
 
-    /// The header's short tag for the active scene's session. Who is in it
-    /// is the session panel's to list.
+    /// The header's short tag for the session. Who is in it is the Collab
+    /// panel's to list.
     pub(super) fn current_collab_header_label(&self) -> Option<String> {
-        let shared = self.collab_sessions.get(&self.scenes.current().id)?;
-        let platform = &shared.server;
-        Some(match shared.session.status() {
-            CollabStatus::Connecting => format!("{platform} · connecting…"),
+        let view = self.collab.as_ref()?;
+        let label = &view.server;
+        Some(match view.session.status() {
+            CollabStatus::Connecting => format!("{label} · connecting…"),
             CollabStatus::Connected => {
-                let count = shared.session.peers().len() + 1;
+                let count = view.session.peers().len() + 1;
                 let noun = if count == 1 { "person" } else { "people" };
-                format!("{platform} · {count} {noun}")
+                format!("{label} · {count} {noun}")
             }
-            CollabStatus::Reconnecting(_) => format!("{platform} · reconnecting…"),
+            CollabStatus::Reconnecting(_) => format!("{label} · reconnecting…"),
         })
     }
 
-    /// The carets in a scene's session for the editor: this person's own name
-    /// first so a moving peer never pushes the local badge sideways, followed
-    /// by the other participants.
+    /// The carets in a pane's scene for the editor: this person's own name
+    /// first, on the scene with the caret, so a moving peer never pushes
+    /// the local badge sideways, then everyone else in that pane.
     pub(super) fn peer_marks_for(&self, scene: SceneId) -> Vec<PeerMark> {
-        let Some(shared) = self.collab_sessions.get(&scene) else {
+        let Some((view, pane)) = self
+            .collab
+            .as_ref()
+            .and_then(|view| Some((view, view.pane_of(scene)?)))
+        else {
             return Vec::new();
         };
-        let mut marks = Vec::with_capacity(shared.session.peers().len() + 1);
-        if shared.session.is_joined()
-            && let Some(own) = self.scenes.get(scene)
-        {
-            let (name, colour) = shared.session.me();
-            let selection = own.editor.primary_selection();
+        let peers = view.session.peers();
+        let mut marks = Vec::with_capacity(peers.len() + 1);
+        if view.session.is_joined() && self.scenes.current().id == scene {
+            let (name, colour) = view.session.me();
+            let selection = self.scenes.current().editor.primary_selection();
             marks.push(PeerMark {
                 name: name.to_owned(),
                 colour: hex_colour(colour).unwrap_or(Color::Cyan),
@@ -824,25 +921,31 @@ impl App {
                 own: true,
             });
         }
-        marks.extend(shared.session.peers().iter().filter_map(|peer| {
-            let (anchor, head) = peer.caret?;
-            Some(PeerMark {
-                name: peer.name.clone(),
-                colour: hex_colour(&peer.colour).unwrap_or(Color::Cyan),
-                anchor,
-                head,
-                own: false,
-            })
-        }));
+        marks.extend(
+            peers
+                .iter()
+                .filter(|peer| peer.pane.as_deref() == Some(pane.pane.as_str()))
+                .filter_map(|peer| {
+                    let (anchor, head) = peer.caret?;
+                    Some(PeerMark {
+                        name: peer.name.clone(),
+                        colour: hex_colour(&peer.colour).unwrap_or(Color::Cyan),
+                        anchor,
+                        head,
+                        own: false,
+                    })
+                }),
+        );
         marks
     }
 
-    /// The room of the score selected in the set panel, for its details.
+    /// The session of the score selected in the set panel, for its details.
     pub(super) fn set_panel_room(&self) -> Option<crate::set_panel::RoomDetails> {
         let id = self.set_panel.as_ref()?.selected_file()?.open?;
-        let shared = self.collab_sessions.get(&id)?;
-        let session = &shared.session;
-        let mut summary = vec![shared.server.clone()];
+        let view = self.collab.as_ref()?;
+        view.pane_of(id)?;
+        let session = &view.session;
+        let mut summary = vec![view.server.clone()];
         summary.push(match session.status() {
             CollabStatus::Connecting => "connecting…".to_owned(),
             CollabStatus::Connected => "connected".to_owned(),
@@ -874,32 +977,51 @@ impl App {
         })
     }
 
-    /// Synchronize the open Reference / Autocomplete panel with the active
-    /// scene's capabilities (Web-Strudel compat and room sample imports).
+    /// Synchronize the open reference column, and the suggestions it
+    /// lists, with the active scene's capabilities: the subset, and in a
+    /// shared session the `samples(...)` imports of every pane, since a
+    /// sound any pane loads is one everyone has.
     pub(super) fn sync_reference_compat(&mut self) {
-        let caps = self.current_scene_capabilities();
-        let room_imports = caps.in_room.then(|| {
-            rustel_runtime::sounds::samples_imports(&self.scenes.current().editor.source())
-        });
-        if let Some(panel) = self.reference_panel.as_mut() {
-            let mut changed = false;
-            if panel.web_strudel_compat != caps.web_strudel_subset {
-                panel.web_strudel_compat = caps.web_strudel_subset;
-                changed = true;
-            }
-            if panel.room_imports != room_imports {
-                panel.set_room(room_imports);
-                changed = true;
-            }
-            if changed {
-                panel.refresh(&self.reference);
-            }
+        if self.reference_panel.is_none() {
+            return;
         }
+        let caps = self.current_scene_capabilities();
+        let room_imports = caps.in_room.then(|| self.session_imports());
+        let Some(panel) = self.reference_panel.as_mut() else {
+            return;
+        };
+        let mut changed = false;
+        if panel.web_strudel_compat != caps.web_strudel_subset {
+            panel.web_strudel_compat = caps.web_strudel_subset;
+            changed = true;
+        }
+        if panel.room_imports != room_imports {
+            panel.set_room(room_imports);
+            changed = true;
+        }
+        if changed {
+            panel.refresh(&self.reference);
+        }
+    }
+
+    /// The `samples(...)` imports of every pane of the session.
+    fn session_imports(&self) -> Vec<rustel_runtime::sounds::SamplesImport> {
+        let Some(view) = self.collab.as_ref() else {
+            return Vec::new();
+        };
+        view.panes
+            .iter()
+            .filter_map(|pane| self.scenes.get(pane.scene))
+            .flat_map(|scene| rustel_runtime::sounds::samples_imports(&scene.editor.source()))
+            .collect()
     }
 
     /// Start a session of one's own: picks the configured server (0 -> refused,
     /// 1 -> auto-selected, 2+ -> picker) and then asks for display name.
     pub(super) fn new_collab_session(&mut self) {
+        if self.refuse_second_session() {
+            return;
+        }
         let servers = self.prefs.collab_servers();
         match servers.as_slice() {
             [] => {
@@ -916,6 +1038,9 @@ impl App {
     /// Begin joining an existing session: picks the configured server (0 -> refused,
     /// 1 -> auto-selected, 2+ -> picker) and then asks for the room or URL.
     pub(super) fn start_join_collab_session(&mut self) {
+        if self.refuse_second_session() {
+            return;
+        }
         let servers = self.prefs.collab_servers();
         match servers.as_slice() {
             [] => {
@@ -930,6 +1055,17 @@ impl App {
             }
             _ => self.open_set_prompt(SetPrompt::PickCollabServer(CollabPickIntent::Join)),
         }
+    }
+
+    /// One session at a time: another one is a new set, which means
+    /// leaving this one first.
+    fn refuse_second_session(&mut self) -> bool {
+        if self.collab.is_none() {
+            return false;
+        }
+        self.status = "leave the shared session first".into();
+        self.dirty_frame = true;
+        true
     }
 
     /// Handle a selection from `SetPrompt::PickCollabServer`.
@@ -952,16 +1088,17 @@ impl App {
         }
     }
 
+    /// A hosted session starts with one pane, in the language of the scene
+    /// on screen when the session plays it, else in Strudel.
     fn host_collab_on_server(&mut self, server: CollabServerPref) {
-        let platform = crate::collab::platform(&server.platform);
-        let language = self.scenes.current().language();
-        if let Err(reason) = platform.plays(language) {
-            self.close_set_prompt();
-            self.status = reason;
-            self.dirty_frame = true;
-            return;
-        }
-        let room = platform.new_room();
+        let protocol = crate::collab::protocol(&server.protocol);
+        let current = self.scenes.current().language();
+        let language = if protocol.plays(current).is_ok() {
+            current
+        } else {
+            Language::Strudel
+        };
+        let room = protocol.new_room();
         self.pending_session = Some(PendingSession::New {
             server,
             room,
@@ -1003,7 +1140,7 @@ impl App {
                 })?,
         };
         // Checked here, where the room can still be retyped.
-        crate::collab::platform(&server.platform).check(&server.server, raw)?;
+        crate::collab::protocol(&server.protocol).check(&server.server, raw)?;
         self.pending_session = Some(PendingSession::Join {
             server,
             room: raw.to_owned(),
@@ -1026,31 +1163,31 @@ impl App {
         }
         let pending = self
             .pending_session
-            .clone()
+            .take()
             .ok_or_else(|| "no session to join - pick Join again".to_owned())?;
-        let (server, room, language) = match pending {
+        let (server, room, language) = match &pending {
             PendingSession::Join { server, room } => (server, room, None),
             PendingSession::New {
                 server,
                 room,
                 language,
-            } => (server, room, Some(language)),
+            } => (server, room, Some(*language)),
         };
-        self.join_collab(&server, &room, language, name.to_owned())?;
-        self.pending_session = None;
+        if let Err(reason) = self.join_collab(server, room, language, name.to_owned()) {
+            // The prompt stays up with the reason, so it can be answered again.
+            self.pending_session = Some(pending);
+            return Err(reason);
+        }
         if self.prefs.collab_name.as_deref() != Some(name) {
             self.prefs.collab_name = Some(name.to_owned());
             self.save_prefs_soon();
-        }
-        if language.is_some() {
-            self.copy_session_link();
         }
         Ok(())
     }
 
     /// Join a room, by name or link, as `name` on `server`. A new room
-    /// starts in `language`. A room joined plays the language its pane
-    /// names, which the scene takes when the text arrives.
+    /// starts with one pane in `language`. The set from before stays on
+    /// screen until the session's first pane arrives.
     fn join_collab(
         &mut self,
         server: &CollabServerPref,
@@ -1058,55 +1195,13 @@ impl App {
         language: Option<Language>,
         name: String,
     ) -> Result<(), String> {
-        let platform = crate::collab::platform(&server.platform);
-        // The session's text replaces the scene's, so only a clean, empty
-        // scene is reused. Anything else gets a new scene.
-        let reuse_current = {
-            let current = self.scenes.current();
-            current.is_score()
-                && language.is_none_or(|language| current.language() == language)
-                && !current.dirty
-                && current.editor.source().trim().is_empty()
-                && !self.collab_sessions.contains_key(&current.id)
-        };
-        if !reuse_current && self.scenes.score_count() >= super::super::scenes::MAX_SCENES {
-            return Err(format!(
-                "the set already has {} scenes - close one to join a session",
-                super::super::scenes::MAX_SCENES
-            ));
-        }
+        let protocol = crate::collab::protocol(&server.protocol);
         let start = language.map(|language| crate::collab::NewSession {
             language,
             subset: server.dialect,
         });
-        let session = platform.join(&server.server, room, start, name)?;
-        if !reuse_current {
-            let before = self.scenes.current().id;
-            self.new_scene(false);
-            // The room's text replaces the scene's: never another scene's.
-            if self.scenes.current().id == before {
-                session.leave();
-                return Err(format!(
-                    "could not open a scene for the shared session: {}",
-                    self.status
-                ));
-            }
-            if let Some(language) = language
-                && self.scenes.current().language() != language
-            {
-                self.set_scene_language(language);
-            }
-        }
-        let scene_id = self.scenes.current().id;
-        let link = session.link().to_owned();
-        self.attach_collab_session(scene_id, session, server);
-        self.log.push(
-            LogLevel::Info,
-            "session",
-            format!("joining {} {link}", server.display_name()),
-        );
-        self.status = format!("joining {link}");
-        self.dirty_frame = true;
+        let session = protocol.join(&server.server, room, start, name)?;
+        self.attach_collab(session, protocol, server, language.is_some());
         Ok(())
     }
 
@@ -1135,98 +1230,98 @@ impl App {
             .map_or(link_host, |entry| entry.display_name().to_owned())
     }
 
-    /// Attach a `Session` on `server` to `scene_id`, apply the server's
-    /// dialect subset, and automatically open the Session Details panel.
-    pub(super) fn attach_collab_session(
+    /// Take up `session`, joined through `server`, with the Collab panel
+    /// open. Its set opens when its first pane arrives.
+    fn attach_collab(
         &mut self,
-        scene_id: SceneId,
         session: Box<dyn Session>,
+        protocol: &'static dyn CollabProtocol,
         server: &CollabServerPref,
+        hosting: bool,
     ) {
-        if let Some(scene) = self.scenes.get_mut(scene_id) {
-            scene.editor.share_history(true);
-        }
-        let mut shared = SharedScene::new(session, server);
-        shared.server = self.server_label(shared.session.link(), server);
-        if *shared.session.status() == CollabStatus::Connected {
-            let text = format!("connected to {}", shared.server);
-            shared.push_activity(ActivityEntry {
-                stamp: current_hhmm(),
-                icon: "●",
-                colour: None,
-                text,
-            });
-        }
-        self.collab_sessions.insert(scene_id, shared);
+        let label = self.server_label(session.link(), server);
+        let stage = Stage::Joining {
+            folder: collab_set_folder(server.display_name(), &today()),
+            hosting,
+        };
+        let view = CollabView::new(session, protocol, label, stage);
+        self.log.push(
+            LogLevel::Info,
+            "session",
+            format!("joining {} {}", view.server, view.session.link()),
+        );
+        self.status = format!("joining {}…", view.session.room());
+        self.collab = Some(view);
         self.invalidate_maps();
-        self.sync_reference_compat();
-        self.lint_pending = true;
-        self.last_edit_at = Instant::now();
+        self.dirty_frame = true;
     }
 
-    /// Ask for confirmation before leaving the active scene's shared session.
+    /// Ask for confirmation before leaving the shared session.
     pub(super) fn request_leave_collab_session(&mut self) {
-        let id = self.scenes.current().id;
-        if !self.collab_sessions.contains_key(&id) {
+        if self.collab.is_none() {
             self.say_not_in_session();
             return;
         }
         self.open_set_prompt(SetPrompt::ConfirmLeaveCollab);
     }
 
-    /// Leave the active scene's shared session cleanly while keeping the scene open.
-    pub(super) fn leave_current_collab_session(&mut self) {
-        let id = self.scenes.current().id;
-        if !self.collab_sessions.contains_key(&id) {
-            self.say_not_in_session();
-            return;
+    /// What the leave question says about the session.
+    pub(super) fn collab_leave_note(&self) -> String {
+        match &self.collab {
+            Some(view) => format!(
+                "disconnect from {} ({}) · others keep playing",
+                view.server,
+                view.session.room()
+            ),
+            None => "disconnect from this shared session?".into(),
         }
-        let platform = self
-            .collab_sessions
-            .get(&id)
-            .map_or_else(|| "shared".to_owned(), |shared| shared.server.clone());
-        self.leave_collab_scene(id);
-        self.status = format!("left the {platform} session");
-        self.dirty_frame = true;
     }
 
-    /// Take the scene `id` out of its session and keep it open as a score
-    /// of its own.
-    fn leave_collab_scene(&mut self, id: SceneId) {
-        self.detach_collab_scene(id);
-        if let Some(scene) = self.scenes.get_mut(id) {
-            scene.editor.share_history(false);
+    /// Leave the shared session. Its set stays open as a set of your own:
+    /// its scores run as your own from now on, and nothing of it plays
+    /// until you play it.
+    pub(super) fn leave_collab_session(&mut self) {
+        let Some(view) = self.collab.take() else {
+            self.say_not_in_session();
+            return;
+        };
+        let in_set = view.in_set();
+        let CollabView {
+            session,
+            server,
+            panes,
+            ..
+        } = view;
+        for pane in &panes {
+            if let Some(scene) = self.scenes.get_mut(pane.scene) {
+                scene.editor.share_history(false);
+            }
+        }
+        self.log.push(
+            LogLevel::Info,
+            "session",
+            format!("left {}", session.link()),
+        );
+        session.leave();
+        if in_set && let Err(error) = self.handle_editor_effect(EditorEffect::Stop) {
+            self.log.push(LogLevel::Warn, "session", error.to_string());
+        }
+        if self.focus == Focus::Panel(PanelKind::Collab) {
+            self.focus = Focus::Editor;
         }
         self.sync_reference_compat();
         self.lint_pending = true;
         self.invalidate_maps();
-        if id == self.scenes.current().id && self.focus == Focus::Panel(PanelKind::Collab) {
-            self.focus = Focus::Editor;
-        }
-    }
-
-    /// Whether closing the scene `id` must ask first: it leaves a room,
-    /// which the others notice. The second close in a row confirms, and
-    /// the room is left once the tab has really closed.
-    pub(super) fn closing_leaves_session(&mut self, id: SceneId) -> bool {
-        if !self.collab_sessions.contains_key(&id) || self.leave_answer == Some(id) {
-            return false;
-        }
-        self.leave_armed = Some(id);
-        let platform = self
-            .collab_sessions
-            .get(&id)
-            .map_or("the", |shared| shared.server.as_str());
-        self.status = format!(
-            "{} again closes this tab and leaves the {platform} session · the others keep playing",
-            self.keybinds.hint(BindAction::CloseScene)
-        );
+        self.status = if in_set {
+            format!("left the {server} session · its set stays, as yours")
+        } else {
+            format!("left the {server} session")
+        };
         self.dirty_frame = true;
-        true
     }
 
-    /// Open the active scene's session on the web, to watch it or share it.
-    /// Without a desktop the link goes to the clipboard.
+    /// Open the session on the web, to watch it or share it. Without a
+    /// desktop the link goes to the clipboard.
     pub(super) fn open_session_page(&mut self) {
         match self.current_session_link() {
             Some(link) if link.starts_with("http") => {
@@ -1240,7 +1335,7 @@ impl App {
         }
     }
 
-    /// Put the active scene's session link on the clipboard, to send it.
+    /// Put the session link on the clipboard, to send it.
     pub(super) fn copy_session_link(&mut self) {
         let Some(link) = self.current_session_link() else {
             self.say_not_in_session();
@@ -1261,12 +1356,12 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// Put the active scene's session room name on the clipboard.
+    /// Put the session's room name on the clipboard.
     pub(super) fn copy_collab_session_name(&mut self) {
         let Some(room) = self
-            .collab_sessions
-            .get(&self.scenes.current().id)
-            .map(|shared| shared.session.room().to_owned())
+            .collab
+            .as_ref()
+            .map(|view| view.session.room().to_owned())
         else {
             self.say_not_in_session();
             return;
@@ -1287,217 +1382,414 @@ impl App {
     }
 
     fn current_session_link(&self) -> Option<String> {
-        self.collab_sessions
-            .get(&self.scenes.current().id)
-            .map(|shared| shared.session.link().to_owned())
+        self.collab
+            .as_ref()
+            .map(|view| view.session.link().to_owned())
     }
 
     fn say_not_in_session(&mut self) {
-        self.status = "this scene is not in a session".into();
+        self.status = "not in a shared session".into();
         self.dirty_frame = true;
     }
 
-    /// Leave the room of a scene that is gone or explicitly left.
-    pub(super) fn detach_collab_scene(&mut self, id: SceneId) {
-        if let Some(shared) = self.collab_sessions.remove(&id) {
-            let link = shared.session.link().to_owned();
-            shared.session.leave();
-            self.log
-                .push(LogLevel::Info, "session", format!("left {link}"));
-            if !self.collab_panel_visible() && self.focus == Focus::Panel(PanelKind::Collab) {
-                self.focus = Focus::Editor;
-            }
-        }
-    }
-
-    /// A close that asked was answered with something else: say so, as a
-    /// quit that was called off does.
-    pub(super) fn call_off_leave(&mut self, asked: SceneId) {
-        let still_open = self.scenes.get(asked).is_some();
-        if self.leave_armed.is_none() && still_open && self.collab_sessions.contains_key(&asked) {
-            self.status = "still in the shared session".into();
-            self.dirty_frame = true;
-        }
-    }
-
-    /// Send what this person did to the sessions, and apply what the others
+    /// Send what this person did to the session, and apply what the others
     /// did. Called every frame. It never waits on the network.
     pub(super) fn pump_collab(&mut self) {
-        if self.collab_sessions.is_empty() {
+        if self.collab.is_none() {
             return;
         }
-        let ids: Vec<SceneId> = self.collab_sessions.keys().copied().collect();
-        let mut changed = false;
-        for id in ids {
-            if self.scenes.get(id).is_none() {
-                self.detach_collab_scene(id);
-                continue;
-            }
-            self.send_local(id);
-            let events = match self.collab_sessions.get_mut(&id) {
-                Some(shared) => shared.session.poll(),
-                None => continue,
-            };
-            for event in events {
-                changed = true;
-                self.take_collab_event(id, event);
-            }
-            self.play_heard_evaluation(id);
+        self.send_local();
+        let events = match self.collab.as_mut() {
+            Some(view) => view.session.poll(),
+            None => return,
+        };
+        let changed = !events.is_empty();
+        for event in events {
+            self.take_collab_event(event);
         }
+        self.settle_joined_panes();
+        self.play_heard_evaluations();
         if changed {
             self.dirty_frame = true;
         }
     }
 
-    /// This person's text, caret and undos, before anything remote lands:
-    /// remote edits are placed in the text the session already has.
-    fn send_local(&mut self, id: SceneId) {
-        let (Some(scene), Some(shared)) =
-            (self.scenes.get_mut(id), self.collab_sessions.get_mut(&id))
-        else {
+    /// This person's text, caret and undos in every pane, before anything
+    /// remote lands: remote edits are placed in the text the session
+    /// already has.
+    fn send_local(&mut self) {
+        let Some(view) = self.collab.as_mut() else {
             return;
         };
-        let steps = scene.editor.take_shared_steps();
-        if !shared.session.is_joined() {
-            return;
-        }
-        let revision = scene.editor.revision();
-        if shared.pushed != Some(revision) {
-            shared.session.push_text(&scene.editor.source());
-            shared.pushed = Some(revision);
-        }
-        let selection = scene.editor.primary_selection();
-        let caret = (selection.anchor.0, selection.head.0);
-        if shared.caret != Some(caret) {
-            shared.caret = Some(caret);
-            shared.session.push_caret(caret.0, caret.1);
-        }
-        let mut edits = Vec::new();
-        for step in steps {
-            let undone = match step {
-                SharedStep::Undo => shared.session.undo(),
-                SharedStep::Redo => shared.session.redo(),
+        let joined = view.session.is_joined();
+        let current = self.scenes.current().id;
+        let mut undone: Vec<(SceneId, Vec<ByteEdit>)> = Vec::new();
+        for pane in &mut view.panes {
+            let Some(scene) = self.scenes.get_mut(pane.scene) else {
+                continue;
             };
-            edits.extend(undone.unwrap_or_default());
+            let steps = scene.editor.take_shared_steps();
+            if !joined {
+                continue;
+            }
+            let revision = scene.editor.revision();
+            if pane.pushed != Some(revision) {
+                view.session.push_text(&pane.pane, &scene.editor.source());
+                pane.pushed = Some(revision);
+            }
+            if pane.scene == current {
+                let selection = scene.editor.primary_selection();
+                let caret = (pane.scene, selection.anchor.0, selection.head.0);
+                if view.caret != Some(caret) {
+                    view.caret = Some(caret);
+                    view.session.push_caret(&pane.pane, caret.1, caret.2);
+                }
+            }
+            let mut edits = Vec::new();
+            for step in steps {
+                let steps_back = match step {
+                    SharedStep::Undo => view.session.undo(&pane.pane),
+                    SharedStep::Redo => view.session.redo(&pane.pane),
+                };
+                edits.extend(steps_back.unwrap_or_default());
+            }
+            if !edits.is_empty() {
+                undone.push((pane.scene, edits));
+            }
         }
-        self.apply_room_edits(id, edits);
+        for (scene, edits) in undone {
+            self.apply_room_edits(scene, edits);
+        }
     }
 
-    fn take_collab_event(&mut self, id: SceneId, event: CollabEvent) {
-        let (link, platform) = match self.collab_sessions.get(&id) {
-            // Owned: the event below changes the scene that holds them.
-            Some(shared) => (shared.session.link().to_owned(), shared.server.clone()),
-            None => return,
+    fn take_collab_event(&mut self, event: CollabEvent) {
+        let Some(view) = self.collab.as_mut() else {
+            return;
         };
         match event {
             CollabEvent::Status(CollabStatus::Connected) => {
-                self.log
-                    .push(LogLevel::Info, "session", format!("connected to {link}"));
-                if let Some(shared) = self.collab_sessions.get_mut(&id) {
-                    let reconnected = shared.in_reconnecting;
-                    shared.in_reconnecting = false;
-                    if !shared.was_connected {
-                        shared.was_connected = true;
-                        shared.push_activity(ActivityEntry {
-                            stamp: current_hhmm(),
-                            icon: "●",
-                            colour: None,
-                            text: format!("connected to {platform}"),
-                        });
-                    } else if reconnected {
-                        shared.push_activity(ActivityEntry {
-                            stamp: current_hhmm(),
-                            icon: "●",
-                            colour: None,
-                            text: format!("reconnected to {platform}"),
-                        });
-                    }
+                self.log.push(
+                    LogLevel::Info,
+                    "session",
+                    format!("connected to {}", view.session.link()),
+                );
+                let reconnected = view.in_reconnecting;
+                view.in_reconnecting = false;
+                if !view.was_connected {
+                    view.was_connected = true;
+                    let text = format!("connected to {}", view.server);
+                    view.note(None, "●", text);
+                } else if reconnected {
+                    let text = format!("reconnected to {}", view.server);
+                    view.note(None, "●", text);
                 }
             }
             CollabEvent::Status(CollabStatus::Reconnecting(reason)) => {
                 self.log.push(
                     LogLevel::Warn,
                     "session",
-                    format!("lost {link}: {reason} - reconnecting"),
+                    format!("lost {}: {reason} - reconnecting", view.session.link()),
                 );
-                if let Some(shared) = self.collab_sessions.get_mut(&id)
-                    && !shared.in_reconnecting
-                {
-                    shared.in_reconnecting = true;
-                    shared.push_activity(ActivityEntry {
-                        stamp: current_hhmm(),
-                        icon: "○",
-                        colour: None,
-                        text: "reconnecting…".into(),
-                    });
+                if !view.in_reconnecting {
+                    view.in_reconnecting = true;
+                    view.note(None, "○", "reconnecting…".into());
                 }
             }
             CollabEvent::Status(CollabStatus::Connecting) => {}
-            CollabEvent::Peers => {
-                if let Some(shared) = self.collab_sessions.get_mut(&id) {
-                    shared.sync_peer_activity();
-                }
-            }
-            CollabEvent::Joined {
-                text,
-                language,
-                subset,
-            } => {
-                // The session's subset, whatever this Studio's server entry
-                // says: everyone in it checks the text alike.
-                if let Some(shared) = self.collab_sessions.get_mut(&id) {
-                    shared.dialect = subset;
-                }
-                if self
-                    .scenes
-                    .get(id)
-                    .is_some_and(|scene| scene.language() != language)
-                {
-                    self.set_language_of(id, language);
-                }
-                self.take_room_text(id, &text);
-                let name = self
-                    .collab_sessions
-                    .get(&id)
-                    .map(|shared| shared.session.me().0.to_owned())
-                    .unwrap_or_default();
+            CollabEvent::Peers => view.sync_peer_activity(),
+            CollabEvent::Joined { focus } => {
+                view.focus = focus;
+                let (name, _) = view.session.me();
                 self.log.push(
                     LogLevel::Info,
                     "session",
-                    format!("joined {link} as {name}"),
+                    format!("joined {} as {name}", view.session.link()),
                 );
-                if self.scenes.current().id == id && !self.status.starts_with("copied ") {
-                    self.status = format!("in {link} as {name}");
+            }
+            CollabEvent::PaneAdded {
+                pane,
+                kind,
+                language,
+                text,
+            } => self.take_pane(pane, kind, language, &text),
+            CollabEvent::PaneRetargeted {
+                pane,
+                kind,
+                language,
+            } => self.retarget_pane(&pane, kind, language),
+            CollabEvent::PaneRemoved { pane } => self.drop_pane(&pane),
+            CollabEvent::Edits { pane, edits } => {
+                if let Some(scene) = view.index_of(&pane).map(|at| view.panes[at].scene) {
+                    self.apply_room_edits(scene, edits);
                 }
             }
-            CollabEvent::Edits(edits) => self.apply_room_edits(id, edits),
-            CollabEvent::Refused(reason) => {
-                self.log
-                    .push(LogLevel::Warn, "session", format!("left {link}: {reason}"));
-                self.leave_collab_scene(id);
-                self.status = reason;
-            }
-            CollabEvent::Evaluated { user, body } => {
-                if body.len() <= MAX_HEARD_BYTES
-                    && let Some(shared) = self.collab_sessions.get_mut(&id)
-                {
-                    let colour = shared.peer_colour(&user);
-                    shared.push_activity(ActivityEntry {
-                        stamp: current_hhmm(),
-                        icon: "▶",
-                        colour,
-                        text: format!("{user} ran the score"),
+            CollabEvent::Evaluated { pane, user, body } => {
+                if body.len() > MAX_HEARD_BYTES {
+                    self.log.push(
+                        LogLevel::Warn,
+                        "session",
+                        format!("{user} evaluated more text than plays here - it did not play"),
+                    );
+                    return;
+                }
+                let Some(at) = view.index_of(&pane) else {
+                    return;
+                };
+                let colour = view.peer_colour(&user);
+                view.note(colour, "▶", format!("{user} ran pane {pane}"));
+                let entry = &mut view.panes[at];
+                if entry.language.is_some() {
+                    // Kept twice: once to play, once for a later press to
+                    // be compared against.
+                    entry.last_room_source = Some(body.clone());
+                    entry.heard = Some(Heard {
+                        user,
+                        body,
+                        at: Instant::now(),
                     });
-                    shared.last_room_source = Some(body.clone());
-                    shared.heard = Some((user, body, Instant::now()));
                 }
             }
         }
     }
 
-    /// Put text from the room into the scene, each edit where it was made.
-    /// An edit the editor cannot place starts the scene over from the
-    /// room's whole text, so the two never drift apart.
+    /// After the session's document arrived: the pane a link named takes
+    /// the screen, and a session with no pane gets one.
+    fn settle_joined_panes(&mut self) {
+        let Some(view) = self.collab.as_mut() else {
+            return;
+        };
+        if !view.session.is_joined() {
+            return;
+        }
+        if let Some(focus) = view.focus.take()
+            && let Some(at) = view.index_of(&focus)
+        {
+            let scene = view.panes[at].scene;
+            if let Some(index) = self.scenes.index_of(scene) {
+                self.select_scene(index);
+            }
+            return;
+        }
+        if view.panes.is_empty() && !view.in_set() && !view.adding {
+            view.adding = true;
+            if let Err(reason) = view.session.add_pane(Language::Strudel) {
+                self.leave_collab_session();
+                self.status = reason;
+            }
+        }
+    }
+
+    /// A pane arrived: the session's first opens its set, every later one
+    /// is a new scene of it.
+    fn take_pane(&mut self, pane: String, kind: String, language: Option<Language>, text: &str) {
+        let Some(view) = self.collab.as_ref() else {
+            return;
+        };
+        if view.index_of(&pane).is_some() {
+            return;
+        }
+        let name = format!("pane {pane}");
+        // A pane Studio does not play still keeps its text in a file.
+        let file_language = language.unwrap_or_default();
+        let scene = match &view.stage {
+            Stage::Joining { folder, hosting } => {
+                let (folder, hosting) = (folder.clone(), *hosting);
+                self.open_collab_set(&folder, &name, text, file_language, hosting)
+            }
+            Stage::InSet => self.add_pane_scene(&name, text, file_language),
+        };
+        let Some(scene) = scene else {
+            return;
+        };
+        let Some(pushed) = self.scenes.get_mut(scene).map(|scene| {
+            scene.editor.share_history(true);
+            scene.editor.revision()
+        }) else {
+            return;
+        };
+        let Some(view) = self.collab.as_mut() else {
+            return;
+        };
+        view.panes.push(PaneScene {
+            pane,
+            scene,
+            kind,
+            language,
+            pushed: Some(pushed),
+            heard: None,
+            played: None,
+            last_room_source: None,
+        });
+        if std::mem::take(&mut view.adding)
+            && let Some(index) = self.scenes.index_of(scene)
+        {
+            self.select_scene(index);
+        }
+        self.refresh_set_panel(None);
+        self.invalidate_maps();
+        self.dirty_frame = true;
+    }
+
+    /// The session's first pane starts its set: a folder named for the
+    /// server and the day, holding that pane's scene. The set from before
+    /// is put down the way opening another set puts it down.
+    fn open_collab_set(
+        &mut self,
+        folder: &str,
+        scene: &str,
+        text: &str,
+        language: Language,
+        hosting: bool,
+    ) -> Option<SceneId> {
+        if let Some(name) = self.score_not_on_disk() {
+            self.leave_collab_session();
+            self.status = format!("could not save {name:?} - left the shared session");
+            return None;
+        }
+        let root = self.sets_root();
+        let starter = crate::scenes::Starter { text, language };
+        let set = match SceneSet::create_named_in(&root, folder, scene, starter) {
+            Ok(set) => set,
+            Err(error) => {
+                self.leave_collab_session();
+                self.set_error(
+                    ErrorOwner::Interface,
+                    format!(
+                        "cannot make the session's set in {}: {error}",
+                        root.display()
+                    ),
+                );
+                return None;
+            }
+        };
+        self.switch_set(set, "joined");
+        let view = self.collab.as_mut()?;
+        view.stage = Stage::InSet;
+        let (name, _) = view.session.me();
+        self.status = format!(
+            "in {} as {name} · set {}",
+            view.session.room(),
+            self.scenes.name()
+        );
+        if hosting {
+            self.copy_session_link();
+        }
+        self.sync_reference_compat();
+        self.lint_pending = true;
+        Some(self.scenes.current().id)
+    }
+
+    /// A pane after the first: a scene after the last pane's, written to
+    /// the set's folder. The scene on screen stays on screen.
+    fn add_pane_scene(&mut self, name: &str, text: &str, language: Language) -> Option<SceneId> {
+        let current = self.scenes.current().id;
+        let last = self
+            .collab
+            .as_ref()
+            .and_then(|view| view.panes.last())
+            .and_then(|pane| self.scenes.index_of(pane.scene));
+        if let Some(last) = last {
+            self.scenes.select(last);
+        }
+        let created = self.scenes.create_named(name, text, language);
+        if let Some(index) = self.scenes.index_of(current) {
+            self.scenes.select(index);
+        }
+        match created {
+            Ok(id) => {
+                self.reconcile_panes();
+                self.persist_manifest();
+                Some(id)
+            }
+            Err(error) => {
+                self.log.push(
+                    LogLevel::Error,
+                    "session",
+                    format!("{name} has no scene here: {error}"),
+                );
+                self.status = format!("{name} has no scene here: {error}");
+                None
+            }
+        }
+    }
+
+    /// What a pane holds changed: a language Studio plays is the scene's
+    /// file language too.
+    fn retarget_pane(&mut self, pane: &str, kind: String, language: Option<Language>) {
+        let Some(view) = self.collab.as_mut() else {
+            return;
+        };
+        let Some(at) = view.index_of(pane) else {
+            return;
+        };
+        let entry = &mut view.panes[at];
+        entry.kind = kind;
+        entry.language = language;
+        let scene = entry.scene;
+        if let Some(language) = language
+            && self
+                .scenes
+                .get(scene)
+                .is_some_and(|scene| scene.language() != language)
+        {
+            self.set_language_of(scene, language);
+        }
+    }
+
+    /// A pane left the session: its scene leaves the set, file and all.
+    fn drop_pane(&mut self, pane: &str) {
+        let Some(view) = self.collab.as_mut() else {
+            return;
+        };
+        let Some(at) = view.index_of(pane) else {
+            return;
+        };
+        // A pane that played leaves the stack silent: its part plays
+        // `silence` before its scene goes, while it is still a part.
+        let entry = &view.panes[at];
+        if entry.played.is_some() || entry.last_room_source.is_some() {
+            let scene = entry.scene;
+            if let Some(revision) = self.scenes.get(scene).map(|scene| scene.editor.revision()) {
+                self.play_pane(DeferredScoreUpdate {
+                    scene,
+                    revision,
+                    source: Arc::from(PANIC),
+                    request: LaunchRequest::default(),
+                    explicit: true,
+                    is_replay: false,
+                    write_scene: false,
+                    source_kind: FROM_THE_ROOM,
+                });
+            }
+        }
+        let Some(view) = self.collab.as_mut() else {
+            return;
+        };
+        let scene = view.panes.remove(at).scene;
+        if view.caret.is_some_and(|(caret, ..)| caret == scene) {
+            view.caret = None;
+        }
+        view.note(None, "·", format!("pane {pane} removed"));
+        self.withdraw_launches_of(scene);
+        match self.scenes.delete_scene(scene) {
+            Ok(_) => {
+                self.forget_scene(scene);
+                self.reconcile_panes();
+                self.land_on_current_scene();
+                self.persist_manifest();
+                self.refresh_set_panel(None);
+            }
+            Err(error) => self.log.push(
+                LogLevel::Warn,
+                "session",
+                format!("pane {pane} left the session, and its scene stays: {error}"),
+            ),
+        }
+    }
+
+    /// Put text from the session into a pane's scene, each edit where it
+    /// was made. An edit the editor cannot place starts the scene over from
+    /// the session's whole text for the pane, so the two never drift apart.
     fn apply_room_edits(&mut self, id: SceneId, edits: Vec<ByteEdit>) {
         if edits.is_empty() {
             return;
@@ -1527,14 +1819,18 @@ impl App {
         }
         if !placed {
             let text = self
-                .collab_sessions
-                .get(&id)
-                .map(|shared| shared.session.text().to_owned())
-                .unwrap_or_default();
+                .collab
+                .as_ref()
+                .and_then(|view| {
+                    let pane = view.pane_of(id)?;
+                    view.session.text(&pane.pane)
+                })
+                .unwrap_or_default()
+                .to_owned();
             self.log.push(
                 LogLevel::Warn,
                 "session",
-                "an edit from the session did not fit here - took the session's whole text",
+                "an edit from the session did not fit here - took the pane's whole text",
             );
             self.take_room_text(id, &text);
             return;
@@ -1542,8 +1838,9 @@ impl App {
         self.after_room_text(id);
     }
 
-    /// Replace the scene's text with the room's. The caret stays where it
-    /// was when that is still a place in the text, else goes to the start.
+    /// Replace the scene's text with the session's. The caret stays where
+    /// it was when that is still a place in the text, else goes to the
+    /// start.
     fn take_room_text(&mut self, id: SceneId, text: &str) {
         let moment = self.moment();
         let Some(scene) = self.scenes.get_mut(id) else {
@@ -1581,7 +1878,7 @@ impl App {
         self.after_room_text(id);
     }
 
-    /// The bookkeeping after the room changed the scene's text.
+    /// The bookkeeping after the session changed a pane's text.
     fn after_room_text(&mut self, id: SceneId) {
         let Some(scene) = self.scenes.get_mut(id) else {
             return;
@@ -1590,121 +1887,241 @@ impl App {
         let _ = scene.editor.normalize_after_input();
         scene.dirty = true;
         let revision = scene.editor.revision();
-        // The room has this text: it came from there.
-        if let Some(shared) = self.collab_sessions.get_mut(&id) {
-            shared.pushed = Some(revision);
+        // The session has this text: it came from there.
+        if let Some(pane) = self
+            .collab
+            .as_mut()
+            .and_then(|view| view.panes.iter_mut().find(|pane| pane.scene == id))
+        {
+            pane.pushed = Some(revision);
         }
         self.invalidate_maps();
         self.rebuild_slider_spans();
         self.lint_pending = true;
         self.submit_lint();
+        // Another pane's `samples(...)` counts for the suggestions too.
+        self.sync_reference_compat();
     }
 
     /// Play what someone evaluated, once their text has arrived. Only text
-    /// that everyone in the session can read plays: the scene's text, a
+    /// that everyone in the session can read plays: the pane's text, a
     /// block of it, or a panic. Anything else ends unplayed after the wait.
-    fn play_heard_evaluation(&mut self, id: SceneId) {
-        // If another scene is actively playing on our speakers, record the
-        // peer's evaluation in the collab scene's activity/state without
-        // hijacking audio away from the active scene.
-        let playing_other_scene =
-            self.is_playing() && self.audible_scene.is_some_and(|audible| audible != id);
-        let Some(scene) = self.scenes.get(id) else {
-            return;
-        };
-        let Some(shared) = self.collab_sessions.get_mut(&id) else {
-            return;
-        };
-        if playing_other_scene {
-            shared.heard = None;
-            return;
+    fn play_heard_evaluations(&mut self) {
+        let count = self.collab.as_ref().map_or(0, |view| view.panes.len());
+        for at in 0..count {
+            if let Some(update) = self.heard_update(at) {
+                self.play_pane(update);
+            }
         }
-        let Some((_, body, heard_at)) = shared.heard.as_ref() else {
-            return;
-        };
+    }
+
+    /// The update pane `at` owes an evaluation someone sent, once it may
+    /// play.
+    fn heard_update(&mut self, at: usize) -> Option<DeferredScoreUpdate> {
+        let view = self.collab.as_mut()?;
+        let pane = view.panes.get_mut(at)?;
+        let heard = pane.heard.as_ref()?;
+        let scene = self.scenes.get(pane.scene)?;
         let text = scene.editor.source();
-        let arrived = text.trim_end() == body.trim_end();
+        let arrived = text.trim_end() == heard.body.trim_end();
         let shown = arrived
-            || body.trim() == PANIC
-            || (!body.trim().is_empty() && text.contains(body.as_str()));
+            || heard.body.trim() == PANIC
+            || (!heard.body.trim().is_empty() && text.contains(heard.body.as_str()));
         if !shown {
-            if heard_at.elapsed() >= TEXT_WAIT
-                && let Some((user, _, _)) = shared.heard.take()
+            if heard.at.elapsed() >= TEXT_WAIT
+                && let Some(heard) = pane.heard.take()
             {
                 self.log.push(
                     LogLevel::Warn,
                     "session",
-                    format!("{user} evaluated text the session does not have - it did not play"),
+                    format!(
+                        "{} evaluated text the session does not have - it did not play",
+                        heard.user
+                    ),
                 );
             }
-            return;
+            return None;
         }
-        if shared
+        if pane
             .played
             .is_some_and(|played| played.elapsed() < PLAY_GAP)
         {
-            return;
+            return None;
         }
-        let Some((user, body, _)) = shared.heard.take() else {
-            return;
-        };
-        shared.played = Some(Instant::now());
-        let revision = scene.editor.revision();
+        let heard = pane.heard.take()?;
+        pane.played = Some(Instant::now());
+        let (id, revision) = (pane.scene, scene.editor.revision());
+        let said = format!("{} evaluated pane {}", heard.user, pane.pane);
         let source: Arc<str> = if arrived {
             Arc::from(text)
         } else {
-            Arc::from(body)
+            Arc::from(heard.body)
         };
         if self.scenes.current().id == id {
             self.begin_evaluation_feedback();
-            self.status = format!("{user} evaluated");
+            self.status = said.clone();
         }
-        self.log
-            .push(LogLevel::Info, "session", format!("{user} evaluated"));
-        let update = DeferredScoreUpdate {
+        self.log.push(LogLevel::Info, "session", said);
+        Some(DeferredScoreUpdate {
             scene: id,
             revision,
             source,
             request: LaunchRequest::default(),
             explicit: true,
             is_replay: false,
-            // Only the scene's own text is its file's: a panic's `silence`
+            // Only the pane's own text is its file's: a panic's `silence`
             // or a block someone played is not.
             write_scene: arrived,
             source_kind: FROM_THE_ROOM,
-        };
+        })
+    }
+
+    /// Play a pane's score. Every evaluation of a pane plays through this
+    /// one call, a press here or one someone sent.
+    fn play_pane(&mut self, update: DeferredScoreUpdate) {
         if let PrebakePreparation::Ready(update) = self.prepare_prebakes_for_score(update) {
             self.finish_score_update(update, false);
         }
     }
 
-    /// An evaluation this person made in a session's scene plays for
-    /// everyone in it when the score changed or hasn't been evaluated by the
-    /// room yet. Re-evaluating the room's already-evaluated score resumes
-    /// locally without re-broadcasting an eval flash to peers.
+    /// The update key in the collab view: a pane plays here and for
+    /// everyone in the session. A scene that is no pane, or a pane Studio
+    /// does not play, says why instead.
+    pub(super) fn evaluate_pane(&mut self, update: DeferredScoreUpdate) {
+        let refusal = match self
+            .collab
+            .as_ref()
+            .and_then(|view| view.pane_of(update.scene))
+        {
+            None => Some("this scene is not a pane of the shared session".to_owned()),
+            Some(pane) if pane.language.is_none() => Some(format!(
+                "pane {} holds {} · Studio does not play it",
+                pane.pane, pane.kind
+            )),
+            Some(_) => None,
+        };
+        match refusal {
+            Some(reason) => {
+                self.finish_evaluation_feedback(false);
+                self.status = reason;
+                self.dirty_frame = true;
+            }
+            None => self.play_pane(update),
+        }
+    }
+
+    /// An evaluation this person made in a pane plays for everyone in the
+    /// session when the text changed since the pane last played. The same
+    /// text again plays here without being sent again.
     pub(super) fn share_evaluation(&mut self, scene: SceneId, source: &str, kind: &str) {
         if kind == FROM_THE_ROOM {
             return;
         }
-        if let Some(shared) = self.collab_sessions.get_mut(&scene) {
-            if shared
-                .last_room_source
-                .as_deref()
-                .is_some_and(|last| last.trim_end() == source.trim_end())
-            {
-                return;
-            }
-            shared.last_room_source = Some(source.to_owned());
-            let (name, colour) = shared.session.me();
-            let entry = ActivityEntry {
-                stamp: current_hhmm(),
-                icon: "▶",
-                colour: hex_colour(colour),
-                text: format!("{name} ran the score"),
-            };
-            shared.push_activity(entry);
-            shared.session.publish_evaluation(source);
+        let Some(view) = self.collab.as_mut() else {
+            return;
+        };
+        let Some(pane) = view.panes.iter_mut().find(|pane| pane.scene == scene) else {
+            return;
+        };
+        if pane
+            .last_room_source
+            .as_deref()
+            .is_some_and(|last| last.trim_end() == source.trim_end())
+        {
+            return;
         }
+        pane.last_room_source = Some(source.to_owned());
+        let id = pane.pane.clone();
+        let (name, colour) = view.session.me();
+        let (text, colour) = (format!("{name} ran pane {id}"), hex_colour(colour));
+        view.note(colour, "▶", text);
+        view.session.publish_evaluation(&id, source);
+    }
+
+    /// New scene in the collab view: an empty pane is there to be written,
+    /// so it takes the screen. Else the session gets a pane for everyone,
+    /// in the language of the pane on screen.
+    pub(super) fn new_pane(&mut self) {
+        let Some(view) = self.collab.as_mut() else {
+            return;
+        };
+        let empty = view
+            .panes
+            .iter()
+            .find(|pane| {
+                self.scenes
+                    .get(pane.scene)
+                    .is_some_and(|scene| scene.is_blank())
+            })
+            .map(|pane| (pane.scene, pane.pane.clone()));
+        if let Some((scene, pane)) = empty {
+            if let Some(index) = self.scenes.index_of(scene) {
+                self.select_scene(index);
+            }
+            self.status = format!("pane {pane} is empty - write here");
+            self.dirty_frame = true;
+            return;
+        }
+        let most = view.protocol.max_panes();
+        if view.panes.len() >= most {
+            self.status = format!("{most} panes, the most a session holds");
+            self.dirty_frame = true;
+            return;
+        }
+        let language = view
+            .pane_of(self.scenes.current().id)
+            .and_then(|pane| pane.language)
+            .unwrap_or(Language::Strudel);
+        self.status = match view.session.add_pane(language) {
+            Ok(()) => {
+                view.adding = true;
+                "adding a pane for everyone…".into()
+            }
+            Err(reason) => reason,
+        };
+        self.dirty_frame = true;
+    }
+
+    /// Delete on the set panel line of `path`, asked or `confirmed`. A
+    /// pane's scene goes for everyone, so the session removes it: at once
+    /// when it is empty, after the question when it holds text. Returns
+    /// false for a file that is no pane's, which deletes as any score does.
+    pub(super) fn delete_pane_line(&mut self, path: &std::path::Path, confirmed: bool) -> bool {
+        let Some(view) = self.collab.as_mut() else {
+            return false;
+        };
+        let Some((pane, blank)) = self
+            .scenes
+            .scores()
+            .find(|scene| scene.path == path)
+            .and_then(|scene| Some((view.pane_of(scene.id)?.pane.clone(), scene.is_blank())))
+        else {
+            return false;
+        };
+        let asked = !confirmed && !blank;
+        let said = if view.panes.len() == 1 {
+            Err("a shared session keeps at least one pane".to_owned())
+        } else if asked {
+            view.session.removable(&pane)
+        } else {
+            view.session.remove_pane(&pane)
+        };
+        let question = asked && said.is_ok();
+        self.status = match said {
+            Ok(()) if asked => {
+                format!(
+                    "remove pane {pane} and its text for everyone? Enter removes it · Esc keeps it"
+                )
+            }
+            Ok(()) => format!("removed pane {pane} for everyone"),
+            Err(reason) => reason,
+        };
+        if let Some(panel) = self.set_panel.as_mut() {
+            panel.error = None;
+            panel.deleting = question.then_some(panel.selected);
+        }
+        self.dirty_frame = true;
+        true
     }
 }
 
@@ -1715,8 +2132,12 @@ fn hex_colour(text: &str) -> Option<Color> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::rc::Rc;
     use std::time::Instant;
 
+    use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
@@ -1726,26 +2147,285 @@ mod tests {
     use rustel_transpiler::Language;
 
     use crate::app::SetPrompt;
-    use crate::app::tests::support::app_over;
+    use crate::app::tests::support::{app_over, press};
+    use crate::collab::{ByteEdit, CollabDialect, CollabEvent, CollabStatus, Peer};
     use crate::editor::{ByteOffset, Edit, EditOrigin, HistoryMoment, Transaction};
+    use crate::menu::MenuAction;
     use crate::reference::{Reference, ReferencePanel, ReferenceView};
+    use crate::scenes::SceneId;
     use crate::theme::Theme;
 
-    fn replace_current_source(app: &mut crate::app::App, source: &str) {
-        let len = app.scenes.current().editor.source().len();
-        let tx = Transaction {
-            edits: vec![Edit {
-                range: ByteOffset(0)..ByteOffset(len),
-                insert: source.to_owned(),
-            }],
-            selection_after: None,
-            origin: EditOrigin::Programmatic,
-        };
+    /// What the scripted session hands out with its next poll.
+    struct ScriptedStep {
+        peers: Option<Vec<Peer>>,
+        status: Option<CollabStatus>,
+        event: CollabEvent,
+    }
+
+    impl ScriptedStep {
+        fn event(event: CollabEvent) -> Self {
+            Self {
+                peers: None,
+                status: None,
+                event,
+            }
+        }
+    }
+
+    type Script = Rc<RefCell<VecDeque<ScriptedStep>>>;
+    type Published = Rc<RefCell<Vec<(String, String)>>>;
+
+    /// A session with no network. It keeps each pane's text, numbers and
+    /// removes panes as a relay does, and records what Studio sends.
+    struct ScriptedRoom {
+        left: Rc<Cell<bool>>,
+        status: CollabStatus,
+        subset: CollabDialect,
+        peers: Vec<Peer>,
+        script: Script,
+        published: Published,
+        panes: Vec<(String, String)>,
+        pending: Vec<CollabEvent>,
+    }
+
+    impl crate::collab::Session for ScriptedRoom {
+        fn poll(&mut self) -> Vec<CollabEvent> {
+            let mut events = std::mem::take(&mut self.pending);
+            while let Some(step) = self.script.borrow_mut().pop_front() {
+                if let Some(peers) = step.peers {
+                    self.peers = peers;
+                }
+                if let Some(status) = step.status {
+                    self.status = status;
+                }
+                match &step.event {
+                    CollabEvent::PaneAdded { pane, text, .. } => {
+                        self.panes.push((pane.clone(), text.clone()));
+                    }
+                    CollabEvent::PaneRemoved { pane } => self.panes.retain(|(id, _)| id != pane),
+                    _ => {}
+                }
+                events.push(step.event);
+            }
+            events
+        }
+        fn push_text(&mut self, pane: &str, text: &str) {
+            if let Some((_, kept)) = self.panes.iter_mut().find(|(id, _)| id == pane) {
+                *kept = text.to_owned();
+            }
+        }
+        fn push_caret(&mut self, _: &str, _: usize, _: usize) {}
+        fn undo(&mut self, _: &str) -> Option<Vec<ByteEdit>> {
+            None
+        }
+        fn redo(&mut self, _: &str) -> Option<Vec<ByteEdit>> {
+            None
+        }
+        fn add_pane(&mut self, language: Language) -> Result<(), String> {
+            let next = self
+                .panes
+                .iter()
+                .filter_map(|(id, _)| id.parse::<u32>().ok())
+                .max()
+                .unwrap_or(0)
+                + 1;
+            self.panes.push((next.to_string(), String::new()));
+            self.pending.push(CollabEvent::PaneAdded {
+                pane: next.to_string(),
+                kind: "strudel".into(),
+                language: Some(language),
+                text: String::new(),
+            });
+            Ok(())
+        }
+        fn removable(&self, pane: &str) -> Result<(), String> {
+            match self.panes.last() {
+                Some((last, _)) if last == pane => Ok(()),
+                _ => Err("this server removes only the last pane".into()),
+            }
+        }
+        fn remove_pane(&mut self, pane: &str) -> Result<(), String> {
+            self.removable(pane)?;
+            self.panes.pop();
+            self.pending.push(CollabEvent::PaneRemoved {
+                pane: pane.to_owned(),
+            });
+            Ok(())
+        }
+        fn publish_evaluation(&mut self, pane: &str, body: &str) {
+            self.published
+                .borrow_mut()
+                .push((pane.to_owned(), body.to_owned()));
+        }
+        fn leave(self: Box<Self>) {
+            self.left.set(true);
+        }
+        fn status(&self) -> &CollabStatus {
+            &self.status
+        }
+        fn is_joined(&self) -> bool {
+            true
+        }
+        fn subset(&self) -> CollabDialect {
+            self.subset
+        }
+        fn peers(&self) -> &[Peer] {
+            &self.peers
+        }
+        fn me(&self) -> (&str, &str) {
+            ("sam", "#30bced")
+        }
+        fn room(&self) -> &str {
+            "jam"
+        }
+        fn link(&self) -> &str {
+            "https://flok.cc/s/jam"
+        }
+        fn text(&self, pane: &str) -> Option<&str> {
+            self.panes
+                .iter()
+                .find(|(id, _)| id == pane)
+                .map(|(_, text)| text.as_str())
+        }
+        fn details(&self) -> Vec<(&'static str, String)> {
+            Vec::new()
+        }
+    }
+
+    /// The handles a test keeps on its scripted session.
+    struct Room {
+        left: Rc<Cell<bool>>,
+        script: Script,
+        published: Published,
+    }
+
+    impl Room {
+        fn push(&self, event: CollabEvent) {
+            self.script
+                .borrow_mut()
+                .push_back(ScriptedStep::event(event));
+        }
+    }
+
+    fn peer(client: u64, name: &str, pane: Option<&str>, caret: Option<(usize, usize)>) -> Peer {
+        Peer {
+            client,
+            name: name.into(),
+            colour: "#ee6352".into(),
+            pane: pane.map(str::to_owned),
+            caret,
+        }
+    }
+
+    fn pane(pane: &str, language: Option<Language>, text: &str) -> CollabEvent {
+        CollabEvent::PaneAdded {
+            pane: pane.into(),
+            kind: if language.is_some() {
+                "strudel"
+            } else {
+                "hydra"
+            }
+            .into(),
+            language,
+            text: text.into(),
+        }
+    }
+
+    /// Attach a scripted session, as hosting or joining does, with the
+    /// sets folder inside the test's folder.
+    fn attach(
+        app: &mut crate::app::App,
+        dir: &std::path::Path,
+        subset: CollabDialect,
+        peers: Vec<Peer>,
+        hosting: bool,
+    ) -> Room {
+        app.prefs.sets_directory = Some(dir.join("sets").display().to_string());
+        let left = Rc::new(Cell::new(false));
+        let script: Script = Rc::default();
+        let published: Published = Rc::default();
+        app.attach_collab(
+            Box::new(ScriptedRoom {
+                left: Rc::clone(&left),
+                status: CollabStatus::Connected,
+                subset,
+                peers,
+                script: Rc::clone(&script),
+                published: Rc::clone(&published),
+                panes: Vec::new(),
+                pending: Vec::new(),
+            }),
+            crate::collab::protocol("relay"),
+            &crate::prefs::default_collab_server(),
+            hosting,
+        );
+        Room {
+            left,
+            script,
+            published,
+        }
+    }
+
+    /// Join a session whose document holds `panes`, as pane id and text.
+    fn joined(
+        app: &mut crate::app::App,
+        dir: &std::path::Path,
+        subset: CollabDialect,
+        peers: Vec<Peer>,
+        panes: &[(&str, &str)],
+    ) -> Room {
+        let room = attach(app, dir, subset, peers, false);
+        room.push(CollabEvent::Joined { focus: None });
+        for (id, text) in panes {
+            room.push(pane(id, Some(Language::Strudel), text));
+        }
+        app.pump_collab();
+        room
+    }
+
+    fn scene_names(app: &crate::app::App) -> Vec<String> {
+        app.scenes.scores().map(|scene| scene.name()).collect()
+    }
+
+    fn scene_named(app: &crate::app::App, name: &str) -> Option<SceneId> {
         app.scenes
-            .current_mut()
-            .editor
-            .apply_transaction(tx, HistoryMoment(1))
+            .scores()
+            .find(|scene| scene.name() == name)
+            .map(|scene| scene.id)
+    }
+
+    fn select(app: &mut crate::app::App, name: &str) {
+        let id = scene_named(app, name).expect("scene");
+        let index = app.scenes.index_of(id).expect("index");
+        app.select_scene(index);
+    }
+
+    fn set_text(app: &mut crate::app::App, scene: SceneId, source: &str) {
+        let editor = &mut app.scenes.get_mut(scene).expect("scene").editor;
+        let len = editor.source().len();
+        editor
+            .apply_transaction(
+                Transaction {
+                    edits: vec![Edit {
+                        range: ByteOffset(0)..ByteOffset(len),
+                        insert: source.to_owned(),
+                    }],
+                    selection_after: None,
+                    origin: EditOrigin::Programmatic,
+                },
+                HistoryMoment(1),
+            )
             .expect("replace source");
+    }
+
+    fn set_current_text(app: &mut crate::app::App, source: &str) {
+        let scene = app.scenes.current().id;
+        set_text(app, scene, source);
+    }
+
+    fn text_of(app: &crate::app::App, name: &str) -> String {
+        let id = scene_named(app, name).expect("scene");
+        app.scenes.get(id).expect("scene").editor.source()
     }
 
     fn buffer_text(buffer: &Buffer) -> String {
@@ -1759,144 +2439,6 @@ mod tests {
         out
     }
 
-    /// A room with no network: what Studio sends is dropped, leaving is
-    struct ScriptedStep {
-        peers: Option<Vec<crate::collab::Peer>>,
-        status: Option<crate::collab::CollabStatus>,
-        event: crate::collab::CollabEvent,
-    }
-
-    type ScriptQueue = std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<ScriptedStep>>>;
-    type PublishedEvals = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
-
-    /// A room with no network: leaving is recorded, and scripted peer/status/event
-    /// steps can be pushed into it for deterministic behavior tests.
-    struct QuietRoom {
-        left: std::rc::Rc<std::cell::Cell<bool>>,
-        status: crate::collab::CollabStatus,
-        peers: Vec<crate::collab::Peer>,
-        script: ScriptQueue,
-        published_evals: PublishedEvals,
-    }
-
-    impl crate::collab::Session for QuietRoom {
-        fn poll(&mut self) -> Vec<crate::collab::CollabEvent> {
-            let mut events = Vec::new();
-            while let Some(step) = self.script.borrow_mut().pop_front() {
-                if let Some(peers) = step.peers {
-                    self.peers = peers;
-                }
-                if let Some(status) = step.status {
-                    self.status = status;
-                }
-                events.push(step.event);
-            }
-            events
-        }
-        fn push_text(&mut self, _: &str) {}
-        fn push_caret(&mut self, _: usize, _: usize) {}
-        fn undo(&mut self) -> Option<Vec<crate::collab::ByteEdit>> {
-            None
-        }
-        fn redo(&mut self) -> Option<Vec<crate::collab::ByteEdit>> {
-            None
-        }
-        fn publish_evaluation(&mut self, body: &str) {
-            self.published_evals.borrow_mut().push(body.to_owned());
-        }
-        fn leave(self: Box<Self>) {
-            self.left.set(true);
-        }
-        fn status(&self) -> &crate::collab::CollabStatus {
-            &self.status
-        }
-        fn is_joined(&self) -> bool {
-            true
-        }
-        fn peers(&self) -> &[crate::collab::Peer] {
-            &self.peers
-        }
-        fn me(&self) -> (&str, &str) {
-            ("sam", "#30bced")
-        }
-        fn room(&self) -> &str {
-            "jam"
-        }
-        fn link(&self) -> &str {
-            "https://flok.cc/s/jam"
-        }
-        fn text(&self) -> &str {
-            ""
-        }
-        fn details(&self) -> Vec<(&'static str, String)> {
-            vec![("pane", "1".into())]
-        }
-    }
-
-    fn in_a_room_full(
-        app: &mut crate::app::App,
-        dialect: crate::collab::CollabDialect,
-        peers: Vec<crate::collab::Peer>,
-    ) -> (
-        std::rc::Rc<std::cell::Cell<bool>>,
-        ScriptQueue,
-        PublishedEvals,
-    ) {
-        let left = std::rc::Rc::new(std::cell::Cell::new(false));
-        let script: ScriptQueue = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
-        let published_evals = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let id = app.scenes.current().id;
-        app.attach_collab_session(
-            id,
-            Box::new(QuietRoom {
-                left: left.clone(),
-                status: crate::collab::CollabStatus::Connected,
-                peers,
-                script: script.clone(),
-                published_evals: published_evals.clone(),
-            }),
-            &crate::prefs::CollabServerPref {
-                dialect,
-                ..crate::prefs::default_collab_server()
-            },
-        );
-        (left, script, published_evals)
-    }
-
-    fn in_a_room_with(
-        app: &mut crate::app::App,
-        dialect: crate::collab::CollabDialect,
-        peers: Vec<crate::collab::Peer>,
-    ) -> (std::rc::Rc<std::cell::Cell<bool>>, ScriptQueue) {
-        let (left, script, _) = in_a_room_full(app, dialect, peers);
-        (left, script)
-    }
-
-    fn in_a_room(app: &mut crate::app::App) -> std::rc::Rc<std::cell::Cell<bool>> {
-        in_a_room_with(
-            app,
-            crate::collab::CollabDialect::Strudel,
-            vec![crate::collab::Peer {
-                client: 7,
-                name: "ana".into(),
-                colour: "#ee6352".into(),
-                caret: None,
-            }],
-        )
-        .0
-    }
-
-    fn press(app: &mut crate::app::App, code: crossterm::event::KeyCode, ctrl: bool) {
-        use crossterm::event::{Event, KeyEvent, KeyModifiers};
-        let modifiers = if ctrl {
-            KeyModifiers::CONTROL
-        } else {
-            KeyModifiers::NONE
-        };
-        app.handle_terminal_event(Event::Key(KeyEvent::new(code, modifiers)))
-            .expect("key");
-    }
-
     fn paint_frame(app: &mut crate::app::App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
         terminal
@@ -1905,681 +2447,516 @@ mod tests {
         buffer_text(terminal.backend().buffer())
     }
 
-    #[test]
-    fn closing_a_scene_in_a_room_asks_once_then_leaves() {
-        use crossterm::event::KeyCode;
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-        app.new_scene(false);
-        let id = app.scenes.current().id;
-        let left = in_a_room(&mut app);
+    fn evaluate(app: &mut crate::app::App) {
+        app.evaluate_with(crate::app::LaunchRequest::default())
+            .expect("evaluate");
+    }
 
-        press(&mut app, KeyCode::Char('w'), true);
-        assert!(app.scenes.get(id).is_some(), "the first close only asks");
-        assert!(
-            app.status.contains("leaves the Flok session"),
-            "{}",
-            app.status
-        );
+    fn queued(app: &crate::app::App) -> bool {
+        !app.inflight.is_empty() || app.pending_evaluation.is_some()
+    }
 
-        // Anything else calls it off.
-        press(&mut app, KeyCode::Right, false);
-        press(&mut app, KeyCode::Char('w'), true);
-        assert!(
-            app.scenes.get(id).is_some(),
-            "an answer in between calls it off"
-        );
-
-        press(&mut app, KeyCode::Char('w'), true);
-        assert!(left.get(), "the second close in a row leaves the room");
-        assert!(!app.collab_sessions.contains_key(&id));
+    fn origin_sent(app: &mut crate::app::App) -> rustel_runtime::ScoreOrigin {
+        app.inflight.clear();
+        app.pending_evaluation = None;
+        evaluate(app);
+        app.inflight
+            .values()
+            .next()
+            .map(|sent| sent.origin)
+            .expect("sent to the engine")
     }
 
     #[test]
-    fn hosting_a_room_names_a_new_one_and_asks_who_joins() {
+    fn hosting_makes_a_set_named_after_the_server_with_pane_one() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut app = app_over(dir.path());
+        // A language a session does not play starts a Strudel pane.
+        app.set_scene_language(Language::Tidal);
         app.new_collab_session();
         assert!(matches!(
             &app.pending_session,
-            Some(super::PendingSession::New { room, .. }) if room.starts_with("rustel-")
+            Some(super::PendingSession::New { room, language: Language::Strudel, .. })
+                if room.starts_with("rustel-")
         ));
         assert!(matches!(app.set_prompt, Some((SetPrompt::CollabName, _))));
-    }
+        app.close_set_prompt();
 
-    #[test]
-    fn the_set_panel_lists_everyone_in_the_selected_scores_room() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-        let _left = in_a_room(&mut app);
-        app.toggle_set_panel();
-        let room = app
-            .set_panel_room()
-            .expect("the selected score is in a room");
-        assert_eq!(room.summary, "Flok · connected · pane 1");
-        assert_eq!(room.link, "https://flok.cc/s/jam");
-        let names: Vec<_> = room
-            .people
-            .iter()
-            .map(|person| (person.name.as_str(), person.you))
-            .collect();
-        assert_eq!(names, [("sam", true), ("ana", false)]);
-    }
+        let before = app.scenes.directory().to_path_buf();
+        let room = attach(&mut app, dir.path(), CollabDialect::Strudel, vec![], true);
+        assert_eq!(app.scenes.directory(), before, "the set stays until a pane");
+        assert_eq!(app.status, "joining jam…");
+        room.push(CollabEvent::Joined { focus: None });
+        room.push(pane("1", Some(Language::Strudel), ""));
+        app.pump_collab();
 
-    #[test]
-    fn session_panel_auto_opens_hides_on_non_collab_scenes_and_supports_actions() {
-        use crossterm::event::{Event, KeyCode, MouseButton, MouseEvent, MouseEventKind};
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-
-        // Normal scene: no session panel.
-        assert!(!app.collab_panel_visible());
-
-        // Enter a shared session on scene 1 -> panel auto-opens.
-        let left = in_a_room(&mut app);
-        assert!(app.collab_panel_visible());
-        let text = paint_frame(&mut app, 130, 32);
-        assert!(text.contains("Flok · connected"), "{text}");
-        assert!(text.contains("https://flok.cc/s/jam"), "{text}");
-        assert!(text.contains("subset: strudel · pane 1"), "{text}");
-        assert!(text.contains("Users (2)"), "{text}");
-        assert!(text.contains("sam (you)"), "{text}");
-        assert!(text.contains("ana"), "{text}");
-        assert!(text.contains("Copy link"), "{text}");
-        assert!(text.contains("Copy session name"), "{text}");
-        assert!(!text.contains("Open in browser"), "{text}");
-        assert!(text.contains("Leave session"), "{text}");
-
-        // Switching to a non-collab scene hides the panel automatically.
-        app.new_scene(false);
-        assert!(!app.current_scene_capabilities().in_room);
-        assert!(!app.collab_panel_visible());
-        let text_non_collab = paint_frame(&mut app, 130, 32);
-        assert!(
-            !text_non_collab.contains("Leave session"),
-            "collab panel must hide on non-collab scene:\n{text_non_collab}"
-        );
-
-        // Switching back to the collab scene brings the panel back.
-        app.select_scene(0);
-        assert!(app.collab_panel_visible());
-        let text_back = paint_frame(&mut app, 130, 32);
-        assert!(text_back.contains("Leave session"), "{text_back}");
-
-        // Toggle off via View > Collab panel action, then toggle back on.
-        app.dispatch_menu_action(crate::menu::MenuAction::CollabPanel)
-            .expect("toggle off");
-        assert!(!app.collab_panel_visible());
-        app.dispatch_menu_action(crate::menu::MenuAction::CollabPanel)
-            .expect("toggle on");
-        assert!(app.collab_panel_visible());
         assert_eq!(
-            app.focus,
-            crate::app::focus::Focus::Panel(crate::view::PanelKind::Collab)
-        );
-        let _ = paint_frame(&mut app, 130, 32);
-
-        // Keyboard action: Copy link (row 0) copies the session link and shows a toast.
-        press(&mut app, KeyCode::Enter, false);
-        assert!(
-            app.status.contains("copied https://flok.cc/s/jam"),
-            "{}",
-            app.status
+            app.scenes.name(),
+            format!("flok-collab-{}", crate::app::today())
         );
         assert_eq!(
-            app.toast.as_ref().map(|(text, _)| text.as_str()),
-            Some("copied https://flok.cc/s/jam")
+            app.scenes.directory().parent(),
+            Some(dir.path().join("sets").as_path())
         );
-
-        // Keyboard action: Copy session name (row 1) copies the room name and shows a toast.
-        press(&mut app, KeyCode::Down, false);
-        press(&mut app, KeyCode::Enter, false);
-        assert!(
-            app.status.contains("copied session name: jam"),
-            "{}",
-            app.status
-        );
-        assert_eq!(
-            app.toast.as_ref().map(|(text, _)| text.as_str()),
-            Some("copied jam")
-        );
-
-        // Esc while focused closes the panel and returns focus to the score.
-        press(&mut app, KeyCode::Esc, false);
-        assert!(!app.collab_panel_visible());
-        assert_eq!(app.focus, crate::app::focus::Focus::Editor);
-
-        // Reopen and verify the displayed URL is directly hit-testable as a clickable link.
-        app.toggle_collab_panel();
-        let _ = paint_frame(&mut app, 130, 32);
-        let (link_rect, leave_rect) = {
-            let data = app.collab_panel_data().expect("data");
-            let p = crate::collab_panel::parts(app.regions.collab, &data).expect("parts");
-            assert!(crate::collab_panel::link_at(
-                app.regions.collab,
-                &data,
-                p.link.x,
-                p.link.y
-            ));
-            (p.link, p.actions[2].expect("leave rect"))
-        };
-        assert!(!link_rect.is_empty());
-        app.handle_terminal_event(Event::Mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: leave_rect.x + 2,
-            row: leave_rect.y,
-            modifiers: crossterm::event::KeyModifiers::NONE,
-        }))
-        .expect("click leave");
-        assert!(
-            matches!(app.set_prompt, Some((SetPrompt::ConfirmLeaveCollab, _))),
-            "clicking Leave session must open confirmation dialog first"
-        );
-        assert!(!left.get(), "must not disconnect before confirmation");
+        assert_eq!(scene_names(&app), ["pane 1"]);
         assert!(app.current_scene_capabilities().in_room);
-
-        // Esc cancels confirmation and keeps the session open.
-        press(&mut app, KeyCode::Esc, false);
-        assert!(app.set_prompt.is_none());
-        assert!(!left.get());
-        assert!(app.current_scene_capabilities().in_room);
-
-        // Scene > Collab > Leave also asks for confirmation; Enter confirms and disconnects cleanly.
-        app.dispatch_menu_action(crate::menu::MenuAction::LeaveCollab)
-            .expect("leave menu");
-        assert!(matches!(
-            app.set_prompt,
-            Some((SetPrompt::ConfirmLeaveCollab, _))
-        ));
-        press(&mut app, KeyCode::Enter, false);
-        assert!(left.get(), "confirming Leave session must leave the room");
-        assert!(!app.current_scene_capabilities().in_room);
-        assert!(!app.collab_panel_visible());
-    }
-
-    #[test]
-    fn activity_feed_logs_joins_leaves_evaluations_and_stays_bounded() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-        let (_left, script) =
-            in_a_room_with(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
-        let scene_id = app.scenes.current().id;
-
-        // 1. Peer joins.
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: Some(vec![crate::collab::Peer {
-                client: 10,
-                name: "alice".into(),
-                colour: "#ee6352".into(),
-                caret: None,
-            }]),
-            status: None,
-            event: crate::collab::CollabEvent::Peers,
-        });
-        app.pump_collab();
-        // 2. Peer evaluates.
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: None,
-            status: None,
-            event: crate::collab::CollabEvent::Evaluated {
-                user: "alice".into(),
-                body: r#"$: s("bd")"#.into(),
-            },
-        });
-        app.pump_collab();
-        // 3. Peer leaves.
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: Some(vec![]),
-            status: None,
-            event: crate::collab::CollabEvent::Peers,
-        });
-        app.pump_collab();
-        // 4. Connection drops and reconnects.
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: None,
-            status: Some(crate::collab::CollabStatus::Reconnecting("dropped".into())),
-            event: crate::collab::CollabEvent::Status(crate::collab::CollabStatus::Reconnecting(
-                "dropped".into(),
-            )),
-        });
-        app.pump_collab();
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: None,
-            status: Some(crate::collab::CollabStatus::Connected),
-            event: crate::collab::CollabEvent::Status(crate::collab::CollabStatus::Connected),
-        });
-        app.pump_collab();
-
-        let shared = app.collab_sessions.get(&scene_id).expect("shared");
-        let texts: Vec<&str> = shared.activity.iter().map(|e| e.text.as_str()).collect();
         assert_eq!(
-            texts,
-            [
-                "connected to Flok",
-                "alice joined",
-                "alice ran the score",
-                "alice left",
-                "reconnecting…",
-                "reconnected to Flok",
-            ]
-        );
-        // alice's colour is preserved on join, eval, and leave.
-        let alice_rgb = crate::theme::parse_color("#ee6352");
-        assert_eq!(shared.activity[1].colour, alice_rgb);
-        assert_eq!(shared.activity[2].colour, alice_rgb);
-        assert_eq!(shared.activity[3].colour, alice_rgb);
-
-        // Bounded capacity: pushing beyond MAX_ACTIVITY_ENTRIES caps at MAX_ACTIVITY_ENTRIES.
-        for i in 0..(crate::collab_panel::MAX_ACTIVITY_ENTRIES + 25) {
-            script.borrow_mut().push_back(ScriptedStep {
-                peers: None,
-                status: None,
-                event: crate::collab::CollabEvent::Evaluated {
-                    user: format!("u{i}"),
-                    body: "silence".into(),
-                },
-            });
-        }
-        app.pump_collab();
-        let shared = app.collab_sessions.get(&scene_id).expect("shared");
-        assert_eq!(
-            shared.activity.len(),
-            crate::collab_panel::MAX_ACTIVITY_ENTRIES
+            app.status,
+            "copied https://flok.cc/s/jam - send it to the others"
         );
         assert_eq!(
-            shared.activity.back().expect("tail").text,
-            format!(
-                "u{} ran the score",
-                crate::collab_panel::MAX_ACTIVITY_ENTRIES + 24
-            )
+            super::collab_set_folder("Studio Jam!", "2026-12-10"),
+            "studio-jam-collab-2026-12-10"
         );
     }
 
     #[test]
-    fn scene_collab_menu_has_clean_heading_items_and_no_server_or_web_compat_strings() {
-        use crate::menu::{MenuAction, MenuItemKind};
+    fn joining_makes_one_scene_per_pane_and_a_peer_edit_lands_in_its_pane() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut app = app_over(dir.path());
-
-        let scene_menu = |app: &crate::app::App| {
-            app.menus()
-                .into_iter()
-                .find(|menu| menu.title == "Scene")
-                .expect("Scene menu")
-        };
-        let view_menu = |app: &crate::app::App| {
-            app.menus()
-                .into_iter()
-                .find(|menu| menu.title == "View")
-                .expect("View menu")
-        };
-
-        // 1. Default (1 server configured, not in session):
-        // heading dynamically reflects the single configured server (`Collab (Flok)`),
-        // while individual action rows stay platform-agnostic and Web-Strudel compat is gone.
-        let menu = scene_menu(&app);
-        for item in &menu.items {
-            assert!(
-                !item.label.contains("Web-Strudel"),
-                "Web-Strudel compat must not appear in Scene menu: {:?}",
-                item.label
-            );
-            if item.kind != MenuItemKind::Separator {
-                assert!(
-                    !item.label.contains("Flok"),
-                    "Scene menu action items must stay platform-agnostic: {:?}",
-                    item.label
-                );
-            }
-            assert!(
-                item.id() != Some(MenuAction::CollabPanel),
-                "Collab panel toggle belongs in View menu, not Scene menu"
-            );
-        }
-        assert!(
-            menu.items
-                .iter()
-                .any(|i| i.kind == MenuItemKind::Separator && i.label == "Collab (Flok)"),
-            "expected dynamic `Collab (Flok)` heading when 1 server is configured"
+        let room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![peer(7, "ana", Some("2"), Some((3, 3)))],
+            &[("1", "$: s(\"bd\")"), ("2", "$: s(\"hh\")")],
         );
-        let find = |menu: &crate::menu::Menu, action: MenuAction| {
-            menu.items
-                .iter()
-                .find(|i| i.id() == Some(action))
-                .cloned()
-                .unwrap_or_else(|| panic!("missing {action:?}"))
-        };
-        assert!(find(&menu, MenuAction::HostCollab).enabled);
-        assert!(find(&menu, MenuAction::JoinCollab).enabled);
-        assert!(!find(&menu, MenuAction::LeaveCollab).enabled);
+        assert_eq!(scene_names(&app), ["pane 1", "pane 2"]);
+        assert_eq!(text_of(&app, "pane 2"), "$: s(\"hh\")");
 
-        let view = view_menu(&app);
-        let collab_toggle = find(&view, MenuAction::CollabPanel);
-        assert_eq!(collab_toggle.label, "Collab panel");
+        room.push(CollabEvent::Edits {
+            pane: "2".into(),
+            edits: vec![ByteEdit {
+                at: 0,
+                delete: 0,
+                insert: "// ana\n".into(),
+            }],
+        });
+        app.pump_collab();
+        assert_eq!(text_of(&app, "pane 2"), "// ana\n$: s(\"hh\")");
+        assert_eq!(text_of(&app, "pane 1"), "$: s(\"bd\")");
+
+        // A peer's caret shows only in the pane it is in.
+        let one = scene_named(&app, "pane 1").expect("pane 1");
+        let two = scene_named(&app, "pane 2").expect("pane 2");
+        assert!(app.peer_marks_for(one).iter().all(|mark| mark.own));
         assert!(
-            !collab_toggle.enabled,
-            "View > Collab panel must be disabled on non-collab scenes"
-        );
-
-        // 2. When 2+ servers are configured: heading reverts to plain `Collab`.
-        app.add_collab_server_entry(
-            "Studio Jam",
-            "relay",
-            "wss://jam.example.org",
-            crate::collab::CollabDialect::Strudel,
-        )
-        .expect("add second server");
-        let menu_two = scene_menu(&app);
-        assert!(
-            menu_two
-                .items
+            app.peer_marks_for(two)
                 .iter()
-                .any(|i| i.kind == MenuItemKind::Separator && i.label == "Collab"),
-            "expected plain `Collab` heading when 2+ servers are configured"
-        );
-        assert!(find(&menu_two, MenuAction::HostCollab).enabled);
-        assert!(find(&menu_two, MenuAction::JoinCollab).enabled);
-
-        // 3. When 0 servers are configured: plain `Collab` heading, Host… and Join… grayed out.
-        app.remove_collab_server(1);
-        app.remove_collab_server(0);
-        assert!(app.prefs.collab_servers().is_empty());
-        let menu_zero = scene_menu(&app);
-        assert!(
-            menu_zero
-                .items
-                .iter()
-                .any(|i| i.kind == MenuItemKind::Separator && i.label == "Collab"),
-            "expected plain `Collab` heading when 0 servers are configured"
-        );
-        assert!(!find(&menu_zero, MenuAction::HostCollab).enabled);
-        assert!(!find(&menu_zero, MenuAction::JoinCollab).enabled);
-
-        // 4. When in a shared session: View > Collab panel and Scene > Collab > Leave are enabled.
-        let _left = in_a_room(&mut app);
-        let menu_in = scene_menu(&app);
-        assert!(find(&menu_in, MenuAction::LeaveCollab).enabled);
-        let view_in = view_menu(&app);
-        let collab_toggle_in = find(&view_in, MenuAction::CollabPanel);
-        assert!(collab_toggle_in.enabled);
-        assert_eq!(
-            collab_toggle_in.kind,
-            MenuItemKind::Toggle {
-                id: MenuAction::CollabPanel,
-                on: true,
-            }
+                .any(|mark| mark.name == "ana")
         );
     }
 
     #[test]
-    fn remote_peer_movement_and_edits_do_not_drag_local_caret_or_viewport() {
+    fn remote_edits_do_not_drag_the_local_caret() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut app = app_over(dir.path());
-        replace_current_source(&mut app, "s(\"bd\")\nnote(\"c3 e3 g3\")\n");
-        let (_left, script) =
-            in_a_room_with(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
-
-        // Place local caret at byte 8 (start of line 2: `note(...)`).
+        let room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", "s(\"bd\")\nnote(\"c3 e3 g3\")\n")],
+        );
         app.scenes
             .current_mut()
             .editor
             .set_selection(crate::editor::Selection::caret(ByteOffset(8)))
             .expect("place local caret");
-        let _ = paint_frame(&mut app, 120, 24);
-        let scroll_before = app.scenes.current().editor.viewport().top_row;
-
-        // 1. Remote peer moves around repeatedly (including onto our exact byte 8):
-        // local caret, selection, and viewport must stay completely undisturbed,
-        // and our own PeerMark remains first.
-        for pos in [0usize, 5, 8, 18, 8] {
-            script.borrow_mut().push_back(ScriptedStep {
-                peers: Some(vec![crate::collab::Peer {
-                    client: 42,
-                    name: "bob".into(),
-                    colour: "#ee6352".into(),
-                    caret: Some((pos, pos)),
-                }]),
-                status: None,
-                event: crate::collab::CollabEvent::Peers,
+        let head = |app: &crate::app::App| app.scenes.current().editor.primary_selection().head;
+        for (at, insert, expected) in [(8, "// bob\n", 8), (20, ".lpf(800)", 8), (0, "$: ", 11)] {
+            room.push(CollabEvent::Edits {
+                pane: "1".into(),
+                edits: vec![ByteEdit {
+                    at,
+                    delete: 0,
+                    insert: insert.into(),
+                }],
             });
             app.pump_collab();
-            assert_eq!(
-                app.scenes.current().editor.primary_selection().head,
-                ByteOffset(8),
-                "peer moving to {pos} must not move local caret"
-            );
-            assert_eq!(
-                app.scenes.current().editor.viewport().top_row,
-                scroll_before
-            );
+            assert_eq!(head(&app), ByteOffset(expected), "an insert at {at}");
         }
-        let marks = app.peer_marks_for(app.scenes.current().id);
-        assert!(
-            marks.first().is_some_and(|m| m.own),
-            "local PeerMark must stay first so remote peers cannot push it sideways"
-        );
-
-        // 2. Remote peer inserts text AT our exact byte offset (8):
-        // local caret must STAY at 8 instead of riding along to the end of bob's edit!
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: None,
-            status: None,
-            event: crate::collab::CollabEvent::Edits(vec![crate::collab::ByteEdit {
-                at: 8,
-                delete: 0,
-                insert: "// bob\n".into(),
-            }]),
-        });
-        app.pump_collab();
-        assert_eq!(
-            app.scenes.current().editor.primary_selection().head,
-            ByteOffset(8),
-            "remote insertion at local caret must not drag local caret forward"
-        );
-
-        // 3. Remote peer inserts text AFTER our caret (at byte 20): local caret stays at 8.
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: None,
-            status: None,
-            event: crate::collab::CollabEvent::Edits(vec![crate::collab::ByteEdit {
-                at: 20,
-                delete: 0,
-                insert: ".lpf(800)".into(),
-            }]),
-        });
-        app.pump_collab();
-        assert_eq!(
-            app.scenes.current().editor.primary_selection().head,
-            ByteOffset(8),
-            "remote insertion after local caret must not move local caret"
-        );
-
-        // 4. Remote peer inserts text strictly BEFORE our caret (at byte 0, len 3):
-        // local caret shifts by +3 so it stays anchored on the same character.
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: None,
-            status: None,
-            event: crate::collab::CollabEvent::Edits(vec![crate::collab::ByteEdit {
-                at: 0,
-                delete: 0,
-                insert: "$: ".into(),
-            }]),
-        });
-        app.pump_collab();
-        assert_eq!(
-            app.scenes.current().editor.primary_selection().head,
-            ByteOffset(11),
-            "remote insertion before local caret must shift by exact prefix delta"
-        );
     }
 
     #[test]
-    fn local_user_can_evaluate_unchanged_collab_score_after_peer_evaluated() {
+    fn new_scene_selects_an_empty_pane_or_adds_one_up_to_the_most() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut app = app_over(dir.path());
-        let score = r#"$: s("bd")"#;
-        replace_current_source(&mut app, score);
-        let (_left, script, published) =
-            in_a_room_full(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
-        let scene_id = app.scenes.current().id;
-
-        // 1. Remote peer (bob) evaluates the score -> plays locally on our machine.
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: Some(vec![crate::collab::Peer {
-                client: 99,
-                name: "bob".into(),
-                colour: "#ee6352".into(),
-                caret: None,
-            }]),
-            status: None,
-            event: crate::collab::CollabEvent::Peers,
-        });
-        app.pump_collab();
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: None,
-            status: None,
-            event: crate::collab::CollabEvent::Evaluated {
-                user: "bob".into(),
-                body: score.into(),
-            },
-        });
-        app.pump_collab();
-
-        // Simulate that bob's evaluation has finished installing on the engine
-        // (the condition that normally triggers "unchanged - already playing").
-        app.inflight.clear();
-        app.audible_scene = Some(scene_id);
-        app.installed_revision = Some(crate::app::source_revision(score));
-        app.evaluated_source = Some(std::sync::Arc::from(score));
-        app.snapshot = Some(crate::engine::StudioSnapshot {
-            playing: true,
-            ..Default::default()
-        });
-        assert!(
-            app.install_would_be_redundant(scene_id, score),
-            "precondition: normal non-collab path would consider this redundant"
+        let _room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", "$: s(\"bd\")"), ("2", "")],
         );
-
-        // 2. Local user (sam) explicitly evaluates the unchanged score -> MUST evaluate
-        // locally (never blocked as "unchanged - already playing"), and MUST NOT
-        // re-broadcast an eval flash to peers since the room already evaluated this text!
-        let before_inflight = app.inflight.len();
-        app.evaluate_with(crate::app::LaunchRequest::default())
-            .expect("explicit collab resume");
-        assert!(
-            !app.status.contains("unchanged - already playing"),
-            "collab scene must not block local user after peer evaluated: {}",
-            app.status
-        );
-        assert!(
-            app.inflight.len() > before_inflight,
-            "local evaluation must actually queue on the engine"
-        );
-        assert!(
-            published.borrow().is_empty(),
-            "resuming the room's already-evaluated score locally must not spam peers: {:?}",
-            published.borrow()
-        );
-
-        // 3. Editing the score and evaluating DOES broadcast to peers and logs in Activity!
-        let updated = r#"$: s("bd sd")"#;
-        replace_current_source(&mut app, updated);
-        app.evaluate_with(crate::app::LaunchRequest::default())
-            .expect("explicit collab evaluation of changed score");
-        assert_eq!(
-            published.borrow().as_slice(),
-            [updated],
-            "evaluating changed collab score must publish to peers"
-        );
-        let shared = app.collab_sessions.get(&scene_id).expect("shared");
-        assert!(
-            shared
-                .activity
-                .iter()
-                .any(|e| e.text == "sam ran the score"),
-            "activity feed must log local user's new evaluation"
-        );
-
-        // 4. Switching to and playing a DIFFERENT local scene: a remote peer's
-        // evaluation updates last_room_source and Activity without hijacking speakers!
+        select(&mut app, "pane 1");
         app.new_scene(false);
-        let other_id = app.scenes.current().id;
-        app.audible_scene = Some(other_id);
-        app.snapshot = Some(crate::engine::StudioSnapshot {
-            playing: true,
-            ..Default::default()
-        });
-        let inflight_before = app.inflight.len();
-        let peer_new_score = r#"$: s("hh*4")"#;
-        script.borrow_mut().push_back(ScriptedStep {
-            peers: None,
-            status: None,
-            event: crate::collab::CollabEvent::Evaluated {
-                user: "bob".into(),
-                body: peer_new_score.into(),
-            },
-        });
-        app.pump_collab();
-        assert_eq!(
-            app.inflight.len(),
-            inflight_before,
-            "remote eval on background collab scene must not hijack audio from playing local scene"
-        );
-        let shared = app.collab_sessions.get(&scene_id).expect("shared");
-        assert_eq!(shared.last_room_source.as_deref(), Some(peer_new_score));
-        assert_eq!(
-            shared.activity.back().expect("tail").text,
-            "bob ran the score"
-        );
+        assert_eq!(app.scenes.current().name(), "pane 2");
+        assert_eq!(app.status, "pane 2 is empty - write here");
+
+        for number in 3..=8 {
+            let current = app.scenes.current().id;
+            set_text(&mut app, current, "$: s(\"hh\")");
+            app.new_scene(false);
+            app.pump_collab();
+            assert_eq!(app.scenes.current().name(), format!("pane {number}"));
+        }
+        let names: Vec<String> = (1..=8).map(|number| format!("pane {number}")).collect();
+        assert_eq!(scene_names(&app), names);
+        let current = app.scenes.current().id;
+        set_text(&mut app, current, "$: s(\"cp\")");
+        app.new_scene(false);
+        assert_eq!(app.status, "8 panes, the most a session holds");
     }
 
     #[test]
-    fn collab_scene_disables_auto_evaluate_without_changing_global_setting() {
+    fn deleting_removes_only_the_last_pane_and_asks_when_it_has_text() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let _room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", "$: s(\"bd\")"), ("2", "$: s(\"hh\")"), ("3", "")],
+        );
+        select(&mut app, "pane 1");
+        app.dispatch_menu_action(MenuAction::DeleteScene)
+            .expect("delete");
+        app.pump_collab();
+        assert_eq!(app.status, "this server removes only the last pane");
+        assert_eq!(scene_names(&app).len(), 3);
+
+        // An empty pane goes at once, file and all.
+        select(&mut app, "pane 3");
+        let file = app.scenes.current().path.clone();
+        app.dispatch_menu_action(MenuAction::DeleteScene)
+            .expect("delete");
+        app.pump_collab();
+        assert_eq!(scene_names(&app), ["pane 1", "pane 2"]);
+        assert!(!file.exists());
+
+        // A pane with text asks once.
+        select(&mut app, "pane 2");
+        app.dispatch_menu_action(MenuAction::DeleteScene)
+            .expect("delete");
+        assert!(
+            app.status
+                .starts_with("remove pane 2 and its text for everyone?")
+        );
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        app.pump_collab();
+        assert_eq!(scene_names(&app), ["pane 1"]);
+    }
+
+    #[test]
+    fn a_peer_evaluation_plays_only_text_its_pane_has() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Rustel,
+            vec![],
+            &[("1", "$: s(\"bd\")")],
+        );
+        room.push(pane("2", None, "osc().out()"));
+        app.pump_collab();
+        let plays = |app: &mut crate::app::App, pane: &str, body: &str| {
+            app.inflight.clear();
+            app.pending_evaluation = None;
+            room.push(CollabEvent::Evaluated {
+                pane: pane.into(),
+                user: "mallory".into(),
+                body: body.into(),
+            });
+            app.pump_collab();
+            for scene in app.collab.as_mut().expect("in a session").panes.iter_mut() {
+                scene.played = None;
+                if let Some(heard) = scene.heard.as_mut() {
+                    heard.at = Instant::now() - super::TEXT_WAIT;
+                }
+            }
+            app.pump_collab();
+            queued(app)
+        };
+        assert!(!plays(&mut app, "1", "await loadCsound(`instr 1\nendin`)"));
+        assert!(plays(&mut app, "1", "$: s(\"bd\")"));
+        assert!(!plays(&mut app, "2", "osc().out()"));
+
+        // Update on a pane Studio does not play says why.
+        select(&mut app, "pane 2");
+        app.inflight.clear();
+        app.pending_evaluation = None;
+        evaluate(&mut app);
+        assert!(!queued(&app));
+        assert_eq!(app.status, "pane 2 holds hydra · Studio does not play it");
+    }
+
+    #[test]
+    fn update_on_a_pane_plays_it_and_sends_it_to_that_pane_once() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut app = app_over(dir.path());
         app.ui_settings.auto_evaluate = true;
-        replace_current_source(&mut app, r#"$: s("bd")"#);
-        let (_left, _script, published) =
-            in_a_room_full(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
-        let scene_id = app.scenes.current().id;
+        let room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", "$: s(\"bd\")"), ("2", "$: s(\"hh\")")],
+        );
+        select(&mut app, "pane 2");
+        evaluate(&mut app);
+        assert!(queued(&app));
+        assert_eq!(
+            room.published.borrow().as_slice(),
+            [("2".to_owned(), "$: s(\"hh\")".to_owned())]
+        );
 
-        // Pretend the scene is currently playing.
-        app.audible_scene = Some(scene_id);
-        app.snapshot = Some(crate::engine::StudioSnapshot {
-            playing: true,
-            ..Default::default()
-        });
+        // The same text again plays here and is not sent again.
         app.inflight.clear();
+        app.pending_evaluation = None;
+        evaluate(&mut app);
+        assert!(queued(&app));
+        assert_eq!(room.published.borrow().len(), 1);
 
-        // Typing into the collab scene must NOT arm auto_evaluate_due or
-        // trigger auto_evaluate/publish_evaluation, while keeping global setting true.
+        // Typing in a pane never arms auto evaluate.
+        let scene = app.scenes.current().id;
+        let before = app.scenes.current().editor.revision();
+        set_text(&mut app, scene, "$: s(\"hh*2\")");
         app.auto_evaluate_due = false;
-        let before_rev = app.scenes.current().editor.revision();
-        replace_current_source(&mut app, r#"$: s("bd hh")"#);
-        app.after_edit(scene_id, before_rev, false);
-        assert!(
-            !app.auto_evaluate_due,
-            "editing a collab scene must not arm auto-evaluate"
+        app.after_edit(scene, before, false);
+        assert!(!app.auto_evaluate_due);
+    }
+
+    #[test]
+    fn leaving_keeps_the_set_and_its_scores_run_as_your_own() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", "$: s(\"bd\")"), ("2", "$: s(\"hh\")")],
         );
-        app.auto_evaluate();
-        assert!(
-            app.inflight.is_empty(),
-            "auto_evaluate must not queue evaluation on a collab scene"
+        let set = app.scenes.name();
+        assert_eq!(origin_sent(&mut app), rustel_runtime::ScoreOrigin::Shared);
+
+        app.dispatch_menu_action(MenuAction::LeaveCollab)
+            .expect("leave");
+        assert!(matches!(
+            app.set_prompt,
+            Some((SetPrompt::ConfirmLeaveCollab, _))
+        ));
+        assert!(!room.left.get(), "the question comes first");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+
+        assert!(room.left.get());
+        assert!(app.collab.is_none());
+        assert_eq!(app.scenes.name(), set);
+        assert_eq!(scene_names(&app), ["pane 1", "pane 2"]);
+        assert_eq!(
+            app.current_scene_capabilities(),
+            crate::collab::SceneCapabilities::FULL
         );
-        assert!(
-            published.borrow().is_empty(),
-            "auto_evaluate must not broadcast to peers on a collab scene"
+        assert!(!app.scenes.current().editor.history_is_shared());
+        assert_eq!(origin_sent(&mut app), rustel_runtime::ScoreOrigin::Own);
+    }
+
+    #[test]
+    fn local_only_actions_are_greyed_and_refuse_with_one_line() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let _room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Rustel,
+            vec![],
+            &[("1", "$: s(\"bd\")")],
         );
-        assert!(
-            app.ui_settings.auto_evaluate,
-            "global auto_evaluate preference must remain untouched"
+        let enabled = |app: &crate::app::App, action: MenuAction| {
+            app.menus()
+                .iter()
+                .flat_map(|menu| menu.items.iter())
+                .find(|item| item.id() == Some(action))
+                .unwrap_or_else(|| panic!("missing {action:?}"))
+                .enabled
+        };
+        for locked in [
+            MenuAction::NewSet,
+            MenuAction::OpenSet,
+            MenuAction::OpenRecent,
+            MenuAction::NewSession,
+            MenuAction::ImportMidi,
+            MenuAction::DuplicateScene,
+            MenuAction::RenameScene,
+            MenuAction::CloseScene,
+            MenuAction::LearnPad,
+            MenuAction::SceneRewind,
+            MenuAction::SceneLanguage(Language::Mondo),
+            MenuAction::RewindUpdate,
+            MenuAction::RecordSample,
+            MenuAction::Export,
+            MenuAction::CopyWithPrebakes,
+            MenuAction::GlobalPrebake,
+            MenuAction::LocalPrebake,
+            MenuAction::HostCollab,
+            MenuAction::JoinCollab,
+        ] {
+            assert!(!enabled(&app, locked), "{locked:?} is greyed");
+        }
+        for kept in [
+            MenuAction::SaveScene,
+            MenuAction::Record,
+            MenuAction::NewScene,
+            MenuAction::DeleteScene,
+            MenuAction::ThemePicker,
+            MenuAction::Devices,
+            MenuAction::Mixer,
+            MenuAction::LeaveCollab,
+            MenuAction::CollabPanel,
+        ] {
+            assert!(enabled(&app, kept), "{kept:?} stays");
+        }
+
+        let scene = app.scenes.current().id;
+        app.dispatch_menu_action(MenuAction::OpenSet)
+            .expect("open set");
+        assert!(app.set_prompt.is_none());
+        assert_eq!(app.status, "leave the shared session to open another set");
+        app.dispatch_menu_action(MenuAction::CloseScene)
+            .expect("close");
+        assert!(app.scenes.get(scene).is_some());
+        assert_eq!(app.status, "a pane's tab stays open in a shared session");
+        app.dispatch_menu_action(MenuAction::Export)
+            .expect("export");
+        assert!(app.export_sheet.is_none());
+        app.dispatch_menu_action(MenuAction::RenameScene)
+            .expect("rename");
+        assert_eq!(app.status, "a pane keeps its name in a shared session");
+        app.evaluate_with(crate::app::LaunchRequest {
+            rewind: true,
+            ..Default::default()
+        })
+        .expect("rewind update");
+        assert!(!queued(&app));
+        assert_eq!(app.status, "rewind is off in a shared session");
+
+        app.leave_collab_session();
+        assert!(enabled(&app, MenuAction::OpenSet));
+        assert!(enabled(&app, MenuAction::RewindUpdate));
+    }
+
+    #[test]
+    fn suggestions_dim_samples_no_pane_imports() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let _room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[
+                ("1", "samples('github:user/kit')\n$: s(\"mykick\")"),
+                ("2", ""),
+            ],
+        );
+        select(&mut app, "pane 2");
+        app.reference_panel = Some(ReferencePanel::browse(&app.reference));
+        app.sync_reference_compat();
+        let panel = app.reference_panel.as_mut().expect("reference column");
+        panel.sounds = vec![
+            crate::app::tests::support::bank("mykick", "github:user/kit"),
+            crate::app::tests::support::bank("mysnare", "github:user/other"),
+        ];
+        assert!(!panel.sound_local_only(&panel.sounds[0]), "pane 1 loads it");
+        assert!(panel.sound_local_only(&panel.sounds[1]), "no pane loads it");
+    }
+
+    #[test]
+    fn the_collab_panel_lists_people_with_their_pane_and_the_activity() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", "$: s(\"bd\")")],
+        );
+        assert!(app.collab_panel_visible());
+        room.script.borrow_mut().push_back(ScriptedStep {
+            peers: Some(vec![peer(10, "alice", Some("1"), None)]),
+            status: None,
+            event: CollabEvent::Peers,
+        });
+        room.push(CollabEvent::Evaluated {
+            pane: "1".into(),
+            user: "alice".into(),
+            body: "$: s(\"bd\")".into(),
+        });
+        room.script.borrow_mut().push_back(ScriptedStep {
+            peers: None,
+            status: Some(CollabStatus::Reconnecting("dropped".into())),
+            event: CollabEvent::Status(CollabStatus::Reconnecting("dropped".into())),
+        });
+        room.script.borrow_mut().push_back(ScriptedStep {
+            peers: None,
+            status: Some(CollabStatus::Connected),
+            event: CollabEvent::Status(CollabStatus::Connected),
+        });
+        app.pump_collab();
+        let text = paint_frame(&mut app, 130, 32);
+        assert!(text.contains("Flok · connected"), "{text}");
+        assert!(text.contains("sam (you) · pane 1"), "{text}");
+        assert!(text.contains("alice · pane 1"), "{text}");
+        let activity: Vec<&str> = app
+            .collab
+            .as_ref()
+            .expect("in a session")
+            .activity
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect();
+        assert_eq!(
+            activity,
+            [
+                "connected to Flok",
+                "alice joined",
+                "alice ran pane 1",
+                "reconnecting…",
+                "reconnected to Flok",
+            ]
         );
 
-        // Explicit evaluate still runs and publishes cleanly.
-        app.evaluate_with(crate::app::LaunchRequest::default())
-            .expect("explicit collab evaluate");
-        assert!(!app.inflight.is_empty());
-        assert_eq!(published.borrow().as_slice(), [r#"$: s("bd hh")"#]);
+        // View > Collab panel hides it and brings it back, focused, and
+        // Esc hides it again.
+        app.dispatch_menu_action(MenuAction::CollabPanel)
+            .expect("collab panel");
+        assert!(!app.collab_panel_visible());
+        app.dispatch_menu_action(MenuAction::CollabPanel)
+            .expect("collab panel");
+        assert!(app.collab_panel_visible());
+        let _ = paint_frame(&mut app, 130, 32);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.collab_panel_visible());
+    }
+
+    #[test]
+    fn the_session_subset_refuses_rustel_only_calls_or_allows_them() {
+        let rustel_only = std::sync::Arc::<str>::from(r#"loadCSound("instr 1\nendin")"#);
+        for (subset, refused) in [
+            (CollabDialect::Strudel, true),
+            (CollabDialect::Rustel, false),
+        ] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(dir.path());
+            let _room = joined(&mut app, dir.path(), subset, vec![], &[("1", "")]);
+            assert_eq!(app.is_current_web_strudel_compat(), refused);
+            let revision = app.scenes.current().editor.revision();
+            assert_eq!(app.refuse_unclean(revision, &rustel_only), refused);
+        }
     }
 
     #[test]
@@ -2592,7 +2969,7 @@ mod tests {
         let defaults = app.prefs.collab_servers();
         assert_eq!(defaults.len(), 1);
         assert_eq!(defaults[0].display_name(), "Flok");
-        assert_eq!(defaults[0].platform, "relay");
+        assert_eq!(defaults[0].protocol, "relay");
         assert_eq!(defaults[0].server, "wss://flok.cc");
         assert_eq!(defaults[0].dialect, crate::collab::CollabDialect::Strudel);
 
@@ -2613,8 +2990,8 @@ mod tests {
         assert!(!frame.contains("reset defaults"), "{frame}");
 
         // Move down to server 0 and toggle dialect with Space -> rustel.
-        press(&mut app, KeyCode::Down, false);
-        press(&mut app, KeyCode::Char(' '), false);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
         assert_eq!(
             app.prefs.collab_servers()[0].dialect,
             crate::collab::CollabDialect::Rustel
@@ -2663,21 +3040,21 @@ mod tests {
         assert_eq!(app.prefs.collab_servers()[1].display_name(), "Rustel Jam");
 
         // `d` on a server row asks for confirmation first; Esc cancels without deleting.
-        press(&mut app, KeyCode::Char('d'), false);
+        press(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
         assert!(matches!(
             app.set_prompt,
             Some((SetPrompt::ConfirmRemoveCollabServer(0), _))
         ));
-        press(&mut app, KeyCode::Esc, false);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.prefs.collab_servers().len(), 2);
 
         // `r` asks for confirmation before resetting; Esc cancels without resetting.
-        press(&mut app, KeyCode::Char('r'), false);
+        press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
         assert!(matches!(
             app.set_prompt,
             Some((SetPrompt::ConfirmResetCollabServers, _))
         ));
-        press(&mut app, KeyCode::Esc, false);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.prefs.collab_servers().len(), 2);
 
         // With 2 entries, Create / Join opens a server picker.
@@ -2719,12 +3096,12 @@ mod tests {
             .as_mut()
             .expect("sheet")
             .show_page(crate::settings::SettingsPage::Collab);
-        press(&mut app, KeyCode::Char('r'), false);
+        press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
         assert!(matches!(
             app.set_prompt,
             Some((SetPrompt::ConfirmResetCollabServers, _))
         ));
-        press(&mut app, KeyCode::Enter, false);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         let restored = app.prefs.collab_servers();
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].display_name(), "Flok");
@@ -2733,45 +3110,12 @@ mod tests {
     }
 
     #[test]
-    fn per_server_dialect_enforces_strudel_subset_or_allows_full_rustel() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-
-        let pure = std::sync::Arc::<str>::from(
-            "register('myGain', (g, pat) => pat.gain(g))\n$: s(\"bd sd\").myGain(0.5)",
-        );
-        let rustel_only = std::sync::Arc::<str>::from(r#"loadCSound("instr 1\nendin")"#);
-
-        // 1. Strudel-subset session refuses Rustel-only calls and allows pure web-Strudel.
-        let (_left, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
-        assert!(app.is_current_web_strudel_compat());
-        let rev = app.scenes.current().editor.revision();
-        assert!(!app.refuse_unclean(rev, &pure));
-        assert!(app.refuse_unclean(rev, &rustel_only));
-        assert!(
-            app.status.contains("Rustel-only"),
-            "refusal status should explain Rustel-only incompatibility: {}",
-            app.status
-        );
-
-        // 2. Rustel-subset session allows Rustel-only calls!
-        app.leave_current_collab_session();
-        let (_left2, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Rustel, vec![]);
-        assert!(!app.is_current_web_strudel_compat());
-        let rev2 = app.scenes.current().editor.revision();
-        assert!(
-            !app.refuse_unclean(rev2, &rustel_only),
-            "Rustel-subset session must allow Rustel-only features"
-        );
-    }
-
-    #[test]
     fn top_right_dialect_flips_between_strudel_and_rustel_and_keeps_register_as_strudel() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut app = app_over(dir.path());
 
         // 1. Pure web-Strudel score shows `· strudel`.
-        replace_current_source(&mut app, r#"$: note("c3 e3 g3").s("sawtooth").lpf(1200)"#);
+        set_current_text(&mut app, r#"$: note("c3 e3 g3").s("sawtooth").lpf(1200)"#);
         assert!(!app.current_scene_uses_rustel_dialect());
         let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("test terminal");
         let started = Instant::now();
@@ -2785,14 +3129,14 @@ mod tests {
         );
 
         // 2. Score using `register(...)` and calling its custom helper STILL shows `· strudel`.
-        replace_current_source(
+        set_current_text(
             &mut app,
             "register('warm', (x, pat) => pat.lpf(x))\n$: note(\"c3\").s(\"sawtooth\").warm(800)",
         );
         assert!(!app.current_scene_uses_rustel_dialect());
 
         // 3. Score calling a Rustel-only feature (`loadCSound` / `vsti` / `limit`) flips to `· rustel`.
-        replace_current_source(&mut app, r#"$: note("c3 e3").vsti("Surge XT")"#);
+        set_current_text(&mut app, r#"$: note("c3 e3").vsti("Surge XT")"#);
         assert!(app.current_scene_uses_rustel_dialect());
         terminal
             .draw(|frame| app.paint_into(frame, started).expect("paint frame"))
@@ -2888,141 +3232,6 @@ mod tests {
                 );
                 break;
             }
-        }
-    }
-
-    #[test]
-    fn strudel_subset_collab_blocks_eval_restart_and_rewind_on_play() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-        replace_current_source(&mut app, r#"$: s("bd")"#);
-
-        // Local scene allows rewind on play and rewind update.
-        assert!(app.current_scene_capabilities().allow_eval_restart);
-        app.toggle_scene_rewind();
-        assert!(app.scenes.current().rewind);
-
-        // Joining a strudel-subset collab session disables both menu actions,
-        // refuses toggling rewind, and refuses explicit rewind updates.
-        let (_left, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Strudel, vec![]);
-        assert!(!app.current_scene_capabilities().allow_eval_restart);
-        let menus = app.menus();
-        let scene_menu = menus.iter().find(|m| m.title == "Scene").expect("Scene");
-        let transport_menu = menus
-            .iter()
-            .find(|m| m.title == "Transport")
-            .expect("Transport");
-        assert!(
-            !scene_menu
-                .items
-                .iter()
-                .find(|i| i.id() == Some(crate::menu::MenuAction::SceneRewind))
-                .expect("Rewind on play")
-                .enabled
-        );
-        assert!(
-            !transport_menu
-                .items
-                .iter()
-                .find(|i| i.id() == Some(crate::menu::MenuAction::RewindUpdate))
-                .expect("Rewind update")
-                .enabled
-        );
-
-        let inflight_before = app.inflight.len();
-        app.evaluate_with(crate::app::evaluation::LaunchRequest {
-            rewind: true,
-            ..Default::default()
-        })
-        .expect("evaluate_with");
-        assert_eq!(app.inflight.len(), inflight_before);
-        assert!(
-            app.status.contains("unavailable"),
-            "unexpected status: {}",
-            app.status
-        );
-
-        // Even with scene.rewind set from before joining, normal eval does not rewind.
-        app.evaluate_with(crate::app::evaluation::LaunchRequest::default())
-            .expect("normal eval");
-        assert!(
-            !app.pending_evaluation.as_ref().is_some_and(|p| p.rewind),
-            "strudel-subset collab eval must not inherit scene.rewind"
-        );
-
-        // Rustel-subset collab keeps eval restart enabled.
-        app.leave_current_collab_session();
-        let (_left_r, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Rustel, vec![]);
-        assert!(app.current_scene_capabilities().allow_eval_restart);
-    }
-
-    /// Hosting starts a session in the scene's language, and a language a
-    /// session does not play asks nobody for a name.
-    #[test]
-    fn hosting_refuses_a_language_a_session_does_not_play() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-        app.set_scene_language(Language::Tidal);
-        app.new_collab_session();
-        assert!(app.pending_session.is_none());
-        assert_eq!(app.status, "shared sessions play Strudel for now");
-
-        app.set_scene_language(Language::Strudel);
-        app.new_collab_session();
-        assert!(matches!(
-            app.pending_session,
-            Some(super::PendingSession::New {
-                language: Language::Strudel,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn a_peer_evaluation_plays_only_text_the_session_has() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut app = app_over(dir.path());
-        replace_current_source(&mut app, "$: s(\"bd\")");
-        let (_left, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Rustel, vec![]);
-        let id = app.scenes.current().id;
-        let waited = Instant::now() - super::TEXT_WAIT;
-        let plays = |app: &mut crate::app::App, body: &str| {
-            app.inflight.clear();
-            app.pending_evaluation = None;
-            let shared = app.collab_sessions.get_mut(&id).expect("shared");
-            shared.played = None;
-            shared.heard = Some(("mallory".into(), body.into(), waited));
-            app.play_heard_evaluation(id);
-            !app.inflight.is_empty() || app.pending_evaluation.is_some()
-        };
-        assert!(!plays(&mut app, "await loadCsound(`instr 1\nendin`)"));
-        assert!(plays(&mut app, "$: s(\"bd\")"));
-    }
-
-    #[test]
-    fn a_room_scene_evaluates_as_shared_text_whatever_the_dialect() {
-        let origin_sent = |app: &mut crate::app::App| {
-            app.inflight.clear();
-            app.evaluate_with(crate::app::LaunchRequest::default())
-                .expect("evaluate");
-            app.inflight
-                .values()
-                .next()
-                .map(|sent| sent.origin)
-                .expect("sent to the engine")
-        };
-        for dialect in [
-            crate::collab::CollabDialect::Strudel,
-            crate::collab::CollabDialect::Rustel,
-        ] {
-            let dir = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(dir.path());
-            replace_current_source(&mut app, "$: s(\"bd\")");
-            assert_eq!(origin_sent(&mut app), rustel_runtime::ScoreOrigin::Own);
-            app.new_scene(false);
-            replace_current_source(&mut app, "$: s(\"bd sd\")");
-            let (_left, _) = in_a_room_with(&mut app, dialect, vec![]);
-            assert_eq!(origin_sent(&mut app), rustel_runtime::ScoreOrigin::Shared);
         }
     }
 

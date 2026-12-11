@@ -944,13 +944,14 @@ impl Theme {
     }
 
     /// The colour of a pane: its tab on the strip, and its title. The first
-    /// pane wears the accent. The second wears the accent's hue turned a
-    /// sixth of the way round the colour wheel, with its saturation and
-    /// lightness kept, and nudged until it stands off the background as the
-    /// accent does: a neighbouring hue, so it belongs to the theme, and still
-    /// another colour, so the two read as two wherever the caret is. A
-    /// palette the terminal owns has no hue to turn, and the second pane
-    /// takes its `mini` colour instead. A grey accent has no hue either.
+    /// pane wears the accent. Each later pane wears the accent's hue turned
+    /// one more sixth of the way round the colour wheel, with its saturation
+    /// and lightness kept, and nudged until it stands off the background as
+    /// the accent does: a neighbouring hue, so it belongs to the theme, and
+    /// still another colour, so panes side by side read as different
+    /// wherever the caret is. A palette the terminal owns has no hue to
+    /// turn, and the later panes take its `mini` colour instead. A grey
+    /// accent has no hue either.
     pub fn pane_colour(&self, pane: usize) -> Color {
         if pane == 0 {
             return self.accent;
@@ -958,7 +959,7 @@ impl Theme {
         true_rgb(self.accent).map_or(self.mini, |rgb| {
             let (hue, saturation, lightness) = to_hsl(rgb);
             readable(
-                hue + 60.0,
+                hue + 60.0 * (pane % 6) as f64,
                 saturation,
                 lightness,
                 self.background,

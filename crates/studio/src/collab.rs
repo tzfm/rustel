@@ -1,11 +1,11 @@
-//! Shared editing sessions: a scene's text, the people in it, and the
-//! evaluations they send, over a collaboration platform.
+//! Shared editing sessions: the panes of a session, the people in it, and
+//! the evaluations they send, over a collaboration protocol.
 //!
-//! Studio talks to a [`Session`] and picks a [`Platform`], the protocol, by
-//! the id the settings keep. A relay server is the one platform today. A
+//! Studio talks to a [`Session`] and picks a [`CollabProtocol`] by the id
+//! the settings keep. A relay server is the one protocol today. A
 //! server is data: each entry in the settings names one, such as Flok's
-//! public server. Another protocol is a new module with its own `Platform`
-//! and `Session`, added to [`PLATFORMS`], and nothing else in Studio
+//! public server. Another protocol is a new module with its own `CollabProtocol`
+//! and `Session`, added to [`PROTOCOLS`], and nothing else in Studio
 //! changes.
 
 pub mod diff;
@@ -50,18 +50,16 @@ impl CollabDialect {
 }
 
 /// Centralized capability policy for a scene, derived from whether it is in a
-/// shared room and which dialect subset that room enforces.
+/// shared session and which dialect subset that session enforces.
 ///
-/// One owner answers every room and dialect question across menus, evaluation,
-/// linting, and reference panels so rules cannot drift apart.
+/// One owner answers every room and dialect question across menus, keys,
+/// evaluation, linting, and reference panels so rules cannot drift apart.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SceneCapabilities {
-    /// The scene is attached to a live shared collaboration room.
+    /// The scene belongs to the set of a live shared session.
     pub in_room: bool,
     /// Enforce strict compatibility with the Strudel web page.
     pub web_strudel_subset: bool,
-    /// Allow rewinding / restarting from cycle 0 (`Rewind update`, `Rewind on play`).
-    pub allow_eval_restart: bool,
     /// Allow auto-evaluate on typing pause.
     pub allow_auto_evaluate: bool,
     /// Whose text the scene's evaluations run. Every room scene's text is
@@ -75,20 +73,68 @@ impl SceneCapabilities {
     pub const FULL: Self = Self {
         in_room: false,
         web_strudel_subset: false,
-        allow_eval_restart: true,
         allow_auto_evaluate: true,
         origin: rustel_runtime::ScoreOrigin::Own,
     };
 
     /// Shared collaboration scene with the given dialect subset.
     pub const fn for_room(dialect: CollabDialect) -> Self {
-        let web_strudel = dialect.enforces_web_strudel();
         Self {
             in_room: true,
-            web_strudel_subset: web_strudel,
-            allow_eval_restart: !web_strudel,
+            web_strudel_subset: dialect.enforces_web_strudel(),
             allow_auto_evaluate: false,
             origin: rustel_runtime::ScoreOrigin::Shared,
+        }
+    }
+
+    /// Whether `action` runs here, else the one line that says why not.
+    pub const fn allows(self, action: LocalOnly) -> Result<(), &'static str> {
+        if self.in_room {
+            Err(action.refusal())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// What a set of your own does that a shared session's set does not. Each
+/// brings files in that the others do not have, sends the session's scores
+/// out, or changes what a pane is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalOnly {
+    RecordSample,
+    /// Samples or scores from files: a drop, an import, a sample source.
+    ImportFiles,
+    /// Open, make or switch to another set.
+    SwitchSet,
+    /// Open, replay or start a session tape.
+    Tapes,
+    Export,
+    LearnPad,
+    /// Rewind on play, Rewind update.
+    Rewind,
+    SceneLanguage,
+    RenameScene,
+    DuplicateScene,
+    CloseScene,
+    Prebakes,
+}
+
+impl LocalOnly {
+    const fn refusal(self) -> &'static str {
+        match self {
+            Self::RecordSample => "recording a sample is off in a shared session",
+            Self::ImportFiles => "importing is off in a shared session: paste code into a pane",
+            Self::SwitchSet => "leave the shared session to open another set",
+            Self::Tapes => "session tapes are off in a shared session",
+            Self::Export => "export is off in a shared session",
+            Self::LearnPad => "MIDI pads are off in a shared session",
+            Self::Rewind => "rewind is off in a shared session",
+            Self::SceneLanguage => "a pane plays the language the session gives it",
+            Self::RenameScene => "a pane keeps its name in a shared session",
+            Self::DuplicateScene => "New scene adds a pane in a shared session",
+            Self::CloseScene => "a pane's tab stays open in a shared session",
+            Self::Prebakes => "prebakes are off in a shared session: the others do not have them",
         }
     }
 }
@@ -109,8 +155,10 @@ pub struct Peer {
     pub name: String,
     /// `#rrggbb`.
     pub colour: String,
-    /// `anchor..head` in editor bytes; `None` while their caret is
-    /// elsewhere, or hidden.
+    /// The pane their caret is in, if Studio can place it.
+    pub pane: Option<String>,
+    /// `anchor..head` in that pane's editor bytes; `None` while their
+    /// caret is elsewhere, or hidden.
     pub caret: Option<(usize, usize)>,
 }
 
@@ -126,44 +174,60 @@ pub enum CollabStatus {
 #[derive(Debug)]
 pub enum CollabEvent {
     Status(CollabStatus),
-    /// The session's text arrived: it replaces whatever the scene held, and
-    /// the scene plays it in `language`.
+    /// The session's document arrived. Its panes follow as
+    /// [`CollabEvent::PaneAdded`]. `focus` is the pane a link named.
     Joined {
-        text: String,
-        language: rustel_transpiler::Language,
-        /// The subset the session's host chose. A session with none, such
-        /// as one started on the Strudel web page, is [`CollabDialect::Strudel`].
-        subset: CollabDialect,
+        focus: Option<String>,
     },
-    /// The session holds no text that Studio plays: the reason, for the
-    /// status line. The scene leaves it.
-    Refused(String),
-    /// Text other people typed.
-    Edits(Vec<ByteEdit>),
+    /// A pane appeared, with its whole text. `language` is what Studio
+    /// plays it in, or `None` when Studio does not play `kind`, the
+    /// protocol's name for what the pane holds.
+    PaneAdded {
+        pane: String,
+        kind: String,
+        language: Option<rustel_transpiler::Language>,
+        text: String,
+    },
+    /// What a pane holds changed.
+    PaneRetargeted {
+        pane: String,
+        kind: String,
+        language: Option<rustel_transpiler::Language>,
+    },
+    PaneRemoved {
+        pane: String,
+    },
+    /// Text other people typed in a pane.
+    Edits {
+        pane: String,
+        edits: Vec<ByteEdit>,
+    },
     /// Someone came, left, or moved their caret.
     Peers,
-    /// Someone evaluated the session's text.
+    /// Someone evaluated a pane's text.
     Evaluated {
+        pane: String,
         user: String,
         body: String,
     },
 }
 
-/// A collaboration service a scene can share its text through.
-pub trait Platform: Sync {
+/// A collaboration protocol Studio can host and join sessions on.
+pub trait CollabProtocol: Sync {
     /// The settings' key for it.
     fn id(&self) -> &'static str;
     /// The protocol's name, where a person picks one.
     fn name(&self) -> &'static str;
+    /// The most panes a session of this protocol holds.
+    fn max_panes(&self) -> usize;
     /// A room name nobody else is likely to have picked.
     fn new_room(&self) -> String;
     /// Whether `room`, a name or a link, names a room on `server`.
     fn check(&self, server: &str, room: &str) -> Result<(), String>;
     /// Whether a session can play `language`, else why not.
     fn plays(&self, language: rustel_transpiler::Language) -> Result<(), String>;
-    /// Join `room`, a name or a link to it, on `server` as `name`. A new
-    /// session starts as `start` says. `None` joins the session in the
-    /// language and subset it has, which [`CollabEvent::Joined`] names.
+    /// Join `room`, a name or a link to it, on `server` as `name`. A host
+    /// passes `start`: what a session with no pane yet starts with.
     fn join(
         &self,
         server: &str,
@@ -174,31 +238,42 @@ pub trait Platform: Sync {
 }
 
 /// What a session that this Studio hosts starts as. Everyone who joins it
-/// takes both from the session.
+/// takes the subset from the session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NewSession {
     pub language: rustel_transpiler::Language,
     pub subset: CollabDialect,
 }
 
-/// One scene's place in a session.
+/// This Studio's place in a session, with every pane of it.
 pub trait Session {
     /// Take what the network brought. Never waits.
     fn poll(&mut self) -> Vec<CollabEvent>;
-    /// The scene's text, after this person changed it.
-    fn push_text(&mut self, text: &str);
-    /// This person's caret, in editor bytes.
-    fn push_caret(&mut self, anchor: usize, head: usize);
-    /// Undo this person's own last edit; `None` until the text has arrived.
-    fn undo(&mut self) -> Option<Vec<ByteEdit>>;
-    fn redo(&mut self) -> Option<Vec<ByteEdit>>;
-    /// Ask everyone in the session to play `body`.
-    fn publish_evaluation(&mut self, body: &str);
+    /// Pane `pane`'s text, after this person changed it.
+    fn push_text(&mut self, pane: &str, text: &str);
+    /// This person's caret, in pane `pane`'s editor bytes.
+    fn push_caret(&mut self, pane: &str, anchor: usize, head: usize);
+    /// Undo this person's own last edit in `pane`; `None` for a pane the
+    /// session does not have.
+    fn undo(&mut self, pane: &str) -> Option<Vec<ByteEdit>>;
+    fn redo(&mut self, pane: &str) -> Option<Vec<ByteEdit>>;
+    /// Add a pane that plays `language`, for everyone. It arrives as
+    /// [`CollabEvent::PaneAdded`].
+    fn add_pane(&mut self, language: rustel_transpiler::Language) -> Result<(), String>;
+    /// Whether [`Session::remove_pane`] would remove `pane`, else why not.
+    fn removable(&self, pane: &str) -> Result<(), String>;
+    /// Remove `pane` and its text for everyone, or say why not.
+    fn remove_pane(&mut self, pane: &str) -> Result<(), String>;
+    /// Ask everyone in the session to play `body` in `pane`.
+    fn publish_evaluation(&mut self, pane: &str, body: &str);
     /// Say goodbye and close the connection.
     fn leave(self: Box<Self>);
     fn status(&self) -> &CollabStatus;
-    /// Whether the session's text has arrived.
+    /// Whether the session's document has arrived.
     fn is_joined(&self) -> bool;
+    /// The session's subset, read each time: the host's choice can arrive
+    /// after its panes.
+    fn subset(&self) -> CollabDialect;
     fn peers(&self) -> &[Peer];
     /// This person's name and `#rrggbb` colour as the others see them.
     fn me(&self) -> (&str, &str);
@@ -206,23 +281,23 @@ pub trait Session {
     fn room(&self) -> &str;
     /// Where others join: a page to open, else the address to type.
     fn link(&self) -> &str;
-    /// The text as the session has it, to start over from when an edit
-    /// from it could not be placed.
-    fn text(&self) -> &str;
-    /// Facts only this platform has, for the session panel.
+    /// Pane `pane`'s text as the session has it, to start over from when
+    /// an edit from it could not be placed.
+    fn text(&self, pane: &str) -> Option<&str>;
+    /// Facts only this protocol has, for the session panel.
     fn details(&self) -> Vec<(&'static str, String)>;
 }
 
-/// Every platform Studio can join, the default first.
-pub const PLATFORMS: &[&dyn Platform] = &[&relay::Relay];
+/// Every protocol Studio can join, the default first.
+pub const PROTOCOLS: &[&dyn CollabProtocol] = &[&relay::Relay];
 
-/// The platform the settings name, or the default for a name no build has.
-pub fn platform(id: &str) -> &'static dyn Platform {
-    PLATFORMS
+/// The protocol the settings name, or the default for a name no build has.
+pub fn protocol(id: &str) -> &'static dyn CollabProtocol {
+    PROTOCOLS
         .iter()
         .copied()
-        .find(|platform| platform.id() == id)
-        .unwrap_or(PLATFORMS[0])
+        .find(|protocol| protocol.id() == id)
+        .unwrap_or(PROTOCOLS[0])
 }
 
 /// Eight random hex digits: enough to keep two new rooms apart. A room

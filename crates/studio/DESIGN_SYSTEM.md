@@ -477,6 +477,9 @@ group.
   bottom border in `muted`.
 - States: closed, bar focused with no dropdown, dropped, highlighted row,
   disabled row, open group.
+- A row a shared session locks is disabled, never removed.
+  `collab::SceneCapabilities::allows` answers for the row and for its key,
+  and the key says why in the status line.
 - Keys: `F1` toggles the bar. `Down` or `Enter` drops the menu. A title letter
   drops that menu. `Up` and `Down` step and wrap, and they skip separators and
   disabled rows. `Home` and `End` go to the first and last row. `PgUp` and `PgDn`
@@ -1097,30 +1100,31 @@ node. `Esc` returns to the score. Zen refuses to open the column.
 ### 4.26 Collab column
 
 Owner: `collab_panel::CollabPanelView`. State: `collab_panel::CollabPanel`
-in each shared scene of `App.collab_sessions`, keys and mouse in
-`app/collab.rs`.
+in the session of `App.collab`, keys and mouse in `app/collab.rs`.
 
 ```text
 │● Flok · connected                  ×
-│subset: strudel · pane 1
+│subset: strudel
 │https://flok.cc/s/rustel-1a2b3c4d
 │▸ Copy link
 │  Copy session name
 │  Leave session
 │── Users (2) ────────────────────────
-│● ann (you)
-│● ben
+│● ann (you) · pane 1
+│● ben · pane 2
 │── Activity ─────────────────────────
-│ben joined
+│ben ran pane 2
 │↑/↓ action · Enter runs
 │PgUp/PgDn feed · Esc closes
 ```
 
-- It opens when a scene joins a shared session, and shows only while the
-  current scene is in one. 38 columns, at least 24.
+- It opens when Studio hosts or joins a shared session, and shows while
+  the session is attached, whatever scene is on screen. 38 columns, at
+  least 24.
 - The title names the server entry that the session joined through, from
   Settings ▸ collab. The dot is `ok` when connected and `warn` while it
-  connects. Each person has the colour the session gave them.
+  connects. Each person has the colour the session gave them, and the pane
+  their caret is in.
 - The selected action is `selection_text` on `selection`, BOLD. Leave
   session is `warn`.
 - Keys: `Up` and `Down` choose an action. `Enter` runs it. `PgUp`, `PgDn`,

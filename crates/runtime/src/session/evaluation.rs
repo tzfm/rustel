@@ -1194,13 +1194,14 @@ impl Session {
             })
     }
 
-    fn install_evaluated_score(
+    pub(super) fn install_evaluated_score(
         &mut self,
         evaluated: EvaluatedScore,
         source: &str,
         now: f64,
         restart_transport: bool,
     ) -> Result<(), RuntimeError> {
+        let evaluated = self.stage_part(evaluated)?;
         let probe = self.probe_evaluated_replacement(&evaluated, restart_transport, false);
         #[cfg(feature = "hydra")]
         if probe.is_err() {
@@ -1227,6 +1228,7 @@ impl Session {
         if let Some(earliest_now) = earliest_now {
             Self::validate_live_score_clock("budget", earliest_now)?;
         }
+        let evaluated = self.stage_part(evaluated)?;
         let fallback_cps = self
             .effective_cps(None)
             .unwrap_or_else(|| self.scheduler.cps());
@@ -1413,6 +1415,7 @@ impl Session {
             .then(|| self.scheduler.cycle_at_time(now));
         let from_zero = std::mem::take(&mut self.next_from_zero);
         let origin = std::mem::take(&mut self.next_origin);
+        let part = self.next_part.take();
         // The takeover instant. A quantised rewind takes over exactly on its
         // line: the consumer's pre-armed cut sounds there, and a margin
         // after the line would replay the beat the line already had. An
@@ -1579,7 +1582,7 @@ impl Session {
                     );
                     cps.is_finite() && *cps > 0.0
                 });
-                let effective_cps = declared_cps.or_else(|| origin.unset_cps());
+                let effective_cps = declared_cps.or_else(|| self.unset_cps(part, origin));
                 let generation = match (overlap_cycle, effective_cps) {
                     // A continuous replacement queries from the edit instant
                     // and carries the outgoing generation's overlap onsets
@@ -1668,6 +1671,12 @@ impl Session {
                 None
             }
         };
+        // A part install puts its change in play. An install of a whole
+        // score ends the parts.
+        match part {
+            Some(_) => self.js.commit_part(),
+            None => self.js.clear_parts(),
+        }
         // The score in play changed: the chains of its orchestra, if a
         // session ever made one, end with it.
         self.csound_score_changed();
@@ -1754,20 +1763,23 @@ impl Session {
             }
         }
         // One handle of the text serves the replay of this session and the
-        // memo of the next native build of it.
-        let text = self
-            .js
-            .native_source_text()
-            .filter(|kept| {
-                if self.js.evaluated_natively() && kept.len() == source.len() {
-                    debug_assert_eq!(kept.as_ref(), source);
-                    true
-                } else {
-                    kept.as_ref() == source
-                }
-            })
-            .unwrap_or_else(|| Arc::from(source));
-        self.last_source = Some((text, language));
+        // memo of the next native build of it. A stack of parts has no one
+        // text to replay, as a direct pattern has none.
+        self.last_source = part.is_none().then(|| {
+            let text = self
+                .js
+                .native_source_text()
+                .filter(|kept| {
+                    if self.js.evaluated_natively() && kept.len() == source.len() {
+                        debug_assert_eq!(kept.as_ref(), source);
+                        true
+                    } else {
+                        kept.as_ref() == source
+                    }
+                })
+                .unwrap_or_else(|| Arc::from(source));
+            (text, language)
+        });
         #[cfg(feature = "device-audio")]
         {
             self.installed_cycle = self.evaluated_cycle;
@@ -1780,21 +1792,23 @@ impl Session {
         // keeps its number while a chain has it. The looks at the plugin
         // copies of the cycles ahead start again with the new score. The
         // lead of the plan is the lead of the plugin chains in play now, and
-        // a first score starts with no lead.
+        // a first score starts with no lead. A stack of parts, as a direct
+        // pattern, has no lanes.
         #[cfg(feature = "vst")]
         {
-            if let Some((shared, _)) = self.last_source.as_ref() {
-                self.lanes.install_shared(shared);
-            } else {
-                self.lanes.install(source);
+            let text = part.is_none().then_some(source);
+            match (text, self.last_source.as_ref()) {
+                (None, _) => self.lanes.install_pattern(),
+                (Some(_), Some((shared, _))) => self.lanes.install_shared(shared),
+                (Some(source), None) => self.lanes.install(source),
             }
             let live = self.plugins_live();
             if let Some(plugins) = self.plugin_chains.get() {
-                crate::vst::score_changed(&plugins.chains, &self.lanes, Some(source), live);
+                crate::vst::score_changed(&plugins.chains, &self.lanes, text, live);
                 crate::vst::forget_lanes_away(&plugins.chains, &mut self.lanes);
             } else if live || self.lanes.has_plugins() {
                 let chains = &self.plugin_chains.get_or_init(PluginChains::new).chains;
-                crate::vst::score_changed(chains, &self.lanes, Some(source), live);
+                crate::vst::score_changed(chains, &self.lanes, text, live);
                 crate::vst::forget_lanes_away(chains, &mut self.lanes);
             } else {
                 // No plugin chains exist yet, so no away lane is held by a chain.
@@ -2588,11 +2602,7 @@ impl Session {
         now: f64,
         cancellation: &AtomicBool,
     ) -> Result<u64, RuntimeError> {
-        if !now.is_finite() || now < 0.0 {
-            return Err(RuntimeError::Message(format!(
-                "reload clock must be a finite non-negative number, got {now}"
-            )));
-        }
+        Self::validate_reload_clock(now)?;
         let result = self.evaluate_at_cancellable(
             source,
             now,
@@ -2609,12 +2619,21 @@ impl Session {
         Ok(self.generation())
     }
 
+    pub(super) fn validate_reload_clock(now: f64) -> Result<(), RuntimeError> {
+        if !now.is_finite() || now < 0.0 {
+            return Err(RuntimeError::Message(format!(
+                "reload clock must be a finite non-negative number, got {now}"
+            )));
+        }
+        Ok(())
+    }
+
     /// A reload that failed before it could install consumed nothing. The
     /// from-zero mark a rewind set for it must not wait for the next
     /// ordinary save: that save would restart from zero and cut what is
     /// sounding. The quantised launch clears its own line on failure;
     /// the immediate rewind has only this.
-    fn forget_failed_reload_intent(&mut self) {
+    pub(super) fn forget_failed_reload_intent(&mut self) {
         self.next_from_zero = false;
         self.next_origin = ScoreOrigin::Own;
     }

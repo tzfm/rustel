@@ -89,6 +89,9 @@ impl App {
     }
 
     pub(super) fn new_session_at(&mut self, seconds: i64) {
+        if self.refuse_local_only(LocalOnly::Tapes) {
+            return;
+        }
         if self.options.recording.is_none() {
             self.status = "session recording is disabled for this run".into();
             self.dirty_frame = true;
@@ -544,6 +547,7 @@ mod tests {
                 live_reinstall: false,
                 preview: false,
                 origin: rustel_runtime::ScoreOrigin::Own,
+                part: None,
                 live_numbers: None,
             };
             let pending = request(2);
@@ -926,6 +930,7 @@ mod tests {
                         live_reinstall: false,
                         preview: false,
                         origin: rustel_runtime::ScoreOrigin::Own,
+                        part: None,
                         live_numbers: None,
                     },
                 );
@@ -1024,7 +1029,7 @@ mod tests {
             let caret = app.editor().primary_selection();
             let viewport = app.editor().viewport();
             app.audible_scene = Some(scene);
-            app.playing_pane = Some(0);
+            app.panes.mark_playing();
             app.next_evaluation.launch = Launch::Quantised { unit_cycles: 4.0 };
             app.pending_recording = Some(73);
             let launch = app.next_evaluation.launch;
@@ -1038,7 +1043,7 @@ mod tests {
             assert_eq!(app.editor().viewport(), viewport);
             assert_eq!(app.installed_revision, Some(hash));
             assert_eq!(app.audible_scene, Some(scene));
-            assert_eq!(app.playing_pane, Some(0));
+            assert_eq!(app.panes.playing(), Some(0));
             assert_eq!(app.next_evaluation.launch, launch);
             assert_eq!(app.pending_recording, Some(73));
             assert!(app.pending_evaluation.is_none() && app.inflight.is_empty());

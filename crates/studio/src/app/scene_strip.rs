@@ -77,8 +77,8 @@ impl App {
             };
             return self.select_scene(index);
         }
-        if let Some(other) = self.panes.iter().position(|pane| pane.scene == id)
-            && other != self.focused
+        if let Some(other) = self.panes.position(id)
+            && other != self.panes.focused()
         {
             self.focus_pane(other);
             return true;
@@ -88,7 +88,7 @@ impl App {
         }
         self.close_smart_action_on_scene_change();
         self.note_scene_visit(id);
-        self.panes[self.focused].scene = id;
+        self.panes.show(id);
         self.strip_mode = SceneStripMode::Idle;
         self.invalidate_maps();
         self.end_pointer_gesture();
@@ -124,21 +124,21 @@ impl App {
             self.dirty_frame = true;
             return;
         }
-        // Cycling replaces only the focused pane. It skips the scene in the
-        // other pane, so that pane and the musician's caret stay where they
-        // were.
+        // Cycling replaces only the focused pane. It skips the scenes in the
+        // other panes, so those panes and the musician's caret stay where
+        // they were.
         let current = self.scenes.current_index() as isize;
         let next = (1..len).find_map(|offset| {
             let index =
                 (current + delta.signum() * offset as isize).rem_euclid(len as isize) as usize;
             let id = self.scenes.scenes()[index].id;
-            (!self.panes.iter().any(|pane| pane.scene == id)).then_some(index)
+            (!self.panes.shows(id)).then_some(index)
         });
         if let Some(next) = next {
             self.select_scene(next);
         } else {
             self.status = format!(
-                "both scenes are already open - {} adds another",
+                "every scene is already open - {} adds another",
                 self.shortcut_or_menu(BindAction::NewScene, "Scene > New scene")
             );
             self.dirty_frame = true;
@@ -171,11 +171,8 @@ impl App {
             Some(unit_cycles) => Launch::Quantised { unit_cycles },
             None => Launch::Now,
         };
-        let target = self
-            .playing_pane
-            .filter(|pane| *pane < self.panes.len())
-            .unwrap_or(self.focused);
-        if target != self.focused {
+        let target = self.panes.playing().unwrap_or(self.panes.focused());
+        if target != self.panes.focused() {
             self.focus_pane(target);
         }
         self.select_scene(index);
@@ -186,6 +183,14 @@ impl App {
     }
 
     pub(super) fn new_scene(&mut self, duplicate: bool) {
+        // A shared session's set has a scene for each pane, so a new
+        // scene there is a new pane, for everyone.
+        if !duplicate && self.in_collab_view() {
+            return self.new_pane();
+        }
+        if duplicate && self.refuse_local_only(LocalOnly::DuplicateScene) {
+            return;
+        }
         // A new scene is the set's; a tape gives the studio back first.
         if self.replay_view.is_some() && !duplicate {
             self.close_replay();
@@ -224,7 +229,7 @@ impl App {
         match created {
             Ok(id) => {
                 let index = self.scenes.current_index();
-                self.panes[self.focused].scene = id;
+                self.panes.show(id);
                 self.reconcile_panes();
                 self.end_pointer_gesture();
                 self.strip_mode = SceneStripMode::Idle;
@@ -257,6 +262,9 @@ impl App {
     }
 
     pub(super) fn begin_rename(&mut self) {
+        if self.refuse_local_only(LocalOnly::RenameScene) {
+            return;
+        }
         if self.scenes.current().is_replay() {
             self.status = "a replay is named by its tape".into();
             self.dirty_frame = true;
@@ -320,7 +328,13 @@ impl App {
     /// worker leaves the name to the next update. A score with no `@title`,
     /// or one that already names its file, is left alone without a word.
     pub(super) fn sync_name_from_metadata(&mut self) {
-        if !self.ui_settings.sync_name_from_metadata {
+        // A pane keeps the name the session gives it.
+        if !self.ui_settings.sync_name_from_metadata
+            || self
+                .current_scene_capabilities()
+                .allows(LocalOnly::RenameScene)
+                .is_err()
+        {
             return;
         }
         let scene = self.scenes.current();
@@ -503,9 +517,7 @@ impl App {
     /// Close a score's tab, the current one or another. `keep` is the set
     /// panel row to select afterwards; `None` selects the current scene's.
     fn close_score(&mut self, id: SceneId, keep: Option<PathBuf>) {
-        // Closing a scene in a room leaves the room, which the others see:
-        // the first close asks, the second goes.
-        if self.closing_leaves_session(id) {
+        if self.refuse_local_only(LocalOnly::CloseScene) {
             return;
         }
         // A dirty scene is written before it closes, and the file stays in
@@ -579,9 +591,7 @@ impl App {
     /// wants to be played - there is no second pad for the rewinding
     /// kind, and no setting that quietly changes what every key does.
     pub(super) fn toggle_scene_rewind(&mut self) {
-        if !self.current_scene_capabilities().allow_eval_restart {
-            self.status = "rewind on play is unavailable in strudel-subset collab sessions".into();
-            self.dirty_frame = true;
+        if self.refuse_local_only(LocalOnly::Rewind) {
             return;
         }
         if self.scenes.current().is_replay() {
@@ -609,6 +619,9 @@ impl App {
     /// Write the scene on screen in `language`: its file takes that
     /// language's extension, so the file stays the one place that says it.
     pub(super) fn set_scene_language(&mut self, language: Language) {
+        if self.refuse_local_only(LocalOnly::SceneLanguage) {
+            return;
+        }
         self.set_language_of(self.scenes.current().id, language);
     }
 
@@ -662,7 +675,7 @@ impl App {
     pub(super) fn land_on_current_scene(&mut self) {
         self.close_smart_action_on_scene_change();
         let id = self.scenes.current().id;
-        self.panes[self.focused].scene = id;
+        self.panes.show(id);
         // Reopening a tab from the set panel gives it a new id; count that
         // visit when ordering recently used tabs.
         self.note_scene_visit(id);
@@ -696,7 +709,11 @@ impl App {
                 pane: self.panes.iter().position(|shown| shown.scene == scene.id),
                 playing: playing_scene == Some(scene.id),
                 dirty: scene.dirty,
-                rewind: scene.rewind && self.scene_capabilities(scene.id).allow_eval_restart,
+                rewind: scene.rewind
+                    && self
+                        .scene_capabilities(scene.id)
+                        .allows(LocalOnly::Rewind)
+                        .is_ok(),
                 collab: self.collab_chip_for(scene.id),
                 web_compat: self.scene_is_web_strudel_compat(scene),
                 pad: scene.pad.map(Pad::label),

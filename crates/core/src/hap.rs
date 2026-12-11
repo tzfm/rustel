@@ -2106,6 +2106,21 @@ impl Hap {
         self
     }
 
+    /// The score part whose text made this hap: see
+    /// [`crate::Pattern::with_score_part`].
+    pub fn score_part_context(&self) -> Option<u64> {
+        self.keys.get().score_part
+    }
+
+    pub(crate) fn with_score_part_context(
+        mut self,
+        part: u64,
+        only: &crate::context_keys::ContextKeys,
+    ) -> Self {
+        self.keys.set_score_part(part, only);
+        self
+    }
+
     pub fn with_ui_visual_slot(mut self, slot: u8) -> Self {
         self.keys.add_ui_visual_slot(slot);
         self

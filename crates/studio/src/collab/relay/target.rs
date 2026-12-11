@@ -9,8 +9,8 @@ use rustel_transpiler::Language;
 use url::Url;
 
 /// The relay target each scene language plays, one row each, by the names
-/// the web client gives its targets. The first row is the target of a pane
-/// that nothing asks for. A language with no row shares no session yet.
+/// the web client gives its targets. A language with no row shares no
+/// session yet.
 const TARGETS: &[(Language, &str)] = &[(Language::Strudel, "strudel")];
 
 /// The relay target that plays `language`, if a relay carries it.
@@ -27,11 +27,6 @@ pub fn language_of(target: &str) -> Option<Language> {
         .iter()
         .find(|(_, row)| row.eq_ignore_ascii_case(target))
         .map(|(language, _)| *language)
-}
-
-/// The target of a pane that nothing asks for.
-pub fn default_target() -> &'static str {
-    TARGETS[0].1
 }
 
 /// Every relay target Studio plays.
