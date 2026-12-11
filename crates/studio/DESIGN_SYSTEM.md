@@ -638,8 +638,9 @@ $: s("bd").lpf(─────█──────────────(800,
   until a chord is learnt. With the
   slider armed, `Left` and `Right` move one notch (`h` and `l` in Vim's
   Normal), Shift moves one step, `Up` and `Down` (`k` and `j`) arm the
-  slider before or after it, `Enter` opens the precision popup, `Esc` lets
-  go. A held key's step doubles every three repeats, up to sixteen times. In
+  slider before or after it, `Enter` opens the precision popup (`h` and
+  `l` step there too, and `T` switches Hz travel between linear and log),
+  `Esc` lets go. A held key's step doubles every three repeats, up to sixteen times. In
   Vim's Normal an armed slider takes every plain key, so no motion runs
   under it.
 - Mouse: a press moves the knob there and arms the slider. Drag moves it.

@@ -166,9 +166,9 @@ impl PrecisionView {
             "Enter applies · Esc cancels entry"
         } else {
             if self.fine_lock {
-                "←/→ adjust · Shift: one step · F: fine drag on · Esc closes"
+                "←/→ h/l adjust · Shift: one step · F: fine drag on · Esc closes"
             } else {
-                "←/→ adjust · Shift: one step · F or Shift/Alt drag: fine · Esc closes"
+                "←/→ h/l adjust · Shift: one step · F or Shift/Alt drag: fine · Esc closes"
             }
         };
         frame.render_widget(
@@ -177,7 +177,7 @@ impl PrecisionView {
         );
         let travel_hint = if self.frequency && self.span.min > 0.0 {
             format!(
-                "L: frequency travel {} (all Hz sliders)",
+                "T: frequency travel {} (all Hz sliders)",
                 if self.travel == slider::Travel::Logarithmic {
                     "Log"
                 } else {
@@ -349,12 +349,16 @@ impl App {
                     self.dirty_frame = true;
                     return true;
                 }
-                KeyCode::Left | KeyCode::Right if !primary && !alt => {
-                    let direction = if key.code == KeyCode::Right {
+                KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'H' | 'l' | 'L')
+                    if !primary && !alt =>
+                {
+                    let direction = if matches!(key.code, KeyCode::Right | KeyCode::Char('l' | 'L'))
+                    {
                         1.0
                     } else {
                         -1.0
                     };
+                    let shift = shift || matches!(key.code, KeyCode::Char('H' | 'L'));
                     let notches = self.slider_key_notches(state.scene, state.call_from, direction);
                     self.nudge_live_slider(state.scene, &chip, notches, shift)
                 }
@@ -374,7 +378,7 @@ impl App {
                 KeyCode::Enter | KeyCode::Tab if !primary && !alt => {
                     state.entry = Some(NumberEntry::new(chip.span.value))
                 }
-                KeyCode::Char('l' | 'L')
+                KeyCode::Char('t' | 'T')
                     if !primary
                         && !alt
                         && key.kind == KeyEventKind::Press

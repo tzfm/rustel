@@ -2855,7 +2855,7 @@ mod tests {
             assert!(text.contains("frequency travel Log"));
             let before = app.editor().source();
             let revision = app.editor().revision();
-            precision_key(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
+            precision_key(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
             assert!(!app.ui_settings.frequency_slider_log);
             assert_eq!(app.prefs.frequency_slider_log, Some(false));
             assert!(!app.status.contains(" · Log"));
@@ -2870,7 +2870,7 @@ mod tests {
             let (knob, text) = render(&app);
             assert_eq!(knob, left + 9);
             assert!(text.contains("frequency travel Linear"));
-            precision_key(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
+            precision_key(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
             assert_eq!(app.prefs.frequency_slider_log, Some(true));
             assert!(app.status.contains(" · Log"));
             assert_eq!(app.editor().revision(), revision);
@@ -2880,12 +2880,20 @@ mod tests {
             assert_eq!(value(&app, scene, call), 1047.13);
             precision_key(&mut app, KeyCode::Left, KeyModifiers::NONE);
             assert_eq!(value(&app, scene, call), 1000.0);
+            precision_key(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
+            assert_eq!(value(&app, scene, call), 1047.13, "l is Right");
+            precision_key(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+            assert_eq!(value(&app, scene, call), 1000.0, "h is Left");
             mouse(&mut app, MouseEventKind::ScrollUp, left, area.y + 3);
             assert_eq!(value(&app, scene, call), 1047.13);
             precision_key(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
             assert_eq!(value(&app, scene, call), 1047.14);
             precision_key(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
             assert_eq!(value(&app, scene, call), 1047.13);
+            precision_key(&mut app, KeyCode::Char('L'), KeyModifiers::SHIFT);
+            assert_eq!(value(&app, scene, call), 1047.14, "L is one step");
+            precision_key(&mut app, KeyCode::Char('H'), KeyModifiers::SHIFT);
+            assert_eq!(value(&app, scene, call), 1047.13, "H is one step");
             precision_key(&mut app, KeyCode::Home, KeyModifiers::NONE);
             assert_eq!(value(&app, scene, call), 100.0);
             precision_key(&mut app, KeyCode::End, KeyModifiers::NONE);
@@ -2991,7 +2999,7 @@ mod tests {
                 app.open_precision_slider(scene, call);
                 let before = app.editor().source();
                 let preference = app.prefs.frequency_slider_log;
-                precision_key(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
+                precision_key(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
                 assert!(app.ui_settings.frequency_slider_log);
                 assert_eq!(app.prefs.frequency_slider_log, preference);
                 assert_eq!(app.editor().source(), before);
