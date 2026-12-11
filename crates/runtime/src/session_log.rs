@@ -693,8 +693,7 @@ pub fn iso8601_utc_millis(unix_millis: i64) -> String {
     )
 }
 
-/// `2026-08-19T18:18:04Z` - sortable and unambiguous, the exact instant
-/// behind the filename's local time.
+/// `2026-08-19T18:18:04Z` - sortable and unambiguous.
 pub fn iso8601_utc(unix_seconds: i64) -> String {
     let (year, month, day, hour, minute, second) = civil_from_unix(unix_seconds);
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
