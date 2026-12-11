@@ -573,10 +573,9 @@ mod tests {
                 prompt: Some(FilePicker::text("art", "accept")),
                 ..VizPanel::default()
             });
-            let map = Some(map);
-            let covered = app.stage_exclusions(std::slice::from_ref(&map));
-            let map = map.unwrap();
-            for row in map.rows() {
+            let maps = [Some(map)];
+            let covered = app.stage_exclusions(&maps);
+            for row in maps.iter().flatten().flat_map(|map| map.rows()) {
                 if let crate::editor::ScreenRow::Virtual(row) = row {
                     assert!(covered.contains(&Rect::new(area.x, row.screen_y, area.width, 1)));
                 }

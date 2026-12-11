@@ -193,7 +193,11 @@ impl Panes {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PaneBorder {
     /// Between two neighbours of a row, along the first column of `right`.
-    Column { left: usize, right: usize, span: Rect },
+    Column {
+        left: usize,
+        right: usize,
+        span: Rect,
+    },
     /// Between the two rows, along the titles of the bottom row.
     Row { span: Rect },
 }
@@ -662,9 +666,9 @@ impl App {
             .enumerate()
             .find(|(_, pane)| within(pane.area, x, y))?;
         if x == pane.area.x
-            && let Some(left) = shown.iter().position(|other| {
-                other.area.right() == pane.area.x && other.area.y == pane.area.y
-            })
+            && let Some(left) = shown
+                .iter()
+                .position(|other| other.area.right() == pane.area.x && other.area.y == pane.area.y)
         {
             let there = shown[left].area;
             return Some(PaneBorder::Column {
@@ -678,10 +682,9 @@ impl App {
                 ),
             });
         }
-        (pane.area.y > regions.pane_body.y && within(pane.title, x, y))
-            .then_some(PaneBorder::Row {
-                span: regions.pane_body,
-            })
+        (pane.area.y > regions.pane_body.y && within(pane.title, x, y)).then_some(PaneBorder::Row {
+            span: regions.pane_body,
+        })
     }
 
     /// A press on a pane border takes hold of it. A title in the bottom row
@@ -1919,9 +1922,24 @@ mod tests {
 
             let title = app.regions.panes[2].title;
             assert_eq!(app.pointer_shape_at(title.x + 3, title.y), "ns-resize");
-            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), title.x + 3, title.y);
-            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), title.x + 3, title.y - 4);
-            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), title.x + 3, title.y - 4);
+            mouse(
+                &mut app,
+                MouseEventKind::Down(MouseButton::Left),
+                title.x + 3,
+                title.y,
+            );
+            mouse(
+                &mut app,
+                MouseEventKind::Drag(MouseButton::Left),
+                title.x + 3,
+                title.y - 4,
+            );
+            mouse(
+                &mut app,
+                MouseEventKind::Up(MouseButton::Left),
+                title.x + 3,
+                title.y - 4,
+            );
             paint(&mut app);
             assert_eq!(app.panes.focused(), 2, "the title focused its pane");
             assert_eq!(app.regions.panes[0].area.height, left.height - 4);
