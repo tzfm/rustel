@@ -250,7 +250,7 @@ use mixer::{
     orbits_in_source,
 };
 use mouse::{Pointer, TextSurface, widen_selection};
-use panes::{HorizontalScrollbarGrab, Panes, reserve_horizontal_scrollbar};
+use panes::{HorizontalScrollbarGrab, PaneBorder, Panes, reserve_horizontal_scrollbar};
 use persistence::PREFS_DEBOUNCE;
 use pointer_shape::{SHAPE_DEFAULT, SHAPE_GRABBING, SHAPE_POINTER, SHAPE_TEXT};
 use prebakes::{DeferredScoreUpdate, PrebakePreparation, PrebakeRequest};

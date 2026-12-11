@@ -699,6 +699,10 @@ fn shortcut_rows_with_keybinds(
             "split: the focused pane fills the room, or every pane comes back",
         ),
         HelpRow::new(
+            "drag a pane's left edge or a bottom title",
+            "split: move the border; View > Equal panes evens them",
+        ),
+        HelpRow::new(
             hint(BindAction::FocusPanels),
             "switch focus between visible panels",
         ),

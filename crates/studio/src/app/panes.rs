@@ -187,6 +187,17 @@ impl Panes {
     }
 }
 
+/// A border between panes that a drag moves, with the cells its two sides
+/// span, measured at the press: the drag moves the border and leaves the
+/// span as it was.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PaneBorder {
+    /// Between two neighbours of a row, along the first column of `right`.
+    Column { left: usize, right: usize, span: Rect },
+    /// Between the two rows, along the titles of the bottom row.
+    Row { span: Rect },
+}
+
 impl std::ops::Index<usize> for Panes {
     type Output = Pane;
 
@@ -634,6 +645,87 @@ impl App {
     fn after_pane_resize(&mut self) {
         self.invalidate_maps();
         self.dirty_frame = true;
+    }
+
+    /// The border a press at a point would move. Every pane must be on
+    /// screen, so the drag moves what the reader sees: the first column of
+    /// a pane with a neighbour on its left moves the border between them,
+    /// and a title in the bottom row moves the border between the rows.
+    pub(super) fn pane_border_at(&self, x: u16, y: u16) -> Option<PaneBorder> {
+        let regions = &self.regions;
+        if self.panes.len() < 2 || regions.hidden_panes > 0 {
+            return None;
+        }
+        let shown = &regions.panes[..self.panes.len().min(regions.panes.len())];
+        let (index, pane) = shown
+            .iter()
+            .enumerate()
+            .find(|(_, pane)| within(pane.area, x, y))?;
+        if x == pane.area.x
+            && let Some(left) = shown.iter().position(|other| {
+                other.area.right() == pane.area.x && other.area.y == pane.area.y
+            })
+        {
+            let there = shown[left].area;
+            return Some(PaneBorder::Column {
+                left,
+                right: index,
+                span: Rect::new(
+                    there.x,
+                    there.y,
+                    there.width + pane.area.width,
+                    there.height,
+                ),
+            });
+        }
+        (pane.area.y > regions.pane_body.y && within(pane.title, x, y))
+            .then_some(PaneBorder::Row {
+                span: regions.pane_body,
+            })
+    }
+
+    /// A press on a pane border takes hold of it. A title in the bottom row
+    /// also focuses its pane, as any title does. Returns true when it took
+    /// the press.
+    pub(super) fn press_pane_border(&mut self, x: u16, y: u16) -> bool {
+        let Some(border) = self.pane_border_at(x, y) else {
+            return false;
+        };
+        if let PaneBorder::Row { .. } = border
+            && let Some(pane) = self.pane_at(x, y)
+            && pane != self.panes.focused()
+        {
+            self.focus_pane(pane);
+        }
+        self.armed_slider = None;
+        self.pointer = Some(Pointer::PaneBorder(border));
+        self.dirty_frame = true;
+        true
+    }
+
+    /// The held border follows the pointer. A pointer still on the border's
+    /// own cell leaves the shares as they are, so a click without a drag
+    /// changes nothing.
+    pub(super) fn drag_pane_border(&mut self, border: PaneBorder, x: u16, y: u16) {
+        let moved = match border {
+            PaneBorder::Column { left, right, span } => {
+                let cells = x.saturating_sub(span.x);
+                cells != self.regions.panes[left].area.width
+                    && self
+                        .panes
+                        .shares
+                        .move_column_border(left, right, span.width, cells)
+            }
+            PaneBorder::Row { span } => {
+                let cells = y.saturating_sub(span.y);
+                cells != self.regions.panes[0].area.height
+                    && self.panes.shares.move_row_border(span.height, cells)
+            }
+        };
+        if moved {
+            self.invalidate_maps();
+            self.dirty_frame = true;
+        }
     }
 
     /// After the set changed shape, keep every pane on a scene that exists
@@ -1785,6 +1877,54 @@ mod tests {
             act(&mut app, BindAction::ZoomPane);
             paint(&mut app);
             assert_eq!(app.regions.hidden_panes, 0);
+        }
+
+        /// A pane's left edge drags the border with its neighbour, and a
+        /// title in the bottom row drags the border between the rows. A
+        /// click on a border moves nothing.
+        #[test]
+        fn dragging_a_pane_border_resizes_the_panes_beside_it() {
+            use crate::app::tests::support::mouse;
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.new_scene(false);
+            app.new_scene(false);
+            app.select_scene(0);
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 40))
+                .expect("test terminal");
+            let mut paint = |app: &mut App| {
+                terminal
+                    .draw(|frame| app.paint_into(frame, Instant::now()).expect("frame paints"))
+                    .expect("draw");
+            };
+            paint(&mut app);
+            app.open_pane();
+            paint(&mut app);
+            app.open_pane();
+            paint(&mut app);
+            let left = app.regions.panes[0].area;
+            let edge = app.regions.panes[1].area;
+            let (x, y) = (edge.x, edge.y + 5);
+            assert_eq!(app.pointer_shape_at(x, y), "ew-resize");
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+            assert_eq!(app.panes.grid().shares, view::PaneShares::EVEN);
+
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 6, 0);
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 10, 0);
+            paint(&mut app);
+            assert_eq!(app.regions.panes[0].area.width, left.width + 10);
+            assert_eq!(app.regions.panes[1].area.x, edge.x + 10);
+
+            let title = app.regions.panes[2].title;
+            assert_eq!(app.pointer_shape_at(title.x + 3, title.y), "ns-resize");
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), title.x + 3, title.y);
+            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), title.x + 3, title.y - 4);
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), title.x + 3, title.y - 4);
+            paint(&mut app);
+            assert_eq!(app.panes.focused(), 2, "the title focused its pane");
+            assert_eq!(app.regions.panes[0].area.height, left.height - 4);
         }
 
         /// One click in the other pane both focuses it and lands the caret
