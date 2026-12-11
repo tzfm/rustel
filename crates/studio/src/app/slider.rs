@@ -2391,14 +2391,16 @@ mod tests {
             let directory = tempfile::tempdir().expect("temp dir");
             let (mut app, scene, call) = slider_app(directory.path());
             app.toggle_split();
-            app.panes.swap(0, 1);
+            let (left, right) = (app.panes[0].scene, app.panes[1].scene);
+            app.panes[0].scene = right;
+            app.panes[1].scene = left;
             app.focus_pane(0);
             app.regions = view::regions(app.frame, false, 2, false, false, None, None);
             assert_ne!(app.scenes.current().id, scene);
             let (x, width, row) = lay_out(&mut app, scene, call);
 
             mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, row);
-            assert_eq!(app.focused, 1);
+            assert_eq!(app.panes.focused(), 1);
             assert_eq!(app.scenes.current().id, scene);
             assert!(matches!(app.pointer, Some(Pointer::Slider { .. })));
             assert_eq!(value(&app, scene, call), 0.0);

@@ -257,7 +257,7 @@ impl App {
     pub(super) fn begin_evaluation_feedback(&mut self) {
         self.evaluation_flash = None;
         let scene = self.scenes.current().id;
-        let pane = self.focused;
+        let pane = self.panes.focused();
         let flashed_on_submit = self.ui_settings.evaluation_flash == EvaluationFlashMode::Full;
         self.evaluation_feedback = Some(EvaluationFeedback {
             scene,
@@ -287,10 +287,11 @@ impl App {
     /// animation so stepping through animations in Settings previews them live
     /// on the visible score above the sheet.
     pub(super) fn preview_evaluation_animation(&mut self) {
-        let Some(pane) = self.panes.get(self.focused) else {
+        let focused = self.panes.focused();
+        let Some(pane) = self.panes.get(focused) else {
             return;
         };
-        self.show_evaluation_flash(pane.scene, self.focused, true);
+        self.show_evaluation_flash(pane.scene, focused, true);
     }
 
     fn show_evaluation_flash(&mut self, scene: SceneId, pane: usize, success: bool) {
@@ -637,7 +638,10 @@ mod tests {
             let mut app = app_over(directory.path());
             app.scenes.current_mut().editor = Editor::new(SCORE).unwrap();
             app.toggle_split();
-            app.playing_pane = Some(0);
+            // An update went out from the first pane before the caret moved.
+            app.focus_pane(0);
+            app.panes.mark_playing();
+            app.focus_pane(1);
             let scene = app.scenes.current().id;
 
             evaluate(&mut app, BROKEN);
@@ -645,7 +649,7 @@ mod tests {
             let flash = app.evaluation_flash.as_mut().unwrap();
             assert_eq!(flash.scene, scene);
             assert_eq!(flash.pane, 1);
-            assert_eq!(app.playing_pane, Some(0));
+            assert_eq!(app.panes.playing(), Some(0));
 
             // Held in its first pulse for as long as the paint takes.
             flash.started = Instant::now() + Duration::from_secs(3600);
@@ -659,6 +663,7 @@ mod tests {
                 app.regions
                     .panes
                     .iter()
+                    .take(app.panes.len())
                     .map(|pane| {
                         let area = pane.editor;
                         (area.top()..area.bottom())
@@ -694,7 +699,7 @@ mod tests {
             let flash = app.evaluation_flash.as_ref().unwrap();
             assert_eq!(flash.scene, scene);
             assert_eq!(flash.pane, 1);
-            assert_eq!(app.focused, 0);
+            assert_eq!(app.panes.focused(), 0);
         }
 
         #[test]

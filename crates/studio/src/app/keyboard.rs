@@ -40,7 +40,8 @@ pub(super) fn scene_step_for_key(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SceneNavigation {
-    FocusPane,
+    /// The caret to the next pane, or the one before.
+    FocusPane(isize),
     Step(isize),
 }
 
@@ -56,7 +57,7 @@ pub(super) fn scene_navigation_for_key(
     let plain_bracket = matches!(key.code, KeyCode::Char('[' | ']'))
         && !key.modifiers.contains(KeyModifiers::SHIFT);
     Some(if split && plain_bracket {
-        SceneNavigation::FocusPane
+        SceneNavigation::FocusPane(delta)
     } else {
         SceneNavigation::Step(delta)
     })
@@ -979,6 +980,12 @@ impl App {
                         | BindAction::NextScene
                         | BindAction::HopPane
                         | BindAction::Split
+                        | BindAction::OpenPane
+                        | BindAction::ClosePane
+                        | BindAction::PaneLeft
+                        | BindAction::PaneDown
+                        | BindAction::PaneUp
+                        | BindAction::PaneRight
                 )
             );
         if !changes_scene && self.smart_action_key(&contextual) {
@@ -1453,7 +1460,7 @@ impl App {
             && !self.settings_hold_the_keys()
         {
             if shift {
-                self.hop_pane();
+                self.hop_pane(1);
             } else {
                 self.toggle_split();
             }
@@ -1479,7 +1486,7 @@ impl App {
             && !self.key_is_a_learnt_chord(key)
             && !self.settings_hold_the_keys()
         {
-            self.hop_pane();
+            self.hop_pane(1);
             return true;
         }
         // The mixer's desk: a function key, since every terminal
@@ -1537,7 +1544,7 @@ impl App {
                 scene_navigation_for_key(key, self.capabilities, self.panes.len() > 1)
         {
             match navigation {
-                SceneNavigation::FocusPane => self.hop_pane(),
+                SceneNavigation::FocusPane(step) => self.hop_pane(step),
                 SceneNavigation::Step(delta) => self.step_scene(delta),
             }
             return true;

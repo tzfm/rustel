@@ -54,7 +54,7 @@ pub use schema::{
     HighlightFade, LoadMode, MAPPING_SLOTS, MappingSource, MetricDetail, OutputLatency,
     PreviewBudget, Quantise, SampleCeiling, SliderCc, StickAxis, SyntaxCheck, Takeover,
     TypingPause, UiSettings, UnusedSampleIdle, VideoCeiling, animation, brackets, examples_stack,
-    highlight_fade, highlights, master_scope, minimap, set_panel_right,
+    highlight_fade, highlights, master_scope,
 };
 use schema::{output_latency_readout, step_ladder, wrap_step};
 

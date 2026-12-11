@@ -644,6 +644,7 @@ mod tests {
             let mut title = Buffer::empty(area);
             PaneTitle {
                 index: pane,
+                hidden: 0,
                 name: "scene",
                 dirty: false,
                 playing: false,

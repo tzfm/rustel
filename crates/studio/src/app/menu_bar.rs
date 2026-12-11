@@ -322,6 +322,7 @@ impl App {
             viz_panels: [self.viz_docks[0].is_some(), self.viz_docks[1].is_some()],
             visualizers: self.ui_settings.animation,
             split: self.panes.len() > 1,
+            zoomed: self.panes.zoomed(),
             zen: self.ui_settings.zen,
             mixer: self.mixer_panel.is_some(),
             knobs: self.knobs_panel.is_some(),
@@ -588,7 +589,10 @@ impl App {
                 }
             }
             Do::Split => self.toggle_split(),
-            Do::HopPane => self.hop_pane(),
+            Do::HopPane => self.hop_pane(1),
+            Do::OpenPane => self.open_pane(),
+            Do::ZoomPane => self.toggle_pane_zoom(),
+            Do::EqualPanes => self.equal_panes(),
             Do::SwitchPanel => self.rotate_panel_focus(),
             // The menu row is drawn with a tick, so it turns off as readily
             // as it turns on - the mixer's row beside it always has. F9

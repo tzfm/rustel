@@ -117,6 +117,9 @@ pub(super) enum Pointer {
         /// Cells from the thumb's start to where it was grabbed.
         grab: u16,
     },
+    /// Dragging a border between panes: the panes on either side give
+    /// and take room.
+    PaneBorder(PaneBorder),
     /// Dragging where a block of a replay's timeline starts: the block
     /// before it gets longer or shorter, a second per cell.
     BlockStart {
@@ -138,6 +141,7 @@ impl Pointer {
             Pointer::MixerFader { .. }
             | Pointer::Slider { .. }
             | Pointer::TimelineBar { .. }
+            | Pointer::PaneBorder(_)
             | Pointer::BlockStart { .. } => true,
             // None of these keeps a rail or a strip that its press measured.
             #[cfg(feature = "hydra")]
@@ -411,7 +415,10 @@ impl App {
         #[cfg(feature = "hydra")]
         self.sync_settings_webcam_preview();
         self.drop_pane_selection();
-        if self.click_pane_title(x, y) || self.press_horizontal_scrollbar(x, y) {
+        if self.press_pane_border(x, y)
+            || self.click_pane_title(x, y)
+            || self.press_horizontal_scrollbar(x, y)
+        {
             return Ok(true);
         }
         if self.click_unfocused_pane(mouse, x, y)? {
@@ -464,7 +471,7 @@ impl App {
         if self.press_vertical_scrollbar(x, y) {
             return Ok(true);
         }
-        if within(self.regions.panes[self.focused].minimap, x, y) {
+        if within(self.regions.panes[self.panes.focused()].minimap, x, y) {
             self.press_minimap(y);
             return Ok(true);
         }
@@ -556,6 +563,10 @@ impl App {
                 self.press_scrollbar(y);
                 true
             }
+            Some(Pointer::PaneBorder(border)) => {
+                self.drag_pane_border(border, x, y);
+                true
+            }
             Some(Pointer::Slider {
                 scene,
                 call_from,
@@ -613,6 +624,11 @@ impl App {
         }) = released
         {
             self.drag_knob(at, rail, x);
+            self.follow_pointer_shape(x, y);
+            return true;
+        }
+        if let Some(Pointer::PaneBorder(border)) = released {
+            self.drag_pane_border(border, x, y);
             self.follow_pointer_shape(x, y);
             return true;
         }
@@ -742,7 +758,7 @@ impl App {
         // not: in a split, the other scene rolls without the caret
         // leaving its own.
         if let Some(index) = self.pane_at(x, y)
-            && index != self.focused
+            && index != self.panes.focused()
             && within(self.regions.panes[index].editor, x, y)
         {
             self.scroll_pane(index, f64::from(direction));
@@ -824,7 +840,7 @@ impl App {
 
         let mut cleared = false;
         if owner != TextSurface::Score {
-            let scenes: Vec<SceneId> = self.panes.iter().map(|pane| pane.scene).collect();
+            let scenes = self.panes.scenes();
             for scene in scenes {
                 if let Some(scene) = self.scenes.get_mut(scene) {
                     cleared |= collapse(&mut scene.editor);

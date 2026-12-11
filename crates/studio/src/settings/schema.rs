@@ -15,10 +15,6 @@ use super::{
 
 static ANIMATION: AtomicBool = AtomicBool::new(true);
 static HIGHLIGHTS: AtomicBool = AtomicBool::new(true);
-static MINIMAP: AtomicBool = AtomicBool::new(false);
-/// The set panel docks at the right, beside the reference column, rather
-/// than at the left.
-static SET_PANEL_RIGHT: AtomicBool = AtomicBool::new(false);
 static MASTER_SCOPE: AtomicBool = AtomicBool::new(true);
 static BRACKETS: AtomicBool = AtomicBool::new(true);
 /// The highlight fade's ladder index; see [`HighlightFade::LADDER`].
@@ -65,15 +61,6 @@ pub fn animation() -> bool {
 pub fn highlights() -> bool {
     HIGHLIGHTS.load(Ordering::Relaxed)
 }
-pub fn minimap() -> bool {
-    MINIMAP.load(Ordering::Relaxed)
-}
-
-/// Whether the set panel docks at the right of the editor.
-pub fn set_panel_right() -> bool {
-    SET_PANEL_RIGHT.load(Ordering::Relaxed)
-}
-
 /// Whether the visuals panel docks at the right of the editor.
 pub fn master_scope() -> bool {
     MASTER_SCOPE.load(Ordering::Relaxed)
@@ -1606,8 +1593,6 @@ impl UiSettings {
         ANIMATION.store(self.animation, Ordering::Relaxed);
         HIGHLIGHTS.store(self.highlights, Ordering::Relaxed);
         HIGHLIGHT_FADE.store(self.highlight_fade.ladder_index(), Ordering::Relaxed);
-        MINIMAP.store(self.minimap, Ordering::Relaxed);
-        SET_PANEL_RIGHT.store(self.set_panel_right, Ordering::Relaxed);
         MASTER_SCOPE.store(self.master_scope, Ordering::Relaxed);
         BRACKETS.store(self.brackets, Ordering::Relaxed);
         examples_format::set_stack(self.examples_stack);

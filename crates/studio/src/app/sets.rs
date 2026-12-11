@@ -2130,9 +2130,7 @@ impl App {
         // takeover exists to stop - because the hand has been somewhere
         // else since.
         self.mapping_knob = [None; MAPPING_SLOTS];
-        self.panes.truncate(1);
-        self.focused = 0;
-        self.playing_pane = None;
+        self.panes.keep_first();
         self.reconcile_panes();
         self.land_on_current_scene();
         // The set opens laid out the way it was left: the same scores in
@@ -2766,7 +2764,10 @@ mod tests {
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             assert_eq!(app.scenes.score_count(), 2, "open again");
             assert_eq!(app.scenes.current().name(), "scene 1", "and selected");
-            assert_eq!(app.panes[app.focused].scene, app.scenes.current().id);
+            assert_eq!(
+                app.panes[app.panes.focused()].scene,
+                app.scenes.current().id
+            );
             assert_eq!(
                 app.focus,
                 Focus::Editor,
@@ -2796,7 +2797,7 @@ mod tests {
             assert_eq!(app.scenes.score_count(), 2);
             assert_eq!(app.scenes.current().name(), "first");
             assert_eq!(
-                app.panes[app.focused].scene,
+                app.panes[app.panes.focused()].scene,
                 app.scenes.current().id,
                 "the pane shows it, as a click on its tab would"
             );
@@ -3163,7 +3164,10 @@ mod tests {
             let panel = app.set_panel.as_ref().expect("open");
             assert_eq!(panel.files.len(), 1);
             assert!(panel.files[0].empty && panel.files[0].current);
-            assert_eq!(app.panes[app.focused].scene, app.scenes.current().id);
+            assert_eq!(
+                app.panes[app.panes.focused()].scene,
+                app.scenes.current().id
+            );
 
             // The Scene menu's row arms the panel the same way.
             press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
@@ -3205,7 +3209,10 @@ mod tests {
             assert!(!directory.path().join("first.strudel").exists());
             assert!(app.scenes.get(first).is_none());
             assert_eq!(app.scenes.current().name(), "zed");
-            assert_eq!(app.panes[app.focused].scene, app.scenes.current().id);
+            assert_eq!(
+                app.panes[app.panes.focused()].scene,
+                app.scenes.current().id
+            );
             assert!(app.status.contains("opened zed"), "{}", app.status);
         }
 
@@ -3867,7 +3874,7 @@ mod tests {
             let narrow = view::regions_with_footer(
                 Rect::new(0, 0, 70, 40),
                 view::ChromeLayout::shown(false),
-                1,
+                view::PaneGrid::even(1),
                 false,
                 true,
                 app.set_sidebar(),

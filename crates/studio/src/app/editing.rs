@@ -71,7 +71,7 @@ impl App {
         let previous_caret = self.editor().primary_selection().head.0;
         let moment = self.moment();
         let outcome = {
-            let map = self.panes[self.focused]
+            let map = self.panes[self.panes.focused()]
                 .last_map
                 .as_ref()
                 .expect("checked above");
@@ -95,7 +95,10 @@ impl App {
         self.warp_caret_over_sliders(previous_caret);
         if self.editor().viewport() != viewport_before {
             match self.editor().screen_map(map_area) {
-                Ok(map) => self.panes[self.focused].last_map = Some(map),
+                Ok(map) => {
+                    let focused = self.panes.focused();
+                    self.panes[focused].last_map = Some(map);
+                }
                 Err(error) => {
                     self.invalidate_maps();
                     self.set_error(ErrorOwner::Interface, error.to_string());
