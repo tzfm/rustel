@@ -631,9 +631,12 @@ $: s("bd").lpf(─────█──────────────800, 
 - The pill covers `slider(` and its widened bracket. The numbers stay text.
 - States: normal, armed by the arrow keys (`selection`), selected text
   under it.
-- Keys: `Alt+Up` and `Alt+Down` change the value by its step. With the slider
-  armed, `Left` and `Right` move one notch, Shift moves one step, `Enter` opens
-  the precision popup, `Esc` lets go.
+- Keys: `Alt+Up` and `Alt+Down` change the value by its step, and `Alt+Enter`
+  arms the slider and opens the precision popup. All three are
+  `BindAction`s that keep their Alt key until a chord is learnt. With the
+  slider armed, `Left` and `Right` move one notch (`h` and `l` in Vim's
+  Normal), Shift moves one step, `Enter` opens the precision popup, `Esc`
+  lets go.
 - Mouse: a press moves the knob there and arms the slider. Drag moves it.
   Shift or Alt drag, or the fine lock, moves it at 0.1 speed. The wheel
   moves one notch.

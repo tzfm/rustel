@@ -217,7 +217,10 @@ impl HelpContext {
                 ),
             ],
             Self::Slider => [
-                ("Left / Right", "step the armed slider"),
+                (
+                    "Left / Right · h / l",
+                    "step the armed slider; h / l in Vim Normal",
+                ),
                 ("Enter / Esc", "expand for exact entry / let go"),
                 (
                     "drag · Shift/Alt drag · wheel",
@@ -716,8 +719,16 @@ fn shortcut_rows_with_keybinds(
             "raise / lower master volume",
         ),
         HelpRow::new(
-            "Alt+Up/Down",
+            format!(
+                "{}/{}",
+                keybinds.hint(BindAction::SliderUp),
+                keybinds.hint(BindAction::SliderDown)
+            ),
             "nudge the slider under the caret by its step",
+        ),
+        HelpRow::new(
+            hint(BindAction::ArmSlider),
+            "arm the slider under the caret and expand it",
         ),
         HelpRow::new(hint(BindAction::Zen), "toggle zen mode"),
         HelpRow::new(hint(BindAction::SelectAll), "select all score text"),

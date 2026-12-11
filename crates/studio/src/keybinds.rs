@@ -107,6 +107,11 @@ pub enum BindAction {
     /// Find text in the focused score.
     Find,
     FirstError,
+    /// Arm the live slider under the caret and open its precision control.
+    ArmSlider,
+    /// Step the live slider under the caret by its declared step.
+    SliderUp,
+    SliderDown,
     // Scenes
     NewScene,
     DuplicateScene,
@@ -143,7 +148,7 @@ pub enum BindAction {
 
 impl BindAction {
     /// Every action, in the order the Keybinds page lists them.
-    pub const ALL: [BindAction; 62] = [
+    pub const ALL: [BindAction; 65] = [
         // Transport
         Self::Evaluate,
         Self::Stop,
@@ -186,6 +191,9 @@ impl BindAction {
         Self::Format,
         Self::Find,
         Self::FirstError,
+        Self::ArmSlider,
+        Self::SliderUp,
+        Self::SliderDown,
         // Scenes
         Self::NewScene,
         Self::DuplicateScene,
@@ -257,6 +265,9 @@ impl BindAction {
             Self::Format => "format",
             Self::Find => "find",
             Self::FirstError => "first-error",
+            Self::ArmSlider => "arm-slider",
+            Self::SliderUp => "slider-up",
+            Self::SliderDown => "slider-down",
             Self::NewScene => "new-scene",
             Self::DuplicateScene => "duplicate-scene",
             Self::SaveScene => "save-scene",
@@ -332,6 +343,9 @@ impl BindAction {
             Self::Format => "format",
             Self::Find => "find text",
             Self::FirstError => "first error / locate cursor",
+            Self::ArmSlider => "arm slider at caret",
+            Self::SliderUp => "slider at caret up",
+            Self::SliderDown => "slider at caret down",
             Self::NewScene => "new scene",
             Self::DuplicateScene => "duplicate scene",
             Self::SaveScene => "save",
@@ -468,30 +482,50 @@ impl BindAction {
             Self::MasterDown => ctrl_shift(KeyCode::Down),
             Self::OpenSet => ctrl_shift(Char('o')),
             Self::Quit => ctrl(Char('q')),
-            // unused: a panel action ships on its Alt letter, outside the table
+            // unused: these ship on their Alt key, outside the table
             Self::ShowFile
             | Self::RenameFile
             | Self::DeleteSample
             | Self::TrimSample
-            | Self::FocusTimeline => plain(F(12)),
+            | Self::FocusTimeline
+            | Self::ArmSlider
+            | Self::SliderUp
+            | Self::SliderDown => plain(F(12)),
+        }
+    }
+
+    /// The key this action reads with Alt, outside the table.
+    ///
+    /// The table holds no Alt chord, so such an action ships with no chord
+    /// in the table. It answers to Alt and this key until the player
+    /// learns a chord for it. Trim and the timeline share `t`: the first
+    /// belongs to the samples browser and the second to a tape, so the two
+    /// never meet.
+    pub fn alt_key(self) -> Option<KeyCode> {
+        match self {
+            Self::ShowFile => Some(KeyCode::Char('o')),
+            Self::RenameFile => Some(KeyCode::Char('r')),
+            Self::DeleteSample => Some(KeyCode::Char('d')),
+            Self::TrimSample | Self::FocusTimeline => Some(KeyCode::Char('t')),
+            Self::ArmSlider => Some(KeyCode::Enter),
+            Self::SliderUp => Some(KeyCode::Up),
+            Self::SliderDown => Some(KeyCode::Down),
+            _ => None,
         }
     }
 
     /// The letter a panel reads with Alt for this action.
-    ///
-    /// The table holds no Alt chord, so a panel action ships with no chord
-    /// in the table. The panel answers to Alt and this letter until the
-    /// player learns a chord for the action. Trim and the timeline share
-    /// `t`: the first belongs to the samples browser and the second to a
-    /// tape, so the two never meet.
     pub fn panel_letter(self) -> Option<char> {
-        match self {
-            Self::ShowFile => Some('o'),
-            Self::RenameFile => Some('r'),
-            Self::DeleteSample => Some('d'),
-            Self::TrimSample | Self::FocusTimeline => Some('t'),
+        match self.alt_key()? {
+            KeyCode::Char(letter) => Some(letter),
             _ => None,
         }
+    }
+
+    /// The Alt key as every surface spells it: `Alt+O`, `⌥Enter`.
+    pub fn alt_key_hint(self) -> Option<String> {
+        self.alt_key()
+            .map(|code| shortcut_label(&format!("Alt+{}", key_name(code))).into_owned())
     }
 
     /// Where to put this action when its first choice cannot arrive.
@@ -1196,8 +1230,9 @@ pub const NO_SPARE_KEY: &[BindAction] = &[BindAction::Knobs];
 /// who wants one learns it in Settings ▸ Keybinds. Save has
 /// the Scene menu, and `:w` in Vim, for the same reason.
 ///
-/// The panel actions ship with no chord in the table too. Each one answers
-/// to its [`BindAction::panel_letter`] with Alt until a chord is learnt.
+/// The panel and slider actions ship with no chord in the table too. Each
+/// one answers to its [`BindAction::alt_key`] with Alt until a chord is
+/// learnt.
 pub const SHIPS_UNBOUND: &[BindAction] = &[
     BindAction::Jobs,
     BindAction::SaveScene,
@@ -1212,6 +1247,9 @@ pub const SHIPS_UNBOUND: &[BindAction] = &[
     BindAction::DeleteSample,
     BindAction::TrimSample,
     BindAction::FocusTimeline,
+    BindAction::ArmSlider,
+    BindAction::SliderUp,
+    BindAction::SliderDown,
 ];
 
 /// The keybinding table: what every action answers to, once the learner
@@ -1303,8 +1341,8 @@ impl Keybinds {
                 .map(KeyCombo::event)
                 .chain(
                     action
-                        .panel_letter()
-                        .map(|letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::ALT)),
+                        .alt_key()
+                        .map(|code| KeyEvent::new(code, KeyModifiers::ALT)),
                 );
             for key in candidates {
                 let mut delivered = key;
@@ -1628,19 +1666,16 @@ impl Keybinds {
     }
 
     /// The chord as every surface spells it: `^S`, `F4` - or nothing for
-    /// an unbound action, which every surface reads as no shortcut. A
-    /// panel action with no learnt chord is spelled as its Alt letter.
+    /// an unbound action, which every surface reads as no shortcut. An
+    /// action with no learnt chord is spelled as its Alt key.
     pub fn hint(&self, action: BindAction) -> String {
-        match (self.hint_binding(action), action.panel_letter()) {
+        match (self.hint_binding(action), action.alt_key()) {
             (Some(combo), _) => combo.hint(),
-            (None, Some(letter))
+            (None, Some(code))
                 if self.binding(action).is_none()
-                    && self.hint_available(KeyEvent::new(
-                        KeyCode::Char(letter),
-                        KeyModifiers::ALT,
-                    )) =>
+                    && self.hint_available(KeyEvent::new(code, KeyModifiers::ALT)) =>
             {
-                shortcut_label(&format!("Alt+{}", letter.to_ascii_uppercase())).into_owned()
+                action.alt_key_hint().unwrap_or_default()
             }
             (None, _) => String::new(),
         }

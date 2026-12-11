@@ -62,7 +62,7 @@ Use these alternatives if the terminal or operating system takes a shortcut.
 | Find in the score | ^⇧Y; Ctrl+Shift+F2 where the terminal keeps it |
 | Devices | ^P |
 | Master volume | ^⇧↑ / ^⇧↓; Ctrl+F12 / Ctrl+F11 |
-| Slider under the caret | Alt+↑ / Alt+↓ |
+| Slider under the caret | Alt+↑ / Alt+↓; Alt+Enter arms it |
 | Quick action at the caret | ^J |
 | Knobs column | ^⇧K; View ▸ Knobs |
 | Zen mode | ^K or F11 |
@@ -733,6 +733,12 @@ $: s("bd sd").gain(slider(0.5, 0, 1, 0.01))
 
 Update the score to activate its controls. Drag a slider, scroll over it, or
 press Alt+Up / Alt+Down with the caret on it. Keyboard changes use its step.
+
+A click on a slider, or Alt+Enter with the caret on it, arms it: Left and
+Right move it a notch, Shift+Left and Shift+Right a step, Enter opens exact
+entry and Esc lets it go. In Vim's Normal mode, `h` and `l` move it as Left
+and Right do, and `H` and `L` as Shift+Left and Shift+Right. Settings ▸
+Keybinds can move Alt+Enter and Alt+Up / Alt+Down to other keys.
 A live change updates the code and is recorded in the session tape.
 
 A slider placed directly on `gain`, `lpf` or `lpq` also moves notes already

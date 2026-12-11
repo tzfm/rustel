@@ -399,7 +399,8 @@ impl App {
     }
 
     /// Whether an armed slider takes this key, whatever else is open: ←/→
-    /// held or pressed, Enter and Esc. Anything else is not its business.
+    /// held or pressed, h/l in Vim's Normal, Enter and Esc. Anything else
+    /// is not its business.
     /// A Vim command in progress keeps them: its Esc cancels it, and an
     /// operator waits for its motion.
     pub(super) fn armed_slider_takes(&self, key: &crossterm::event::KeyEvent) -> bool {
@@ -414,13 +415,20 @@ impl App {
                 KeyCode::Left | KeyCode::Right => {
                     !primary && !alt && key.kind != KeyEventKind::Release
                 }
+                KeyCode::Char('h' | 'l' | 'H' | 'L') => {
+                    self.editor().vim_is_normal()
+                        && !primary
+                        && !alt
+                        && key.kind != KeyEventKind::Release
+                }
                 KeyCode::Esc => key.kind == KeyEventKind::Press,
                 _ => false,
             }
     }
 
-    /// The keys an armed slider takes. ←/→ step it by a notch, or with ⇧
-    /// by the control's own step. Enter expands it and Esc lets it go.
+    /// The keys an armed slider takes. ←/→, or h/l, step it by a notch, or
+    /// with ⇧ by the control's own step. Enter expands it and Esc lets it
+    /// go.
     pub(super) fn armed_slider_key(&mut self, key: &crossterm::event::KeyEvent) -> bool {
         let Some((scene, call_from)) = self.armed_slider else {
             return false;
@@ -436,12 +444,13 @@ impl App {
                 self.dirty_frame = true;
             }
             _ => {
-                let direction = if key.code == KeyCode::Right {
+                let direction = if matches!(key.code, KeyCode::Right | KeyCode::Char('l' | 'L')) {
                     1.0
                 } else {
                     -1.0
                 };
-                let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+                let shift = key.modifiers.contains(KeyModifiers::SHIFT)
+                    || matches!(key.code, KeyCode::Char('H' | 'L'));
                 match self.live_chip_at(scene, call_from) {
                     Some(chip) => self.nudge_live_slider(scene, &chip, direction, shift),
                     None => self.armed_slider = None,
@@ -461,17 +470,25 @@ impl App {
             .find(|chip| caret >= chip.call.start && caret <= chip.call.end)
     }
 
+    /// Alt+↑/↓, or the chord learnt for either, pressed or held: step
+    /// the slider under the caret.
     pub(super) fn nudge_slider_key(&mut self, key: &KeyEvent) -> bool {
-        if key.modifiers.contains(KeyModifiers::ALT)
+        let alt = key.modifiers.contains(KeyModifiers::ALT)
             && !key
                 .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER)
-            && matches!(key.code, KeyCode::Up | KeyCode::Down)
-        {
-            let direction = if key.code == KeyCode::Up { 1.0 } else { -1.0 };
-            return self.nudge_slider_at_caret(direction);
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
+        let action = self.keybinds.override_action_for(key).or_else(|| {
+            [BindAction::SliderUp, BindAction::SliderDown]
+                .into_iter()
+                .find(|action| {
+                    alt && action.alt_key() == Some(key.code) && !self.keybinds.overridden(*action)
+                })
+        });
+        match action {
+            Some(BindAction::SliderUp) => self.nudge_slider_at_caret(1.0),
+            Some(BindAction::SliderDown) => self.nudge_slider_at_caret(-1.0),
+            _ => false,
         }
-        false
     }
 
     pub(super) fn nudge_slider_at_caret(&mut self, direction: f64) -> bool {
@@ -1694,7 +1711,7 @@ mod tests {
                 .expect("caret on slider");
             assert!(
                 app.footer_status().starts_with(
-                    crate::keybinds::shortcut_label("Alt+Up/Down changes slider").as_ref()
+                    crate::keybinds::shortcut_label("Alt+Up/Alt+Down changes slider").as_ref()
                 ),
                 "the contextual key is the first thing in the footer: {}",
                 app.footer_status()
@@ -1704,7 +1721,7 @@ mod tests {
             assert_ne!(app.editor().source(), before, "Alt+Up moves the slider");
             assert!(
                 app.footer_status().starts_with(
-                    crate::keybinds::shortcut_label("Alt+Up/Down changes slider").as_ref()
+                    crate::keybinds::shortcut_label("Alt+Up/Alt+Down changes slider").as_ref()
                 ),
                 "the hint remains while the caret still touches the slider"
             );
@@ -1714,9 +1731,51 @@ mod tests {
                 .expect("caret off slider");
             assert!(
                 !app.footer_status()
-                    .contains(crate::keybinds::shortcut_label("Alt+Up/Down").as_ref()),
+                    .contains(crate::keybinds::shortcut_label("Alt+Up").as_ref()),
                 "the hint leaves with the slider"
             );
+        }
+
+        /// A chord learnt for a slider action takes over from its Alt key,
+        /// which goes back to what it meant without the slider.
+        #[test]
+        fn learnt_slider_chords_retire_their_alt_keys() {
+            use crate::keybinds::{BindAction, KeyCombo};
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, scene, call) = slider_app(directory.path());
+            app.editor_mut()
+                .set_selection(Selection::caret(ByteOffset(call)))
+                .expect("caret on slider");
+            for (action, chord) in [
+                (BindAction::ArmSlider, "ctrl+f6"),
+                (BindAction::SliderUp, "ctrl+f8"),
+                (BindAction::SliderDown, "ctrl+f7"),
+            ] {
+                app.keybinds
+                    .learn(action, Some(KeyCombo::parse(chord).expect("chord")));
+            }
+            assert!(
+                app.footer_status().starts_with("^F8/^F7 changes slider"),
+                "{}",
+                app.footer_status()
+            );
+
+            let before = value(&app, scene, call);
+            precision_key(&mut app, KeyCode::Up, KeyModifiers::ALT);
+            assert_eq!(value(&app, scene, call), before, "Alt+Up is retired");
+            precision_key(&mut app, KeyCode::F(8), KeyModifiers::CONTROL);
+            assert_value(&app, scene, call, before + 0.0001);
+            precision_key(&mut app, KeyCode::F(7), KeyModifiers::CONTROL);
+            assert_value(&app, scene, call, before);
+
+            precision_key(&mut app, KeyCode::Enter, KeyModifiers::ALT);
+            assert!(app.slider_precision.is_none(), "Alt+Enter is retired");
+            precision_key(&mut app, KeyCode::F(6), KeyModifiers::CONTROL);
+            assert!(
+                app.slider_precision.is_some(),
+                "the learnt chord expands it"
+            );
+            assert_eq!(app.armed_slider, Some((scene, call)));
         }
 
         #[test]
@@ -3193,6 +3252,33 @@ mod tests {
                     "Enter moved the caret (insert: {insert})"
                 );
             }
+        }
+
+        /// In Vim's Normal, h and l step a clicked slider as ← and → do, and
+        /// H and L as ⇧← and ⇧→. In Insert they are typed.
+        #[test]
+        fn h_and_l_step_an_armed_slider_in_vim_normal() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, scene, call) = slider_app(directory.path());
+            app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
+            app.sync_editor_keybindings();
+            app.armed_slider = Some((scene, call));
+            let caret = app.editor().primary_selection().head.0;
+            let start = value(&app, scene, call);
+
+            press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
+            let notch = value(&app, scene, call);
+            assert!(notch > start, "l stepped the slider");
+            press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+            assert_value(&app, scene, call, start);
+            press(&mut app, KeyCode::Char('L'), KeyModifiers::SHIFT);
+            assert_value(&app, scene, call, start + 0.0001);
+            assert_eq!(app.editor().primary_selection().head.0, caret);
+
+            press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+            let source = app.editor().source();
+            press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
+            assert_ne!(app.editor().source(), source, "Insert types the l");
         }
 
         /// Typing into the score lets a clicked slider go in Vim's Insert,
