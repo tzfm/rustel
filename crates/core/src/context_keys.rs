@@ -90,6 +90,7 @@ const fn make_empty_keys() -> Keys {
         slider_binding: 0,
         ui_visuals: 0,
         lane: None,
+        score_part: None,
         pick_lookup: None,
     }
 }
@@ -335,6 +336,8 @@ pub(crate) struct Keys {
     pub(crate) ui_visuals: u64,
     /// Stable score lane id attached when opt-in lane tracking is active.
     pub(crate) lane: Option<u32>,
+    /// The score part whose text made the hap, when parts play together.
+    pub(crate) score_part: Option<u64>,
     /// Exact JavaScript lookup shape (holes, length, enumerable keys) when the
     /// visible value alone cannot represent it. Nested Patterns also live in
     /// `value`; this side channel is shape metadata, not their only owner.
@@ -355,6 +358,7 @@ impl fmt::Debug for Keys {
             .field("slider_binding", &self.slider_binding)
             .field("ui_visuals", &self.ui_visuals)
             .field("lane", &self.lane)
+            .field("score_part", &self.score_part)
             .field("pick_lookup", &self.pick_lookup.is_some())
             .finish()
     }
@@ -372,6 +376,7 @@ static NO_KEYS: Keys = Keys {
     slider_binding: 0,
     ui_visuals: 0,
     lane: None,
+    score_part: None,
     pick_lookup: None,
 };
 
@@ -526,6 +531,25 @@ impl ContextKeys {
             Some(_) => {}
         }
         self.edit().lane = Some(lane);
+    }
+
+    /// Keys that hold the score part `part` and nothing else.
+    pub(crate) fn score_part_only(part: u64) -> Self {
+        Self::of(Keys {
+            score_part: Some(part),
+            ..make_empty_keys()
+        })
+    }
+
+    /// Set the score part on these keys. Keys with no other key take
+    /// `only`, the keys of [`Self::score_part_only`], with no allocation.
+    #[inline]
+    pub(crate) fn set_score_part(&mut self, part: u64, only: &Self) {
+        match self.as_ref() {
+            None => *self = only.clone(),
+            Some(cur) if cur.score_part == Some(part) => {}
+            Some(_) => self.edit().score_part = Some(part),
+        }
     }
 
     /// Set visual slot bit `slot` on these keys, reusing immortal static entries
@@ -735,6 +759,7 @@ impl ContextKeys {
                     ui_theme: b.ui_theme.clone(),
                     schedule_hooks: b.schedule_hooks.clone(),
                     lane: b.lane,
+                    score_part: b.score_part,
                     pick_lookup: None,
                 })
             }
@@ -787,6 +812,7 @@ impl ContextKeys {
                     slider_binding: a.slider_binding,
                     ui_visuals: a.ui_visuals | b.ui_visuals,
                     lane: a.lane.or(b.lane),
+                    score_part: a.score_part.or(b.score_part),
                     pick_lookup: a.pick_lookup.clone(),
                 });
                 if cache_active {
@@ -852,6 +878,7 @@ impl ContextKeys {
             slider_binding,
             ui_visuals: a.ui_visuals | b.ui_visuals,
             lane: a.lane.or(b.lane),
+            score_part: a.score_part.or(b.score_part),
             pick_lookup,
         })
     }
@@ -885,6 +912,7 @@ impl Keys {
         };
         a.ui_visuals == b.ui_visuals
             && a.lane == b.lane
+            && a.score_part == b.score_part
             && a.slider_binding == b.slider_binding
             && a.live_controls == b.live_controls
             && a.scale == b.scale
@@ -909,6 +937,7 @@ impl Keys {
             && self.slider_binding == 0
             && self.ui_visuals == 0
             && self.lane.is_none()
+            && self.score_part.is_none()
             && self.pick_lookup.is_none()
     }
 
@@ -917,6 +946,7 @@ impl Keys {
             && self.slider_binding == 0
             && self.ui_visuals == 0
             && self.lane.is_none()
+            && self.score_part.is_none()
             && self.ui_theme.is_none()
             && self.schedule_hooks.is_none()
             && self.pick_lookup.is_none()
@@ -935,6 +965,7 @@ impl Keys {
             && self.live_controls == [0; 4]
             && self.slider_binding == 0
             && self.ui_visuals == 0
+            && self.score_part.is_none()
             && self.pick_lookup.is_none()
     }
 
@@ -950,6 +981,7 @@ impl Keys {
             && self.live_controls == [0; 4]
             && self.slider_binding == 0
             && self.lane.is_none()
+            && self.score_part.is_none()
             && self.pick_lookup.is_none()
     }
 
@@ -963,6 +995,7 @@ impl Keys {
             && (self.ui_theme.is_some() || other.ui_theme.is_none())
             && other.schedule_hooks.is_none()
             && (self.lane.is_some() || other.lane.is_none())
+            && (self.score_part.is_some() || other.score_part.is_none())
             && (self.ui_visuals & other.ui_visuals == other.ui_visuals)
     }
 }
