@@ -340,13 +340,8 @@ impl App {
                 self.toggle_zen();
                 Ok(true)
             }
-            // A slider chord is the caret's: elsewhere the key keeps its
-            // own meaning.
-            Do::ArmSlider => {
-                Ok(self.focus == Focus::Editor && self.open_precision_slider_at_caret())
-            }
-            Do::SliderUp => Ok(self.focus == Focus::Editor && self.nudge_slider_at_caret(1.0)),
-            Do::SliderDown => Ok(self.focus == Focus::Editor && self.nudge_slider_at_caret(-1.0)),
+            // The caret's: off a slider the key keeps its own meaning.
+            Do::ArmSlider => Ok(self.arm_slider_at_caret()),
             Do::MasterUp => {
                 self.nudge_master_gain_db(VOLUME_KEY_STEP_DB);
                 Ok(true)

@@ -1068,7 +1068,7 @@ impl App {
             && !primary
             && self.focus == Focus::Editor
             && !self.keybinds.overridden(BindAction::ArmSlider)
-            && self.open_precision_slider_at_caret()
+            && self.arm_slider_at_caret()
         {
             return Ok(true);
         }
@@ -1165,7 +1165,7 @@ impl App {
         // the caret on a fader is asking for the fader.
         if let Some(action) = self.keybinds.browser_spelling(key)
             && !(action == BindAction::Evaluate
-                && self.caret_on_live_slider()
+                && self.slider_to_arm().is_some()
                 && !self.keybinds.overridden(BindAction::ArmSlider))
             && self.dispatch_bind_action(action, false)?
         {

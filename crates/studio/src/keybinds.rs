@@ -107,11 +107,8 @@ pub enum BindAction {
     /// Find text in the focused score.
     Find,
     FirstError,
-    /// Arm the live slider under the caret and open its precision control.
+    /// Arm the live slider under the caret for the arrows, as a click does.
     ArmSlider,
-    /// Step the live slider under the caret by its declared step.
-    SliderUp,
-    SliderDown,
     // Scenes
     NewScene,
     DuplicateScene,
@@ -148,7 +145,7 @@ pub enum BindAction {
 
 impl BindAction {
     /// Every action, in the order the Keybinds page lists them.
-    pub const ALL: [BindAction; 65] = [
+    pub const ALL: [BindAction; 63] = [
         // Transport
         Self::Evaluate,
         Self::Stop,
@@ -192,8 +189,6 @@ impl BindAction {
         Self::Find,
         Self::FirstError,
         Self::ArmSlider,
-        Self::SliderUp,
-        Self::SliderDown,
         // Scenes
         Self::NewScene,
         Self::DuplicateScene,
@@ -266,8 +261,6 @@ impl BindAction {
             Self::Find => "find",
             Self::FirstError => "first-error",
             Self::ArmSlider => "arm-slider",
-            Self::SliderUp => "slider-up",
-            Self::SliderDown => "slider-down",
             Self::NewScene => "new-scene",
             Self::DuplicateScene => "duplicate-scene",
             Self::SaveScene => "save-scene",
@@ -344,8 +337,6 @@ impl BindAction {
             Self::Find => "find text",
             Self::FirstError => "first error / locate cursor",
             Self::ArmSlider => "arm slider at caret",
-            Self::SliderUp => "slider at caret up",
-            Self::SliderDown => "slider at caret down",
             Self::NewScene => "new scene",
             Self::DuplicateScene => "duplicate scene",
             Self::SaveScene => "save",
@@ -488,9 +479,7 @@ impl BindAction {
             | Self::DeleteSample
             | Self::TrimSample
             | Self::FocusTimeline
-            | Self::ArmSlider
-            | Self::SliderUp
-            | Self::SliderDown => plain(F(12)),
+            | Self::ArmSlider => plain(F(12)),
         }
     }
 
@@ -508,8 +497,6 @@ impl BindAction {
             Self::DeleteSample => Some(KeyCode::Char('d')),
             Self::TrimSample | Self::FocusTimeline => Some(KeyCode::Char('t')),
             Self::ArmSlider => Some(KeyCode::Enter),
-            Self::SliderUp => Some(KeyCode::Up),
-            Self::SliderDown => Some(KeyCode::Down),
             _ => None,
         }
     }
@@ -1230,7 +1217,7 @@ pub const NO_SPARE_KEY: &[BindAction] = &[BindAction::Knobs];
 /// who wants one learns it in Settings ▸ Keybinds. Save has
 /// the Scene menu, and `:w` in Vim, for the same reason.
 ///
-/// The panel and slider actions ship with no chord in the table too. Each
+/// The panel actions and arming a slider ship with no chord in the table too. Each
 /// one answers to its [`BindAction::alt_key`] with Alt until a chord is
 /// learnt.
 pub const SHIPS_UNBOUND: &[BindAction] = &[
@@ -1248,8 +1235,6 @@ pub const SHIPS_UNBOUND: &[BindAction] = &[
     BindAction::TrimSample,
     BindAction::FocusTimeline,
     BindAction::ArmSlider,
-    BindAction::SliderUp,
-    BindAction::SliderDown,
 ];
 
 /// The keybinding table: what every action answers to, once the learner

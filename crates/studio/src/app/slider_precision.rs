@@ -246,23 +246,6 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// Alt+Enter's answer on a fader: arm the live slider under the caret
-    /// and open its precision control. `false` when the caret is on none.
-    pub(super) fn open_precision_slider_at_caret(&mut self) -> bool {
-        let scene = self.scenes.current().id;
-        let caret = self.editor().primary_selection().head.0;
-        if let Some(chip) = self
-            .live_chips(scene)
-            .into_iter()
-            .find(|chip| chip.call.contains(&caret))
-        {
-            self.armed_slider = Some((scene, chip.call.start));
-            self.open_precision_slider(scene, chip.call.start);
-            return true;
-        }
-        false
-    }
-
     pub(super) fn precision_slider_view(&self) -> Option<PrecisionView> {
         let state = self.slider_precision.as_ref()?;
         let chip = self.live_chip_at(state.scene, state.call_from)?;
@@ -366,16 +349,15 @@ impl App {
                     self.dirty_frame = true;
                     return true;
                 }
-                KeyCode::Left | KeyCode::Right if !primary && !alt => self.nudge_live_slider(
-                    state.scene,
-                    &chip,
-                    if key.code == KeyCode::Right {
+                KeyCode::Left | KeyCode::Right if !primary && !alt => {
+                    let direction = if key.code == KeyCode::Right {
                         1.0
                     } else {
                         -1.0
-                    },
-                    shift,
-                ),
+                    };
+                    let notches = self.slider_key_notches(state.scene, state.call_from, direction);
+                    self.nudge_live_slider(state.scene, &chip, notches, shift)
+                }
                 KeyCode::Home if !primary && !alt => {
                     self.set_slider(state.scene, &chip, chip.span.min)
                 }

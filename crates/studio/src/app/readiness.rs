@@ -682,18 +682,10 @@ impl App {
         // A live slider is text until the caret touches its control. Say what
         // that extra state unlocks while it is true, and put the useful part
         // first so a narrow terminal clips old status rather than the key.
-        let (up, down) = (
-            self.keybinds.hint(BindAction::SliderUp),
-            self.keybinds.hint(BindAction::SliderDown),
-        );
-        if self.focus == Focus::Editor
-            && !up.is_empty()
-            && !down.is_empty()
-            && self.slider_at_caret().is_some()
-        {
-            let hint = format!("{up}/{down} changes slider");
+        if self.focus == Focus::Editor && self.slider_at_caret().is_some() {
+            let hint = super::super::keybinds::shortcut_label("Alt+Up/Down changes slider");
             status = if status.is_empty() {
-                hint
+                hint.into_owned()
             } else {
                 format!("{hint} · {status}")
             };
