@@ -501,6 +501,7 @@ mod tests {
             gain: None,
             sample: None,
             lane: None,
+            score_part: None,
             sound: None,
             ui_visuals: 0,
             context: Vec::new(),

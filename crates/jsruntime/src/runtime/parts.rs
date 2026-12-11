@@ -53,12 +53,16 @@ fn apply<T>(entries: &mut Vec<T>, at: Result<usize, usize>, change: Option<T>) {
     }
 }
 
-/// The graph that plays `table`.
+/// The graph that plays `table`. Each hap names its part: see
+/// [`Pattern::with_score_part`].
 fn stack_of(table: &Table) -> Pattern {
-    match table.as_slice() {
-        [] => rustel_core::silence(),
-        [(_, graph)] => graph.clone(),
-        _ => rustel_core::stack(table.iter().map(|(_, graph)| graph.clone()).collect()),
+    let mut tagged = table
+        .iter()
+        .map(|(part, graph)| graph.with_score_part(*part));
+    match table.len() {
+        0 => rustel_core::silence(),
+        1 => tagged.next().expect("one part"),
+        _ => rustel_core::stack(tagged.collect()),
     }
 }
 

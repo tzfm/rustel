@@ -1217,6 +1217,11 @@ pub struct UiScheduledEvent {
     /// Stable score lane id when opt-in lane tracking is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<u32>,
+    /// The score part whose text made the event, when parts play together:
+    /// `context` holds offsets in the text of that part. The studio routes
+    /// its marks by it, so it stays out of the protocol.
+    #[serde(skip)]
+    pub score_part: Option<u64>,
     /// Sound or sample name (`s` or `sound` control), bounded to `MAX_UI_EVENT_VALUE_BYTES`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<String>,
@@ -1257,6 +1262,7 @@ impl UiScheduledEvent {
             gain: trace.gain,
             sample: trace.sample,
             lane: trace.lane,
+            score_part: trace.score_part,
             sound: trace
                 .sound
                 .as_ref()
@@ -1304,6 +1310,7 @@ impl UiScheduledEvent {
             gain: trace.gain,
             sample: trace.sample,
             lane: trace.lane,
+            score_part: trace.score_part,
             sound: trace
                 .sound
                 .filter(|sound| sound.len() <= MAX_UI_EVENT_VALUE_BYTES),
@@ -2547,6 +2554,7 @@ mod tests {
             gain: None,
             sample: None,
             lane: None,
+            score_part: None,
             sound: None,
             ui_visuals: 0,
             context: vec![(4, 8), (11, 13)],

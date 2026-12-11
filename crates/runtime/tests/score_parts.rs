@@ -44,6 +44,24 @@ fn each_part_changes_alone_and_the_others_play_on() {
         "const k = 'hh'\nglobalThis.evaluations = (globalThis.evaluations ?? 0) + 1\ns(k).gain(globalThis.evaluations)",
     );
     assert_eq!(sounds(&session), ["bd", "hh", "sd"]);
+    // Each hap names the part whose text made it.
+    let mut made_by: Vec<(String, Option<u64>)> = haps(&session)
+        .iter()
+        .map(|hap| {
+            let sound = hap.value.as_object().and_then(|map| map.get("s"));
+            let sound = sound.and_then(|sound| sound.as_str()).unwrap_or_default();
+            (sound.to_owned(), hap.score_part_context())
+        })
+        .collect();
+    made_by.sort();
+    assert_eq!(
+        made_by,
+        [
+            ("bd".to_owned(), Some(A.0)),
+            ("hh".to_owned(), Some(B.0)),
+            ("sd".to_owned(), Some(A.0)),
+        ]
+    );
 
     for kick in ["clap", "cp", "bd"] {
         part(&mut session, A, &format!("const k = '{kick}'\n$: s(k)"));
