@@ -793,11 +793,19 @@ fn local_time(unix_seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
 /// system cannot say.
 #[cfg(unix)]
 fn utc_offset(unix_seconds: i64) -> i64 {
+    // POSIX, but not declared by the `libc` crate.
+    unsafe extern "C" {
+        fn tzset();
+    }
     // `time_t` and `c_long` are 32 bits on some targets.
     let time = unix_seconds as libc::time_t;
-    // SAFETY: `tm` is plain data that `localtime_r` fills in; both pointers
-    // are valid for the call and it keeps neither.
+    // SAFETY: `tzset` takes no arguments; glibc locks while it rereads.
+    // `tm` is plain data that `localtime_r` fills in; both pointers are
+    // valid for the call and it keeps neither.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // `localtime_r` need not reread the zone (glibc reads it once), so a
+    // zone the musician changes mid-set would go unseen without this.
+    unsafe { tzset() };
     if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
         return 0;
     }
@@ -1273,7 +1281,8 @@ mod tests {
 
     /// 14:32 UTC in a zone three hours west of it: the filename reads the
     /// local 11:32, the header the exact 14:32. The zone is the process's,
-    /// so the check runs in a child of this test binary with `TZ` set.
+    /// so the check runs in a child of this test binary with `TZ` set, and
+    /// then changes it, as a musician changing zones mid-set would.
     #[cfg(unix)]
     #[test]
     fn a_filename_reads_local_time_and_the_header_utc() {
@@ -1286,6 +1295,10 @@ mod tests {
                 format!("song-2026-08-18T11-32-05{}", product::SESSION_FILE_SUFFIX)
             );
             assert_eq!(iso8601_utc(INSTANT), "2026-08-18T14:32:05Z");
+            // A zone changed while the program runs applies to the next name.
+            // SAFETY: the child runs this one test on one thread.
+            unsafe { std::env::set_var("TZ", "UTC0") };
+            assert_eq!(dashed_timestamp(INSTANT), "2026-08-18T14-32-05");
             return;
         }
         let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
