@@ -497,24 +497,27 @@ impl App {
         true
     }
 
-    /// Arm the slider `offset` places from the armed one, in score order.
-    /// At either end the armed one stays.
+    /// Arm the slider `offset` places from the armed one, in score order,
+    /// wrapping around at either end.
     fn arm_neighbour_slider(&mut self, scene: SceneId, call_from: usize, offset: isize) {
         let mut chips = self.live_chips(scene);
         chips.sort_by_key(|chip| chip.call.start);
-        if let Some(next) = chips
-            .iter()
-            .position(|chip| chip.call.start == call_from)
-            .and_then(|at| at.checked_add_signed(offset))
-            .and_then(|at| chips.get(at))
-        {
-            self.arm_slider(scene, next);
+        if let Some(at) = chips.iter().position(|chip| chip.call.start == call_from) {
+            let next = (at as isize + offset).rem_euclid(chips.len() as isize) as usize;
+            self.arm_slider(scene, &chips[next]);
         }
     }
 
-    /// Arm a slider from the keyboard, as a click on it does. The caret
-    /// stays where it is.
+    /// Arm a slider from the keyboard, as a click on it does, and bring the
+    /// caret to it, so the view scrolls to a slider off screen.
     fn arm_slider(&mut self, scene: SceneId, chip: &LiveChip) {
+        let editor = self.editor_mut();
+        if editor
+            .set_selection(crate::editor::Selection::caret(ByteOffset(chip.call.start)))
+            .is_ok()
+        {
+            editor.reveal_selection();
+        }
         self.armed_slider = Some((scene, chip.call.start));
         self.status = self.slider_hint(chip.span.value, chip.span.step, chip.travel);
         self.dirty_frame = true;
@@ -3451,11 +3454,19 @@ mod tests {
 
             press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
             assert_eq!(app.armed_slider, Some((scene, second)));
-            assert_eq!(app.editor().primary_selection().head.0, caret);
+            assert_eq!(app.editor().primary_selection().head.0, second);
             press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
-            assert_eq!(app.armed_slider, Some((scene, second)), "the last stays");
+            assert_eq!(
+                app.armed_slider,
+                Some((scene, first)),
+                "j wraps to the first"
+            );
             press(&mut app, KeyCode::Up, KeyModifiers::NONE);
-            assert_eq!(app.armed_slider, Some((scene, first)));
+            assert_eq!(
+                app.armed_slider,
+                Some((scene, second)),
+                "↑ wraps to the last"
+            );
         }
 
         /// A held key steps further the longer it is held; a tap after a

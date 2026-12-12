@@ -76,3 +76,26 @@ fn a_held_arrow_accelerates_the_slider() {
         .expect("the slider's value");
     assert!(value > 20.0, "twenty steps of one went {value}");
 }
+
+/// Arming a slider off screen brings it into view.
+#[test]
+fn arming_scrolls_to_a_slider_off_screen() {
+    let score = format!(
+        "$: s(\"bd\").gain(slider(0.25,0,1,0.05))\n{}",
+        "// filler\n".repeat(200)
+    );
+    let mut studio = with_score(&score);
+    studio.set_caret(score.len());
+    studio.settle();
+    assert!(
+        !studio.screen().contains("(0.25,0,1,0.05)"),
+        "the slider starts off screen"
+    );
+    studio.press(KeyCode::Enter, KeyModifiers::ALT);
+    studio.settle();
+    assert!(
+        studio.screen().contains("(0.25,0,1,0.05)"),
+        "{}",
+        studio.screen()
+    );
+}

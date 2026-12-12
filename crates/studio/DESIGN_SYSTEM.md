@@ -633,19 +633,20 @@ $: s("bd").lpf(─────█──────────────(800,
 - States: normal, armed by the arrow keys (`selection`), selected text
   under it.
 - Keys: `Alt+Up` and `Alt+Down` change the value by its step. `Alt+Enter`
-  arms the slider under the caret, or the nearest, as a click does (in Vim,
-  only in Normal): it is `BindAction::ArmSlider`, which keeps its Alt key
-  until a chord is learnt. With the slider armed, `Left` and `Right` move
-  one notch (`h` and `l` in Vim's Normal), Shift moves one step, `Up` and
-  `Down` (`k` and `j`) arm the slider before or after it, `Enter` opens the
+  arms the slider under the caret, or the nearest, as a click does, and
+  brings the caret to it (in Vim, only in Normal): it is
+  `BindAction::ArmSlider`, which keeps its Alt key until a chord is learnt.
+  With the slider armed, `Left` and `Right` move one notch (`h` and `l` in
+  Vim's Normal), Shift moves one step, `Up` and `Down` (`k` and `j`) arm the
+  slider before or after it, wrapping at the ends, `Enter` opens the
   precision popup (`h` and `l` step there too, and `T` switches Hz travel
   between linear and log), `Esc` lets go. A held key's step doubles every
   three repeats, up to sixteen times. In Vim's Normal an armed slider takes
   every plain key, so no motion runs under it.
-- Status: with the caret on a slider, the footer names `Alt+Up/Down` and
-  the arm key. Armed, it shows the value and the keys, spelt for the mode:
-  `0.5 · h/l adjust · H/L 0.01 · k/j other sliders · Enter opens popup ·
-  Esc lets go`. During a drag it shows the value, the mouse resolution and the fine
+- Status: with the caret on a slider, the footer names `Alt+Up/Down` and the
+  arm key. Armed, it shows the value and the keys, spelt for the mode: `0.5
+  · h/l adjust · H/L 0.01 · k/j other sliders · Enter opens popup · Esc lets
+  go`. During a drag it shows the value, the mouse resolution and the fine
   drag state instead.
 - Mouse: a press moves the knob there and arms the slider. Drag moves it.
   Shift or Alt drag, or the fine lock, moves it at 0.1 speed. The wheel
