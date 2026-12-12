@@ -1499,9 +1499,10 @@ mod tests {
             Path::new("/sets/exports"),
             0,
         );
+        let stamp = rustel_runtime::session_log::dashed_timestamp(0);
         assert_eq!(
             sheet.target,
-            Path::new("/sets/exports/drums-1970-01-01T00-00-00.wav")
+            Path::new(&format!("/sets/exports/drums-{stamp}.wav"))
         );
         assert_eq!(sheet.field, Field::Length);
         sheet.key(KeyCode::Tab, false);
@@ -1521,7 +1522,7 @@ mod tests {
         assert_eq!(
             sheet.target,
             PathBuf::from(format!(
-                "/sets/exports/drums-1970-01-01T00-00-00.{}",
+                "/sets/exports/drums-{stamp}.{}",
                 format.extension()
             ))
         );

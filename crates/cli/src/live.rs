@@ -113,7 +113,9 @@ pub(super) fn run_musician(
                     seconds,
                     input.file.as_deref(),
                 );
-                session_dir().join(name)
+                // A name from the clock can repeat, so take `-2`, `-3`... rather
+                // than replace an earlier tape. A path the user gave is theirs.
+                rustel_runtime::session_log::first_unused_path(&session_dir().join(name))
             });
             // Only worth recording when it is not the value every engine
             // starts from; a score that calls `setCpm` sets its own anyway.
