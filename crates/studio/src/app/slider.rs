@@ -231,22 +231,35 @@ impl App {
     }
 
     pub(super) fn slider_hint(&self, value: f64, step: f64, travel: Travel) -> String {
-        let mouse = if self.features.pixel_mouse {
-            "pixels"
-        } else {
-            "cells"
-        };
         let scale = if travel == Travel::Logarithmic {
             " · Log"
         } else {
             ""
         };
+        // A drag wants to know what the pointer reports; the keys can wait.
+        if matches!(self.pointer, Some(Pointer::Slider { .. })) {
+            let mouse = if self.features.pixel_mouse {
+                "pixels"
+            } else {
+                "cells"
+            };
+            return format!(
+                "{}{scale} · mouse: {mouse}{}",
+                format_value(value),
+                self.fine_drag_hint()
+            );
+        }
+        let (adjust, step_keys, walk) =
+            if self.editor().uses_modal_keys() && self.editor().vim_is_normal() {
+                ("h/l", "H/L".to_owned(), "k/j")
+            } else {
+                let shift = crate::terminal::symbol("⇧");
+                ("←/→", format!("{shift}←/→"), "↑/↓")
+            };
         format!(
-            "{} · mouse: {mouse}{scale} · {}←/→ {}{} · Enter expands · Esc lets go",
+            "{}{scale} · {adjust} adjust · {step_keys} {} · {walk} other sliders · Enter opens popup · Esc lets go",
             format_value(value),
-            crate::terminal::symbol("⇧"),
             format_value(step),
-            self.fine_drag_hint()
         )
     }
 
@@ -472,8 +485,11 @@ impl App {
                     self.nudge_live_slider(scene, &chip, notches, shift);
                 }
                 (Some(_), None) => self.armed_slider = None,
-                (None, _) => {
-                    self.status = "slider armed · Esc lets go".to_owned();
+                (None, chip) => {
+                    if let Some(chip) = chip {
+                        self.status =
+                            self.slider_hint(chip.span.value, chip.span.step, chip.travel);
+                    }
                     self.dirty_frame = true;
                 }
             },
@@ -1827,6 +1843,14 @@ mod tests {
                 app.footer_status()
             );
             let before = app.editor().source();
+            assert!(
+                app.footer_status().contains(&format!(
+                    "· {} arms it",
+                    app.keybinds.hint(crate::keybinds::BindAction::ArmSlider)
+                )),
+                "the arm key is named too: {}",
+                app.footer_status()
+            );
             precision_key(&mut app, KeyCode::Up, KeyModifiers::ALT);
             assert_ne!(app.editor().source(), before, "Alt+Up moves the slider");
             assert!(
@@ -2709,6 +2733,13 @@ mod tests {
             assert_eq!(app.armed_slider, Some((scene, call)));
             assert!(app.slider_precision.is_none());
             assert_eq!(app.editor().source(), before);
+            assert!(
+                app.footer_status().contains(
+                    "←/→ adjust · ⇧←/→ 0.0001 · ↑/↓ other sliders · Enter opens popup · Esc lets go"
+                ),
+                "{}",
+                app.footer_status()
+            );
             precision_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             assert!(app.slider_precision.is_some(), "Enter expands it");
         }
@@ -3366,6 +3397,13 @@ mod tests {
                 .expect("caret on slider");
             press(&mut app, KeyCode::Enter, KeyModifiers::ALT);
             assert_eq!(app.armed_slider, Some((scene, call)));
+            assert!(
+                app.footer_status().contains(
+                    "h/l adjust · H/L 0.0001 · k/j other sliders · Enter opens popup · Esc lets go"
+                ),
+                "{}",
+                app.footer_status()
+            );
             let caret = app.editor().primary_selection().head.0;
             let start = value(&app, scene, call);
 
