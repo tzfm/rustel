@@ -169,7 +169,7 @@ impl App {
         let (settings, scene_name, target) = match self.export_sheet.as_mut() {
             Some(sheet) => {
                 let settings = sheet.settings();
-                (settings, sheet.scene_name.clone(), sheet.target.clone())
+                (settings, sheet.scene_name.clone(), sheet.free_target())
             }
             None => return,
         };

@@ -182,6 +182,11 @@ impl TakeWriter {
         })
     }
 
+    /// The file this take writes.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Hand over interleaved stereo frames. Returns `false` when the queue is
     /// full, closed or disconnected, or checked count arithmetic overflows.
     /// Overflow records an error and closes input; rejected chunks are dropped.

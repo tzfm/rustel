@@ -225,6 +225,8 @@ pub struct ExportSheet {
     /// Digits typed into the number under the caret, until they are taken.
     typed: String,
     pub target: PathBuf,
+    /// The musician edited `target`: it is written as it reads.
+    path_typed: bool,
     /// Vim Command mode until `i` or `a` asks to type.
     pub(crate) vim_insert: bool,
 }
@@ -250,6 +252,7 @@ impl ExportSheet {
             field: Field::Length,
             typed: String::new(),
             target: PathBuf::new(),
+            path_typed: false,
             vim_insert: false,
         };
         sheet.target = directory.join(sheet.filename(unix_seconds));
@@ -500,6 +503,7 @@ impl ExportSheet {
                 let mut path = self.target.to_string_lossy().into_owned();
                 path.push(character);
                 self.target = PathBuf::from(path);
+                self.path_typed = true;
             }
             return;
         }
@@ -519,6 +523,7 @@ impl ExportSheet {
             let mut path = self.target.to_string_lossy().into_owned();
             path.pop();
             self.target = PathBuf::from(path);
+            self.path_typed = true;
             return;
         }
         self.typed.pop();
@@ -582,6 +587,27 @@ impl ExportSheet {
         self.commit_typed();
         self.retarget();
         self.settings
+    }
+
+    /// Where the bounce goes. A path the musician typed is used as typed.
+    /// The suggested one is named for the clock and can repeat (the hour a
+    /// daylight-saving change replays), so when what it would write is
+    /// taken it becomes `-2`, `-3`...
+    pub fn free_target(&self) -> PathBuf {
+        if self.path_typed {
+            return self.target.clone();
+        }
+        (1..)
+            .map(|number| rustel_runtime::session_log::numbered_path(&self.target, number))
+            .find(|candidate| {
+                let output = if self.settings.stems {
+                    rustel_audio::stems_folder(candidate)
+                } else {
+                    candidate.clone()
+                };
+                output.symlink_metadata().is_err()
+            })
+            .expect("some numbered name is free")
     }
 
     fn number_text(&self, field: Field) -> String {
@@ -1489,6 +1515,33 @@ mod tests {
             csound: rustel_runtime::CsoundSnapshot::default(),
             samples: ExportSamples::default(),
         }
+    }
+
+    /// Exporting the same scene in the hour a daylight-saving change
+    /// replays suggests the same name twice: the second bounce takes `-2`.
+    /// A path the musician typed is theirs, taken or not.
+    #[test]
+    fn a_taken_suggested_path_gets_a_number_and_a_typed_one_is_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut sheet = ExportSheet::open(
+            "drums".into(),
+            ExportSettings::default(),
+            directory.path(),
+            0,
+        );
+        assert_eq!(sheet.free_target(), sheet.target);
+        std::fs::write(&sheet.target, "first bounce").unwrap();
+        let second = sheet.free_target();
+        assert_eq!(
+            second,
+            rustel_runtime::session_log::numbered_path(&sheet.target, 2)
+        );
+
+        sheet.field = Field::Target;
+        sheet.backspace();
+        sheet.type_char('v');
+        std::fs::write(&sheet.target, "typed bounce").unwrap();
+        assert_eq!(sheet.free_target(), sheet.target);
     }
 
     #[test]

@@ -844,7 +844,7 @@ fn utc_offset(unix_seconds: i64) -> i64 {
 
 /// `path` with `-{number}` before its extension: `take.wav` becomes
 /// `take-2.wav`. Number 1 is `path` itself.
-fn numbered_path(path: &Path, number: usize) -> PathBuf {
+pub fn numbered_path(path: &Path, number: usize) -> PathBuf {
     if number <= 1 {
         return path.to_path_buf();
     }
@@ -872,15 +872,6 @@ pub fn create_unique_file(path: &Path) -> std::io::Result<(PathBuf, File)> {
         }
     }
     unreachable!("every numbered name for {} is taken", path.display())
-}
-
-/// The name `create_unique_file` would pick for `path` right now, for
-/// saying where a file will go before another thread creates it.
-pub fn first_unused_path(path: &Path) -> PathBuf {
-    (1..)
-        .map(|number| numbered_path(path, number))
-        .find(|candidate| candidate.symlink_metadata().is_err())
-        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Days-since-epoch → civil date (Howard Hinnant's `civil_from_days`).
@@ -1322,10 +1313,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("take-2026-11-01T01-30-00.wav");
         std::fs::write(&path, "first").unwrap();
-        assert_eq!(
-            first_unused_path(&path),
-            dir.path().join("take-2026-11-01T01-30-00-2.wav")
-        );
         let (second, mut file) = create_unique_file(&path).unwrap();
         assert_eq!(second, dir.path().join("take-2026-11-01T01-30-00-2.wav"));
         file.write_all(b"second").unwrap();
