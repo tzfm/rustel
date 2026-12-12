@@ -169,7 +169,10 @@ impl App {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|since| since.as_secs() as i64)
             .unwrap_or(0);
-        let path = directory.join(take_filename(seconds, None));
+        // The writer never replaces a file, so name the one it will create.
+        let path = rustel_runtime::session_log::first_unused_path(
+            &directory.join(take_filename(seconds, None)),
+        );
         if let Err(error) = std::fs::create_dir_all(&directory) {
             self.notice_take_ended(&error.to_string());
             self.status = format!("cannot record into {}: {error}", directory.display());
@@ -254,7 +257,9 @@ impl App {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|since| since.as_secs() as i64)
             .unwrap_or(0);
-        let path = directory.join(take_filename(seconds, Some(std::path::Path::new("sample"))));
+        let path = rustel_runtime::session_log::first_unused_path(
+            &directory.join(take_filename(seconds, Some(std::path::Path::new("sample")))),
+        );
         match self.worker.try_record_sample(Some(path.clone())) {
             Some(request_id) => {
                 self.pending_sample = Some(request_id);
