@@ -581,7 +581,7 @@ pub(super) enum SourceLine {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CollabServerRow {
     pub name: String,
-    pub platform: String,
+    pub protocol: String,
     pub server: String,
     pub dialect: crate::collab::CollabDialect,
 }

@@ -101,6 +101,13 @@ pub(super) struct HostRoots<'js> {
     pub(super) active: rquickjs::Array<'js>,
     pub(super) stack: rquickjs::Array<'js>,
     pub(super) score_candidate: rquickjs::Array<'js>,
+    /// At index 0, the wrappers of the score parts in play: an array whose
+    /// index `i` holds the wrapper of entry `i` of the parts table, when
+    /// its build has one.
+    pub(super) parts: rquickjs::Array<'js>,
+    /// At index 0, the same array for the parts table an install stages,
+    /// until it commits or goes.
+    pub(super) part_candidate: rquickjs::Array<'js>,
     pub(super) repl_tempo_surface: rquickjs::Array<'js>,
     pub(super) slider_sets: rquickjs::Array<'js>,
     pub(super) voicing_sets: rquickjs::Array<'js>,
@@ -214,6 +221,16 @@ pub(super) fn host_stack<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Arra
 
 pub(super) fn host_score_candidate<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Array<'js>> {
     root_array(ctx, "staged score", |roots| roots.score_candidate.clone())
+}
+
+pub(super) fn host_parts<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Array<'js>> {
+    root_array(ctx, "score parts", |roots| roots.parts.clone())
+}
+
+pub(super) fn host_part_candidate<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Array<'js>> {
+    root_array(ctx, "staged score part", |roots| {
+        roots.part_candidate.clone()
+    })
 }
 
 pub(super) fn host_repl_tempo_surface<'js>(

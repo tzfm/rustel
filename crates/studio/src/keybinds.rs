@@ -92,6 +92,24 @@ pub enum BindAction {
     SmartAction,
     Split,
     HopPane,
+    /// Open another pane on the next scene no pane shows.
+    OpenPane,
+    /// Close the focused pane. Its scene stays in the set.
+    ClosePane,
+    /// The caret to the pane on that side.
+    PaneLeft,
+    PaneDown,
+    PaneUp,
+    PaneRight,
+    /// Move the focused pane's border with its neighbour.
+    PaneWider,
+    PaneNarrower,
+    PaneTaller,
+    PaneShorter,
+    /// Give every pane the same room.
+    EqualPanes,
+    /// The focused pane fills the panes' room, or every pane comes back.
+    ZoomPane,
     // Editor
     Undo,
     Redo,
@@ -143,7 +161,7 @@ pub enum BindAction {
 
 impl BindAction {
     /// Every action, in the order the Keybinds page lists them.
-    pub const ALL: [BindAction; 62] = [
+    pub const ALL: [BindAction; 74] = [
         // Transport
         Self::Evaluate,
         Self::Stop,
@@ -174,6 +192,18 @@ impl BindAction {
         Self::SmartAction,
         Self::Split,
         Self::HopPane,
+        Self::OpenPane,
+        Self::ClosePane,
+        Self::PaneLeft,
+        Self::PaneDown,
+        Self::PaneUp,
+        Self::PaneRight,
+        Self::PaneWider,
+        Self::PaneNarrower,
+        Self::PaneTaller,
+        Self::PaneShorter,
+        Self::EqualPanes,
+        Self::ZoomPane,
         // Editor
         Self::Undo,
         Self::Redo,
@@ -246,6 +276,18 @@ impl BindAction {
             Self::SmartAction => "smart-action",
             Self::Split => "split",
             Self::HopPane => "hop-pane",
+            Self::OpenPane => "open-pane",
+            Self::ClosePane => "close-pane",
+            Self::PaneLeft => "pane-left",
+            Self::PaneDown => "pane-down",
+            Self::PaneUp => "pane-up",
+            Self::PaneRight => "pane-right",
+            Self::PaneWider => "pane-wider",
+            Self::PaneNarrower => "pane-narrower",
+            Self::PaneTaller => "pane-taller",
+            Self::PaneShorter => "pane-shorter",
+            Self::EqualPanes => "equal-panes",
+            Self::ZoomPane => "zoom-pane",
             Self::Undo => "undo",
             Self::Redo => "redo",
             Self::Copy => "copy",
@@ -321,6 +363,18 @@ impl BindAction {
             Self::SmartAction => "quick action",
             Self::Split => "split the editor",
             Self::HopPane => "hop between panes",
+            Self::OpenPane => "open another pane",
+            Self::ClosePane => "close the focused pane",
+            Self::PaneLeft => "caret to the pane on the left",
+            Self::PaneDown => "caret to the pane below",
+            Self::PaneUp => "caret to the pane above",
+            Self::PaneRight => "caret to the pane on the right",
+            Self::PaneWider => "widen the pane",
+            Self::PaneNarrower => "narrow the pane",
+            Self::PaneTaller => "make the pane taller",
+            Self::PaneShorter => "make the pane shorter",
+            Self::EqualPanes => "give the panes equal room",
+            Self::ZoomPane => "zoom the focused pane",
             Self::Undo => "undo",
             Self::Redo => "redo",
             Self::Copy => "copy",
@@ -423,6 +477,20 @@ impl BindAction {
             Self::SmartAction => ctrl(Char('j')),
             Self::Split => ctrl(Char('e')),
             Self::HopPane => plain(F(10)),
+            // unused: the pane grid's own keys ship unbound; Vim's Ctrl+W
+            // mappings, the View menu, or a learnt key reach them
+            Self::OpenPane
+            | Self::ClosePane
+            | Self::PaneLeft
+            | Self::PaneDown
+            | Self::PaneUp
+            | Self::PaneRight
+            | Self::PaneWider
+            | Self::PaneNarrower
+            | Self::PaneTaller
+            | Self::PaneShorter
+            | Self::EqualPanes
+            | Self::ZoomPane => plain(F(12)),
             Self::Undo => ctrl(Char('z')),
             Self::Redo => ctrl_shift(Char('z')),
             Self::Copy => ctrl(Char('c')),
@@ -1196,6 +1264,11 @@ pub const NO_SPARE_KEY: &[BindAction] = &[BindAction::Knobs];
 /// who wants one learns it in Settings ▸ Keybinds. Save has
 /// the Scene menu, and `:w` in Vim, for the same reason.
 ///
+/// The pane grid's own keys ship with no chord as well. Every Ctrl letter
+/// is taken, and a terminal keeps most chords that would suit them. Vim's
+/// shipped `Ctrl+W` mappings reach them, the View menu has the common ones,
+/// and the mouse moves a border.
+///
 /// The panel actions ship with no chord in the table too. Each one answers
 /// to its [`BindAction::panel_letter`] with Alt until a chord is learnt.
 pub const SHIPS_UNBOUND: &[BindAction] = &[
@@ -1207,6 +1280,18 @@ pub const SHIPS_UNBOUND: &[BindAction] = &[
     BindAction::OpenLocalPrebake,
     BindAction::CopyWithPrebakes,
     BindAction::Format,
+    BindAction::OpenPane,
+    BindAction::ClosePane,
+    BindAction::PaneLeft,
+    BindAction::PaneDown,
+    BindAction::PaneUp,
+    BindAction::PaneRight,
+    BindAction::PaneWider,
+    BindAction::PaneNarrower,
+    BindAction::PaneTaller,
+    BindAction::PaneShorter,
+    BindAction::EqualPanes,
+    BindAction::ZoomPane,
     BindAction::ShowFile,
     BindAction::RenameFile,
     BindAction::DeleteSample,

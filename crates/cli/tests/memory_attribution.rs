@@ -987,6 +987,7 @@ fn tui_visual_timeline_stays_bounded() {
                 gain: Some(1.0),
                 sample: None,
                 lane: None,
+                score_part: None,
                 sound: None,
                 ui_visuals: 1,
                 context: vec![(0, 2)],

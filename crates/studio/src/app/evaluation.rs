@@ -147,6 +147,8 @@ pub(super) struct PendingEvaluation {
     pub(super) preview: bool,
     /// Whose text this evaluation runs.
     pub(super) origin: rustel_runtime::ScoreOrigin,
+    /// The part of a stack it replaces, or `None` for a whole score.
+    pub(super) part: Option<rustel_runtime::PartId>,
     /// The live numbers carried atomically into the engine with this
     /// evaluation, when the scene has live numbers.
     pub(super) live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
@@ -381,9 +383,7 @@ impl App {
     /// options last for this dispatch only: a dispatch that queues no
     /// evaluation leaves none of them for a later one.
     pub(super) fn evaluate_with(&mut self, request: LaunchRequest) -> Result<(), RuntimeError> {
-        if request.rewind && !self.current_scene_capabilities().allow_eval_restart {
-            self.status = "rewind update is unavailable in strudel-subset collab sessions".into();
-            self.dirty_frame = true;
+        if request.rewind && self.refuse_local_only(LocalOnly::Rewind) {
             return Ok(());
         }
         self.next_evaluation = request;
@@ -569,10 +569,16 @@ impl App {
         // rollback anyway.
         // A score whose `@lang` names another language is read in that one,
         // and its file takes the language only once the text is clean in it:
-        // the evaluation that follows reads the language off the file.
-        let declared = (update.write_scene && !update.is_replay)
-            .then(|| self.declared_language(update.scene, &update.source))
-            .flatten();
+        // the evaluation that follows reads the language off the file. A
+        // pane plays the language the session gives it, whatever it says.
+        let declared = (update.write_scene
+            && !update.is_replay
+            && self
+                .scene_capabilities(update.scene)
+                .allows(LocalOnly::SceneLanguage)
+                .is_ok())
+        .then(|| self.declared_language(update.scene, &update.source))
+        .flatten();
         let language = declared.unwrap_or_else(|| {
             self.scenes
                 .get(update.scene)
@@ -594,7 +600,7 @@ impl App {
         // disk, exactly as a watched set behaves. A file that already holds
         // the text is left alone, so playing a set you only opened does not
         // touch it.
-        self.playing_pane = Some(self.focused);
+        self.panes.mark_playing();
         let scene = update.scene;
         // A replay tab's text is one block. Updates save normal tapes; live
         // recorder and debug tapes keep edits in the tab. On a replay ^S also
@@ -657,7 +663,7 @@ impl App {
             // mean "stop first to restart it" - the thing a rewind update
             // exists to save you from.
             let caps = self.scene_capabilities(scene);
-            let rewinding = caps.allow_eval_restart
+            let rewinding = caps.allows(LocalOnly::Rewind).is_ok()
                 && (update.request.rewind
                     || self
                         .scenes
@@ -833,8 +839,11 @@ impl App {
         // Nothing played from the replay view goes on a tape: a run is
         // the tape being heard again, and a save in the tab is an edit
         // of a block, not a new one - so a tape never grows for being
-        // replayed.
-        let record = record && !self.replays.contains_key(&scene);
+        // replayed. A shared session's score does not either: a tape plays
+        // back as your own score, and others wrote that text.
+        let record = record
+            && !self.replays.contains_key(&scene)
+            && self.origin_for(scene) == rustel_runtime::ScoreOrigin::Own;
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
         let revision_hash = source_revision(&source);
@@ -869,7 +878,10 @@ impl App {
         // joins wherever the clock happened to stand. One pad mapped to
         // one scene therefore does the right thing without a second pad
         // for the rewinding kind.
-        let allow_restart = self.scene_capabilities(scene).allow_eval_restart;
+        let allow_restart = self
+            .scene_capabilities(scene)
+            .allows(LocalOnly::Rewind)
+            .is_ok();
         let flagged = allow_restart
             && self
                 .scenes
@@ -915,6 +927,7 @@ impl App {
             self.finish_evaluation_request(pending.request_id, None);
         }
         let origin = self.origin_for(scene);
+        let part = self.part_for(scene);
         self.pending_evaluation = Some(PendingEvaluation {
             request_id,
             scene,
@@ -926,6 +939,7 @@ impl App {
             live_reinstall: request.live_reinstall,
             preview,
             origin,
+            part,
             live_numbers,
         });
         if !request.live_reinstall {
@@ -1043,6 +1057,7 @@ impl App {
                 pending.rewind,
                 document,
                 pending.origin,
+                pending.part,
                 pending.live_numbers.clone(),
             )
         };
@@ -2352,6 +2367,7 @@ mod tests {
                     live_reinstall: false,
                     preview: false,
                     origin: rustel_runtime::ScoreOrigin::Own,
+                    part: None,
                     live_numbers: None,
                 },
             );
@@ -2575,6 +2591,7 @@ mod tests {
                         live_reinstall: false,
                         preview: false,
                         origin: rustel_runtime::ScoreOrigin::Own,
+                        part: None,
                         live_numbers: None,
                     },
                 );
@@ -2912,6 +2929,7 @@ mod tests {
                     live_reinstall: false,
                     preview: false,
                     origin: rustel_runtime::ScoreOrigin::Own,
+                    part: None,
                     live_numbers: None,
                 },
             );
@@ -3200,6 +3218,7 @@ mod tests {
                     live_reinstall: false,
                     preview: false,
                     origin: rustel_runtime::ScoreOrigin::Own,
+                    part: None,
                     live_numbers: None,
                 },
             );

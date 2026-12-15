@@ -177,8 +177,8 @@ impl HelpContext {
                  the score again when the text changes, and only while it is open."
             }
             Self::Collab => {
-                "Details of the active shared session in the Collab panel: platform, status, \
-                 join link, dialect, quick actions, everyone in the session, and a live activity feed."
+                "The shared session in the Collab panel: server, status, join link, subset, \
+                 quick actions, everyone in the session with their pane, and a live activity feed."
             }
         }
     }
@@ -270,10 +270,10 @@ impl HelpContext {
             Self::Collab => [
                 (
                     "↑/↓ · Enter",
-                    "choose / run Copy link, Open in browser, or Leave",
+                    "choose / run Copy link, Copy session name, or Leave",
                 ),
                 ("PgUp/PgDn · wheel", "scroll the activity feed"),
-                ("Esc · click ×", "hide the session panel"),
+                ("Esc · click ×", "hide the collab panel"),
             ],
             Self::Set => [
                 (
@@ -634,7 +634,7 @@ fn shortcut_rows_with_keybinds(
         HelpRow::new(scene_switch(false), "one pane: previous / next scene"),
         HelpRow::new(
             scene_switch(true),
-            "split: cycle the focused pane, skipping the other pane's scene",
+            "split: cycle the focused pane, skipping the scenes of other panes",
         ),
         HelpRow::new("Alt+1-9", "open the strip's numbered score"),
         HelpRow::new(
@@ -684,11 +684,23 @@ fn shortcut_rows_with_keybinds(
         ),
         HelpRow::new(
             hint(BindAction::Split),
-            "split the editor, or close the split",
+            "split the editor; in a split, close the focused pane",
         ),
         HelpRow::new(
             hint(BindAction::HopPane),
-            "split: switch focus between the two visible panes",
+            "split: the caret to the next pane",
+        ),
+        HelpRow::new(
+            shortcut_or_menu(keybinds, BindAction::OpenPane, "View > Another pane"),
+            "open another pane, up to 16",
+        ),
+        HelpRow::new(
+            shortcut_or_menu(keybinds, BindAction::ZoomPane, "View > Full-size pane"),
+            "split: the focused pane fills the room, or every pane comes back",
+        ),
+        HelpRow::new(
+            "drag a pane's left edge or a bottom title",
+            "split: move the border; View > Equal panes evens them",
         ),
         HelpRow::new(
             hint(BindAction::FocusPanels),

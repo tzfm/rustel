@@ -24,13 +24,15 @@ pub(crate) fn gutter_width(editor: &Editor, numbered: bool) -> u16 {
     digits.saturating_add(2).clamp(4, 8)
 }
 
-/// The name row over a pane in split view: which scene it shows, whether
-/// it is the sounding one, and whether the caret is here. Titles focus their
+/// The name row over a pane in a grid: which scene it shows, whether it
+/// is the sounding one, and whether the caret is here. Titles focus their
 /// pane, and that is all they do: no click plays a scene. A pad does, and so
 /// does an update.
 pub(super) struct PaneTitle<'a> {
     /// Which pane this is: it sets the colour, the same whoever has the caret.
     pub(super) index: usize,
+    /// Panes off screen, said at the right edge as `+3 hidden`.
+    pub(super) hidden: usize,
     pub(super) name: &'a str,
     pub(super) dirty: bool,
     pub(super) playing: bool,
@@ -74,7 +76,15 @@ impl Widget for PaneTitle<'_> {
             theme.pane_colour(self.index)
         };
         let style = pane_style(theme, colour, self.focused);
-        buffer.set_stringn(area.x, area.y, text, usize::from(area.width), style);
+        let (end, _) = buffer.set_stringn(area.x, area.y, text, usize::from(area.width), style);
+        if self.hidden > 0 {
+            let note = format!("+{} hidden ", self.hidden);
+            let width = UnicodeWidthStr::width(note.as_str()) as u16;
+            let x = area.right().saturating_sub(width);
+            if x > end {
+                buffer.set_string(x, area.y, note, Style::default().fg(theme.muted));
+            }
+        }
     }
 }
 

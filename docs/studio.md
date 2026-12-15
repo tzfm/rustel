@@ -1354,15 +1354,16 @@ cannot start. Keep the plain console available when testing a new setup.
 
 ## Shared sessions
 
-A shared session is a score that several people edit and play together,
-each on their own computer. Shared sessions run on [Flok](https://flok.cc),
-a live-coding editor people share in the browser. Studio joins a session as
-one more person, so nobody needs the Flok page open, and anyone can still
-join from it.
+A shared session is a set of scores that several people edit and play
+together, each on their own computer. Shared sessions run on
+[Flok](https://flok.cc), a live-coding editor people share in the browser.
+Studio joins a session as one more person, so nobody needs the Flok page
+open, and anyone can still join from it.
 
-To start a session of your own, pick Scene ▸ Collab ▸ Host…. Studio
-makes a new session, asks for your name, joins it and copies its link, such
-as `https://flok.cc/s/rustel-3f9a1c2b`. Send that link to the others.
+To start a session of your own, pick Scene ▸ Collab ▸ Host…. Studio makes a
+new session, asks for your name and joins it. Send the others its link, such
+as `https://flok.cc/s/rustel-3f9a1c2b`. Studio copies the link once the
+session is up.
 
 To join someone's session, pick Scene ▸ Collab ▸ Join… and type the
 session's name or paste its link, or start Studio with it:
@@ -1375,31 +1376,42 @@ Studio asks for your name, which the others see beside your caret. It keeps
 the name and offers it the next time: press Enter to use it, or type
 another one.
 
-The session opens in a new scene, on the session's first Strudel pane. A
-session with no Strudel pane gets one. To join another pane, add its
-number, as in `my-jam#doc=2`.
+While Studio connects, the set you had stays on screen. When the session
+arrives, Studio opens a new set for it in your sets folder, named after the
+server and the day, such as `flok-collab-2026-12-10`. The set has one score
+for each pane of the session: `pane 1`, `pane 2`, and so on. A session with
+no pane gets one. A link can name a pane, as in `my-jam#doc=2`, and Studio
+shows that pane first.
 
 In the session:
 
 - What the others type appears where they type it, and your typing reaches
-  them as you type.
-- Each person's caret shows in their colour, with their name below it. When
-  the line below holds code, the name goes after the end of the caret's
-  line instead, so it never covers code. Their selection shows in a light
-  tint of the same colour. Your own name shows beside your caret, as on the
-  Flok page.
-- Undo and redo take back only your own edits.
-- Ctrl+S plays the session's score for everyone in it, as Ctrl+Enter does
-  on the Flok page. When someone else plays it, Studio plays it too, if
-  the text they played is in the session's text or is a panic's `silence`.
-  Auto evaluate stays off in shared sessions so half-typed edits never
-  broadcast.
+  them as you type, in every pane.
+- Each person's caret shows in their colour, with their name below it, in
+  the pane they are in. When the line below holds code, the name goes after
+  the end of the caret's line instead, so it never covers code. Their
+  selection shows in a light tint of the same colour. Your own name shows
+  beside your caret, as on the Flok page.
+- Undo and redo take back only your own edits, in the pane you are in.
+- Ctrl+S plays the pane for everyone in the session, as Ctrl+Enter does on
+  the Flok page. When someone else plays a pane, Studio plays it too, if the
+  text they played is in that pane or is a panic's `silence`. For now Studio
+  plays one pane at a time: the pane played last is the one you hear. Auto
+  evaluate stays off in shared sessions so half-typed edits never broadcast.
+- A pane that holds something Studio does not play, such as Hydra, is still
+  a score of the set. Studio shows its text and does not play it.
+- Ctrl+N goes to an empty pane when there is one. Otherwise it adds a pane
+  for everyone, in the language of the pane you are in. A session holds at
+  most 8 panes.
+- Scene ▸ Delete scene removes the pane for everyone. It asks first when the
+  pane has text. A Flok server removes only the last pane, as the Flok page
+  does, and a session keeps at least one pane.
 - Each configured server has a subset, `strudel` or `rustel`. A session
   you host uses the subset of its server, and everyone who joins it uses
   that subset too, whatever their own entry says. A session started on the
-  Flok page uses `strudel`. The `strudel` subset refuses Rustel-only calls,
-  disables Rewind update and Rewind on play, and dims Rustel-only entries in
-  the reference and suggestions, so the score stays playable in the browser.
+  Flok page uses `strudel`. The `strudel` subset refuses Rustel-only calls
+  and dims Rustel-only entries in the reference and suggestions, so the
+  score stays playable in the browser.
 - Tempo in a shared session comes from the session's own score text. If the
   score calls `setcps`, `setcpm`, or `setbpm`, that tempo plays. If the score
   sets no tempo, Studio plays it at 0.5 cps (120 bpm) instead of carrying
@@ -1414,11 +1426,22 @@ In the session:
   declared in the score itself pass. Local `samples('local:...')` specs, files
   from the set folder, packs from Settings ▸ Samples that the score does not
   import, sounds imported only by another scene, and personal setup (prebake)
-  helpers are refused by the checker and marked `[local only]` in the Samples
-  tab. A local bank that shadows a built-in default (such as a local `bd`)
-  emits a note rather than a refusal because peers still hear the default.
+  helpers are refused by the checker. The Samples tab and the suggestions
+  mark them `[local only]`, and there a sound that any pane's `samples(...)`
+  loads counts as one everyone has. A local bank that shadows a built-in
+  default (such as a local `bd`) emits a note rather than a refusal because
+  peers still hear the default.
   Bank aliases renamed in Settings apply locally only. Remote `samples(...)`
   in a shared session still go through the normal permission prompt.
+
+A session's set keeps out what only you have, so everyone plays the same
+scores. While you are in a session, these are greyed in the menus, and their
+keys say why in the status line: opening, making or switching sets, importing
+scores or samples, recording a sample, session tapes, export, MIDI pads,
+Rewind update and Rewind on play, the scene language, renaming, duplicating
+and closing scenes, and prebakes. Save, Record a take, Ctrl+N, Delete scene,
+the theme, the devices and the mixer stay. To work on your own scores during
+a session, run a second Studio.
 
 Anyone in a session can write its text, so Studio gives that text less
 reach than your own scores. A session's score makes sound on your computer
@@ -1433,23 +1456,22 @@ and nothing else, in both subsets:
 - It changes no theme, and its tempo moves no Ableton Link tempo.
 
 A call it cannot make, such as `loadCsound`, refuses with a message that
-says why, and the score before it keeps playing. An export of a session's
-scene has the same limits. When you leave the session, the scene keeps its
-text, and that text then plays with your own permissions. Read it before
-you play it.
+says why, and the score before it keeps playing.
 
-Joining a session automatically opens the Collab panel beside the score.
-The title row shows the platform and connection status beside the close
-button. Below it sit the subset and pane details, the clickable join
-link (click to open in your browser), quick actions (Copy link, Copy session
-name, Leave session), the colour-coded participant list, and a live scrolling
-activity feed of joins, leaves, and evaluations. Toggle it from View ▸ Collab
-panel, click `×`, or press Esc while it is focused. It hides automatically
-when switching to a non-collab scene and returns when switching back.
+The Collab panel opens beside the scores when you host or join, and stays
+while the session is attached. The title row shows the server and the
+connection status beside the close button. Below it sit the subset, the
+clickable join link (click to open in your browser), quick actions (Copy
+link, Copy session name, Leave session), everyone in the session with the
+pane each one is in, and a live scrolling activity feed of joins, leaves,
+and evaluations. Toggle it from View ▸ Collab panel, click `×`, or press
+Esc while it is focused.
 
-To leave a session, pick Leave session in the Collab panel, choose Scene ▸
-Collab ▸ Leave (both ask for confirmation first), or close the scene's tab
-(the first Ctrl+W asks and the second leaves). The scene keeps its text.
+To leave a session, pick Leave session in the Collab panel or Scene ▸ Collab
+▸ Leave. Both ask first. Leaving stops the sound, and the set stays open as
+a set of your own: its scores now play with your own permissions, so read
+them before you play them. Nothing plays until you play it. To join again,
+host or join once more, and Studio opens a new set.
 
 Settings ▸ collab manages your display name and the list of collaboration
 servers (0 to many entries, persisted in `studio.json`). The default entry is
@@ -1461,12 +1483,8 @@ are refused. Removing all servers disables Host… and Join… in the Scene
 menu. When one server is configured, Host… and Join… use it directly. When
 two or more exist, Studio asks which server to use.
 
-A shared session is not a session tape. The tapes under `sessions` in the
-set panel record what you played, and stay on your computer.
-
 Limits:
 
-- A scene joins one pane. Studio does not play the session's other panes.
 - Stop stops Studio only. A panic on the Flok page sends `silence`, which
   Studio plays like any other update.
 - Everyone in the session sees your name and your text, and so does the

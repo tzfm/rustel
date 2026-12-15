@@ -316,6 +316,9 @@ impl App {
     /// says so rather than being pasted into the score as a path, which is
     /// what a drop used to do.
     pub(super) fn accept_drop(&mut self, paths: &[PathBuf]) {
+        if self.refuse_local_only(LocalOnly::ImportFiles) {
+            return;
+        }
         // A drop is the one gesture with no trace of its own: the terminal
         // reports it as a paste, the panel it lands in may be showing
         // something else entirely, and until now a drop that brought

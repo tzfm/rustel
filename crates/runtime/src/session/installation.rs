@@ -347,6 +347,10 @@ impl Session {
             self.js.adopt_runtime_settings(&settings);
             self.core_settings_initialized = true;
         }
+        // A direct pattern is a whole score: it ends the parts.
+        if result.is_ok() {
+            self.js.clear_parts();
+        }
         // A direct pattern has no text, so it has no lanes: each lane of the
         // score before leaves.
         #[cfg(feature = "vst")]

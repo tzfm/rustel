@@ -571,7 +571,7 @@ pub const DEFAULT_COLLAB_SERVER_URL: &str = "wss://flok.cc";
 pub fn default_collab_server() -> CollabServerPref {
     CollabServerPref {
         name: DEFAULT_COLLAB_SERVER_NAME.to_owned(),
-        platform: super::collab::PLATFORMS[0].id().to_owned(),
+        protocol: super::collab::PROTOCOLS[0].id().to_owned(),
         server: DEFAULT_COLLAB_SERVER_URL.to_owned(),
         dialect: super::collab::CollabDialect::Strudel,
     }
@@ -584,8 +584,10 @@ pub struct CollabServerPref {
     /// Falls back to the server address when blank.
     #[serde(default)]
     pub name: String,
-    /// Platform id from [`crate::collab::PLATFORMS`], e.g. `"relay"`.
-    pub platform: String,
+    /// Protocol id from [`crate::collab::PROTOCOLS`], e.g. `"relay"`.
+    /// Older files call it `platform`.
+    #[serde(alias = "platform")]
+    pub protocol: String,
     /// Server address, e.g. `"wss://flok.cc"`.
     pub server: String,
     /// Dialect subset enforced when joining via this entry.
@@ -894,9 +896,9 @@ impl StudioPrefs {
             return servers.clone();
         }
         if self.collab_platform.is_some() || self.collab_server.is_some() {
-            let platform = super::collab::platform(self.collab_platform.as_deref().unwrap_or(""));
+            let protocol = super::collab::protocol(self.collab_platform.as_deref().unwrap_or(""));
             return vec![CollabServerPref {
-                platform: platform.id().to_owned(),
+                protocol: protocol.id().to_owned(),
                 server: self.legacy_collab_server().to_owned(),
                 ..default_collab_server()
             }];
@@ -936,10 +938,10 @@ impl StudioPrefs {
             })
     }
 
-    /// Whether another server entry on `platform` already uses `server`.
+    /// Whether another server entry on `protocol` already uses `server`.
     pub fn collab_server_url_taken(
         &self,
-        platform: &str,
+        protocol: &str,
         server: &str,
         exclude: Option<usize>,
     ) -> bool {
@@ -949,7 +951,7 @@ impl StudioPrefs {
             .enumerate()
             .any(|(idx, entry)| {
                 exclude != Some(idx)
-                    && entry.platform == platform
+                    && entry.protocol == protocol
                     && normalize_collab_server_url(&entry.server) == needle
             })
     }
@@ -3114,5 +3116,15 @@ mod tests {
             loaded.effective_ms("S"),
             rustel_runtime::midi_bridge::MAX_MIDI_OFFSET_MS
         );
+    }
+
+    /// A server saved before the protocol had its name still loads.
+    #[test]
+    fn a_server_saved_with_the_old_platform_key_loads() {
+        let server: CollabServerPref = serde_json::from_str(
+            r#"{"name":"Flok","platform":"relay","server":"wss://flok.cc","dialect":"strudel"}"#,
+        )
+        .expect("an old entry");
+        assert_eq!(server.protocol, "relay");
     }
 }

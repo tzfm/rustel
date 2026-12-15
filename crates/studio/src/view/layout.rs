@@ -5,7 +5,7 @@
 
 use ratatui::layout::Rect;
 
-use super::super::{collab_panel, knobs_panel, outline_panel, set_panel, viz_panel};
+use super::super::{collab_panel, knobs_panel, outline_panel, scenes, set_panel, viz_panel};
 
 /// Narrowest source pane that still gets a minimap.
 const MINIMAP_MIN_EDITOR_WIDTH: u16 = 64;
@@ -33,10 +33,296 @@ const MENU_MIN_HEIGHT: u16 = 6;
 /// this the reference overlays the rightmost pane instead.
 pub(super) const PANE_MIN_WIDTH_BESIDE_REFERENCE: u16 = 50;
 
+/// Panes the grid lays out at most: as many as a set holds scenes.
+pub const MAX_PANES: usize = scenes::MAX_SCENES;
+
+/// Shortest row of a two-row grid: a title and five rows of score.
+const PANE_MIN_HEIGHT: u16 = 6;
+
+/// A pane's weight in its row before anything was resized.
+const EVEN_WIDTH: u32 = 1000;
+
+/// The top row's share of the height before anything was resized, in
+/// thousandths.
+const EVEN_TOP: u16 = 500;
+
+/// The fewest columns and rows a resize leaves a pane.
+const RESIZE_MIN_COLUMNS: u16 = 12;
+const RESIZE_MIN_ROWS: u16 = 3;
+
+/// How the panes share their room: each pane's weight in its row, and the
+/// top row's share of the height in thousandths. Equal weights are an even
+/// grid.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PaneShares {
+    widths: [u32; MAX_PANES],
+    top: u16,
+}
+
+impl Default for PaneShares {
+    fn default() -> Self {
+        Self::EVEN
+    }
+}
+
+impl PaneShares {
+    pub const EVEN: Self = Self {
+        widths: [EVEN_WIDTH; MAX_PANES],
+        top: EVEN_TOP,
+    };
+
+    /// Shares as a set file keeps them: a weight for each of `count` panes
+    /// and the top row's share. Anything that does not describe `count`
+    /// panes reads as even.
+    pub fn from_parts(count: usize, widths: &[u32], top: u16) -> Self {
+        let mut shares = Self::EVEN;
+        if count > MAX_PANES
+            || widths.len() != count
+            || widths.contains(&0)
+            || !(1..1000).contains(&top)
+        {
+            return shares;
+        }
+        shares.widths[..count].copy_from_slice(widths);
+        shares.top = top;
+        shares
+    }
+
+    /// The weights of the first `count` panes.
+    pub fn widths(&self, count: usize) -> &[u32] {
+        &self.widths[..count.min(MAX_PANES)]
+    }
+
+    /// The top row's share of the height, in thousandths.
+    pub fn top(&self) -> u16 {
+        self.top
+    }
+
+    /// Move the border between `left` and `right`, neighbours in a row
+    /// whose two panes span `span` columns, so `left` keeps `left_columns`
+    /// of them. Each keeps at least [`RESIZE_MIN_COLUMNS`] where the span
+    /// has room. Returns whether the border moved.
+    pub fn move_column_border(
+        &mut self,
+        left: usize,
+        right: usize,
+        span: u16,
+        left_columns: u16,
+    ) -> bool {
+        if span == 0 || left >= MAX_PANES || right >= MAX_PANES {
+            return false;
+        }
+        let least = RESIZE_MIN_COLUMNS.min(span / 2);
+        let left_columns = left_columns.clamp(least, span - least);
+        let total = u64::from(self.widths[left]) + u64::from(self.widths[right]);
+        let weight = ((total * u64::from(left_columns) + u64::from(span) / 2) / u64::from(span))
+            .clamp(1, total - 1);
+        // Two weights of one row never add up past what two u32s hold.
+        let weight = u32::try_from(weight).unwrap_or(u32::MAX);
+        let moved = self.widths[left] != weight;
+        self.widths[right] = u32::try_from(total - u64::from(weight)).unwrap_or(1);
+        self.widths[left] = weight;
+        moved
+    }
+
+    /// Move the border between the rows, in a room `span` rows tall, so the
+    /// top row keeps `top_rows` of them. Each row keeps at least
+    /// [`RESIZE_MIN_ROWS`] where the room allows. Returns whether it moved.
+    pub fn move_row_border(&mut self, span: u16, top_rows: u16) -> bool {
+        if span == 0 {
+            return false;
+        }
+        let least = RESIZE_MIN_ROWS.min(span / 2);
+        let top_rows = top_rows.clamp(least, span - least);
+        let top = ((u32::from(top_rows) * 1000 + u32::from(span) / 2) / u32::from(span))
+            .clamp(1, 999) as u16;
+        let moved = self.top != top;
+        self.top = top;
+        moved
+    }
+}
+
+/// What the layout reads about the editor's panes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PaneGrid {
+    /// Panes in the grid, in order: the top row left to right, then the
+    /// bottom row.
+    pub count: usize,
+    /// The pane with the caret. It is always on screen.
+    pub focused: usize,
+    /// The focused pane takes the whole room and the others wait.
+    pub zoomed: bool,
+    pub shares: PaneShares,
+}
+
+impl PaneGrid {
+    /// `count` panes sharing the room evenly, the caret in the first.
+    pub fn even(count: usize) -> Self {
+        Self {
+            count,
+            focused: 0,
+            zoomed: false,
+            shares: PaneShares::EVEN,
+        }
+    }
+
+    /// Panes in the top row of a grid of `count`: two panes stand side by
+    /// side, more stand in two rows with the larger half on top.
+    fn top_row(count: usize) -> usize {
+        if count <= 2 { count } else { count.div_ceil(2) }
+    }
+
+    /// The columns of panes the docks leave room for: the top row's, at
+    /// most two, so a large grid does not push every dock off the screen.
+    fn columns_kept(&self) -> u16 {
+        if self.zoomed {
+            1
+        } else {
+            Self::top_row(self.count.clamp(1, MAX_PANES)).min(2) as u16
+        }
+    }
+}
+
+/// Where the panes stand in the room they share.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PaneAreas {
+    /// Each pane's rectangle, in pane order. Empty for a pane off screen.
+    pub areas: [Rect; MAX_PANES],
+    /// Panes off screen: zoomed away, or with no room.
+    pub hidden: usize,
+}
+
+/// A way the caret moves from one pane to another.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Toward {
+    Left,
+    Down,
+    Up,
+    Right,
+}
+
+impl PaneAreas {
+    /// The pane on screen next to `from` in the direction `toward`: the
+    /// nearest one on that side that shares rows with it (or columns, up
+    /// and down), the one whose middle is closest to `from`'s first.
+    pub fn toward(&self, from: usize, toward: Toward) -> Option<usize> {
+        let here = *self.areas.get(from).filter(|area| !area.is_empty())?;
+        let middle = |start: u16, length: u16| u32::from(start) * 2 + u32::from(length);
+        self.areas
+            .iter()
+            .enumerate()
+            .filter(|&(index, area)| index != from && !area.is_empty())
+            .filter_map(|(index, area)| {
+                let across_rows = area.y < here.bottom() && here.y < area.bottom();
+                let across_columns = area.x < here.right() && here.x < area.right();
+                let (gap, offset) = match toward {
+                    Toward::Left if across_rows && area.right() <= here.x => (
+                        here.x - area.right(),
+                        middle(area.y, area.height).abs_diff(middle(here.y, here.height)),
+                    ),
+                    Toward::Right if across_rows && area.x >= here.right() => (
+                        area.x - here.right(),
+                        middle(area.y, area.height).abs_diff(middle(here.y, here.height)),
+                    ),
+                    Toward::Up if across_columns && area.bottom() <= here.y => (
+                        here.y - area.bottom(),
+                        middle(area.x, area.width).abs_diff(middle(here.x, here.width)),
+                    ),
+                    Toward::Down if across_columns && area.y >= here.bottom() => (
+                        area.y - here.bottom(),
+                        middle(area.x, area.width).abs_diff(middle(here.x, here.width)),
+                    ),
+                    _ => return None,
+                };
+                Some(((gap, offset), index))
+            })
+            .min()
+            .map(|(_, index)| index)
+    }
+}
+
+/// Lay the panes of `grid` out in `body`, the room they share.
+///
+/// One pane takes all of it. Two stand side by side. More stand in two
+/// rows, the top row holding the larger half, and a bottom row with fewer
+/// panes stretches them across the whole width:
+///
+/// ```text
+///  3 panes        4 panes        5 panes
+/// +-----+-----+  +-----+-----+  +---+---+---+
+/// |  0  |  1  |  |  0  |  1  |  | 0 | 1 | 2 |
+/// +-----+-----+  +-----+-----+  +---+-+-+---+
+/// |     2     |  |  2  |  3  |  |  3  |  4  |
+/// +-----------+  +-----+-----+  +-----+-----+
+/// ```
+///
+/// A column narrower than [`PANE_MIN_WIDTH`], or a row of two shorter than
+/// [`PANE_MIN_HEIGHT`], does not fit. The grid then shows as many panes as
+/// fit, evenly, in pages, and the focused pane's page is the one on screen.
+/// A zoomed pane takes the whole body.
+pub fn pane_areas(body: Rect, grid: PaneGrid) -> PaneAreas {
+    let count = grid.count.clamp(1, MAX_PANES);
+    let focused = grid.focused.min(count - 1);
+    let mut laid = PaneAreas {
+        hidden: count - 1,
+        ..PaneAreas::default()
+    };
+    if grid.zoomed {
+        laid.areas[focused] = body;
+        return laid;
+    }
+    let fits = |shown: usize| {
+        PaneGrid::top_row(shown) as u16 * PANE_MIN_WIDTH <= body.width
+            && (shown <= 2 || body.height >= 2 * PANE_MIN_HEIGHT)
+    };
+    let shown = (1..=count).rev().find(|&shown| fits(shown)).unwrap_or(1);
+    let first = (focused / shown * shown).min(count - shown);
+    let shares = if shown == count {
+        grid.shares
+    } else {
+        PaneShares::EVEN
+    };
+    let top = PaneGrid::top_row(shown);
+    let top_height = if shown > top {
+        ((u32::from(body.height) * u32::from(shares.top) + 500) / 1000) as u16
+    } else {
+        body.height
+    };
+    let rows = [
+        (0..top, body.y, top_height),
+        (
+            top..shown,
+            body.y.saturating_add(top_height),
+            body.height.saturating_sub(top_height),
+        ),
+    ];
+    for (panes, y, height) in rows {
+        let weights = &shares.widths[first + panes.start..first + panes.end];
+        let total: u64 = weights.iter().map(|&weight| u64::from(weight)).sum();
+        // Rounded up, so an odd column goes to the pane on the left.
+        let edge = |before: u64| {
+            body.x
+                + (u64::from(body.width) * before)
+                    .div_ceil(total.max(1))
+                    .min(u64::from(body.width)) as u16
+        };
+        let mut before = 0;
+        for (pane, &weight) in panes.zip(weights) {
+            let left = edge(before);
+            before += u64::from(weight);
+            laid.areas[first + pane] = Rect::new(left, y, edge(before) - left, height);
+        }
+    }
+    laid.hidden = count - shown;
+    laid
+}
+
 /// One editor pane: an optional title row, the source text and its minimap.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PaneRegion {
-    /// Name row above the source; empty in single-pane mode.
+    /// The whole pane. Empty for a pane off screen.
+    pub area: Rect,
+    /// Name row above the source; empty with one pane.
     pub title: Rect,
     /// Source text, excluding the minimap column.
     pub editor: Rect,
@@ -78,9 +364,14 @@ pub struct StudioRegions {
     pub header: Rect,
     /// The scene strip, one row under the header.
     pub scenes: Rect,
-    /// One or two editor panes, left to right.
-    pub panes: [PaneRegion; 2],
+    /// The editor panes, in pane order. A pane off screen has an empty
+    /// region.
+    pub panes: [PaneRegion; MAX_PANES],
     pub pane_count: usize,
+    /// The room the panes share, which [`pane_areas`] divides.
+    pub pane_body: Rect,
+    /// Panes off screen: zoomed away, or with no room.
+    pub hidden_panes: usize,
     /// The set panel's column, when it is docked at either edge.
     pub sidebar: Rect,
     /// Temporarily yield to the reference, without falling back to a sheet.
@@ -186,9 +477,10 @@ pub fn menu_row(area: Rect, chrome: ChromeLayout) -> Rect {
     Rect::new(area.x, area.y, area.width, 1)
 }
 
-/// The least a pane may be beside the docked set panel: narrower than
-/// that, the panel comes up as a sheet instead.
-const PANE_MIN_WIDTH_BESIDE_SIDEBAR: u16 = 40;
+/// The narrowest pane. Beside the docked set panel, narrower than this
+/// and the panel comes up as a sheet instead. In a grid, a pane that would
+/// be narrower than this waits off screen.
+const PANE_MIN_WIDTH: u16 = 40;
 
 /// Which edge of the editor the set panel docks at.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -314,7 +606,7 @@ pub fn regions_with(
     regions_with_footer(
         area,
         ChromeLayout::shown(zen),
-        pane_count,
+        PaneGrid::even(pane_count),
         reference_open,
         minimap,
         sidebar.map(|side| SetSidebar {
@@ -346,7 +638,7 @@ pub struct SetSidebar {
 pub fn regions_with_footer(
     area: Rect,
     chrome: ChromeLayout,
-    pane_count: usize,
+    panes: PaneGrid,
     reference_open: bool,
     minimap: bool,
     sidebar: Option<SetSidebar>,
@@ -362,7 +654,7 @@ pub fn regions_with_footer(
     regions_with_collab(
         area,
         chrome,
-        pane_count,
+        panes,
         reference_open,
         minimap,
         sidebar,
@@ -383,7 +675,7 @@ pub fn regions_with_footer(
 pub fn regions_with_collab(
     area: Rect,
     chrome: ChromeLayout,
-    pane_count: usize,
+    panes: PaneGrid,
     reference_open: bool,
     minimap: bool,
     sidebar: Option<SetSidebar>,
@@ -403,7 +695,7 @@ pub fn regions_with_collab(
         layout_regions(
             area,
             chrome,
-            pane_count,
+            panes,
             reference_open,
             minimap,
             sidebar,
@@ -446,7 +738,7 @@ pub fn regions_with_collab(
 fn layout_regions(
     area: Rect,
     chrome: ChromeLayout,
-    pane_count: usize,
+    grid: PaneGrid,
     reference_open: bool,
     minimap: bool,
     sidebar: Option<SetSidebar>,
@@ -461,27 +753,23 @@ fn layout_regions(
     has_piano_notes: bool,
 ) -> StudioRegions {
     use viz_panel::Edge;
-    let pane_count = pane_count.clamp(1, 2);
+    let pane_count = grid.count.clamp(1, MAX_PANES);
     if chrome.zen {
         // Zen mode shows the source with no menu, header, scene strip,
-        // footer, minimap or docked sidebar/viz column. A split still
-        // works, because ^E is not chrome: it shows the score in two
-        // places. Two panes share the width as they do outside zen. Zen
-        // adds nothing else for the second pane.
+        // footer, minimap or docked sidebar/viz column. The pane grid still
+        // works, because ^E is not chrome: it shows scores side by side.
+        // The panes share the frame as they share the body outside zen.
+        // Zen adds no titles.
+        let laid = pane_areas(area, grid);
         let mut regions = StudioRegions {
             pane_count,
+            pane_body: area,
+            hidden_panes: laid.hidden,
             ..StudioRegions::default()
         };
-        let left_width = if pane_count == 2 {
-            area.width.div_ceil(2)
-        } else {
-            area.width
-        };
-        let widths = [left_width, area.width.saturating_sub(left_width)];
-        let mut x = area.x;
-        for (index, pane) in regions.panes.iter_mut().enumerate().take(pane_count) {
-            pane.editor = Rect::new(x, area.y, widths[index], area.height);
-            x = x.saturating_add(widths[index]);
+        for (pane, room) in regions.panes.iter_mut().zip(laid.areas) {
+            pane.area = room;
+            pane.editor = room;
         }
         // The reference is still a tool the score can summon in zen. Keep
         // the editor at full size and paint the browser over its right edge,
@@ -612,7 +900,7 @@ fn layout_regions(
     // taking its room from the panes and never covering a panel. The
     // panes keep a minimum: the visuals yield first, being the ornament;
     // the set panel next, becoming a sheet.
-    let least = PANE_MIN_WIDTH_BESIDE_SIDEBAR * pane_count as u16;
+    let least = PANE_MIN_WIDTH * grid.columns_kept();
     // The mixer's band goes first, outermost: the desk is a fixture along
     // the bottom (or the top), and the reference, standing the stage's
     // full height, stops at it rather than covering the strips.
@@ -745,7 +1033,8 @@ fn layout_regions(
             want,
             stage.height,
         );
-        if body.width.saturating_sub(want) >= PANE_MIN_WIDTH_BESIDE_REFERENCE * pane_count as u16 {
+        if body.width.saturating_sub(want) >= PANE_MIN_WIDTH_BESIDE_REFERENCE * grid.columns_kept()
+        {
             body.width = body.width.saturating_sub(want);
         } else {
             reference_overlays = true;
@@ -811,22 +1100,18 @@ fn layout_regions(
         body.width = body.width.saturating_sub(width);
     }
 
-    let mut panes = [PaneRegion::default(); 2];
-    let title_height = u16::from(pane_count == 2 && body.height >= 4);
-    let left_width = if pane_count == 2 {
-        body.width.div_ceil(2)
-    } else {
-        body.width
-    };
-    let widths = [left_width, body.width.saturating_sub(left_width)];
-    let mut x = body.x;
-    for (index, pane) in panes.iter_mut().enumerate().take(pane_count) {
-        let width = widths[index];
+    let laid = pane_areas(body, grid);
+    let mut panes = [PaneRegion::default(); MAX_PANES];
+    for (pane, room) in panes.iter_mut().zip(laid.areas) {
+        if room.is_empty() {
+            continue;
+        }
+        let title_height = u16::from(pane_count > 1 && room.height >= 4);
         let source = Rect::new(
-            x,
-            body.y.saturating_add(title_height),
-            width,
-            body.height.saturating_sub(title_height),
+            room.x,
+            room.y.saturating_add(title_height),
+            room.width,
+            room.height.saturating_sub(title_height),
         );
         let minimap_width = if source.width >= MINIMAP_MIN_EDITOR_WIDTH && minimap {
             (source.width / 10).clamp(6, 14)
@@ -835,7 +1120,8 @@ fn layout_regions(
         };
         // With the minimap off a one-cell scrollbar keeps the right edge.
         let scrollbar_width = u16::from(!minimap && source.width >= SCROLLBAR_MIN_EDITOR_WIDTH);
-        pane.title = Rect::new(x, body.y, width, title_height);
+        pane.area = room;
+        pane.title = Rect::new(room.x, room.y, room.width, title_height);
         pane.editor = Rect::new(
             source.x,
             source.y,
@@ -857,7 +1143,6 @@ fn layout_regions(
             scrollbar_width,
             source.height,
         );
-        x = x.saturating_add(width);
     }
     StudioRegions {
         menu,
@@ -865,6 +1150,8 @@ fn layout_regions(
         scenes,
         panes,
         pane_count,
+        pane_body: body,
+        hidden_panes: laid.hidden,
         sidebar: sidebar_area,
         sidebar_hidden: false,
         sidebar_side: sidebar.map_or(Side::default(), |panel| panel.side),
@@ -884,3 +1171,97 @@ fn layout_regions(
 
 /// Cells the scrollbar needs a pane to keep before it takes one of them.
 const SCROLLBAR_MIN_EDITOR_WIDTH: u16 = 20;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(laid: &PaneAreas) -> Vec<Rect> {
+        laid.areas
+            .iter()
+            .copied()
+            .filter(|area| !area.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn panes_stand_in_two_rows_with_a_short_bottom_row_stretched() {
+        let body = Rect::new(0, 0, 240, 40);
+        let laid = pane_areas(body, PaneGrid::even(2));
+        assert_eq!(
+            shown(&laid),
+            [Rect::new(0, 0, 120, 40), Rect::new(120, 0, 120, 40)],
+            "two panes stand side by side"
+        );
+        let laid = pane_areas(body, PaneGrid::even(3));
+        assert_eq!(
+            shown(&laid),
+            [
+                Rect::new(0, 0, 120, 20),
+                Rect::new(120, 0, 120, 20),
+                Rect::new(0, 20, 240, 20),
+            ]
+        );
+        let laid = pane_areas(body, PaneGrid::even(5));
+        assert_eq!(
+            shown(&laid),
+            [
+                Rect::new(0, 0, 80, 20),
+                Rect::new(80, 0, 80, 20),
+                Rect::new(160, 0, 80, 20),
+                Rect::new(0, 20, 120, 20),
+                Rect::new(120, 20, 120, 20),
+            ]
+        );
+        let laid = pane_areas(Rect::new(0, 0, 320, 40), PaneGrid::even(8));
+        assert_eq!(laid.hidden, 0);
+        assert!(shown(&laid).iter().all(|area| area.width == 80));
+    }
+
+    #[test]
+    fn panes_without_room_wait_off_screen_and_the_focused_page_shows() {
+        let body = Rect::new(0, 0, 100, 40);
+        let grid = |focused| PaneGrid {
+            focused,
+            ..PaneGrid::even(6)
+        };
+        // Two columns of 40 fit in 100, so four panes show, in pages.
+        let first = pane_areas(body, grid(1));
+        assert_eq!(first.hidden, 2);
+        assert!((0..4).all(|pane| !first.areas[pane].is_empty()));
+        let last = pane_areas(body, grid(5));
+        assert!((2..6).all(|pane| !last.areas[pane].is_empty()));
+        assert!(last.areas[0].is_empty() && last.areas[1].is_empty());
+
+        // Too short for two rows: one row of what fits across.
+        let flat = pane_areas(Rect::new(0, 0, 100, 8), grid(0));
+        assert_eq!(shown(&flat).len(), 2);
+
+        let zoomed = pane_areas(
+            body,
+            PaneGrid {
+                zoomed: true,
+                ..grid(3)
+            },
+        );
+        assert_eq!(shown(&zoomed), [body]);
+        assert_eq!(zoomed.areas[3], body);
+        assert_eq!(zoomed.hidden, 5);
+    }
+
+    #[test]
+    fn a_moved_border_changes_only_its_two_panes() {
+        let body = Rect::new(0, 0, 240, 40);
+        let mut grid = PaneGrid::even(4);
+        assert!(grid.shares.move_column_border(0, 1, 240, 150));
+        assert!(grid.shares.move_row_border(40, 30));
+        let laid = pane_areas(body, grid);
+        assert_eq!(laid.areas[0], Rect::new(0, 0, 150, 30));
+        assert_eq!(laid.areas[1], Rect::new(150, 0, 90, 30));
+        assert_eq!(laid.areas[2], Rect::new(0, 30, 120, 10));
+        assert_eq!(laid.areas[3], Rect::new(120, 30, 120, 10));
+        // A border stops short of closing a pane.
+        grid.shares.move_column_border(0, 1, 240, 239);
+        assert_eq!(pane_areas(body, grid).areas[1].width, RESIZE_MIN_COLUMNS);
+    }
+}

@@ -122,6 +122,7 @@ fn event(onset_id: u64, begin: &str, end: &str, target_time: f64) -> UiScheduled
         gain: Some(1.0),
         sample: None,
         lane: None,
+        score_part: None,
         sound: None,
         ui_visuals: 0,
         context: vec![(0, 4)],

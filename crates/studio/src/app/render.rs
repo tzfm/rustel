@@ -50,12 +50,10 @@ struct FrameInputs {
     jobs_note: Option<String>,
 }
 
-/// What the visuals read for this frame: what the pictures may do, the room
-/// each dock asks for, the mix's level, the seconds of sound the widgets
-/// animate on, and Hydra's camera. The chrome reads them; the view takes them
-/// over.
+/// What the visuals read for this frame: what the pictures may do, the mix's
+/// level, the seconds of sound the widgets animate on, and Hydra's camera.
+/// The chrome reads them; the view takes them over.
 struct VisualReadings {
-    dock_extents: [u16; DOCKS],
     mix_level: f32,
     motion: super::super::viz_panel::Motion,
     sound_seconds: f32,
@@ -421,7 +419,7 @@ impl App {
         // the composed buffer inside the same scope, before the terminal can
         // swap it.
         let frame = out;
-        view::render(frame, view, chrome);
+        view::render(frame, &regions, view, chrome);
         let slider_glyphs = parts.slider_glyphs(frame.buffer_mut());
         // `render` draws from the view and the chrome alone, never from the
         // theme's visual, which is lent to the paint half once they are done.
@@ -526,7 +524,7 @@ impl App {
         let regions = view::regions_with_collab(
             terminal_area,
             view::ChromeLayout::from_settings(&self.ui_settings),
-            self.panes.len(),
+            self.panes.grid(),
             self.reference_panel.is_some(),
             self.ui_settings.minimap,
             self.set_sidebar(),
@@ -605,11 +603,11 @@ impl App {
 
     /// Size each pane's editor to its region, give an unwrapped score's
     /// horizontal bar its row, and map each pane's text to the screen. The
-    /// maps come back in pane order.
+    /// maps come back in pane order, with none for a pane off screen.
     fn lay_out_panes(
         &mut self,
         mut regions: StudioRegions,
-    ) -> Result<Vec<ScreenMap>, RuntimeError> {
+    ) -> Result<Vec<Option<ScreenMap>>, RuntimeError> {
         let mut maps = Vec::with_capacity(self.panes.len());
         let wrap = self.ui_settings.wrap;
         let numbered = self.ui_settings.line_numbers;
@@ -618,6 +616,9 @@ impl App {
         // its horizontal bar. Measure first, then apply only the final text
         // dimensions so a redraw never scrolls back to the caret.
         for index in 0..self.panes.len() {
+            if regions.panes[index].area.is_empty() {
+                continue;
+            }
             let scene_id = self.panes[index].scene;
             let widths = self.slider_pill_widths(scene_id);
             let Some(scene) = self.scenes.get_mut(scene_id) else {
@@ -640,7 +641,12 @@ impl App {
             // built, so the map has it: the cell before each value grows
             // by the pill's extra cells and the rest of the line moves
             // along, the way the web editor's widget takes its own space.
-            let Some(scene) = self.scenes.get_mut(scene_id) else {
+            let Some(scene) = self
+                .scenes
+                .get_mut(scene_id)
+                .filter(|_| !region.area.is_empty())
+            else {
+                maps.push(None);
                 continue;
             };
             let grid = view::source_grid(&scene.editor, region.editor, numbered);
@@ -655,7 +661,7 @@ impl App {
                 .minimap
                 .sync_editor(&scene.editor, region.minimap)
                 .map_err(|error| RuntimeError::Message(error.to_string()))?;
-            maps.push(map);
+            maps.push(Some(map));
         }
         Ok(maps)
     }
@@ -739,7 +745,7 @@ impl App {
             .iter()
             .enumerate()
             .map(|(index, pane)| {
-                if index != self.focused || !settings::brackets() {
+                if index != self.panes.focused() || !settings::brackets() {
                     return Vec::new();
                 }
                 self.scenes
@@ -814,8 +820,6 @@ impl App {
         // the same one the bar is drawn on.
         let menu_row = self.menu_row();
         let menu_state = self.menu.clone();
-        let dock_extents: [u16; DOCKS] =
-            std::array::from_fn(|index| self.dock_extent_for_view(index));
         let set_name = self.scenes.name();
         let mix_level = self.mix_level();
         let now = Instant::now();
@@ -854,7 +858,6 @@ impl App {
                 jobs_note,
             },
             VisualReadings {
-                dock_extents,
                 mix_level,
                 motion,
                 sound_seconds,
@@ -1099,7 +1102,7 @@ impl App {
     /// lint, brackets and overridden tempo calls.
     fn pane_views<'a>(
         &'a self,
-        maps: &'a [ScreenMap],
+        maps: &'a [Option<ScreenMap>],
         chip_sets: &'a [Vec<view::SliderChip>],
         inputs: &'a FrameInputs,
     ) -> Vec<PaneView<'a>> {
@@ -1119,6 +1122,7 @@ impl App {
             .zip(maps)
             .enumerate()
             .filter_map(|(index, (pane, map))| {
+                let map = map.as_ref()?;
                 let scene = self.scenes.get(pane.scene)?;
                 let caret_shape = if scene.editor.accepts_typed_text() {
                     self.ui_settings.caret_shape
@@ -1148,6 +1152,7 @@ impl App {
                     }
                 };
                 Some(PaneView {
+                    index,
                     prebake: scene.prebake(),
                     replay: self.replays.get(&scene.id),
                     editor: &scene.editor,
@@ -1157,16 +1162,16 @@ impl App {
                     name: scene.name(),
                     dirty: scene.dirty,
                     playing: inputs.playing_scene == Some(pane.scene),
-                    focused: index == self.focused,
+                    focused: index == self.panes.focused(),
                     flash: flash_pulse.filter(|_| {
                         self.evaluation_flash
                             .as_ref()
                             .is_some_and(|flash| flash.pane == index && flash.scene == pane.scene)
                     }),
-                    locate_flash: (index == self.focused)
+                    locate_flash: (index == self.panes.focused())
                         .then_some(inputs.locating_caret)
                         .flatten(),
-                    timeline_focus: index == self.focused && self.focus == Focus::Timeline,
+                    timeline_focus: index == self.panes.focused() && self.focus == Focus::Timeline,
                     line_numbers: self.ui_settings.line_numbers,
                     language: scene.language(),
                 })
@@ -1321,7 +1326,6 @@ impl App {
                     set_name: &inputs.set_name,
                     level: visuals.mix_level,
                     seconds: visuals.sound_seconds,
-                    extent: visuals.dock_extents[index],
                 })
             }),
             viz_focus: self.viz_focus,
@@ -1390,7 +1394,7 @@ impl App {
     /// sounding marks, and the stage's pictures with their exclusions.
     fn frame_parts(
         &self,
-        maps: &[ScreenMap],
+        maps: &[Option<ScreenMap>],
         chip_sets: &[Vec<view::SliderChip>],
         menus: &[super::super::menu::Menu],
         overlays: &Overlays,
@@ -1435,6 +1439,7 @@ impl App {
         // Protect each complete rail. Its gaps remain transparent unless
         // the theme, an armed control or a selection supplies a fill.
         for (map, chips) in maps.iter().zip(chip_sets) {
+            let Some(map) = map else { continue };
             for row in map.rows() {
                 let super::super::editor::ScreenRow::Text(row) = row else {
                     continue;
@@ -1959,9 +1964,14 @@ impl App {
     /// Leave each pane the map it was drawn with, and count the frame's
     /// time into the performance record.
     #[allow(clippy::print_stderr, reason = "performance records are opt-in output")]
-    fn finish_frame(&mut self, maps: Vec<ScreenMap>, started: Instant, stats: ProcessStats) {
+    fn finish_frame(
+        &mut self,
+        maps: Vec<Option<ScreenMap>>,
+        started: Instant,
+        stats: ProcessStats,
+    ) {
         for (pane, map) in self.panes.iter_mut().zip(maps) {
-            pane.last_map = Some(map);
+            pane.last_map = map;
         }
         let painted_at = Instant::now();
         for input in self
@@ -2061,15 +2071,18 @@ impl App {
 
     /// The screen cells under the sounding events' marks, in the pane that
     /// shows the audible scene.
-    fn marked_cells(&self, maps: &[ScreenMap]) -> std::collections::HashSet<(u16, u16)> {
+    fn marked_cells(&self, maps: &[Option<ScreenMap>]) -> std::collections::HashSet<(u16, u16)> {
         let mut cells = std::collections::HashSet::new();
         if self.marks.is_empty() {
             return cells;
         }
         for (pane, map) in self.panes.iter().zip(maps) {
-            if Some(pane.scene) != self.audible_scene {
+            let Some(map) = map
+                .as_ref()
+                .filter(|_| Some(pane.scene) == self.audible_scene)
+            else {
                 continue;
-            }
+            };
             for row in map.rows() {
                 let super::super::editor::ScreenRow::Text(row) = row else {
                     continue;
@@ -2093,10 +2106,10 @@ impl App {
     /// Every screen cell the editor's text selections cover, across the
     /// panes - the cells [`super::super::view::SelectionWash`] names for the
     /// backdrop, computed from the same maps the frame was drawn with.
-    fn selected_cells(&self, maps: &[ScreenMap]) -> std::collections::HashSet<(u16, u16)> {
+    fn selected_cells(&self, maps: &[Option<ScreenMap>]) -> std::collections::HashSet<(u16, u16)> {
         let mut cells = std::collections::HashSet::new();
         for (pane, map) in self.panes.iter().zip(maps) {
-            let Some(scene) = self.scenes.get(pane.scene) else {
+            let (Some(map), Some(scene)) = (map, self.scenes.get(pane.scene)) else {
                 continue;
             };
             let ranges: Vec<std::ops::Range<usize>> = scene

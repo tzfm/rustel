@@ -22,6 +22,8 @@ pub(super) fn sever_host_roots<'js>(ctx: &Ctx<'js>, roots: &HostRoots<'js>) {
         &roots.held,
         &roots.stack,
         &roots.score_candidate,
+        &roots.parts,
+        &roots.part_candidate,
         &roots.repl_tempo_surface,
         &roots.slider_sets,
         &roots.voicing_sets,

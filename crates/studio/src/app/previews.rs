@@ -3549,6 +3549,7 @@ mod tests {
                 gain: Some(1.0),
                 sample: None,
                 lane: None,
+                score_part: None,
                 sound: None,
                 ui_visuals: 0,
                 context: vec![(first.offset + 3, first.offset + 5)],

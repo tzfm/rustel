@@ -1,12 +1,13 @@
-//! One Studio scene joined to one pane of a relay session: the room on
-//! this thread, the link on its own, and the queue between them.
+//! One Studio in a relay session, with every pane: the room on this
+//! thread, the link on its own, and the queue between them.
 
 use std::collections::VecDeque;
 use std::time::Instant;
 
+use super::MAX_PANES;
 use super::link::{Down, Link, Up};
-use super::room::{EvalMessage, PaneWish, Room, shown_name};
-use super::target::{RelayTarget, eval_topic, language_of, plays_only, targets};
+use super::room::{EvalMessage, PaneChange, Room, Start, shown_name};
+use super::target::{RelayTarget, eval_topic, language_of, targets};
 use crate::collab::{ByteEdit, CollabDialect, CollabEvent, CollabStatus, Peer};
 
 const WAITING: usize = 1024;
@@ -20,43 +21,32 @@ pub struct CollabSession {
     /// most `WAITING` of them: past that the socket is stuck, and its
     /// reconnect resyncs the whole document anyway.
     waiting: VecDeque<Up>,
+    /// Events this Studio's own changes made, handed out with the next poll.
+    pending: Vec<CollabEvent>,
 }
 
 impl CollabSession {
-    /// Join `target` as `name`, on a new pane of the relay target and subset
-    /// `wish`, or on a pane of any target Studio plays when `wish` is `None`.
+    /// Join `target` as `name`. A host passes `start`, the first pane it
+    /// writes when the session has none.
     pub fn connect(
         target: RelayTarget,
-        wish: Option<(&'static str, CollabDialect)>,
+        start: Option<Start>,
         name: String,
     ) -> std::io::Result<Self> {
-        // The pane's target is known only once the document arrives, so
-        // the evaluations of every target Studio plays are heard.
+        // Every target Studio plays is heard, since a pane of any of them
+        // can be added at any time.
         let topics = targets()
             .map(|relay_target| eval_topic(&target.room, relay_target))
             .collect();
         let link = Link::start(target.ws_url.clone(), target.pubsub_url.clone(), topics)?;
-        let room = Room::new(
-            name,
-            PaneWish {
-                target: wish.map(|(relay_target, _)| relay_target),
-                subset: wish.map(|(_, subset)| subset),
-                doc_id: target.doc_id.clone(),
-            },
-        );
         Ok(Self {
             target,
             status: CollabStatus::Connecting,
-            room,
+            room: Room::new(name, start),
             link,
             waiting: VecDeque::new(),
+            pending: Vec::new(),
         })
-    }
-
-    /// The topic of the bound pane's evaluations.
-    fn eval_topic(&self) -> Option<String> {
-        let target = self.room.pane_target()?;
-        Some(eval_topic(&self.target.room, target))
     }
 
     pub fn state(&self) -> &Room {
@@ -68,13 +58,19 @@ impl CollabSession {
     }
 
     pub fn is_joined(&self) -> bool {
-        self.room.pane_id().is_some()
+        self.room.is_joined()
+    }
+
+    /// The session's subset. A session with none, such as one started on
+    /// the Strudel web page, is [`CollabDialect::Strudel`].
+    pub fn subset(&self) -> CollabDialect {
+        self.room.subset().unwrap_or_default()
     }
 
     /// Take what the network brought.
     pub fn poll(&mut self) -> Vec<CollabEvent> {
         self.flush();
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.pending);
         while let Some(down) = self.link.try_recv() {
             match down {
                 Down::DocOpened => {
@@ -84,7 +80,7 @@ impl CollabSession {
                     for frame in self.room.opening() {
                         self.send(Up::Doc(frame));
                     }
-                    if self.room.pane_id().is_some() {
+                    if self.room.is_joined() {
                         self.set_status(CollabStatus::Connected, &mut events);
                     }
                 }
@@ -93,25 +89,16 @@ impl CollabSession {
                     for reply in received.replies {
                         self.send(Up::Doc(reply));
                     }
-                    if let Some(text) = received.joined {
-                        let target = self.room.pane_target().unwrap_or_default();
-                        match language_of(target) {
-                            Some(language) => {
-                                self.set_status(CollabStatus::Connected, &mut events);
-                                events.push(CollabEvent::Joined {
-                                    text,
-                                    language,
-                                    subset: self.room.pane_subset().unwrap_or_default(),
-                                });
-                            }
-                            None => events.push(CollabEvent::Refused(format!(
-                                "the session's pane plays {target} - {}",
-                                plays_only()
-                            ))),
-                        }
-                    } else if !received.edits.is_empty() {
-                        events.push(CollabEvent::Edits(received.edits));
+                    for (pane, edits) in received.edits {
+                        events.push(CollabEvent::Edits { pane, edits });
                     }
+                    if received.joined {
+                        self.set_status(CollabStatus::Connected, &mut events);
+                        events.push(CollabEvent::Joined {
+                            focus: self.target.doc_id.clone(),
+                        });
+                    }
+                    events.extend(received.panes.into_iter().map(pane_event));
                     if received.peers_changed {
                         events.push(CollabEvent::Peers);
                     }
@@ -127,14 +114,19 @@ impl CollabSession {
                     message,
                     from_me,
                 } => {
-                    if from_me || Some(topic) != self.eval_topic() {
+                    if from_me {
                         continue;
                     }
                     let Ok(message) = serde_json::from_value::<EvalMessage>(message) else {
                         continue;
                     };
-                    if Some(message.doc_id.as_str()) == self.room.pane_id() {
+                    // Only a pane of the topic's own target plays it.
+                    let heard = self.room.panes().any(|(pane, target)| {
+                        pane == message.doc_id && eval_topic(&self.target.room, target) == topic
+                    });
+                    if heard {
                         events.push(CollabEvent::Evaluated {
+                            pane: message.doc_id,
                             user: shown_name(&message.user),
                             body: message.body,
                         });
@@ -148,46 +140,85 @@ impl CollabSession {
         events
     }
 
-    /// The scene's text changed here.
-    pub fn push_text(&mut self, text: &str) {
-        if let Some(frame) = self.room.local_text(text) {
+    /// Pane `pane`'s text changed here.
+    pub fn push_text(&mut self, pane: &str, text: &str) {
+        if let Some(frame) = self.room.local_text(pane, text) {
             self.send(Up::Doc(frame));
         }
     }
 
-    /// The scene's caret moved here.
-    pub fn push_caret(&mut self, anchor: usize, head: usize) {
-        if let Some(frame) = self.room.local_caret(anchor, head) {
+    /// The caret moved here, in pane `pane`.
+    pub fn push_caret(&mut self, pane: &str, anchor: usize, head: usize) {
+        if let Some(frame) = self.room.local_caret(pane, anchor, head) {
             self.send(Up::Doc(frame));
         }
     }
 
-    /// Undo this Studio's own last edit. `None` when the pane is not bound.
-    pub fn undo(&mut self) -> Option<Vec<ByteEdit>> {
-        let (edits, frame) = self.room.undo()?;
+    /// Undo this Studio's own last edit in `pane`. `None` when there is no
+    /// such pane.
+    pub fn undo(&mut self, pane: &str) -> Option<Vec<ByteEdit>> {
+        let (edits, frame) = self.room.undo(pane)?;
         self.send_update(frame);
         Some(edits)
     }
 
-    pub fn redo(&mut self) -> Option<Vec<ByteEdit>> {
-        let (edits, frame) = self.room.redo()?;
+    pub fn redo(&mut self, pane: &str) -> Option<Vec<ByteEdit>> {
+        let (edits, frame) = self.room.redo(pane)?;
         self.send_update(frame);
         Some(edits)
     }
 
-    /// Ask everyone in the room to play `body`, as the web client's Ctrl+Enter
-    /// does.
-    pub fn publish_evaluation(&mut self, body: &str) {
-        let Some(message) = self.room.evaluation(body) else {
+    /// Add a pane of `target` for everyone. It arrives with the next poll.
+    pub fn add_pane(&mut self, target: &str) -> Result<(), String> {
+        if self.room.panes().count() >= MAX_PANES {
+            return Err(format!("{MAX_PANES} panes, the most a session holds"));
+        }
+        let subset = self.room.subset();
+        let (_, frame) = self
+            .room
+            .add_pane(target, subset)
+            .ok_or("could not add a pane")?;
+        self.send_update(frame);
+        let changes = self.room.sync_panes();
+        self.pending.extend(changes.into_iter().map(pane_event));
+        Ok(())
+    }
+
+    /// Whether `pane` can be removed, else why not.
+    pub fn removable(&self, pane: &str) -> Result<(), String> {
+        self.room.removable(pane).map_err(str::to_owned)
+    }
+
+    /// Remove `pane` for everyone. It goes with the next poll.
+    pub fn remove_pane(&mut self, pane: &str) -> Result<(), String> {
+        let frame = self.room.remove_pane(pane)?;
+        self.send_update(frame);
+        let changes = self.room.sync_panes();
+        self.pending.extend(changes.into_iter().map(pane_event));
+        Ok(())
+    }
+
+    /// Ask everyone in the room to play `body` in `pane`, as the web
+    /// client's Ctrl+Enter does.
+    pub fn publish_evaluation(&mut self, pane: &str, body: &str) {
+        let Some(target) = self
+            .room
+            .panes()
+            .find(|(id, _)| *id == pane)
+            .map(|(_, target)| eval_topic(&self.target.room, target))
+        else {
+            return;
+        };
+        let Some(message) = self.room.evaluation(pane, body) else {
             return;
         };
         let Ok(message) = serde_json::to_value(message) else {
             return;
         };
-        let Some(topic) = self.eval_topic() else {
-            return;
-        };
-        self.send(Up::Publish { topic, message });
+        self.send(Up::Publish {
+            topic: target,
+            message,
+        });
     }
 
     /// Leave the room, saying goodbye so the others drop this caret at once.
@@ -233,6 +264,25 @@ impl CollabSession {
             self.status = status.clone();
             events.push(CollabEvent::Status(status));
         }
+    }
+}
+
+/// A change to the room's panes, as Studio hears it: the language a pane
+/// plays in, or none when Studio does not play its target.
+fn pane_event(change: PaneChange) -> CollabEvent {
+    match change {
+        PaneChange::Added { id, target, text } => CollabEvent::PaneAdded {
+            pane: id,
+            language: language_of(&target),
+            kind: target,
+            text,
+        },
+        PaneChange::Retargeted { id, target } => CollabEvent::PaneRetargeted {
+            pane: id,
+            language: language_of(&target),
+            kind: target,
+        },
+        PaneChange::Removed { id } => CollabEvent::PaneRemoved { pane: id },
     }
 }
 

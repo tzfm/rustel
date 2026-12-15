@@ -167,9 +167,10 @@ impl App {
 
     /// Floating sheets and inline pictures are explicit exclusions even on
     /// themes that give them the same background as the editor.
-    pub(super) fn stage_exclusions(&self, maps: &[ScreenMap]) -> Vec<Rect> {
+    pub(super) fn stage_exclusions(&self, maps: &[Option<ScreenMap>]) -> Vec<Rect> {
         let mut covered = Vec::new();
         for (index, map) in maps.iter().enumerate() {
+            let Some(map) = map else { continue };
             let area = self.regions.panes[index].editor;
             for row in map.rows() {
                 if let super::super::editor::ScreenRow::Virtual(row) = row {
@@ -572,8 +573,9 @@ mod tests {
                 prompt: Some(FilePicker::text("art", "accept")),
                 ..VizPanel::default()
             });
-            let covered = app.stage_exclusions(std::slice::from_ref(&map));
-            for row in map.rows() {
+            let maps = [Some(map)];
+            let covered = app.stage_exclusions(&maps);
+            for row in maps.iter().flatten().flat_map(|map| map.rows()) {
                 if let crate::editor::ScreenRow::Virtual(row) = row {
                     assert!(covered.contains(&Rect::new(area.x, row.screen_y, area.width, 1)));
                 }

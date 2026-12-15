@@ -74,11 +74,6 @@ impl App {
         })
     }
 
-    /// [`Self::dock_extent`] for the view, which asks before it draws.
-    pub(super) fn dock_extent_for_view(&self, index: usize) -> u16 {
-        self.dock_extent(index)
-    }
-
     fn dock_extent(&self, index: usize) -> u16 {
         self.prefs.visuals[index].extent()
     }

@@ -59,6 +59,7 @@ fn a_complete_frame_draws_every_surface_in_solid_blocks() {
             gain: Some(1.0),
             sample: None,
             lane: None,
+            score_part: None,
             sound: None,
             // The inline roll is the layout's first widget, slot 0; the
             // engine tags every event of its pattern with that bit.
@@ -146,6 +147,7 @@ fn a_complete_frame_draws_every_surface_in_solid_blocks() {
         .draw(|frame| {
             view::render(
                 frame,
+                &layout,
                 StudioView {
                     #[cfg(feature = "video")]
                     video_windows: Vec::new(),
@@ -181,6 +183,7 @@ fn a_complete_frame_draws_every_surface_in_solid_blocks() {
                     sounding_note: None,
                     audition_loading: None,
                     panes: vec![PaneView {
+                        index: 0,
                         replay: None,
                         prebake: None,
                         editor: &editor,
@@ -456,6 +459,7 @@ fn a_sheet_paints_over_a_visuals_dock() {
         .draw(|frame| {
             view::render(
                 frame,
+                &layout,
                 StudioView {
                     #[cfg(feature = "video")]
                     video_windows: Vec::new(),
@@ -491,6 +495,7 @@ fn a_sheet_paints_over_a_visuals_dock() {
                     sounding_note: None,
                     audition_loading: None,
                     panes: vec![PaneView {
+                        index: 0,
                         replay: None,
                         prebake: None,
                         editor: &editor,
@@ -532,7 +537,6 @@ fn a_sheet_paints_over_a_visuals_dock() {
                             set_name: "set",
                             level: 0.0,
                             seconds: 1.0,
-                            extent: 36,
                         }),
                         None,
                     ],

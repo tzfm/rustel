@@ -71,7 +71,7 @@ impl App {
         let previous_caret = self.editor().primary_selection().head.0;
         let moment = self.moment();
         let outcome = {
-            let map = self.panes[self.focused]
+            let map = self.panes[self.panes.focused()]
                 .last_map
                 .as_ref()
                 .expect("checked above");
@@ -95,7 +95,10 @@ impl App {
         self.warp_caret_over_sliders(previous_caret);
         if self.editor().viewport() != viewport_before {
             match self.editor().screen_map(map_area) {
-                Ok(map) => self.panes[self.focused].last_map = Some(map),
+                Ok(map) => {
+                    let focused = self.panes.focused();
+                    self.panes[focused].last_map = Some(map);
+                }
                 Err(error) => {
                     self.invalidate_maps();
                     self.set_error(ErrorOwner::Interface, error.to_string());
@@ -202,7 +205,7 @@ impl App {
         }
         self.last_edit_at = Instant::now();
         self.lint_pending = true;
-        if !self.collab_sessions.contains_key(&scene_id) {
+        if self.scene_capabilities(scene_id).allow_auto_evaluate {
             self.auto_evaluate_due = true;
         }
         self.readiness_due = Some((scene_id, self.last_edit_at + READINESS_SETTLE));
@@ -256,6 +259,10 @@ impl App {
                     write_scene: true,
                     source_kind: "update",
                 };
+                if self.in_collab_view() {
+                    self.evaluate_pane(update);
+                    return Ok(());
+                }
                 match self.prepare_prebakes_for_score(update) {
                     PrebakePreparation::Ready(update) => {
                         self.finish_score_update(update, false);
