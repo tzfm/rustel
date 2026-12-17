@@ -641,7 +641,7 @@ $: s("bd").lpf(─────█──────────────(800,
   slider before or after it, wrapping at the ends, `Enter` opens the
   precision popup (`h` and `l` step there too, and `T` switches Hz travel
   between linear and log), `Esc` lets go. A held key's step doubles every
-  three repeats, up to sixteen times. In Vim's Normal an armed slider takes
+  three repeats, up to eight times. In Vim's Normal an armed slider takes
   every plain key, so no motion runs under it.
 - Status: with the caret on a slider, the footer names `Alt+Up/Down` and the
   arm key. Armed, it shows the value and the keys, spelt for the mode: `0.5

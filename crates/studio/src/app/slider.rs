@@ -932,7 +932,7 @@ const SLIDER_KEY_RUN_GAP: Duration = Duration::from_millis(150);
 /// A run's reach doubles after this many steps, about a tenth of a second
 /// of key repeat. Taps a little apart never accelerate.
 const SLIDER_KEY_STEPS_PER_DOUBLING: u32 = 3;
-const SLIDER_KEY_MAX_SPEED: f64 = 16.0;
+const SLIDER_KEY_MAX_SPEED: f64 = 8.0;
 
 /// The last keyboard step on a slider, which a held key's next one extends.
 #[derive(Clone, Copy, Debug)]
@@ -3485,7 +3485,7 @@ mod tests {
                 press(&mut app, KeyCode::Right, KeyModifiers::NONE);
                 steps.push(value(&app, scene, call) - before);
             }
-            assert_eq!(steps[14], steps[0] * 16.0, "{steps:?}");
+            assert_eq!(steps[14], steps[0] * 8.0, "{steps:?}");
             app.slider_key_run = None;
             let before = value(&app, scene, call);
             press(&mut app, KeyCode::Right, KeyModifiers::NONE);
