@@ -692,7 +692,8 @@ impl App {
             let arm = self
                 .keybinds
                 .hint(super::super::keybinds::BindAction::ArmSlider);
-            if !arm.is_empty() && self.slider_to_arm().is_some() {
+            let can_arm = !self.editor().uses_modal_keys() || self.editor().vim_is_normal();
+            if !arm.is_empty() && can_arm {
                 hint = format!("{hint} · {arm} arms it");
             }
             status = if status.is_empty() {

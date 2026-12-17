@@ -1331,7 +1331,7 @@ The stable names for `<Action:...>` are:
   `visuals-two`, `visualizers`, `log`, `log-sticky`, `focus-panels`, `jobs`,
   `memory`, `export`, `smart-action`, `split`, `hop-pane`
 - Editor: `undo`, `redo`, `copy`, `copy-with-prebakes`, `cut`, `paste`,
-  `select-all`, `comment`, `format`, `find`, `first-error`
+  `select-all`, `comment`, `format`, `find`, `first-error`, `arm-slider`
 - Scenes: `new-scene`, `duplicate-scene`, `save-scene`, `record-take`, `record-sample`,
   `rename-scene`, `close-scene`, `learn-pad`, `forget-pad`, `scene-rewind`,
   `previous-scene`, `next-scene`

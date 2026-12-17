@@ -209,13 +209,11 @@ impl App {
         {
             return None;
         }
-        let source = self.editor().source();
-        let lines = |at: usize| {
-            source.as_bytes()[..at.min(source.len())]
-                .iter()
-                .filter(|byte| **byte == b'\n')
-                .count()
-        };
+        if let Some(chip) = self.slider_at_caret() {
+            return Some(chip);
+        }
+        let document = self.editor().document();
+        let lines = |at: usize| document.line_of(ByteOffset(at)).unwrap_or(usize::MAX);
         let caret = self.editor().primary_selection().head.0;
         let line = lines(caret);
         self.live_chips(self.scenes.current().id)
@@ -296,7 +294,7 @@ impl App {
             Command::DeleteBackward => self
                 .live_chips(scene)
                 .into_iter()
-                .find(|chip| chip.span.from == caret),
+                .find(|chip| chip.cover_end() == caret),
             Command::DeleteForward => self
                 .live_chips(scene)
                 .into_iter()
@@ -449,6 +447,7 @@ impl App {
                 KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
                     key.kind != KeyEventKind::Release
                 }
+                KeyCode::F(_) | KeyCode::Modifier(_) => false,
                 _ => self.editor().vim_is_normal() && key.kind != KeyEventKind::Release,
             }
     }
@@ -484,12 +483,9 @@ impl App {
                     let notches = self.slider_key_notches(scene, call_from, direction);
                     self.nudge_live_slider(scene, &chip, notches, shift);
                 }
-                (Some(_), None) => self.armed_slider = None,
-                (None, chip) => {
-                    if let Some(chip) = chip {
-                        self.status =
-                            self.slider_hint(chip.span.value, chip.span.step, chip.travel);
-                    }
+                (_, None) => self.armed_slider = None,
+                (None, Some(chip)) => {
+                    self.status = self.slider_hint(chip.span.value, chip.span.step, chip.travel);
                     self.dirty_frame = true;
                 }
             },
@@ -505,6 +501,8 @@ impl App {
         if let Some(at) = chips.iter().position(|chip| chip.call.start == call_from) {
             let next = (at as isize + offset).rem_euclid(chips.len() as isize) as usize;
             self.arm_slider(scene, &chips[next]);
+        } else {
+            self.armed_slider = None;
         }
     }
 
@@ -1640,7 +1638,7 @@ mod tests {
                 .source()
                 .find("slider(")
                 .unwrap()
-                + "slider(".len();
+                + "slider".len();
             app.editor_mut()
                 .set_selection(Selection::caret(ByteOffset(cover)))
                 .expect("caret at the pill's right edge");
@@ -3419,10 +3417,17 @@ mod tests {
             assert_value(&app, scene, call, start + 0.0001);
             assert_eq!(app.editor().primary_selection().head.0, caret);
 
+            press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            assert_eq!(app.armed_slider, None);
             press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+            assert!(app.editor().vim_is_insert(), "i enters Insert once let go");
             let source = app.editor().source();
             press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
-            assert_ne!(app.editor().source(), source, "Insert types the l");
+            assert_eq!(
+                app.editor().source().matches('l').count(),
+                source.matches('l').count() + 1,
+                "Insert types the l"
+            );
         }
 
         /// While a slider is armed in Vim's Normal, no motion runs under
