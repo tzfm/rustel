@@ -25,6 +25,15 @@ const MAX_TIDAL_RANGE_ITEMS: usize = 1024;
 
 const LIST_FNS: &[&str] = &[
     "stack",
+    "stackLeft",
+    "stackRight",
+    "stackCenter",
+    "stackCentre",
+    "stackRepeat",
+    "polymeter",
+    "pm",
+    "polyrhythm",
+    "pr",
     "cat",
     "slowcat",
     "fastcat",
@@ -35,6 +44,10 @@ const LIST_FNS: &[&str] = &[
     "choose",
     "chooseCycles",
     "randcat",
+    "stepcat",
+    "stepalt",
+    "zip",
+    "tour",
 ];
 
 const LANE_NAMES: [&str; 16] = [
