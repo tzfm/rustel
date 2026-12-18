@@ -771,6 +771,15 @@ impl App {
         let Some(editor) = self.scenes.get(scene_id).map(|scene| &scene.editor) else {
             return;
         };
+        // A new value of a different length moves every slider after it,
+        // so the armed slider follows the edit.
+        if let Some((armed_scene, start)) = self.armed_slider
+            && armed_scene == scene_id
+        {
+            self.armed_slider = editor
+                .map_range_since(before, start..start + 1)
+                .map(|call| (scene_id, call.start));
+        }
         let after = editor.revision();
 
         // The replacement collapses both ends of the old value range, so the
@@ -3260,6 +3269,55 @@ mod tests {
                 (value_of(&app) - 0.5).abs() < 1e-9,
                 "and back: {}",
                 value_of(&app)
+            );
+        }
+
+        /// A wheel or a controller can move one slider while another is
+        /// armed. The armed one stays armed when the edit moves its text.
+        #[test]
+        fn an_armed_slider_stays_armed_when_an_earlier_one_changes_length() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            let scene = app.scenes.current().id;
+            let source = "$: s(\"bd\").gain(slider(0.9, 0, 1, 0.1))\n\
+                          $: s(\"hh\").lpf(slider(800, 100, 4000, 1))\n";
+            app.editor_mut()
+                .dispatch(
+                    Command::PasteText(source.into()),
+                    HistoryMoment(0),
+                    &mut MemoryClipboard::default(),
+                )
+                .expect("seed the score");
+            let revision = app.scenes.current().editor.revision();
+            app.live_sliders.insert(
+                scene,
+                LiveSliderSet {
+                    revision,
+                    sliders: rustel_runtime::ui_events::literal_sliders(
+                        &app.scenes.current().editor.source(),
+                    ),
+                },
+            );
+            let calls = |app: &App| -> Vec<usize> {
+                let text = app.scenes.current().editor.source();
+                text.match_indices("slider(").map(|(at, _)| at).collect()
+            };
+            let first = calls(&app)[0];
+            app.armed_slider = Some((scene, calls(&app)[1]));
+            let chip = app.live_chip_at(scene, first).expect("the first slider");
+            app.set_slider(scene, &chip, 1.0);
+            assert!(
+                app.scenes
+                    .current()
+                    .editor
+                    .source()
+                    .contains("slider(1, 0, 1")
+            );
+            assert_eq!(app.armed_slider, Some((scene, calls(&app)[1])));
+            press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+            assert!(
+                !app.scenes.current().editor.source().contains("slider(800"),
+                "the arrow steps the armed slider"
             );
         }
 
