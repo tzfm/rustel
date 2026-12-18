@@ -965,6 +965,10 @@ fn lint_with_scan(
                 registered.insert(name.to_owned());
             }
         }
+        // `initTidal()` installs the `d1`..`d16` lane helpers as globals.
+        if code_only(source).contains("initTidal") {
+            registered.extend(rustel_jsruntime::TIDAL_LANE_NAMES.map(str::to_owned));
+        }
         // In a shared room, personal setup (prebake) helpers are not available
         // on peers' machines: keep them out of `registered` and flag them with
         // a dedicated setup-only error instead of silently accepting them.

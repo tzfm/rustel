@@ -2438,3 +2438,16 @@ stack(s("bd*4"), note("c2 eb2").s("acid"))
         "interpolated inline scd SynthDef must not trigger unknown sound: {diags:?}"
     );
 }
+
+#[test]
+fn init_tidal_lane_helpers_are_known_after_the_call() {
+    let unknown = |source: &str| {
+        lint(source, Language::Strudel, None)
+            .into_iter()
+            .any(|finding| finding.message.contains("unknown function"))
+    };
+    assert!(!unknown(
+        "await initTidal()\nd1(note(\"c3 e3\"))\nd16(note(\"g3\"))\n"
+    ));
+    assert!(unknown("// initTidal\nd1(note(\"c3\"))\n"));
+}

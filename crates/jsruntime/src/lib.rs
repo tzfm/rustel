@@ -82,7 +82,7 @@ mod fraction;
 mod host;
 mod install;
 #[cfg(feature = "hydra")]
-pub use install::{HYDRA_SCOPE_POLICY, HydraCandidate, hydra_reference_entries};
+pub use install::{HYDRA_SCOPE_POLICY, HydraCandidate, TIDAL_LANE_NAMES, hydra_reference_entries};
 mod js_util;
 mod pattern;
 mod runtime;
