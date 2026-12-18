@@ -7,7 +7,8 @@ static AUDIO_CALLBACK_ALLOCATOR: rustel_audio::tripwire::TripwireAlloc =
     rustel_audio::tripwire::TripwireAlloc;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use rustel_studio_e2e::{Hermetic, hermetic};
+use rustel_studio::editor::KeyboardCapabilities;
+use rustel_studio_e2e::{Hermetic, hermetic, hermetic_with};
 
 const TWO: &str =
     "$: s(\"bd\").gain(slider(0.5,0,1,0.1))\n$: s(\"hh\").gain(slider(0.5,0,1,0.1))\n// end";
@@ -98,4 +99,55 @@ fn arming_scrolls_to_a_slider_off_screen() {
         "{}",
         studio.screen()
     );
+}
+
+/// Commenting out an armed slider disarms it so Enter inserts a newline.
+#[test]
+fn commenting_while_armed_disarms_the_slider() {
+    let score = "$: s(\"sawtooth\").lpf(slider(1100,180,5400,20))";
+    let mut studio = with_score(score);
+    studio.press(KeyCode::Enter, KeyModifiers::ALT);
+    studio.chord("ctrl+/");
+    let commented = studio.source();
+    assert!(commented.starts_with("// "), "{commented}");
+
+    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        studio.source().contains('\n'),
+        "Enter inserted a newline instead of staying swallowed: {}",
+        studio.source()
+    );
+}
+
+/// New and duplicate scenes drop the previous scene's armed slider.
+#[test]
+fn new_and_duplicate_scene_disarm_the_slider() {
+    for duplicate in [false, true] {
+        let mut studio = hermetic_with(KeyboardCapabilities::enhanced());
+        studio.set_score(TWO);
+        studio.chord("ctrl+s");
+        studio.settle();
+        studio.press(KeyCode::Enter, KeyModifiers::ALT);
+        if duplicate {
+            studio.press(KeyCode::F(3), KeyModifiers::NONE);
+        } else {
+            studio.chord("ctrl+n");
+        }
+        let opened = studio.source();
+        studio.press(KeyCode::Right, KeyModifiers::NONE);
+        studio.press(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(studio.source().len(), opened.len() + 1);
+        assert!(
+            !studio.status().contains("Esc lets go"),
+            "{}",
+            studio.status()
+        );
+
+        studio.press(KeyCode::Char('['), KeyModifiers::CONTROL);
+        assert_eq!(
+            studio.source(),
+            TWO,
+            "hidden scene stayed untouched (duplicate: {duplicate})"
+        );
+    }
 }

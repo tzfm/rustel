@@ -67,3 +67,13 @@ fn a_vimrc_mapping_arms_a_slider() {
         TWO.replacen("hh\").gain(slider(0.5", "hh\").gain(slider(0.6", 1)
     );
 }
+
+/// Opening a new scene in Normal mode stops an armed slider from holding keys.
+#[test]
+fn new_scene_in_normal_mode_releases_keys() {
+    let mut studio = vim_with_sliders();
+    studio.press(KeyCode::Enter, KeyModifiers::ALT);
+    studio.chord("ctrl+n");
+    studio.type_text("ihello");
+    assert_eq!(studio.source(), "hello");
+}

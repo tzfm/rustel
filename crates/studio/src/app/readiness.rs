@@ -684,7 +684,7 @@ impl App {
         // first so a narrow terminal clips old status rather than the key.
         // Once armed, the status already names the keys.
         if self.focus == Focus::Editor
-            && self.armed_slider.is_none()
+            && self.live_armed_slider().is_none()
             && self.slider_at_caret().is_some()
         {
             let mut hint =

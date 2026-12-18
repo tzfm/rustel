@@ -232,6 +232,9 @@ impl App {
 
     pub(super) fn open_precision_slider(&mut self, scene: SceneId, call_from: usize) {
         if self.live_chip_at(scene, call_from).is_none() {
+            if self.armed_slider == Some((scene, call_from)) {
+                self.disarm_slider();
+            }
             return;
         }
         self.dismiss_dialogs(None);

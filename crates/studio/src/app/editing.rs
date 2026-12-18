@@ -209,6 +209,7 @@ impl App {
         self.readiness_due = Some((scene_id, self.last_edit_at + READINESS_SETTLE));
         self.marks_muted = Some(scene_id);
         self.invalidate_maps();
+        self.disarm_slider_for_scene(scene_id);
         // A widget whose call was just deleted or commented out gives
         // its rows back at once, and an undo that brings the call back
         // gets them back too.
