@@ -957,17 +957,12 @@ fn lint_with_scan(
         // Read from the code alone: a score that only mentions `initHydra` in
         // a comment has not called it, and its Hydra names really are unknown.
         #[cfg(feature = "hydra")]
-        let hydra_score =
-            context.mode == LintMode::Score && code_only(source).contains("initHydra");
+        let hydra_score = context.mode == LintMode::Score && code.contains("initHydra");
         #[cfg(feature = "hydra")]
         if hydra_score {
             for name in rustel_hydra::hydra_names() {
                 registered.insert(name.to_owned());
             }
-        }
-        // `initTidal()` installs the `d1`..`d16` lane helpers as globals.
-        if code_only(source).contains("initTidal") {
-            registered.extend(rustel_jsruntime::TIDAL_LANE_NAMES.map(str::to_owned));
         }
         // In a shared room, personal setup (prebake) helpers are not available
         // on peers' machines: keep them out of `registered` and flag them with
@@ -1031,13 +1026,25 @@ fn lint_with_scan(
         };
         // Use parser scopes so local bindings can shadow global names.
         let unresolved_reads = rustel_transpiler::unresolved_reads(source);
+        // Only a call to the global initTidal installs the lane helpers.
+        let tidal_from = unresolved_reads
+            .iter()
+            .find(|(name, span)| {
+                name == "initTidal"
+                    && code.as_bytes().get(scan::space_after(&code, span.end)) == Some(&b'(')
+            })
+            .map(|(_, span)| span.end);
+        let tidal_lane = |name: &str, at: usize| {
+            tidal_from.is_some_and(|start| at >= start)
+                && rustel_jsruntime::TIDAL_LANE_NAMES.contains(&name)
+        };
         // A KabelSalat graph has its own node names and local registrations.
         // The graph compiler resolves them when an event is queried. The
         // score checker does not execute graph code or guess its namespace.
         let in_graph = |at: usize| in_kabelsalat_graph(&output.kabelsalat_calls, at);
         let unknown: Vec<(usize, usize)> = unknown_calls(source, known, &registered)
             .into_iter()
-            .filter(|&(from, _)| {
+            .filter(|&(from, to)| {
                 if in_graph(from) {
                     return false;
                 }
@@ -1045,7 +1052,7 @@ fn lint_with_scan(
                 if is_method {
                     !dynamic_method_at(from)
                 } else {
-                    !dynamic_global_at(from)
+                    !dynamic_global_at(from) && !tidal_lane(&source[from..to], from)
                 }
             })
             .collect();
@@ -1058,6 +1065,7 @@ fn lint_with_scan(
                 break;
             }
             if dynamic_global_at(span.start)
+                || tidal_lane(name, span.start)
                 || known.contains(name.as_str())
                 || registered.contains(name.as_str())
                 || JAVASCRIPT_GLOBALS.contains(&name.as_str())
