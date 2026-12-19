@@ -549,6 +549,24 @@ fn mix_orbits_to_output(
     }
 }
 
+/// The largest magnitude a voice sample keeps where it enters shared state:
+/// about 80 dB over full scale. A playable voice stays far below it, so its
+/// samples pass unchanged, and a sum of voices on one orbit stays finite.
+const VOICE_ENTRY_LIMIT: f32 = 1.0e4;
+
+/// Bounds one voice sample where it enters an orbit, a send, a delay, a bus
+/// or an insert, so one broken voice cannot poison the others there. NaN
+/// becomes silence, and an infinite or huge value stops at
+/// [`VOICE_ENTRY_LIMIT`].
+#[inline(always)]
+fn entering(sample: f32) -> f32 {
+    if sample.is_nan() {
+        0.0
+    } else {
+        sample.clamp(-VOICE_ENTRY_LIMIT, VOICE_ENTRY_LIMIT)
+    }
+}
+
 /// Route one voice's post-limiter stereo/panned frame (`raw` before `send_gain`,
 /// `send_sig` after `send_gain`) into delay/reverb sends, bus tap, dry mix, and
 /// visual capture slots with bit-exact left-to-right float parenthesization.
@@ -576,6 +594,8 @@ fn route_voice_frame(
     blocks: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
     visual_blocks: &mut [[f32; UI_VISUAL_MIX_FRAMES * 2]],
 ) {
+    let raw = (entering(raw.0), entering(raw.1));
+    let send_sig = (entering(send_sig.0), entering(send_sig.1));
     let delay_wet = (v.delay_wet + mod_adds.delay_send).max(0.0);
     if delay_wet > 0.0 && v.delay_wet > 0.0 {
         // The room of the chain takes the send in front of the effects, with no
@@ -622,8 +642,8 @@ fn route_voice_frame(
     if let Some(bus) = v.controls.bus {
         let send = v.controls.busgain;
         let slot = &mut bus_now[usize::from(bus)];
-        slot[0] += send_sig.0 * send;
-        slot[1] += send_sig.1 * send;
+        slot[0] += entering(send_sig.0 * send);
+        slot[1] += entering(send_sig.1 * send);
     }
     let dry = v.dry_gain + mod_adds.dry;
     let (left, right) = (raw.0 * dry, raw.1 * dry);
@@ -852,7 +872,7 @@ fn render_plain_voice(
             right = curve.apply(right);
         }
         let (left, right) = stereo_pan(left, right, v.pan_x);
-        let (left, right) = (left * post_gain, right * post_gain);
+        let (left, right) = (entering(left * post_gain), entering(right * post_gain));
         if delay_wet > 0.0 && v.delay_wet > 0.0 {
             let bus = &mut orbit_delays[v.orbit];
             if bus.active {
@@ -876,7 +896,7 @@ fn render_plain_voice(
         if let Some(curve) = v.distort_curve {
             sample = curve.apply(sample);
         }
-        sample *= post_gain;
+        sample = entering(sample * post_gain);
         let (lg, rg) = (v.left_gain, v.right_gain);
         if delay_wet > 0.0 && v.delay_wet > 0.0 {
             let bus = &mut orbit_delays[v.orbit];
@@ -1305,8 +1325,8 @@ fn mix_plain_voice_output(
                 for k in 0..count {
                     let idx = i_start + k;
                     let (wl, wr) = (buf_l[k], br[k]);
-                    let left = (wl + wr * pan_cos) * post_gain;
-                    let right = (wr * pan_sin) * post_gain;
+                    let left = entering((wl + wr * pan_cos) * post_gain);
+                    let right = entering((wr * pan_sin) * post_gain);
                     mix[0][idx] += left * dry;
                     mix[1][idx] += right * dry;
                 }
@@ -1314,8 +1334,8 @@ fn mix_plain_voice_output(
                 for k in 0..count {
                     let idx = i_start + k;
                     let (wl, wr) = (buf_l[k], br[k]);
-                    let left = (wl * pan_cos) * post_gain;
-                    let right = (wr + wl * pan_sin) * post_gain;
+                    let left = entering((wl * pan_cos) * post_gain);
+                    let right = entering((wr + wl * pan_sin) * post_gain);
                     mix[0][idx] += left * dry;
                     mix[1][idx] += right * dry;
                 }
@@ -1331,8 +1351,8 @@ fn mix_plain_voice_output(
                 } else {
                     (wl * pan_cos, wr + wl * pan_sin)
                 };
-                let left = pl * post_gain;
-                let right = pr * post_gain;
+                let left = entering(pl * post_gain);
+                let right = entering(pr * post_gain);
                 if has_delay {
                     delay_bus[0][idx] += left * delay_wet;
                     delay_bus[1][idx] += right * delay_wet;
@@ -1350,7 +1370,7 @@ fn mix_plain_voice_output(
         if !has_delay && !has_reverb {
             for (k, &raw) in buf_l.iter().enumerate().take(count) {
                 let idx = i_start + k;
-                let sample = raw * post_gain;
+                let sample = entering(raw * post_gain);
                 mix[0][idx] += sample * lg * dry;
                 mix[1][idx] += sample * rg * dry;
             }
@@ -1359,7 +1379,7 @@ fn mix_plain_voice_output(
             let rev_send = &mut sends[v.orbit];
             for (k, &raw) in buf_l.iter().enumerate().take(count) {
                 let idx = i_start + k;
-                let sample = raw * post_gain;
+                let sample = entering(raw * post_gain);
                 if has_delay {
                     delay_bus[0][idx] += sample * lg * delay_wet;
                     delay_bus[1][idx] += sample * rg * delay_wet;
@@ -1743,7 +1763,7 @@ fn try_mix_plain_mono_batch<const N: usize>(
                 let mut ml = mix_l[k];
                 let mut mr = mix_r[k];
                 for i in 0..N {
-                    let s = bufs[i][k] * gains[i];
+                    let s = entering(bufs[i][k] * gains[i]);
                     ml += s;
                     mr += s;
                 }
@@ -1759,7 +1779,7 @@ fn try_mix_plain_mono_batch<const N: usize>(
                 let mut rl = rev_l[k];
                 let mut rr = rev_r[k];
                 for i in 0..N {
-                    let s = bufs[i][k] * gains[i];
+                    let s = entering(bufs[i][k] * gains[i]);
                     let sr = s * rev_wets[i];
                     ml += s;
                     mr += s;
@@ -1780,7 +1800,7 @@ fn try_mix_plain_mono_batch<const N: usize>(
                 let mut dl = del_l[k];
                 let mut dr = del_r[k];
                 for i in 0..N {
-                    let s = bufs[i][k] * gains[i];
+                    let s = entering(bufs[i][k] * gains[i]);
                     let sd = s * del_wets[i];
                     ml += s;
                     mr += s;
@@ -1804,7 +1824,7 @@ fn try_mix_plain_mono_batch<const N: usize>(
                 let mut rl = rev_l[k];
                 let mut rr = rev_r[k];
                 for i in 0..N {
-                    let s = bufs[i][k] * gains[i];
+                    let s = entering(bufs[i][k] * gains[i]);
                     let sd = s * del_wets[i];
                     let sr = s * rev_wets[i];
                     ml += s;
@@ -1896,6 +1916,8 @@ fn render_plain_fm_x4_batch(
                 || v.left_gain.to_bits() != v.right_gain.to_bits()
                 || (delay_active && v.delay_wet > 0.0)
                 || (v.reverb_wet > 0.0) != has_reverb
+                || env_scales[i].is_nan()
+                || env_scales[i].abs() > VOICE_ENTRY_LIMIT
             {
                 can_fuse = false;
                 break;
@@ -2326,8 +2348,8 @@ fn render_plain_voice_batch(
             let mut ml = mix_l[k];
             let mut mr = mix_r[k];
             for vi in 0..4 {
-                let wl = ch_bufs[vi * 2][k];
-                let wr = ch_bufs[vi * 2 + 1][k];
+                let wl = entering(ch_bufs[vi * 2][k]);
+                let wr = entering(ch_bufs[vi * 2 + 1][k]);
                 ml += wl + wr * pan_cos;
                 mr += wr * pan_sin;
             }
