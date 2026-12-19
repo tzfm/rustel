@@ -607,6 +607,22 @@ mod tests {
         }
 
         #[test]
+        fn an_edit_with_an_unknown_scale_is_refused_and_the_old_score_plays() {
+            let mut session = quiet_session(PLAYING);
+            let generation = session.generation();
+            let error = session
+                .reload_at(
+                    r#"$: n("0 2").scale("C4:notascale").s("sine")"#,
+                    Language::Strudel,
+                    0.25,
+                )
+                .expect_err("a scale the query cannot read refuses the edit");
+            assert!(error.to_string().contains(REFUSED), "{error}");
+            assert_eq!(session.generation(), generation);
+            assert_eq!(session.active_source(), Some(PLAYING));
+        }
+
+        #[test]
         fn an_edit_whose_only_lane_throws_is_refused_with_the_uncontained_error() {
             let mut session = quiet_session(PLAYING);
             let generation = session.generation();
