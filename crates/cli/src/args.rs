@@ -227,8 +227,9 @@ pub(crate) struct MusicianArgs {
     /// Tempo and phase follow the session's grid, and play and stop travel
     /// both ways with whatever else speaks the protocol. Nothing starts
     /// playback by itself: a session that is playing is followed, not
-    /// obeyed. Not kept between runs, in the studio as here.
-    #[arg(long, help_heading = "Playing")]
+    /// obeyed. Not kept between runs, in the studio as here. Not with
+    /// `--midi-clock-in`, as one clock at a time drives the tempo.
+    #[arg(long, help_heading = "Playing", conflicts_with = "midi_clock_in")]
     pub(crate) link: bool,
     /// The audio input to open for `s("in")`: a device name, or a distinctive
     /// substring of one. `rustel devices` lists the inputs with their channel
@@ -1104,6 +1105,16 @@ pub(crate) struct SampleAccessArgs {
     /// prefix). Repeatable. By default all WebSocket connections are off.
     #[arg(long = "allow-websocket", value_name = "URL")]
     pub(crate) websocket_addresses: Vec<String>,
+}
+
+/// [`with_sample_access`] for a command that reads or bounces a score with
+/// no live input: as an offline bounce, it opens no WebSocket.
+pub(crate) fn with_offline_access(
+    config: SessionConfig,
+    args: &SampleAccessArgs,
+) -> Result<SessionConfig, RuntimeError> {
+    Ok(with_sample_access(config, args)?
+        .with_score_websocket_access(rustel_runtime::ScoreWebSocketAccess::denied()))
 }
 
 pub(crate) fn with_sample_access(
