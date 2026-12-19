@@ -547,7 +547,15 @@ fn lint_with_scan(
     let registrations =
         rustel_transpiler::SoundRegistrations::of(source).and(context.setup_registrations);
     let registers_voicings = registrations.voicings;
-    let registers_bank_aliases = registrations.bank_aliases;
+    // The bank names an `aliasBank` call gives, when the score's calls say
+    // them. A setup's calls, or a call in another form, leave them unknown.
+    let bank_aliases = if !registrations.bank_aliases {
+        Some(Vec::new())
+    } else if context.setup_registrations.bank_aliases {
+        None
+    } else {
+        literal_bank_aliases(source)
+    };
     let picks_dictionary = source.contains(".dict(") || registrations.dictionary;
     // Sound names are judged only by a library that has its banks; an empty
     // one, or one still fetching manifests, knows too little to say no.
@@ -837,9 +845,12 @@ fn lint_with_scan(
                         plays_instead(word, n, &counted).map(|message| (Level::Note, message))
                     });
                 }
-                "bank" if registers_samples || registers_bank_aliases => None,
-                "bank" => sounds.and_then(|library| {
-                    if !library.knows_bank(head) {
+                "bank" if registers_samples => None,
+                "bank" => sounds.zip(bank_aliases.as_deref()).and_then(|(library, aliases)| {
+                    let aliased = aliases.iter().any(|alias| alias.eq_ignore_ascii_case(head));
+                    if aliased {
+                        None
+                    } else if !library.knows_bank(head) {
                         Some(unknown_bank_message(
                             head,
                             library,
@@ -1969,8 +1980,8 @@ use catalog::{
 };
 use extract::{
     character_at, clamp_boundary, helper_arguments, ignored_midi_options, is_plain_atom,
-    literal_banks, literal_role, mini_string_offsets, next_boundary, plays_elsewhere,
-    plays_instead, push_word_diagnostics, template_tag_before,
+    literal_bank_aliases, literal_banks, literal_role, mini_string_offsets, next_boundary,
+    plays_elsewhere, plays_instead, push_word_diagnostics, template_tag_before,
 };
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};
