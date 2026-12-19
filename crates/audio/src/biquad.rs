@@ -330,6 +330,22 @@ fn fast_tanh(x: f64) -> f64 {
     (x * (27.0 + x2)) / (27.0 + 9.0 * x2)
 }
 
+/// The largest magnitude a ladder stage keeps. `fast_tanh` grows past
+/// |x| = 3, so high drive and feedback can run the stages away to infinity.
+/// A ladder that does not run away stays far below this, so its sound does
+/// not change.
+const LADDER_STATE_LIMIT: f64 = 1.0e4;
+
+/// One ladder stage after its step: bounded, and silent if it was lost.
+#[inline]
+fn ladder_state(state: f64) -> f64 {
+    if state.is_nan() {
+        0.0
+    } else {
+        state.clamp(-LADDER_STATE_LIMIT, LADDER_STATE_LIMIT)
+    }
+}
+
 /// Ladder filter: 4 cascaded one-pole tanh stages with feedback
 /// `k = min(8, q·0.13)` from a 4-tap weighted output history, and makeup
 /// gain `(1/drive)·min(1.75, 1 + k)`.
@@ -361,10 +377,15 @@ impl Ladder {
         self.history[2] = self.history[1];
         self.history[1] = self.history[0];
         self.history[0] = self.p[3];
-        self.p[0] += (fast_tanh(f64::from(x) * drive - k * out) - fast_tanh(self.p[0])) * cutoff;
-        self.p[1] += (fast_tanh(self.p[0]) - fast_tanh(self.p[1])) * cutoff;
-        self.p[2] += (fast_tanh(self.p[1]) - fast_tanh(self.p[2])) * cutoff;
-        self.p[3] += (fast_tanh(self.p[2]) - fast_tanh(self.p[3])) * cutoff;
+        self.p[0] = ladder_state(
+            self.p[0] + (fast_tanh(f64::from(x) * drive - k * out) - fast_tanh(self.p[0])) * cutoff,
+        );
+        self.p[1] =
+            ladder_state(self.p[1] + (fast_tanh(self.p[0]) - fast_tanh(self.p[1])) * cutoff);
+        self.p[2] =
+            ladder_state(self.p[2] + (fast_tanh(self.p[1]) - fast_tanh(self.p[2])) * cutoff);
+        self.p[3] =
+            ladder_state(self.p[3] + (fast_tanh(self.p[2]) - fast_tanh(self.p[3])) * cutoff);
         (out * makeup) as f32
     }
 }
@@ -699,12 +720,21 @@ impl FilterStage {
                     ladder.history[2] = ladder.history[1];
                     ladder.history[1] = ladder.history[0];
                     ladder.history[0] = ladder.p[3];
-                    ladder.p[0] += (fast_tanh(f64::from(*slot) * drive - k * out)
-                        - fast_tanh(ladder.p[0]))
-                        * cutoff;
-                    ladder.p[1] += (fast_tanh(ladder.p[0]) - fast_tanh(ladder.p[1])) * cutoff;
-                    ladder.p[2] += (fast_tanh(ladder.p[1]) - fast_tanh(ladder.p[2])) * cutoff;
-                    ladder.p[3] += (fast_tanh(ladder.p[2]) - fast_tanh(ladder.p[3])) * cutoff;
+                    ladder.p[0] = ladder_state(
+                        ladder.p[0]
+                            + (fast_tanh(f64::from(*slot) * drive - k * out)
+                                - fast_tanh(ladder.p[0]))
+                                * cutoff,
+                    );
+                    ladder.p[1] = ladder_state(
+                        ladder.p[1] + (fast_tanh(ladder.p[0]) - fast_tanh(ladder.p[1])) * cutoff,
+                    );
+                    ladder.p[2] = ladder_state(
+                        ladder.p[2] + (fast_tanh(ladder.p[1]) - fast_tanh(ladder.p[2])) * cutoff,
+                    );
+                    ladder.p[3] = ladder_state(
+                        ladder.p[3] + (fast_tanh(ladder.p[2]) - fast_tanh(ladder.p[3])) * cutoff,
+                    );
                     *slot = (out * makeup) as f32;
                 }
                 offset += run;
@@ -1223,6 +1253,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// High drive and resonance run the ladder away. It must stay finite,
+    /// sample by sample and a block at a time.
+    #[test]
+    fn a_driven_ladder_that_runs_away_stays_finite() {
+        let stage = || {
+            FilterStage::new(
+                Kind::Lowpass,
+                StaticBiquad {
+                    frequency_hz: 1_500.0,
+                    q: 40.0,
+                },
+                None,
+                FilterStages::Ladder,
+                7.6,
+                48_000,
+            )
+        };
+        let saw = |n: usize| (n as f32 * 130.8 / 48_000.0).fract() * 2.0 - 1.0;
+        let mut ladder = stage();
+        for n in 0..96_000 {
+            let output = ladder.process(saw(n), 0.0, 1.0, 0.0, 0.0);
+            assert!(output.is_finite(), "sample {n} is {output}");
+        }
+        let mut ladder = stage();
+        let mut block: Vec<f32> = (0..96_000).map(saw).collect();
+        ladder.process_unmodulated_block(&mut block, 0, 0.0, 1.0);
+        assert!(block.iter().all(|sample| sample.is_finite()));
     }
 
     #[test]
