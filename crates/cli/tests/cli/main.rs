@@ -448,6 +448,10 @@ fn a_render_goes_through_the_plugin_a_score_names() {
             r#".vst("rustel fixture", { preset: "Nowhere" })"#,
             r#"Rustel Fixture has no preset "Nowhere""#,
         ),
+        (
+            r#".vst("rustel fixture", { 'preset': "Nowhere" })"#,
+            r#"Rustel Fixture has no preset "Nowhere""#,
+        ),
     ] {
         let (passed, report) = check(call);
         assert!(!passed && report.contains(line), "{call}: {report}");
@@ -953,6 +957,44 @@ fn clear_score_cache_keeps_host_trusted_cache_files() {
         "clear did not disable legacy migration"
     );
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn an_empty_sample_cache_variable_uses_the_default_folder() {
+    let base = scratch("empty-sample-cache-var");
+    let output = rustel()
+        .args(["samples", "cache", "--list", "--json"])
+        .env(rustel_runtime::config_dir::CONFIG_DIR_VAR, &base)
+        .env(rustel_runtime::product::SAMPLE_CACHE_ENV, "")
+        .output()
+        .expect("samples cache");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let cache = report["sample_cache"].as_str().expect("cache path");
+    assert_eq!(
+        std::path::Path::new(cache),
+        base.join("cache")
+            .join(rustel_runtime::product::SAMPLES_DIRECTORY_NAME)
+    );
+}
+
+#[test]
+fn samples_list_names_a_pack_two_requests_match_once() {
+    let output = ok_output(&[
+        "samples", "list", "--pack", "pi", "--pack", "piano", "--json",
+    ]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let packs: Vec<&str> = report["packs"]
+        .as_array()
+        .expect("packs")
+        .iter()
+        .filter_map(|pack| pack["pack"].as_str())
+        .collect();
+    assert_eq!(packs, ["piano"]);
 }
 
 // -- samples -----------------------------------------------------------------
@@ -2469,6 +2511,17 @@ fn check_finds_a_refusal_in_a_later_cycle() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+}
+
+/// A negative note length fails the check, as the render refuses it.
+#[test]
+fn check_refuses_a_negative_note_length() {
+    for call in [".dur(-1)", ".clip(-1)", ".legato(-1)"] {
+        let out = run(&["check", "-e", &format!(r#"note("c4").s("sine"){call}"#)]);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{call}: {said}");
+        assert!(said.contains("invalid gain/duration"), "{call}: {said}");
+    }
 }
 
 /// A gain that is no number plays at 1 and says so, as on strudel.cc.
@@ -4294,6 +4347,14 @@ fn a_self_reentrant_callback_reports_a_query_error_without_aborting() {
 }
 
 #[test]
+fn unbounded_javascript_recursion_is_refused_without_aborting() {
+    assert_reported_failure(
+        &["query", "-e", "function f() { return f(); } f();"],
+        "Maximum call stack size exceeded",
+    );
+}
+
+#[test]
 fn weighted_choice_evaluator_does_not_inflate_unrelated_query_frames() {
     // The first WChoose implementation lived directly in query_node's match
     // arm. Its nested-loop locals enlarged EVERY recursive native query frame,
@@ -5868,6 +5929,25 @@ fn a_refused_samples_import_is_reported_where_it_is_written() {
     );
 }
 
+/// An inline map that the engine refuses fails the check, as a quoted one does.
+#[test]
+fn a_refused_inline_samples_map_fails_the_check() {
+    for (map, words) in [
+        (
+            "http://127.0.0.1:9/k.wav",
+            "is not an allowed sample source",
+        ),
+        ("not-a-url", "names no scheme"),
+        ("file:///k.wav", "only http and https are allowed"),
+    ] {
+        let source = format!("samples({{ k: '{map}' }})\ns('k')");
+        let check = run(&["check", "-e", &source, "--no-samples"]);
+        let said = String::from_utf8_lossy(&check.stdout);
+        assert!(!check.status.success(), "{map}: {said}");
+        assert!(said.contains(words), "{map}: {said}");
+    }
+}
+
 // -- query: refusing a score that does not evaluate ---------------------
 
 /// `query` does not fall back to the mini parser when the JavaScript fails.
@@ -6487,6 +6567,13 @@ fn check_and_query_take_a_prebake() {
     let queried = ok_stdout(&["query", "--prebake", prebake, "-e", score, "--plain"]);
     assert!(queried.contains("3 events"), "{queried}");
     assert!(queried.contains("room:0.25"), "{queried}");
+    // The voicings a prebake picks are the ones a chord is checked in.
+    let voicings = scratch("prebake-voicings.js");
+    std::fs::write(&voicings, "setDefaultVoicings('lefthand')").expect("prebake");
+    let voicings = voicings.to_str().expect("utf-8 path");
+    let chord = r#"chord("CmM7").voicing().s("sine")"#;
+    let checked = ok_stdout(&["check", "--no-samples", "--prebake", voicings, "-e", chord]);
+    assert!(checked.contains("no issues found"), "{checked}");
     // A prebake that throws is one of the check's findings, in its JSON.
     let broken = scratch("prebake-throws.js");
     std::fs::write(&broken, "throw new Error('bad setup')").expect("prebake");

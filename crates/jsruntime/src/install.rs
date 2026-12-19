@@ -28,10 +28,12 @@ mod repl;
 mod slider;
 mod surface;
 mod tidal;
+pub use tidal::LANE_NAMES as TIDAL_LANE_NAMES;
 mod unsupported;
 mod websocket;
 
 mod foundation;
+pub use foundation::hap_method_names;
 mod generators;
 mod pattern_bindings;
 

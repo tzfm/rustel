@@ -952,6 +952,13 @@ $: keys(".5").filterValues(x => x.log()).s("hh:4")"#;
         "{:?}",
         check("$: s(\"bd\").log()")
     );
+    // A hap callback may call what a hap has.
+    for source in [
+        "$: s(\"bd\").withHap(h => h.withContext(c => ({ ...c, ok: 1 })))",
+        "$: s(\"bd\").filterHaps(h => h.setContext(h.context))",
+    ] {
+        assert!(check(source).is_empty(), "{source}: {:?}", check(source));
+    }
 }
 
 /// A multi-byte character in a value callback's parameter must not make
@@ -2323,6 +2330,8 @@ fn live_sound_names_read_only_what_plays() {
     );
     assert!(names("s(\"bd\").bank(kit)").is_empty());
     assert!(names("s(\"superzow\").osc()").is_empty());
+    assert!(names("s(\"superzow\").superdirt()").is_empty());
+    assert!(names("s(\"superzow\").oscport(57120)").is_empty());
     assert!(names("s(\"superzow\")\n  // to SuperDirt\n  .osc()").is_empty());
     assert!(names("note(\"c3 e3\").s(\"in:1\")").is_empty());
 
@@ -2437,4 +2446,44 @@ stack(s("bd*4"), note("c2 eb2").s("acid"))
         diags.is_empty(),
         "interpolated inline scd SynthDef must not trigger unknown sound: {diags:?}"
     );
+}
+
+/// A SynthDef in an untagged template or in a text a name holds is read
+/// as the engine reads it, escapes and all.
+#[cfg(feature = "supercollider")]
+#[test]
+fn a_synthdef_given_as_a_plain_text_is_a_valid_sound() {
+    let library = SampleLibrary::empty();
+    library
+        .register_trusted_custom(r#"{"bd":["http://127.0.0.1:9/bd.wav"]}"#, None)
+        .expect("banks");
+    let def = r"SynthDef(\\bell, { |out=0, freq=440| Out.ar(out, SinOsc.ar(freq) * 0.1) }).add;";
+    for source in [
+        format!("supercollider(`{def}`)\n$: note(\"c4\").s(\"bell\")"),
+        format!("const def = '{def}';\nscd(def)\n$: note(\"c4\").s(\"bell\")"),
+    ] {
+        let diags = lint(&source, Language::Strudel, Some(&library));
+        assert!(diags.is_empty(), "{source}: {diags:?}");
+    }
+    let unused = format!("const def = '{def}';\n$: note(\"c4\").s(\"bell\")");
+    assert!(
+        !lint(&unused, Language::Strudel, Some(&library)).is_empty(),
+        "a text no SuperCollider call takes defines nothing"
+    );
+}
+
+#[test]
+fn init_tidal_lane_helpers_are_known_after_the_call() {
+    let unknown = |source: &str| {
+        lint(source, Language::Strudel, None)
+            .into_iter()
+            .any(|finding| finding.message.contains("unknown function"))
+    };
+    assert!(!unknown(
+        "await initTidal()\nd1(note(\"c3 e3\"))\nd16(note(\"g3\"))\n"
+    ));
+    assert!(unknown("// initTidal\nd1(note(\"c3\"))\n"));
+    assert!(unknown("const initTidalLater = true\nd1(s('bd'))"));
+    assert!(unknown("d1(s('bd'))\nawait initTidal()"));
+    assert!(unknown("await initTidal()\ns('bd').d1()"));
 }

@@ -428,8 +428,9 @@ pub struct NamedSound {
 }
 
 /// Whether the pattern `literal` builds sends its notes to an instrument
-/// outside this engine's sounds. `.osc()` sends `s` to SuperDirt verbatim,
-/// so `superzow` is the point of an example, not a slip. A Csound
+/// outside this engine's sounds. `.osc()`, `.oscport()` and `.superdirt()`
+/// send `s` to SuperDirt verbatim, so `superzow` is the point of an
+/// example, not a slip. A Csound
 /// instrument reads `s` its own way (Meta reads `pad`, `bow`, `organ`), and
 /// a `.vsti()` plays the note with the engine's own sound silent. Only the
 /// links of the literal's own chain count, as for its bank: a sibling in a
@@ -442,7 +443,7 @@ pub(crate) fn plays_elsewhere(code: &str, literal: &Literal) -> bool {
         .any(|link| {
             matches!(
                 &code[link.name.clone()],
-                "osc" | "csound" | "csoundm" | "vsti" | "scsynth"
+                "osc" | "oscport" | "superdirt" | "csound" | "csoundm" | "vsti" | "scsynth"
             )
         })
 }
@@ -713,11 +714,28 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
         // the end of a text still in the works.
         let open = scan::space_before(&code, at - 1) - 1;
         let close = matching_paren(&code, open).unwrap_or(code.len());
+        // The key before a value's opening quote is a name or a text:
+        // `preset:` or `"preset":`. The text is read from the source, as
+        // the code has it blanked.
+        let key_before = |text: &str, quote: usize| {
+            text[..quote]
+                .trim_end()
+                .strip_suffix(':')
+                .map(str::trim_end)
+                .map(str::len)
+        };
+        let names_preset = |quote: usize| {
+            key_before(&code, quote)
+                .is_some_and(|end| &code[scan::name_ending_at(&code, end)] == "preset")
+                || key_before(source, quote).is_some_and(|end| {
+                    literals.iter().any(|word| {
+                        word.content.end + 1 == end && &source[word.content.clone()] == "preset"
+                    })
+                })
+        };
         let preset = literals.iter().find(|value| {
-            let key = code[..value.content.start - 1].trim_end();
-            let key = key.strip_suffix(':').map(str::trim_end);
             (open..close).contains(&value.content.start)
-                && key.is_some_and(|key| &key[scan::name_ending_at(key, key.len())] == "preset")
+                && names_preset(value.content.start - 1)
                 && taken_as_written(source, &code, value, b'}')
         });
         let plugin = NamedPlugin {
