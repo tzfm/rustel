@@ -2119,6 +2119,25 @@ fn live_watch_requires_a_rereadable_file_and_has_no_finite_duration() {
 }
 
 #[test]
+fn play_refuses_link_with_a_midi_clock_in() {
+    let path = scratch("link-and-clock-in.js");
+    std::fs::write(&path, r#"note("c4")"#).expect("write score");
+    let out = run(&[
+        "play",
+        path.to_str().expect("utf-8 path"),
+        "--output",
+        "silent",
+        "--link",
+        "--midi-clock-in",
+        "x",
+        "--duration",
+        "1",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be used with"));
+}
+
+#[test]
 fn trace_accepts_export_duration_spellings_without_rounding_seconds() {
     for (length, expected_seconds) in [
         ("3s", 3.0),
@@ -4235,6 +4254,35 @@ fn an_impossibly_slow_replay_is_refused_not_panicked_in_delivery() {
     }
 }
 
+/// A bounce writes the audio only: a score at `--out` stays as it was.
+#[test]
+fn a_replay_export_leaves_the_out_score_alone() {
+    let tape = installed_tape(
+        "replay-export-out.rustel-session",
+        &[(1.0, r#"note("c4").gain(0.2)"#)],
+    );
+    let score = scratch("replay-export-out.strudel");
+    std::fs::write(&score, "// my song\n").expect("write score");
+    let bounce = scratch("replay-export-out.wav");
+    ok_output(&[
+        "replay",
+        tape.to_str().expect("UTF-8 tape"),
+        "--export",
+        bounce.to_str().expect("UTF-8 bounce"),
+        "--duration",
+        "0.5",
+        "--out",
+        score.to_str().expect("UTF-8 score"),
+    ]);
+    assert_eq!(
+        std::fs::read_to_string(&score).expect("read score"),
+        "// my song\n"
+    );
+    for path in [tape, score, bounce] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[test]
 fn a_closed_output_pipe_ends_the_output_quietly() {
     let args = ["trace", "-e", r#"s("bd*16")"#, "--duration", "60"];
@@ -5974,6 +6022,38 @@ fn a_refused_inline_samples_map_fails_the_check() {
         assert!(!check.status.success(), "{map}: {said}");
         assert!(said.contains(words), "{map}: {said}");
     }
+}
+
+/// A command that reads or bounces a score opens no WebSocket, even with
+/// the address allowed.
+#[test]
+fn an_offline_command_opens_no_websocket() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = format!("ws://{}", listener.local_addr().expect("address"));
+    let score = format!(
+        "const s0 = websocket('{address}')\n$: note('c3').s('sine').lpf(s0.fmap(m => m.f ?? 600))"
+    );
+    let wav = scratch("offline-websocket.wav");
+    let wav = wav.to_str().expect("utf-8 path");
+    for command in [
+        &["check", "-e", &score][..],
+        &["query", "-e", &score][..],
+        &["export", "-e", &score, "-o", wav, "--cycles", "1"][..],
+    ] {
+        let mut arguments = command.to_vec();
+        arguments.extend(["--allow-websocket", &address]);
+        let out = run(&arguments);
+        assert!(
+            out.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    listener.set_nonblocking(true).expect("nonblocking");
+    assert!(
+        listener.accept().is_err(),
+        "an offline command connected to {address}"
+    );
 }
 
 // -- query: refusing a score that does not evaluate ---------------------

@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::{
     EVALUATION_CANCELLED, SourceInput, evaluate_source, json_err, parse_fraction, read_source,
-    session_config, style, watch_for_interrupt, with_sample_access,
+    session_config, style, watch_for_interrupt, with_offline_access,
 };
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -131,7 +131,7 @@ pub(crate) fn run_bench(
     let source = read_source(input)?;
     let begin = parse_fraction(begin)?;
     let end = parse_fraction(end)?;
-    let config = with_sample_access(session_config(dispatch), &input.sample_access)?;
+    let config = with_offline_access(session_config(dispatch), &input.sample_access)?;
 
     // Warm process-wide static registries with one native throwaway session so
     // the measured eval reflects the score itself rather than one-time tables.
@@ -142,6 +142,8 @@ pub(crate) fn run_bench(
     rustel_runtime::forget_mini_literals();
 
     let mut session = Session::with_config(config)?;
+    // The measured score reads a sample's duration as a render reads it.
+    session.enable_default_samples_for_durations();
     let _watcher = watch_for_interrupt(session.transport());
 
     let eval_timed = measure_seam(|| {
