@@ -1353,7 +1353,13 @@ impl Session {
         // path must also drain the onset logs.
         // `logger(...)` and `console.log(...)` drain in the same pass.
         let mut logged: Vec<String> = self.js.take_logs();
-        logged.extend(onsets.iter().filter_map(|onset| onset.log_line.clone()));
+        logged.extend(
+            onsets
+                .iter()
+                .filter_map(|onset| onset.log_line.as_deref())
+                .flat_map(str::lines)
+                .map(str::to_owned),
+        );
         for line in logged {
             self.report_diagnostic(
                 "log",

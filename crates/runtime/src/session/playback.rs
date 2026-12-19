@@ -240,10 +240,12 @@ impl Session {
                     // Print logs for accepted onsets so re-querying a span
                     // does not print twice. With direct logging off they are
                     // queued once the window is collected.
-                    if let Some(line) = event.log_line.as_deref()
+                    if let Some(lines) = event.log_line.as_deref()
                         && direct_diagnostic_logging
                     {
-                        eprintln!("{}", serde_json::json!({ "log": { "message": line } }));
+                        for line in lines.lines() {
+                            eprintln!("{}", serde_json::json!({ "log": { "message": line } }));
+                        }
                     }
                 }
             }
@@ -382,7 +384,11 @@ impl Session {
                     serde_json::json!({ "log": { "message": line } }),
                 );
             }
-            for line in onsets.iter().filter_map(|onset| onset.log_line.as_deref()) {
+            for line in onsets
+                .iter()
+                .filter_map(|onset| onset.log_line.as_deref())
+                .flat_map(str::lines)
+            {
                 self.report_diagnostic(
                     "log",
                     line,
@@ -1491,7 +1497,13 @@ impl Session {
         // Those are written while a score EVALUATES rather than when a note
         // sounds, so they come out at the first opportunity after.
         let mut logged: Vec<String> = self.js.take_logs();
-        logged.extend(onsets.iter().filter_map(|onset| onset.log_line.clone()));
+        logged.extend(
+            onsets
+                .iter()
+                .filter_map(|onset| onset.log_line.as_deref())
+                .flat_map(str::lines)
+                .map(str::to_owned),
+        );
         for line in logged {
             self.report_diagnostic(
                 "log",
