@@ -356,6 +356,9 @@ pub struct Editor {
     /// Undo and redo asked of a shared text, for its owner to carry out:
     /// `None` while the editor keeps its own history.
     shared_steps: Option<Vec<SharedStep>>,
+    /// An undo since the last [`Self::take_undid_external`] took back text
+    /// another program saved.
+    undid_external: bool,
 }
 
 /// The most undos or redos one Vim count asks of a shared text.
@@ -397,6 +400,7 @@ impl Editor {
             vim_remap: vim::remap::RemapState::default(),
             find: find::FindState::default(),
             shared_steps: None,
+            undid_external: false,
         })
     }
 
@@ -586,6 +590,12 @@ impl Editor {
     /// document to measure it.
     pub fn undo_bytes(&self) -> usize {
         self.history.retained_bytes()
+    }
+
+    /// Whether an undo since the last call took back text another program
+    /// saved. The answer is read once.
+    pub(crate) fn take_undid_external(&mut self) -> bool {
+        std::mem::take(&mut self.undid_external)
     }
 
     pub fn close_history_group(&mut self) {
@@ -982,6 +992,7 @@ impl Editor {
         let Some(change) = self.history.undo(&mut self.document)? else {
             return Ok(false);
         };
+        self.undid_external |= change.external;
         self.edits_since
             .record(before, self.document.revision(), &change.edit_steps);
         self.selections = change.selection;
