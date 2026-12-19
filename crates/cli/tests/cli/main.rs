@@ -955,6 +955,44 @@ fn clear_score_cache_keeps_host_trusted_cache_files() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn an_empty_sample_cache_variable_uses_the_default_folder() {
+    let base = scratch("empty-sample-cache-var");
+    let output = rustel()
+        .args(["samples", "cache", "--list", "--json"])
+        .env(rustel_runtime::config_dir::CONFIG_DIR_VAR, &base)
+        .env(rustel_runtime::product::SAMPLE_CACHE_ENV, "")
+        .output()
+        .expect("samples cache");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let cache = report["sample_cache"].as_str().expect("cache path");
+    assert_eq!(
+        std::path::Path::new(cache),
+        base.join("cache")
+            .join(rustel_runtime::product::SAMPLES_DIRECTORY_NAME)
+    );
+}
+
+#[test]
+fn samples_list_names_a_pack_two_requests_match_once() {
+    let output = ok_output(&[
+        "samples", "list", "--pack", "pi", "--pack", "piano", "--json",
+    ]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let packs: Vec<&str> = report["packs"]
+        .as_array()
+        .expect("packs")
+        .iter()
+        .filter_map(|pack| pack["pack"].as_str())
+        .collect();
+    assert_eq!(packs, ["piano"]);
+}
+
 // -- samples -----------------------------------------------------------------
 
 #[test]
@@ -4291,6 +4329,14 @@ fn a_self_reentrant_callback_reports_a_query_error_without_aborting() {
             );
         }
     }
+}
+
+#[test]
+fn unbounded_javascript_recursion_is_refused_without_aborting() {
+    assert_reported_failure(
+        &["query", "-e", "function f() { return f(); } f();"],
+        "Maximum call stack size exceeded",
+    );
 }
 
 #[test]

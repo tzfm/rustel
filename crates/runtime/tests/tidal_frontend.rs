@@ -209,6 +209,29 @@ fn tidal_renders_audio_and_init_tidal_exposes_d1_through_d9() {
 }
 
 #[test]
+fn tidal_layer_and_fmap_call_the_library_methods() {
+    let mut session = Session::new().expect("session");
+    session
+        .evaluate(r#"tidal`d1 $ layer [rev, fast 2] $ note "c3 e3"`"#)
+        .expect("evaluate layer");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query layer");
+    assert_eq!(haps.len(), 6, "2 reversed notes and 4 fast notes");
+
+    session
+        .evaluate(r#"tidal`d1 $ note (fmap (+ 12) "48 52 55")`"#)
+        .expect("evaluate fmap");
+    let notes: Vec<f64> = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query fmap")
+        .iter()
+        .filter_map(|h| h.value.as_object()?.get("note")?.as_f64())
+        .collect();
+    assert_eq!(notes, [60.0, 64.0, 67.0]);
+}
+
+#[test]
 fn tidal_refuses_invalid_and_oversized_inputs_cleanly() {
     let mut session = Session::new().expect("session");
     assert!(session.evaluate(r#"tidal`s "unterminated`"#).is_err());
@@ -216,6 +239,29 @@ fn tidal_refuses_invalid_and_oversized_inputs_cleanly() {
 
     let deep = format!("tidal`{}s \"bd\"{}`", "(".repeat(80), ")".repeat(80));
     assert!(session.evaluate(&deep).is_err());
+}
+
+#[test]
+fn tidal_refuses_unbounded_lambda_recursion_cleanly() {
+    // Scores evaluate on a worker with this stack, as in the CLI and Studio.
+    std::thread::Builder::new()
+        .stack_size(rustel_runtime::QUERY_WORKER_STACK_BYTES)
+        .spawn(|| {
+            let mut session = Session::new().expect("session");
+            for source in [
+                "tidal`let f x = f x\nd1 $ f (note \"c3\")`",
+                "tidal`let a x = b x\n    b x = a x\nd1 $ a (note \"c3\")`",
+            ] {
+                let error = session.evaluate(source).expect_err("recursion is refused");
+                assert!(
+                    error.to_string().contains("evaluation depth exceeded"),
+                    "{source}: {error}"
+                );
+            }
+        })
+        .expect("score thread")
+        .join()
+        .expect("recursion is refused without a panic");
 }
 
 #[test]
@@ -596,4 +642,30 @@ fn tidal_theme_works_with_hash_and_as_function() {
             .evaluate_as("theme \"<a a b>\"\nd1 $ s \"hh*4\"\n", Language::Tidal)
             .is_err()
     );
+}
+
+#[test]
+fn tidal_list_functions_spread_their_list_as_the_library_call_does() {
+    let count = |source: &str| {
+        let mut session = Session::new().expect("session");
+        session.evaluate(source).expect("evaluate");
+        session
+            .query(Fraction::ZERO, Fraction::ONE)
+            .expect("query")
+            .len()
+    };
+    for (name, list) in [
+        ("zip", r#""c4 d4", "e4 f4 g4""#),
+        ("stackCenter", r#""bd sd cp", "hh hh""#),
+        ("polymeter", r#""bd sd cp", "hh hh""#),
+        ("stepcat", r#""bd sd cp", "hh hh", "cb""#),
+        ("stepalt", r#""c4 d4", "e4 f4 g4""#),
+        ("tour", r#""c4 d4", "e4 f4 g4""#),
+    ] {
+        assert_eq!(
+            count(&format!("tidal`d1 $ s $ {name} [{list}]`")),
+            count(&format!("$: s({name}({list}))")),
+            "{name}"
+        );
+    }
 }
