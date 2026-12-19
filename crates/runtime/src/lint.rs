@@ -112,6 +112,8 @@ pub struct LintContext {
     /// local-only samples (`local:`, Settings packs, set folder, other scenes'
     /// imports) and personal setup helpers that peers do not have.
     pub room: bool,
+    /// The bank aliases and voicings the setup registered.
+    pub setup_registrations: rustel_transpiler::SoundRegistrations,
 }
 
 impl LintContext {
@@ -123,6 +125,7 @@ impl LintContext {
         self.setup_has_dynamic_names |= definitions.has_dynamic_names
             || definitions.has_dynamic_globals
             || definitions.has_dynamic_methods;
+        self.setup_registrations = self.setup_registrations.and(definitions.registrations);
     }
 
     /// The context a text creates for itself and for whatever follows it.
@@ -149,7 +152,10 @@ impl LintContext {
             }
         }
         for source in sources {
-            for name in rustel_transpiler::setup_definitions(source).names {
+            let definitions = rustel_transpiler::setup_definitions(source);
+            context.setup_registrations =
+                context.setup_registrations.and(definitions.registrations);
+            for name in definitions.names {
                 if seen.insert(name.clone()) {
                     context.setup_names.push(name);
                 }
@@ -400,6 +406,8 @@ fn lint_with_scan(
     // Collect SynthDef names declared in inline `supercollider\`...\`` or `supercollider("...")`
     // blocks so `.s("acid")` is recognized as a score-defined sound without false unknown-sound errors.
     #[cfg(feature = "supercollider")]
+    let sc_arguments = inline_sc_arguments(&code);
+    #[cfg(feature = "supercollider")]
     for literal in string_literals(source) {
         if literal.open {
             continue;
@@ -413,7 +421,7 @@ fn lint_with_scan(
         let is_inline_sc_call = matches!(
             callee_before(source, quote_pos),
             Some("supercollider" | "scd" | "loadSuperCollider")
-        );
+        ) || initializes_one_of(&code, &literal, &sc_arguments);
         if is_inline_sc_tag || is_inline_sc_call {
             if context.room {
                 if diagnostics.len() < MAX_DIAGNOSTICS {
@@ -441,9 +449,9 @@ fn lint_with_scan(
             } else {
                 let unescaped;
                 let unescaped_backticks;
-                let content = if !is_inline_sc_tag
-                    && matches!(source.as_bytes().get(quote_pos), Some(b'"' | b'\''))
-                {
+                // A tagged template is raw. Any other text is read as the
+                // engine reads it, escapes and all.
+                let content = if !is_inline_sc_tag {
                     unescaped_backticks = false;
                     unescaped = unescape_js_string(raw_content);
                     unescaped.as_str()
@@ -536,9 +544,11 @@ fn lint_with_scan(
     plugin_key_problems(source, &mut diagnostics);
     #[cfg(feature = "vst")]
     plugin_preset_problems(source, &mut diagnostics);
-    let registers_voicings = source.contains("addVoicings(");
-    let registers_bank_aliases = source.contains("aliasBank(");
-    let picks_dictionary = source.contains(".dict(") || source.contains("setDefaultVoicings(");
+    let registrations =
+        rustel_transpiler::SoundRegistrations::of(source).and(context.setup_registrations);
+    let registers_voicings = registrations.voicings;
+    let registers_bank_aliases = registrations.bank_aliases;
+    let picks_dictionary = source.contains(".dict(") || registrations.dictionary;
     // Sound names are judged only by a library that has its banks; an empty
     // one, or one still fetching manifests, knows too little to say no.
     let sounds = library.filter(|library| library.manifests_pending() == 0 && library.has_banks());
@@ -1818,6 +1828,45 @@ fn edits_between(left: &str, right: &str, swap_is_one_edit: bool) -> usize {
     rows[left.len()][right.len()]
 }
 
+/// The names passed bare to an inline SuperCollider call: `def` in
+/// `supercollider(def)`.
+#[cfg(feature = "supercollider")]
+fn inline_sc_arguments(code: &str) -> HashSet<&str> {
+    code.match_indices('(')
+        .filter_map(|(open, _)| {
+            let at = scan::space_after(code, open + 1);
+            let name = scan::identifier_at(code, at)?;
+            let closes = code.as_bytes().get(scan::space_after(code, name.end)) == Some(&b')');
+            (closes
+                && matches!(
+                    callee_before(code, at),
+                    Some("supercollider" | "scd" | "loadSuperCollider")
+                ))
+            .then(|| &code[name])
+        })
+        .collect()
+}
+
+/// Whether `literal` is the whole value given to one of `names`, as in
+/// `const def = '...'`.
+#[cfg(feature = "supercollider")]
+fn initializes_one_of(code: &str, literal: &Literal, names: &HashSet<&str>) -> bool {
+    let quote = literal.content.start.saturating_sub(1);
+    let Some(before) = code[..quote].trim_end().strip_suffix('=') else {
+        return false;
+    };
+    if before.ends_with(['=', '!', '<', '>']) {
+        return false;
+    }
+    let before = before.trim_end();
+    let after = code
+        .get(literal.content.end + 1..)
+        .unwrap_or_default()
+        .trim_start_matches([' ', '\t']);
+    (after.is_empty() || after.starts_with([';', '\n', '\r']))
+        && names.contains(&before[scan::name_ending_at(before, before.len())])
+}
+
 /// Unescape a single-pass JavaScript string literal body without double-unescaping
 /// sequences such as `\\noise` into `\n` + `oise`.
 #[cfg(feature = "supercollider")]
@@ -1833,6 +1882,7 @@ fn unescape_js_string(raw: &str) -> String {
                 Some('t') => out.push('\t'),
                 Some('"') => out.push('"'),
                 Some('\'') => out.push('\''),
+                Some('`') => out.push('`'),
                 Some(other) => {
                     out.push('\\');
                     out.push(other);

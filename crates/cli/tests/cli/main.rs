@@ -448,6 +448,10 @@ fn a_render_goes_through_the_plugin_a_score_names() {
             r#".vst("rustel fixture", { preset: "Nowhere" })"#,
             r#"Rustel Fixture has no preset "Nowhere""#,
         ),
+        (
+            r#".vst("rustel fixture", { 'preset': "Nowhere" })"#,
+            r#"Rustel Fixture has no preset "Nowhere""#,
+        ),
     ] {
         let (passed, report) = check(call);
         assert!(!passed && report.contains(line), "{call}: {report}");
@@ -2507,6 +2511,17 @@ fn check_finds_a_refusal_in_a_later_cycle() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+}
+
+/// A negative note length fails the check, as the render refuses it.
+#[test]
+fn check_refuses_a_negative_note_length() {
+    for call in [".dur(-1)", ".clip(-1)", ".legato(-1)"] {
+        let out = run(&["check", "-e", &format!(r#"note("c4").s("sine"){call}"#)]);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{call}: {said}");
+        assert!(said.contains("invalid gain/duration"), "{call}: {said}");
+    }
 }
 
 /// A gain that is no number plays at 1 and says so, as on strudel.cc.
@@ -5914,6 +5929,57 @@ fn a_refused_samples_import_is_reported_where_it_is_written() {
     );
 }
 
+/// An inline map that the engine refuses fails the check, as a quoted one does.
+#[test]
+fn a_refused_inline_samples_map_fails_the_check() {
+    for (map, words) in [
+        (
+            "http://127.0.0.1:9/k.wav",
+            "is not an allowed sample source",
+        ),
+        ("not-a-url", "names no scheme"),
+        ("file:///k.wav", "only http and https are allowed"),
+    ] {
+        let source = format!("samples({{ k: '{map}' }})\ns('k')");
+        let check = run(&["check", "-e", &source, "--no-samples"]);
+        let said = String::from_utf8_lossy(&check.stdout);
+        assert!(!check.status.success(), "{map}: {said}");
+        assert!(said.contains(words), "{map}: {said}");
+    }
+}
+
+/// A command that reads or bounces a score opens no WebSocket, even with
+/// the address allowed.
+#[test]
+fn an_offline_command_opens_no_websocket() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = format!("ws://{}", listener.local_addr().expect("address"));
+    let score = format!(
+        "const s0 = websocket('{address}')\n$: note('c3').s('sine').lpf(s0.fmap(m => m.f ?? 600))"
+    );
+    let wav = scratch("offline-websocket.wav");
+    let wav = wav.to_str().expect("utf-8 path");
+    for command in [
+        &["check", "-e", &score][..],
+        &["query", "-e", &score][..],
+        &["export", "-e", &score, "-o", wav, "--cycles", "1"][..],
+    ] {
+        let mut arguments = command.to_vec();
+        arguments.extend(["--allow-websocket", &address]);
+        let out = run(&arguments);
+        assert!(
+            out.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    listener.set_nonblocking(true).expect("nonblocking");
+    assert!(
+        listener.accept().is_err(),
+        "an offline command connected to {address}"
+    );
+}
+
 // -- query: refusing a score that does not evaluate ---------------------
 
 /// `query` does not fall back to the mini parser when the JavaScript fails.
@@ -6533,6 +6599,13 @@ fn check_and_query_take_a_prebake() {
     let queried = ok_stdout(&["query", "--prebake", prebake, "-e", score, "--plain"]);
     assert!(queried.contains("3 events"), "{queried}");
     assert!(queried.contains("room:0.25"), "{queried}");
+    // The voicings a prebake picks are the ones a chord is checked in.
+    let voicings = scratch("prebake-voicings.js");
+    std::fs::write(&voicings, "setDefaultVoicings('lefthand')").expect("prebake");
+    let voicings = voicings.to_str().expect("utf-8 path");
+    let chord = r#"chord("CmM7").voicing().s("sine")"#;
+    let checked = ok_stdout(&["check", "--no-samples", "--prebake", voicings, "-e", chord]);
+    assert!(checked.contains("no issues found"), "{checked}");
     // A prebake that throws is one of the check's findings, in its JSON.
     let broken = scratch("prebake-throws.js");
     std::fs::write(&broken, "throw new Error('bad setup')").expect("prebake");
