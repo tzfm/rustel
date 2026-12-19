@@ -1314,6 +1314,9 @@ pub struct StudioEngine {
     input_attempts: u64,
     /// When the failed input can be opened again.
     input_retry_at: Instant,
+    /// The input that opens on its own thread, so a slow host open does
+    /// not stop the turn that renders the audio.
+    input_opening: Option<devices::InputOpening>,
     ui: StudioUiState,
     pending_diagnostics: PendingDiagnostics,
     pending_accepted_audio: Vec<UiAcceptedOnset>,
@@ -1911,6 +1914,7 @@ impl StudioEngine {
             input_announced: None,
             input_attempts: 0,
             input_retry_at: Instant::now(),
+            input_opening: None,
             ui: StudioUiState::new(ui_audio_interval),
             pending_diagnostics,
             pending_accepted_audio: Vec::new(),

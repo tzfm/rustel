@@ -250,11 +250,19 @@ impl StudioEngine {
         let mut own_input = None;
         let ring = if self.preferred_input.is_some() {
             self.ensure_input();
-            self.chosen_input_ring().ok_or_else(|| {
-                RuntimeError::Message(
-                    "the chosen audio input is not open - check it under Devices".into(),
-                )
-            })?
+            match self.chosen_input_ring() {
+                Some(ring) => ring,
+                None if self.input_is_opening() => {
+                    return Err(RuntimeError::Message(
+                        "the chosen audio input is still opening - try again in a moment".into(),
+                    ));
+                }
+                None => {
+                    return Err(RuntimeError::Message(
+                        "the chosen audio input is not open - check it under Devices".into(),
+                    ));
+                }
+            }
         } else {
             let no_input = |why: &dyn std::fmt::Display| {
                 RuntimeError::Message(format!("no audio input to record from: {why}"))
