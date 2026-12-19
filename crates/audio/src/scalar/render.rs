@@ -555,12 +555,12 @@ fn mix_orbits_to_output(
 const VOICE_ENTRY_LIMIT: f32 = 1.0e4;
 
 /// Bounds one voice sample where it enters an orbit, a send, a delay, a bus
-/// or an insert, so one broken voice cannot poison the others there. NaN
-/// becomes silence, and an infinite or huge value stops at
-/// [`VOICE_ENTRY_LIMIT`].
+/// or an insert, so one broken voice cannot poison the others there. A
+/// sample past the range of a float becomes silence, and a huge finite one
+/// stops at [`VOICE_ENTRY_LIMIT`].
 #[inline(always)]
 fn entering(sample: f32) -> f32 {
-    if sample.is_nan() {
+    if !sample.is_finite() {
         0.0
     } else {
         sample.clamp(-VOICE_ENTRY_LIMIT, VOICE_ENTRY_LIMIT)
