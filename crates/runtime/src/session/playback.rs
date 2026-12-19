@@ -188,6 +188,12 @@ impl Session {
                     return;
                 }
                 if event.target_time <= start_secs + duration_secs + f64::EPSILON {
+                    // The onset at the closing instant is kept for the next
+                    // window, but it does not sound in this one, so it runs
+                    // no hook and prints no log line here.
+                    let rate = self.config.sample_rate;
+                    let sounds_here = crate::render::onset_frame_at(event.target_time, rate)
+                        < crate::render::onset_frame_at(start_secs + duration_secs, rate);
                     let event_cps = event.cps.unwrap_or(self.config.cps);
                     let suppress_local_audio = event
                         .schedule_hooks
@@ -195,6 +201,7 @@ impl Session {
                         .is_some_and(|hooks| hooks.iter().any(|h| h.dominant));
                     if let (Some(hooks), Some(hap)) =
                         (event.schedule_hooks.as_deref(), event.hook_hap.as_deref())
+                        && sounds_here
                         && *offline_hooks_invoked < MAX_OFFLINE_SCHEDULE_HOOKS_PER_PLAY
                     {
                         let budget_left =
@@ -241,6 +248,7 @@ impl Session {
                     // does not print twice. With direct logging off they are
                     // queued once the window is collected.
                     if let Some(line) = event.log_line.as_deref()
+                        && sounds_here
                         && direct_diagnostic_logging
                     {
                         eprintln!("{}", serde_json::json!({ "log": { "message": line } }));
@@ -382,7 +390,13 @@ impl Session {
                     serde_json::json!({ "log": { "message": line } }),
                 );
             }
-            for line in onsets.iter().filter_map(|onset| onset.log_line.as_deref()) {
+            let rate = self.config.sample_rate;
+            let end_frame = crate::render::onset_frame_at(start_secs + duration_secs, rate);
+            for line in onsets
+                .iter()
+                .filter(|onset| crate::render::onset_frame_at(onset.target_time, rate) < end_frame)
+                .filter_map(|onset| onset.log_line.as_deref())
+            {
                 self.report_diagnostic(
                     "log",
                     line,
