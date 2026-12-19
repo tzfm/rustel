@@ -4207,6 +4207,30 @@ fn an_impossibly_slow_replay_is_refused_not_panicked_in_delivery() {
     }
 }
 
+/// An export runs a hook and prints a log line only for the notes it holds,
+/// not for the next cycle's downbeat at its end.
+#[test]
+fn an_export_logs_only_the_notes_it_holds() {
+    let json = scratch("export-boundary-hooks.json");
+    let out = run(&[
+        "export",
+        "-e",
+        r#"setcpm(60)
+$: note("c4 e4 g4 b4").log().onTriggerTime(h => console.log('hook'))"#,
+        "-o",
+        json.to_str().expect("utf-8 path"),
+        "--format",
+        "onset-json",
+        "--cycles",
+        "1",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.matches("[hap] ").count(), 4, "{stderr}");
+    assert_eq!(stderr.matches("\"hook\"").count(), 4, "{stderr}");
+    let _ = std::fs::remove_file(json);
+}
+
 #[test]
 fn a_closed_output_pipe_ends_the_output_quietly() {
     let args = ["trace", "-e", r#"s("bd*16")"#, "--duration", "60"];
