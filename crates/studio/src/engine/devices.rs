@@ -1,5 +1,23 @@
 use super::*;
 
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+
+/// An audio input that opens on its own thread. One opens at a time, so two
+/// streams never write the same ring.
+pub(super) struct InputOpening {
+    wanted: String,
+    target: InputTarget,
+    result: Receiver<Result<rustel_audio::AudioInput, DevicePlaybackError>>,
+}
+
+/// What an opening input goes to: the output device with this stream id,
+/// or the monitor that meters it while no output plays.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InputTarget {
+    Device(u64),
+    Monitor,
+}
+
 impl StudioEngine {
     /// Pad notices. Polling is a log note, so it does not toast.
     /// `watch_pads: false` leaves the process-global queue alone.
@@ -234,7 +252,7 @@ impl StudioEngine {
                     monitor.is_some_and(rustel_audio::AudioInput::failed),
                 ),
             },
-            Self::open_selected_input,
+            Self::poll_selected_input,
         );
     }
 
@@ -245,9 +263,10 @@ impl StudioEngine {
             Option<&LiveScalarDevice>,
             Option<&rustel_audio::AudioInput>,
         ) -> (bool, bool),
-        open_input: impl FnOnce(&mut Self, &str) -> Result<(String, usize), DevicePlaybackError>,
+        open_input: impl FnOnce(&mut Self, &str) -> Option<Result<(String, usize), DevicePlaybackError>>,
     ) {
         self.sync_input_channels();
+        self.drop_stale_input_opening();
         let Some(wanted) = self.preferred_input.clone() else {
             return;
         };
@@ -280,7 +299,10 @@ impl StudioEngine {
         if refused_before && now < self.input_retry_at {
             return;
         }
-        match open_input(self, &wanted) {
+        let Some(opened) = open_input(self, &wanted) else {
+            return;
+        };
+        match opened {
             Ok((name, channels)) => {
                 // A later healthy observation clears the failure episode.
                 if self.announce_input(&wanted) {
@@ -316,30 +338,108 @@ impl StudioEngine {
         self.input_announced = None;
     }
 
-    fn open_selected_input(
-        &mut self,
-        wanted: &str,
-    ) -> Result<(String, usize), DevicePlaybackError> {
-        let input_device = self.live.as_mut().map(|live| &mut live.device).or(self
+    /// The device the chosen input goes to: the live output, or the piano's
+    /// while it plays a score's tail. `None` opens a monitor of its own.
+    fn input_device_mut(&mut self) -> Option<&mut LiveScalarDevice> {
+        self.live.as_mut().map(|live| &mut live.device).or(self
             .piano_output
             .as_mut()
-            .filter(|_| self.piano_has_score_tail));
-        match input_device {
-            Some(device) => device
-                .open_input(Some(wanted))
-                .map(|name| (name, device.input_channels())),
-            None => rustel_audio::AudioInput::open(
-                Some(wanted),
-                std::sync::Arc::new(rustel_audio::input::InputRing::new()),
-                None,
-            )
-            .map(|input| {
+            .filter(|_| self.piano_has_score_tail))
+    }
+
+    fn input_target_now(&mut self) -> InputTarget {
+        self.input_device_mut()
+            .map_or(InputTarget::Monitor, |device| {
+                InputTarget::Device(device.stream_id())
+            })
+    }
+
+    /// Open the chosen input off the turn: start it, or take its result.
+    /// `None` while it is opening.
+    fn poll_selected_input(
+        &mut self,
+        wanted: &str,
+    ) -> Option<Result<(String, usize), DevicePlaybackError>> {
+        let Some(opening) = &self.input_opening else {
+            self.start_input_opening(wanted);
+            return None;
+        };
+        let result = match opening.result.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            Ok(result) => result,
+            Err(TryRecvError::Disconnected) => Err(DevicePlaybackError::Unavailable(
+                "the audio input stopped opening".into(),
+            )),
+        };
+        let opening = self.input_opening.take()?;
+        // The output changed while the input opened, or the choice did:
+        // let this one go and open again for what is wanted now.
+        if opening.wanted != wanted || opening.target != self.input_target_now() {
+            drop(result);
+            self.start_input_opening(wanted);
+            return None;
+        }
+        let input = match result {
+            Ok(input) => input,
+            Err(error) => return Some(Err(error)),
+        };
+        Some(Ok(match self.input_device_mut() {
+            Some(device) => {
+                let name = device.adopt_input(input);
+                (name, device.input_channels())
+            }
+            None => {
                 input.set_gain(self.input_gain);
                 let facts = (input.name().to_owned(), input.channels());
                 self.input_monitor = Some(input);
                 facts
-            }),
+            }
+        }))
+    }
+
+    fn start_input_opening(&mut self, wanted: &str) {
+        let target = self.input_target_now();
+        let (ring, rate) = match self.input_device_mut() {
+            Some(device) => {
+                let (ring, rate) = device.input_target();
+                (ring, Some(rate))
+            }
+            None => (Arc::new(rustel_audio::input::InputRing::new()), None),
+        };
+        let (sender, result) = sync_channel(1);
+        let selector = wanted.to_owned();
+        // A thread that does not start drops the sender: the next turn
+        // reads that as a failed open.
+        let _ = std::thread::Builder::new()
+            .name("rustel-input-open".into())
+            .spawn(move || {
+                let _ = sender.send(rustel_audio::AudioInput::open(Some(&selector), ring, rate));
+            });
+        self.input_opening = Some(InputOpening {
+            wanted: wanted.to_owned(),
+            target,
+            result,
+        });
+    }
+
+    /// An input that finished opening for a choice no longer wanted closes
+    /// here. One still opening keeps going: a new one waits for it, so two
+    /// streams never write one ring.
+    fn drop_stale_input_opening(&mut self) {
+        let Some(opening) = &self.input_opening else {
+            return;
+        };
+        if self.preferred_input.as_deref() == Some(opening.wanted.as_str()) {
+            return;
         }
+        if !matches!(opening.result.try_recv(), Err(TryRecvError::Empty)) {
+            self.input_opening = None;
+        }
+    }
+
+    /// The chosen input is opening and its ring is not ready yet.
+    pub(super) fn input_is_opening(&self) -> bool {
+        self.input_opening.is_some()
     }
 }
 
@@ -404,7 +504,7 @@ mod tests {
                     },
                     |_, wanted| {
                         opens.push(wanted.to_owned());
-                        result.map(|()| (wanted.to_owned(), 2))
+                        Some(result.map(|()| (wanted.to_owned(), 2)))
                     },
                 );
             }
@@ -416,6 +516,32 @@ mod tests {
                     Err(DevicePlaybackError::Unavailable("input busy".into())),
                 );
             }
+        }
+
+        /// The input opens on its own thread: the turn that asks for it
+        /// returns at once, and a later turn hears how the open went.
+        #[test]
+        fn an_input_opens_off_the_turn() {
+            let mut engine = StudioEngine::new(StudioConfig::default()).expect("studio");
+            engine.set_input_device(Some("no input has this name"));
+            engine.pending_diagnostics.clear();
+            engine.ensure_input();
+            assert!(engine.input_is_opening());
+            assert!(engine.pending_diagnostics.is_empty());
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while engine.input_is_opening() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the input never finished opening"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+                engine.ensure_input();
+            }
+            assert!(
+                engine.pending_diagnostics[0]
+                    .message
+                    .contains("will keep trying")
+            );
         }
 
         #[test]
