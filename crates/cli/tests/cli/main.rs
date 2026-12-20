@@ -3441,6 +3441,34 @@ fn musician_prebake_failures_are_structured_and_no_file_is_auto_discovered() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+/// Each log call prints, also when its line is the same as the one before.
+#[cfg(feature = "device-audio")]
+#[test]
+fn play_prints_a_repeated_log_line_each_time() {
+    let score = scratch("play-repeated-log.strudel");
+    std::fs::write(
+        &score,
+        "console.log('repeat-marker')\nconsole.log('repeat-marker')\n$: note('c4').gain(0.1)",
+    )
+    .expect("write score");
+    let out = run(&[
+        "play",
+        score.to_str().expect("UTF-8 score"),
+        "--output",
+        "silent",
+        "--duration",
+        "0.5",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(printed.matches("repeat-marker").count(), 2, "{printed}");
+    let _ = std::fs::remove_file(score);
+}
+
 #[test]
 fn musician_prebake_cpu_deadline_is_a_typed_resource_refusal() {
     let prebake = scratch("musician-prebake-runaway.js");
@@ -4224,6 +4252,86 @@ fn an_impossibly_slow_replay_is_refused_not_panicked_in_delivery() {
     for path in [tape, corrupt, bounce] {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// A bounce writes the audio only: a score at `--out` stays as it was.
+#[test]
+fn a_replay_export_leaves_the_out_score_alone() {
+    let tape = installed_tape(
+        "replay-export-out.rustel-session",
+        &[(1.0, r#"note("c4").gain(0.2)"#)],
+    );
+    let score = scratch("replay-export-out.strudel");
+    std::fs::write(&score, "// my song\n").expect("write score");
+    let bounce = scratch("replay-export-out.wav");
+    ok_output(&[
+        "replay",
+        tape.to_str().expect("UTF-8 tape"),
+        "--export",
+        bounce.to_str().expect("UTF-8 bounce"),
+        "--duration",
+        "0.5",
+        "--out",
+        score.to_str().expect("UTF-8 score"),
+    ]);
+    assert_eq!(
+        std::fs::read_to_string(&score).expect("read score"),
+        "// my song\n"
+    );
+    for path in [tape, score, bounce] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Two `.log()` calls in one chain each print their line, first call first.
+#[test]
+fn chained_logs_each_print_their_line() {
+    let wav = scratch("chained-logs.wav");
+    let out = run(&[
+        "export",
+        "-e",
+        "note('c3').s('sine').log(h => 'F').log()",
+        "-o",
+        wav.to_str().expect("utf-8 path"),
+        "--cycles",
+        "1",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let logged: Vec<String> = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| line["log"]["message"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(logged.first().map(String::as_str), Some("F"), "{logged:?}");
+    assert!(
+        logged.get(1).is_some_and(|line| line.starts_with("[hap] ")),
+        "{logged:?}"
+    );
+    let _ = std::fs::remove_file(wav);
+}
+
+/// An export runs a hook and prints a log line only for the notes it holds,
+/// not for the next cycle's downbeat at its end.
+#[test]
+fn an_export_logs_only_the_notes_it_holds() {
+    let json = scratch("export-boundary-hooks.json");
+    let out = run(&[
+        "export",
+        "-e",
+        r#"setcpm(60)
+$: note("c4 e4 g4 b4").log().onTriggerTime(h => console.log('hook'))"#,
+        "-o",
+        json.to_str().expect("utf-8 path"),
+        "--format",
+        "onset-json",
+        "--cycles",
+        "1",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.matches("[hap] ").count(), 4, "{stderr}");
+    assert_eq!(stderr.matches("\"hook\"").count(), 4, "{stderr}");
+    let _ = std::fs::remove_file(json);
 }
 
 #[test]

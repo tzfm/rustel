@@ -1097,7 +1097,8 @@ fn filter_envelope(
             (
                 attack.unwrap_or(0.0).max(0.001),
                 decay.unwrap_or(0.0).max(0.001),
-                resolved_sustain.min(1.0),
+                // A level under 0 would sweep the cutoff past 0 Hz.
+                resolved_sustain.clamp(0.0, 1.0),
                 release.unwrap_or(0.0).max(0.01),
             )
         };
@@ -1194,5 +1195,31 @@ mod compressor_range_tests {
         assert_eq!(plain.threshold_db, -20.0);
         assert_eq!(plain.ratio, 10.0);
         assert_eq!(plain.knee_db, 10.0);
+    }
+}
+
+#[cfg(test)]
+mod filter_envelope_tests {
+    /// A negative sustain would sweep the cutoff below 0 Hz, which leaves
+    /// the highpass on a full-scale DC rail.
+    #[test]
+    fn filter_envelope_sustain_stays_between_0_and_1() {
+        let sustain = |value: f64| {
+            let controls = serde_json::json!({ "hpf": 500.0, "hpsustain": value });
+            let filter = super::static_filter(controls.as_object().expect("object"), "hpf", "hpq")
+                .expect("filter");
+            super::filter_envelope(
+                controls.as_object().expect("object"),
+                filter,
+                ["hpattack", "hpdecay", "hpsustain", "hprelease"],
+                "hpenv",
+            )
+            .expect("resolves")
+            .expect("present")
+            .sustain
+        };
+        assert_eq!(sustain(-1.0), 0.0);
+        assert_eq!(sustain(0.5), 0.5);
+        assert_eq!(sustain(2.0), 1.0);
     }
 }
