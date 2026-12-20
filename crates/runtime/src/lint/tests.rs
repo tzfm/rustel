@@ -1434,6 +1434,20 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
     let diagnostics = checked("s(\"bd\").bank(\"tr9099\")");
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].message, "unknown bank \"tr9099\"");
+    // An alias adds its own names and makes no other bank known.
+    let aliased = "aliasBank('RolandTR909', ['909x', \"909y\"])\n";
+    for bank in ["909x", "909y"] {
+        let score = format!("{aliased}$: s(\"bd\").bank(\"{bank}\")");
+        assert!(checked(&score).is_empty(), "{score}");
+    }
+    let diagnostics = checked(&format!("{aliased}$: s(\"bd\").bank(\"nosuch\")"));
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown bank \"nosuch\"");
+    // Names a call gives only when it runs are not judged.
+    let unread =
+        "const banks = { RolandTR909: 'nosuch' }\naliasBank(banks)\n$: s(\"bd\").bank(\"nosuch\")";
+    let diagnostics = checked(unread);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     // A bank's key ending with the word does not make the bare word a
     // sound: the voice resolves `cymbal` exactly, refuses it at the
     // first hit, and the eval now says so instead of vouching.
@@ -1700,6 +1714,8 @@ fn a_sample_number_past_the_last_one_is_a_hint_naming_what_plays() {
         "{}",
         diagnostics[0].message
     );
+    // `bus:drums` reads a named bus, as `s("bus").n("drums")` does.
+    assert!(checked("$: s(\"bus:drums\")").is_empty());
     // A machine-prefixed bank name is one bank: the underscore is part
     // of the name, not a bank separator.
     assert_eq!(

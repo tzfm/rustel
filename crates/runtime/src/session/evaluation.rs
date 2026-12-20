@@ -2089,14 +2089,21 @@ impl Session {
 
     /// The probe's verdict on its cycle. A lane whose throw a stack contained
     /// fails the probe as a query-wide throw does; only playback keeps the
-    /// other lanes going.
+    /// other lanes going. A callback that failed open, such as a filter, keeps
+    /// its notes and passes, but one that left the cycle silent fails it.
     fn probe_outcome(
         queried: Result<QueryArcOutcome, rustel_core::QueryLimit>,
     ) -> Result<QueryArcOutcome, rustel_core::QueryLimit> {
         let contained = rustel_core::take_query_contained_throw();
-        match (queried, contained) {
-            (Ok(QueryArcOutcome::Haps(_)), Some(message)) => Ok(QueryArcOutcome::Thrown(message)),
-            (queried, _) => queried,
+        let failed = rustel_core::take_query_callback_failure();
+        match (queried, contained, failed) {
+            (Ok(QueryArcOutcome::Haps(_)), Some(message), _) => {
+                Ok(QueryArcOutcome::Thrown(message))
+            }
+            (Ok(QueryArcOutcome::Haps(haps)), None, Some(message)) if haps.is_empty() => {
+                Ok(QueryArcOutcome::Thrown(message))
+            }
+            (queried, _, _) => queried,
         }
     }
 

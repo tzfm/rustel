@@ -1073,7 +1073,7 @@ fn without_interpolations(text: &str) -> String {
 
 /// The value of a quoted JavaScript string from its text between the
 /// quotes, or `None` for an escape the engine would refuse.
-fn js_string_value(raw: &str) -> Option<String> {
+pub(crate) fn js_string_value(raw: &str) -> Option<String> {
     if !raw.contains('\\') {
         return Some(raw.to_owned());
     }
