@@ -65,8 +65,12 @@ The host loads the script. The realm does not:
   `strudelMirror.repl.evaluate(code)` queues `code`, which then runs as setup
   code too.
 - `import(url)` then resolves to an empty module. The resolver knows only the
-  URLs the host ran. A URL built at run time, a relative path, a `file:` URL,
-  and an import inside the script stay refused.
+  URLs the host ran. A URL built at run time, a `file:` URL, and an import
+  inside the script stay refused.
+
+`await import('./helpers.mjs')` loads a script from this machine. It needs
+`--allow-local-scripts DIR`. The path is relative to that folder and cannot
+leave it. The orchestra and sample folders do not grant script imports.
 
 A grant covers each script on the origin. On a host with many authors, the
 grant trusts all of them. A script changes when its author edits the file:

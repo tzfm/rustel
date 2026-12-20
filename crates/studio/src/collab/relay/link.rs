@@ -30,10 +30,11 @@ const LAST_RETRY: Duration = Duration::from_millis(2500);
 /// A socket that has said nothing for this long is gone. A relay server
 /// pings every 30 s.
 const SILENT_LIMIT: Duration = Duration::from_secs(45);
-/// The largest message a server may send, in bytes. A whole document of a
-/// score fits many times over, and a server that sends more is cut off
-/// before the bytes reach the decoder.
-const MAX_MESSAGE: usize = 1024 * 1024;
+/// The largest message a server may send, in bytes: one byte past the
+/// largest frame the room takes. The room then refuses a larger frame with
+/// its own message. A smaller cap here drops the socket on a frame the room
+/// accepts, and the link connects again without end.
+const MAX_MESSAGE: usize = super::room::MAX_ROOM_FRAME_BYTES + 1;
 
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 

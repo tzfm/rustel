@@ -681,36 +681,11 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// Format current local wall-clock time as `HH:MM` for the activity feed,
-/// falling back to UTC if local time is unavailable.
+/// The local wall-clock time as `HH:MM`, for the activity feed.
 pub fn current_hhmm() -> String {
-    #[cfg(unix)]
-    {
-        if let Some((hour, minute)) = local_hhmm_unix() {
-            return format!("{hour:02}:{minute:02}");
-        }
-    }
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0);
-    let minutes_today = (seconds / 60) % (24 * 60);
-    format!("{:02}:{:02}", minutes_today / 60, minutes_today % 60)
-}
-
-#[cfg(unix)]
-fn local_hhmm_unix() -> Option<(i32, i32)> {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    let t = libc::time_t::try_from(secs).ok()?;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let ptr = unsafe { libc::localtime_r(&t, &mut tm) };
-    if ptr.is_null() {
-        return None;
-    }
-    Some((tm.tm_hour, tm.tm_min))
+    let (hour, minute) =
+        rustel_runtime::session_log::local_hour_minute(rustel_runtime::session_log::unix_now());
+    format!("{hour:02}:{minute:02}")
 }
 
 #[cfg(test)]

@@ -343,12 +343,6 @@ pub struct StudioPrefs {
     /// The name last confirmed for a shared room, offered the next time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collab_name: Option<String>,
-    /// Legacy single-platform choice kept for reading older `studio.json` files.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collab_platform: Option<String>,
-    /// Legacy single-server choice kept for reading older `studio.json` files.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collab_server: Option<String>,
     /// Configured collaboration servers (0 to many). `None` means not yet
     /// customised and resolves to [`default_collab_server`];
     /// `Some(vec![])` means the user explicitly removed every server.
@@ -881,27 +875,14 @@ impl StudioPrefs {
         self.editor_opacity = None;
     }
 
-    /// Built-in default collaboration server list: [`default_collab_server`].
-    pub fn default_collab_servers() -> Vec<CollabServerPref> {
-        vec![default_collab_server()]
-    }
-
     /// Configured collaboration servers: the saved list when customised
-    /// (including an explicitly emptied 0-entry list), else a legacy
-    /// single-server migration, else [`default_collab_server`].
+    /// (including an explicitly emptied 0-entry list), else
+    /// [`default_collab_server`].
     pub fn collab_servers(&self) -> Vec<CollabServerPref> {
-        if let Some(servers) = &self.collab_servers {
-            return servers.clone();
+        match &self.collab_servers {
+            Some(servers) => servers.clone(),
+            None => vec![default_collab_server()],
         }
-        if self.collab_platform.is_some() || self.collab_server.is_some() {
-            let platform = super::collab::platform(self.collab_platform.as_deref().unwrap_or(""));
-            return vec![CollabServerPref {
-                platform: platform.id().to_owned(),
-                server: self.legacy_collab_server().to_owned(),
-                ..default_collab_server()
-            }];
-        }
-        Self::default_collab_servers()
     }
 
     /// When exactly one collaboration server is configured, borrow its display
@@ -914,15 +895,6 @@ impl StudioPrefs {
             };
         }
         Some(DEFAULT_COLLAB_SERVER_NAME)
-    }
-
-    /// The server of the legacy single-server choice, else the default's.
-    fn legacy_collab_server(&self) -> &str {
-        self.collab_server
-            .as_deref()
-            .map(str::trim)
-            .filter(|server| !server.is_empty())
-            .unwrap_or(DEFAULT_COLLAB_SERVER_URL)
     }
 
     /// Whether another server entry already uses `name` (case-insensitive).
@@ -958,8 +930,6 @@ impl StudioPrefs {
         if self.collab_servers.is_none() {
             let current = self.collab_servers();
             self.collab_servers = Some(current);
-            self.collab_platform = None;
-            self.collab_server = None;
         }
         self.collab_servers
             .as_mut()
@@ -1012,8 +982,6 @@ impl StudioPrefs {
     /// Restore the built-in default collaboration servers.
     pub fn reset_collab_servers(&mut self) {
         self.collab_servers = None;
-        self.collab_platform = None;
-        self.collab_server = None;
     }
 
     /// Replace the imported sources, keeping their order.

@@ -39,13 +39,13 @@ pub(super) fn import_midi(
             output.display()
         )));
     }
+    let imported = import_smf_file(&input, &ImportOptions::default()).map_err(import_error)?;
     if let Some(parent) = output
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         std::fs::create_dir_all(parent).map_err(RuntimeError::Io)?;
     }
-    let imported = import_smf_file(&input, &ImportOptions::default()).map_err(import_error)?;
     rustel_runtime::replace_file_bytes(&output, ".midi-import-", imported.source.as_bytes())
         .map_err(RuntimeError::Io)?;
 

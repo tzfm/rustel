@@ -738,7 +738,7 @@ const MAX_AWARENESS_BYTES: usize = 256 * 1024;
 const MAX_ROOM_DOC_BYTES: usize = crate::editor::DEFAULT_MAX_DOCUMENT_BYTES;
 
 /// Maximum incoming sync frame size (leaves headroom for Yjs framing metadata).
-const MAX_ROOM_FRAME_BYTES: usize = MAX_ROOM_DOC_BYTES * 2;
+pub(super) const MAX_ROOM_FRAME_BYTES: usize = MAX_ROOM_DOC_BYTES * 2;
 
 /// The most cells a name from the room takes on screen.
 const NAME_CELLS: usize = 32;

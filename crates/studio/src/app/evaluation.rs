@@ -808,14 +808,35 @@ impl App {
         source: Arc<str>,
         installed_origin: rustel_runtime::ScoreOrigin,
     ) {
+        let origin = self.reused_origin(scene, installed_origin);
+        self.queue_score(scene, revision, source, false, origin);
+    }
+
+    /// [`Self::queue_installed_score`] for a source that carries an edit
+    /// of the player: the tape records it.
+    pub(super) fn queue_installed_edit(
+        &mut self,
+        scene: SceneId,
+        revision: Revision,
+        source: Arc<str>,
+        installed_origin: rustel_runtime::ScoreOrigin,
+    ) {
+        let origin = self.reused_origin(scene, installed_origin);
+        self.queue_score(scene, revision, source, true, origin);
+    }
+
+    fn reused_origin(
+        &self,
+        scene: SceneId,
+        installed_origin: rustel_runtime::ScoreOrigin,
+    ) -> rustel_runtime::ScoreOrigin {
         use rustel_runtime::ScoreOrigin;
 
-        let origin = if self.origin_for(scene) == ScoreOrigin::Shared {
+        if self.origin_for(scene) == ScoreOrigin::Shared {
             ScoreOrigin::Shared
         } else {
             installed_origin
-        };
-        self.queue_score(scene, revision, source, false, origin);
+        }
     }
 
     fn queue_score(

@@ -28,6 +28,7 @@ const IMPORT_CACHE_DIR: &str = "imports";
 pub struct ScoreImportAccess {
     origins: Vec<String>,
     local_root: Option<Arc<crate::sample_server::ServedRoot>>,
+    script_root: Option<Arc<crate::sample_server::ServedRoot>>,
     csound: bool,
 }
 
@@ -42,7 +43,7 @@ pub(crate) enum ImportRefusal {
 }
 
 /// An approved script import source: either a remote URL on a trusted origin
-/// or a confined relative path (`./...`) inside `ScoreImportAccess::local_root`.
+/// or a confined relative path (`./...`) inside `ScoreImportAccess::script_root`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ApprovedImport {
     Remote(Url),
@@ -89,8 +90,20 @@ impl ScoreImportAccess {
 
     /// Trust local orchestra files beneath this directory. Symlinks cannot
     /// leave the directory, and sample access grants do not imply this grant.
+    /// It grants data files only: a script import needs
+    /// [`Self::permit_script_root`].
     pub fn permit_local_root(&mut self, root: impl AsRef<std::path::Path>) -> Result<(), String> {
         self.local_root = Some(Arc::new(crate::sample_server::ServedRoot::open(
+            root.as_ref(),
+        )?));
+        Ok(())
+    }
+
+    /// Trust the scripts beneath this directory for `import('./...')`. A
+    /// script runs as setup code, so this grant is separate from the
+    /// orchestra folder.
+    pub fn permit_script_root(&mut self, root: impl AsRef<std::path::Path>) -> Result<(), String> {
+        self.script_root = Some(Arc::new(crate::sample_server::ServedRoot::open(
             root.as_ref(),
         )?));
         Ok(())
@@ -196,9 +209,9 @@ impl ScoreImportAccess {
 
     pub(crate) fn approve_import(&self, specifier: &str) -> Result<ApprovedImport, ImportRefusal> {
         if specifier.starts_with("./") {
-            if self.local_root.is_none() {
+            if self.script_root.is_none() {
                 return Err(ImportRefusal::Invalid(
-                    "relative script import is disabled without a trusted local directory"
+                    "relative script import needs a trusted folder. Grant one with --allow-local-scripts DIR"
                         .to_owned(),
                 ));
             }
@@ -221,7 +234,7 @@ impl ScoreImportAccess {
         use std::io::Read;
 
         let root = self
-            .local_root
+            .script_root
             .as_ref()
             .ok_or("local script import access is not enabled")?;
         let rel = specifier

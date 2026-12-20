@@ -3,6 +3,15 @@
 use super::sources::adsr_values;
 use super::*;
 
+/// The largest level a send or the dry path takes. The engine bounds a voice
+/// sample where it enters an orbit. A larger level makes a product that
+/// leaves the float range, and that silences each voice of the orbit.
+const SEND_LEVEL_LIMIT: f32 = 1.0e4;
+
+fn send_level(level: f64, name: &str) -> Result<f32, String> {
+    Ok(checked_f32(level, name)?.clamp(-SEND_LEVEL_LIMIT, SEND_LEVEL_LIMIT))
+}
+
 /// Per-orbit delay send: active
 /// iff `delay > 0 && delaytime > 0 && delayfeedback > 0`, with delaytime
 /// defaulting to `delaysync / cps` (delaysync 3/16, feedback 0.5).
@@ -43,7 +52,7 @@ pub(super) fn delay_controls(
         return Ok(None);
     }
     Ok(Some(rustel_audio::DelayControls {
-        wet: checked_f32(wet, "delay")?,
+        wet: send_level(wet, "delay")?,
         time_secs: checked_f32(time.min(1.0), "delaytime")?,
         feedback: checked_f32(feedback.clamp(0.0, 0.98), "delayfeedback")?,
     }))
@@ -106,7 +115,7 @@ pub(super) fn reverb_controls(
     }
     Ok(Some(rustel_audio::ReverbControls {
         ir,
-        wet: checked_f32(room, "room")?,
+        wet: send_level(room, "room")?,
         size_secs: checked_f32(size, "roomsize")?,
         fade_secs: checked_f32(
             optional_f64(object.get("roomfade"), "roomfade")?.unwrap_or(0.1),
@@ -893,7 +902,7 @@ fn fx_stage_controls(
         delay: delay_controls(object, cps)?,
         room: reverb_controls(object, samples)?,
         dry: optional_f64(object.get("dry"), "dry")?
-            .map(|d| checked_f32(d, "dry"))
+            .map(|d| send_level(d, "dry"))
             .transpose()?
             .unwrap_or(1.0),
         coarse: optional_f64(object.get("coarse"), "coarse")?

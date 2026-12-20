@@ -201,6 +201,7 @@ mod replay_plan_tests {
             keeps: SessionMode::Debug.keeps().into(),
             recorded: None,
             baseline_cps: None,
+            language: rustel_runtime::Language::Strudel,
             saves,
             logs: 0,
             controls: Vec::new(),

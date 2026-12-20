@@ -499,7 +499,15 @@ impl App {
         }
         let result = self.route_terminal_event(terminal_event, true);
         if let Some(asked) = self.leave_answer.take() {
-            self.call_off_leave(asked);
+            // A press that opens a menu or types a Vim command has not
+            // answered yet: `:wq` and the Scene menu confirm with their
+            // last press.
+            let answering = self.menu.is_some() || self.editor().vim_has_pending_command();
+            if answering && self.leave_armed.is_none() && self.scenes.get(asked).is_some() {
+                self.leave_armed = Some(asked);
+            } else {
+                self.call_off_leave(asked);
+            }
         }
         if let Some(status) = quit_status {
             self.call_off_quit(&status);

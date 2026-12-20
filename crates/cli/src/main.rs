@@ -1111,8 +1111,15 @@ fn run_command(
                 None
             };
             let length = match (cycles, duration.as_deref()) {
+                // A count of cycles is not a time: the render checks the
+                // played length against the cap once it knows the tempo.
+                (Some(cycles), _) if cycles.is_finite() && cycles >= 0.0 => {
+                    RenderLength::Cycles(cycles)
+                }
                 (Some(cycles), _) => {
-                    RenderLength::Cycles(parse_positive_seconds("cycles", cycles)?)
+                    return Err(RuntimeError::Message(format!(
+                        "--cycles must be a finite number, zero or more, got {cycles}"
+                    )));
                 }
                 (None, Some(text)) => parse_render_length(text)?,
                 (None, None) => RenderLength::Cycles(DEFAULT_RENDER_CYCLES),
@@ -1221,8 +1228,8 @@ fn run_command(
                     // A bounce of cycles says the count asked: a tempo lane
                     // can make a cycle last more or less than the session
                     // tempo says. A silence stop can end it early.
-                    let cycles = match length {
-                        RenderLength::Cycles(cycles) if !until_silence => cycles,
+                    let cycles = match whole_cycles {
+                        Some(cycles) if !until_silence => cycles,
                         _ => seconds * score_cps,
                     };
                     let format_text = match format {
@@ -1697,7 +1704,8 @@ mod dsp_selection_tests {
             .join("../runtime/tests/e2e/scores/corpus/regressions/supersaw-plain.strudel");
         let tape = directory.path().join("set.jsonl");
         let mut recorder =
-            SessionRecorder::create(tape.clone(), SessionMode::Normal, None).expect("test tape");
+            SessionRecorder::create(tape.clone(), SessionMode::Normal, None, Language::Strudel)
+                .expect("test tape");
         recorder.record_save(
             0.0,
             SaveStatus::Installed,
