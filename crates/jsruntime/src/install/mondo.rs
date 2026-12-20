@@ -691,7 +691,9 @@ fn mondo_plugin<'js>(
 }
 
 /// Whether `value` is a pattern whose first note is a set of controls, as
-/// `s bd` makes, rather than a number or a text.
+/// `s bd` makes, rather than a number or a text. A pattern with no note in
+/// its first cycle, as `s <~ bd>`, counts as one: a value does not start
+/// with a rest.
 pub(super) fn holds_controls(value: &rquickjs::Value<'_>) -> rquickjs::Result<bool> {
     if unwrap_pattern(value).is_none() {
         return Ok(false);
@@ -706,6 +708,9 @@ pub(super) fn holds_controls(value: &rquickjs::Value<'_>) -> rquickjs::Result<bo
         return Ok(false);
     };
     let haps: rquickjs::Array = first_cycle.call((This(pattern.clone()), true))?;
+    if haps.is_empty() {
+        return Ok(true);
+    }
     let first: rquickjs::Value = haps.get(0)?;
     let Some(hap) = first.as_object() else {
         return Ok(false);

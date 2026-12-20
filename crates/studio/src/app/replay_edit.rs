@@ -440,8 +440,13 @@ mod tests {
         fn replay_app(directory: &std::path::Path) -> (App, SceneId) {
             let mut app = crate::app::tests::support::app_over(directory);
             let path = directory.join("blocks.rustel-session");
-            let mut recorder =
-                SessionRecorder::create(path.clone(), SessionMode::Normal, None).unwrap();
+            let mut recorder = SessionRecorder::create(
+                path.clone(),
+                SessionMode::Normal,
+                None,
+                rustel_runtime::Language::Strudel,
+            )
+            .unwrap();
             for (at, source) in [(0.0, "s(\"bd\")"), (2.0, "s(\"sd\")"), (5.0, "s(\"hh\")")] {
                 recorder.record_save(at, SaveStatus::Installed, source, None);
             }
@@ -625,8 +630,15 @@ mod tests {
             assert!(refusal.contains("debug"), "{refusal}");
             app.replays.get_mut(&id).unwrap().keeps = "installed-saves".into();
             let live = directory.path().join("live.rustel-session");
-            app.recorder =
-                Some(SessionRecorder::create(live.clone(), SessionMode::Normal, None).unwrap());
+            app.recorder = Some(
+                SessionRecorder::create(
+                    live.clone(),
+                    SessionMode::Normal,
+                    None,
+                    rustel_runtime::Language::Strudel,
+                )
+                .unwrap(),
+            );
             app.replays.get_mut(&id).unwrap().path = live;
             press(&mut app, KeyCode::Char('t'));
             assert!(app.replay_edit.is_none());

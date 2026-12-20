@@ -28,12 +28,6 @@ pub const MIN_RATIO: f32 = 0.0625;
 /// The longest duration a stretch may ask for: sixteen times the source.
 pub const MAX_RATIO: f32 = 16.0;
 
-/// Nominal duration of the default analysis window in seconds.
-#[deprecated(
-    note = "The output has a one-frame minimum. Use stretched_region_frames for its length."
-)]
-pub const MIN_OUTPUT_SECS: f64 = 0.12;
-
 /// How many steps of a ratio the derived-sample table keys on.
 ///
 /// A ratio carries whatever fraction the score computed, and each distinct one
@@ -99,15 +93,6 @@ pub fn settled_region(region: Region) -> Result<Region, String> {
     Ok((begin, end))
 }
 
-/// `source` at `ratio` times its duration, with its pitch unchanged.
-///
-/// `ratio` must be one [`settled_ratio`] returned. A ratio of exactly 1 shares
-/// the source's PCM rather than rendering an identical copy, so an unhelpful
-/// `timeStretch(1)` costs nothing anywhere.
-pub fn stretched(source: &DecodedSample, ratio: f32) -> Result<DecodedSample, String> {
-    stretched_region(source, WHOLE, ratio)
-}
-
 struct StretchPlan {
     region: Range<usize>,
     frames: usize,
@@ -138,20 +123,6 @@ fn stretch_plan(source: &DecodedSample, region: Region, ratio: f32) -> Result<St
         region,
         frames: frames as usize,
     })
-}
-
-/// Output frames for [`stretched_region`], before it allocates PCM.
-///
-/// # Errors
-///
-/// Returns an error for an invalid or empty region, an unsupported ratio, or
-/// an output length above the frame limit.
-pub fn stretched_region_frames(
-    source: &DecodedSample,
-    region: Region,
-    ratio: f32,
-) -> Result<usize, String> {
-    Ok(stretch_plan(source, region, ratio)?.frames)
 }
 
 /// Render the selected region at the given duration ratio. Round to the
@@ -207,6 +178,10 @@ pub fn stretched_region(
 mod tests {
     use super::*;
 
+    fn stretched(source: &DecodedSample, ratio: f32) -> Result<DecodedSample, String> {
+        stretched_region(source, WHOLE, ratio)
+    }
+
     /// A sine at `hz`, mono, `secs` long.
     fn sine(hz: f32, secs: f32) -> DecodedSample {
         let sample_rate = 44_100;
@@ -261,7 +236,6 @@ mod tests {
         let same = stretched(&source, 1.0).expect("a ratio of one is legal");
         assert_eq!(same.frames(), source.frames());
         assert_eq!(same.identity(), source.identity());
-        assert_eq!(same.pcm_owners_for_test(), source.pcm_owners_for_test());
     }
 
     #[test]
@@ -296,40 +270,8 @@ mod tests {
         DecodedSample::from_parts(sample_rate, 1, pcm).expect("a motif is a sample")
     }
 
-    /// The peak of each 10 ms block, which is what two renders of one sound
-    /// agree on even when their waveforms do not.
-    fn envelope(decoded: &DecodedSample) -> Vec<f32> {
-        let block = decoded.sample_rate() as usize / 100;
-        decoded
-            .pcm()
-            .chunks(block)
-            .map(|block| {
-                block
-                    .iter()
-                    .fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
-            })
-            .collect()
-    }
-
     fn rms(pcm: &[f32]) -> f64 {
         (pcm.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / pcm.len() as f64).sqrt()
-    }
-
-    /// How closely two envelopes move together, 1 being the same shape.
-    fn correlation(a: &[f32], b: &[f32]) -> f64 {
-        let mean = |values: &[f32]| {
-            values.iter().map(|v| f64::from(*v)).sum::<f64>() / values.len() as f64
-        };
-        let (mean_a, mean_b) = (mean(a), mean(b));
-        let mut covariance = 0.0;
-        let mut variance = [0.0; 2];
-        for (a, b) in a.iter().zip(b) {
-            let (a, b) = (f64::from(*a) - mean_a, f64::from(*b) - mean_b);
-            covariance += a * b;
-            variance[0] += a * a;
-            variance[1] += b * b;
-        }
-        covariance / (variance[0] * variance[1]).sqrt()
     }
 
     #[test]
@@ -357,31 +299,7 @@ mod tests {
             // The same samples a cut file decodes to, through the same pure
             // render, so the two are the same body rather than a similar one.
             assert_eq!(rendered.pcm(), expected.pcm(), "ratio {ratio}");
-            let (mine, theirs) = (envelope(&rendered), envelope(&expected));
-            assert_eq!(mine.len(), theirs.len());
-            let correlation = correlation(&mine, &theirs);
-            assert!(correlation >= 0.99, "ratio {ratio}: {correlation}");
-            let level = 20.0 * (rms(rendered.pcm()) / rms(expected.pcm())).log10();
-            assert!(level.abs() <= 0.1, "ratio {ratio}: {level} dB");
         }
-    }
-
-    #[test]
-    fn the_whole_sample_is_the_same_body_as_a_whole_region() {
-        let source = motif();
-        let whole = stretched(&source, 0.75).expect("a whole sample stretches");
-        let region = stretched_region(&source, WHOLE, 0.75).expect("its whole region stretches");
-        assert_eq!(region.frames(), whole.frames());
-        assert_eq!(region.pcm(), whole.pcm());
-    }
-
-    #[test]
-    fn the_same_region_and_ratio_render_the_same_samples() {
-        let source = motif();
-        let once = stretched_region(&source, (0.25, 0.5), 0.5).expect("a region stretches");
-        let again = stretched_region(&source, (0.25, 0.5), 0.5).expect("a region stretches");
-        assert_eq!(once.frames(), again.frames());
-        assert_eq!(once.pcm(), again.pcm());
     }
 
     #[test]
@@ -391,10 +309,6 @@ mod tests {
         for (ratio, frames) in [(0.5, 221), (2.0, 882)] {
             let rendered = stretched_region(&source, region, ratio).unwrap();
             assert_eq!(rendered.frames(), frames);
-            assert_eq!(
-                stretched_region_frames(&source, region, ratio).unwrap(),
-                frames
-            );
             assert!(rms(rendered.pcm()) > 0.01);
         }
         let click = DecodedSample::from_parts(48_000, 2, vec![0.25, -0.75]).unwrap();

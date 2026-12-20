@@ -23,6 +23,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::Language;
 use crate::product;
 use crate::ui_events::source_revision;
 
@@ -130,10 +131,11 @@ impl SessionRecorder {
         path: PathBuf,
         mode: SessionMode,
         baseline_cps: Option<f64>,
+        language: Language,
     ) -> Result<Self, String> {
         let file = File::create(&path)
             .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
-        Self::from_file(file, path, mode, baseline_cps)
+        Self::from_file(file, path, mode, baseline_cps, language)
     }
 
     /// Start a fresh tape without replacing an existing file. Collisions
@@ -143,10 +145,11 @@ impl SessionRecorder {
         path: PathBuf,
         mode: SessionMode,
         baseline_cps: Option<f64>,
+        language: Language,
     ) -> Result<Self, String> {
         let (candidate, file) = create_unique_file(&path)
             .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
-        let recorder = Self::from_file(file, candidate.clone(), mode, baseline_cps);
+        let recorder = Self::from_file(file, candidate.clone(), mode, baseline_cps, language);
         if recorder.is_err() {
             // Initialization has dropped the file handle, also allowing
             // removal on Windows. Only the file this call exclusively
@@ -161,6 +164,7 @@ impl SessionRecorder {
         path: PathBuf,
         mode: SessionMode,
         baseline_cps: Option<f64>,
+        language: Language,
     ) -> Result<Self, String> {
         // The header holds only fields that change how a reader interprets
         // the tape:
@@ -184,7 +188,8 @@ impl SessionRecorder {
         // carries it) and the tempo (a score sets its own with `setCpm`).
         // `baseline_cps` appears only when the CLI was started with a tempo
         // that is not the engine default, the one case a replay cannot
-        // otherwise reconstruct.
+        // otherwise reconstruct. `language` appears only when the saves are
+        // not Strudel: a replay reads each save in it.
         let mut header = serde_json::json!({
             "version": 2,
             "recorded": iso8601_utc(unix_now()),
@@ -192,6 +197,9 @@ impl SessionRecorder {
         });
         if let Some(cps) = baseline_cps {
             header["baseline_cps"] = serde_json::json!(cps);
+        }
+        if language != Language::Strudel {
+            header["language"] = serde_json::json!(language.extension());
         }
         writeln!(file, "{header}").map_err(|error| format!("cannot write session: {error}"))?;
         file.flush()
@@ -404,6 +412,8 @@ pub struct SessionScript {
     /// The tempo the CLI started with, if the recording carried one. A score
     /// that calls `setCpm` sets its own and this is not it.
     pub baseline_cps: Option<f64>,
+    /// The language of each save. A tape that names none is Strudel.
+    pub language: Language,
     pub saves: Vec<SessionSave>,
     /// Diagnostics kept alongside the saves (debug recordings only).
     pub logs: usize,
@@ -570,6 +580,12 @@ impl SessionScript {
                 .get("baseline_cps")
                 .or_else(|| header.get("cps"))
                 .and_then(|c| c.as_f64()),
+            language: match header.get("language").and_then(|name| name.as_str()) {
+                Some(name) => name
+                    .parse()
+                    .map_err(|error| format!("{}: {error}", path.display()))?,
+                None => Language::Strudel,
+            },
             saves,
             logs,
             controls,
@@ -596,6 +612,9 @@ impl SessionScript {
         }
         if let Some(cps) = self.baseline_cps {
             header["baseline_cps"] = serde_json::Value::from(cps);
+        }
+        if self.language != Language::Strudel {
+            header["language"] = serde_json::Value::from(self.language.extension());
         }
         let mut text = header.to_string();
         text.push('\n');
@@ -807,6 +826,12 @@ pub fn dashed_timestamp(unix_seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}")
 }
 
+/// The hour and minute this machine's clock showed at `unix_seconds`.
+pub fn local_hour_minute(unix_seconds: i64) -> (u32, u32) {
+    let (_, _, _, hour, minute, _) = local_time(unix_seconds);
+    (hour, minute)
+}
+
 /// The local counterpart of `civil_from_unix`: the date and time this
 /// machine's clock showed at `unix_seconds`.
 fn local_time(unix_seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
@@ -939,6 +964,25 @@ fn civil_from_unix(unix_seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tape_keeps_the_language_of_its_saves() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tidal.rustel-session");
+        let mut recorder =
+            SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Tidal)
+                .unwrap();
+        recorder.record_save(0.0, SaveStatus::Installed, "d1 $ s \"bd\"", None);
+        drop(recorder);
+
+        let script = SessionScript::load(&path).unwrap();
+        assert_eq!(script.language, Language::Tidal);
+        script.write(&path).unwrap();
+        assert_eq!(
+            SessionScript::load(&path).unwrap().language,
+            Language::Tidal
+        );
+    }
+
     /// A tape ends on the last source recorded as installed, whether it was
     /// written out or as a reference; a rejected save in debug mode does not
     /// change it.
@@ -949,6 +993,7 @@ mod tests {
             directory.path().join("ends.rustel-session"),
             SessionMode::Debug,
             None,
+            Language::Strudel,
         )
         .unwrap();
         assert!(!recorder.ends_on("a"));
@@ -972,7 +1017,8 @@ mod tests {
             let path = directory.path().join("large.rustel-session");
             let source = "x".repeat(16 * 1024 * 1024);
             let mut recorder =
-                SessionRecorder::create(path.clone(), SessionMode::Normal, None).unwrap();
+                SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Strudel)
+                    .unwrap();
             recorder.record_save(0.0, SaveStatus::Installed, &source, None);
             drop(recorder);
 
@@ -1003,7 +1049,8 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("oversized.rustel-session");
             let mut recorder =
-                SessionRecorder::create(path.clone(), SessionMode::Normal, None).unwrap();
+                SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Strudel)
+                    .unwrap();
             recorder.record_save(0.0, SaveStatus::Installed, "s(\"bd\")", None);
             drop(recorder);
 
@@ -1028,8 +1075,13 @@ mod tests {
     fn a_valid_empty_tape_opens_for_editing_but_not_cli_playback() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("empty.rustel-session");
-        let recorder =
-            SessionRecorder::create_unique(path.clone(), SessionMode::Normal, None).unwrap();
+        let recorder = SessionRecorder::create_unique(
+            path.clone(),
+            SessionMode::Normal,
+            None,
+            Language::Strudel,
+        )
+        .unwrap();
         drop(recorder);
         assert!(SessionScript::load(&path).is_err());
         assert!(
@@ -1052,8 +1104,13 @@ mod tests {
         let second = directory.path().join("live.set-2.rustel-session");
         std::fs::write(&path, "first tape must survive\n").unwrap();
         std::fs::write(&second, "second tape must survive\n").unwrap();
-        let mut recorder =
-            SessionRecorder::create_unique(path.clone(), SessionMode::Normal, Some(0.75)).unwrap();
+        let mut recorder = SessionRecorder::create_unique(
+            path.clone(),
+            SessionMode::Normal,
+            Some(0.75),
+            Language::Strudel,
+        )
+        .unwrap();
         assert_eq!(
             recorder.path(),
             directory.path().join("live.set-3.rustel-session")
@@ -1100,9 +1157,13 @@ mod tests {
                     let path = &path;
                     scope.spawn(move || {
                         barrier.wait();
-                        let mut recorder =
-                            SessionRecorder::create_unique(path.clone(), SessionMode::Debug, None)
-                                .unwrap();
+                        let mut recorder = SessionRecorder::create_unique(
+                            path.clone(),
+                            SessionMode::Debug,
+                            None,
+                            Language::Strudel,
+                        )
+                        .unwrap();
                         recorder
                             .try_record_save_via(
                                 0.0,
@@ -1140,7 +1201,10 @@ mod tests {
         let parent = directory.path().join("a-file");
         std::fs::write(&parent, "unchanged").unwrap();
         let path = parent.join("new.rustel-session");
-        assert!(SessionRecorder::create_unique(path, SessionMode::Normal, None).is_err());
+        assert!(
+            SessionRecorder::create_unique(path, SessionMode::Normal, None, Language::Strudel)
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&parent).unwrap(), "unchanged");
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
@@ -1153,7 +1217,16 @@ mod tests {
         // A read-only handle reliably refuses writes on every platform,
         // including privileged test runners that bypass file mode bits.
         let file = File::open(&path).unwrap();
-        assert!(SessionRecorder::from_file(file, path.clone(), SessionMode::Normal, None).is_err());
+        assert!(
+            SessionRecorder::from_file(
+                file,
+                path.clone(),
+                SessionMode::Normal,
+                None,
+                Language::Strudel
+            )
+            .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "unchanged");
     }
 
@@ -1161,8 +1234,13 @@ mod tests {
     fn failed_checked_and_ordinary_saves_never_advance_reference_indices() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("checked.rustel-session");
-        let mut recorder =
-            SessionRecorder::create_unique(path.clone(), SessionMode::Normal, None).unwrap();
+        let mut recorder = SessionRecorder::create_unique(
+            path.clone(),
+            SessionMode::Normal,
+            None,
+            Language::Strudel,
+        )
+        .unwrap();
         let header = std::fs::read(&path).unwrap();
         recorder.file = File::open(&path).unwrap();
         assert!(
@@ -1211,7 +1289,9 @@ mod tests {
             "old bytes that must not remain after explicit creation",
         )
         .unwrap();
-        let recorder = SessionRecorder::create(path.clone(), SessionMode::Normal, None).unwrap();
+        let recorder =
+            SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Strudel)
+                .unwrap();
         assert_eq!(recorder.path(), path);
         let text = std::fs::read_to_string(&path).unwrap();
         let header: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1224,7 +1304,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("set.rustel-session");
         let mut recorder =
-            SessionRecorder::create(path.clone(), SessionMode::Normal, None).unwrap();
+            SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Strudel)
+                .unwrap();
         recorder.record_save(1.0, SaveStatus::Installed, "$: s(\"bd\")", None);
         recorder.record_save(2.0, SaveStatus::Installed, "$: s(\"hh\")", None);
         recorder.record_save(3.0, SaveStatus::Installed, "$: s(\"bd\")", None);
@@ -1418,7 +1499,8 @@ mod tests {
 
         for (mode, expected_saves) in [(SessionMode::Normal, 1), (SessionMode::Debug, 2)] {
             let path = dir.join(format!("{}.rustel-session", mode.as_str()));
-            let mut recorder = SessionRecorder::create(path.clone(), mode, None).expect("recorder");
+            let mut recorder = SessionRecorder::create(path.clone(), mode, None, Language::Strudel)
+                .expect("recorder");
             recorder.record_save(0.0, SaveStatus::Installed, "s(\"bd\")", None);
             recorder.record_save(1.5, SaveStatus::Rejected, "s(\"bd\"", Some("syntax"));
             recorder.record_log(1.6, r#"{"live_error":{"kind":"evaluation"}}"#);
@@ -1450,7 +1532,8 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("cut.rustel-session");
         let mut recorder =
-            SessionRecorder::create(path.clone(), SessionMode::Normal, None).expect("recorder");
+            SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Strudel)
+                .expect("recorder");
         recorder.record_save(0.0, SaveStatus::Installed, "s(\"bd\")", None);
         recorder.record_save(2.0, SaveStatus::Installed, "s(\"sd\")", None);
         drop(recorder);

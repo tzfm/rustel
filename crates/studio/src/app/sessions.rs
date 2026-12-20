@@ -69,7 +69,12 @@ impl App {
         }
         let baseline_cps = (self.options.session.cps != SessionConfig::default().cps)
             .then_some(self.options.session.cps);
-        let mut recorder = SessionRecorder::create_unique(path, options.mode, baseline_cps)?;
+        let mut recorder = SessionRecorder::create_unique(
+            path,
+            options.mode,
+            baseline_cps,
+            rustel_runtime::Language::Strudel,
+        )?;
         // Every tape opens on the fader the set plays at, the one the first
         // save makes too: a replay export starts from it.
         if let Err(error) = recorder.try_record_control(

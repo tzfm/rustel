@@ -483,7 +483,7 @@ impl Parser<'_> {
     }
 
     fn parse_range(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.parse_additive()?;
+        let mut expr = self.parse_arithmetic()?;
         let mut chain = 0usize;
         while matches!(self.peek().kind, TokenKind::DotDot) {
             chain += 1;
@@ -495,7 +495,7 @@ impl Parser<'_> {
             }
             self.count_node(self.peek().span.start)?;
             self.advance();
-            let right = self.parse_additive()?;
+            let right = self.parse_arithmetic()?;
             let span = Span {
                 start: expr.span.start,
                 end: right.span.end,
@@ -542,54 +542,16 @@ impl Parser<'_> {
         None
     }
 
-    fn parse_additive(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.parse_multiplicative()?;
+    /// The arithmetic operators. sclang gives them one precedence and reads
+    /// them left to right: `1 + 2 * 3` is 9.
+    fn parse_arithmetic(&mut self) -> Result<Expr, Diagnostic> {
+        let mut expr = self.parse_dup()?;
         let mut chain = 0usize;
         loop {
             let op = match self.peek().kind {
                 TokenKind::Plus => BinOp::Add,
                 TokenKind::PlusPlus => BinOp::Concat,
                 TokenKind::Minus => BinOp::Sub,
-                _ => break,
-            };
-            chain += 1;
-            if chain > Self::MAX_BINARY_CHAIN {
-                return Err(Diagnostic {
-                    message: "supercollider: expression chain too long".to_owned(),
-                    offset: Some(self.peek().span.start),
-                });
-            }
-            self.count_node(self.peek().span.start)?;
-            let op_end = self.advance().span.end;
-            let adverb = self.try_parse_adverb(op_end);
-            let right = self.parse_multiplicative()?;
-            let span = Span {
-                start: expr.span.start,
-                end: right.span.end,
-            };
-            let kind = match adverb {
-                Some(adv) => ExprKind::AdverbBinary {
-                    op,
-                    adverb: adv,
-                    left: Box::new(expr),
-                    right: Box::new(right),
-                },
-                None => ExprKind::Binary {
-                    op,
-                    left: Box::new(expr),
-                    right: Box::new(right),
-                },
-            };
-            expr = Expr { kind, span };
-        }
-        Ok(expr)
-    }
-
-    fn parse_multiplicative(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.parse_dup()?;
-        let mut chain = 0usize;
-        loop {
-            let op = match self.peek().kind {
                 TokenKind::Star => BinOp::Mul,
                 TokenKind::Slash => BinOp::Div,
                 TokenKind::Percent => BinOp::Mod,

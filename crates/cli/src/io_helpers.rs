@@ -308,7 +308,8 @@ pub(crate) fn default_render_output(
         RenderCliFormat::Midi => "mid",
         _ => "wav",
     };
-    match score {
+    // `-` reads the score from standard input: it names no file.
+    match score.filter(|score| score.as_os_str() != "-") {
         Some(score) => score.with_extension(extension),
         None => PathBuf::from(format!("render.{extension}")),
     }

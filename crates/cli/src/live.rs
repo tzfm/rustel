@@ -121,7 +121,7 @@ pub(super) fn run_musician(
                     {
                         let _ = std::fs::create_dir_all(parent);
                     }
-                    SessionRecorder::create(path, mode.into(), baseline_cps)
+                    SessionRecorder::create(path, mode.into(), baseline_cps, input.language())
                 }
                 // A name from the clock can repeat (the hour a daylight-saving
                 // change replays), so a taken one becomes `-2`, `-3`...
@@ -129,7 +129,12 @@ pub(super) fn run_musician(
                     let directory = session_dir();
                     let _ = std::fs::create_dir_all(&directory);
                     let name = default_session_filename(unix_now(), input.file.as_deref());
-                    SessionRecorder::create_unique(directory.join(name), mode.into(), baseline_cps)
+                    SessionRecorder::create_unique(
+                        directory.join(name),
+                        mode.into(),
+                        baseline_cps,
+                        input.language(),
+                    )
                 }
             };
             match created {

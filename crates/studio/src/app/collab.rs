@@ -1730,7 +1730,8 @@ impl App {
         };
         let text = scene.editor.source();
         let arrived = text.trim_end() == body.trim_end();
-        let shown = arrived || body.trim() == PANIC || is_whole_line_slice(&text, body);
+        let block = whole_line_slice(&text, body);
+        let shown = arrived || body.trim() == PANIC || block.is_some();
         if !shown {
             if heard_at.elapsed() >= TEXT_WAIT
                 && let Some((user, _, _)) = shared.heard.take()
@@ -1754,10 +1755,12 @@ impl App {
         };
         shared.played = Some(Instant::now());
         let revision = scene.editor.revision();
-        let source: Arc<str> = if arrived {
-            Arc::from(text)
-        } else {
-            Arc::from(body)
+        // A block plays alone at the offsets it has in the editor: the
+        // sliders and the highlights of the evaluation are bound to them.
+        let source: Arc<str> = match block {
+            _ if arrived => Arc::from(text),
+            Some(block) => Arc::from(only_block(&text, block)),
+            None => Arc::from(body),
         };
         if self.scenes.current().id == id {
             self.begin_evaluation_feedback();
@@ -1812,20 +1815,47 @@ impl App {
     }
 }
 
-/// Whether `body` (trimmed of leading/trailing blank lines) matches a contiguous
-/// slice of whole lines in `text`, preventing interior-substring execution such
-/// as stripping a leading `//` comment marker.
-fn is_whole_line_slice(text: &str, body: &str) -> bool {
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
-        return false;
+/// The bytes of `text` that `body` names, when `body` less its blank first
+/// and last lines is a run of whole lines of `text`. A part of a line is
+/// refused, such as a line with its `//` marker stripped. Spaces at the end
+/// of a line do not count, as for the whole text.
+fn whole_line_slice(text: &str, body: &str) -> Option<std::ops::Range<usize>> {
+    let body_lines: Vec<&str> = body.lines().map(str::trim_end).collect();
+    let first = body_lines.iter().position(|line| !line.is_empty())?;
+    let last = body_lines.iter().rposition(|line| !line.is_empty())?;
+    let body_lines = &body_lines[first..=last];
+    let mut start = 0;
+    let text_lines: Vec<(usize, &str)> = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let at = start;
+            start += line.len();
+            (at, line.trim_end())
+        })
+        .collect();
+    let window = text_lines.windows(body_lines.len()).find(|window| {
+        window
+            .iter()
+            .zip(body_lines)
+            .all(|((_, line), wanted)| line == wanted)
+    })?;
+    let (from, _) = window[0];
+    let (last_at, last_line) = window[window.len() - 1];
+    Some(from..last_at + last_line.len())
+}
+
+/// `text` with each character outside `block` as spaces of the same byte
+/// length. Line ends stay.
+fn only_block(text: &str, block: std::ops::Range<usize>) -> String {
+    let mut alone = String::with_capacity(text.len());
+    for (at, character) in text.char_indices() {
+        if block.contains(&at) || matches!(character, '\n' | '\r') {
+            alone.push(character);
+        } else {
+            alone.extend(std::iter::repeat_n(' ', character.len_utf8()));
+        }
     }
-    let body_lines: Vec<&str> = trimmed.lines().collect();
-    let text_lines: Vec<&str> = text.lines().collect();
-    body_lines.len() <= text_lines.len()
-        && text_lines
-            .windows(body_lines.len())
-            .any(|window| window == body_lines.as_slice())
+    alone
 }
 
 /// A person's colour as the room gives it, such as `#30bced`.
@@ -2100,6 +2130,29 @@ mod tests {
         press(&mut app, KeyCode::Char('w'), true);
         assert!(left.get(), "the second close in a row leaves the room");
         assert!(!app.collab_sessions.contains_key(&id));
+    }
+
+    #[test]
+    fn wq_twice_leaves_a_room_in_vim() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        app.ui_settings.editor_keybindings = crate::editor::EditorKeybindings::Vim;
+        app.sync_editor_keybindings();
+        app.new_scene(false);
+        let id = app.scenes.current().id;
+        let left = in_a_room(&mut app);
+        let wq = |app: &mut crate::app::App| {
+            for key in [':', 'w', 'q'] {
+                press(app, KeyCode::Char(key), false);
+            }
+            press(app, KeyCode::Enter, false);
+        };
+
+        wq(&mut app);
+        assert!(app.scenes.get(id).is_some(), "the first :wq only asks");
+        wq(&mut app);
+        assert!(left.get(), "the second :wq leaves the room");
     }
 
     #[test]
@@ -3253,6 +3306,29 @@ mod tests {
         };
         assert!(!plays(&mut app, "await loadCsound(`instr 1\nendin`)"));
         assert!(plays(&mut app, "$: s(\"bd\")"));
+    }
+
+    #[test]
+    fn a_peer_block_plays_at_its_place_in_the_score() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let text = "$: s(\"bd\")\n\n  $: s(\"hh\").gain(slider(0.5, 0, 1))  \n";
+        replace_current_source(&mut app, text);
+        let (_left, _) = in_a_room_with(&mut app, crate::collab::CollabDialect::Rustel, vec![]);
+        let id = app.scenes.current().id;
+        let shared = app.collab_sessions.get_mut(&id).expect("shared");
+        let block = "  $: s(\"hh\").gain(slider(0.5, 0, 1))\n";
+        shared.heard = Some(("peer".into(), block.into(), Instant::now()));
+        app.play_heard_evaluation(id);
+
+        let sent = app
+            .pending_evaluation
+            .iter()
+            .chain(app.inflight.values())
+            .next()
+            .expect("the block plays");
+        assert_eq!(sent.source.trim(), block.trim());
+        assert_eq!(sent.source.find("slider"), text.find("slider"));
     }
 
     #[test]

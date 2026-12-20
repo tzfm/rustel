@@ -662,7 +662,7 @@ pub(crate) enum Command {
         export: Option<PathBuf>,
         /// Container for `--export`. Defaults to the extension of the path,
         /// so `--export set.mp3` needs no flag.
-        #[arg(long, value_name = "FORMAT", value_enum)]
+        #[arg(long, value_name = "FORMAT", value_enum, requires = "export")]
         format: Option<ReplayExportFormat>,
         /// Export this many seconds of the set, counted from `--from`.
         ///
@@ -704,9 +704,9 @@ pub(crate) enum Command {
     /// Open the native modeless terminal studio.
     ///
     /// The score is edited and visualized in-process; F5 updates and plays,
-    /// F8 stops, and Ctrl+S also updates. A missing `.strudel`, `.mondo` or
-    /// `.tidal` file opens as a new score in that language. Any other
-    /// missing path opens as a new set folder.
+    /// F8 stops, and Ctrl+S also updates. A missing `.strudel`, `.mondo`,
+    /// `.tidal` or `.scd` file opens as a new score in that language. Any
+    /// other missing path opens as a new set folder.
     #[cfg(feature = "studio")]
     Studio {
         /// A set folder, or a score to open with its folder as the set.
@@ -717,8 +717,8 @@ pub(crate) enum Command {
         /// Initial cycles per second; evaluated score settings may replace it.
         #[arg(long, default_value_t = 0.5)]
         cps: f64,
-        /// The language of a new set's first scene: `strudel`, `mondo` or
-        /// `tidal`. A new score path's extension names it instead;
+        /// The language of a new set's first scene: `strudel`, `mondo`,
+        /// `tidal` or `scd`. A new score path's extension names it instead;
         /// otherwise Settings' default language names it.
         #[arg(long, value_name = "LANG", value_parser = rustel_studio::parse_scene_language)]
         lang: Option<Language>,
@@ -1091,6 +1091,10 @@ pub(crate) struct SampleAccessArgs {
     /// Permit loadOrc() to read orchestra files beneath this directory.
     #[arg(long = "allow-local-orchestras", value_name = "DIR")]
     pub(crate) local_orchestras: Option<PathBuf>,
+    /// Trust the scripts beneath this directory for `await import('./...')`.
+    /// The script runs as setup code before the score.
+    #[arg(long = "allow-local-scripts", value_name = "DIR")]
+    pub(crate) local_scripts: Option<PathBuf>,
     /// Permit score-chosen OSC destinations other than loopback.
     /// Repeatable. The value must be an IP literal; names are not resolved
     /// on the music thread.
@@ -1150,6 +1154,12 @@ pub(crate) fn with_sample_access(
         config
             .score_import_access
             .permit_local_root(root)
+            .map_err(RuntimeError::Message)?;
+    }
+    if let Some(root) = &args.local_scripts {
+        config
+            .score_import_access
+            .permit_script_root(root)
             .map_err(RuntimeError::Message)?;
     }
     #[cfg(feature = "osc")]

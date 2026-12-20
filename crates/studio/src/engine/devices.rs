@@ -432,8 +432,19 @@ impl StudioEngine {
         if self.preferred_input.as_deref() == Some(opening.wanted.as_str()) {
             return;
         }
-        if !matches!(opening.result.try_recv(), Err(TryRecvError::Empty)) {
-            self.input_opening = None;
+        if matches!(opening.result.try_recv(), Err(TryRecvError::Empty)) {
+            return;
+        }
+        let target = opening.target;
+        self.input_opening = None;
+        // The stream that just closed gave its channels to the ring it
+        // opened onto. Take them back, or `s("in")` reads the last frames
+        // of a stopped stream.
+        if target == self.input_target_now()
+            && let Some(device) = self.input_device_mut()
+            && device.input_name().is_none()
+        {
+            device.close_input();
         }
     }
 

@@ -240,6 +240,8 @@ pub struct ReplayTab {
     /// What the tape kept, as its header says.
     pub keeps: String,
     pub baseline_cps: Option<f64>,
+    /// The language of the saves, as its header says.
+    pub language: rustel_runtime::Language,
     /// The saves that sounded, as blocks.
     pub events: Vec<ReplayEvent>,
     /// The saves kept off the timeline, written back with the rest.
@@ -274,6 +276,7 @@ impl ReplayTab {
             recorded: script.recorded,
             keeps: script.keeps,
             baseline_cps: script.baseline_cps,
+            language: script.language,
             events,
             aside,
             controls,
@@ -380,6 +383,7 @@ impl ReplayTab {
             keeps: self.keeps.clone(),
             recorded: self.recorded.clone(),
             baseline_cps: self.baseline_cps,
+            language: self.language,
             saves: saves.into_iter().map(|(_, save)| save).collect(),
             logs: 0,
             controls,
@@ -1557,6 +1561,7 @@ mod tests {
             path.clone(),
             SessionMode::Normal,
             Some(0.5),
+            rustel_runtime::Language::Strudel,
         )
         .unwrap();
         recorder.record_control(0.0, serde_json::json!({ "fader_db": -6.0 }));

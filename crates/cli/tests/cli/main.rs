@@ -609,7 +609,9 @@ fn recorded_tape(
     use rustel_runtime::session_log::SessionRecorder;
 
     let tape = scratch(name);
-    let mut recorder = SessionRecorder::create(tape.clone(), mode, None).expect("recorder");
+    let mut recorder =
+        SessionRecorder::create(tape.clone(), mode, None, rustel_runtime::Language::Strudel)
+            .expect("recorder");
     for (at, status, source) in saves {
         recorder.record_save(*at, *status, &format!("{source}\n"), None);
     }
@@ -4283,6 +4285,37 @@ fn a_replay_export_leaves_the_out_score_alone() {
     }
 }
 
+/// A tape names the language of its saves, and a replay reads them in it.
+#[test]
+fn a_replay_reads_a_tape_in_its_language() {
+    use rustel_runtime::session_log::{SaveStatus, SessionMode, SessionRecorder};
+
+    let tape = scratch("replay-tidal.rustel-session");
+    let mut recorder = SessionRecorder::create(
+        tape.clone(),
+        SessionMode::Normal,
+        None,
+        rustel_runtime::Language::Tidal,
+    )
+    .expect("recorder");
+    let save = "d1 $ note \"c4\" # s \"sine\" # gain 0.2\n";
+    recorder.record_save(0.0, SaveStatus::Installed, save, None);
+    drop(recorder);
+    let bounce = scratch("replay-tidal.wav");
+    ok_output(&[
+        "replay",
+        tape.to_str().expect("UTF-8 tape"),
+        "--export",
+        bounce.to_str().expect("UTF-8 bounce"),
+        "--duration",
+        "0.5",
+    ]);
+    assert_audible(&bounce);
+    for path in [tape, bounce] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Two `.log()` calls in one chain each print their line, first call first.
 #[test]
 fn chained_logs_each_print_their_line() {
@@ -5371,8 +5404,13 @@ fn a_replay_export_plays_the_fader_of_its_take() {
     };
     let tape = |name: &str, faders: &[(f64, f64)]| {
         let path = scratch(name);
-        let mut recorder =
-            SessionRecorder::create(path.clone(), SessionMode::Debug, None).expect("recorder");
+        let mut recorder = SessionRecorder::create(
+            path.clone(),
+            SessionMode::Debug,
+            None,
+            rustel_runtime::Language::Strudel,
+        )
+        .expect("recorder");
         recorder.record_save(0.0, SaveStatus::Installed, &format!("{C3_SCORE}\n"), None);
         for (at, db) in faders {
             recorder
@@ -6782,6 +6820,29 @@ fn a_kabelsalat_overflow_is_silent_on_both_channels() {
             .count();
         assert_eq!(loud, 0, "{expression}: {loud} samples are not silent");
     }
+}
+
+/// A send level past the range of a sample leaves the other voices of its
+/// orbit playing.
+#[test]
+fn a_huge_send_level_leaves_its_orbit_playing() {
+    let path = scratch("huge-send.wav");
+    let score = "$: note(\"c3*4\").s(\"sawtooth\").room(0.3)\n\
+                 $: note(\"<c5 ~>\").s(\"sine\").room(3e38)";
+    ok_output(&[
+        "export",
+        "-e",
+        score,
+        "--cycles",
+        "2",
+        "-o",
+        path.to_str().expect("utf-8 path"),
+    ]);
+    let wav = std::fs::read(&path).expect("wav");
+    let _ = std::fs::remove_file(&path);
+    // The second cycle, at 2 s a cycle of 48 kHz stereo.
+    let second_cycle = &wav[44 + 4 * 96_000..];
+    assert!(!silent(second_cycle), "the orbit went silent");
 }
 
 /// The documented second argument of a distortion is its volume: it reaches

@@ -7466,14 +7466,14 @@ impl ScalarBackend {
                             } else {
                                 gain.quiet.saturating_add(1)
                             };
-                            let send_left = *left * (level * postgain);
-                            let send_right = *right * (level * postgain);
+                            let send_left = entering(*left * (level * postgain));
+                            let send_right = entering(*right * (level * postgain));
                             // The room takes the sends in front of the effects,
                             // with no post gain: the chain applies it after them.
                             // The sends of the instrument move from note to note,
                             // so the part the room holds takes them, also the ramp
                             // of a note with no send.
-                            let input = [*left * level, *right * level];
+                            let input = [entering(*left * level), entering(*right * level)];
                             match room.as_deref_mut().filter(|room| room.reverb.is_some()) {
                                 Some(room) => {
                                     room.reverb_send[0][i] += input[0] * reverb_wet;

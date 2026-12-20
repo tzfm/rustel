@@ -10,7 +10,7 @@ rustel studio set/
 ```
 
 With no path, Studio opens the last set. On first use, it creates a set. A new
-path that ends in `.strudel`, `.mondo` or `.tidal` opens a starter
+path that ends in `.strudel`, `.mondo`, `.tidal` or `.scd` opens a starter
 score in that language, as `--lang` would. Update writes the file and plays it. Any other new
 path, such as `rustel studio set1`, creates a set folder with a starter scene.
 File > Open set does the same with a path you type. The parent folder must
@@ -146,8 +146,8 @@ Shift+End.
 
 ## Scenes
 
-A scene is a score file: `.strudel` for Strudel, or `.mondo` or `.tidal` for a
-score written in [Mondo or Tidal](compatibility.md). Studio does not open a
+A scene is a score file: `.strudel` for Strudel, `.mondo` or `.tidal` for a
+score written in [Mondo or Tidal](compatibility.md), or `.scd` for SuperCollider. Studio does not open a
 `.mini` file. Play one with `rustel play`, or write the pattern in Mondo as
 `s [bd sd]`. A set can have up to 16 open scenes.
 Selecting a scene changes the editor; it does not start playback. Update the
@@ -169,13 +169,13 @@ the tab and saves its edits. It does not delete the file. If Studio cannot save 
 the tab stays open. Closing a scene also forgets its pad assignment and rewind
 setting.
 
-The Language rows of the Scene menu, Strudel, Mondo and Tidal, choose the
-language of the current scene, and the current one wears a tick. They rename
-its file to `.strudel`, `.mondo` or `.tidal` and keep the text. The
+The Language rows of the Scene menu, Strudel, Mondo, Tidal and SuperCollider,
+choose the language of the current scene, and the current one wears a tick.
+They rename its file to `.strudel`, `.mondo`, `.tidal` or `.scd` and keep the text. The
 header shows the language after the scene name, as `first · strudel`. The
 **default language** row in Settings > General > Editor picks the language of
 a new set's first scene, which starts with a starter score in that language; it
-starts at Strudel. `rustel studio --lang mondo` (or `strudel`, `tidal`)
+starts at Strudel. `rustel studio --lang mondo` (or `strudel`, `tidal`, `scd`)
 uses that language for this run instead. A new scene, with Scene > New scene,
 is written in the language of the current one. A snippet from the reference
 is Strudel, so it plays alone and does not play under a score in another

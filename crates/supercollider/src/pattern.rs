@@ -2906,20 +2906,7 @@ pub fn materialize_event_pattern_ex(
 }
 
 /// Convert materialized SuperCollider events into a `rustel_core::Pattern`
-/// scheduled over `loop_beats` (at 4 beats per default Rustel cycle).
-pub fn events_to_rustel_pattern<F>(
-    events: &[MaterializedEvent],
-    loop_beats: f64,
-    beat_offset: f64,
-    build_controls: F,
-) -> Pattern
-where
-    F: FnMut(&MaterializedEvent) -> Option<OrderedMap>,
-{
-    events_to_rustel_pattern_with_finite(events, loop_beats, beat_offset, false, build_controls)
-}
-
-/// Convert materialized SuperCollider events into a `rustel_core::Pattern`,
+/// scheduled over `loop_beats` (at 4 beats per default Rustel cycle),
 /// optionally clamping playback to a single finite pass (`[0, loop_beats)`).
 pub fn events_to_rustel_pattern_with_finite<F>(
     events: &[MaterializedEvent],

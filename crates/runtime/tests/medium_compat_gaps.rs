@@ -162,8 +162,8 @@ fn dynamic_import_returns_es_module_exports_and_confines_local_paths() {
 
     let mut import_access = ScoreImportAccess::denied();
     import_access
-        .permit_local_root(dir.path())
-        .expect("permit local root");
+        .permit_script_root(dir.path())
+        .expect("permit script root");
     let config = SessionConfig::default().with_score_import_access(import_access);
     let mut session = Session::with_config(config).expect("session");
 
@@ -188,13 +188,18 @@ fn dynamic_import_returns_es_module_exports_and_confines_local_paths() {
         "path traversal must be refused"
     );
 
-    // Relative import without a local_root grant must be refused.
-    let mut denied_session = Session::new().expect("denied session");
+    // The orchestra folder grants data files, not scripts.
+    let mut orchestras_only = ScoreImportAccess::denied();
+    orchestras_only
+        .permit_local_root(dir.path())
+        .expect("permit local root");
+    let config = SessionConfig::default().with_score_import_access(orchestras_only);
+    let mut denied_session = Session::with_config(config).expect("denied session");
     assert!(
         denied_session
             .evaluate(r#"await import('./scale_helper.mjs'); note("c3")"#)
             .is_err(),
-        "local import without grant must be refused"
+        "local import without a script grant must be refused"
     );
 }
 
@@ -208,8 +213,8 @@ fn dynamic_import_returns_declaration_exports() {
     .expect("write esm helper");
     let mut imports = ScoreImportAccess::denied();
     imports
-        .permit_local_root(dir.path())
-        .expect("permit local root");
+        .permit_script_root(dir.path())
+        .expect("permit script root");
     let config = SessionConfig::default().with_score_import_access(imports);
     let mut session = Session::with_config(config).expect("session");
     session
@@ -285,7 +290,7 @@ fn load_soundfont_called_by_an_imported_script_plays() {
         .expect("permit samples");
     let mut imports = ScoreImportAccess::denied();
     imports
-        .permit_local_root(dir.path())
+        .permit_script_root(dir.path())
         .expect("permit imports");
     let config = SessionConfig::default()
         .with_score_sample_access(samples)

@@ -713,8 +713,12 @@ fn decode_wav_with_ceiling(bytes: &[u8], pcm_ceiling: usize) -> Result<DecodedSa
             }
         }
         (3, 32) => {
+            // A float file can hold NaN or infinity, which no later stage
+            // removes: one such frame in an impulse response silences the
+            // orbit of the reverb.
             for chunk in data.as_chunks::<4>().0 {
-                pcm.push(f32::from_le_bytes(*chunk));
+                let sample = f32::from_le_bytes(*chunk);
+                pcm.push(if sample.is_finite() { sample } else { 0.0 });
             }
         }
         _ => unreachable!("format matrix checked above"),
