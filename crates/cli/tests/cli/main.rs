@@ -4283,6 +4283,57 @@ fn a_replay_export_leaves_the_out_score_alone() {
     }
 }
 
+/// Two `.log()` calls in one chain each print their line, first call first.
+#[test]
+fn chained_logs_each_print_their_line() {
+    let wav = scratch("chained-logs.wav");
+    let out = run(&[
+        "export",
+        "-e",
+        "note('c3').s('sine').log(h => 'F').log()",
+        "-o",
+        wav.to_str().expect("utf-8 path"),
+        "--cycles",
+        "1",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let logged: Vec<String> = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| line["log"]["message"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(logged.first().map(String::as_str), Some("F"), "{logged:?}");
+    assert!(
+        logged.get(1).is_some_and(|line| line.starts_with("[hap] ")),
+        "{logged:?}"
+    );
+    let _ = std::fs::remove_file(wav);
+}
+
+/// An export runs a hook and prints a log line only for the notes it holds,
+/// not for the next cycle's downbeat at its end.
+#[test]
+fn an_export_logs_only_the_notes_it_holds() {
+    let json = scratch("export-boundary-hooks.json");
+    let out = run(&[
+        "export",
+        "-e",
+        r#"setcpm(60)
+$: note("c4 e4 g4 b4").log().onTriggerTime(h => console.log('hook'))"#,
+        "-o",
+        json.to_str().expect("utf-8 path"),
+        "--format",
+        "onset-json",
+        "--cycles",
+        "1",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.matches("[hap] ").count(), 4, "{stderr}");
+    assert_eq!(stderr.matches("\"hook\"").count(), 4, "{stderr}");
+    let _ = std::fs::remove_file(json);
+}
+
 #[test]
 fn a_closed_output_pipe_ends_the_output_quietly() {
     let args = ["trace", "-e", r#"s("bd*16")"#, "--duration", "60"];

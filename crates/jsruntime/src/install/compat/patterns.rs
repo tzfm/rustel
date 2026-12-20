@@ -666,6 +666,11 @@ impl_callable_js_class!(NativeLogMapper<'js>, "NativeLogMapper", |this, params| 
     };
 
     let context: rquickjs::Object = hap_object.get("context")?;
+    // A second `.log()` in a chain adds its line after the first.
+    let line = match context.get::<_, Option<rquickjs::Coerced<String>>>("logLine")? {
+        Some(earlier) => format!("{}\n{line}", earlier.0),
+        None => line,
+    };
     let next = rquickjs::Object::new(params.ctx().clone())?;
     for property in context.props::<String, rquickjs::Value>() {
         let (key, value) = property?;
