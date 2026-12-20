@@ -2284,12 +2284,12 @@ mod tests {
             (p.link, p.actions[2].expect("leave rect"))
         };
         assert!(!link_rect.is_empty());
-        app.handle_terminal_event(Event::Mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: leave_rect.x + 2,
-            row: leave_rect.y,
-            modifiers: crossterm::event::KeyModifiers::NONE,
-        }))
+        app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+            MouseEventKind::Down(MouseButton::Left),
+            leave_rect.x + 2,
+            leave_rect.y,
+            crossterm::event::KeyModifiers::NONE,
+        )))
         .expect("click leave");
         assert!(
             matches!(app.set_prompt, Some((SetPrompt::ConfirmLeaveCollab, _))),

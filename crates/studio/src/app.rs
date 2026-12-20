@@ -3094,12 +3094,7 @@ mod tests {
 
         /// Use the same conversion and routing order as the terminal event loop.
         pub(in crate::app) fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
-            let mut event = Event::Mouse(MouseEvent {
-                kind,
-                column,
-                row,
-                modifiers: KeyModifiers::NONE,
-            });
+            let mut event = Event::Mouse(MouseEvent::new(kind, column, row, KeyModifiers::NONE));
             app.pointer_to_cells(&mut event);
             app.handle_terminal_event(event).expect("mouse handled");
         }

@@ -2239,12 +2239,7 @@ mod tests {
             let map = editor.screen_map(area).expect("map");
             editor
                 .mouse_event(
-                    MouseEvent {
-                        kind: MouseEventKind::ScrollDown,
-                        column: 0,
-                        row: 0,
-                        modifiers: KeyModifiers::NONE,
-                    },
+                    MouseEvent::new(MouseEventKind::ScrollDown, 0, 0, KeyModifiers::NONE),
                     &map,
                     HistoryMoment(0),
                 )
@@ -2292,12 +2287,7 @@ mod tests {
                 let cell = map.cell_for_offset(ByteOffset(offset)).expect("cell");
                 editor
                     .mouse_event(
-                        MouseEvent {
-                            kind,
-                            column: cell.x,
-                            row: cell.y,
-                            modifiers: KeyModifiers::NONE,
-                        },
+                        MouseEvent::new(kind, cell.x, cell.y, KeyModifiers::NONE),
                         &map,
                         HistoryMoment(0),
                     )

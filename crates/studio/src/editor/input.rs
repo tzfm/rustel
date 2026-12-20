@@ -285,15 +285,12 @@ pub fn event_to_input_with_binds(
     moved: &dyn Fn(&KeyEvent) -> bool,
 ) -> Option<EditorInput> {
     match composed_text_event(event) {
-        Event::Key(key) => {
+        Event::Key(key) | Event::KeyWithText { key, .. } => {
             key_to_command_with_binds(key, capabilities, binds, moved).map(EditorInput::Command)
         }
         Event::Mouse(mouse) => Some(EditorInput::Mouse(mouse)),
         Event::Paste(text) => Some(EditorInput::Command(Command::PasteText(text))),
-        Event::FocusGained | Event::FocusLost | Event::Resize(_, _) => None,
-        Event::KeyWithText { key, .. } => {
-            key_to_command_with_binds(key, capabilities, binds, moved).map(EditorInput::Command)
-        }
+        _ => None,
     }
 }
 
@@ -451,10 +448,7 @@ pub fn key_to_command_with_binds(
                         'z' if shift => Some(Command::Redo),
                         'z' => Some(Command::Undo),
                         'y' if !shift => Some(Command::Redo),
-                        // A legacy terminal collapses Ctrl+/ onto the 0x1F byte,
-                        // which Crossterm reports as Ctrl+7; there is no way to
-                        // tell the two apart, so the alias exists only where the
-                        // real chord cannot arrive.
+                        // Legacy Ctrl+/ and Ctrl+7 can both send Ctrl+_ (0x1f).
                         '/' if !shift => Some(Command::ToggleComment),
                         '_' | '7' if !capabilities.enhanced => Some(Command::ToggleComment),
                         _ => None,

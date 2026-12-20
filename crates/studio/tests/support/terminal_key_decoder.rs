@@ -1,54 +1,5 @@
-//! Exercise the actual Unix keyboard decoder on every CI host, including Windows.
-//! The terminal_decoder integration test supplies Cargo's resolved source.
-//! Only the event types and raw-mode query are adapted; no parser code is copied.
-
-#![cfg(test)]
-
-#[allow(dead_code)]
-mod event {
-    pub use crossterm::event::*;
-
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum InternalEvent {
-        Event(Event),
-        CursorPosition(u16, u16),
-        KeyboardEnhancementFlags(KeyboardEnhancementFlags),
-        PrimaryDeviceAttributes,
-    }
-
-    pub mod internal {
-        pub use super::InternalEvent;
-    }
-
-    pub mod sys {
-        pub mod unix {
-            // Upstream code has its own feature gates and lint conventions.
-            #[allow(unexpected_cfgs, clippy::all)]
-            pub mod parse {
-                include!(env!("RUSTEL_CROSSTERM_PARSER"));
-            }
-        }
-    }
-}
-
-mod terminal {
-    pub mod sys {
-        pub fn is_raw_mode_enabled() -> bool {
-            false
-        }
-    }
-}
-
-use event::sys::unix::parse::parse_event;
-use event::{Event, InternalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
-
-fn decoded_key(bytes: &[u8]) -> KeyEvent {
-    let parsed = parse_event(bytes, false).unwrap_or_else(|error| panic!("{bytes:?}: {error}"));
-    let Some(InternalEvent::Event(Event::Key(event))) = parsed else {
-        panic!("{bytes:?}: expected a key, got {parsed:?}");
-    };
-    event
-}
+use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, ModifierKeyCode};
+use rustel_decoder_check::decoded_key;
 
 fn assert_key(bytes: &[u8], code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) {
     let event = decoded_key(bytes);
@@ -204,12 +155,14 @@ fn shifted_text_preserves_layout_characters_and_piano_releases() {
 
 #[test]
 fn apple_terminal_default_sequences_decode_to_the_keys_studio_normalizes() {
-    assert_key(
-        b"\x1c",
-        KeyCode::Char('4'),
-        KeyModifiers::CONTROL,
-        KeyEventKind::Press,
-    );
+    for (byte, key) in [(0x1c, '\\'), (0x1d, ']'), (0x1e, '^'), (0x1f, '_')] {
+        assert_key(
+            &[byte],
+            KeyCode::Char(key),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        );
+    }
     // Apple Terminal's default Shift+F5 through Shift+F12 report F13 through F20.
     for (number, function) in [
         (25, 13),

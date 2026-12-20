@@ -765,7 +765,7 @@ impl Reach {
         }
         // Ctrl+[ collides with Esc in the legacy encoding. Keep both scene
         // directions on portable F-keys, as the scene decoder treats the
-        // bracket pair alike. Ctrl+/ is decoded as Ctrl+7 on legacy input.
+        // bracket pair alike. Legacy Ctrl+/ can arrive as Ctrl+_.
         if combo.control && !self.enhanced && matches!(combo.code, KeyCode::Char('[' | ']' | '/')) {
             return false;
         }
@@ -943,6 +943,7 @@ fn key_name(code: KeyCode) -> String {
             ModifierKeyCode::RightMeta => "Right Meta".to_owned(),
             ModifierKeyCode::IsoLevel3Shift => "AltGr".to_owned(),
             ModifierKeyCode::IsoLevel5Shift => "Level5 Shift".to_owned(),
+            other => format!("{other:?}"),
         },
         other => format!("{other:?}"),
     }
@@ -1459,6 +1460,23 @@ impl Keybinds {
             event.code = physical.code;
             event.modifiers.set(KeyModifiers::CONTROL, physical.control);
             event.modifiers.set(KeyModifiers::SHIFT, physical.shift);
+        } else if received.control && !received.shift {
+            // Earlier decoders called these bytes Ctrl+5 to Ctrl+7. Prefer an
+            // explicit punctuation binding when both spellings are saved.
+            let digit = match received.code {
+                KeyCode::Char(']') => '5',
+                KeyCode::Char('^') => '6',
+                KeyCode::Char('_') => '7',
+                _ => return,
+            };
+            let saved = |combo| self.overrides.iter().any(|(_, key)| *key == combo);
+            let old = KeyCombo {
+                code: KeyCode::Char(digit),
+                ..received
+            };
+            if saved(old) && !saved(received) {
+                event.code = old.code;
+            }
         }
     }
 
@@ -2658,6 +2676,40 @@ mod tests {
     }
 
     #[test]
+    fn legacy_control_bytes_keep_learned_digit_shortcuts() {
+        for (digit, punctuation) in [('5', ']'), ('6', '^'), ('7', '_')] {
+            let mut binds = Keybinds::default();
+            let key = |c| press(KeyCode::Char(c), KeyModifiers::CONTROL);
+            let combo = KeyCombo::parse(&format!("ctrl+{digit}")).unwrap();
+            binds.learn(BindAction::Undo, Some(combo));
+            let mut restored = Keybinds::default();
+            restored.restore(&binds.prefs());
+            restored.set_reach(Reach {
+                terminal: "xterm".into(),
+                enhanced: false,
+            });
+            let mut event = key(punctuation);
+            restored.normalize_terminal_key(&mut event);
+            assert_eq!(restored.action_for(&event), Some(BindAction::Undo));
+
+            let explicit = KeyCombo::parse(&format!("ctrl+{punctuation}")).unwrap();
+            restored.learn(BindAction::Redo, Some(explicit));
+            let mut event = key(punctuation);
+            restored.normalize_terminal_key(&mut event);
+            assert_eq!(restored.action_for(&event), Some(BindAction::Redo));
+            restored.learn(BindAction::Redo, None);
+
+            restored.set_reach(Reach {
+                terminal: "xterm".into(),
+                enhanced: true,
+            });
+            let mut event = key(punctuation);
+            restored.normalize_terminal_key(&mut event);
+            assert_eq!(event, key(punctuation));
+        }
+    }
+
+    #[test]
     fn apple_terminal_defaults_match_its_legacy_keymap_and_decoder() {
         let _platform = super::super::terminal::profiles::ForcePlatformForTest::set("macos");
         for terminal in ["Apple Terminal", "tmux via Apple Terminal"] {
@@ -2705,9 +2757,6 @@ mod tests {
                     assert_eq!(event, expected);
                 }
             }
-            let mut event = combo_event(KeyCombo::parse("ctrl+4").unwrap());
-            binds.normalize_terminal_key(&mut event);
-            assert_eq!(event, combo_event(KeyCombo::parse("ctrl+\\").unwrap()));
             binds.set_reach(Reach {
                 terminal: terminal.into(),
                 enhanced: true,

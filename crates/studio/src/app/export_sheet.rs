@@ -364,13 +364,8 @@ mod tests {
                     MouseEventKind::Down(MouseButton::Left),
                     MouseEventKind::Up(MouseButton::Left),
                 ] {
-                    app.handle_mouse(MouseEvent {
-                        kind,
-                        column,
-                        row,
-                        modifiers: KeyModifiers::NONE,
-                    })
-                    .expect("mouse");
+                    app.handle_mouse(MouseEvent::new(kind, column, row, KeyModifiers::NONE))
+                        .expect("mouse");
                 }
             };
             click(&mut app, layout.until_silence.x, layout.until_silence.y);

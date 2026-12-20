@@ -728,12 +728,7 @@ mod tests {
                 MouseEventKind::Down(MouseButton::Left),
                 MouseEventKind::Up(MouseButton::Left),
             ] {
-                let mut event = Event::Mouse(MouseEvent {
-                    kind,
-                    column,
-                    row,
-                    modifiers,
-                });
+                let mut event = Event::Mouse(MouseEvent::new(kind, column, row, modifiers));
                 app.pointer_to_cells(&mut event);
                 app.handle_terminal_event(event).unwrap();
             }
@@ -958,12 +953,12 @@ mod tests {
             let ids: Vec<_> = app.scenes.scenes().iter().map(|scene| scene.id).collect();
             let click = |app: &mut App, index: usize| {
                 let chip = view::scene_strip_hits(app.regions.scenes, &app.scene_chips())[index];
-                app.handle_mouse(MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: chip.x,
-                    row: chip.y,
-                    modifiers: KeyModifiers::NONE,
-                })
+                app.handle_mouse(MouseEvent::new(
+                    MouseEventKind::Down(MouseButton::Left),
+                    chip.x,
+                    chip.y,
+                    KeyModifiers::NONE,
+                ))
                 .unwrap();
             };
             // Left pane on the third scene, right pane on the fifth, then
@@ -1307,12 +1302,12 @@ mod tests {
                 MouseEventKind::Down(MouseButton::Left),
                 MouseEventKind::Up(MouseButton::Left),
             ] {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
                     kind,
-                    column: x,
-                    row: y,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                    x,
+                    y,
+                    KeyModifiers::NONE,
+                )))
                 .expect("mouse");
             }
             assert_eq!(app.focused, 1, "the click focused the pane");
@@ -1341,22 +1336,22 @@ mod tests {
             let grid = view::source_grid(editor, region.editor, true);
             editor.set_view_size(usize::from(grid.width), usize::from(grid.height));
             app.panes[0].last_map = Some(editor.screen_map(grid).expect("map"));
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: bar.x,
-                row: bar.bottom() - 1,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                bar.x,
+                bar.bottom() - 1,
+                KeyModifiers::NONE,
+            )))
             .expect("press");
             let (top, _, total) = app.editor().scroll_extent();
             assert_eq!(top, total - 1, "the bar's foot is the text's last row");
             assert!(matches!(app.pointer, Some(Pointer::Scrollbar)));
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: bar.x,
-                row: bar.y,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Drag(MouseButton::Left),
+                bar.x,
+                bar.y,
+                KeyModifiers::NONE,
+            )))
             .expect("drag");
             assert_eq!(app.editor().scroll_extent().0, 0, "dragged back to the top");
 
@@ -1384,12 +1379,12 @@ mod tests {
                         .unwrap();
                 };
             let mouse = |app: &mut App, kind, column, row| {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
                     kind,
                     column,
                     row,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                    KeyModifiers::NONE,
+                )))
                 .unwrap();
             };
             paint(&mut app, &mut terminal);
@@ -1510,12 +1505,12 @@ mod tests {
                         (MouseEventKind::Drag(MouseButton::Left), 0),
                         (MouseEventKind::Up(MouseButton::Left), 0),
                     ] {
-                        app.handle_terminal_event(Event::Mouse(MouseEvent {
+                        app.handle_terminal_event(Event::Mouse(MouseEvent::new(
                             kind,
                             column,
                             row,
-                            modifiers: KeyModifiers::NONE,
-                        }))
+                            KeyModifiers::NONE,
+                        )))
                         .unwrap();
                         paint(&mut app, &mut terminal);
                         assert_eq!(
@@ -1648,19 +1643,19 @@ mod tests {
                 "a stationary drag event must preserve the exact viewport"
             );
 
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: grabbed_x,
-                row: bar.y,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                grabbed_x,
+                bar.y,
+                KeyModifiers::NONE,
+            )))
             .expect("grab thumb");
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                column: bar.right() - 1,
-                row: bar.y,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Up(MouseButton::Left),
+                bar.right() - 1,
+                bar.y,
+                KeyModifiers::NONE,
+            )))
             .expect("release at end");
             let (_, page, total) = app.editor().horizontal_scroll_extent().expect("extent");
             assert_eq!(
@@ -1672,19 +1667,19 @@ mod tests {
             let extent = app.editor().horizontal_scroll_extent().expect("extent");
             let (thumb, length) = view::horizontal_scrollbar_thumb(extent, bar.width);
             let grabbed_x = bar.x + u16::try_from(thumb + length / 2).unwrap();
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: grabbed_x,
-                row: bar.y,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                grabbed_x,
+                bar.y,
+                KeyModifiers::NONE,
+            )))
             .expect("grab thumb at end");
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                column: bar.x,
-                row: bar.y,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Up(MouseButton::Left),
+                bar.x,
+                bar.y,
+                KeyModifiers::NONE,
+            )))
             .expect("release at start");
             assert_eq!(
                 app.editor().viewport().left_column,
@@ -2051,12 +2046,12 @@ mod tests {
                     .expect("draw");
             };
             let mouse = |app: &mut App, kind, column, row| {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
                     kind,
                     column,
                     row,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                    KeyModifiers::NONE,
+                )))
                 .unwrap();
             };
             draw(&mut app);

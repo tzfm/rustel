@@ -3681,8 +3681,8 @@ mod tests {
             );
             app.lint_pending = false;
             let source = app.editor().source();
-            // Ctrl+backslash is byte 0x1c, decoded by Crossterm as Ctrl+4.
-            press(&mut app, KeyCombo::parse("ctrl+4").unwrap());
+
+            press(&mut app, KeyCombo::parse("ctrl+\\").unwrap());
             assert!(
                 app.status.starts_with("no errors · cursor:"),
                 "{}",

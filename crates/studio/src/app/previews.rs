@@ -1529,12 +1529,12 @@ mod tests {
                 Some((1, rail))
             );
             app.click_reference(
-                MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: rail.x,
-                    row: y,
-                    modifiers: KeyModifiers::NONE,
-                },
+                MouseEvent::new(
+                    MouseEventKind::Down(MouseButton::Left),
+                    rail.x,
+                    y,
+                    KeyModifiers::NONE,
+                ),
                 rail.x,
                 y,
             )
@@ -1547,12 +1547,12 @@ mod tests {
                 app.reference_panel.as_ref().unwrap().generator.controls[1],
                 0
             );
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: rail.right() - 1,
-                row: y + 2,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Drag(MouseButton::Left),
+                rail.right() - 1,
+                y + 2,
+                KeyModifiers::NONE,
+            )))
             .unwrap();
             assert_eq!(
                 app.reference_panel.as_ref().unwrap().generator.controls[1],
@@ -1927,12 +1927,12 @@ mod tests {
             let x = geometry.list.x + 2;
             let y = geometry.list.y + 2 - geometry.first_row as u16;
             app.click_reference(
-                MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: x,
-                    row: y,
-                    modifiers: KeyModifiers::NONE,
-                },
+                MouseEvent::new(
+                    MouseEventKind::Down(MouseButton::Left),
+                    x,
+                    y,
+                    KeyModifiers::NONE,
+                ),
                 x,
                 y,
             )
@@ -1992,12 +1992,12 @@ mod tests {
                     })
                     .expect("the forward action is clickable even at the history end");
                 app.click_reference(
-                    MouseEvent {
-                        kind: MouseEventKind::Down(MouseButton::Left),
-                        column: x,
-                        row: y,
-                        modifiers: KeyModifiers::NONE,
-                    },
+                    MouseEvent::new(
+                        MouseEventKind::Down(MouseButton::Left),
+                        x,
+                        y,
+                        KeyModifiers::NONE,
+                    ),
                     x,
                     y,
                 )
@@ -2059,18 +2059,19 @@ mod tests {
                     .get(),
                 0
             );
-            let press = MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: rail.x,
-                row: rail.y,
-                modifiers: KeyModifiers::NONE,
-            };
+            let press = MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                rail.x,
+                rail.y,
+                KeyModifiers::NONE,
+            );
             app.click_reference(press, rail.x, rail.y).unwrap();
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                row: rail.bottom(),
-                ..press
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Drag(MouseButton::Left),
+                press.column,
+                rail.bottom(),
+                press.modifiers,
+            )))
             .unwrap();
             let panel = app.reference_panel.as_ref().unwrap();
             assert_eq!(panel.snippet_code_scroll.get(), last);
@@ -2111,18 +2112,19 @@ mod tests {
 
             // A drag in the score whose release never arrives.
             let score = app.focused_map().expect("the score is drawn").area();
-            let press = MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: score.x + 2,
-                row: score.y,
-                modifiers: KeyModifiers::NONE,
-            };
+            let press = MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                score.x + 2,
+                score.y,
+                KeyModifiers::NONE,
+            );
             app.handle_terminal_event(Event::Mouse(press)).unwrap();
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: score.x + 6,
-                ..press
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Drag(MouseButton::Left),
+                score.x + 6,
+                press.row,
+                press.modifiers,
+            )))
             .unwrap();
             draw(&mut app);
             let selection = app.editor().primary_selection();
@@ -2139,26 +2141,28 @@ mod tests {
                 rail.x >= score.x + score.width,
                 "the scrollbar is right of the score"
             );
-            let grab = MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: rail.x,
-                row: rail.y,
-                modifiers: KeyModifiers::NONE,
-            };
+            let grab = MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                rail.x,
+                rail.y,
+                KeyModifiers::NONE,
+            );
             app.handle_terminal_event(Event::Mouse(grab)).unwrap();
             for row in rail.y + 1..=rail.bottom() {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
-                    kind: MouseEventKind::Drag(MouseButton::Left),
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                    MouseEventKind::Drag(MouseButton::Left),
+                    grab.column,
                     row,
-                    ..grab
-                }))
+                    grab.modifiers,
+                )))
                 .unwrap();
             }
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                row: rail.bottom(),
-                ..grab
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Up(MouseButton::Left),
+                grab.column,
+                rail.bottom(),
+                grab.modifiers,
+            )))
             .unwrap();
 
             assert_eq!(

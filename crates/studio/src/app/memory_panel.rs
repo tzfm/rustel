@@ -370,12 +370,12 @@ mod tests {
             MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
         ] {
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
                 kind,
-                column: x,
-                row: y,
-                modifiers: KeyModifiers::NONE,
-            }))
+                x,
+                y,
+                KeyModifiers::NONE,
+            )))
             .expect("the click is handled");
         }
     }

@@ -812,12 +812,12 @@ mod tests {
             assert_eq!(app.piano.keyboard.held_notes().count(), 0);
             assert_eq!(app.editor().source(), source);
             assert!(
-                !app.handle_piano_event(&Event::Mouse(MouseEvent {
-                    kind: MouseEventKind::ScrollDown,
-                    column: 4,
-                    row: 4,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                !app.handle_piano_event(&Event::Mouse(MouseEvent::new(
+                    MouseEventKind::ScrollDown,
+                    4,
+                    4,
+                    KeyModifiers::NONE
+                )))
                 .unwrap()
             );
             app.handle_terminal_event(Event::Key(KeyEvent::new(
@@ -855,12 +855,12 @@ mod tests {
                 .collect::<String>();
             assert!(bottom.contains("PIANO  C#4 / Db4"));
             let caret = app.editor().primary_selection();
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 12,
-                row: 23,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                12,
+                23,
+                KeyModifiers::NONE,
+            )))
             .unwrap();
             assert_eq!(app.editor().primary_selection(), caret);
             assert_eq!(app.pointer_shape_at(12, 23), SHAPE_DEFAULT);
@@ -875,12 +875,12 @@ mod tests {
                 .collect::<String>();
             assert!(bottom.contains("Notes  C#4 / Db4 · [61]"));
             assert!(
-                app.handle_piano_event(&Event::Mouse(MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: 12,
-                    row: 23,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                app.handle_piano_event(&Event::Mouse(MouseEvent::new(
+                    MouseEventKind::Down(MouseButton::Left),
+                    12,
+                    23,
+                    KeyModifiers::NONE
+                )))
                 .unwrap()
             );
             assert_eq!(app.editor().primary_selection(), caret);
