@@ -215,6 +215,53 @@ pub fn blanked_at(source: &str, at: usize) -> Option<Blanked> {
     found
 }
 
+/// The bank names that `aliasBank(bank, alias)` and
+/// `aliasBank(bank, [alias, ...])` give, read from their quoted arguments.
+/// `None` when a call has another form, as its names are known only when it
+/// runs.
+pub(super) fn literal_bank_aliases(source: &str) -> Option<Vec<String>> {
+    fn quoted(text: &str) -> Option<(String, &str)> {
+        let text = text.trim_start();
+        let quote = text.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+        let body = &text[1..];
+        let end = crate::sounds::string_end(body, quote);
+        let after = body[end..].strip_prefix(quote)?;
+        Some((crate::sounds::js_string_value(&body[..end])?, after))
+    }
+    const CALL: &str = "aliasBank(";
+    let code = code_only(source);
+    let mut names = Vec::new();
+    for (at, _) in code.match_indices(CALL) {
+        let (_, rest) = quoted(&source[at + CALL.len()..])?;
+        let mut rest = rest.trim_start().strip_prefix(',')?.trim_start();
+        if let Some(list) = rest.strip_prefix('[') {
+            rest = list;
+            loop {
+                rest = rest.trim_start();
+                if let Some(after) = rest.strip_prefix(']') {
+                    rest = after;
+                    break;
+                }
+                let (name, after) = quoted(rest)?;
+                names.push(name);
+                let after = after.trim_start();
+                if let Some(after) = after.strip_prefix(',') {
+                    rest = after;
+                    continue;
+                }
+                rest = after.strip_prefix(']')?;
+                break;
+            }
+        } else {
+            let (name, after) = quoted(rest)?;
+            names.push(name);
+            rest = after;
+        }
+        rest.trim_start().strip_prefix(')')?;
+    }
+    Some(names)
+}
+
 /// `source` with every string, regex literal and comment blanked to
 /// spaces, so positions still line up but only code is left to read.
 pub fn code_only(source: &str) -> String {
