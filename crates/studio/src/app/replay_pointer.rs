@@ -143,12 +143,7 @@ mod tests {
             } else {
                 (x, y)
             };
-            let mut event = Event::Mouse(MouseEvent {
-                kind,
-                column,
-                row,
-                modifiers,
-            });
+            let mut event = Event::Mouse(MouseEvent::new(kind, column, row, modifiers));
             app.pointer_to_cells(&mut event);
             app.handle_terminal_event(event).unwrap();
         }

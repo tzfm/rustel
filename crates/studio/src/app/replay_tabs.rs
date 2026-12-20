@@ -648,12 +648,12 @@ mod tests {
             let strip = app.regions.panes[0].timeline;
             assert!(!strip.is_empty(), "the timeline has its rows");
             assert_eq!(app.regions.panes[0].editor.y, strip.bottom());
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: strip.x + 2 * crate::replay::BLOCK_WIDTH + 1,
-                row: strip.y + 2,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                strip.x + 2 * crate::replay::BLOCK_WIDTH + 1,
+                strip.y + 2,
+                KeyModifiers::NONE,
+            ))
             .expect("click");
             assert_eq!(app.replays[&id].selected, 2);
             assert_eq!(app.scenes.current().editor.source(), "$: s(\"square\")");
@@ -725,12 +725,12 @@ mod tests {
                 "$: s(\"sine\") // block 0"
             );
             let bar = crate::replay::ReplayTab::scrollbar_row(strip);
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: strip.x + strip.width / 2,
-                row: bar,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                strip.x + strip.width / 2,
+                bar,
+                KeyModifiers::NONE,
+            ))
             .expect("click the bar");
             assert!(
                 app.replays[&id].scroll > 0,
@@ -740,20 +740,20 @@ mod tests {
                 app.pointer,
                 Some(Pointer::TimelineBar { scene, .. }) if scene == id
             ));
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: strip.x,
-                row: bar,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Drag(MouseButton::Left),
+                strip.x,
+                bar,
+                KeyModifiers::NONE,
+            ))
             .expect("drag the bar");
             assert_eq!(app.replays[&id].scroll, 0, "dragged back to the start");
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                column: strip.x,
-                row: bar,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Up(MouseButton::Left),
+                strip.x,
+                bar,
+                KeyModifiers::NONE,
+            ))
             .expect("let go");
 
             // Dragging a block's time on the ruler resizes the block before it,
@@ -766,13 +766,8 @@ mod tests {
                 (MouseEventKind::Drag(MouseButton::Left), second + 3),
                 (MouseEventKind::Up(MouseButton::Left), second + 3),
             ] {
-                app.handle_mouse(MouseEvent {
-                    kind,
-                    column,
-                    row: ruler,
-                    modifiers: KeyModifiers::NONE,
-                })
-                .expect("drag the boundary");
+                app.handle_mouse(MouseEvent::new(kind, column, ruler, KeyModifiers::NONE))
+                    .expect("drag the boundary");
             }
             assert_eq!(app.replays[&id].duration_of(0), Some(4.0));
             assert!(!app.replays[&id].dirty, "let go wrote the tape");

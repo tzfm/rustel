@@ -1163,12 +1163,7 @@ mod tests {
             let chips = app.scene_chips();
             let hits = view::scene_strip_hits(app.regions.scenes, &chips);
             let target = hits.get(1).copied().expect("a chip for the second scene");
-            let press = |kind, modifiers| MouseEvent {
-                kind,
-                column: target.x,
-                row: target.y,
-                modifiers,
-            };
+            let press = |kind, modifiers| MouseEvent::new(kind, target.x, target.y, modifiers);
 
             for (kind, modifiers) in [
                 (MouseEventKind::Down(MouseButton::Left), KeyModifiers::NONE),

@@ -698,10 +698,8 @@ impl MenuState {
         let forwards = key.code == KeyCode::PageDown;
         if self.path.is_empty() {
             // A page key on the bar opens the chosen list, as an arrow does.
-            let key = KeyEvent {
-                code: if forwards { KeyCode::Down } else { KeyCode::Up },
-                ..*key
-            };
+            let mut key = *key;
+            key.code = if forwards { KeyCode::Down } else { KeyCode::Up };
             return self.key(&key, menus);
         }
         let shown = dropdown_rects(menus, self, bar, screen)

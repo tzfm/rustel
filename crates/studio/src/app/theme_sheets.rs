@@ -1433,12 +1433,12 @@ mod tests {
             let (x, y) = (code.x + 2, code.y + 1);
 
             let click = |app: &mut App, kind: MouseEventKind| {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
                     kind,
-                    column: x,
-                    row: y,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                    x,
+                    y,
+                    KeyModifiers::NONE,
+                )))
                 .expect("mouse handled");
             };
             click(&mut app, MouseEventKind::Down(MouseButton::Left));
@@ -1947,12 +1947,12 @@ mod tests {
                 .geometry(mouse_app.frame)
                 .expect("picker geometry");
             mouse_app
-                .handle_mouse(MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: list.x,
-                    row: list.y + 1,
-                    modifiers: KeyModifiers::NONE,
-                })
+                .handle_mouse(MouseEvent::new(
+                    MouseEventKind::Down(MouseButton::Left),
+                    list.x,
+                    list.y + 1,
+                    KeyModifiers::NONE,
+                ))
                 .expect("mouse preview");
             assert_eq!(mouse_app.theme.name, "webcam-distort");
             assert!(
@@ -2141,13 +2141,8 @@ mod tests {
             app.frame = Rect::new(0, 0, 120, 40);
             app.toggle_theme_picker();
             let wheel = |app: &mut App, kind: MouseEventKind| {
-                app.handle_mouse(MouseEvent {
-                    kind,
-                    column: 10,
-                    row: 10,
-                    modifiers: KeyModifiers::NONE,
-                })
-                .expect("mouse");
+                app.handle_mouse(MouseEvent::new(kind, 10, 10, KeyModifiers::NONE))
+                    .expect("mouse");
             };
             // The picker opens on the theme in use, wherever that is in the list.
             // A short list wraps, so the steps are counted modulo its length.

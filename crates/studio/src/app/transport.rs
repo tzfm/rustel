@@ -650,12 +650,12 @@ mod tests {
                 .expect("draw");
             let score = app.focused_map().expect("the score is drawn").area();
             let click = |kind| {
-                Event::Mouse(MouseEvent {
+                Event::Mouse(MouseEvent::new(
                     kind,
-                    column: score.x + 1,
-                    row: score.y,
-                    modifiers: KeyModifiers::NONE,
-                })
+                    score.x + 1,
+                    score.y,
+                    KeyModifiers::NONE,
+                ))
             };
 
             for answer in [

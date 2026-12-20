@@ -3186,12 +3186,12 @@ mod tests {
             // Through the whole routing, as the terminal sends it - a motion
             // report first, as a terminal reporting all motion would.
             fn mouse(app: &mut App, kind: MouseEventKind, x: u16, row: u16) {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
                     kind,
-                    column: x,
+                    x,
                     row,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                    KeyModifiers::NONE,
+                )))
                 .expect("mouse handled");
             }
             let value_of = |app: &App| {

@@ -3782,13 +3782,8 @@ mod tests {
         assert_eq!(add_shown(sheet), 27, "27 names at once, not 10");
 
         let mouse = |app: &mut App, kind, column, row| {
-            app.handle_mouse(MouseEvent {
-                kind,
-                column,
-                row,
-                modifiers: KeyModifiers::NONE,
-            })
-            .expect("the mouse");
+            app.handle_mouse(MouseEvent::new(kind, column, row, KeyModifiers::NONE))
+                .expect("the mouse");
         };
         let list = |app: &App| {
             let adding = app.knobs_panel.as_ref()?.adding.as_ref()?;

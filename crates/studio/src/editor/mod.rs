@@ -1956,10 +1956,7 @@ impl Editor {
                 self.viewport.left_column = self.viewport.left_column.saturating_add(4);
                 Ok(true)
             }
-            MouseEventKind::Moved
-            | MouseEventKind::Down(_)
-            | MouseEventKind::Up(_)
-            | MouseEventKind::Drag(_) => Ok(false),
+            _ => Ok(false),
         }
     }
 
@@ -2903,12 +2900,7 @@ mod tests {
     }
 
     fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
-        MouseEvent {
-            kind,
-            column,
-            row,
-            modifiers: KeyModifiers::NONE,
-        }
+        MouseEvent::new(kind, column, row, KeyModifiers::NONE)
     }
 
     #[test]
@@ -2924,10 +2916,7 @@ mod tests {
                 moment += 10;
                 editor
                     .mouse_event(
-                        MouseEvent {
-                            modifiers,
-                            ..mouse(kind, column, 0)
-                        },
+                        MouseEvent::new(kind, column, 0, modifiers),
                         &map,
                         HistoryMoment(moment),
                     )

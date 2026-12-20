@@ -3655,17 +3655,14 @@ mod tests {
                 let picker = &app.set_prompt.as_ref().expect("prompt").1;
                 let (_, list) = picker.geometry(app.frame).expect("list");
                 let chosen = picker.candidates[1].path.clone();
-                let click = MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: list.x + 3,
-                    row: list.y,
-                    modifiers: KeyModifiers::NONE,
-                };
+                let click = MouseEvent::new(
+                    MouseEventKind::Down(MouseButton::Left),
+                    list.x + 3,
+                    list.y,
+                    KeyModifiers::NONE,
+                );
                 app.handle_mouse(click).expect("first row click");
-                let click = MouseEvent {
-                    row: list.y + 1,
-                    ..click
-                };
+                let click = MouseEvent::new(click.kind, click.column, list.y + 1, click.modifiers);
                 app.handle_mouse(click).expect("second row click");
                 assert_eq!(app.scenes.directory(), home, "different rows only select");
                 assert_eq!(app.set_prompt.as_ref().expect("still open").1.selected, 1);
@@ -3674,10 +3671,12 @@ mod tests {
                 press(&mut app, KeyCode::Up, KeyModifiers::NONE);
                 press(&mut app, KeyCode::Down, KeyModifiers::NONE);
                 app.handle_mouse(click).expect("first click after keys");
-                app.handle_mouse(MouseEvent {
-                    kind: MouseEventKind::Up(MouseButton::Left),
-                    ..click
-                })
+                app.handle_mouse(MouseEvent::new(
+                    MouseEventKind::Up(MouseButton::Left),
+                    click.column,
+                    click.row,
+                    click.modifiers,
+                ))
                 .expect("release");
                 assert_eq!(app.scenes.directory(), home, "one click only selects");
                 assert!(app.set_prompt.is_some());
@@ -3918,12 +3917,12 @@ mod tests {
                 .as_ref()
                 .and_then(|panel| panel.list_area(app.regions.sidebar, app.frame))
                 .expect("a list");
-            let click = MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: list.x + 3,
-                row: list.y + 1,
-                modifiers: KeyModifiers::NONE,
-            };
+            let click = MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                list.x + 3,
+                list.y + 1,
+                KeyModifiers::NONE,
+            );
             app.handle_mouse(click).expect("click");
             assert_eq!(app.focus, Focus::Panel(PanelKind::Set));
             assert_eq!(app.scenes.score_count(), 1, "one click only chooses");

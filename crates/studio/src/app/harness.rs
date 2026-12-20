@@ -313,12 +313,7 @@ impl Studio {
     /// Send a mouse event, built here so a test names intent rather than
     /// struct fields.
     pub fn mouse(&mut self, kind: MouseEventKind, column: u16, row: u16, modifiers: KeyModifiers) {
-        self.handle(Event::Mouse(MouseEvent {
-            kind,
-            column,
-            row,
-            modifiers,
-        }));
+        self.handle(Event::Mouse(MouseEvent::new(kind, column, row, modifiers)));
     }
 
     /// A left click and release.

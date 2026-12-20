@@ -448,12 +448,12 @@ mod tests {
                 (MouseEventKind::Drag(MouseButton::Left), 8),
                 (MouseEventKind::Up(MouseButton::Left), 8),
             ] {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
                     kind,
-                    column: start + offset,
-                    row: area.y + 1,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                    start + offset,
+                    area.y + 1,
+                    KeyModifiers::NONE,
+                )))
                 .unwrap();
             }
             for modifiers in [KeyModifiers::CONTROL, KeyModifiers::SUPER] {

@@ -586,12 +586,12 @@ impl WindowsInput {
         let row = (i32::from(record.dwMousePosition.Y) - i32::from(origin.1))
             .clamp(0, i32::from(u16::MAX)) as u16;
         for kind in kinds {
-            let mouse = MouseEvent {
+            let mouse = MouseEvent::new(
                 kind,
                 column,
                 row,
-                modifiers: native_modifiers(record.dwControlKeyState),
-            };
+                native_modifiers(record.dwControlKeyState),
+            );
             self.queue.push_back(if self.pixel_mouse.is_some() {
                 // ConPTY already decoded these as zero-based pixel positions.
                 Queued::Event(Event::Mouse(mouse))
@@ -825,6 +825,7 @@ fn button_mask(button: MouseButton) -> u32 {
         MouseButton::Left => console::FROM_LEFT_1ST_BUTTON_PRESSED,
         MouseButton::Right => console::RIGHTMOST_BUTTON_PRESSED,
         MouseButton::Middle => console::FROM_LEFT_2ND_BUTTON_PRESSED,
+        _ => 0,
     }
 }
 
@@ -934,16 +935,16 @@ fn convert_event(event: termina::Event) -> Option<Event> {
                     state |= to;
                 }
             }
-            Event::Key(KeyEvent {
-                code: convert_key(key.code),
-                modifiers: convert_modifiers(key.modifiers),
-                kind: match key.kind {
+            Event::Key(KeyEvent::new_with_kind_and_state(
+                convert_key(key.code),
+                convert_modifiers(key.modifiers),
+                match key.kind {
                     source::KeyEventKind::Press => KeyEventKind::Press,
                     source::KeyEventKind::Release => KeyEventKind::Release,
                     source::KeyEventKind::Repeat => KeyEventKind::Repeat,
                 },
                 state,
-            })
+            ))
         }
         source::Event::Mouse(mouse) => {
             let button = |button| match button {
@@ -951,11 +952,8 @@ fn convert_event(event: termina::Event) -> Option<Event> {
                 source::MouseButton::Right => MouseButton::Right,
                 source::MouseButton::Middle => MouseButton::Middle,
             };
-            Event::Mouse(MouseEvent {
-                column: mouse.column,
-                row: mouse.row,
-                modifiers: convert_modifiers(mouse.modifiers),
-                kind: match mouse.kind {
+            Event::Mouse(MouseEvent::new(
+                match mouse.kind {
                     source::MouseEventKind::Down(b) => MouseEventKind::Down(button(b)),
                     source::MouseEventKind::Up(b) => MouseEventKind::Up(button(b)),
                     source::MouseEventKind::Drag(b) => MouseEventKind::Drag(button(b)),
@@ -965,7 +963,10 @@ fn convert_event(event: termina::Event) -> Option<Event> {
                     source::MouseEventKind::ScrollLeft => MouseEventKind::ScrollLeft,
                     source::MouseEventKind::ScrollRight => MouseEventKind::ScrollRight,
                 },
-            })
+                mouse.column,
+                mouse.row,
+                convert_modifiers(mouse.modifiers),
+            ))
         }
         source::Event::WindowResized(size) => Event::Resize(size.cols, size.rows),
         source::Event::FocusIn => Event::FocusGained,
@@ -1395,12 +1396,7 @@ mod tests {
     }
 
     fn mouse(kind: MouseEventKind, x: u16, y: u16) -> Event {
-        Event::Mouse(MouseEvent {
-            kind,
-            column: x,
-            row: y,
-            modifiers: KeyModifiers::NONE,
-        })
+        Event::Mouse(MouseEvent::new(kind, x, y, KeyModifiers::NONE))
     }
 
     #[test]
@@ -1545,12 +1541,12 @@ mod tests {
     #[test]
     fn queued_native_mouse_uses_the_scale_selected_after_probe() {
         let mut input = decoder();
-        input.queue.push_back(Queued::NativeMouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 2,
-            row: 3,
-            modifiers: KeyModifiers::NONE,
-        }));
+        input.queue.push_back(Queued::NativeMouse(MouseEvent::new(
+            MouseEventKind::Down(MouseButton::Left),
+            2,
+            3,
+            KeyModifiers::NONE,
+        )));
         feed(&mut input, "\x1b[<32;26;71M");
         input.set_pixel_mouse(Some((10, 20)));
         assert_eq!(
