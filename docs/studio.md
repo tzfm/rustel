@@ -462,6 +462,10 @@ itself is ignored.
 A save from another program that changes the text replaces the open editor's
 text, including edits that are not saved yet. Studio does not merge the two.
 
+Undo can take back a save from another program. The status line then reads
+`undo: older text than the last outside save`, and the next update writes the
+older text to the file.
+
 ### Sync with score metadata
 
 A score can name its own file. Sync with score metadata, under Settings ▸ Set,

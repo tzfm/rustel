@@ -193,6 +193,7 @@ impl App {
         if scene.editor.revision() == before {
             return;
         }
+        let undid_external = scene.editor.take_undid_external();
         // `visual_revision` deliberately survives: it names the revision
         // the installed layout was evaluated at, and every decoration is
         // followed forward from there rather than discarded.
@@ -217,6 +218,10 @@ impl App {
             && let Some(revision) = self.visual_revision
         {
             self.install_virtual_rows(revision);
+        }
+        // The next save writes this text over the one another program saved.
+        if undid_external {
+            self.set_notice("undo: older text than the last outside save".into());
         }
     }
 

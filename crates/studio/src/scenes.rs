@@ -254,12 +254,13 @@ impl Scene {
     /// Take text another program saved into this scene's file.
     ///
     /// Answers whether the editor changed. The file is the source now, so
-    /// the scene is not dirty. The change is one programmatic edit, so the
+    /// the scene is not dirty. The change is one external edit, so the
     /// caret, the undo history and the inline visualizer rows stay put.
+    /// Undo can take it back, and Studio says so when it does.
     pub(crate) fn adopt_source(&mut self, source: &str) -> bool {
         let old = self.editor.source();
         if old != source {
-            let mut transaction = Transaction::new(EditOrigin::Programmatic);
+            let mut transaction = Transaction::new(EditOrigin::External);
             for edit in changed_edits(&old, source) {
                 transaction = transaction.replace(edit);
             }
