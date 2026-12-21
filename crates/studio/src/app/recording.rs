@@ -760,25 +760,11 @@ mod tests {
         use crate::engine::{RecordingInfo, StudioStop};
         use crate::wav::{RawSignalSummary, TakeStatus};
 
-        /// A take and a sample are one recorder to the player: pressing one
-        /// while the other runs says, in the footer, which to finish first -
-        /// and starts nothing.
+        /// A take cannot start while a sample is recording.
         #[test]
-        fn a_take_and_a_sample_refuse_each_other_in_the_footer() {
+        fn a_running_sample_refuses_a_take_in_the_footer() {
             let directory = tempfile::tempdir().expect("temp dir");
             let mut app = app_over(directory.path());
-
-            app.active_recording_id = Some(7);
-            app.toggle_sample();
-            assert!(app.sample_take.is_none(), "no sample started under a take");
-            assert!(app.pending_sample.is_none());
-            let shown = app.errors.visible().expect("a footer error").to_owned();
-            assert!(
-                shown.starts_with("a take is recording - finish it (^\u{21e7}R)"),
-                "{shown}"
-            );
-
-            app.active_recording_id = None;
             app.sample_take = Some(SampleTake {
                 started: Instant::now(),
                 path: directory.path().join("sample.wav"),

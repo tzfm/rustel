@@ -388,7 +388,7 @@ impl App {
                 .push(LogLevel::Debug, "focus", format!("{} panel", kind.label()));
             // A slider armed in the score must not catch arrows meant for
             // the panel.
-            self.armed_slider = None;
+            self.disarm_slider();
             self.focus = Focus::Panel(kind);
             super::vim::focus_changed(self);
             self.dirty_frame = true;

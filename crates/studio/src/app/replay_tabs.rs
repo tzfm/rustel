@@ -274,7 +274,7 @@ impl App {
             return;
         }
         self.focus = Focus::Timeline;
-        self.armed_slider = None;
+        self.disarm_slider();
         // Esc leaves the timeline; it does not leave the tape, and the two
         // are easy to confuse when the tape is the whole of what is on
         // screen. Say the one that gets you out.
@@ -381,7 +381,8 @@ impl App {
             }
         }
         self.rebind_replay_decorations(id);
-        self.armed_slider = None;
+        self.disarm_slider_for_scene(id);
+        self.disarm_slider();
         self.invalidate_maps();
         self.lint_pending = true;
         self.dirty_frame = true;

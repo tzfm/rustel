@@ -137,7 +137,7 @@ impl App {
         let anchor = self.reference_anchor.take();
         self.invalidate_maps();
         self.focus = Focus::Editor;
-        self.armed_slider = None;
+        self.disarm_slider();
         self.drop_pane_selection();
         // The word the panel was opened on was reaching for this: it goes,
         // the way a name replaces it, as long as it is still there.
@@ -280,7 +280,7 @@ impl App {
         self.set_reference_panel(None);
         self.invalidate_maps();
         self.focus = Focus::Editor;
-        self.armed_slider = None;
+        self.disarm_slider();
         self.insert_reference_name(name)?;
         if let Some(panel) = documentation {
             self.set_reference_panel(Some(panel));

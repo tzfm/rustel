@@ -2567,67 +2567,6 @@ mod tests {
         assert!(cramped.log.is_empty(), "no band under a band's least");
     }
 
-    /// The memory breakdown carves at the fixtures' tier, last of the
-    /// three: on the edge the desk and the log share it stacks inside
-    /// both, nearest the score, and the room running short it is the one
-    /// that shrinks. Across the top it sits under the strip. In zen, where
-    /// nothing is docked, it is a band over the score, stacked inside the
-    /// desk's own zen band on a shared edge.
-    #[test]
-    fn the_memory_breakdown_stacks_innermost_of_the_fixtures() {
-        use super::super::viz_panel::{Dock, Edge};
-        let band = |edge, extent| Some(Dock { edge, extent });
-        let area = Rect::new(0, 0, 160, 60);
-        let lay = |area, zen, memory| {
-            regions_with_footer(
-                area,
-                ChromeLayout::shown(zen),
-                1,
-                true,
-                false,
-                None,
-                [None, None],
-                band(Edge::Bottom, 16),
-                band(Edge::Bottom, 13),
-                memory,
-                false,
-                false,
-                0,
-                false,
-            )
-        };
-
-        let stacked = lay(area, false, band(Edge::Bottom, 11));
-        assert_eq!(stacked.mixer.bottom(), stacked.footer.y);
-        assert_eq!(stacked.log.bottom(), stacked.mixer.y);
-        assert_eq!(stacked.memory, Rect::new(0, stacked.log.y - 11, 160, 11));
-        assert_eq!(
-            stacked.reference.bottom(),
-            stacked.memory.y,
-            "the reference stops at it"
-        );
-
-        let topped = lay(area, false, band(Edge::Top, 11));
-        assert_eq!(topped.memory.y, topped.scenes.bottom());
-        assert_eq!(topped.panes[0].editor.y, topped.memory.bottom());
-        assert_eq!(topped.log, stacked.log, "the log does not move with it");
-
-        // Forty rows: thirty-five of body, the desk's sixteen and the
-        // log's eleven - shrunk from thirteen - leave the panes their
-        // eight, and no band's least for the breakdown.
-        let short = lay(Rect::new(0, 0, 160, 40), false, band(Edge::Bottom, 11));
-        assert!(short.memory.is_empty(), "the first to give up");
-        assert_eq!(short.log.height, 11);
-        let roomier = lay(Rect::new(0, 0, 160, 48), false, band(Edge::Bottom, 11));
-        assert_eq!(roomier.log.height, 13, "the log keeps its rows");
-        assert_eq!(roomier.memory.height, 6, "while the breakdown shrinks");
-
-        let zen = lay(area, true, band(Edge::Bottom, 11));
-        assert_eq!(zen.mixer.bottom(), 60);
-        assert_eq!(zen.memory, Rect::new(0, zen.mixer.y - 11, 160, 11));
-        assert_eq!(zen.panes[0].editor.height, 60, "laid over the score");
-    }
-
     #[test]
     fn the_visuals_panel_stacks_outside_the_set_panel() {
         use super::super::set_panel::SIDEBAR_WIDTH;

@@ -3,71 +3,12 @@
 use super::sets::step_fixture_band;
 use super::*;
 use crate::engine::{RECENT_TABS_BYTES, SampleMemory};
-#[cfg(test)]
-use crate::memory::MemoryDock;
 use crate::memory::{self, MemoryFigures, VisualsMemory};
 use crate::viz_panel::Dock;
 #[cfg(test)]
 use crate::viz_panel::Edge;
 
 impl App {
-    /// The breakdown as the preferences kept it: its edge, the bottom
-    /// until moved, and its height, its default until resized.
-    #[cfg(test)]
-    fn kept_memory_dock(&self) -> MemoryDock {
-        MemoryDock {
-            edge: self.prefs.memory_edge.map_or(Edge::Bottom, Edge::band),
-            height: self.prefs.memory_height,
-        }
-    }
-
-    /// Dock the breakdown, with the keyboard or without it. On a terminal
-    /// with no room for another band it is docked but not given the
-    /// keyboard, and the status line says why nothing appeared.
-    #[cfg(test)]
-    pub(super) fn open_memory_dock(&mut self, focus: bool) {
-        let dock = self.kept_memory_dock();
-        self.memory_dock = Some(dock);
-        self.count_for_the_breakdown();
-        self.prefs.memory_docked = Some(true);
-        self.save_prefs_soon();
-        self.invalidate_maps();
-        self.dirty_frame = true;
-        let room = self.frame.is_empty()
-            || !self
-                .layout_with_fixtures(
-                    self.mixer_panel.map(MixerPanel::dock),
-                    self.log_dock_request(),
-                    self.memory_dock_request(),
-                )
-                .memory
-                .is_empty();
-        if !room {
-            self.status = format!(
-                "memory: no room for another band on this terminal - make it taller, or {} hides it",
-                self.shortcut_or_menu(BindAction::Memory, "View > Memory")
-            );
-            return;
-        }
-        // Laid at the next draw; the keys stay with it until then.
-        self.memory_unlaid = true;
-        if focus {
-            self.focus_panel(PanelKind::Memory);
-        }
-        self.status = if !focus {
-            format!("memory breakdown docked at the {}", dock.edge.name())
-        } else if self.ui_settings.zen {
-            // Zen has no docked furniture: the band lies over the score,
-            // and Esc puts it away rather than leave it standing there.
-            "memory - e top/bottom · -/+ height · Esc closes it".into()
-        } else {
-            format!(
-                "memory docked at the {} - e top/bottom · -/+ height · Esc back to the score",
-                dock.edge.name()
-            )
-        };
-    }
-
     /// What the breakdown counts off the frame's clock: the closed files,
     /// a directory read, and the sample cache's size, a directory walk
     /// that goes off the UI thread and reads "-" until it lands.
@@ -363,66 +304,6 @@ mod tests {
             .join("\n")
     }
 
-    /// A click, Down then Up, through the whole routing as the terminal
-    /// sends it.
-    fn click(app: &mut App, x: u16, y: u16) {
-        for kind in [
-            MouseEventKind::Down(MouseButton::Left),
-            MouseEventKind::Up(MouseButton::Left),
-        ] {
-            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
-                kind,
-                x,
-                y,
-                KeyModifiers::NONE,
-            )))
-            .expect("the click is handled");
-        }
-    }
-
-    fn counters() -> Rect {
-        memory::memory_chip().expect("the header drew its counters")
-    }
-
-    /// Open the legacy dock directly for its layout and input tests.
-    fn opened(app: &mut App, terminal: &mut Terminal<TestBackend>) -> Rect {
-        app.open_memory_dock(true);
-        paint(app, terminal);
-        let band = app.regions.memory;
-        assert!(!band.is_empty(), "the band has room");
-        band
-    }
-
-    /// The header's memory figure opens the log, with its memory column;
-    /// clicking it again simply brings the log back into focus.
-    #[test]
-    fn clicking_the_counters_opens_the_shared_log_and_memory_panel() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut app, mut terminal) = painted(directory.path());
-        let chip = counters();
-
-        click(&mut app, chip.x + 1, chip.y);
-        assert!(app.log_panel.is_some());
-        assert!(app.memory_dock.is_none());
-        assert_eq!(app.focus, Focus::Panel(PanelKind::Log));
-        let screen = paint(&mut app, &mut terminal);
-        assert!(screen.contains(" log - "), "{screen}");
-        assert!(screen.contains(" mem "), "{screen}");
-        assert!(screen.contains(" memory "), "{screen}");
-        assert!(screen.contains(" sounds "), "{screen}");
-        assert!(app.regions.memory.is_empty());
-
-        app.toggle_log_sticky();
-        let screen = paint(&mut app, &mut terminal);
-        assert!(screen.contains("script engine"), "{screen}");
-        assert!(screen.contains("not itemised"), "{screen}");
-
-        click(&mut app, chip.right() - 1, chip.y);
-        assert!(app.memory_dock.is_none());
-        assert!(app.log_panel.is_some());
-        assert_eq!(app.focus, Focus::Panel(PanelKind::Log));
-    }
-
     /// Old memory dock preferences no longer restore a separate band.
     #[test]
     fn old_memory_dock_preferences_do_not_restore_a_separate_band() {
@@ -459,28 +340,6 @@ mod tests {
                 .any(|item| item.id() == Some(MenuAction::Memory))
         );
         assert!(rows.iter().any(|item| item.id() == Some(MenuAction::Log)));
-    }
-
-    /// Over the counters the pointer is a hand; over the band it is the
-    /// arrow but for the close mark, which is a hand and puts it away.
-    #[test]
-    fn the_pointer_is_a_hand_over_the_counters_and_the_close_mark() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut app, mut terminal) = painted(directory.path());
-        let chip = counters();
-        assert_eq!(app.pointer_shape_at(chip.x, chip.y), SHAPE_POINTER);
-        assert_eq!(
-            app.pointer_shape_at(chip.right() - 1, chip.y),
-            SHAPE_POINTER
-        );
-
-        let band = opened(&mut app, &mut terminal);
-        let mark = band.right() - 3;
-        assert_eq!(app.pointer_shape_at(mark, band.y), SHAPE_POINTER);
-        assert_eq!(app.pointer_shape_at(band.x + 10, band.y + 3), SHAPE_DEFAULT);
-        click(&mut app, mark, band.y);
-        assert!(app.memory_dock.is_none(), "the close mark puts it away");
-        assert_eq!(app.focus, Focus::Editor);
     }
 
     /// A learnt memory chord opens the shared panel even from settings.

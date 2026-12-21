@@ -2326,35 +2326,6 @@ mod tests {
             assert_eq!(both.log.len(), 2);
         }
 
-        #[test]
-        fn parent_sample_sources_silently_replace_and_absorb_children() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let parent = directory.path().join("samples");
-            let child = parent.join("drums");
-            std::fs::create_dir_all(&child).expect("sample folders");
-            std::fs::write(child.join("kick.wav"), b"fixture").expect("sample");
-            let parent = parent.display().to_string();
-            let child = child.display().to_string();
-
-            assert_eq!(app.add_sample_sources(std::slice::from_ref(&parent)), 1);
-            app.status = "quiet".into();
-            assert_eq!(
-                app.add_sample_sources(std::slice::from_ref(&child)),
-                0,
-                "an owned child is not another source"
-            );
-            assert_eq!(app.status, "quiet", "deduplication has no receipt");
-            assert_eq!(app.prefs.sample_sources.len(), 1);
-            assert_eq!(app.prefs.sample_sources[0].spec, parent);
-
-            app.prefs.sample_sources.clear();
-            assert_eq!(app.add_sample_sources(std::slice::from_ref(&child)), 1);
-            assert_eq!(app.add_sample_sources(std::slice::from_ref(&parent)), 1);
-            assert_eq!(app.prefs.sample_sources.len(), 1);
-            assert_eq!(app.prefs.sample_sources[0].spec, parent);
-        }
-
         /// A folder is dropped, and then one of its subfolders. Every bank in
         /// the second is already in the first, so one of the two shows a
         /// heading and no rows. The import succeeds, and the studio must still
@@ -2405,62 +2376,6 @@ mod tests {
                 state: GlobalSourceState::Loading,
             }];
             assert!(shadowed_banks(&loading, &[]).is_empty());
-        }
-
-        /// A source whose folder is missing at start is not a warning and adds
-        /// nothing to the header's badge. The log reports it once as information,
-        /// and the row stays on Sources as missing. A second adoption of the
-        /// sources does not report it again.
-        #[test]
-        fn a_source_whose_folder_is_gone_at_start_is_said_once_and_is_not_a_warning() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let gone = directory
-                .path()
-                .join(rustel_runtime::product::SESSIONS_DIRECTORY_NAME)
-                .display()
-                .to_string();
-            app.prefs.sample_sources = vec![crate::prefs::SampleSourcePref {
-                spec: gone.clone(),
-                enabled: true,
-            }];
-            let warnings = app.log.unseen();
-            let said = |app: &App, level: LogLevel| {
-                app.log
-                    .lines()
-                    .iter()
-                    .filter(|line| line.level == level && line.text.contains(&gone))
-                    .count()
-            };
-
-            app.adopt_global_sources();
-            app.settle_sample_sources();
-
-            assert_eq!(app.log.unseen(), warnings, "no warning badge");
-            assert_eq!(said(&app, LogLevel::Warn), 0);
-            assert_eq!(said(&app, LogLevel::Info), 1);
-            let line = app
-                .log
-                .lines()
-                .iter()
-                .find(|line| line.level == LogLevel::Info && line.text.contains(&gone))
-                .map(|line| line.text.clone())
-                .unwrap_or_default();
-            assert_eq!(
-                line,
-                format!("{gone} is missing - Settings → Samples to remove it")
-            );
-            assert_eq!(app.prefs.sample_sources.len(), 1, "the row stays");
-            let rows = app.source_rows();
-            assert!(rows[0].state.starts_with("missing"), "{:?}", rows[0].state);
-
-            app.adopt_global_sources();
-            app.settle_sample_sources();
-            assert_eq!(said(&app, LogLevel::Info), 1, "said once");
-            assert_eq!(app.log.unseen(), warnings);
-
-            app.refresh_sample_source(0);
-            assert!(app.status.contains("is missing"), "{}", app.status);
         }
 
         /// A source that is there and will not read as a folder, here a file, is

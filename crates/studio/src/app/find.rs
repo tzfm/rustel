@@ -37,9 +37,14 @@ impl App {
         // Quit and the transport are global: they work from every other
         // prompt, so the find bar must not swallow them.
         if let Event::Key(key) = terminal_event
-            && self.find_global_chord(key)
+            && let Some(action) = self.find_global_action(key)
         {
-            return Ok(false);
+            if action == crate::keybinds::BindAction::Quit {
+                return Ok(false);
+            }
+            self.interrupt_every_key_mode();
+            self.dispatch_bind_action(action, false)?;
+            return Ok(true);
         }
         match terminal_event {
             Event::Key(key) => {
@@ -63,17 +68,29 @@ impl App {
         Ok(true)
     }
 
+    fn find_global_action(&self, key: &KeyEvent) -> Option<crate::keybinds::BindAction> {
+        use crate::keybinds::BindAction;
+        if key.kind != KeyEventKind::Press {
+            return None;
+        }
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return self.keybinds.browser_spelling(key);
+        }
+        match self.keybinds.action_for(key) {
+            Some(
+                action @ (BindAction::Quit
+                | BindAction::Evaluate
+                | BindAction::Stop
+                | BindAction::RewindEvaluate),
+            ) => Some(action),
+            _ => None,
+        }
+    }
+
     /// Whether this key belongs to a surface that stays global while find
     /// is open: quit and the transport.
     pub(super) fn find_global_chord(&self, key: &KeyEvent) -> bool {
-        key.kind == KeyEventKind::Press
-            && matches!(
-                self.keybinds.action_for(key),
-                Some(crate::keybinds::BindAction::Quit)
-                    | Some(crate::keybinds::BindAction::Evaluate)
-                    | Some(crate::keybinds::BindAction::Stop)
-                    | Some(crate::keybinds::BindAction::RewindEvaluate)
-            )
+        self.find_global_action(key).is_some()
     }
 }
 

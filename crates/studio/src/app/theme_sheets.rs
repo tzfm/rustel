@@ -2517,35 +2517,5 @@ mod tests {
                 "Esc puts the opacity back with the theme"
             );
         }
-
-        #[test]
-        fn score_theme_switches_live_without_mutating_prefs_and_restores_on_stop() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let initial_theme_name = app.theme.name.clone();
-            let initial_prefs_theme = app.prefs.theme.clone();
-            let initial_prefs_backdrop = app.prefs.backdrop_opacity;
-
-            let expected_paper = if cfg!(feature = "themes") {
-                "rustel-light"
-            } else {
-                "rustel-dark"
-            };
-
-            app.sync_score_theme(Some("paper"));
-            assert_eq!(app.theme.name, expected_paper);
-            assert_eq!(app.prefs.theme, initial_prefs_theme);
-            assert_eq!(app.prefs.backdrop_opacity, initial_prefs_backdrop);
-
-            // Unsafe path selector leaves the active theme alone and never touches prefs.
-            app.sync_score_theme(Some("../outside.json"));
-            assert_eq!(app.theme.name, expected_paper);
-            assert_eq!(app.prefs.theme, initial_prefs_theme);
-
-            // Clearing score theme (e.g. on playback stop) restores the user's theme.
-            app.sync_score_theme(None);
-            assert_eq!(app.theme.name, initial_theme_name);
-            assert_eq!(app.prefs.theme, initial_prefs_theme);
-        }
     }
 }

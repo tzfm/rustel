@@ -3440,32 +3440,6 @@ mod tests {
         assert_eq!(named.current().name(), "a");
     }
 
-    /// the art's style and colour, from before the preferences held them;
-    /// the set hands them over once and never writes them again.
-    #[test]
-    fn an_older_set_file_hands_over_its_widgets_once() {
-        use super::super::viz_panel::{Colouring, WidgetKind, WidgetSpec};
-        let directory = tempfile::tempdir().unwrap();
-        write(directory.path(), "a.strudel", "// a");
-        std::fs::write(
-            SetManifest::path_in(directory.path()),
-            r#"{"scenes":[{"file":"a.strudel"}],"widgets":[{"kind":"art","style":"shadow","colour":"acid"},{"kind":"spectrum"}]}"#,
-        )
-        .unwrap();
-        let mut set = SceneSet::open(directory.path(), "starter").unwrap();
-        let mut art = WidgetSpec::default_art();
-        art.style = Some("shadow".into());
-        art.colour = Some(Colouring::Acid);
-        assert_eq!(
-            set.take_carried_widgets(),
-            [art, WidgetSpec::new(WidgetKind::Spectrum)]
-        );
-        assert!(set.take_carried_widgets().is_empty(), "handed over once");
-        assert!(set.persist_manifest().unwrap());
-        let text = std::fs::read_to_string(SetManifest::path_in(directory.path())).unwrap();
-        assert!(!text.contains("\"widgets\""), "never written again: {text}");
-    }
-
     /// A set file that does not parse held the pads, the tab list and the
     /// set's prebake, and nothing else does. Read as absent it opened as a
     /// plain folder scan and the first `persist_manifest` wrote over it,

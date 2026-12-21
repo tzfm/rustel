@@ -1048,7 +1048,7 @@ impl Editor {
 
     /// Rest the caret on a character, and bring it into view when that
     /// moved it. A caret that did not move leaves the view where it is.
-    fn vim_normalize_caret(&mut self) -> Result<(), EditorError> {
+    pub(super) fn vim_normalize_caret(&mut self) -> Result<(), EditorError> {
         if matches!(self.vim.mode, Mode::Visual { .. }) {
             return Ok(());
         }
@@ -1073,7 +1073,7 @@ impl Editor {
         Ok(())
     }
 
-    fn vim_place_caret(&mut self, head: ByteOffset) -> Result<(), EditorError> {
+    pub(super) fn vim_place_caret(&mut self, head: ByteOffset) -> Result<(), EditorError> {
         self.set_selection(Selection::caret(head))?;
         self.ensure_primary_visible();
         Ok(())

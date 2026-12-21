@@ -519,7 +519,7 @@ impl BindAction {
     ///
     /// Shifted letters lose their Shift in legacy input; other defaults
     /// conflict with terminal shortcuts. Function keys usually carry modifiers,
-    /// subject to the reader limitations in terminals.json. Ctrl+Y / Ctrl+7
+    /// subject to the reader limitations in terminals.json. Ctrl+Y / Ctrl+_
     /// preserve the editor's portable redo/comment spellings. Every candidate is still
     /// checked against the terminal profile before it is selected.
     ///
@@ -564,7 +564,7 @@ impl BindAction {
                 shift: false,
             },
             Self::ToggleComment => KeyCombo {
-                code: KeyCode::Char('7'),
+                code: KeyCode::Char('_'),
                 control: true,
                 shift: false,
             },
@@ -642,7 +642,6 @@ impl BindAction {
             Self::Settings => [Some(ctrl_shift(Char('p'))), None],
             Self::HopPane => [Some(ctrl_shift(Char('e'))), None],
             Self::Zen => [Some(plain(F(11))), None],
-            Self::ToggleComment => [Some(ctrl(Char('_'))), None],
             Self::PreviousScene => [Some(ctrl_shift(Char('['))), None],
             Self::NextScene => [Some(ctrl_shift(Char(']'))), None],
             _ => [None, None],
@@ -2192,7 +2191,7 @@ mod tests {
                     ("redo", "^Y".to_owned()),
                     ("rewind-update", "\u{21e7}F5".to_owned()),
                     ("scene-rewind", "\u{21e7}F7".to_owned()),
-                    ("comment", "^7".to_owned()),
+                    ("comment", "^_".to_owned()),
                     // Legacy input folds ^Enter into Enter and ^. into `.`.
                     ("stop", "^G".to_owned()),
                     ("update", "^S".to_owned()),
@@ -2730,6 +2729,9 @@ mod tests {
                 "ctrl+f9",
                 "ctrl+shift+f12",
                 "ctrl+4",
+                "ctrl+5",
+                "ctrl+6",
+                "ctrl+7",
             ] {
                 assert!(
                     !binds.delivers(&KeyCombo::parse(spelling).unwrap()),
@@ -2968,7 +2970,6 @@ mod tests {
             (BindAction::Settings, "ctrl+shift+p", true),
             (BindAction::HopPane, "ctrl+shift+e", true),
             (BindAction::Zen, "f11", true),
-            (BindAction::ToggleComment, "ctrl+_", false),
         ];
         for (action, spelling, enhanced) in families {
             let mut binds = Keybinds::default();
