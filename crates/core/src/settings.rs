@@ -882,49 +882,13 @@ impl RuntimeSettings {
         if Arc::ptr_eq(&self.inner, &source.inner) {
             return;
         }
-        let mut selected = source
+        let selected = source
             .inner
             .state
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let has_host_voicings = state_has_host_voicings(&selected);
-        let mut target = self
-            .inner
-            .state
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Host-attached live keyboard state survives ambient/candidate adopts.
-        if selected
-            .rare
-            .as_deref()
-            .and_then(|r| r.held_keys.as_ref())
-            .is_none()
-            && let Some(keys) = target
-                .rare
-                .as_deref()
-                .and_then(|r| r.held_keys.as_ref())
-                .cloned()
-        {
-            let mut updated = SettingsState {
-                max_polyphony: selected.max_polyphony,
-                rng_mode: selected.rng_mode,
-                default_join: selected.default_join,
-                rare: selected.rare.clone(),
-                legacy_voicing_top_note: Arc::clone(&selected.legacy_voicing_top_note),
-            };
-            updated.rare_mut().held_keys = Some(keys);
-            selected = Arc::new(updated);
-        }
-        let is_default_query = state_is_default_query(&selected);
-        *target = selected;
-        self.inner
-            .has_host_voicings
-            .store(has_host_voicings, Ordering::Relaxed);
-        self.inner
-            .is_default_query
-            .store(is_default_query, Ordering::Relaxed);
-        self.inner.is_fresh_default.store(false, Ordering::Relaxed);
+        self.replace_with_selected(selected);
     }
 }
 

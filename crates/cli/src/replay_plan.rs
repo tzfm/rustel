@@ -68,17 +68,18 @@ impl ReplayPlan {
     /// The fader steps of an export from `from`: the level in force at
     /// `from` at once, then each later move at its offset.
     pub fn export_faders(script: &SessionScript, from: f64) -> Vec<(f64, f32)> {
-        let opening = script
-            .faders
+        let faders = script
+            .controls
             .iter()
+            .filter_map(|control| Some((control.at, control.fader_db()?)));
+        let opening = faders
+            .clone()
             .rev()
             .find(|(at, _)| *at <= from)
-            .map(|(_, db)| (0.0, *db));
-        let later = script
-            .faders
-            .iter()
+            .map(|(_, db)| (0.0, db));
+        let later = faders
             .filter(|(at, _)| *at > from)
-            .map(|(at, db)| (at - from, *db));
+            .map(|(at, db)| (at - from, db));
         opening.into_iter().chain(later).collect()
     }
 
@@ -200,9 +201,10 @@ mod replay_plan_tests {
             keeps: SessionMode::Debug.keeps().into(),
             recorded: None,
             baseline_cps: None,
+            language: rustel_runtime::Language::Strudel,
             saves,
             logs: 0,
-            faders: Vec::new(),
+            controls: Vec::new(),
         }
     }
 

@@ -13,7 +13,7 @@
 
 use crate::ops::PatOps;
 use crate::purity::PurePattern;
-use crate::{Hap, Pattern, Value};
+use crate::{Pattern, Value};
 use rustel_fraction::Fraction;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -1226,8 +1226,6 @@ pub fn install_default_registry(registry: &mut Registry) {
 
 // Re-exported for tests that need to build haps directly.
 pub use crate::TimeSpan as _TimeSpanReexport;
-#[allow(unused)]
-fn _unused(_: &Hap) {}
 
 #[cfg(test)]
 mod numeric_string_tests {

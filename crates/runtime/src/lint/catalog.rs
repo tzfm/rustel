@@ -271,6 +271,7 @@ pub(super) struct CallSites<'a> {
     source: &'a str,
     /// The source with strings and comments blanked, offsets kept.
     pub(super) code: String,
+    parens: scan::ParenIndex,
     pub(super) identifiers: Vec<(usize, usize)>,
     /// Words declared as variables: `const slider = …` is not the engine's
     /// `slider`, and nor is what is called on it.
@@ -293,6 +294,7 @@ pub(super) struct Call<'c> {
 impl<'a> CallSites<'a> {
     pub(super) fn new(source: &'a str) -> Self {
         let code = code_only(source);
+        let parens = scan::ParenIndex::new(&code);
         let bytes = code.as_bytes();
         let mut identifiers = Vec::new();
         let mut index = 0;
@@ -314,6 +316,7 @@ impl<'a> CallSites<'a> {
         let mut sites = Self {
             source,
             code,
+            parens,
             identifiers,
             declared: HashSet::new(),
             defined: HashSet::new(),
@@ -367,10 +370,13 @@ impl<'a> CallSites<'a> {
     pub(super) fn receiver(&self, call: &Call<'_>) -> Option<(usize, &str)> {
         let dot = scan::dot_before(&self.code, call.start)?;
         let receiver = scan::name_before(&self.code, dot)?;
-        self.identifiers
-            .iter()
-            .find(|&&(_, end)| end == receiver.end)
-            .map(|&(from, to)| (from, &self.code[from..to]))
+        // `identifiers` is built in a single forward scan, strictly sorted by end.
+        let idx = self
+            .identifiers
+            .binary_search_by_key(&receiver.end, |&(_, end)| end)
+            .ok()?;
+        let (from, to) = self.identifiers[idx];
+        Some((from, &self.code[from..to]))
     }
 
     fn next_non_space(&self, at: usize) -> Option<u8> {
@@ -402,7 +408,7 @@ impl<'a> CallSites<'a> {
     /// So is `function NAME(` and `class NAME(`.
     fn is_definition(&self, open: usize, start: usize) -> bool {
         matches!(self.word_before(start), Some("function" | "class"))
-            || matching_paren(&self.code, open).is_some_and(|close| {
+            || self.parens.matching_paren(open).is_some_and(|close| {
                 self.code
                     .as_bytes()
                     .get(scan::space_after(&self.code, close + 1))
@@ -413,10 +419,12 @@ impl<'a> CallSites<'a> {
     /// The identifier token ending just before `start`, if any.
     fn word_before(&self, start: usize) -> Option<&str> {
         let end = scan::space_before(&self.code, start);
-        self.identifiers
-            .iter()
-            .find(|&&(_, token_end)| token_end == end)
-            .map(|&(from, to)| &self.code[from..to])
+        let idx = self
+            .identifiers
+            .binary_search_by_key(&end, |&(_, token_end)| token_end)
+            .ok()?;
+        let (from, to) = self.identifiers[idx];
+        Some(&self.code[from..to])
     }
 }
 
@@ -509,6 +517,9 @@ pub(super) fn unknown_calls(
 /// valid; `filterValues(x => x.log())` calls a pattern method on a value.
 const VALUE_CALLBACKS: &[&str] = &["filterValues", "filterHaps", "fmap", "withValue", "withHap"];
 
+/// The callbacks of [`VALUE_CALLBACKS`] whose argument is the hap itself.
+const HAP_CALLBACKS: &[&str] = &["filterHaps", "withHap"];
+
 /// The identifier after `index`, skipping whitespace. It may not start with
 /// a digit.
 fn ident_at(code: &str, index: usize) -> Option<(usize, usize)> {
@@ -551,7 +562,15 @@ pub(super) fn pattern_methods_on_value_callbacks(
         let Some((param, body)) = value_callback_param_and_body(&code, open, close) else {
             continue;
         };
-        scan_param_pattern_methods(&code, &param, body, methods, name, &mut found);
+        let mut calls = Vec::new();
+        scan_param_pattern_methods(&code, &param, body, methods, name, &mut calls);
+        // A hap callback may call the methods a hap has, such as `withContext`.
+        if HAP_CALLBACKS.contains(&name) {
+            calls.retain(|(start, end, ..)| {
+                !rustel_jsruntime::hap_method_names().any(|hap| hap == &code[*start..*end])
+            });
+        }
+        found.append(&mut calls);
         index = close.saturating_add(1);
     }
     found

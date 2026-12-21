@@ -1458,15 +1458,7 @@ impl App {
                             self.keybinds
                                 .binding(action)
                                 .map(|binding| binding.hint())
-                                .or_else(|| {
-                                    action.panel_letter().map(|letter| {
-                                        super::super::keybinds::shortcut_label(&format!(
-                                            "Alt+{}",
-                                            letter.to_ascii_uppercase()
-                                        ))
-                                        .into_owned()
-                                    })
-                                })
+                                .or_else(|| action.alt_key_hint())
                                 .unwrap_or_default(),
                             false,
                         ),
@@ -1745,12 +1737,12 @@ mod tests {
                 let (sheet, _) =
                     crate::settings::SettingsSheetView::geometry(app.settings_sheet_frame())
                         .expect("settings geometry");
-                app.handle_mouse(MouseEvent {
-                    kind: MouseEventKind::ScrollDown,
-                    column: sheet.x + 2,
-                    row: sheet.y + 2,
-                    modifiers: KeyModifiers::NONE,
-                })
+                app.handle_mouse(MouseEvent::new(
+                    MouseEventKind::ScrollDown,
+                    sheet.x + 2,
+                    sheet.y + 2,
+                    KeyModifiers::NONE,
+                ))
                 .expect("wheel");
             };
 
@@ -1968,12 +1960,12 @@ mod tests {
             // Mouse page navigation releases just like the keyboard tab.
             let (panel, _) =
                 crate::settings::SettingsSheetView::geometry(app.frame).expect("settings geometry");
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: panel.x + 25,
-                row: panel.y,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                panel.x + 25,
+                panel.y,
+                KeyModifiers::NONE,
+            ))
             .expect("sliders tab click");
             assert!(!policy.webcam_status().requested);
 
@@ -2141,12 +2133,12 @@ mod tests {
                 "the regression needs a genuinely scrolled row"
             );
 
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: rows.x + 2,
-                row: click_y,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                rows.x + 2,
+                click_y,
+                KeyModifiers::NONE,
+            ))
             .expect("webcam row click");
 
             assert_eq!(app.settings_sheet.expect("sheet").selected, webcam_row);

@@ -5,8 +5,8 @@ use ratatui::widgets::Paragraph;
 
 #[derive(Clone, Debug)]
 pub(super) struct PrecisionSlider {
-    scene: SceneId,
-    call_from: usize,
+    pub(super) scene: SceneId,
+    pub(super) call_from: usize,
     entry: Option<NumberEntry>,
     drag: Option<SliderTrack>,
     invalid: bool,
@@ -166,9 +166,9 @@ impl PrecisionView {
             "Enter applies · Esc cancels entry"
         } else {
             if self.fine_lock {
-                "←/→ adjust · Shift: one step · F: fine drag on · Esc closes"
+                "←/→ h/l adjust · Shift: one step · F: fine drag on · Esc closes"
             } else {
-                "←/→ adjust · Shift: one step · F or Shift/Alt drag: fine · Esc closes"
+                "←/→ h/l adjust · Shift: one step · F or Shift/Alt drag: fine · Esc closes"
             }
         };
         frame.render_widget(
@@ -177,7 +177,7 @@ impl PrecisionView {
         );
         let travel_hint = if self.frequency && self.span.min > 0.0 {
             format!(
-                "L: frequency travel {} (all Hz sliders)",
+                "T: frequency travel {} (all Hz sliders)",
                 if self.travel == slider::Travel::Logarithmic {
                     "Log"
                 } else {
@@ -216,6 +216,7 @@ impl PrecisionView {
 impl App {
     pub(super) fn precision_slider_shape(&self, x: u16, y: u16) -> Option<&'static str> {
         let state = self.slider_precision.as_ref()?;
+        self.precision_slider_view()?;
         let area = geometry(self.frame);
         Some(if state.drag.is_some() {
             SHAPE_GRABBING
@@ -231,7 +232,15 @@ impl App {
     }
 
     pub(super) fn open_precision_slider(&mut self, scene: SceneId, call_from: usize) {
-        if self.live_chip_at(scene, call_from).is_none() {
+        if self.piano.open
+            || !self.editor_shows(scene)
+            || !self
+                .live_chip_at(scene, call_from)
+                .is_some_and(|chip| chip.call.start == call_from)
+        {
+            if self.armed_slider == Some((scene, call_from)) {
+                self.disarm_slider();
+            }
             return;
         }
         self.dismiss_dialogs(None);
@@ -246,27 +255,13 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// Alt+Enter's answer on a fader: arm the live slider under the caret
-    /// and open its precision control. `false` when the caret is on none.
-    pub(super) fn open_precision_slider_at_caret(&mut self) -> bool {
-        let scene = self.scenes.current().id;
-        let caret = self.editor().primary_selection().head.0;
-        if let Some(chip) = self
-            .live_chips(scene)
-            .into_iter()
-            .find(|chip| chip.call.contains(&caret))
-        {
-            self.armed_slider = Some((scene, chip.call.start));
-            self.open_precision_slider(scene, chip.call.start);
-            return true;
-        }
-        false
-    }
-
     pub(super) fn precision_slider_view(&self) -> Option<PrecisionView> {
         let state = self.slider_precision.as_ref()?;
+        if self.piano.open || !self.editor_shows(state.scene) {
+            return None;
+        }
         let chip = self.live_chip_at(state.scene, state.call_from)?;
-        Some(PrecisionView {
+        (chip.call.start == state.call_from).then(|| PrecisionView {
             state: state.clone(),
             span: chip.span,
             travel: chip.travel,
@@ -277,6 +272,13 @@ impl App {
         })
     }
 
+    pub(super) fn drop_stale_precision_slider(&mut self) {
+        if self.slider_precision.is_some() && self.precision_slider_view().is_none() {
+            self.slider_precision = None;
+            self.dirty_frame = true;
+        }
+    }
+
     pub(super) fn stop_precision_drag(&mut self) {
         if let Some(state) = &mut self.slider_precision {
             state.drag = None;
@@ -284,6 +286,7 @@ impl App {
     }
 
     pub(super) fn precision_slider_key(&mut self, key: &crossterm::event::KeyEvent) -> bool {
+        self.drop_stale_precision_slider();
         let Some(mut state) = self.slider_precision.take() else {
             return false;
         };
@@ -322,6 +325,7 @@ impl App {
                 KeyCode::Char('v' | 'V') if primary => {
                     if let Ok(text) = self.clipboard.get_text() {
                         entry.insert(text.trim());
+                        state.invalid = false;
                     }
                 }
                 KeyCode::Char('c' | 'C') if primary => {
@@ -352,8 +356,14 @@ impl App {
                     entry.cursor = entry.text.len();
                     entry.selected = false;
                 }
-                KeyCode::Backspace => entry.erase(true),
-                KeyCode::Delete => entry.erase(false),
+                KeyCode::Backspace => {
+                    entry.erase(true);
+                    state.invalid = false;
+                }
+                KeyCode::Delete => {
+                    entry.erase(false);
+                    state.invalid = false;
+                }
                 KeyCode::Char(c) if !primary && !alt => {
                     entry.insert(&c.to_string());
                     state.invalid = false;
@@ -366,16 +376,19 @@ impl App {
                     self.dirty_frame = true;
                     return true;
                 }
-                KeyCode::Left | KeyCode::Right if !primary && !alt => self.nudge_live_slider(
-                    state.scene,
-                    &chip,
-                    if key.code == KeyCode::Right {
+                KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'H' | 'l' | 'L')
+                    if !primary && !alt =>
+                {
+                    let direction = if matches!(key.code, KeyCode::Right | KeyCode::Char('l' | 'L'))
+                    {
                         1.0
                     } else {
                         -1.0
-                    },
-                    shift,
-                ),
+                    };
+                    let shift = shift || matches!(key.code, KeyCode::Char('H' | 'L'));
+                    let notches = self.slider_key_notches(state.scene, state.call_from, direction);
+                    self.nudge_live_slider(state.scene, &chip, notches, shift)
+                }
                 KeyCode::Home if !primary && !alt => {
                     self.set_slider(state.scene, &chip, chip.span.min)
                 }
@@ -392,7 +405,7 @@ impl App {
                 KeyCode::Enter | KeyCode::Tab if !primary && !alt => {
                     state.entry = Some(NumberEntry::new(chip.span.value))
                 }
-                KeyCode::Char('l' | 'L')
+                KeyCode::Char('t' | 'T')
                     if !primary
                         && !alt
                         && key.kind == KeyEventKind::Press
@@ -436,6 +449,7 @@ impl App {
     }
 
     pub(super) fn precision_slider_paste(&mut self, text: &str) {
+        self.drop_stale_precision_slider();
         let Some(mut state) = self.slider_precision.take() else {
             return;
         };
@@ -454,6 +468,7 @@ impl App {
     /// While the precision control is open its keys and its pastes are
     /// its own. `true` when it took the event.
     pub(super) fn precision_slider_event(&mut self, terminal_event: &Event) -> bool {
+        self.drop_stale_precision_slider();
         if self.slider_precision.is_some() {
             match terminal_event {
                 Event::Key(key) => {
@@ -471,6 +486,7 @@ impl App {
     }
 
     pub(super) fn precision_slider_mouse(&mut self, mouse: MouseEvent) -> bool {
+        self.drop_stale_precision_slider();
         let Some(mut state) = self.slider_precision.take() else {
             return false;
         };
@@ -495,6 +511,7 @@ impl App {
                         self.drag_slider(state.scene, state.call_from, rail, x);
                     } else if y == area.y + 5 {
                         state.entry = Some(NumberEntry::new(chip.span.value));
+                        state.invalid = false;
                         state.drag = None;
                     }
                 }

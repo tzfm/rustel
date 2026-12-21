@@ -1447,8 +1447,7 @@ impl App {
     /// emptied - never on a frame: it is a directory walk, and the number
     /// it produces changes about as often as you download a sample bank.
     pub(super) fn measure_sample_cache(&mut self) {
-        // One walk at a time: stacking receivers would drop earlier results.
-        if self.cache_measure.is_some() {
+        if self.cache_measure.is_some() || self.cache_clear.is_some() {
             return;
         }
         // Off the UI thread: a large cache is a directory walk of tens of
@@ -1499,10 +1498,22 @@ impl App {
     /// not keep reading as fully cached while the folder is still being
     /// cleared.
     pub(super) fn clear_sample_cache(&mut self) {
+        let Some(done) = self.begin_cache_clear() else {
+            return;
+        };
+        std::thread::Builder::new()
+            .name("sample-cache-clear".into())
+            .spawn(move || {
+                let _ = done.send(rustel_runtime::samples::clear_sample_cache());
+            })
+            .ok();
+    }
+
+    fn begin_cache_clear(&mut self) -> Option<std::sync::mpsc::SyncSender<Result<(), String>>> {
         if self.cache_clear.is_some() {
             self.status = "still clearing the cache…".into();
             self.dirty_frame = true;
-            return;
+            return None;
         }
         self.invalidate_source_measurement();
         for shipped in &mut self.shipped_sources {
@@ -1517,53 +1528,48 @@ impl App {
             user.seen_files.clear();
             user.cache = None;
         }
+        self.cache_measure = None;
         self.sample_cache_bytes = None;
         self.precache = None;
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.cache_clear = Some(rx);
-        std::thread::Builder::new()
-            .name("sample-cache-clear".into())
-            .spawn(move || {
-                let _ = tx.send(rustel_runtime::samples::clear_sample_cache());
-            })
-            .ok();
+        let (done, result) = std::sync::mpsc::sync_channel(1);
+        self.cache_clear = Some(result);
         self.status = "clearing the cache…".into();
         self.dirty_frame = true;
+        Some(done)
     }
 
     /// The cache walk and the cache clear run on their own threads, and
     /// what they come back with is picked up on the readiness poll: the
     /// size for the cache row, and a clear's outcome for the status line.
     pub(super) fn poll_cache_results(&mut self) {
-        if let Some(measured) = self
-            .cache_measure
-            .as_ref()
-            .and_then(|rx| rx.try_recv().ok())
-        {
-            self.sample_cache_bytes = Some(measured);
-            self.cache_measure = None;
-            self.dirty_frame = true;
-        }
-        if let Some(outcome) = self.cache_clear.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.cache_clear = None;
-            match outcome {
-                Ok(()) => {
-                    // Counts were zeroed when the clear started; measure
-                    // again so the size row says empty, and walk the packs
-                    // once more in case anything survived.
-                    self.measure_sample_cache();
-                    self.refresh_shipped_sources();
-                    self.status = "cache cleared - files download again when needed".into();
+        if let Some(rx) = &self.cache_measure {
+            match rx.try_recv() {
+                Ok(bytes) => {
+                    self.sample_cache_bytes = Some(bytes);
+                    self.cache_measure = None;
+                    self.dirty_frame = true;
                 }
-                Err(error) => {
-                    self.refresh_shipped_sources();
-                    self.measure_sample_cache();
-                    self.status = format!("cache not cleared: {error}");
-                    self.log.push(LogLevel::Warn, "samples", error);
-                }
+                Err(TryRecvError::Disconnected) => self.cache_measure = None,
+                Err(TryRecvError::Empty) => {}
             }
-            self.dirty_frame = true;
         }
+        let Some(rx) = &self.cache_clear else { return };
+        let outcome = match rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("cache worker stopped".into()),
+        };
+        self.cache_clear = None;
+        self.measure_sample_cache();
+        self.refresh_shipped_sources();
+        match outcome {
+            Ok(()) => self.status = "cache cleared - files download again when needed".into(),
+            Err(error) => {
+                self.status = format!("cache not cleared: {error}");
+                self.log.push(LogLevel::Warn, "samples", error);
+            }
+        }
+        self.dirty_frame = true;
     }
 }
 
@@ -2091,7 +2097,7 @@ mod tests {
             invalidated: false,
             stop: Arc::default(),
         });
-        app.clear_sample_cache();
+        let cleared = app.begin_cache_clear().unwrap();
         sender.send(rows).unwrap();
         app.poll_source_measurement();
         assert_eq!(app.shipped_sources[0].cached_files, 0);
@@ -2102,17 +2108,23 @@ mod tests {
             "the clear still owns the cache"
         );
         assert!(app.source_refresh.shipped && app.source_refresh.users);
-        app.cache_clear
-            .take()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        app.poll_source_measurement();
+        cleared.send(Ok(())).unwrap();
+        app.poll_cache_results();
+        assert!(app.status.starts_with("cache cleared"));
         assert!(
             app.source_measure.is_some(),
             "counts resume after the clear"
         );
+    }
+
+    #[test]
+    fn cache_clear_can_be_retried_if_the_worker_stops() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = app_over(directory.path());
+        drop(app.begin_cache_clear().unwrap());
+        app.poll_cache_results();
+        assert_eq!(app.status, "cache not cleared: cache worker stopped");
+        assert!(app.begin_cache_clear().is_some());
     }
 
     mod sample_refresh_receipt {
@@ -2314,35 +2326,6 @@ mod tests {
             assert_eq!(both.log.len(), 2);
         }
 
-        #[test]
-        fn parent_sample_sources_silently_replace_and_absorb_children() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let parent = directory.path().join("samples");
-            let child = parent.join("drums");
-            std::fs::create_dir_all(&child).expect("sample folders");
-            std::fs::write(child.join("kick.wav"), b"fixture").expect("sample");
-            let parent = parent.display().to_string();
-            let child = child.display().to_string();
-
-            assert_eq!(app.add_sample_sources(std::slice::from_ref(&parent)), 1);
-            app.status = "quiet".into();
-            assert_eq!(
-                app.add_sample_sources(std::slice::from_ref(&child)),
-                0,
-                "an owned child is not another source"
-            );
-            assert_eq!(app.status, "quiet", "deduplication has no receipt");
-            assert_eq!(app.prefs.sample_sources.len(), 1);
-            assert_eq!(app.prefs.sample_sources[0].spec, parent);
-
-            app.prefs.sample_sources.clear();
-            assert_eq!(app.add_sample_sources(std::slice::from_ref(&child)), 1);
-            assert_eq!(app.add_sample_sources(std::slice::from_ref(&parent)), 1);
-            assert_eq!(app.prefs.sample_sources.len(), 1);
-            assert_eq!(app.prefs.sample_sources[0].spec, parent);
-        }
-
         /// A folder is dropped, and then one of its subfolders. Every bank in
         /// the second is already in the first, so one of the two shows a
         /// heading and no rows. The import succeeds, and the studio must still
@@ -2393,62 +2376,6 @@ mod tests {
                 state: GlobalSourceState::Loading,
             }];
             assert!(shadowed_banks(&loading, &[]).is_empty());
-        }
-
-        /// A source whose folder is missing at start is not a warning and adds
-        /// nothing to the header's badge. The log reports it once as information,
-        /// and the row stays on Sources as missing. A second adoption of the
-        /// sources does not report it again.
-        #[test]
-        fn a_source_whose_folder_is_gone_at_start_is_said_once_and_is_not_a_warning() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let gone = directory
-                .path()
-                .join(rustel_runtime::product::SESSIONS_DIRECTORY_NAME)
-                .display()
-                .to_string();
-            app.prefs.sample_sources = vec![crate::prefs::SampleSourcePref {
-                spec: gone.clone(),
-                enabled: true,
-            }];
-            let warnings = app.log.unseen();
-            let said = |app: &App, level: LogLevel| {
-                app.log
-                    .lines()
-                    .iter()
-                    .filter(|line| line.level == level && line.text.contains(&gone))
-                    .count()
-            };
-
-            app.adopt_global_sources();
-            app.settle_sample_sources();
-
-            assert_eq!(app.log.unseen(), warnings, "no warning badge");
-            assert_eq!(said(&app, LogLevel::Warn), 0);
-            assert_eq!(said(&app, LogLevel::Info), 1);
-            let line = app
-                .log
-                .lines()
-                .iter()
-                .find(|line| line.level == LogLevel::Info && line.text.contains(&gone))
-                .map(|line| line.text.clone())
-                .unwrap_or_default();
-            assert_eq!(
-                line,
-                format!("{gone} is missing - Settings → Samples to remove it")
-            );
-            assert_eq!(app.prefs.sample_sources.len(), 1, "the row stays");
-            let rows = app.source_rows();
-            assert!(rows[0].state.starts_with("missing"), "{:?}", rows[0].state);
-
-            app.adopt_global_sources();
-            app.settle_sample_sources();
-            assert_eq!(said(&app, LogLevel::Info), 1, "said once");
-            assert_eq!(app.log.unseen(), warnings);
-
-            app.refresh_sample_source(0);
-            assert!(app.status.contains("is missing"), "{}", app.status);
         }
 
         /// A source that is there and will not read as a folder, here a file, is

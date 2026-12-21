@@ -1048,7 +1048,7 @@ impl Editor {
 
     /// Rest the caret on a character, and bring it into view when that
     /// moved it. A caret that did not move leaves the view where it is.
-    fn vim_normalize_caret(&mut self) -> Result<(), EditorError> {
+    pub(super) fn vim_normalize_caret(&mut self) -> Result<(), EditorError> {
         if matches!(self.vim.mode, Mode::Visual { .. }) {
             return Ok(());
         }
@@ -1073,7 +1073,7 @@ impl Editor {
         Ok(())
     }
 
-    fn vim_place_caret(&mut self, head: ByteOffset) -> Result<(), EditorError> {
+    pub(super) fn vim_place_caret(&mut self, head: ByteOffset) -> Result<(), EditorError> {
         self.set_selection(Selection::caret(head))?;
         self.ensure_primary_visible();
         Ok(())
@@ -2239,12 +2239,7 @@ mod tests {
             let map = editor.screen_map(area).expect("map");
             editor
                 .mouse_event(
-                    MouseEvent {
-                        kind: MouseEventKind::ScrollDown,
-                        column: 0,
-                        row: 0,
-                        modifiers: KeyModifiers::NONE,
-                    },
+                    MouseEvent::new(MouseEventKind::ScrollDown, 0, 0, KeyModifiers::NONE),
                     &map,
                     HistoryMoment(0),
                 )
@@ -2292,12 +2287,7 @@ mod tests {
                 let cell = map.cell_for_offset(ByteOffset(offset)).expect("cell");
                 editor
                     .mouse_event(
-                        MouseEvent {
-                            kind,
-                            column: cell.x,
-                            row: cell.y,
-                            modifiers: KeyModifiers::NONE,
-                        },
+                        MouseEvent::new(kind, cell.x, cell.y, KeyModifiers::NONE),
                         &map,
                         HistoryMoment(0),
                     )

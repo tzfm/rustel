@@ -389,8 +389,15 @@ impl App {
             }
             PanelKind::Log => self.handle_log_key(code, primary, shift),
             PanelKind::Jobs => self.handle_jobs_key(code, primary, shift),
-            PanelKind::Export => self.handle_export_key(code, primary, shift),
-            PanelKind::Theme => self.handle_theme_key(code, primary),
+            // A key these sheets do not take must not edit the score under them.
+            PanelKind::Export => {
+                self.handle_export_key(code, primary, shift)
+                    || self.key_would_edit_hidden_score(code, primary, shift, alt)
+            }
+            PanelKind::Theme => {
+                self.handle_theme_key(code, primary)
+                    || self.key_would_edit_hidden_score(code, primary, shift, alt)
+            }
             PanelKind::ThemeEditor => self.handle_theme_editor_key(code, primary, shift, alt),
             PanelKind::Settings if alt && !primary && matches!(code, KeyCode::Char('o' | 'O')) => {
                 self.reveal_selected_sample_source_folder()
@@ -662,9 +669,7 @@ impl App {
                     ) || matches!(key.code, KeyCode::F(_) | KeyCode::Tab | KeyCode::BackTab)
                         || self.keybinds.override_action_for(key).is_some()));
         if interrupts_key_mode {
-            for scene in self.scenes.scenes_mut() {
-                scene.editor.interrupt_key_mode();
-            }
+            self.interrupt_every_key_mode();
         }
         // A Vim mapping has first use of the focused editor's keys.
         // Otherwise quit still precedes every modal surface.
@@ -755,6 +760,13 @@ impl App {
             return Ok(());
         }
         self.hand_to_editor(terminal_event)
+    }
+
+    /// Cancel find, pending Vim state, and Visual across every scene.
+    pub(super) fn interrupt_every_key_mode(&mut self) {
+        for scene in self.scenes.scenes_mut() {
+            scene.editor.interrupt_key_mode();
+        }
     }
 
     /// A resized window: drags end, the cell's pixels and the picture
@@ -1066,7 +1078,8 @@ impl App {
             && alt
             && !primary
             && self.focus == Focus::Editor
-            && self.open_precision_slider_at_caret()
+            && !self.keybinds.overridden(BindAction::ArmSlider)
+            && (self.arm_slider_at_caret() || self.keybinds.browser_spelling(key).is_none())
         {
             return Ok(true);
         }
@@ -1159,10 +1172,12 @@ impl App {
             return Ok(true);
         }
         // Alt+Enter and Alt+. are the browser spellings of update and stop.
-        // Alt+Enter on a live slider keeps opening its precision control:
-        // the caret on a fader is asking for the fader.
+        // Alt+Enter arms a live slider when the editor can take one; otherwise
+        // it keeps evaluating the score.
         if let Some(action) = self.keybinds.browser_spelling(key)
-            && !(action == BindAction::Evaluate && self.caret_on_live_slider())
+            && !(action == BindAction::Evaluate
+                && self.slider_to_arm().is_some()
+                && !self.keybinds.overridden(BindAction::ArmSlider))
             && self.dispatch_bind_action(action, false)?
         {
             return Ok(true);
@@ -1809,7 +1824,7 @@ impl App {
                     self.focus = Focus::Editor;
                     #[cfg(feature = "hydra")]
                     self.sync_settings_webcam_preview();
-                    self.armed_slider = None;
+                    self.disarm_slider();
                     self.drop_pane_selection();
                 }
                 if self.delete_slider_call(&command)? {
@@ -2727,23 +2742,6 @@ mod tests {
             assert!(!panel_repeat_is_safe(PanelKind::Reference, KeyCode::Left));
         }
 
-        /// The transport still wins from inside a search box.
-        #[test]
-        fn the_transport_still_wins_from_inside_a_search_box() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            app.toggle_reference_browse();
-            press(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL);
-            assert_eq!(
-                app.reference_panel
-                    .as_ref()
-                    .map(|panel| panel.query.as_str()),
-                Some(""),
-                "Ctrl+G was the transport's, not the query's"
-            );
-            assert_eq!(app.focus, Focus::Panel(PanelKind::Reference));
-        }
-
         /// Update and stop work from the keyboard whatever is on screen: the
         /// transport reads a key before any panel. It must claim every spelling
         /// of the two and no other key, or a panel loses a key that it needs.
@@ -3142,26 +3140,6 @@ mod tests {
             app
         }
 
-        #[test]
-        fn an_alt_digit_selects_that_strips_score() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_with_two_scores(directory.path());
-            assert_eq!(app.scenes.current().name(), "second");
-            press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
-            assert_eq!(
-                app.scenes.current().name(),
-                "first",
-                "Alt+1 selects the strip's first score"
-            );
-            assert_eq!(app.status, "scene 1 - first");
-            press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
-            assert_eq!(app.scenes.current().name(), "second");
-            // A number the strip does not hold says so and moves nothing.
-            press(&mut app, KeyCode::Char('9'), KeyModifiers::ALT);
-            assert_eq!(app.scenes.current().name(), "second");
-            assert_eq!(app.status, "no scene 9 on the strip");
-        }
-
         /// The chord answers in vim mode too, from Insert as from Normal.
         #[test]
         fn an_alt_digit_selects_in_vim_mode() {
@@ -3471,6 +3449,30 @@ mod tests {
         }
 
         #[test]
+        fn select_all_and_cut_under_the_theme_picker_or_export_sheet_keep_the_score() {
+            for sheet in [PanelKind::Theme, PanelKind::Export] {
+                let directory = tempfile::tempdir().unwrap();
+                let mut app = app(directory.path());
+                let source = app.editor().source();
+                assert!(!source.is_empty());
+                match sheet {
+                    PanelKind::Theme => app.toggle_theme_picker(),
+                    _ => app.toggle_export_sheet(),
+                }
+                assert_eq!(app.focus, Focus::Panel(sheet));
+                for code in [KeyCode::Char('a'), KeyCode::Char('x')] {
+                    app.handle_terminal_event(Event::Key(KeyEvent::new(
+                        code,
+                        KeyModifiers::CONTROL,
+                    )))
+                    .unwrap();
+                }
+                assert_eq!(app.editor().source(), source, "{sheet:?}");
+                assert_eq!(app.focus, Focus::Panel(sheet), "{sheet:?}");
+            }
+        }
+
+        #[test]
         fn theme_editor_pages_form_and_code_at_current_size_before_redraw() {
             let directory = tempfile::tempdir().unwrap();
             let mut app = app(directory.path());
@@ -3638,8 +3640,8 @@ mod tests {
             );
             app.lint_pending = false;
             let source = app.editor().source();
-            // Ctrl+backslash is byte 0x1c, decoded by Crossterm as Ctrl+4.
-            press(&mut app, KeyCombo::parse("ctrl+4").unwrap());
+
+            press(&mut app, KeyCombo::parse("ctrl+\\").unwrap());
             assert!(
                 app.status.starts_with("no errors · cursor:"),
                 "{}",

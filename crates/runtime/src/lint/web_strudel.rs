@@ -25,13 +25,21 @@ const RUSTEL_ONLY_HOST_NAMES: &[&str] = &[
     "vsti",
     // Native Csound integration (unavailable on the Strudel web page)
     "loadCSound",
+    "loadCsound",
+    "loadcsound",
     "loadOrc",
     "csound",
     "csoundm",
+    // Native SuperCollider integration
+    "supercollider",
+    "scd",
+    "loadSuperCollider",
+    "scsynth",
     // Native broker and controller I/O. The Strudel web page that shared
     // sessions use loads `@strudel/serial`, so `serial` is not on this list.
     "mqtt",
     "gamepad",
+    "websocket",
     // Native voice brickwall limiter
     "limit",
     "limitchar",
@@ -470,6 +478,54 @@ $: note("c3 e3").csound("1").vsti("Surge XT").limit(-6)"#;
                 "unexpected message: {}",
                 d.message
             );
+        }
+    }
+
+    #[test]
+    fn flags_csound_aliases_tagged_templates_and_supercollider_calls() {
+        let def = r"SynthDef(\bell, { |out=0, freq=440| Out.ar(out, SinOsc.ar(freq) * 0.1) }).add;";
+        let cases: &[(&str, String, bool)] = &[
+            ("loadCSound", "loadCSound`instr 1\nendin`".to_owned(), true),
+            (
+                "loadCsound",
+                r#"loadCsound("instr 1\nendin")"#.to_owned(),
+                true,
+            ),
+            ("loadcsound", "loadcsound`instr 1\nendin`".to_owned(), true),
+            (
+                "scsynth",
+                r#"$: note("c3").scsynth("bell")"#.to_owned(),
+                true,
+            ),
+            (
+                "supercollider",
+                format!("supercollider`{def}`"),
+                cfg!(feature = "supercollider"),
+            ),
+            (
+                "scd",
+                format!("scd`{def}`"),
+                cfg!(feature = "supercollider"),
+            ),
+            (
+                "loadSuperCollider",
+                format!("loadSuperCollider({def:?})"),
+                cfg!(feature = "supercollider"),
+            ),
+        ];
+        for (expected, source, check_full_lint) in cases {
+            assert!(
+                uses_rustel_only_features(source, Language::Strudel),
+                "{expected}"
+            );
+            let diags = if *check_full_lint {
+                lint_with(source, Language::Strudel, None, &compat_ctx())
+            } else {
+                collect_rustel_only_diagnostics(source, &[], None, MAX_DIAGNOSTICS)
+            };
+            let flagged: Vec<&str> = diags.iter().map(|d| &source[d.from..d.to]).collect();
+            assert_eq!(flagged, [*expected], "{source}: {diags:?}");
+            assert!(diags[0].message.contains("Rustel-only"), "{diags:?}");
         }
     }
 

@@ -741,19 +741,29 @@ impl LiveFileProducer {
         mut set_generation: impl FnMut(u64, u64, TakeoverCut),
         mut push: impl FnMut(QueuedAudioEvent) -> bool,
     ) -> Result<LiveProducerStep, RuntimeError> {
+        self.run_measured_turn(session, |this, session| {
+            this.step_with_clock_inner(
+                session,
+                observed_at,
+                &mut schedule_now,
+                sample_rate,
+                &mut prepare,
+                &mut install,
+                &mut set_generation,
+                &mut push,
+            )
+        })
+    }
+
+    fn run_measured_turn(
+        &mut self,
+        session: &mut Session,
+        run: impl FnOnce(&mut Self, &mut Session) -> Result<LiveProducerStep, RuntimeError>,
+    ) -> Result<LiveProducerStep, RuntimeError> {
         self.sync_panic_recovery(session);
         let started = self.begin_turn();
         let cutover_turn = self.pending_generation.is_some();
-        let result = self.step_with_clock_inner(
-            session,
-            observed_at,
-            &mut schedule_now,
-            sample_rate,
-            &mut prepare,
-            &mut install,
-            &mut set_generation,
-            &mut push,
-        );
+        let result = run(self, session);
         if cutover_turn {
             self.replacement_window.record(started.elapsed());
         }
@@ -1623,26 +1633,12 @@ impl LiveFileProducer {
         let publication = match prepare(&batch.events) {
             Ok(publication) => publication,
             Err(error) => {
-                #[cfg(feature = "midi")]
-                drop(session.take_pending_midi());
-                #[cfg(feature = "osc")]
-                drop(session.take_pending_osc());
-                #[cfg(feature = "mqtt")]
-                drop(session.take_pending_mqtt());
-                #[cfg(feature = "serial")]
-                drop(session.take_pending_serial());
+                discard_unpublished_window(session, None);
                 return Err(error);
             }
         };
         if session.transport().is_stopped() {
-            #[cfg(feature = "midi")]
-            drop(session.take_pending_midi());
-            #[cfg(feature = "osc")]
-            drop(session.take_pending_osc());
-            #[cfg(feature = "mqtt")]
-            drop(session.take_pending_mqtt());
-            #[cfg(feature = "serial")]
-            drop(session.take_pending_serial());
+            discard_unpublished_window(session, None);
             return Err(RuntimeError::Cancelled);
         }
         let tail_started = batch.tail_started;
@@ -1776,23 +1772,17 @@ impl LiveFileProducer {
         mut set_generation: impl FnMut(u64, u64, TakeoverCut),
         mut push: impl FnMut(QueuedAudioEvent) -> bool,
     ) -> Result<LiveProducerStep, RuntimeError> {
-        self.sync_panic_recovery(session);
-        let started = self.begin_turn();
-        let cutover_turn = self.pending_generation.is_some();
-        let result = self.step_unwatched_with_clock_and_cutover_inner(
-            session,
-            &mut schedule_now,
-            sample_rate,
-            &mut prepare,
-            &mut install,
-            &mut set_generation,
-            &mut push,
-        );
-        if cutover_turn {
-            self.replacement_window.record(started.elapsed());
-        }
-        self.stage_turn(session, started, &result);
-        result
+        self.run_measured_turn(session, |this, session| {
+            this.step_unwatched_with_clock_and_cutover_inner(
+                session,
+                &mut schedule_now,
+                sample_rate,
+                &mut prepare,
+                &mut install,
+                &mut set_generation,
+                &mut push,
+            )
+        })
     }
 
     #[allow(
@@ -1824,18 +1814,12 @@ impl LiveFileProducer {
                 backpressured: false,
             });
         }
-        let watch = if session.transport().is_stopped() {
-            WatchPoll::Stopped
-        } else {
-            WatchPoll::Unchanged
-        };
-        let measure_continuation = watch != WatchPoll::Stopped;
-        let continuation_started = measure_continuation.then(Instant::now);
+        let continuation_started = Instant::now();
         let result = self.finish_step_with_preparation_inner(
             session,
             WatchResults {
-                score: watch.clone(),
-                prebake: watch,
+                score: WatchPoll::Unchanged,
+                prebake: WatchPoll::Unchanged,
             },
             schedule_now,
             sample_rate,
@@ -1846,9 +1830,8 @@ impl LiveFileProducer {
         );
         // A refused turn is the one a slow machine most needs priced into the
         // continuation reserve: record it before the error leaves the step.
-        if let Some(started) = continuation_started {
-            self.continuation_window.record(started.elapsed());
-        }
+        self.continuation_window
+            .record(continuation_started.elapsed());
         result
     }
 
@@ -2398,22 +2381,12 @@ impl LiveFileProducer {
                 // first window at all). Reopen to the anchor exactly as the
                 // all-refused path does; nothing of this batch reached the
                 // ring, and its external intents are re-collected with it.
-                if let WindowReservation::Ready(key) = reservation {
-                    session.cancel_unpublished_audio_confirmation(key);
-                }
+                discard_unpublished_window(session, Some(reservation));
                 if let Some(time) = takeover_time
                     && !session.reopen_loading_window(now, (time, takeover_cut))
                 {
                     session.rearm_requery_takeover((time, takeover_cut));
                 }
-                #[cfg(feature = "midi")]
-                drop(session.take_pending_midi());
-                #[cfg(feature = "osc")]
-                drop(session.take_pending_osc());
-                #[cfg(feature = "mqtt")]
-                drop(session.take_pending_mqtt());
-                #[cfg(feature = "serial")]
-                drop(session.take_pending_serial());
                 // The flip waits for loading: the engine must withdraw the
                 // line cut pre-armed at fire time. Otherwise the outgoing
                 // score fades out at the line before the replacement can
@@ -2444,17 +2417,7 @@ impl LiveFileProducer {
             let publication = match prepare(&batch.events) {
                 Ok(publication) => publication,
                 Err(error) => {
-                    if let WindowReservation::Ready(key) = reservation {
-                        session.cancel_unpublished_audio_confirmation(key);
-                    }
-                    #[cfg(feature = "midi")]
-                    drop(session.take_pending_midi());
-                    #[cfg(feature = "osc")]
-                    drop(session.take_pending_osc());
-                    #[cfg(feature = "mqtt")]
-                    drop(session.take_pending_mqtt());
-                    #[cfg(feature = "serial")]
-                    drop(session.take_pending_serial());
+                    discard_unpublished_window(session, Some(reservation));
                     drop(batch);
                     if self.generation_needs_prefill && self.pending_generation.is_some() {
                         return Err(self.roll_back_refused_replacement(
@@ -2473,17 +2436,7 @@ impl LiveFileProducer {
             // Preparation may outlast a Stop request even after the query
             // completed. Keep every output of that window unpublished.
             if session.transport().is_stopped() {
-                if let WindowReservation::Ready(key) = reservation {
-                    session.cancel_unpublished_audio_confirmation(key);
-                }
-                #[cfg(feature = "midi")]
-                drop(session.take_pending_midi());
-                #[cfg(feature = "osc")]
-                drop(session.take_pending_osc());
-                #[cfg(feature = "mqtt")]
-                drop(session.take_pending_mqtt());
-                #[cfg(feature = "serial")]
-                drop(session.take_pending_serial());
+                discard_unpublished_window(session, Some(reservation));
                 if self.generation_needs_prefill {
                     self.prefill_candidate_committed = true;
                 }
@@ -2515,19 +2468,9 @@ impl LiveFileProducer {
                 if session.transport().is_stopped()
                     || (publication_now > takeover_time && takeover_cut == TakeoverCut::None)
                 {
-                    if let WindowReservation::Ready(key) = reservation {
-                        session.cancel_unpublished_audio_confirmation(key);
-                    }
                     // This window has already consumed its query. Neither its
                     // events nor external intents may survive as a retry.
-                    #[cfg(feature = "midi")]
-                    drop(session.take_pending_midi());
-                    #[cfg(feature = "osc")]
-                    drop(session.take_pending_osc());
-                    #[cfg(feature = "mqtt")]
-                    drop(session.take_pending_mqtt());
-                    #[cfg(feature = "serial")]
-                    drop(session.take_pending_serial());
+                    discard_unpublished_window(session, Some(reservation));
                     drop(batch);
                     if session.transport().is_stopped() {
                         return Err(RuntimeError::Cancelled);
@@ -2816,6 +2759,22 @@ impl LiveFileProducer {
             backpressured,
         })
     }
+}
+
+/// Cancel any unpublished audio confirmation and drop staged external output
+/// intents for a window that will not publish to the audio ring.
+fn discard_unpublished_window(session: &mut Session, reservation: Option<WindowReservation>) {
+    if let Some(WindowReservation::Ready(key)) = reservation {
+        session.cancel_unpublished_audio_confirmation(key);
+    }
+    #[cfg(feature = "midi")]
+    drop(session.take_pending_midi());
+    #[cfg(feature = "osc")]
+    drop(session.take_pending_osc());
+    #[cfg(feature = "mqtt")]
+    drop(session.take_pending_mqtt());
+    #[cfg(feature = "serial")]
+    drop(session.take_pending_serial());
 }
 
 /// The latest frame the source of `event` starts on: its target plus the

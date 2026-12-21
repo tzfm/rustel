@@ -957,9 +957,11 @@ fn parse_text_document_position(params: &Value) -> Option<(&str, u32, u32)> {
     Some((uri, line, character))
 }
 
-fn cursor_context(source: &str, offset: usize) -> CursorContext<'_> {
-    let offset = clamp_char_boundary(source, offset);
-    let bytes = source.as_bytes();
+fn scan_strudel_prefix(
+    bytes: &[u8],
+    offset: usize,
+    mut on_code: impl FnMut(usize, u8),
+) -> ScanState {
     let mut state = ScanState::Code;
     let mut index = 0usize;
     while index < offset {
@@ -981,7 +983,10 @@ fn cursor_context(source: &str, offset: usize) -> CursorContext<'_> {
                         quote: byte,
                         start: index,
                     };
+                    index += 1;
+                    continue;
                 }
+                on_code(index, byte);
                 index += 1;
             }
             ScanState::LineComment => {
@@ -1010,6 +1015,13 @@ fn cursor_context(source: &str, offset: usize) -> CursorContext<'_> {
             }
         }
     }
+    state
+}
+
+fn cursor_context(source: &str, offset: usize) -> CursorContext<'_> {
+    let offset = clamp_char_boundary(source, offset);
+    let bytes = source.as_bytes();
+    let state = scan_strudel_prefix(bytes, offset, |_, _| {});
 
     match state {
         ScanState::LineComment | ScanState::BlockComment => CursorContext::Comment,
@@ -1079,91 +1091,38 @@ fn tail_token(
 fn enclosing_call_at(source: &str, offset: usize) -> Option<(&str, usize)> {
     let offset = clamp_char_boundary(source, offset);
     let bytes = source.as_bytes();
-    let mut state = ScanState::Code;
-    let mut index = 0usize;
     let mut stack: Vec<(Option<&str>, usize, usize)> = Vec::new();
-
-    while index < offset {
-        let byte = bytes[index];
-        match state {
-            ScanState::Code => {
-                if byte == b'/' && index + 1 < offset && bytes[index + 1] == b'/' {
-                    state = ScanState::LineComment;
-                    index += 2;
-                    continue;
-                }
-                if byte == b'/' && index + 1 < offset && bytes[index + 1] == b'*' {
-                    state = ScanState::BlockComment;
-                    index += 2;
-                    continue;
-                }
-                if matches!(byte, b'"' | b'\'' | b'`') {
-                    state = ScanState::String {
-                        quote: byte,
-                        start: index,
-                    };
-                    index += 1;
-                    continue;
-                }
-                match byte {
-                    b'(' => {
-                        let before = scan::space_before(source, index);
-                        let range = scan::name_ending_at(source, before);
-                        let callee = (range.start < range.end).then_some(&source[range]);
-                        if stack.len() < MAX_CALL_STACK_DEPTH {
-                            stack.push((callee, 0, 0));
-                        }
-                    }
-                    b')' => {
-                        stack.pop();
-                    }
-                    b'[' | b'{' => {
-                        if let Some((_, _, inner_delims)) = stack.last_mut() {
-                            *inner_delims = inner_delims.saturating_add(1);
-                        }
-                    }
-                    b']' | b'}' => {
-                        if let Some((_, _, inner_delims)) = stack.last_mut() {
-                            *inner_delims = inner_delims.saturating_sub(1);
-                        }
-                    }
-                    b',' => {
-                        if let Some((_, commas, inner_delims)) = stack.last_mut()
-                            && *inner_delims == 0
-                        {
-                            *commas = commas.saturating_add(1);
-                        }
-                    }
-                    _ => {}
-                }
-                index += 1;
-            }
-            ScanState::LineComment => {
-                if byte == b'\n' {
-                    state = ScanState::Code;
-                }
-                index += 1;
-            }
-            ScanState::BlockComment => {
-                if byte == b'*' && index + 1 < offset && bytes[index + 1] == b'/' {
-                    state = ScanState::Code;
-                    index += 2;
-                    continue;
-                }
-                index += 1;
-            }
-            ScanState::String { quote, .. } => {
-                if byte == b'\\' && index + 1 < offset {
-                    index += 2;
-                    continue;
-                }
-                if byte == quote {
-                    state = ScanState::Code;
-                }
-                index += 1;
+    let state = scan_strudel_prefix(bytes, offset, |index, byte| match byte {
+        b'(' => {
+            let before = scan::space_before(source, index);
+            let range = scan::name_ending_at(source, before);
+            let callee = (range.start < range.end).then_some(&source[range]);
+            if stack.len() < MAX_CALL_STACK_DEPTH {
+                stack.push((callee, 0, 0));
             }
         }
-    }
+        b')' => {
+            stack.pop();
+        }
+        b'[' | b'{' => {
+            if let Some((_, _, inner_delims)) = stack.last_mut() {
+                *inner_delims = inner_delims.saturating_add(1);
+            }
+        }
+        b']' | b'}' => {
+            if let Some((_, _, inner_delims)) = stack.last_mut() {
+                *inner_delims = inner_delims.saturating_sub(1);
+            }
+        }
+        b',' => {
+            if let Some((_, commas, inner_delims)) = stack.last_mut()
+                && *inner_delims == 0
+            {
+                *commas = commas.saturating_add(1);
+            }
+        }
+        _ => {}
+    });
 
     if matches!(state, ScanState::LineComment | ScanState::BlockComment) {
         return None;

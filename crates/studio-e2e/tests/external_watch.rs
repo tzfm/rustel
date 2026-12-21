@@ -72,6 +72,26 @@ fn sync_reloads_the_open_score() {
     assert_eq!(studio.status(), "reloaded first from disk");
 }
 
+/// Undo can take back an outside save, and says so: the next save writes
+/// the older text over the file.
+#[test]
+fn undo_over_an_outside_save_says_so() {
+    let mut studio = hermetic();
+    turn_watch_to(&mut studio, 1);
+    let path = studio.set_directory().join("first.strudel");
+    std::fs::write(&path, "$: s(\"bd\") // from notepad\n").expect("external save");
+    wait_for(&mut studio, |studio| {
+        studio.score().contains("from notepad")
+    });
+    studio.chord("ctrl+z");
+    studio.settle();
+    assert!(!studio.score().contains("from notepad"));
+    assert_eq!(
+        studio.status(),
+        "undo: older text than the last outside save"
+    );
+}
+
 #[test]
 fn sync_and_eval_plays_the_new_text_and_keeps_the_file() {
     let mut studio = hermetic();

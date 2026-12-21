@@ -31,33 +31,32 @@ struct Op {
 /// At level 0, `is_x` is `[1]` and `!is_x` is `[0]` (flipped when `invert_bit`
 /// is 1). Each step `d` combines `x_{d+1} = x_d ++ y_d^{repeat}` and sets
 /// `y_{d+1}` to `x_d` when `more_ons` is true or `y_d` otherwise.
-fn emit_group(level: usize, is_x: bool, ops: &[Op], invert_bit: u8, out: &mut Vec<u8>) {
+fn emit_group(
+    level: usize,
+    is_x: bool,
+    ops: &[Op],
+    invert_bit: u8,
+    out: &mut [u8],
+    len: &mut usize,
+) {
     if level == 0 {
-        out.push(u8::from(is_x) ^ invert_bit);
+        out[*len] = u8::from(is_x) ^ invert_bit;
+        *len += 1;
         return;
     }
     let prev = level - 1;
     let op = ops[prev];
     if is_x {
-        emit_group(prev, true, ops, invert_bit, out);
+        emit_group(prev, true, ops, invert_bit, out, len);
         for _ in 0..op.repeat {
-            emit_group(prev, false, ops, invert_bit, out);
+            emit_group(prev, false, ops, invert_bit, out, len);
         }
     } else {
-        emit_group(prev, op.more_ons, ops, invert_bit, out);
+        emit_group(prev, op.more_ons, ops, invert_bit, out, len);
     }
 }
 
-/// The `bjorklund` euclidean generator, matching strudel.cc exactly.
-///
-/// Negative pulses invert the resulting binary pattern. Upstream throws a
-/// `RangeError` when `abs(pulses) > steps`; Rust reports that explicitly.
-pub fn bjorklund(pulses: i32, steps: usize) -> Result<Vec<u8>, String> {
-    if steps > MAX_EUCLID_STEPS {
-        return Err(format!(
-            "bjorklund: steps ({steps}) exceeds native limit ({MAX_EUCLID_STEPS})"
-        ));
-    }
+fn bjorklund_into(pulses: i32, steps: usize, out: &mut [u8]) -> Result<usize, String> {
     let invert_bit = u8::from(pulses < 0);
     let mut ons = pulses.unsigned_abs() as usize;
     if ons > steps {
@@ -90,39 +89,49 @@ pub fn bjorklund(pulses: i32, steps: usize) -> Result<Vec<u8>, String> {
         }
         depth += 1;
     }
-    let mut pattern = Vec::with_capacity(steps);
+    let mut len = 0usize;
     for _ in 0..ons {
-        emit_group(depth, true, &ops[..depth], invert_bit, &mut pattern);
+        emit_group(depth, true, &ops[..depth], invert_bit, out, &mut len);
     }
     for _ in 0..offs {
-        emit_group(depth, false, &ops[..depth], invert_bit, &mut pattern);
+        emit_group(depth, false, &ops[..depth], invert_bit, out, &mut len);
     }
-    Ok(pattern)
+    Ok(len)
 }
 
-fn emit_group_slice(
-    level: usize,
-    is_x: bool,
-    ops: &[Op],
-    invert_bit: u8,
-    out: &mut [u8],
-    len: &mut usize,
-) {
-    if level == 0 {
-        out[*len] = u8::from(is_x) ^ invert_bit;
-        *len += 1;
-        return;
+fn rotate_pattern(slice: &mut [u8], rotation: isize) {
+    if rotation != 0 && !slice.is_empty() {
+        let n = rotation.saturating_neg();
+        let len_isize = isize::try_from(slice.len()).unwrap_or(isize::MAX);
+        let at = if n < 0 {
+            len_isize.saturating_add(n).max(0)
+        } else {
+            n.min(len_isize)
+        } as usize;
+        slice.rotate_left(at);
     }
-    let prev = level - 1;
-    let op = ops[prev];
-    if is_x {
-        emit_group_slice(prev, true, ops, invert_bit, out, len);
-        for _ in 0..op.repeat {
-            emit_group_slice(prev, false, ops, invert_bit, out, len);
-        }
-    } else {
-        emit_group_slice(prev, op.more_ons, ops, invert_bit, out, len);
+}
+
+/// The `bjorklund` euclidean generator.
+///
+/// Negative pulses invert the resulting binary pattern. Reports an error when
+/// `abs(pulses) > steps`.
+pub fn bjorklund(pulses: i32, steps: usize) -> Result<Vec<u8>, String> {
+    if steps > MAX_EUCLID_STEPS {
+        return Err(format!(
+            "bjorklund: steps ({steps}) exceeds native limit ({MAX_EUCLID_STEPS})"
+        ));
     }
+    let ons = pulses.unsigned_abs() as usize;
+    if ons > steps {
+        return Err(format!(
+            "bjorklund: abs(pulses) ({ons}) exceeds steps ({steps})"
+        ));
+    }
+    let mut pattern = vec![0u8; steps];
+    let len = bjorklund_into(pulses, steps, &mut pattern)?;
+    pattern.truncate(len);
+    Ok(pattern)
 }
 
 /// Write `euclid_rot(pulses, steps, rotation)` directly into `out[..steps]`
@@ -139,69 +148,14 @@ pub fn euclid_rot_into(
             MAX_EUCLID_STEPS.min(out.len())
         ));
     }
-    let invert_bit = u8::from(pulses < 0);
-    let mut ons = pulses.unsigned_abs() as usize;
-    if ons > steps {
-        return Err(format!(
-            "bjorklund: abs(pulses) ({ons}) exceeds steps ({steps})"
-        ));
-    }
-    let mut offs = steps - ons;
-    let mut ops = [Op {
-        more_ons: false,
-        repeat: 0,
-    }; 64];
-    let mut depth = 0usize;
-    while ons.min(offs) > 1 {
-        if ons > offs {
-            ops[depth] = Op {
-                more_ons: true,
-                repeat: 1,
-            };
-            (ons, offs) = (offs, ons - offs);
-        } else {
-            let k = offs / ons;
-            ops[depth] = Op {
-                more_ons: false,
-                repeat: k as u16,
-            };
-            offs %= ons;
-        }
-        depth += 1;
-    }
-    let mut len = 0usize;
-    for _ in 0..ons {
-        emit_group_slice(depth, true, &ops[..depth], invert_bit, out, &mut len);
-    }
-    for _ in 0..offs {
-        emit_group_slice(depth, false, &ops[..depth], invert_bit, out, &mut len);
-    }
-    let slice = &mut out[..len];
-    if rotation != 0 && !slice.is_empty() {
-        let n = rotation.saturating_neg();
-        let len_isize = isize::try_from(slice.len()).unwrap_or(isize::MAX);
-        let at = if n < 0 {
-            len_isize.saturating_add(n).max(0)
-        } else {
-            n.min(len_isize)
-        } as usize;
-        slice.rotate_left(at);
-    }
+    let len = bjorklund_into(pulses, steps, out)?;
+    rotate_pattern(&mut out[..len], rotation);
     Ok(len)
 }
 
 pub fn euclid_rot(pulses: i32, steps: usize, rotation: isize) -> Result<Vec<u8>, String> {
     let mut pattern = bjorklund(pulses, steps)?;
-    if rotation != 0 && !pattern.is_empty() {
-        let n = rotation.saturating_neg();
-        let len = isize::try_from(pattern.len()).unwrap_or(isize::MAX);
-        let at = if n < 0 {
-            len.saturating_add(n).max(0)
-        } else {
-            n.min(len)
-        } as usize;
-        pattern.rotate_left(at);
-    }
+    rotate_pattern(&mut pattern, rotation);
     Ok(pattern)
 }
 

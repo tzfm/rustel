@@ -3,6 +3,15 @@
 use super::sources::adsr_values;
 use super::*;
 
+/// The largest level a send or the dry path takes. The engine bounds a voice
+/// sample where it enters an orbit. A larger level makes a product that
+/// leaves the float range, and that silences each voice of the orbit.
+const SEND_LEVEL_LIMIT: f32 = 1.0e4;
+
+fn send_level(level: f64, name: &str) -> Result<f32, String> {
+    Ok(checked_f32(level, name)?.clamp(-SEND_LEVEL_LIMIT, SEND_LEVEL_LIMIT))
+}
+
 /// Per-orbit delay send: active
 /// iff `delay > 0 && delaytime > 0 && delayfeedback > 0`, with delaytime
 /// defaulting to `delaysync / cps` (delaysync 3/16, feedback 0.5).
@@ -43,7 +52,7 @@ pub(super) fn delay_controls(
         return Ok(None);
     }
     Ok(Some(rustel_audio::DelayControls {
-        wet: checked_f32(wet, "delay")?,
+        wet: send_level(wet, "delay")?,
         time_secs: checked_f32(time.min(1.0), "delaytime")?,
         feedback: checked_f32(feedback.clamp(0.0, 0.98), "delayfeedback")?,
     }))
@@ -106,7 +115,7 @@ pub(super) fn reverb_controls(
     }
     Ok(Some(rustel_audio::ReverbControls {
         ir,
-        wet: checked_f32(room, "room")?,
+        wet: send_level(room, "room")?,
         size_secs: checked_f32(size, "roomsize")?,
         fade_secs: checked_f32(
             optional_f64(object.get("roomfade"), "roomfade")?.unwrap_or(0.1),
@@ -893,7 +902,7 @@ fn fx_stage_controls(
         delay: delay_controls(object, cps)?,
         room: reverb_controls(object, samples)?,
         dry: optional_f64(object.get("dry"), "dry")?
-            .map(|d| checked_f32(d, "dry"))
+            .map(|d| send_level(d, "dry"))
             .transpose()?
             .unwrap_or(1.0),
         coarse: optional_f64(object.get("coarse"), "coarse")?
@@ -1097,7 +1106,8 @@ fn filter_envelope(
             (
                 attack.unwrap_or(0.0).max(0.001),
                 decay.unwrap_or(0.0).max(0.001),
-                resolved_sustain.min(1.0),
+                // A level under 0 would sweep the cutoff past 0 Hz.
+                resolved_sustain.clamp(0.0, 1.0),
                 release.unwrap_or(0.0).max(0.01),
             )
         };
@@ -1194,5 +1204,31 @@ mod compressor_range_tests {
         assert_eq!(plain.threshold_db, -20.0);
         assert_eq!(plain.ratio, 10.0);
         assert_eq!(plain.knee_db, 10.0);
+    }
+}
+
+#[cfg(test)]
+mod filter_envelope_tests {
+    /// A negative sustain would sweep the cutoff below 0 Hz, which leaves
+    /// the highpass on a full-scale DC rail.
+    #[test]
+    fn filter_envelope_sustain_stays_between_0_and_1() {
+        let sustain = |value: f64| {
+            let controls = serde_json::json!({ "hpf": 500.0, "hpsustain": value });
+            let filter = super::static_filter(controls.as_object().expect("object"), "hpf", "hpq")
+                .expect("filter");
+            super::filter_envelope(
+                controls.as_object().expect("object"),
+                filter,
+                ["hpattack", "hpdecay", "hpsustain", "hprelease"],
+                "hpenv",
+            )
+            .expect("resolves")
+            .expect("present")
+            .sustain
+        };
+        assert_eq!(sustain(-1.0), 0.0);
+        assert_eq!(sustain(0.5), 0.5);
+        assert_eq!(sustain(2.0), 1.0);
     }
 }

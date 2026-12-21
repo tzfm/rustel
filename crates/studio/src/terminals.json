@@ -1135,7 +1135,10 @@
     }
   ],
   "legacy_input": [
-    {"chord": "ctrl+\\", "received": "ctrl+4", "reason": "legacy Ctrl+\\ sends 0x1c, decoded as Ctrl+4 and normalized to Ctrl+\\ by Studio", "source": "https://github.com/crossterm-rs/crossterm/blob/0.29.0/src/event/sys/unix/parse.rs"},
+    {"chord": "ctrl+4", "reason": "legacy Ctrl+4 can send 0x1c, which decodes as Ctrl+\\", "source": "https://github.com/crossterm-rs/crossterm/pull/1036"},
+    {"chord": "ctrl+5", "reason": "legacy Ctrl+5 can send 0x1d, which decodes as Ctrl+]", "source": "https://github.com/crossterm-rs/crossterm/pull/1036"},
+    {"chord": "ctrl+6", "reason": "legacy Ctrl+6 can send 0x1e, which decodes as Ctrl+^", "source": "https://github.com/crossterm-rs/crossterm/pull/1036"},
+    {"chord": "ctrl+7", "reason": "legacy Ctrl+7 can send 0x1f, which decodes as Ctrl+_", "source": "https://github.com/crossterm-rs/crossterm/pull/1036"},
     {"chord": "shift+f3", "reason": "legacy F3 modifiers can be decoded as cursor-position replies", "source": "https://github.com/crossterm-rs/crossterm/blob/0.29.0/src/event/sys/unix/parse.rs"},
     {"chord": "ctrl+f3", "reason": "legacy F3 modifiers can be decoded as cursor-position replies", "source": "https://github.com/crossterm-rs/crossterm/blob/0.29.0/src/event/sys/unix/parse.rs"},
     {"chord": "ctrl+shift+f3", "reason": "legacy F3 modifiers can be decoded as cursor-position replies", "source": "https://github.com/crossterm-rs/crossterm/blob/0.29.0/src/event/sys/unix/parse.rs"}

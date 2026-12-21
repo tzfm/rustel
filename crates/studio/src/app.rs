@@ -1357,6 +1357,8 @@ struct App {
     /// at, and the text of that revision.
     visual_revision: Option<Revision>,
     evaluated_source: Option<Arc<str>>,
+    /// Permissions delivered with the layout for this source.
+    evaluated_origin: rustel_runtime::ScoreOrigin,
     visual_replay_block: Option<ReplayBlock>,
     /// The scene the engine's layout came from. Decorations belong to it.
     audible_scene: Option<SceneId>,
@@ -1368,6 +1370,8 @@ struct App {
     /// stack up faster than the music absorbs them, and it is audible.
     installed_revision: Option<String>,
     inflight: HashMap<u64, PendingEvaluation>,
+    /// Withdrawals of sent evaluations waiting for room in the worker queue.
+    pending_withdrawals: Vec<u64>,
     /// Generation the engine installed whose layout has not landed yet.
     /// Until it lands, `evaluated_source` names the score before it.
     layout_due: Option<u64>,
@@ -1651,6 +1655,7 @@ struct App {
     /// A slider the arrows adjust: set by any gesture on a control, let go
     /// by Esc, an edit, or a press anywhere else.
     armed_slider: Option<(SceneId, usize)>,
+    slider_key_run: Option<slider::SliderKeyRun>,
     slider_precision: Option<slider_precision::PrecisionSlider>,
     /// The quick action's menu, open at the caret.
     smart_action: Option<smart_action::SmartAction>,
@@ -2030,6 +2035,7 @@ impl App {
             visual_revision,
             visual_replay_block: None,
             evaluated_source,
+            evaluated_origin: rustel_runtime::ScoreOrigin::Shared,
             audible_scene,
             evaluation_revisions,
             installed_revision: None,
@@ -2037,6 +2043,7 @@ impl App {
             layout_due_is_live_reinstall: false,
             layout_generation: None,
             inflight: HashMap::new(),
+            pending_withdrawals: Vec::new(),
             update_failure: None,
             awaited_swap: None,
             refused_swap: None,
@@ -2152,6 +2159,7 @@ impl App {
             patterns_menu_open: false,
             clicks: super::textblock::ClickCounter::default(),
             armed_slider: None,
+            slider_key_run: None,
             slider_precision: None,
             smart_action: None,
             replay_edit: None,
@@ -2952,6 +2960,14 @@ mod tests {
         use crate::editor::{GridRect, MemoryClipboard, Selection};
         use rustel_runtime::samples::{SoundCategory, SoundEntry, SoundOrigin};
 
+        impl StudioControlEvent {
+            pub(in crate::app) fn local_layout(
+                layout: rustel_runtime::ui_events::UiLayoutEnvelope,
+            ) -> Self {
+                Self::Layout(layout, rustel_runtime::ScoreOrigin::Own)
+            }
+        }
+
         pub(in crate::app) const SOURCE: &str = "$: s(\"bd\").gain(slider(0.5, 0, 1, 0.0001))\n";
 
         pub(in crate::app) fn slider_app(directory: &std::path::Path) -> (App, SceneId, usize) {
@@ -3063,12 +3079,7 @@ mod tests {
 
         /// Use the same conversion and routing order as the terminal event loop.
         pub(in crate::app) fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
-            let mut event = Event::Mouse(MouseEvent {
-                kind,
-                column,
-                row,
-                modifiers: KeyModifiers::NONE,
-            });
+            let mut event = Event::Mouse(MouseEvent::new(kind, column, row, KeyModifiers::NONE));
             app.pointer_to_cells(&mut event);
             app.handle_terminal_event(event).expect("mouse handled");
         }

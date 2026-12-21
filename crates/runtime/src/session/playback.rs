@@ -188,6 +188,12 @@ impl Session {
                     return;
                 }
                 if event.target_time <= start_secs + duration_secs + f64::EPSILON {
+                    // The onset at the closing instant is kept for the next
+                    // window, but it does not sound in this one, so it runs
+                    // no hook and prints no log line here.
+                    let rate = self.config.sample_rate;
+                    let sounds_here = crate::render::onset_frame_at(event.target_time, rate)
+                        < crate::render::onset_frame_at(start_secs + duration_secs, rate);
                     let event_cps = event.cps.unwrap_or(self.config.cps);
                     let suppress_local_audio = event
                         .schedule_hooks
@@ -195,6 +201,7 @@ impl Session {
                         .is_some_and(|hooks| hooks.iter().any(|h| h.dominant));
                     if let (Some(hooks), Some(hap)) =
                         (event.schedule_hooks.as_deref(), event.hook_hap.as_deref())
+                        && sounds_here
                         && *offline_hooks_invoked < MAX_OFFLINE_SCHEDULE_HOOKS_PER_PLAY
                     {
                         let budget_left =
@@ -240,10 +247,13 @@ impl Session {
                     // Print logs for accepted onsets so re-querying a span
                     // does not print twice. With direct logging off they are
                     // queued once the window is collected.
-                    if let Some(line) = event.log_line.as_deref()
+                    if let Some(lines) = event.log_line.as_deref()
+                        && sounds_here
                         && direct_diagnostic_logging
                     {
-                        eprintln!("{}", serde_json::json!({ "log": { "message": line } }));
+                        for line in lines.lines() {
+                            eprintln!("{}", serde_json::json!({ "log": { "message": line } }));
+                        }
                     }
                 }
             }
@@ -382,7 +392,14 @@ impl Session {
                     serde_json::json!({ "log": { "message": line } }),
                 );
             }
-            for line in onsets.iter().filter_map(|onset| onset.log_line.as_deref()) {
+            let rate = self.config.sample_rate;
+            let end_frame = crate::render::onset_frame_at(start_secs + duration_secs, rate);
+            for line in onsets
+                .iter()
+                .filter(|onset| crate::render::onset_frame_at(onset.target_time, rate) < end_frame)
+                .filter_map(|onset| onset.log_line.as_deref())
+                .flat_map(str::lines)
+            {
                 self.report_diagnostic(
                     "log",
                     line,
@@ -524,16 +541,25 @@ impl Session {
                     }
                     library.wait_until_idle(std::time::Duration::from_secs(120));
                 }
-                let lookup = crate::csound::Lookup {
-                    samples: self.sample_lookup(),
-                    state: &csound,
+                let events = if self.score_origin().reaches_host() {
+                    let lookup = crate::csound::Lookup {
+                        samples: self.sample_lookup(),
+                        state: &csound,
+                    };
+                    crate::render::scalar_events(
+                        &report.onsets,
+                        device.sample_rate(),
+                        self.config.cps,
+                        &lookup,
+                    )?
+                } else {
+                    crate::render::scalar_events(
+                        &report.onsets,
+                        device.sample_rate(),
+                        self.config.cps,
+                        self.sample_lookup(),
+                    )?
                 };
-                let events = crate::render::scalar_events(
-                    &report.onsets,
-                    device.sample_rate(),
-                    self.config.cps,
-                    &lookup,
-                )?;
                 Ok::<_, String>(events)
             });
         self.report_voice_notices(notices);
@@ -1078,7 +1104,7 @@ impl Session {
     /// Start the default sample library when deferred on-demand loading is
     /// armed and at least one onset needs host sample/IR/plugin resolution.
     fn ensure_default_samples_for_onsets(&mut self, onsets: &[OnsetEventJson]) {
-        if self.default_samples_on_demand
+        if self.default_samples_on_demand == DefaultSamplesOnDemand::Sounds
             && self.samples.is_none()
             && crate::render::onsets_need_sample_library(
                 onsets,
@@ -1482,7 +1508,13 @@ impl Session {
         // Those are written while a score EVALUATES rather than when a note
         // sounds, so they come out at the first opportunity after.
         let mut logged: Vec<String> = self.js.take_logs();
-        logged.extend(onsets.iter().filter_map(|onset| onset.log_line.clone()));
+        logged.extend(
+            onsets
+                .iter()
+                .filter_map(|onset| onset.log_line.as_deref())
+                .flat_map(str::lines)
+                .map(str::to_owned),
+        );
         for line in logged {
             self.report_diagnostic(
                 "log",

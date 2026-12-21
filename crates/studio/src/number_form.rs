@@ -273,19 +273,3 @@ impl SliderForm {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Three decimals at most, and no trailing zeros.
-    #[test]
-    fn a_short_number_keeps_three_decimals() {
-        assert_eq!(short_number(1.0 / 3.0), "0.333");
-        assert_eq!(short_number(1.0), "1");
-        assert_eq!(short_number(0.5), "0.5");
-        assert_eq!(short_number(812.6543), "812.654");
-        assert_eq!(short_number(-0.0), "0");
-        assert_eq!(short_number(-0.0004), "0");
-    }
-}

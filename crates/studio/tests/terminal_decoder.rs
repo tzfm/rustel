@@ -56,8 +56,15 @@ fn resolved_crossterm_decoder_regressions() {
 
     let project = tempfile::tempdir().unwrap();
     fs::create_dir(project.path().join("src")).unwrap();
+    // Compile the parser without cfg(test) so only our input cases run.
     fs::write(
         project.path().join("src/lib.rs"),
+        include_str!("support/terminal_parser.rs"),
+    )
+    .unwrap();
+    fs::create_dir(project.path().join("tests")).unwrap();
+    fs::write(
+        project.path().join("tests/keys.rs"),
         include_str!("support/terminal_key_decoder.rs"),
     )
     .unwrap();
@@ -68,7 +75,15 @@ fn resolved_crossterm_decoder_regressions() {
         "[package]\nname = \"rustel-decoder-check\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[dependencies]\ncrossterm = {{ path = {dependency} }}\n"
     )).unwrap();
     let status = Command::new(cargo)
-        .args(["test", "--offline", "-j", "1", "--manifest-path"])
+        .args([
+            "test",
+            "--test",
+            "keys",
+            "--offline",
+            "-j",
+            "1",
+            "--manifest-path",
+        ])
         .arg(project.path().join("Cargo.toml"))
         .env("RUSTEL_CROSSTERM_PARSER", parser)
         // A separate target avoids locking the parent Cargo test's target.

@@ -112,6 +112,8 @@ pub struct LintContext {
     /// local-only samples (`local:`, Settings packs, set folder, other scenes'
     /// imports) and personal setup helpers that peers do not have.
     pub room: bool,
+    /// The bank aliases and voicings the setup registered.
+    pub setup_registrations: rustel_transpiler::SoundRegistrations,
 }
 
 impl LintContext {
@@ -123,6 +125,7 @@ impl LintContext {
         self.setup_has_dynamic_names |= definitions.has_dynamic_names
             || definitions.has_dynamic_globals
             || definitions.has_dynamic_methods;
+        self.setup_registrations = self.setup_registrations.and(definitions.registrations);
     }
 
     /// The context a text creates for itself and for whatever follows it.
@@ -149,7 +152,10 @@ impl LintContext {
             }
         }
         for source in sources {
-            for name in rustel_transpiler::setup_definitions(source).names {
+            let definitions = rustel_transpiler::setup_definitions(source);
+            context.setup_registrations =
+                context.setup_registrations.and(definitions.registrations);
+            for name in definitions.names {
                 if seen.insert(name.clone()) {
                     context.setup_names.push(name);
                 }
@@ -244,6 +250,15 @@ fn lint_with_scan(
             web_strudel::check_non_strudel_language(source, language, &mut diagnostics);
             return diagnostics;
         }
+        if context.room {
+            diagnostics.push(Diagnostic {
+                level: Level::Value,
+                message: rustel_jsruntime::SHARED_SCORE_POLICY.to_owned(),
+                from: 0,
+                to: next_boundary(source, 0),
+            });
+            return diagnostics;
+        }
         if let Err(error) = rustel_supercollider::compile(source) {
             let (from, to) = character_at(source, error.offset.unwrap_or(0));
             diagnostics.push(Diagnostic {
@@ -302,10 +317,11 @@ fn lint_with_scan(
     // letter while the string grows. The scanner below knows the string:
     // the mark runs from the opening quote to where the string stops, and
     // follows the typing.
-    let mut open_strings = string_literals(source)
-        .into_iter()
+    let literals = string_literals(source);
+    let mut open_strings = literals
+        .iter()
         .filter(|literal| literal.open)
-        .map(|literal| literal.content);
+        .map(|literal| literal.content.clone());
     for diagnostic in &output.diagnostics {
         let mut from = clamp_boundary(source, diagnostic.offset.unwrap_or(0));
         let mut to = next_boundary(source, from);
@@ -388,10 +404,13 @@ fn lint_with_scan(
         .cloned()
         .collect::<Vec<_>>();
     let code = code_only(source);
+    let parens = scan::ParenIndex::new(&code);
     // Collect SynthDef names declared in inline `supercollider\`...\`` or `supercollider("...")`
     // blocks so `.s("acid")` is recognized as a score-defined sound without false unknown-sound errors.
     #[cfg(feature = "supercollider")]
-    for literal in string_literals(source) {
+    let sc_arguments = inline_sc_arguments(&code);
+    #[cfg(feature = "supercollider")]
+    for literal in &literals {
         if literal.open {
             continue;
         }
@@ -404,8 +423,22 @@ fn lint_with_scan(
         let is_inline_sc_call = matches!(
             callee_before(source, quote_pos),
             Some("supercollider" | "scd" | "loadSuperCollider")
-        );
+        ) || initializes_one_of(&code, literal, &sc_arguments);
         if is_inline_sc_tag || is_inline_sc_call {
+            if context.room {
+                if diagnostics.len() < MAX_DIAGNOSTICS {
+                    let from = clamp_boundary(source, quote_pos);
+                    let to = clamp_boundary(source, literal.content.end)
+                        .max(next_boundary(source, from));
+                    diagnostics.push(Diagnostic {
+                        level: Level::Value,
+                        message: rustel_jsruntime::SHARED_SCORE_POLICY.to_owned(),
+                        from,
+                        to,
+                    });
+                }
+                continue;
+            }
             let raw_content = &source[literal.content.clone()];
             if raw_content.contains("${") {
                 // Template contains JS `${...}` interpolation: scan declared `SynthDef(\name` /
@@ -417,15 +450,19 @@ fn lint_with_scan(
                 }
             } else {
                 let unescaped;
-                let content = if !is_inline_sc_tag
-                    && matches!(source.as_bytes().get(quote_pos), Some(b'"' | b'\''))
-                {
+                let unescaped_backticks;
+                // A tagged template is raw. Any other text is read as the
+                // engine reads it, escapes and all.
+                let content = if !is_inline_sc_tag {
+                    unescaped_backticks = false;
                     unescaped = unescape_js_string(raw_content);
                     unescaped.as_str()
                 } else if raw_content.contains("\\`") {
+                    unescaped_backticks = true;
                     unescaped = raw_content.replace("\\`", "`");
                     unescaped.as_str()
                 } else {
+                    unescaped_backticks = false;
                     raw_content
                 };
                 match rustel_supercollider::compile_inline_synthdefs(content) {
@@ -440,11 +477,39 @@ fn lint_with_scan(
                         let (from, to) = match err.offset {
                             Some(offset) => {
                                 let (from, to) = character_at(content, offset);
-                                (literal.content.start + from, literal.content.start + to)
+                                let map_back = |pos: usize| {
+                                    if !unescaped_backticks {
+                                        return pos;
+                                    }
+                                    let bytes = raw_content.as_bytes();
+                                    let mut raw_i = 0;
+                                    let mut out_i = 0;
+                                    while raw_i < bytes.len() && out_i < pos {
+                                        if bytes[raw_i] == b'\\'
+                                            && bytes.get(raw_i + 1) == Some(&b'`')
+                                        {
+                                            raw_i += 2;
+                                        } else {
+                                            raw_i += 1;
+                                        }
+                                        out_i += 1;
+                                    }
+                                    raw_i
+                                };
+                                let from =
+                                    clamp_boundary(source, literal.content.start + map_back(from));
+                                let to =
+                                    clamp_boundary(source, literal.content.start + map_back(to))
+                                        .max(next_boundary(source, from));
+                                (from, to)
                             }
                             None => {
                                 let from = clamp_boundary(source, literal.content.start);
-                                (from, literal.content.end.max(next_boundary(source, from)))
+                                (
+                                    from,
+                                    clamp_boundary(source, literal.content.end)
+                                        .max(next_boundary(source, from)),
+                                )
                             }
                         };
                         diagnostics.push(Diagnostic {
@@ -476,14 +541,24 @@ fn lint_with_scan(
         let room = MAX_DIAGNOSTICS.saturating_sub(diagnostics.len());
         diagnostics.extend(failed_samples_imports(&imports, library).take(room));
     }
-    ignored_midi_options(source, &mut diagnostics);
+    ignored_midi_options(&code, &parens, &mut diagnostics);
     #[cfg(feature = "vst")]
     plugin_key_problems(source, &mut diagnostics);
     #[cfg(feature = "vst")]
     plugin_preset_problems(source, &mut diagnostics);
-    let registers_voicings = source.contains("addVoicings(");
-    let registers_bank_aliases = source.contains("aliasBank(");
-    let picks_dictionary = source.contains(".dict(") || source.contains("setDefaultVoicings(");
+    let registrations =
+        rustel_transpiler::SoundRegistrations::of(source).and(context.setup_registrations);
+    let registers_voicings = registrations.voicings;
+    // The bank names an `aliasBank` call gives, when the score's calls say
+    // them. A setup's calls, or a call in another form, leave them unknown.
+    let bank_aliases = if !registrations.bank_aliases {
+        Some(Vec::new())
+    } else if context.setup_registrations.bank_aliases {
+        None
+    } else {
+        literal_bank_aliases(source)
+    };
+    let picks_dictionary = source.contains(".dict(") || registrations.dictionary;
     // Sound names are judged only by a library that has its banks; an empty
     // one, or one still fetching manifests, knows too little to say no.
     let sounds = library.filter(|library| library.manifests_pending() == 0 && library.has_banks());
@@ -492,9 +567,33 @@ fn lint_with_scan(
     // as `m('…', offset)`, offset being the opening quote - is parsed the
     // way the engine will parse it. The transpiler's own per-word locations
     // only exist for strings that parsed, so they cannot be the signal.
-    let mini_quotes = mini_string_offsets(&output.output);
-    let helpers = helper_arguments(&code, known_names());
-    for literal in string_literals(source) {
+    let mini_quotes: HashSet<usize> = mini_string_offsets(&output.output).into_iter().collect();
+    let mut mini_location_starts: Vec<usize> = output
+        .mini_locations
+        .iter()
+        .map(|&(from, _)| from)
+        .collect();
+    mini_location_starts.sort_unstable();
+    let mut helpers = helper_arguments(&code, known_names());
+    helpers.sort_unstable_by_key(|range| range.start);
+    let mut merged_helpers: Vec<std::ops::Range<usize>> = Vec::with_capacity(helpers.len());
+    for range in helpers {
+        if range.is_empty() {
+            continue;
+        }
+        if let Some(last) = merged_helpers.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged_helpers.push(range);
+        }
+    }
+    let in_helper = |pos: usize| {
+        let after = merged_helpers.partition_point(|range| range.start <= pos);
+        after > 0 && pos < merged_helpers[after - 1].end
+    };
+    for literal in &literals {
         if diagnostics.len() >= MAX_DIAGNOSTICS {
             break;
         }
@@ -537,13 +636,18 @@ fn lint_with_scan(
             }
             continue;
         }
-        let is_pattern = mini_quotes
-            .iter()
-            .any(|&quote| quote + 1 == literal.content.start)
-            || output
-                .mini_locations
-                .iter()
-                .any(|&(from, _)| from >= literal.content.start && from <= literal.content.end);
+        let is_pattern = literal
+            .content
+            .start
+            .checked_sub(1)
+            .is_some_and(|quote| mini_quotes.contains(&quote))
+            || {
+                let idx =
+                    mini_location_starts.partition_point(|&from| from < literal.content.start);
+                mini_location_starts
+                    .get(idx)
+                    .is_some_and(|&from| from <= literal.content.end)
+            };
         // A single-quoted argument stays a plain JavaScript string rather
         // than `m(...)`, but `s('bd')` still names a sound and
         // `chord('am7')` a chord, so their names are judged too.
@@ -556,7 +660,7 @@ fn lint_with_scan(
         // A MIDI port is named in a plain single-quoted string, which is
         // never a pattern, so this check has to happen before the pattern
         // gate below or it would never run at all.
-        check_midi_port(source, &literal, context, &mut diagnostics);
+        check_midi_port(source, literal, context, &mut diagnostics);
         if !is_pattern && !raw_named_argument {
             continue;
         }
@@ -589,7 +693,7 @@ fn lint_with_scan(
         // sees them: `s("<a b>".pick({a: "bd(3,8)"}))` plays `bd`, so `a` is
         // a key and not a sound.
         let chained = callee_after(source, literal.content.end.saturating_add(1));
-        let Some(callee) = literal_role(source, &literal) else {
+        let Some(callee) = literal_role(source, literal) else {
             continue;
         };
         // The words as the engine builds them from the mini-notation: an
@@ -601,24 +705,23 @@ fn lint_with_scan(
         if matches!(callee, "s" | "sound") {
             input_channels::check_literal(
                 source,
-                &literal,
+                literal,
                 &words,
                 context,
                 &mut diagnostics,
                 &mut notes,
             );
         }
-        // The machines this string plays through: those of the bank that
-        // applies to the pattern it builds, never a sibling's in a `stack`
-        // and never one on another `$:`.
-        let (banks, banked_opaquely) = literal_banks(source, &code, &literal);
-        // A statement whose notes another instrument plays names that
-        // instrument's sounds, not this engine's: see `plays_elsewhere`. So
-        // may a pattern handed to a helper: see `helper_arguments`.
-        let elsewhere = plays_elsewhere(&code, &literal)
-            || helpers
-                .iter()
-                .any(|call| call.contains(&literal.content.start));
+        // The machines this string plays through and whether another instrument
+        // owns its sounds. Both inspect the same chain, so compute it once.
+        let (banks, banked_opaquely, elsewhere) = if matches!(callee, "s" | "sound") {
+            let links = literal_applied_links(&code, &parens, literal);
+            let (banks, banked_opaquely) = banks_from_links(source, &code, &links);
+            let elsewhere = links_play_elsewhere(&code, &links) || in_helper(literal.content.start);
+            (banks, banked_opaquely, elsewhere)
+        } else {
+            (Vec::new(), false, false)
+        };
         let judge = |word: &str| -> Option<(Level, String)> {
             let head = word.split(':').next().unwrap_or(word);
             let numeric = head.parse::<f64>().is_ok();
@@ -741,6 +844,10 @@ fn lint_with_scan(
                             return Some(finding);
                         }
                         let index = word.split(':').nth(1)?;
+                        // `bus:drums` names a bus, as `.bus("drums")` does.
+                        if head == "bus" {
+                            return None;
+                        }
                         // `bd:1ssd` is not a sample number, and the engine would
                         // drop every one of its onsets while the rest played on -
                         // a score that has quietly lost a track.
@@ -772,9 +879,12 @@ fn lint_with_scan(
                         plays_instead(word, n, &counted).map(|message| (Level::Note, message))
                     });
                 }
-                "bank" if registers_samples || registers_bank_aliases => None,
-                "bank" => sounds.and_then(|library| {
-                    if !library.knows_bank(head) {
+                "bank" if registers_samples => None,
+                "bank" => sounds.zip(bank_aliases.as_deref()).and_then(|(library, aliases)| {
+                    let aliased = aliases.iter().any(|alias| alias.eq_ignore_ascii_case(head));
+                    if aliased {
+                        None
+                    } else if !library.knows_bank(head) {
                         Some(unknown_bank_message(
                             head,
                             library,
@@ -902,8 +1012,7 @@ fn lint_with_scan(
         // Read from the code alone: a score that only mentions `initHydra` in
         // a comment has not called it, and its Hydra names really are unknown.
         #[cfg(feature = "hydra")]
-        let hydra_score =
-            context.mode == LintMode::Score && code_only(source).contains("initHydra");
+        let hydra_score = context.mode == LintMode::Score && code.contains("initHydra");
         #[cfg(feature = "hydra")]
         if hydra_score {
             for name in rustel_hydra::hydra_names() {
@@ -972,13 +1081,25 @@ fn lint_with_scan(
         };
         // Use parser scopes so local bindings can shadow global names.
         let unresolved_reads = rustel_transpiler::unresolved_reads(source);
+        // Only a call to the global initTidal installs the lane helpers.
+        let tidal_from = unresolved_reads
+            .iter()
+            .find(|(name, span)| {
+                name == "initTidal"
+                    && code.as_bytes().get(scan::space_after(&code, span.end)) == Some(&b'(')
+            })
+            .map(|(_, span)| span.end);
+        let tidal_lane = |name: &str, at: usize| {
+            tidal_from.is_some_and(|start| at >= start)
+                && rustel_jsruntime::TIDAL_LANE_NAMES.contains(&name)
+        };
         // A KabelSalat graph has its own node names and local registrations.
         // The graph compiler resolves them when an event is queried. The
         // score checker does not execute graph code or guess its namespace.
         let in_graph = |at: usize| in_kabelsalat_graph(&output.kabelsalat_calls, at);
         let unknown: Vec<(usize, usize)> = unknown_calls(source, known, &registered)
             .into_iter()
-            .filter(|&(from, _)| {
+            .filter(|&(from, to)| {
                 if in_graph(from) {
                     return false;
                 }
@@ -986,7 +1107,7 @@ fn lint_with_scan(
                 if is_method {
                     !dynamic_method_at(from)
                 } else {
-                    !dynamic_global_at(from)
+                    !dynamic_global_at(from) && !tidal_lane(&source[from..to], from)
                 }
             })
             .collect();
@@ -999,10 +1120,11 @@ fn lint_with_scan(
                 break;
             }
             if dynamic_global_at(span.start)
+                || tidal_lane(name, span.start)
                 || known.contains(name.as_str())
                 || registered.contains(name.as_str())
                 || JAVASCRIPT_GLOBALS.contains(&name.as_str())
-                || unknown.contains(&(span.start, span.end))
+                || unknown.binary_search(&(span.start, span.end)).is_ok()
                 || in_graph(span.start)
                 || diagnostics
                     .iter()
@@ -1071,7 +1193,7 @@ fn lint_with_scan(
         }
         // `note("c").sine` reads `undefined`: a sound or a global value is not
         // a pattern method, and the pattern queries as silence.
-        for name in values_read_off_patterns(&code, &unresolved_reads, &registered) {
+        for name in values_read_off_patterns(&code, &parens, &unresolved_reads, &registered) {
             if in_graph(name.start) || dynamic_method_at(name.start) {
                 continue;
             }
@@ -1263,10 +1385,15 @@ fn engine_names() -> &'static EngineNames {
 /// Preserve registered methods and properties on other objects.
 fn values_read_off_patterns(
     code: &str,
+    parens: &scan::ParenIndex,
     unresolved_reads: &[(String, std::ops::Range<usize>)],
     registered: &HashSet<String>,
 ) -> Vec<std::ops::Range<usize>> {
     let names = engine_names();
+    let unresolved: HashSet<(&str, usize, usize)> = unresolved_reads
+        .iter()
+        .map(|(read, span)| (read.as_str(), span.start, span.end))
+        .collect();
     let mut found = Vec::new();
     for (dot, _) in code.match_indices('.') {
         let Some(name) = scan::identifier_at(code, scan::space_after(code, dot + 1)) else {
@@ -1283,7 +1410,7 @@ fn values_read_off_patterns(
         {
             continue;
         }
-        let Some(mut link) = scan::link_before(code, name.start) else {
+        let Some(mut link) = scan::link_before_indexed(code, parens, name.start) else {
             continue;
         };
         loop {
@@ -1293,15 +1420,13 @@ fn values_read_off_patterns(
             }
             if scan::dot_before(code, link.name.start).is_none() {
                 if !names.method_only.contains(receiver)
-                    && unresolved_reads
-                        .iter()
-                        .any(|(read, span)| read == receiver && *span == link.name)
+                    && unresolved.contains(&(receiver, link.name.start, link.name.end))
                 {
                     found.push(name);
                 }
                 break;
             }
-            let Some(previous) = scan::link_before(code, link.name.start) else {
+            let Some(previous) = scan::link_before_indexed(code, parens, link.name.start) else {
                 break;
             };
             link = previous;
@@ -1751,6 +1876,45 @@ fn edits_between(left: &str, right: &str, swap_is_one_edit: bool) -> usize {
     rows[left.len()][right.len()]
 }
 
+/// The names passed bare to an inline SuperCollider call: `def` in
+/// `supercollider(def)`.
+#[cfg(feature = "supercollider")]
+fn inline_sc_arguments(code: &str) -> HashSet<&str> {
+    code.match_indices('(')
+        .filter_map(|(open, _)| {
+            let at = scan::space_after(code, open + 1);
+            let name = scan::identifier_at(code, at)?;
+            let closes = code.as_bytes().get(scan::space_after(code, name.end)) == Some(&b')');
+            (closes
+                && matches!(
+                    callee_before(code, at),
+                    Some("supercollider" | "scd" | "loadSuperCollider")
+                ))
+            .then(|| &code[name])
+        })
+        .collect()
+}
+
+/// Whether `literal` is the whole value given to one of `names`, as in
+/// `const def = '...'`.
+#[cfg(feature = "supercollider")]
+fn initializes_one_of(code: &str, literal: &Literal, names: &HashSet<&str>) -> bool {
+    let quote = literal.content.start.saturating_sub(1);
+    let Some(before) = code[..quote].trim_end().strip_suffix('=') else {
+        return false;
+    };
+    if before.ends_with(['=', '!', '<', '>']) {
+        return false;
+    }
+    let before = before.trim_end();
+    let after = code
+        .get(literal.content.end + 1..)
+        .unwrap_or_default()
+        .trim_start_matches([' ', '\t']);
+    (after.is_empty() || after.starts_with([';', '\n', '\r']))
+        && names.contains(&before[scan::name_ending_at(before, before.len())])
+}
+
 /// Unescape a single-pass JavaScript string literal body without double-unescaping
 /// sequences such as `\\noise` into `\n` + `oise`.
 #[cfg(feature = "supercollider")]
@@ -1766,6 +1930,7 @@ fn unescape_js_string(raw: &str) -> String {
                 Some('t') => out.push('\t'),
                 Some('"') => out.push('"'),
                 Some('\'') => out.push('\''),
+                Some('`') => out.push('`'),
                 Some(other) => {
                     out.push('\\');
                     out.push(other);
@@ -1851,9 +2016,9 @@ use catalog::{
     replaced_engine_names, unknown_calls,
 };
 use extract::{
-    character_at, clamp_boundary, helper_arguments, ignored_midi_options, is_plain_atom,
-    literal_banks, literal_role, mini_string_offsets, next_boundary, plays_elsewhere,
-    plays_instead, push_word_diagnostics, template_tag_before,
+    banks_from_links, character_at, clamp_boundary, helper_arguments, ignored_midi_options,
+    is_plain_atom, links_play_elsewhere, literal_applied_links, literal_bank_aliases, literal_role,
+    mini_string_offsets, next_boundary, plays_instead, push_word_diagnostics, template_tag_before,
 };
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};

@@ -108,14 +108,14 @@ fn mondo_evaluates_brackets_ops_pipes_special_forms_and_offsets() {
     );
 }
 
-/// The events of the first cycle of `source`, as text.
+/// The events of the first two cycles of `source`, as text.
 fn notes(source: &str) -> Vec<String> {
     let mut session = Session::new().expect("session");
     session
         .evaluate(source)
         .unwrap_or_else(|error| panic!("{source}: {error}"));
     session
-        .query(Fraction::ZERO, Fraction::ONE)
+        .query(Fraction::ZERO, Fraction::from(2))
         .expect("query")
         .iter()
         .map(|hap| hap.value.show())
@@ -130,7 +130,7 @@ fn a_method_only_function_is_piped_in_mondo() {
     ] {
         let scale = "setScale('d:dorian')\n";
         let expected = notes(&format!("{scale}{strudel}"));
-        assert_eq!(expected.len(), 3, "{strudel}");
+        assert_eq!(expected.len(), 6, "{strudel}");
         assert_eq!(notes(&format!("{scale}{mondo}")), expected, "{mondo}");
     }
     // Only a pattern lends its methods: a function's `call` is not one.
@@ -193,6 +193,11 @@ fn a_free_function_acts_on_the_pattern_piped_to_it() {
         (
             r#"note("c3").talkit("hello")"#,
             "mondo`note c3 # talkit hello`",
+        ),
+        // A pattern that starts with a rest is still the piped pattern.
+        (
+            r#"note("<~ c3>").s("sawtooth").fold(2)"#,
+            "mondo`note <~ c3> # s sawtooth # fold 2`",
         ),
     ] {
         let expected = notes(strudel);

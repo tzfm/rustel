@@ -54,6 +54,13 @@ pub(super) fn run_replay(
     // selects the container unless `--format` names one; a mismatch is
     // refused.
     let mut export_mp3 = false;
+    if let Some(secs) = duration
+        && !(secs.is_finite() && secs > 0.0)
+    {
+        return Err(RuntimeError::Message(format!(
+            "--duration must be a positive number of seconds, got {secs}"
+        )));
+    }
     if let Some(export) = &export {
         let extension = export
             .extension()
@@ -112,20 +119,36 @@ pub(super) fn run_replay(
     // score into - but that is an implementation detail and does not belong in
     // the artist's directory next to the tape. `--out` is how you ask for it
     // somewhere you can watch.
+    // The watch path reads a save in the language of the file's extension,
+    // so the file takes the extension of the tape's language.
+    let language = script.language;
     let (scratch, target) = match &out {
-        Some(path) => (None, path.clone()),
+        // An export renders the tape and watches no file.
+        _ if export.is_some() => (None, PathBuf::new()),
+        Some(path) => {
+            if Language::of_path(path).unwrap_or_default() != language {
+                return Err(RuntimeError::Message(format!(
+                    "the tape holds {} saves: give --out a .{} path",
+                    language.label(),
+                    language.extension()
+                )));
+            }
+            (None, path.clone())
+        }
         None => {
             let scratch = private_scratch_dir().map_err(|error| {
                 RuntimeError::Message(format!("cannot create a replay folder: {error}"))
             })?;
-            let target = scratch.join("replay.strudel");
+            let target = scratch.join(format!("replay.{}", language.extension()));
             (Some(scratch), target)
         }
     };
 
-    std::fs::write(&target, plan.watched_opening()).map_err(|error| {
-        RuntimeError::Message(format!("cannot write {}: {error}", target.display()))
-    })?;
+    if export.is_none() {
+        std::fs::write(&target, plan.watched_opening()).map_err(|error| {
+            RuntimeError::Message(format!("cannot write {}: {error}", target.display()))
+        })?;
+    }
     let total_saves = script.saves.len();
     // Only a sounding opening is announced.
     if export.is_none()
@@ -177,7 +200,7 @@ pub(super) fn run_replay(
     // An export renders the plan's timeline offline in one pass, with no
     // audio device; see [`ReplayPlan::export_timeline`].
     if let Some(export) = &export {
-        let mut session = Session::with_config(with_sample_access(
+        let mut session = Session::with_config(with_offline_access(
             session_config(dispatch)
                 .with_cps(script.baseline_cps.unwrap_or(SessionConfig::default().cps)),
             &sample_access,
@@ -201,15 +224,7 @@ pub(super) fn run_replay(
         }
         session.prefetch_sounds(&sounds);
         let (_, timed_out) = session.wait_for_sample_loads(std::time::Duration::from_secs(60));
-        let until = match duration {
-            Some(secs) if secs > 0.0 && secs.is_finite() => Some(secs),
-            Some(secs) => {
-                return Err(RuntimeError::Message(format!(
-                    "--duration must be a positive number of seconds, got {secs}"
-                )));
-            }
-            None => None,
-        };
+        let until = duration;
         let timeline = plan.export_timeline(until);
         // A long bounce is otherwise a minute of silence with no sign it is
         // working. Say what is about to happen before it happens.
@@ -236,7 +251,7 @@ pub(super) fn run_replay(
         let started = std::time::Instant::now();
         let report = session.render_session(
             &timeline,
-            Language::of_path(&target).unwrap_or_default(),
+            language,
             REPLAY_EXPORT_TAIL_SECS,
             until,
             export,
@@ -272,7 +287,6 @@ pub(super) fn run_replay(
                 )
             },
         );
-        remove_scratch(scratch.as_deref());
         // Written, but not the score: see `RenderReport::failure`.
         if let Some(message) = report.failure() {
             return Err(RuntimeError::Message(message));

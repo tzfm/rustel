@@ -10,7 +10,7 @@ rustel studio set/
 ```
 
 With no path, Studio opens the last set. On first use, it creates a set. A new
-path that ends in `.strudel`, `.mondo` or `.tidal` opens a starter
+path that ends in `.strudel`, `.mondo`, `.tidal` or `.scd` opens a starter
 score in that language, as `--lang` would. Update writes the file and plays it. Any other new
 path, such as `rustel studio set1`, creates a set folder with a starter scene.
 File > Open set does the same with a path you type. The parent folder must
@@ -62,7 +62,7 @@ Use these alternatives if the terminal or operating system takes a shortcut.
 | Find in the score | ^⇧Y; Ctrl+Shift+F2 where the terminal keeps it |
 | Devices | ^P |
 | Master volume | ^⇧↑ / ^⇧↓; Ctrl+F12 / Ctrl+F11 |
-| Slider under the caret | Alt+↑ / Alt+↓ |
+| Slider under the caret | Alt+↑ / Alt+↓; Alt+Enter arms the nearest |
 | Quick action at the caret | ^J |
 | Knobs column | ^⇧K; View ▸ Knobs |
 | Zen mode | ^K or F11 |
@@ -146,8 +146,8 @@ Shift+End.
 
 ## Scenes
 
-A scene is a score file: `.strudel` for Strudel, or `.mondo` or `.tidal` for a
-score written in [Mondo or Tidal](compatibility.md). Studio does not open a
+A scene is a score file: `.strudel` for Strudel, `.mondo` or `.tidal` for a
+score written in [Mondo or Tidal](compatibility.md), or `.scd` for SuperCollider. Studio does not open a
 `.mini` file. Play one with `rustel play`, or write the pattern in Mondo as
 `s [bd sd]`. A set can have up to 16 open scenes.
 Selecting a scene changes the editor; it does not start playback. Update the
@@ -169,13 +169,13 @@ the tab and saves its edits. It does not delete the file. If Studio cannot save 
 the tab stays open. Closing a scene also forgets its pad assignment and rewind
 setting.
 
-The Language rows of the Scene menu, Strudel, Mondo and Tidal, choose the
-language of the current scene, and the current one wears a tick. They rename
-its file to `.strudel`, `.mondo` or `.tidal` and keep the text. The
+The Language rows of the Scene menu, Strudel, Mondo, Tidal and SuperCollider,
+choose the language of the current scene, and the current one wears a tick.
+They rename its file to `.strudel`, `.mondo`, `.tidal` or `.scd` and keep the text. The
 header shows the language after the scene name, as `first · strudel`. The
 **default language** row in Settings > General > Editor picks the language of
 a new set's first scene, which starts with a starter score in that language; it
-starts at Strudel. `rustel studio --lang mondo` (or `strudel`, `tidal`)
+starts at Strudel. `rustel studio --lang mondo` (or `strudel`, `tidal`, `scd`)
 uses that language for this run instead. A new scene, with Scene > New scene,
 is written in the language of the current one. A snippet from the reference
 is Strudel, so it plays alone and does not play under a score in another
@@ -462,6 +462,10 @@ itself is ignored.
 A save from another program that changes the text replaces the open editor's
 text, including edits that are not saved yet. Studio does not merge the two.
 
+Undo can take back a save from another program. The status line then reads
+`undo: older text than the last outside save`, and the next update writes the
+older text to the file.
+
 ### Sync with score metadata
 
 A score can name its own file. Sync with score metadata, under Settings ▸ Set,
@@ -570,6 +574,9 @@ A session that starts playing starts this studio. A session that stops stops
 it. When this studio starts or stops, the session is told the same. A new
 tempo from an evaluation is given to the session, and a tempo change made
 elsewhere is followed here.
+
+Two players on the same computer can share a Link clock even when the
+computer has no default network route.
 
 The Link session and the MIDI clock in are two outside clocks. Only one of
 them leads. Join the Link session, and the clock in is released.
@@ -733,6 +740,18 @@ $: s("bd sd").gain(slider(0.5, 0, 1, 0.01))
 
 Update the score to activate its controls. Drag a slider, scroll over it, or
 press Alt+Up / Alt+Down with the caret on it. Keyboard changes use its step.
+
+A click on a slider arms it. So does Alt+Enter, which takes the slider under
+the caret or else the nearest one, and brings the caret to it. Left and Right
+move an armed slider a notch, Shift+Left and Shift+Right a step, Up and Down
+arm the slider before or after it (wrapping around at the ends, and the caret
+follows), Enter opens the precision popup and Esc lets it go. A held key moves
+it further the longer it is held. In Vim's Normal mode, `h`, `l`,
+`k` and `j` do what the arrows do, `H` and `L` what Shift+Left and
+Shift+Right do, and the other keys wait until Esc lets the slider go. Alt+Enter
+arms only in Normal mode: in Insert the letters are text. Settings ▸ Keybinds
+can move Alt+Enter to another key, and a vimrc line such as
+`nnoremap <Space>s <Action:arm-slider>` gives it a Vim key.
 A live change updates the code and is recorded in the session tape.
 
 A slider placed directly on `gain`, `lpf` or `lpq` also moves notes already
@@ -1316,7 +1335,7 @@ The stable names for `<Action:...>` are:
   `visuals-two`, `visualizers`, `log`, `log-sticky`, `focus-panels`, `jobs`,
   `memory`, `export`, `smart-action`, `split`, `hop-pane`
 - Editor: `undo`, `redo`, `copy`, `copy-with-prebakes`, `cut`, `paste`,
-  `select-all`, `comment`, `format`, `find`, `first-error`
+  `select-all`, `comment`, `format`, `find`, `first-error`, `arm-slider`
 - Scenes: `new-scene`, `duplicate-scene`, `save-scene`, `record-take`, `record-sample`,
   `rename-scene`, `close-scene`, `learn-pad`, `forget-pad`, `scene-rewind`,
   `previous-scene`, `next-scene`
@@ -1468,10 +1487,11 @@ and evaluations. Toggle it from View ▸ Collab panel, click `×`, or press
 Esc while it is focused.
 
 To leave a session, pick Leave session in the Collab panel or Scene ▸ Collab
-▸ Leave. Both ask first. Leaving stops the sound, and the set stays open as
-a set of your own: its scores now play with your own permissions, so read
-them before you play them. Nothing plays until you play it. To join again,
-host or join once more, and Studio opens a new set.
+▸ Leave. Both ask first. Leaving stops the sound, cancels any pending play
+requests for the session, and keeps the set open as a set of your own: its
+scores now play with your own permissions, so read them before you play them.
+Nothing plays until you play it. To join again, host or join once more, and
+Studio opens a new set.
 
 Settings ▸ collab manages your display name and the list of collaboration
 servers (0 to many entries, persisted in `studio.json`). The default entry is

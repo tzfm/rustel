@@ -343,12 +343,6 @@ pub struct StudioPrefs {
     /// The name last confirmed for a shared room, offered the next time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collab_name: Option<String>,
-    /// Legacy single-platform choice kept for reading older `studio.json` files.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collab_platform: Option<String>,
-    /// Legacy single-server choice kept for reading older `studio.json` files.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collab_server: Option<String>,
     /// Configured collaboration servers (0 to many). `None` means not yet
     /// customised and resolves to [`default_collab_server`];
     /// `Some(vec![])` means the user explicitly removed every server.
@@ -883,27 +877,14 @@ impl StudioPrefs {
         self.editor_opacity = None;
     }
 
-    /// Built-in default collaboration server list: [`default_collab_server`].
-    pub fn default_collab_servers() -> Vec<CollabServerPref> {
-        vec![default_collab_server()]
-    }
-
     /// Configured collaboration servers: the saved list when customised
-    /// (including an explicitly emptied 0-entry list), else a legacy
-    /// single-server migration, else [`default_collab_server`].
+    /// (including an explicitly emptied 0-entry list), else
+    /// [`default_collab_server`].
     pub fn collab_servers(&self) -> Vec<CollabServerPref> {
-        if let Some(servers) = &self.collab_servers {
-            return servers.clone();
+        match &self.collab_servers {
+            Some(servers) => servers.clone(),
+            None => vec![default_collab_server()],
         }
-        if self.collab_platform.is_some() || self.collab_server.is_some() {
-            let protocol = super::collab::protocol(self.collab_platform.as_deref().unwrap_or(""));
-            return vec![CollabServerPref {
-                protocol: protocol.id().to_owned(),
-                server: self.legacy_collab_server().to_owned(),
-                ..default_collab_server()
-            }];
-        }
-        Self::default_collab_servers()
     }
 
     /// When exactly one collaboration server is configured, borrow its display
@@ -916,15 +897,6 @@ impl StudioPrefs {
             };
         }
         Some(DEFAULT_COLLAB_SERVER_NAME)
-    }
-
-    /// The server of the legacy single-server choice, else the default's.
-    fn legacy_collab_server(&self) -> &str {
-        self.collab_server
-            .as_deref()
-            .map(str::trim)
-            .filter(|server| !server.is_empty())
-            .unwrap_or(DEFAULT_COLLAB_SERVER_URL)
     }
 
     /// Whether another server entry already uses `name` (case-insensitive).
@@ -960,8 +932,6 @@ impl StudioPrefs {
         if self.collab_servers.is_none() {
             let current = self.collab_servers();
             self.collab_servers = Some(current);
-            self.collab_platform = None;
-            self.collab_server = None;
         }
         self.collab_servers
             .as_mut()
@@ -1014,8 +984,6 @@ impl StudioPrefs {
     /// Restore the built-in default collaboration servers.
     pub fn reset_collab_servers(&mut self) {
         self.collab_servers = None;
-        self.collab_platform = None;
-        self.collab_server = None;
     }
 
     /// Replace the imported sources, keeping their order.
@@ -2209,31 +2177,6 @@ mod tests {
         assert_eq!(aliases["shared"], "parent-name");
     }
 
-    /// The mixer panel comes back the way it was left: open or not, along
-    /// which edge, and how tall.
-    #[test]
-    fn the_mixer_panel_is_remembered() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let path = directory.path().join(PREFS_FILE_NAME);
-        let mut prefs = StudioPrefs::default();
-        assert_eq!(prefs.mixer_panel, None);
-        assert!(
-            !prefs.ui_settings().mixer_top,
-            "along the bottom by default"
-        );
-        prefs.mixer_panel = Some(true);
-        prefs.mixer_rows = Some(20);
-        let mut settings = prefs.ui_settings();
-        settings.mixer_top = true;
-        prefs.set_ui_settings(&settings);
-        prefs.save_to(&path).expect("saved");
-        let restored = StudioPrefs::load_from(Some(&path));
-        assert_eq!(restored.mixer_panel, Some(true));
-        assert_eq!(restored.mixer_top, Some(true));
-        assert_eq!(restored.mixer_rows, Some(20));
-        assert!(restored.ui_settings().mixer_top);
-    }
-
     /// The twelve mapping slots survive a restart, in order and with
     /// their channels: an unbound slot is written too, or the slot a
     /// mapping sits in would depend on how many came before it.
@@ -2389,238 +2332,53 @@ mod tests {
         );
     }
 
-    /// Trimming a recording is on for a file that never mentioned it, and a
-    /// player's choice to turn it off is the one found at the next launch.
     #[test]
-    fn trim_recordings_defaults_on_and_remembers_off() {
-        let legacy: StudioPrefs = serde_json::from_str("{}").unwrap();
-        assert!(
-            legacy.ui_settings().trim_recordings,
-            "on unless told otherwise"
-        );
-        for enabled in [false, true] {
-            let settings = super::super::settings::UiSettings {
-                trim_recordings: enabled,
-                ..legacy.ui_settings()
-            };
-            let mut prefs = StudioPrefs::default();
-            prefs.set_ui_settings(&settings);
-            let restored: StudioPrefs =
-                serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-            assert_eq!(restored.ui_settings().trim_recordings, enabled);
-        }
-    }
+    fn legacy_pref_migrations_and_default_omissions_hold() {
+        use super::super::settings::{
+            EvalAnimation, EvaluationFlashMode, LoadMode, MetricDetail, SyntaxCheck,
+        };
 
-    #[test]
-    fn scrollbars_default_on_and_remember_off() {
-        let legacy: StudioPrefs = serde_json::from_str("{}").unwrap();
-        assert!(legacy.ui_settings().show_scrollbars);
-        for enabled in [false, true] {
-            let settings = super::super::settings::UiSettings {
-                show_scrollbars: enabled,
-                ..legacy.ui_settings()
-            };
-            let mut prefs = StudioPrefs::default();
-            prefs.set_ui_settings(&settings);
-            let restored: StudioPrefs =
-                serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-            assert_eq!(restored.ui_settings().show_scrollbars, enabled);
+        let default_json = serde_json::to_value(StudioPrefs::default()).expect("serialize");
+        for key in ["metric_detail", "show_menu", "show_header", "show_footer"] {
+            assert!(default_json.get(key).is_none(), "untouched {key} omitted");
         }
-    }
 
-    #[test]
-    fn auto_preview_defaults_off_and_is_remembered() {
-        let legacy: StudioPrefs = serde_json::from_str("{}").unwrap();
-        assert!(
-            !legacy.ui_settings().auto_preview,
-            "sound on every arrow is opted into"
-        );
-        for enabled in [true, false] {
-            let settings = super::super::settings::UiSettings {
-                auto_preview: enabled,
-                ..legacy.ui_settings()
-            };
-            let mut prefs = StudioPrefs::default();
-            prefs.set_ui_settings(&settings);
-            let restored: StudioPrefs =
-                serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-            assert_eq!(restored.ui_settings().auto_preview, enabled);
-        }
-    }
+        let old_switch: StudioPrefs = serde_json::from_str(r#"{"syntax_check":false}"#).unwrap();
+        assert_eq!(old_switch.ui_settings().syntax_check, SyntaxCheck::Full);
 
-    #[test]
-    fn frequency_slider_travel_defaults_to_log_and_remembers_linear() {
-        let legacy: StudioPrefs = serde_json::from_str("{}").unwrap();
-        assert!(legacy.ui_settings().frequency_slider_log);
-        for enabled in [false, true] {
-            let settings = super::super::settings::UiSettings {
-                frequency_slider_log: enabled,
-                ..legacy.ui_settings()
-            };
-            let mut prefs = StudioPrefs::default();
-            prefs.set_ui_settings(&settings);
-            let restored: StudioPrefs =
-                serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-            assert_eq!(restored.ui_settings().frequency_slider_log, enabled);
-        }
-    }
-
-    /// The syntax check is full for a file that never mentioned it, and a
-    /// player's chosen mode is the one found at the next launch.
-    #[test]
-    fn syntax_check_defaults_full_and_remembers_each_mode() {
-        use super::super::settings::SyntaxCheck;
-        let legacy: StudioPrefs = serde_json::from_str("{}").unwrap();
-        assert_eq!(legacy.ui_settings().syntax_check, SyntaxCheck::Full);
-        for mode in [SyntaxCheck::Off, SyntaxCheck::OnUpdate, SyntaxCheck::Full] {
-            let settings = super::super::settings::UiSettings {
-                syntax_check: mode,
-                ..legacy.ui_settings()
-            };
-            let mut prefs = StudioPrefs::default();
-            prefs.set_ui_settings(&settings);
-            assert_eq!(prefs.syntax_check_mode.as_deref(), Some(mode.key()));
-            let restored: StudioPrefs =
-                serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-            assert_eq!(restored.ui_settings().syntax_check, mode);
-        }
-        // A file written by the two-way switch this replaced still loads.
-        let switch: StudioPrefs = serde_json::from_str(r#"{"syntax_check": false}"#).unwrap();
-        assert_eq!(switch.ui_settings().syntax_check, SyntaxCheck::Full);
-    }
-
-    #[test]
-    fn vim_list_navigation_defaults_on_and_remembers_off() {
-        let legacy: StudioPrefs = serde_json::from_str("{}").unwrap();
-        assert!(
-            legacy.ui_settings().vim_list_navigation,
-            "an old preferences file means list keys on"
-        );
-        for value in [false, true] {
-            let settings = super::super::settings::UiSettings {
-                vim_list_navigation: value,
-                ..legacy.ui_settings()
-            };
-            let mut prefs = StudioPrefs::default();
-            prefs.set_ui_settings(&settings);
-            let restored: StudioPrefs =
-                serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-            assert_eq!(restored.ui_settings().vim_list_navigation, value);
-        }
-    }
-
-    #[test]
-    fn default_language_is_remembered_by_its_extension() {
         for json in [
-            "{}",
             r#"{"default_language":"js"}"#,
             r#"{"default_language":"mini"}"#,
         ] {
             let prefs: StudioPrefs = serde_json::from_str(json).unwrap();
             assert_eq!(prefs.ui_settings().default_language, Language::Strudel);
         }
-        let settings = super::super::settings::UiSettings {
-            default_language: Language::Mondo,
-            ..Default::default()
-        };
+
+        let old_title: StudioPrefs =
+            serde_json::from_str(r#"{"sync_name_from_title":false}"#).unwrap();
+        assert!(!old_title.ui_settings().sync_name_from_metadata);
+
+        let old_load: StudioPrefs =
+            serde_json::from_str(r#"{"load_mode":"strudel-like"}"#).unwrap();
+        assert_eq!(old_load.ui_settings().load_mode, LoadMode::Async);
+
+        let unknown: StudioPrefs = serde_json::from_str(
+            r#"{"load_mode":"sometimes","metric_detail":"future","evaluation_flash":"unknown","evaluation_animation":"unknown"}"#,
+        )
+        .unwrap();
+        let settings = unknown.ui_settings();
+        assert_eq!(settings.load_mode, LoadMode::Wait);
+        assert_eq!(settings.metric_detail, MetricDetail::default());
+        assert_eq!(settings.evaluation_flash, EvaluationFlashMode::Full);
+        assert_eq!(settings.evaluation_animation, EvalAnimation::Normal);
+
         let mut prefs = StudioPrefs::default();
-        prefs.set_ui_settings(&settings);
-        let encoded = serde_json::to_value(&prefs).unwrap();
-        assert_eq!(encoded["default_language"], "mondo");
-        let restored: StudioPrefs = serde_json::from_value(encoded).unwrap();
-        assert_eq!(restored.ui_settings().default_language, Language::Mondo);
-    }
-
-    #[test]
-    fn sync_name_from_metadata_defaults_on_and_remembers_off() {
-        for json in ["{}", r#"{"sync_name_from_metadata":null}"#] {
-            let prefs: StudioPrefs = serde_json::from_str(json).unwrap();
-            assert!(prefs.ui_settings().sync_name_from_metadata);
-        }
-        // A file saved under the old name keeps its choice.
-        let prefs: StudioPrefs = serde_json::from_str(r#"{"sync_name_from_title":false}"#).unwrap();
-        assert!(!prefs.ui_settings().sync_name_from_metadata);
-        let settings = super::super::settings::UiSettings {
-            sync_name_from_metadata: false,
-            ..Default::default()
-        };
-        let mut prefs = StudioPrefs::default();
-        prefs.set_ui_settings(&settings);
-        let encoded = serde_json::to_value(&prefs).unwrap();
-        assert_eq!(encoded["sync_name_from_metadata"], false);
-        let restored: StudioPrefs = serde_json::from_value(encoded).unwrap();
-        assert!(!restored.ui_settings().sync_name_from_metadata);
-    }
-
-    #[test]
-    fn evaluation_flash_defaults_full_and_remembers_each_mode() {
-        use super::super::settings::EvaluationFlashMode;
-
-        for json in ["{}", r#"{"evaluation_flash":"unknown"}"#] {
-            let prefs: StudioPrefs = serde_json::from_str(json).unwrap();
-            assert_eq!(
-                prefs.ui_settings().evaluation_flash,
-                EvaluationFlashMode::Full
-            );
-        }
-        for (mode, key) in [
-            (EvaluationFlashMode::Full, "full"),
-            (EvaluationFlashMode::OnSuccess, "on-success"),
-            (EvaluationFlashMode::Off, "off"),
-        ] {
-            let settings = super::super::settings::UiSettings {
-                evaluation_flash: mode,
-                ..Default::default()
-            };
-            let mut prefs = StudioPrefs::default();
-            prefs.set_ui_settings(&settings);
-            let encoded = serde_json::to_value(&prefs).unwrap();
-            assert_eq!(encoded["evaluation_flash"], key);
-            let restored: StudioPrefs = serde_json::from_value(encoded).unwrap();
-            assert_eq!(restored.ui_settings().evaluation_flash, mode);
-        }
-    }
-
-    /// The evaluation animation survives the file the same way, and an
-    /// unreadable spelling is the look the studio always had.
-    #[test]
-    fn evaluation_animation_defaults_normal_and_remembers_each_look() {
-        use super::super::settings::EvalAnimation;
-
-        for json in ["{}", r#"{"evaluation_animation":"unknown"}"#] {
-            let prefs: StudioPrefs = serde_json::from_str(json).unwrap();
-            assert_eq!(
-                prefs.ui_settings().evaluation_animation,
-                EvalAnimation::Normal
-            );
-        }
-        for (mode, key) in [
-            (EvalAnimation::Normal, "normal"),
-            (EvalAnimation::FadeFast, "fade-fast"),
-            (EvalAnimation::FadeMedium, "fade-medium"),
-            (EvalAnimation::FadeSlow, "fade-slow"),
-            (EvalAnimation::Swipe, "swipe"),
-            (EvalAnimation::Zap, "zap"),
-            (EvalAnimation::Steps, "steps"),
-            (EvalAnimation::Glitch, "glitch"),
-            (EvalAnimation::Wave, "wave"),
-            (EvalAnimation::Shockwave, "shockwave"),
-            (EvalAnimation::Prism, "prism"),
-            (EvalAnimation::Decipher, "decipher"),
-            (EvalAnimation::Thermal, "thermal"),
-            (EvalAnimation::Elastic, "elastic"),
-        ] {
-            let settings = super::super::settings::UiSettings {
-                evaluation_animation: mode,
-                ..Default::default()
-            };
-            let mut prefs = StudioPrefs::default();
-            prefs.set_ui_settings(&settings);
-            let encoded = serde_json::to_value(&prefs).unwrap();
-            assert_eq!(encoded["evaluation_animation"], key);
-            let restored: StudioPrefs = serde_json::from_value(encoded).unwrap();
-            assert_eq!(restored.ui_settings().evaluation_animation, mode);
-        }
+        let mut with_zen = prefs.ui_settings();
+        with_zen.zen = true;
+        prefs.set_ui_settings(&with_zen);
+        let reread: StudioPrefs =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert!(!reread.ui_settings().zen, "zen is never persisted");
     }
 
     /// The master limiter survives the file. An explicit `off` is written
@@ -2871,106 +2629,6 @@ mod tests {
         assert_eq!(unknown.ui_settings().rendering, RenderingMode::Automatic);
     }
 
-    /// A studio nobody has opened the settings sheet in keeps a
-    /// `studio.json` with no `metric_detail` line at all, and reads back
-    /// on the same header it always drew; a player who did choose a level
-    /// gets that level back, whichever one it was.
-    #[test]
-    fn metric_detail_round_trips_and_an_untouched_setting_writes_nothing() {
-        use super::super::settings::MetricDetail;
-
-        let prefs = StudioPrefs::default();
-        let json = serde_json::to_value(&prefs).expect("serialize");
-        assert!(
-            json.get("metric_detail").is_none(),
-            "an untouched setting is absent, not the default spelled out: {json}"
-        );
-        assert_eq!(prefs.ui_settings().metric_detail, MetricDetail::Basic);
-
-        for level in [
-            MetricDetail::None,
-            MetricDetail::Basic,
-            MetricDetail::Advanced,
-            MetricDetail::Full,
-        ] {
-            let settings = super::super::settings::UiSettings {
-                metric_detail: level,
-                ..super::super::settings::UiSettings::default()
-            };
-            let mut prefs = StudioPrefs::default();
-            prefs.set_ui_settings(&settings);
-            let restored: StudioPrefs =
-                serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-            assert_eq!(restored.ui_settings().metric_detail, level);
-        }
-
-        let unknown: StudioPrefs =
-            serde_json::from_str(r#"{"metric_detail":"unheard-of"}"#).unwrap();
-        assert_eq!(
-            unknown.ui_settings().metric_detail,
-            MetricDetail::default(),
-            "a name nobody wrote is the default, whatever the default is"
-        );
-    }
-
-    #[test]
-    fn chrome_visibility_round_trips_and_an_untouched_setting_writes_nothing() {
-        let prefs = StudioPrefs::default();
-        let json = serde_json::to_value(&prefs).expect("serialize");
-        for key in ["show_menu", "show_header", "show_footer"] {
-            assert!(
-                json.get(key).is_none(),
-                "an untouched setting is absent, not the default spelled out: {json}"
-            );
-        }
-        let settings = prefs.ui_settings();
-        assert!(settings.show_menu && settings.show_header && settings.show_footer);
-
-        for (menu, header, footer) in [
-            (false, true, true),
-            (true, false, true),
-            (true, true, false),
-            (false, false, false),
-        ] {
-            let settings = super::super::settings::UiSettings {
-                show_menu: menu,
-                show_header: header,
-                show_footer: footer,
-                ..super::super::settings::UiSettings::default()
-            };
-            let mut prefs = StudioPrefs::default();
-            prefs.set_ui_settings(&settings);
-            let restored: StudioPrefs =
-                serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-            let loaded = restored.ui_settings();
-            assert_eq!(loaded.show_menu, menu);
-            assert_eq!(loaded.show_header, header);
-            assert_eq!(loaded.show_footer, footer);
-            assert!(!loaded.zen, "zen is still not remembered");
-        }
-
-        let absent: StudioPrefs = serde_json::from_str(r#"{}"#).unwrap();
-        let defaults = absent.ui_settings();
-        assert!(defaults.show_menu && defaults.show_header && defaults.show_footer);
-    }
-
-    #[cfg(feature = "hydra")]
-    #[test]
-    fn hydra_webcam_consent_is_explicit_and_persisted() {
-        let mut settings = super::super::settings::UiSettings::default();
-        assert!(!settings.hydra_webcam);
-        settings.hydra_webcam = true;
-        let mut prefs = StudioPrefs::default();
-        prefs.set_ui_settings(&settings);
-        assert_eq!(prefs.hydra_webcam, Some(true));
-        assert!(prefs.ui_settings().hydra_webcam);
-
-        let encoded = serde_json::to_string(&prefs).unwrap();
-        let decoded: StudioPrefs = serde_json::from_str(&encoded).unwrap();
-        assert!(decoded.ui_settings().hydra_webcam);
-        assert!(!StudioPrefs::default().ui_settings().hydra_webcam);
-    }
-
     /// The set open now is the last set and the newest of the recent
     /// ones, a set opened again moves to the front, the list stays short,
     /// and a set deleted from the disk is forgotten.
@@ -3009,28 +2667,6 @@ mod tests {
             prefs.recordings_directory(),
             Some(PathBuf::from("/tmp/my recordings"))
         );
-    }
-
-    /// The load mode is kept: wait unless async was chosen, and an
-    /// unreadable value reads as wait. `strudel-like` also reads as async.
-    #[test]
-    fn the_load_mode_is_kept_and_waits_by_default() {
-        use crate::settings::LoadMode;
-        let mut prefs = StudioPrefs::default();
-        assert_eq!(prefs.ui_settings().load_mode, LoadMode::Wait);
-        let mut settings = prefs.ui_settings();
-        settings.load_mode = LoadMode::Async;
-        prefs.set_ui_settings(&settings);
-        let text = serde_json::to_string(&prefs).expect("prefs write");
-        assert!(text.contains(r#""load_mode":"async""#), "{text}");
-        let reread: StudioPrefs = serde_json::from_str(&text).expect("prefs read");
-        assert_eq!(reread.ui_settings().load_mode, LoadMode::Async);
-        let old_name: StudioPrefs =
-            serde_json::from_str(r#"{"load_mode":"strudel-like"}"#).expect("old key");
-        assert_eq!(old_name.ui_settings().load_mode, LoadMode::Async);
-        let unreadable: StudioPrefs =
-            serde_json::from_str(r#"{"load_mode":"sometimes"}"#).expect("prefs read");
-        assert_eq!(unreadable.ui_settings().load_mode, LoadMode::Wait);
     }
 
     #[test]

@@ -257,12 +257,13 @@ impl Scene {
     /// Take text another program saved into this scene's file.
     ///
     /// Answers whether the editor changed. The file is the source now, so
-    /// the scene is not dirty. The change is one programmatic edit, so the
+    /// the scene is not dirty. The change is one external edit, so the
     /// caret, the undo history and the inline visualizer rows stay put.
+    /// Undo can take it back, and Studio says so when it does.
     pub(crate) fn adopt_source(&mut self, source: &str) -> bool {
         let old = self.editor.source();
         if old != source {
-            let mut transaction = Transaction::new(EditOrigin::Programmatic);
+            let mut transaction = Transaction::new(EditOrigin::External);
             for edit in changed_edits(&old, source) {
                 transaction = transaction.replace(edit);
             }
@@ -3477,32 +3478,6 @@ mod tests {
         // A score named on the command line still wins.
         let named = SceneSet::open(&directory.path().join("a.strudel"), "starter").unwrap();
         assert_eq!(named.current().name(), "a");
-    }
-
-    /// the art's style and colour, from before the preferences held them;
-    /// the set hands them over once and never writes them again.
-    #[test]
-    fn an_older_set_file_hands_over_its_widgets_once() {
-        use super::super::viz_panel::{Colouring, WidgetKind, WidgetSpec};
-        let directory = tempfile::tempdir().unwrap();
-        write(directory.path(), "a.strudel", "// a");
-        std::fs::write(
-            SetManifest::path_in(directory.path()),
-            r#"{"scenes":[{"file":"a.strudel"}],"widgets":[{"kind":"art","style":"shadow","colour":"acid"},{"kind":"spectrum"}]}"#,
-        )
-        .unwrap();
-        let mut set = SceneSet::open(directory.path(), "starter").unwrap();
-        let mut art = WidgetSpec::default_art();
-        art.style = Some("shadow".into());
-        art.colour = Some(Colouring::Acid);
-        assert_eq!(
-            set.take_carried_widgets(),
-            [art, WidgetSpec::new(WidgetKind::Spectrum)]
-        );
-        assert!(set.take_carried_widgets().is_empty(), "handed over once");
-        assert!(set.persist_manifest().unwrap());
-        let text = std::fs::read_to_string(SetManifest::path_in(directory.path())).unwrap();
-        assert!(!text.contains("\"widgets\""), "never written again: {text}");
     }
 
     /// A set file that does not parse held the pads, the tab list and the

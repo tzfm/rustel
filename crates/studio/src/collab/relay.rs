@@ -103,8 +103,8 @@ impl Session for CollabSession {
         CollabSession::remove_pane(self, pane)
     }
 
-    fn publish_evaluation(&mut self, pane: &str, body: &str) {
-        CollabSession::publish_evaluation(self, pane, body);
+    fn publish_evaluation(&mut self, pane: &str, body: &str) -> bool {
+        CollabSession::publish_evaluation(self, pane, body)
     }
 
     fn leave(self: Box<Self>) {
@@ -137,10 +137,7 @@ impl Session for CollabSession {
     }
 
     fn link(&self) -> &str {
-        self.target
-            .web_url
-            .as_deref()
-            .unwrap_or(&self.target.ws_url)
+        &self.target.share_url
     }
 
     fn text(&self, pane: &str) -> Option<&str> {
@@ -149,7 +146,7 @@ impl Session for CollabSession {
 
     fn details(&self) -> Vec<(&'static str, String)> {
         let mut details = Vec::new();
-        if self.target.web_url.is_none() {
+        if self.target.pubsub_url.is_none() {
             details.push(("server", "y-websocket only, with no evaluations".to_owned()));
         }
         details

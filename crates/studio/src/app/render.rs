@@ -357,9 +357,8 @@ impl App {
         // runs `draw`. The contract in this function's doc needs both the
         // stale precision slider dropped and Hydra's newest picture taken
         // here.
-        if self.slider_precision.is_some() && self.precision_slider_view().is_none() {
-            self.slider_precision = None;
-        }
+        self.drop_stale_precision_slider();
+        self.disarm_slider_if_stale();
         // Hydra's newest picture, if a sketch is drawing for the terminal.
         // Kept across frames: the terminal redraws on its own schedule, and a
         // frame nothing has replaced is still the picture.
@@ -2515,7 +2514,7 @@ mod tests {
                 scene,
                 None,
             );
-            app.handle_control(crate::StudioControlEvent::Layout(layout));
+            app.handle_control(crate::StudioControlEvent::local_layout(layout));
             app.snapshot = Some(support::sounding(true, false));
             app.visual.start();
 

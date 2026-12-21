@@ -163,16 +163,17 @@ impl App {
         let Some(chip) = self
             .live_chips(scene_id)
             .into_iter()
-            .find(|chip| caret > chip.call.start && caret < chip.span.from)
+            .find(|chip| caret > chip.call.start && caret < chip.cover_end())
         else {
             return;
         };
+        let end = chip.cover_end();
         let target = if previous <= chip.call.start {
-            chip.span.from
-        } else if previous >= chip.span.from || caret - chip.call.start <= chip.span.from - caret {
+            end
+        } else if previous >= end || caret - chip.call.start <= end - caret {
             chip.call.start
         } else {
-            chip.span.from
+            end
         };
         let _ = self
             .scenes
@@ -195,6 +196,7 @@ impl App {
         if scene.editor.revision() == before {
             return;
         }
+        let undid_external = scene.editor.take_undid_external();
         // `visual_revision` deliberately survives: it names the revision
         // the installed layout was evaluated at, and every decoration is
         // followed forward from there rather than discarded.
@@ -211,6 +213,10 @@ impl App {
         self.readiness_due = Some((scene_id, self.last_edit_at + READINESS_SETTLE));
         self.marks_muted = Some(scene_id);
         self.invalidate_maps();
+        self.disarm_slider_for_scene(scene_id);
+        if may_restore_savepoint && self.live_sliders.contains_key(&scene_id) {
+            self.refresh_sliders_after_history(scene_id);
+        }
         // A widget whose call was just deleted or commented out gives
         // its rows back at once, and an undo that brings the call back
         // gets them back too.
@@ -218,6 +224,10 @@ impl App {
             && let Some(revision) = self.visual_revision
         {
             self.install_virtual_rows(revision);
+        }
+        // The next save writes this text over the one another program saved.
+        if undid_external {
+            self.set_notice("undo: older text than the last outside save".into());
         }
     }
 
@@ -773,8 +783,8 @@ mod tests {
                 .source()
                 .find("slider(")
                 .unwrap();
-            // The pill covers `slider(` alone; the numbers stay text.
-            let end = call + "slider(".len();
+            // The pill covers `slider` alone; the bracket stays text.
+            let end = call + "slider".len();
 
             // Stand just before the call and step Right: the caret lands after
             // the whole block, not one byte into it.

@@ -16,7 +16,7 @@ impl App {
             SceneStripMode::Learning => return HelpContext::SceneLearn,
             SceneStripMode::Idle => {}
         }
-        if self.armed_slider.is_some() {
+        if self.live_armed_slider().is_some() {
             return HelpContext::Slider;
         }
         match self.focus {
@@ -693,12 +693,12 @@ mod tests {
             press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
             app.handle_terminal_event(Event::Paste("hidden paste".into()))
                 .expect("paste swallowed");
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 0,
-                row: 0,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                0,
+                0,
+                KeyModifiers::NONE,
+            )))
             .expect("click swallowed");
             assert_eq!(app.editor().source(), score_before);
             assert_eq!(app.reference_panel, panel_before);
@@ -985,12 +985,12 @@ mod tests {
             .expect("repeat handled");
             let after_repeat = app.help.expect("help").scroll;
             assert!(after_repeat > after_down);
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::ScrollDown,
-                column: 1,
-                row: 1,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::ScrollDown,
+                1,
+                1,
+                KeyModifiers::NONE,
+            )))
             .expect("wheel handled");
             assert!(app.help.expect("help").scroll >= after_repeat);
             press(&mut app, KeyCode::Home, KeyModifiers::NONE);

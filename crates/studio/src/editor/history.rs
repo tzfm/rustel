@@ -26,6 +26,9 @@ pub enum EditOrigin {
     /// it. The whole insert undoes as one step, apart from a control's.
     Insert,
     Programmatic,
+    /// Text another program saved into the score's file. Undo can take it
+    /// back, and the editor tells it apart so Studio can say so.
+    External,
 }
 
 impl EditOrigin {
@@ -176,6 +179,8 @@ pub(crate) struct History {
 pub(crate) struct HistoryChange {
     pub selection: SelectionSet,
     pub edit_steps: Vec<Vec<EditShape>>,
+    /// The step holds text another program saved.
+    pub external: bool,
 }
 
 impl History {
@@ -259,6 +264,10 @@ impl History {
             candidate.apply_edits(&entry.undo)?;
         }
         let selection = group.first().before.clone();
+        let external = group
+            .entries
+            .iter()
+            .any(|entry| entry.origin == EditOrigin::External);
         let group = self.undo.pop().expect("group was inspected above");
         *document = candidate;
         self.redo.push(group);
@@ -266,6 +275,7 @@ impl History {
         Ok(Some(HistoryChange {
             selection,
             edit_steps,
+            external,
         }))
     }
 
@@ -293,6 +303,7 @@ impl History {
         Ok(Some(HistoryChange {
             selection,
             edit_steps,
+            external: false,
         }))
     }
 

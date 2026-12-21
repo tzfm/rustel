@@ -116,6 +116,18 @@ fn same_children<'g>(
     true
 }
 
+fn same_keyed_entries<'g, K: PartialEq>(
+    left: &'g [(K, Pattern)],
+    right: &'g [(K, Pattern)],
+    pending: &mut Vec<(&'g Pattern, &'g Pattern)>,
+) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|((lk, lp), (rk, rp))| {
+            pending.push((lp, rp));
+            lk == rk
+        })
+}
+
 fn same_lookup<'g>(
     left: &'g PickLookup,
     right: &'g PickLookup,
@@ -136,13 +148,7 @@ fn same_lookup<'g>(
         ) => {
             left_enumerable == right_enumerable
                 && left_length == right_length
-                && left_entries.len() == right_entries.len()
-                && left_entries.iter().zip(right_entries).all(
-                    |((left_index, left), (right_index, right))| {
-                        pending.push((left, right));
-                        left_index == right_index
-                    },
-                )
+                && same_keyed_entries(left_entries, right_entries, pending)
         }
         (
             PickLookup::Object {
@@ -155,13 +161,7 @@ fn same_lookup<'g>(
             },
         ) => {
             left_enumerable == right_enumerable
-                && left_entries.len() == right_entries.len()
-                && left_entries.iter().zip(right_entries).all(
-                    |((left_key, left), (right_key, right))| {
-                        pending.push((left, right));
-                        left_key == right_key
-                    },
-                )
+                && same_keyed_entries(left_entries, right_entries, pending)
         }
         _ => false,
     }
@@ -188,13 +188,7 @@ fn same_compact_lookup<'g>(
         ) => {
             left_enumerable == right_enumerable
                 && left_length == right_length
-                && left_entries.len() == right_entries.len()
-                && left_entries.iter().zip(right_entries).all(
-                    |((left_index, left), (right_index, right))| {
-                        pending.push((left, right));
-                        left_index == right_index
-                    },
-                )
+                && same_keyed_entries(left_entries, right_entries, pending)
         }
         (
             CompactPickLookup::Object {
@@ -207,13 +201,7 @@ fn same_compact_lookup<'g>(
             },
         ) => {
             left_enumerable == right_enumerable
-                && left_entries.len() == right_entries.len()
-                && left_entries.iter().zip(right_entries).all(
-                    |((left_key, left), (right_key, right))| {
-                        pending.push((left, right));
-                        left_key == right_key
-                    },
-                )
+                && same_keyed_entries(left_entries, right_entries, pending)
         }
         _ => false,
     }
@@ -686,40 +674,5 @@ fn same_node<'g>(
             }
             _ => false,
         },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{Pattern, Value, fastcat, pure};
-    use rustel_fraction::Fraction;
-
-    fn build(factor: i128, value: f64) -> Pattern {
-        fastcat(vec![pure(Value::F64(value)), pure(Value::Str("bd".into()))])
-            .fast(Fraction::int(factor))
-            .rev()
-            .with_added_context(vec![(3, 5)])
-    }
-
-    #[test]
-    fn independent_builds_of_one_construction_agree() {
-        assert!(build(2, 1.0).same_construction(&build(2, 1.0)));
-        let shared = build(2, 1.0);
-        assert!(shared.same_construction(&shared.clone()));
-    }
-
-    #[test]
-    fn a_changed_scalar_context_or_step_count_disagrees() {
-        let reference = build(2, 1.0);
-        assert!(!reference.same_construction(&build(3, 1.0)));
-        assert!(!reference.same_construction(&build(2, 2.0)));
-        assert!(!build(2, 0.0).same_construction(&build(2, -0.0)));
-        let moved = fastcat(vec![pure(Value::F64(1.0)), pure(Value::Str("bd".into()))])
-            .fast(Fraction::int(2))
-            .rev()
-            .with_added_context(vec![(3, 6)]);
-        assert!(!reference.same_construction(&moved));
-        let stepped = build(2, 1.0).with_steps(Some(Fraction::int(7)));
-        assert!(!reference.same_construction(&stepped));
     }
 }

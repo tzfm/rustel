@@ -356,6 +356,9 @@ pub struct Editor {
     /// Undo and redo asked of a shared text, for its owner to carry out:
     /// `None` while the editor keeps its own history.
     shared_steps: Option<Vec<SharedStep>>,
+    /// An undo since the last [`Self::take_undid_external`] took back text
+    /// another program saved.
+    undid_external: bool,
 }
 
 /// The most undos or redos one Vim count asks of a shared text.
@@ -397,6 +400,7 @@ impl Editor {
             vim_remap: vim::remap::RemapState::default(),
             find: find::FindState::default(),
             shared_steps: None,
+            undid_external: false,
         })
     }
 
@@ -586,6 +590,12 @@ impl Editor {
     /// document to measure it.
     pub fn undo_bytes(&self) -> usize {
         self.history.retained_bytes()
+    }
+
+    /// Whether an undo since the last call took back text another program
+    /// saved. The answer is read once.
+    pub(crate) fn take_undid_external(&mut self) -> bool {
+        std::mem::take(&mut self.undid_external)
     }
 
     pub fn close_history_group(&mut self) {
@@ -849,10 +859,16 @@ impl Editor {
                 self.vim_record_insert_step(vim::repeat::InsertStep::Paste(text));
             }
             Command::Undo => {
-                self.undo()?;
+                if self.undo()? && self.vim_is_normal() && !self.primary_selection().is_empty() {
+                    self.vim_place_caret(self.primary_selection().ordered().start)?;
+                    self.vim_normalize_caret()?;
+                }
             }
             Command::Redo => {
-                self.redo()?;
+                if self.redo()? && self.vim_is_normal() && !self.primary_selection().is_empty() {
+                    self.vim_place_caret(self.primary_selection().ordered().start)?;
+                    self.vim_normalize_caret()?;
+                }
             }
             Command::Evaluate => {
                 self.history.close_group();
@@ -982,6 +998,7 @@ impl Editor {
         let Some(change) = self.history.undo(&mut self.document)? else {
             return Ok(false);
         };
+        self.undid_external |= change.external;
         self.edits_since
             .record(before, self.document.revision(), &change.edit_steps);
         self.selections = change.selection;
@@ -1945,10 +1962,7 @@ impl Editor {
                 self.viewport.left_column = self.viewport.left_column.saturating_add(4);
                 Ok(true)
             }
-            MouseEventKind::Moved
-            | MouseEventKind::Down(_)
-            | MouseEventKind::Up(_)
-            | MouseEventKind::Drag(_) => Ok(false),
+            _ => Ok(false),
         }
     }
 
@@ -2892,12 +2906,7 @@ mod tests {
     }
 
     fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
-        MouseEvent {
-            kind,
-            column,
-            row,
-            modifiers: KeyModifiers::NONE,
-        }
+        MouseEvent::new(kind, column, row, KeyModifiers::NONE)
     }
 
     #[test]
@@ -2913,10 +2922,7 @@ mod tests {
                 moment += 10;
                 editor
                     .mouse_event(
-                        MouseEvent {
-                            modifiers,
-                            ..mouse(kind, column, 0)
-                        },
+                        MouseEvent::new(kind, column, 0, modifiers),
                         &map,
                         HistoryMoment(moment),
                     )

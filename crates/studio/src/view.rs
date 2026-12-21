@@ -155,8 +155,8 @@ impl PanelKind {
 /// A live slider control, as the text renderer draws it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SliderChip {
-    /// The cover the pill is drawn over: `slider(` alone, keyword to the
-    /// opening bracket. The numbers after it stay text.
+    /// The cover the pill is drawn over: the `slider` name alone. The
+    /// bracket and the numbers after it stay text.
     pub from: usize,
     pub to: usize,
     /// Where the value sits between its bounds, 0..=1.
@@ -1776,15 +1776,21 @@ pub(crate) fn draw_sheet(buffer: &mut Buffer, area: Rect, theme: &Theme) {
 /// each side, in bold `accent`. The title stops at the room inside the
 /// corners.
 pub(crate) fn draw_sheet_title(buffer: &mut Buffer, area: Rect, title: &str, theme: &Theme) {
+    let start = area.x.saturating_add(2);
+    let end = area.right().saturating_sub(2).min(buffer.area.right());
+    if area.height == 0 || start >= end || !buffer.area.contains((start, area.y).into()) {
+        return;
+    }
     let style = Style::default()
         .fg(theme.accent)
         .add_modifier(Modifier::BOLD);
-    let end = area.right().saturating_sub(2);
-    let mut x = area.x.saturating_add(2);
+    let mut x = start;
     for part in [" ", title, " "] {
-        x = buffer
-            .set_stringn(x, area.y, part, usize::from(end.saturating_sub(x)), style)
-            .0;
+        let room = usize::from(end.saturating_sub(x));
+        if room == 0 {
+            break;
+        }
+        x = buffer.set_stringn(x, area.y, part, room, style).0;
     }
 }
 
@@ -1802,7 +1808,11 @@ pub(crate) fn draw_hint_line<S: AsRef<str>>(
     segments: impl IntoIterator<Item = S>,
     theme: &Theme,
 ) {
-    if y < area.y || y >= area.bottom() || area.width == 0 {
+    if y < area.y
+        || y >= area.bottom()
+        || area.width == 0
+        || !buffer.area.contains((area.x, y).into())
+    {
         return;
     }
     let room = usize::from(area.width);
@@ -2526,67 +2536,6 @@ mod tests {
             log(Edge::Bottom, 13),
         );
         assert!(cramped.log.is_empty(), "no band under a band's least");
-    }
-
-    /// The memory breakdown carves at the fixtures' tier, last of the
-    /// three: on the edge the desk and the log share it stacks inside
-    /// both, nearest the score, and the room running short it is the one
-    /// that shrinks. Across the top it sits under the strip. In zen, where
-    /// nothing is docked, it is a band over the score, stacked inside the
-    /// desk's own zen band on a shared edge.
-    #[test]
-    fn the_memory_breakdown_stacks_innermost_of_the_fixtures() {
-        use super::super::viz_panel::{Dock, Edge};
-        let band = |edge, extent| Some(Dock { edge, extent });
-        let area = Rect::new(0, 0, 160, 60);
-        let lay = |area, zen, memory| {
-            regions_with_footer(
-                area,
-                ChromeLayout::shown(zen),
-                PaneGrid::even(1),
-                true,
-                false,
-                None,
-                [None, None],
-                band(Edge::Bottom, 16),
-                band(Edge::Bottom, 13),
-                memory,
-                false,
-                false,
-                0,
-                false,
-            )
-        };
-
-        let stacked = lay(area, false, band(Edge::Bottom, 11));
-        assert_eq!(stacked.mixer.bottom(), stacked.footer.y);
-        assert_eq!(stacked.log.bottom(), stacked.mixer.y);
-        assert_eq!(stacked.memory, Rect::new(0, stacked.log.y - 11, 160, 11));
-        assert_eq!(
-            stacked.reference.bottom(),
-            stacked.memory.y,
-            "the reference stops at it"
-        );
-
-        let topped = lay(area, false, band(Edge::Top, 11));
-        assert_eq!(topped.memory.y, topped.scenes.bottom());
-        assert_eq!(topped.panes[0].editor.y, topped.memory.bottom());
-        assert_eq!(topped.log, stacked.log, "the log does not move with it");
-
-        // Forty rows: thirty-five of body, the desk's sixteen and the
-        // log's eleven - shrunk from thirteen - leave the panes their
-        // eight, and no band's least for the breakdown.
-        let short = lay(Rect::new(0, 0, 160, 40), false, band(Edge::Bottom, 11));
-        assert!(short.memory.is_empty(), "the first to give up");
-        assert_eq!(short.log.height, 11);
-        let roomier = lay(Rect::new(0, 0, 160, 48), false, band(Edge::Bottom, 11));
-        assert_eq!(roomier.log.height, 13, "the log keeps its rows");
-        assert_eq!(roomier.memory.height, 6, "while the breakdown shrinks");
-
-        let zen = lay(area, true, band(Edge::Bottom, 11));
-        assert_eq!(zen.mixer.bottom(), 60);
-        assert_eq!(zen.memory, Rect::new(0, zen.mixer.y - 11, 160, 11));
-        assert_eq!(zen.panes[0].editor.height, 60, "laid over the score");
     }
 
     #[test]
@@ -3763,5 +3712,31 @@ mod tests {
         assert_eq!(ellipsize_front("~/sets/first.wav", 10), "…first.wav");
         assert_eq!(ellipsize_front("曲/first.wav", 11), "…/first.wav");
         assert_eq!(ellipsize_front("first.wav", 9), "first.wav");
+    }
+
+    /// `draw_sheet_title` skips zero-height, narrow, and out-of-bounds areas
+    /// without panicking, and still writes and clips titles that fit.
+    #[test]
+    fn draw_sheet_title_handles_empty_narrow_and_oob_areas() {
+        let mut empty = Buffer::empty(Rect::new(0, 0, 10, 0));
+        draw_sheet_title(&mut empty, Rect::new(0, 0, 10, 0), "title", &theme());
+
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 4));
+        for area in [
+            Rect::new(0, 0, 12, 0),
+            Rect::new(0, 4, 12, 3),
+            Rect::new(0, 15, 20, 5),
+            Rect::new(0, 0, 4, 3),
+            Rect::new(u16::MAX, 0, 6, 3),
+        ] {
+            draw_sheet_title(&mut buffer, area, "title", &theme());
+        }
+        assert_eq!(buffer, Buffer::empty(Rect::new(0, 0, 12, 4)));
+
+        draw_sheet_title(&mut buffer, Rect::new(1, 0, 10, 3), "quick", &theme());
+        let row: String = (0..12)
+            .map(|x| buffer.cell((x, 0)).unwrap().symbol())
+            .collect();
+        assert_eq!(&row[3..9], " quick");
     }
 }

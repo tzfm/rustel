@@ -375,52 +375,12 @@ impl HorizontalLayoutCache {
         target_column: usize,
         tab_width: u8,
     ) -> HorizontalCheckpoint {
-        if self.revision != Some(document.revision()) {
-            self.reset_for(document.revision());
-        }
-        let content = document.line_content_range(line);
-        let content_bytes = content.end.0.saturating_sub(content.start.0);
-        let tab_width = tab_width.max(1);
-        let needs_index = self.lines.get(&line).is_none_or(|index| {
-            !index.matches(content.start.0, content_bytes, tab_width, self.widths_epoch)
-        });
-        if needs_index {
-            if self.lines.len() >= MAX_CACHED_HORIZONTAL_LINES
-                && let Some(oldest) = self.order.pop_front()
-            {
-                self.lines.remove(&oldest);
-            }
-            let widths = self.line_widths(content.start.0, content_bytes);
-            self.lines.insert(
-                line,
-                LineLayoutIndex::new(
-                    content.start.0,
-                    content_bytes,
-                    tab_width,
-                    self.widths_epoch,
-                    widths,
-                ),
-            );
-        }
-        self.order.retain(|candidate| *candidate != line);
-        self.order.push_back(line);
-
-        let text = document.rope().byte_slice(content.start.0..content.end.0);
-        let (checkpoint, traversed) = {
-            let index = self
-                .lines
-                .get_mut(&line)
-                .expect("line layout index was inserted above");
-            let traversed = extend_line_index(index, text, IndexTarget::Column(target_column));
-            let checkpoint = if index.scanned.column == target_column {
-                index.scanned
-            } else {
-                index.checkpoint_at_or_before(target_column)
-            };
-            (checkpoint, traversed)
-        };
-        self.note_traversed(traversed);
-        checkpoint
+        self.checkpoint_for_target(
+            document,
+            line,
+            IndexTarget::Column(target_column),
+            tab_width,
+        )
     }
 
     fn checkpoint_for_byte(
@@ -430,12 +390,25 @@ impl HorizontalLayoutCache {
         target_byte: usize,
         tab_width: u8,
     ) -> HorizontalCheckpoint {
+        self.checkpoint_for_target(document, line, IndexTarget::Byte(target_byte), tab_width)
+    }
+
+    fn checkpoint_for_target(
+        &mut self,
+        document: &Document,
+        line: usize,
+        target: IndexTarget,
+        tab_width: u8,
+    ) -> HorizontalCheckpoint {
         if self.revision != Some(document.revision()) {
             self.reset_for(document.revision());
         }
         let content = document.line_content_range(line);
         let content_bytes = content.end.0.saturating_sub(content.start.0);
-        let target_byte = target_byte.min(content_bytes);
+        let target = match target {
+            IndexTarget::Byte(byte) => IndexTarget::Byte(byte.min(content_bytes)),
+            IndexTarget::Column(column) => IndexTarget::Column(column),
+        };
         let tab_width = tab_width.max(1);
         let needs_index = self.lines.get(&line).is_none_or(|index| {
             !index.matches(content.start.0, content_bytes, tab_width, self.widths_epoch)
@@ -467,11 +440,22 @@ impl HorizontalLayoutCache {
                 .lines
                 .get_mut(&line)
                 .expect("line layout index was inserted above");
-            let traversed = extend_line_index(index, text, IndexTarget::Byte(target_byte));
-            let checkpoint = if index.scanned.byte == target_byte {
-                index.scanned
-            } else {
-                index.checkpoint_at_or_before_byte(target_byte)
+            let traversed = extend_line_index(index, text, target);
+            let checkpoint = match target {
+                IndexTarget::Column(target_column) => {
+                    if index.scanned.column == target_column {
+                        index.scanned
+                    } else {
+                        index.checkpoint_at_or_before(target_column)
+                    }
+                }
+                IndexTarget::Byte(target_byte) => {
+                    if index.scanned.byte == target_byte {
+                        index.scanned
+                    } else {
+                        index.checkpoint_at_or_before_byte(target_byte)
+                    }
+                }
             };
             (checkpoint, traversed)
         };

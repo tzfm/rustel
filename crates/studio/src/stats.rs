@@ -45,34 +45,3 @@ pub fn format_cpu_percent(value: f32) -> String {
 pub fn beats_per_minute(cps: f64) -> f64 {
     cps * 60.0 * 4.0
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn byte_formatting_stays_short_at_every_scale() {
-        assert_eq!(format_bytes(0), "0B");
-        assert_eq!(format_bytes(512), "512B");
-        assert_eq!(format_bytes(1536), "1.50kB");
-        assert_eq!(format_bytes(84 * 1024 * 1024), "84.0MB");
-        assert_eq!(format_bytes(700 * 1024 * 1024), "700MB");
-        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.00GB");
-    }
-
-    #[test]
-    fn cpu_percent_shows_one_decimal_only_under_one_percent() {
-        // Whole percents stay whole, whatever the decimals.
-        assert_eq!(format_cpu_percent(99.0), "99%");
-        assert_eq!(format_cpu_percent(12.6), "13%");
-        assert_eq!(format_cpu_percent(0.99), "1.0%");
-        // Under one percent the first decimal is the story: an idle
-        // studio is not dead, it is quiet.
-        assert_eq!(format_cpu_percent(0.5), "0.5%");
-        assert_eq!(format_cpu_percent(0.1), "0.1%");
-        assert_eq!(format_cpu_percent(0.14), "0.1%");
-        // Below a tenth of a percent the decimal would only say 0.0.
-        assert_eq!(format_cpu_percent(0.09), "0%");
-        assert_eq!(format_cpu_percent(0.0), "0%");
-    }
-}

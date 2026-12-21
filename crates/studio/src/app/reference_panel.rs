@@ -137,7 +137,7 @@ impl App {
         let anchor = self.reference_anchor.take();
         self.invalidate_maps();
         self.focus = Focus::Editor;
-        self.armed_slider = None;
+        self.disarm_slider();
         self.drop_pane_selection();
         // The word the panel was opened on was reaching for this: it goes,
         // the way a name replaces it, as long as it is still there.
@@ -280,7 +280,7 @@ impl App {
         self.set_reference_panel(None);
         self.invalidate_maps();
         self.focus = Focus::Editor;
-        self.armed_slider = None;
+        self.disarm_slider();
         self.insert_reference_name(name)?;
         if let Some(panel) = documentation {
             self.set_reference_panel(Some(panel));
@@ -2759,12 +2759,12 @@ mod tests {
                 .expect("text exists");
             // A press on the hint row below the body starts a selection. Its
             // anchor is the end of the last visible line.
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: inner.x + 2,
-                row: hint_row,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                inner.x + 2,
+                hint_row,
+                KeyModifiers::NONE,
+            ))
             .expect("press below the body");
             let panel = app.reference_panel.as_ref().expect("panel");
             let held = panel.selection.as_ref().expect("the press began a drag");
@@ -2783,12 +2783,12 @@ mod tests {
             );
             // The head follows the drag into the text: the selection then reads
             // as if it had started at the text's edge under the pointer.
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: inner.x + 2,
-                row: body.y + 1,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Drag(MouseButton::Left),
+                inner.x + 2,
+                body.y + 1,
+                KeyModifiers::NONE,
+            ))
             .expect("drag into the text");
             let panel = app.reference_panel.as_ref().expect("panel");
             let held = panel.selection.as_ref().expect("drag held");

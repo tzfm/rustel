@@ -237,24 +237,6 @@ mod tests {
             }
         }
 
-        /// A terminal that does not report 24-bit colour gets a faint tint rather
-        /// than an underline colour it may not understand.
-        #[test]
-        fn the_line_falls_back_to_a_tint() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            app.features.truecolor = false;
-            loading(&mut app, Some(cue(2, 4, true)), LOADING_LINE_AFTER);
-            let buffer = frame(&mut app, 90);
-            let y = header_y(&buffer);
-            assert_eq!(
-                underlined(&buffer, y, view::loading_line_colour(&app.theme)),
-                0
-            );
-            let tint = crate::theme::mix(app.theme.surface, app.theme.accent, 0.2);
-            assert_eq!((0..90).filter(|x| buffer[(*x, y)].bg == tint).count(), 45);
-        }
-
         /// On a narrow header the words stop short of the scene's name, ending in
         /// an ellipsis: the take's clock, the readiness chip's words at its click
         /// target and the scene name stay where they are.

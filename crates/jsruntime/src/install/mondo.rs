@@ -658,8 +658,15 @@ fn mondo_plugin<'js>(
     call: &'static str,
     mut args: Vec<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    // An even count: the name is out, and so is a piped pattern.
-    let pattern = if args.len().is_multiple_of(2) {
+    // An even count: the name is out, and a piped control pattern sits last.
+    // Only pop when the trailing argument is actually a control pattern so a
+    // stray trailing key (`vst ott depth`) or scalar pattern is not misread as
+    // a piped receiver.
+    let pattern = if args.len().is_multiple_of(2)
+        && match args.last() {
+            Some(last) => holds_controls(last)?,
+            None => false,
+        } {
         args.pop()
     } else {
         None
@@ -684,8 +691,10 @@ fn mondo_plugin<'js>(
 }
 
 /// Whether `value` is a pattern whose first note is a set of controls, as
-/// `s bd` makes, rather than a number or a text.
-fn holds_controls(value: &rquickjs::Value<'_>) -> rquickjs::Result<bool> {
+/// `s bd` makes, rather than a number or a text. A pattern with no note in
+/// its first cycle, as `s <~ bd>`, counts as one: a value does not start
+/// with a rest.
+pub(super) fn holds_controls(value: &rquickjs::Value<'_>) -> rquickjs::Result<bool> {
     if unwrap_pattern(value).is_none() {
         return Ok(false);
     }
@@ -699,6 +708,9 @@ fn holds_controls(value: &rquickjs::Value<'_>) -> rquickjs::Result<bool> {
         return Ok(false);
     };
     let haps: rquickjs::Array = first_cycle.call((This(pattern.clone()), true))?;
+    if haps.is_empty() {
+        return Ok(true);
+    }
     let first: rquickjs::Value = haps.get(0)?;
     let Some(hap) = first.as_object() else {
         return Ok(false);

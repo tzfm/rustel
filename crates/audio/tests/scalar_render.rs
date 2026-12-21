@@ -398,6 +398,33 @@ fn an_active_delay_stays_bounded_at_low_sample_rates() {
     }
 }
 
+/// A voice whose gain overflows to infinity must not silence a later voice
+/// on its orbit through the shared reverb.
+#[test]
+fn an_overflowing_voice_leaves_its_orbit_reverb_playing() {
+    let reverb = Some(rustel_audio::ReverbControls {
+        wet: 0.5,
+        size_secs: 1.0,
+        fade_secs: 0.1,
+        lp_start_hz: 8_000.0,
+        lp_end_hz: 8_000.0,
+        ir: None,
+    });
+    let mut loud = controls(Waveform::Sine, None);
+    loud.reverb = reverb;
+    loud.postgain = f32::MAX;
+    let mut quiet = controls(Waveform::Sine, None);
+    quiet.reverb = reverb;
+    let events = [
+        OnsetEvent::new(0, 110.0, 1.0e10, 0.05).with_controls(loud),
+        OnsetEvent::new(24_000, 440.0, 0.3, 0.25).with_controls(quiet),
+    ];
+    let pcm = render_pcm(&mut ScalarBackend::new(), 48_000, 48_000, &events).unwrap();
+    assert!(pcm.iter().all(|sample| sample.is_finite()));
+    let later = &pcm[24_000 * 2..36_000 * 2];
+    assert!(later.iter().any(|sample| *sample != 0.0));
+}
+
 /// A rate above the sample clock advances an LFO by more than a whole
 /// cycle a sample, and a negative rate walks below zero. Both must stay
 /// wrapped in `[0, 1)`: at 72 kHz over a 48 kHz clock the phase walks

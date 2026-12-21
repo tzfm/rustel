@@ -193,14 +193,7 @@ mod tests {
             let imported = tempfile::tempdir().unwrap();
             let mut app = app_over(directory.path());
             let paths = import_bank(&mut app, imported.path(), &["solo.wav"]);
-            let mouse = |kind| {
-                Event::Mouse(MouseEvent {
-                    kind,
-                    column: 0,
-                    row: 0,
-                    modifiers: KeyModifiers::NONE,
-                })
-            };
+            let mouse = |kind| Event::Mouse(MouseEvent::new(kind, 0, 0, KeyModifiers::NONE));
             let events = [
                 Event::Key(crossterm::event::KeyEvent::new(
                     KeyCode::Down,

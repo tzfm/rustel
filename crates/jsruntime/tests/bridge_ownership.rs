@@ -169,6 +169,28 @@ fn echo_with_passes_number_indices_and_reifies_non_pattern_results() {
 }
 
 #[test]
+fn echo_with_aliases_and_curried_forms_match_echo_with() {
+    let rt = runtime();
+    let cb = "(pattern, index) => pattern.fmap(() => index)";
+    eval(&rt, &format!("pure('x').echoWith(3, 1/4, {cb})"));
+    let expected = shown(&rt, 1);
+    for source in [
+        format!("pure('x').echowith(3, 1/4, {cb})"),
+        format!("pure('x').stutWith(3, 1/4, {cb})"),
+        format!("pure('x').stutwith(3, 1/4, {cb})"),
+        format!("echoWith(3, 1/4, {cb}, pure('x'))"),
+        format!("echowith(3, 1/4, {cb}, pure('x'))"),
+        format!("stutWith(3, 1/4, {cb}, pure('x'))"),
+        format!("stutwith(3, 1/4, {cb}, pure('x'))"),
+        format!("echoWith(3)(1/4)({cb})(pure('x'))"),
+    ] {
+        eval(&rt, &source);
+        assert_eq!(shown(&rt, 1), expected, "{source}");
+    }
+    rt.clear_active();
+}
+
+#[test]
 fn echo_with_patterned_arguments_are_lazy_repeatable_and_owned() {
     let rt = runtime();
     eval(

@@ -327,7 +327,11 @@ impl StudioEngine {
                 .session
                 .sample_library()
                 .is_some_and(|library| library.samples_source_state(&spec).is_some());
-            if !asked && let Err(error) = self.session.look_up_samples_source(&spec) {
+            if !asked
+                && let Err(error) = self
+                    .session
+                    .look_up_samples_source_for(&spec, self.next_install.origin)
+            {
                 queue_diagnostic(
                     &mut self.pending_diagnostics,
                     StudioDiagnostic::message("sample-prefetch", error.to_string()),
@@ -2230,7 +2234,7 @@ $: s("supersaw").seg(16)"#;
             let layout = sent
                 .iter()
                 .find_map(|update| match update {
-                    StudioUpdate::Layout(layout) => Some(layout),
+                    StudioUpdate::Layout(layout, _) => Some(layout),
                     _ => None,
                 })
                 .expect("the layout reaches the display while the start waits");

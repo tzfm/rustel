@@ -963,22 +963,22 @@ mod tests {
 
             // A drag keeps the closed hand wherever the pointer goes.
             let bar = app.regions.panes[0].scrollbar;
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: bar.x,
-                row: bar.y + 1,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                bar.x,
+                bar.y + 1,
+                KeyModifiers::NONE,
+            ))
             .expect("press");
             assert_eq!(app.pointer, Some(Pointer::Scrollbar));
             app.follow_pointer_shape(text.0, text.1);
             assert_eq!(app.pointer_shape_sent, Some(SHAPE_GRABBING));
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                column: text.0,
-                row: text.1,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Up(MouseButton::Left),
+                text.0,
+                text.1,
+                KeyModifiers::NONE,
+            ))
             .expect("release");
             assert_eq!(
                 app.pointer_shape_sent,

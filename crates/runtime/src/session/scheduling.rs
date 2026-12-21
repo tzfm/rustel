@@ -666,6 +666,9 @@ impl Session {
     /// Disabled by default so ordinary playback and exports pay no cost.
     pub fn set_lane_tracking_enabled(&mut self, enabled: bool) {
         self.js.set_lane_tagging(enabled);
+        if let Some(own) = self.parked_own_js.as_ref() {
+            own.set_lane_tagging(enabled);
+        }
     }
 
     /// Whether score evaluations tag haps with their lane id.
@@ -1351,7 +1354,13 @@ impl Session {
         // path must also drain the onset logs.
         // `logger(...)` and `console.log(...)` drain in the same pass.
         let mut logged: Vec<String> = self.js.take_logs();
-        logged.extend(onsets.iter().filter_map(|onset| onset.log_line.clone()));
+        logged.extend(
+            onsets
+                .iter()
+                .filter_map(|onset| onset.log_line.as_deref())
+                .flat_map(str::lines)
+                .map(str::to_owned),
+        );
         for line in logged {
             self.report_diagnostic(
                 "log",

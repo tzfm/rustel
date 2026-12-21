@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use super::MAX_PANES;
-use super::link::{Down, Link, Up};
+use super::link::{Down, Link};
 use super::room::{EvalMessage, PaneChange, Room, Start, shown_name};
 use super::target::{RelayTarget, eval_topic, language_of, targets};
 use crate::collab::{ByteEdit, CollabDialect, CollabEvent, CollabStatus, Peer};
@@ -17,10 +17,8 @@ pub struct CollabSession {
     pub status: CollabStatus,
     room: Room,
     link: Link,
-    /// Document frames the link had no room for, sent first next time. At
-    /// most `WAITING` of them: past that the socket is stuck, and its
-    /// reconnect resyncs the whole document anyway.
-    waiting: VecDeque<Up>,
+    /// Document frames awaiting space. A full queue is replaced by a snapshot.
+    waiting: VecDeque<Vec<u8>>,
     /// Events this Studio's own changes made, handed out with the next poll.
     pending: Vec<CollabEvent>,
 }
@@ -39,14 +37,23 @@ impl CollabSession {
             .map(|relay_target| eval_topic(&target.room, relay_target))
             .collect();
         let link = Link::start(target.ws_url.clone(), target.pubsub_url.clone(), topics)?;
-        Ok(Self {
+        Ok(Self::with_link(target, start, name, link))
+    }
+
+    pub(super) fn with_link(
+        target: RelayTarget,
+        start: Option<Start>,
+        name: String,
+        link: Link,
+    ) -> Self {
+        Self {
             target,
             status: CollabStatus::Connecting,
             room: Room::new(name, start),
             link,
             waiting: VecDeque::new(),
             pending: Vec::new(),
-        })
+        }
     }
 
     pub fn state(&self) -> &Room {
@@ -69,7 +76,6 @@ impl CollabSession {
 
     /// Take what the network brought.
     pub fn poll(&mut self) -> Vec<CollabEvent> {
-        self.flush();
         let mut events = std::mem::take(&mut self.pending);
         while let Some(down) = self.link.try_recv() {
             match down {
@@ -78,7 +84,7 @@ impl CollabSession {
                     // that opens this one carries it.
                     self.waiting.clear();
                     for frame in self.room.opening() {
-                        self.send(Up::Doc(frame));
+                        self.send(frame);
                     }
                     if self.room.is_joined() {
                         self.set_status(CollabStatus::Connected, &mut events);
@@ -87,7 +93,13 @@ impl CollabSession {
                 Down::Doc(frame) => {
                     let received = self.room.receive(&frame);
                     for reply in received.replies {
-                        self.send(Up::Doc(reply));
+                        self.send(reply);
+                    }
+                    if received.oversized {
+                        events.push(CollabEvent::Refused(
+                            "the session's text exceeds the editor size limit".into(),
+                        ));
+                        continue;
                     }
                     for (pane, edits) in received.edits {
                         events.push(CollabEvent::Edits { pane, edits });
@@ -99,6 +111,9 @@ impl CollabSession {
                         });
                     }
                     events.extend(received.panes.into_iter().map(pane_event));
+                    if let Some(subset) = received.subset {
+                        events.push(CollabEvent::Subset(subset));
+                    }
                     if received.peers_changed {
                         events.push(CollabEvent::Peers);
                     }
@@ -134,8 +149,9 @@ impl CollabSession {
                 }
             }
         }
+        self.flush();
         if let Some(frame) = self.room.tick(Instant::now()) {
-            self.send(Up::Doc(frame));
+            self.send(frame);
         }
         events
     }
@@ -143,14 +159,14 @@ impl CollabSession {
     /// Pane `pane`'s text changed here.
     pub fn push_text(&mut self, pane: &str, text: &str) {
         if let Some(frame) = self.room.local_text(pane, text) {
-            self.send(Up::Doc(frame));
+            self.send(frame);
         }
     }
 
     /// The caret moved here, in pane `pane`.
     pub fn push_caret(&mut self, pane: &str, anchor: usize, head: usize) {
         if let Some(frame) = self.room.local_caret(pane, anchor, head) {
-            self.send(Up::Doc(frame));
+            self.send(frame);
         }
     }
 
@@ -199,26 +215,24 @@ impl CollabSession {
     }
 
     /// Ask everyone in the room to play `body` in `pane`, as the web
-    /// client's Ctrl+Enter does.
-    pub fn publish_evaluation(&mut self, pane: &str, body: &str) {
-        let Some(target) = self
+    /// client's Ctrl+Enter does. Returns `true` when queued for delivery.
+    pub fn publish_evaluation(&mut self, pane: &str, body: &str) -> bool {
+        let Some(topic) = self
             .room
             .panes()
             .find(|(id, _)| *id == pane)
             .map(|(_, target)| eval_topic(&self.target.room, target))
         else {
-            return;
+            return false;
         };
         let Some(message) = self.room.evaluation(pane, body) else {
-            return;
+            return false;
         };
         let Ok(message) = serde_json::to_value(message) else {
-            return;
+            return false;
         };
-        self.send(Up::Publish {
-            topic: target,
-            message,
-        });
+        self.link.publish(&topic, message);
+        true
     }
 
     /// Leave the room, saying goodbye so the others drop this caret at once.
@@ -228,32 +242,34 @@ impl CollabSession {
 
     fn send_update(&mut self, frame: Vec<u8>) {
         if !frame.is_empty() {
-            self.send(Up::Doc(frame));
+            self.send(frame);
         }
     }
 
-    fn send(&mut self, message: Up) {
+    fn send(&mut self, frame: Vec<u8>) {
         if !self.waiting.is_empty() {
-            self.wait(message);
+            self.wait(frame);
             self.flush();
             return;
         }
-        if let Err(message) = self.link.send(message) {
-            self.wait(message);
+        if let Err(frame) = self.link.send_doc(frame) {
+            self.wait(frame);
         }
     }
 
-    fn wait(&mut self, message: Up) {
+    fn wait(&mut self, frame: Vec<u8>) {
         if self.waiting.len() >= WAITING {
             self.waiting.clear();
+            self.waiting.extend(self.room.resync());
+        } else {
+            self.waiting.push_back(frame);
         }
-        self.waiting.push_back(message);
     }
 
     fn flush(&mut self) {
-        while let Some(message) = self.waiting.pop_front() {
-            if let Err(message) = self.link.send(message) {
-                self.waiting.push_front(message);
+        while let Some(frame) = self.waiting.pop_front() {
+            if let Err(frame) = self.link.send_doc(frame) {
+                self.waiting.push_front(frame);
                 return;
             }
         }

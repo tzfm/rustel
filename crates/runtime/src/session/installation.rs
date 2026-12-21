@@ -261,7 +261,7 @@ impl Session {
         let hub = crate::websocket::WebSocketHub::new(self.config.score_websocket_access.clone());
         let provider: Arc<dyn rustel_core::host_value::WebSocketProvider> =
             Arc::clone(&hub) as Arc<dyn rustel_core::host_value::WebSocketProvider>;
-        self.js
+        self.own_js()
             .set_websocket_bus(Some(rustel_core::host_value::WebSocketBus::new(provider)));
         self.websocket_hub = Some(hub);
     }
@@ -272,7 +272,9 @@ impl Session {
     pub(super) fn ensure_bindings(&mut self) -> Result<(), RuntimeError> {
         self.sync_sample_duration_lookup();
         self.sync_soundfont_loader();
-        self.ensure_websocket_bus();
+        if !self.is_shared_js_active() {
+            self.ensure_websocket_bus();
+        }
         self.js.ensure_surface().map_err(RuntimeError::Js)
     }
 
@@ -321,6 +323,20 @@ impl Session {
     }
 
     pub(super) fn set_pattern_at(
+        &mut self,
+        pattern: Pattern,
+        now: f64,
+        restart_transport: bool,
+    ) -> Result<(), RuntimeError> {
+        self.next_origin = ScoreOrigin::Own;
+        self.with_score_runtime(|session| {
+            let result = session.set_pattern_at_inner(pattern, now, restart_transport);
+            let ok = result.is_ok();
+            (result, ok)
+        })
+    }
+
+    fn set_pattern_at_inner(
         &mut self,
         pattern: Pattern,
         now: f64,
@@ -592,6 +608,22 @@ mod tests {
                 .reload_at(&two_lanes(BROKEN_LANE), Language::Strudel, 0.25)
                 .expect_err("a lane that throws on the probed cycle refuses the edit");
             assert_refused_and_old_score_plays(&mut session, &error, generation);
+        }
+
+        #[test]
+        fn an_edit_with_an_unknown_scale_is_refused_and_the_old_score_plays() {
+            let mut session = quiet_session(PLAYING);
+            let generation = session.generation();
+            let error = session
+                .reload_at(
+                    r#"$: n("0 2").scale("C4:notascale").s("sine")"#,
+                    Language::Strudel,
+                    0.25,
+                )
+                .expect_err("a scale the query cannot read refuses the edit");
+            assert!(error.to_string().contains(REFUSED), "{error}");
+            assert_eq!(session.generation(), generation);
+            assert_eq!(session.active_source(), Some(PLAYING));
         }
 
         #[test]

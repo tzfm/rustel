@@ -173,7 +173,7 @@ impl App {
         self.strip_mode = SceneStripMode::Idle;
         self.renaming_bank = None;
         self.renaming_bank_source = None;
-        self.armed_slider = None;
+        self.disarm_slider();
         self.stop_precision_drag();
         self.stop_replay_drag();
         self.end_pointer_gesture();

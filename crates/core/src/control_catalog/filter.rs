@@ -333,7 +333,7 @@ pub(super) const LPSUSTAIN: ControlRow = ControlRow {
         name: "lpsustain",
         synonyms: &["lps"],
         summary: "Sets the sustain amplitude for the lowpass filter envelope.",
-        description: "Sets the sustain amplitude for the lowpass filter envelope.\n\nThis is an envelope level, capped at 1. Requires lpf; naming this field enables the filter envelope with lpenv default 1 octave. See lpenv for the all-absent and partial-ADSR defaults. It does not shape source amplitude.",
+        description: "Sets the sustain amplitude for the lowpass filter envelope.\n\nThis is an envelope level between 0 and 1. Requires lpf; naming this field enables the filter envelope with lpenv default 1 octave. See lpenv for the all-absent and partial-ADSR defaults. It does not shape source amplitude.",
         params: &[
             ReferenceParam {
                 name: "sustain",
@@ -358,7 +358,7 @@ pub(super) const HPSUSTAIN: ControlRow = ControlRow {
         name: "hpsustain",
         synonyms: &["hps"],
         summary: "Sets the sustain amplitude for the highpass filter envelope.",
-        description: "Sets the sustain amplitude for the highpass filter envelope.\n\nThis is an envelope level, capped at 1. Requires hpf; naming this field enables the filter envelope with hpenv default 1 octave. See hpenv for the all-absent and partial-ADSR defaults. It does not shape source amplitude.",
+        description: "Sets the sustain amplitude for the highpass filter envelope.\n\nThis is an envelope level between 0 and 1. Requires hpf; naming this field enables the filter envelope with hpenv default 1 octave. See hpenv for the all-absent and partial-ADSR defaults. It does not shape source amplitude.",
         params: &[
             ReferenceParam {
                 name: "sustain",
@@ -383,7 +383,7 @@ pub(super) const BPSUSTAIN: ControlRow = ControlRow {
         name: "bpsustain",
         synonyms: &["bps"],
         summary: "Sets the sustain amplitude for the bandpass filter envelope.",
-        description: "Sets the sustain amplitude for the bandpass filter envelope.\n\nThis is an envelope level, capped at 1. Requires bpf; naming this field enables the filter envelope with bpenv default 1 octave. See bpenv for the all-absent and partial-ADSR defaults. It does not shape source amplitude.",
+        description: "Sets the sustain amplitude for the bandpass filter envelope.\n\nThis is an envelope level between 0 and 1. Requires bpf; naming this field enables the filter envelope with bpenv default 1 octave. See bpenv for the all-absent and partial-ADSR defaults. It does not shape source amplitude.",
         params: &[
             ReferenceParam {
                 name: "sustain",

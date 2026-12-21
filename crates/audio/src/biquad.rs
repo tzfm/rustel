@@ -101,7 +101,15 @@ impl Biquad {
     fn inv_2res(kind: Kind, q: f32) -> f64 {
         let q = f64::from(q);
         match kind {
-            Kind::Lowpass | Kind::Highpass => 0.5 / 10.0f64.powf(q / 20.0),
+            Kind::Lowpass | Kind::Highpass => {
+                if q.is_nan() {
+                    0.5
+                } else if q < -6000.0 {
+                    0.5 * 10.0f64.powf((-q / 20.0).min(300.0))
+                } else {
+                    0.5 / 10.0f64.powf(q / 20.0)
+                }
+            }
             Kind::Bandpass => {
                 if q > 0.0 {
                     0.5 / q
@@ -330,16 +338,36 @@ fn fast_tanh(x: f64) -> f64 {
     (x * (27.0 + x2)) / (27.0 + 9.0 * x2)
 }
 
+/// The largest magnitude a ladder stage keeps. `fast_tanh` grows past
+/// |x| = 3, so high drive and feedback can run the stages away to infinity.
+/// A ladder that does not run away stays far below this, so its sound does
+/// not change.
+const LADDER_STATE_LIMIT: f64 = 1.0e4;
+
+/// One ladder stage after its step: bounded, and silent if it was lost.
+#[inline]
+fn ladder_state(state: f64) -> f64 {
+    if state.is_nan() {
+        0.0
+    } else {
+        state.clamp(-LADDER_STATE_LIMIT, LADDER_STATE_LIMIT)
+    }
+}
+
 /// Ladder filter: 4 cascaded one-pole tanh stages with feedback
 /// `k = min(8, q·0.13)` from a 4-tap weighted output history, and makeup
 /// gain `(1/drive)·min(1.75, 1 + k)`.
 #[derive(Clone, Copy, Debug, Default)]
 struct Ladder {
     p: [f64; 4],
+    /// Cached `fast_tanh(p[i])` values updated alongside `p[i]`.
+    tanh_p: [f64; 4],
     history: [f64; 3],
     /// Cutoff and Q latched at each 128-frame boundary, so modulation changes
     /// once per block. Until the first boundary, `None` selects static values.
     latch: Option<(f32, f32)>,
+    /// Cached `(cutoff_bits, q_bits, cutoff, k, makeup_scale)` for the latched pair.
+    cached: Option<(u32, u32, f64, f64, f64)>,
     until_block: u8,
     /// Latch on this frame too. A glide held for a block is a row of steps.
     relatch: bool,
@@ -347,13 +375,42 @@ struct Ladder {
 
 impl Ladder {
     #[inline]
-    fn process(&mut self, x: f32, cutoff_hz: f32, q: f32, drive: f64, sample_rate: u32) -> f32 {
+    fn params(
+        &mut self,
+        cutoff_hz: f32,
+        q: f32,
+        inv_drive: f64,
+        sample_rate: u32,
+    ) -> (f64, f64, f64) {
+        let freq_bits = cutoff_hz.to_bits();
+        let q_bits = q.to_bits();
+        if let Some((cf, cq, cutoff, k, makeup_scale)) = self.cached
+            && cf == freq_bits
+            && cq == q_bits
+        {
+            return (cutoff, k, inv_drive * makeup_scale);
+        }
         // A negative cutoff makes the four stages diverge.
         let cutoff_hz = f64::from(cutoff_hz.max(0.0));
         let cutoff = (cutoff_hz * std::f64::consts::TAU / f64::from(sample_rate)).min(1.0);
         // Below -7.69 the feedback gain passes 1 and the four stages diverge.
         let k = (f64::from(q.max(-7.0)) * 0.13).min(8.0);
-        let makeup = (1.0 / drive) * (1.0 + k).min(1.75);
+        let makeup_scale = (1.0 + k).min(1.75);
+        self.cached = Some((freq_bits, q_bits, cutoff, k, makeup_scale));
+        (cutoff, k, inv_drive * makeup_scale)
+    }
+
+    #[inline]
+    fn process(
+        &mut self,
+        x: f32,
+        cutoff_hz: f32,
+        q: f32,
+        drive: f64,
+        inv_drive: f64,
+        sample_rate: u32,
+    ) -> f32 {
+        let (cutoff, k, makeup) = self.params(cutoff_hz, q, inv_drive, sample_rate);
         let out = self.p[3] * 0.360891
             + self.history[0] * 0.41729
             + self.history[1] * 0.177896
@@ -361,10 +418,19 @@ impl Ladder {
         self.history[2] = self.history[1];
         self.history[1] = self.history[0];
         self.history[0] = self.p[3];
-        self.p[0] += (fast_tanh(f64::from(x) * drive - k * out) - fast_tanh(self.p[0])) * cutoff;
-        self.p[1] += (fast_tanh(self.p[0]) - fast_tanh(self.p[1])) * cutoff;
-        self.p[2] += (fast_tanh(self.p[1]) - fast_tanh(self.p[2])) * cutoff;
-        self.p[3] += (fast_tanh(self.p[2]) - fast_tanh(self.p[3])) * cutoff;
+        self.p[0] = ladder_state(
+            self.p[0] + (fast_tanh(f64::from(x) * drive - k * out) - self.tanh_p[0]) * cutoff,
+        );
+        let t0 = fast_tanh(self.p[0]);
+        self.tanh_p[0] = t0;
+        self.p[1] = ladder_state(self.p[1] + (t0 - self.tanh_p[1]) * cutoff);
+        let t1 = fast_tanh(self.p[1]);
+        self.tanh_p[1] = t1;
+        self.p[2] = ladder_state(self.p[2] + (t1 - self.tanh_p[2]) * cutoff);
+        let t2 = fast_tanh(self.p[2]);
+        self.tanh_p[2] = t2;
+        self.p[3] = ladder_state(self.p[3] + (t2 - self.tanh_p[3]) * cutoff);
+        self.tanh_p[3] = fast_tanh(self.p[3]);
         (out * makeup) as f32
     }
 }
@@ -385,6 +451,8 @@ pub(crate) struct FilterStage {
     ladder: Option<Ladder>,
     /// Precomputed `clamp(exp(drive), 0.1, 2000)` for the ladder.
     drive: f64,
+    /// Precomputed `1.0 / drive` for the ladder makeup gain.
+    inv_drive: f64,
     sample_rate: u32,
 }
 
@@ -397,6 +465,7 @@ impl FilterStage {
         drive: f32,
         sample_rate: u32,
     ) -> Self {
+        let drive = f64::from(drive).exp().clamp(0.1, 2000.0);
         Self {
             kind,
             controls,
@@ -407,7 +476,8 @@ impl FilterStage {
             second: matches!(stages, FilterStages::Two)
                 .then(|| Biquad::new(kind, controls, sample_rate)),
             ladder: matches!(stages, FilterStages::Ladder).then(Ladder::default),
-            drive: f64::from(drive).exp().clamp(0.1, 2000.0),
+            drive,
+            inv_drive: 1.0 / drive,
             sample_rate,
         }
     }
@@ -510,7 +580,14 @@ impl FilterStage {
             }
             ladder.until_block -= 1;
             let (frequency, q) = ladder.latch.unwrap_or((self.base_hz, self.base_q));
-            return ladder.process(sample, frequency, q, self.drive, self.sample_rate);
+            return ladder.process(
+                sample,
+                frequency,
+                q,
+                self.drive,
+                self.inv_drive,
+                self.sample_rate,
+            );
         }
         if modulated {
             let base = match self.envelope {
@@ -669,6 +746,9 @@ impl FilterStage {
         let sr_f32 = self.sample_rate as f32;
         if let Some(ladder) = &mut self.ladder {
             let mut offset = 0usize;
+            let drive = self.drive;
+            let inv_drive = self.inv_drive;
+            let sample_rate = self.sample_rate;
             while offset < samples.len() {
                 if ladder.until_block == 0 {
                     let t = ((frame_offset_start + offset as u64) as f32 + onset_lead) / sr_f32;
@@ -685,28 +765,30 @@ impl FilterStage {
                 let run = (samples.len() - offset).min(usize::from(ladder.until_block));
                 ladder.until_block -= run as u8;
                 let (frequency, q) = ladder.latch.unwrap_or((self.base_hz, self.base_q));
-                let cutoff_hz = f64::from(frequency.max(0.0));
-                let cutoff =
-                    (cutoff_hz * std::f64::consts::TAU / f64::from(self.sample_rate)).min(1.0);
-                let k = (f64::from(q.max(-7.0)) * 0.13).min(8.0);
-                let drive = self.drive;
-                let makeup = (1.0 / drive) * (1.0 + k).min(1.75);
+                let (cutoff, k, makeup) = ladder.params(frequency, q, inv_drive, sample_rate);
+                let [mut p0, mut p1, mut p2, mut p3] = ladder.p;
+                let [mut tp0, mut tp1, mut tp2, mut tp3] = ladder.tanh_p;
+                let [mut h0, mut h1, mut h2] = ladder.history;
                 for slot in &mut samples[offset..offset + run] {
-                    let out = ladder.p[3] * 0.360891
-                        + ladder.history[0] * 0.41729
-                        + ladder.history[1] * 0.177896
-                        + ladder.history[2] * 0.0439725;
-                    ladder.history[2] = ladder.history[1];
-                    ladder.history[1] = ladder.history[0];
-                    ladder.history[0] = ladder.p[3];
-                    ladder.p[0] += (fast_tanh(f64::from(*slot) * drive - k * out)
-                        - fast_tanh(ladder.p[0]))
-                        * cutoff;
-                    ladder.p[1] += (fast_tanh(ladder.p[0]) - fast_tanh(ladder.p[1])) * cutoff;
-                    ladder.p[2] += (fast_tanh(ladder.p[1]) - fast_tanh(ladder.p[2])) * cutoff;
-                    ladder.p[3] += (fast_tanh(ladder.p[2]) - fast_tanh(ladder.p[3])) * cutoff;
+                    let out = p3 * 0.360891 + h0 * 0.41729 + h1 * 0.177896 + h2 * 0.0439725;
+                    h2 = h1;
+                    h1 = h0;
+                    h0 = p3;
+                    p0 = ladder_state(
+                        p0 + (fast_tanh(f64::from(*slot) * drive - k * out) - tp0) * cutoff,
+                    );
+                    tp0 = fast_tanh(p0);
+                    p1 = ladder_state(p1 + (tp0 - tp1) * cutoff);
+                    tp1 = fast_tanh(p1);
+                    p2 = ladder_state(p2 + (tp1 - tp2) * cutoff);
+                    tp2 = fast_tanh(p2);
+                    p3 = ladder_state(p3 + (tp2 - tp3) * cutoff);
+                    tp3 = fast_tanh(p3);
                     *slot = (out * makeup) as f32;
                 }
+                ladder.p = [p0, p1, p2, p3];
+                ladder.tanh_p = [tp0, tp1, tp2, tp3];
+                ladder.history = [h0, h1, h2];
                 offset += run;
             }
             return;
@@ -930,6 +1012,9 @@ impl FilterChain {
             if let (Some(next), Some(old)) = (next, old) {
                 if next.ladder.is_some() && old.ladder.is_some() {
                     next.ladder = old.ladder;
+                    if let Some(ladder) = &mut next.ladder {
+                        ladder.cached = None;
+                    }
                 } else if next.ladder.is_none() && old.ladder.is_none() {
                     next.first = old.first;
                     next.first.configure(next.kind, next.controls, sample_rate);
@@ -1225,6 +1310,35 @@ mod tests {
         }
     }
 
+    /// High drive and resonance run the ladder away. It must stay finite,
+    /// sample by sample and a block at a time.
+    #[test]
+    fn a_driven_ladder_that_runs_away_stays_finite() {
+        let stage = || {
+            FilterStage::new(
+                Kind::Lowpass,
+                StaticBiquad {
+                    frequency_hz: 1_500.0,
+                    q: 40.0,
+                },
+                None,
+                FilterStages::Ladder,
+                7.6,
+                48_000,
+            )
+        };
+        let saw = |n: usize| (n as f32 * 130.8 / 48_000.0).fract() * 2.0 - 1.0;
+        let mut ladder = stage();
+        for n in 0..96_000 {
+            let output = ladder.process(saw(n), 0.0, 1.0, 0.0, 0.0);
+            assert!(output.is_finite(), "sample {n} is {output}");
+        }
+        let mut ladder = stage();
+        let mut block: Vec<f32> = (0..96_000).map(saw).collect();
+        ladder.process_unmodulated_block(&mut block, 0, 0.0, 1.0);
+        assert!(block.iter().all(|sample| sample.is_finite()));
+    }
+
     #[test]
     fn webaudio_frequency_boundaries_are_not_generic_clamps() {
         let mut low_at_zero = Biquad::new(
@@ -1429,5 +1543,53 @@ mod tests {
             worst = worst.max((a - b).abs());
         }
         assert!(worst < 1e-5, "enveloped block drifted {worst}");
+    }
+
+    #[test]
+    fn extreme_negative_q_stays_finite_and_recovers() {
+        for kind in [Kind::Lowpass, Kind::Highpass] {
+            for q in [-7_000.0_f32, f32::NEG_INFINITY, f32::NAN] {
+                let mut filter = Biquad::new(
+                    kind,
+                    StaticBiquad {
+                        frequency_hz: 1_000.0,
+                        q,
+                    },
+                    48_000,
+                );
+                assert!(filter.b0.is_finite() && filter.a1.is_finite() && filter.a2.is_finite());
+                for _ in 0..32 {
+                    let out = filter.process(1.0);
+                    assert!(out.is_finite(), "{kind:?} q={q} produced {out}");
+                }
+                assert!(filter.y1.is_finite() && filter.y1 != 0.0);
+            }
+            let mut stage = FilterStage::new(
+                kind,
+                StaticBiquad {
+                    frequency_hz: 1_000.0,
+                    q: 1.0,
+                },
+                None,
+                FilterStages::One,
+                0.0,
+                48_000,
+            );
+            for n in 0..64 {
+                let x = ((n as f32 * 220.0 / 48_000.0).fract() * 2.0 - 1.0) * 0.5;
+                assert!(stage.process(x, 0.0, 1.0, 0.0, -7_001.0).is_finite());
+            }
+            let mut peak = 0.0_f32;
+            for n in 64..512 {
+                let x = ((n as f32 * 220.0 / 48_000.0).fract() * 2.0 - 1.0) * 0.5;
+                let y = stage.process(x, 0.0, 1.0, 0.0, 0.0);
+                assert!(y.is_finite());
+                peak = peak.max(y.abs());
+            }
+            assert!(
+                peak > 0.05,
+                "{kind:?} stayed silent after negative q: {peak}"
+            );
+        }
     }
 }

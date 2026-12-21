@@ -10,8 +10,8 @@ rustel play song.strudel
 rustel play song.strudel --watch
 ```
 
-A `.mondo` file is read as Mondo, a `.tidal` file as Tidal and a `.mini` file
-as mini-notation; any other score is Strudel.
+A `.mondo` file is read as Mondo, a `.tidal` file as Tidal, a `.scd` file as
+SuperCollider and a `.mini` file as mini-notation. Any other score is Strudel.
 
 Press Ctrl+C to stop. With `--watch`, each saved change updates playback.
 If evaluation or the first scheduling window fails, the last valid score
@@ -45,6 +45,15 @@ Rustel fetches the script and runs the script as setup code before the score.
 With no flag, the score stops and names the origin. `export`, `check` and the
 other score commands accept the flag too. See
 [Script imports](../SECURITY.md#script-imports).
+
+A score loads a script on this machine with `await import('./helpers.mjs')`.
+Name the folder that holds the scripts:
+
+```sh
+rustel play song.strudel --allow-local-scripts ~/songs/lib
+```
+
+The path is relative to that folder and cannot leave it.
 
 Use `--buffer-frames 128` to request an audio buffer of 32-16384 frames.
 Increase it if sound crackles. Studio calls this setting `audio out latency`.

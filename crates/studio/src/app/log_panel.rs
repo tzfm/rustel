@@ -707,12 +707,7 @@ mod tests {
             app.log_panel.as_mut().unwrap().prepare(&app.log, list);
             assert!(app.log_panel.as_ref().unwrap().following);
             let mouse = |kind: MouseEventKind, column: u16, row: u16| {
-                Event::Mouse(MouseEvent {
-                    kind,
-                    column,
-                    row,
-                    modifiers: KeyModifiers::NONE,
-                })
+                Event::Mouse(MouseEvent::new(kind, column, row, KeyModifiers::NONE))
             };
             // The wheel scrolls the log up, letting go of the newest line.
             app.handle_terminal_event(mouse(MouseEventKind::ScrollUp, list.x + 2, list.y + 1))
@@ -770,12 +765,7 @@ mod tests {
             press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
             let list = LogPanelView::list_area(app.frame, app.log_extent()).expect("a list");
             let mouse = |kind: MouseEventKind, column: u16, row: u16| {
-                Event::Mouse(MouseEvent {
-                    kind,
-                    column,
-                    row,
-                    modifiers: KeyModifiers::NONE,
-                })
+                Event::Mouse(MouseEvent::new(kind, column, row, KeyModifiers::NONE))
             };
             app.handle_terminal_event(mouse(
                 MouseEventKind::Down(MouseButton::Left),

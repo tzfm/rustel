@@ -71,7 +71,14 @@ impl App {
             self.save_replay_tab(id);
         } else {
             let before = scene.name();
-            if let Some(language) = self.declared_language(id, &source) {
+            // In a room the text is shared: a peer's `@lang` does not
+            // rename the file here, as an update does not.
+            if self
+                .scene_capabilities(id)
+                .allows(crate::collab::LocalOnly::SceneLanguage)
+                .is_ok()
+                && let Some(language) = self.declared_language(id, &source)
+            {
                 self.write_current_in_declared(language);
             }
             self.sync_name_from_metadata();

@@ -920,9 +920,27 @@ enum PendingHydra {
     Ready(Box<rustel_jsruntime::HydraCandidate>),
 }
 
+/// What starts a session's default sample library while it waits for its
+/// first use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DefaultSamplesOnDemand {
+    /// Nothing: the library starts only when a host enables it.
+    #[default]
+    Off,
+    /// A score that asks a sample's duration, as `getDuration` does.
+    Durations,
+    /// That, a soundfont, and the first onset that needs a sample.
+    Sounds,
+}
+
 /// One-process headless runtime: one QuickJS heap, one scheduler transport.
 pub struct Session {
     js: JsRuntime,
+    /// The performer's own runtime while `self.js` is swapped to a disposable
+    /// shared-session runtime. `None` whenever an own score is active.
+    parked_own_js: Option<JsRuntime>,
+    own_core_settings_owned: bool,
+    own_core_settings_initialized: bool,
     panic_guard_active: bool,
     panic_poisoned: bool,
     panic_is_query: std::cell::Cell<bool>,
@@ -1218,9 +1236,8 @@ pub struct Session {
     /// The default sample banks. `None` until enabled;
     /// resolution then falls back to the bundled `bd` alone.
     samples: Option<std::sync::Arc<crate::samples::SampleLibrary>>,
-    /// When set, offline renders start the default sample library lazily on the
-    /// first score whose onsets actually reference a sample, soundfont, or IR.
-    default_samples_on_demand: bool,
+    /// What starts the default sample library while it waits for its first use.
+    default_samples_on_demand: DefaultSamplesOnDemand,
     /// The orchestra store of this session, made at the first use: a score
     /// with no orchestra pays for none.
     csound: OnceCell<crate::csound::State>,
@@ -1359,6 +1376,9 @@ impl Session {
         let scheduler = Scheduler::new(transport.clone(), config.cps, config.horizon);
         let session = Self {
             js,
+            parked_own_js: None,
+            own_core_settings_owned: false,
+            own_core_settings_initialized: false,
             panic_guard_active: false,
             panic_poisoned: false,
             panic_is_query: std::cell::Cell::new(false),
@@ -1487,7 +1507,7 @@ impl Session {
             last_path: EvaluateSource::Pattern,
             last_play_iterations: 0,
             samples: None,
-            default_samples_on_demand: false,
+            default_samples_on_demand: DefaultSamplesOnDemand::Off,
             csound: OnceCell::new(),
             websocket_hub: None,
             import_sources: std::collections::BTreeMap::new(),
@@ -2201,6 +2221,9 @@ impl Session {
     #[doc(hidden)]
     pub fn set_native_tier(&self, enabled: bool) {
         self.js.set_native_tier(enabled);
+        if let Some(own) = self.parked_own_js.as_ref() {
+            own.set_native_tier(enabled);
+        }
     }
 
     /// Whether the last evaluated score ran on the native tier.
@@ -2382,11 +2405,15 @@ impl Session {
                 rustel_jsruntime::SHARED_SCORE_POLICY.into(),
             ));
         }
-        let lookup = crate::csound::Lookup {
-            samples,
-            state: self.csound(),
-        };
-        crate::render::live_audio_event(onset, sample_rate, cps, &lookup, |_| None)
+        if self.onset_reaches_host(onset) {
+            let lookup = crate::csound::Lookup {
+                samples,
+                state: self.csound(),
+            };
+            crate::render::live_audio_event(onset, sample_rate, cps, &lookup, |_| None)
+        } else {
+            crate::render::live_audio_event(onset, sample_rate, cps, samples, |_| None)
+        }
     }
 
     /// Gives each event of a live window the plugin chain of its note, in

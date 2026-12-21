@@ -125,6 +125,8 @@ pub enum BindAction {
     /// Find text in the focused score.
     Find,
     FirstError,
+    /// Arm the live slider under the caret for the arrows, as a click does.
+    ArmSlider,
     // Scenes
     NewScene,
     DuplicateScene,
@@ -161,7 +163,7 @@ pub enum BindAction {
 
 impl BindAction {
     /// Every action, in the order the Keybinds page lists them.
-    pub const ALL: [BindAction; 74] = [
+    pub const ALL: [BindAction; 75] = [
         // Transport
         Self::Evaluate,
         Self::Stop,
@@ -216,6 +218,7 @@ impl BindAction {
         Self::Format,
         Self::Find,
         Self::FirstError,
+        Self::ArmSlider,
         // Scenes
         Self::NewScene,
         Self::DuplicateScene,
@@ -299,6 +302,7 @@ impl BindAction {
             Self::Format => "format",
             Self::Find => "find",
             Self::FirstError => "first-error",
+            Self::ArmSlider => "arm-slider",
             Self::NewScene => "new-scene",
             Self::DuplicateScene => "duplicate-scene",
             Self::SaveScene => "save-scene",
@@ -386,6 +390,7 @@ impl BindAction {
             Self::Format => "format",
             Self::Find => "find text",
             Self::FirstError => "first error / locate cursor",
+            Self::ArmSlider => "arm slider at caret",
             Self::NewScene => "new scene",
             Self::DuplicateScene => "duplicate scene",
             Self::SaveScene => "save",
@@ -536,37 +541,53 @@ impl BindAction {
             Self::MasterDown => ctrl_shift(KeyCode::Down),
             Self::OpenSet => ctrl_shift(Char('o')),
             Self::Quit => ctrl(Char('q')),
-            // unused: a panel action ships on its Alt letter, outside the table
+            // unused: these ship on their Alt key, outside the table
             Self::ShowFile
             | Self::RenameFile
             | Self::DeleteSample
             | Self::TrimSample
-            | Self::FocusTimeline => plain(F(12)),
+            | Self::FocusTimeline
+            | Self::ArmSlider => plain(F(12)),
+        }
+    }
+
+    /// The key this action reads with Alt, outside the table.
+    ///
+    /// The table holds no Alt chord, so such an action ships with no chord
+    /// in the table. It answers to Alt and this key until the player
+    /// learns a chord for it. Trim and the timeline share `t`: the first
+    /// belongs to the samples browser and the second to a tape, so the two
+    /// never meet.
+    pub fn alt_key(self) -> Option<KeyCode> {
+        match self {
+            Self::ShowFile => Some(KeyCode::Char('o')),
+            Self::RenameFile => Some(KeyCode::Char('r')),
+            Self::DeleteSample => Some(KeyCode::Char('d')),
+            Self::TrimSample | Self::FocusTimeline => Some(KeyCode::Char('t')),
+            Self::ArmSlider => Some(KeyCode::Enter),
+            _ => None,
         }
     }
 
     /// The letter a panel reads with Alt for this action.
-    ///
-    /// The table holds no Alt chord, so a panel action ships with no chord
-    /// in the table. The panel answers to Alt and this letter until the
-    /// player learns a chord for the action. Trim and the timeline share
-    /// `t`: the first belongs to the samples browser and the second to a
-    /// tape, so the two never meet.
     pub fn panel_letter(self) -> Option<char> {
-        match self {
-            Self::ShowFile => Some('o'),
-            Self::RenameFile => Some('r'),
-            Self::DeleteSample => Some('d'),
-            Self::TrimSample | Self::FocusTimeline => Some('t'),
+        match self.alt_key()? {
+            KeyCode::Char(letter) => Some(letter),
             _ => None,
         }
+    }
+
+    /// The Alt key as every surface spells it: `Alt+O`, `⌥Enter`.
+    pub fn alt_key_hint(self) -> Option<String> {
+        self.alt_key()
+            .map(|code| shortcut_label(&format!("Alt+{}", key_name(code))).into_owned())
     }
 
     /// Where to put this action when its first choice cannot arrive.
     ///
     /// Shifted letters lose their Shift in legacy input; other defaults
     /// conflict with terminal shortcuts. Function keys usually carry modifiers,
-    /// subject to the reader limitations in terminals.json. Ctrl+Y / Ctrl+7
+    /// subject to the reader limitations in terminals.json. Ctrl+Y / Ctrl+_
     /// preserve the editor's portable redo/comment spellings. Every candidate is still
     /// checked against the terminal profile before it is selected.
     ///
@@ -611,7 +632,7 @@ impl BindAction {
                 shift: false,
             },
             Self::ToggleComment => KeyCombo {
-                code: KeyCode::Char('7'),
+                code: KeyCode::Char('_'),
                 control: true,
                 shift: false,
             },
@@ -689,7 +710,6 @@ impl BindAction {
             Self::Settings => [Some(ctrl_shift(Char('p'))), None],
             Self::HopPane => [Some(ctrl_shift(Char('e'))), None],
             Self::Zen => [Some(plain(F(11))), None],
-            Self::ToggleComment => [Some(ctrl(Char('_'))), None],
             Self::PreviousScene => [Some(ctrl_shift(Char('['))), None],
             Self::NextScene => [Some(ctrl_shift(Char(']'))), None],
             _ => [None, None],
@@ -812,7 +832,7 @@ impl Reach {
         }
         // Ctrl+[ collides with Esc in the legacy encoding. Keep both scene
         // directions on portable F-keys, as the scene decoder treats the
-        // bracket pair alike. Ctrl+/ is decoded as Ctrl+7 on legacy input.
+        // bracket pair alike. Legacy Ctrl+/ can arrive as Ctrl+_.
         if combo.control && !self.enhanced && matches!(combo.code, KeyCode::Char('[' | ']' | '/')) {
             return false;
         }
@@ -990,6 +1010,7 @@ fn key_name(code: KeyCode) -> String {
             ModifierKeyCode::RightMeta => "Right Meta".to_owned(),
             ModifierKeyCode::IsoLevel3Shift => "AltGr".to_owned(),
             ModifierKeyCode::IsoLevel5Shift => "Level5 Shift".to_owned(),
+            other => format!("{other:?}"),
         },
         other => format!("{other:?}"),
     }
@@ -1269,8 +1290,9 @@ pub const NO_SPARE_KEY: &[BindAction] = &[BindAction::Knobs];
 /// shipped `Ctrl+W` mappings reach them, the View menu has the common ones,
 /// and the mouse moves a border.
 ///
-/// The panel actions ship with no chord in the table too. Each one answers
-/// to its [`BindAction::panel_letter`] with Alt until a chord is learnt.
+/// The panel actions and arming a slider ship with no chord in the table too.
+/// Each one answers to its [`BindAction::alt_key`] with Alt until a chord is
+/// learnt.
 pub const SHIPS_UNBOUND: &[BindAction] = &[
     BindAction::Jobs,
     BindAction::SaveScene,
@@ -1297,6 +1319,7 @@ pub const SHIPS_UNBOUND: &[BindAction] = &[
     BindAction::DeleteSample,
     BindAction::TrimSample,
     BindAction::FocusTimeline,
+    BindAction::ArmSlider,
 ];
 
 /// The keybinding table: what every action answers to, once the learner
@@ -1388,8 +1411,8 @@ impl Keybinds {
                 .map(KeyCombo::event)
                 .chain(
                     action
-                        .panel_letter()
-                        .map(|letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::ALT)),
+                        .alt_key()
+                        .map(|code| KeyEvent::new(code, KeyModifiers::ALT)),
                 );
             for key in candidates {
                 let mut delivered = key;
@@ -1521,6 +1544,23 @@ impl Keybinds {
             event.code = physical.code;
             event.modifiers.set(KeyModifiers::CONTROL, physical.control);
             event.modifiers.set(KeyModifiers::SHIFT, physical.shift);
+        } else if received.control && !received.shift {
+            // Earlier decoders called these bytes Ctrl+5 to Ctrl+7. Prefer an
+            // explicit punctuation binding when both spellings are saved.
+            let digit = match received.code {
+                KeyCode::Char(']') => '5',
+                KeyCode::Char('^') => '6',
+                KeyCode::Char('_') => '7',
+                _ => return,
+            };
+            let saved = |combo| self.overrides.iter().any(|(_, key)| *key == combo);
+            let old = KeyCombo {
+                code: KeyCode::Char(digit),
+                ..received
+            };
+            if saved(old) && !saved(received) {
+                event.code = old.code;
+            }
         }
     }
 
@@ -1713,19 +1753,16 @@ impl Keybinds {
     }
 
     /// The chord as every surface spells it: `^S`, `F4` - or nothing for
-    /// an unbound action, which every surface reads as no shortcut. A
-    /// panel action with no learnt chord is spelled as its Alt letter.
+    /// an unbound action, which every surface reads as no shortcut. An
+    /// action with no learnt chord is spelled as its Alt key.
     pub fn hint(&self, action: BindAction) -> String {
-        match (self.hint_binding(action), action.panel_letter()) {
+        match (self.hint_binding(action), action.alt_key()) {
             (Some(combo), _) => combo.hint(),
-            (None, Some(letter))
+            (None, Some(code))
                 if self.binding(action).is_none()
-                    && self.hint_available(KeyEvent::new(
-                        KeyCode::Char(letter),
-                        KeyModifiers::ALT,
-                    )) =>
+                    && self.hint_available(KeyEvent::new(code, KeyModifiers::ALT)) =>
             {
-                shortcut_label(&format!("Alt+{}", letter.to_ascii_uppercase())).into_owned()
+                action.alt_key_hint().unwrap_or_default()
             }
             (None, _) => String::new(),
         }
@@ -2239,7 +2276,7 @@ mod tests {
                     ("redo", "^Y".to_owned()),
                     ("rewind-update", "\u{21e7}F5".to_owned()),
                     ("scene-rewind", "\u{21e7}F7".to_owned()),
-                    ("comment", "^7".to_owned()),
+                    ("comment", "^_".to_owned()),
                     // Legacy input folds ^Enter into Enter and ^. into `.`.
                     ("stop", "^G".to_owned()),
                     ("update", "^S".to_owned()),
@@ -2723,6 +2760,40 @@ mod tests {
     }
 
     #[test]
+    fn legacy_control_bytes_keep_learned_digit_shortcuts() {
+        for (digit, punctuation) in [('5', ']'), ('6', '^'), ('7', '_')] {
+            let mut binds = Keybinds::default();
+            let key = |c| press(KeyCode::Char(c), KeyModifiers::CONTROL);
+            let combo = KeyCombo::parse(&format!("ctrl+{digit}")).unwrap();
+            binds.learn(BindAction::Undo, Some(combo));
+            let mut restored = Keybinds::default();
+            restored.restore(&binds.prefs());
+            restored.set_reach(Reach {
+                terminal: "xterm".into(),
+                enhanced: false,
+            });
+            let mut event = key(punctuation);
+            restored.normalize_terminal_key(&mut event);
+            assert_eq!(restored.action_for(&event), Some(BindAction::Undo));
+
+            let explicit = KeyCombo::parse(&format!("ctrl+{punctuation}")).unwrap();
+            restored.learn(BindAction::Redo, Some(explicit));
+            let mut event = key(punctuation);
+            restored.normalize_terminal_key(&mut event);
+            assert_eq!(restored.action_for(&event), Some(BindAction::Redo));
+            restored.learn(BindAction::Redo, None);
+
+            restored.set_reach(Reach {
+                terminal: "xterm".into(),
+                enhanced: true,
+            });
+            let mut event = key(punctuation);
+            restored.normalize_terminal_key(&mut event);
+            assert_eq!(event, key(punctuation));
+        }
+    }
+
+    #[test]
     fn apple_terminal_defaults_match_its_legacy_keymap_and_decoder() {
         let _platform = super::super::terminal::profiles::ForcePlatformForTest::set("macos");
         for terminal in ["Apple Terminal", "tmux via Apple Terminal"] {
@@ -2743,6 +2814,9 @@ mod tests {
                 "ctrl+f9",
                 "ctrl+shift+f12",
                 "ctrl+4",
+                "ctrl+5",
+                "ctrl+6",
+                "ctrl+7",
             ] {
                 assert!(
                     !binds.delivers(&KeyCombo::parse(spelling).unwrap()),
@@ -2770,9 +2844,6 @@ mod tests {
                     assert_eq!(event, expected);
                 }
             }
-            let mut event = combo_event(KeyCombo::parse("ctrl+4").unwrap());
-            binds.normalize_terminal_key(&mut event);
-            assert_eq!(event, combo_event(KeyCombo::parse("ctrl+\\").unwrap()));
             binds.set_reach(Reach {
                 terminal: terminal.into(),
                 enhanced: true,
@@ -2984,7 +3055,6 @@ mod tests {
             (BindAction::Settings, "ctrl+shift+p", true),
             (BindAction::HopPane, "ctrl+shift+e", true),
             (BindAction::Zen, "f11", true),
-            (BindAction::ToggleComment, "ctrl+_", false),
         ];
         for (action, spelling, enhanced) in families {
             let mut binds = Keybinds::default();

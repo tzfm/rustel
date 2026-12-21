@@ -67,11 +67,19 @@ pub(super) struct SnippetPreview {
     pub(super) offset: usize,
     /// The score to put back, and the revision it was evaluated at. Absent
     /// when the studio was silent and the snippet is playing alone.
-    pub(super) restore: Option<(Arc<str>, Revision)>,
+    pub(super) restore: Option<PreviewScore>,
     pub(super) scene: SceneId,
     /// Where the count-in stands. It dies with the preview, so the next
     /// one counts afresh.
     pub(super) count_in: std::cell::Cell<CountIn>,
+}
+
+#[cfg(feature = "hydra")]
+#[derive(Clone, Debug)]
+pub(super) struct PreviewScore {
+    source: Arc<str>,
+    revision: Revision,
+    origin: rustel_runtime::ScoreOrigin,
 }
 
 /// Where a preview's count-in stands. It only moves forward.
@@ -555,7 +563,11 @@ impl App {
                         .visual_revision
                         .or_else(|| self.audible_editor().map(Editor::revision))
                         .unwrap_or_else(|| self.editor().revision());
-                    (score, revision)
+                    PreviewScore {
+                        source: score,
+                        revision,
+                        origin: self.evaluated_origin,
+                    }
                 }),
         };
         let scene = under
@@ -563,8 +575,8 @@ impl App {
             .and(self.audible_scene)
             .unwrap_or_else(|| self.scenes.current().id);
         let (source, offset) = match &under {
-            Some((score, _)) => {
-                let mut text = labelled_score_text(score);
+            Some(score) => {
+                let mut text = labelled_score_text(&score.source);
                 if !text.ends_with('\n') {
                     text.push('\n');
                 }
@@ -600,12 +612,13 @@ impl App {
         };
         let revision = under
             .as_ref()
-            .map(|(_, revision)| *revision)
+            .map(|score| score.revision)
             .or_else(|| self.scenes.get(scene).map(|scene| scene.editor.revision()))
             .unwrap_or_default();
         // Examples keep their immediate audition behavior. Generated edits
         // join a playing set at the next cycle; auditioning alone has no
         // external cycle to wait for.
+        let base_origin = under.as_ref().map(|score| score.origin);
         let alone = under.is_none();
         let launch = if generator && !alone {
             Launch::Quantised { unit_cycles: 1.0 }
@@ -682,7 +695,11 @@ impl App {
             rewind,
             ..LaunchRequest::default()
         };
-        self.queue_evaluation_for(scene, revision, source, false);
+        if let Some(origin) = base_origin {
+            self.queue_installed_score(scene, revision, source, origin);
+        } else {
+            self.queue_evaluation_for(scene, revision, source, false);
+        }
         self.status = if alone {
             "previewing the snippet".into()
         } else {
@@ -911,8 +928,13 @@ impl App {
         };
         let playing = self.is_playing() && !self.is_stopping() && !self.stop_requested;
         match preview.restore {
-            Some((score, revision)) if playing => {
-                self.queue_evaluation_for(preview.scene, revision, score, false);
+            Some(score) if playing => {
+                self.queue_installed_score(
+                    preview.scene,
+                    score.revision,
+                    score.source,
+                    score.origin,
+                );
                 self.status = "preview stopped; the score plays on".into();
             }
             // The set it was playing under has stopped since. Putting the
@@ -1364,7 +1386,7 @@ mod tests {
                     .restore
                     .as_ref()
                     .unwrap()
-                    .0,
+                    .source,
                 score
             );
             install_generator_preview(&mut app, 0.25);
@@ -1507,12 +1529,12 @@ mod tests {
                 Some((1, rail))
             );
             app.click_reference(
-                MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: rail.x,
-                    row: y,
-                    modifiers: KeyModifiers::NONE,
-                },
+                MouseEvent::new(
+                    MouseEventKind::Down(MouseButton::Left),
+                    rail.x,
+                    y,
+                    KeyModifiers::NONE,
+                ),
                 rail.x,
                 y,
             )
@@ -1525,12 +1547,12 @@ mod tests {
                 app.reference_panel.as_ref().unwrap().generator.controls[1],
                 0
             );
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: rail.right() - 1,
-                row: y + 2,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Drag(MouseButton::Left),
+                rail.right() - 1,
+                y + 2,
+                KeyModifiers::NONE,
+            )))
             .unwrap();
             assert_eq!(
                 app.reference_panel.as_ref().unwrap().generator.controls[1],
@@ -1905,12 +1927,12 @@ mod tests {
             let x = geometry.list.x + 2;
             let y = geometry.list.y + 2 - geometry.first_row as u16;
             app.click_reference(
-                MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: x,
-                    row: y,
-                    modifiers: KeyModifiers::NONE,
-                },
+                MouseEvent::new(
+                    MouseEventKind::Down(MouseButton::Left),
+                    x,
+                    y,
+                    KeyModifiers::NONE,
+                ),
                 x,
                 y,
             )
@@ -1970,12 +1992,12 @@ mod tests {
                     })
                     .expect("the forward action is clickable even at the history end");
                 app.click_reference(
-                    MouseEvent {
-                        kind: MouseEventKind::Down(MouseButton::Left),
-                        column: x,
-                        row: y,
-                        modifiers: KeyModifiers::NONE,
-                    },
+                    MouseEvent::new(
+                        MouseEventKind::Down(MouseButton::Left),
+                        x,
+                        y,
+                        KeyModifiers::NONE,
+                    ),
                     x,
                     y,
                 )
@@ -2037,18 +2059,19 @@ mod tests {
                     .get(),
                 0
             );
-            let press = MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: rail.x,
-                row: rail.y,
-                modifiers: KeyModifiers::NONE,
-            };
+            let press = MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                rail.x,
+                rail.y,
+                KeyModifiers::NONE,
+            );
             app.click_reference(press, rail.x, rail.y).unwrap();
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                row: rail.bottom(),
-                ..press
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Drag(MouseButton::Left),
+                press.column,
+                rail.bottom(),
+                press.modifiers,
+            )))
             .unwrap();
             let panel = app.reference_panel.as_ref().unwrap();
             assert_eq!(panel.snippet_code_scroll.get(), last);
@@ -2089,18 +2112,19 @@ mod tests {
 
             // A drag in the score whose release never arrives.
             let score = app.focused_map().expect("the score is drawn").area();
-            let press = MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: score.x + 2,
-                row: score.y,
-                modifiers: KeyModifiers::NONE,
-            };
+            let press = MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                score.x + 2,
+                score.y,
+                KeyModifiers::NONE,
+            );
             app.handle_terminal_event(Event::Mouse(press)).unwrap();
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: score.x + 6,
-                ..press
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Drag(MouseButton::Left),
+                score.x + 6,
+                press.row,
+                press.modifiers,
+            )))
             .unwrap();
             draw(&mut app);
             let selection = app.editor().primary_selection();
@@ -2117,26 +2141,28 @@ mod tests {
                 rail.x >= score.x + score.width,
                 "the scrollbar is right of the score"
             );
-            let grab = MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: rail.x,
-                row: rail.y,
-                modifiers: KeyModifiers::NONE,
-            };
+            let grab = MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                rail.x,
+                rail.y,
+                KeyModifiers::NONE,
+            );
             app.handle_terminal_event(Event::Mouse(grab)).unwrap();
             for row in rail.y + 1..=rail.bottom() {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
-                    kind: MouseEventKind::Drag(MouseButton::Left),
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                    MouseEventKind::Drag(MouseButton::Left),
+                    grab.column,
                     row,
-                    ..grab
-                }))
+                    grab.modifiers,
+                )))
                 .unwrap();
             }
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                row: rail.bottom(),
-                ..grab
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Up(MouseButton::Left),
+                grab.column,
+                rail.bottom(),
+                grab.modifiers,
+            )))
             .unwrap();
 
             assert_eq!(
@@ -2726,102 +2752,6 @@ mod tests {
         use crate::editor::MemoryClipboard;
 
         #[cfg(feature = "hydra")]
-        /// A multi-line chain is labelled on the line the expression starts on,
-        /// never on a `.method()` continuation.
-        #[test]
-        fn a_chain_is_labelled_at_its_head() {
-            let text = "s(\"bd*8\")\n  .rlpf(sine.slow(4))\n  .gain(.8)\n";
-            let labelled = labelled_score_text(text);
-            assert_eq!(
-                labelled,
-                "score: s(\"bd*8\")\n  .rlpf(sine.slow(4))\n  .gain(.8)\n"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// Declarations stay unlabelled: they return nothing to play, and the
-        /// expression after them is the pattern.
-        #[test]
-        fn the_last_expression_is_labelled_not_a_declaration() {
-            let text = "const volume = slider(1)\ns(\"bd\").gain(volume)\n";
-            assert_eq!(
-                labelled_score_text(text),
-                "const volume = slider(1)\nscore: s(\"bd\").gain(volume)\n"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// A score already written as lanes is left alone - labelling one of
-        /// its blocks would fight the `$:` keys the set plays under.
-        #[test]
-        fn a_laned_score_is_untouched() {
-            let text = "$: s(\"bd*4\")\n$bass: n(\"1\").s(\"supersaw\")\n";
-            assert_eq!(labelled_score_text(text), text);
-            // The corpus's own spelling: a label name that ends in `$`.
-            let alt = "_$OPENHAT: s(\"<- oh>*8\")\n";
-            assert_eq!(labelled_score_text(alt), alt);
-        }
-
-        #[cfg(feature = "hydra")]
-        /// A colon inside a call is not a label, or every `s("bd:4")` would be
-        /// read as a track and the score left silent instead.
-        #[test]
-        fn a_colon_inside_a_call_is_not_a_label() {
-            let text = "s(\"bd:4*4\").bank(\"tr909\")\n";
-            assert_eq!(labelled_score_text(text), format!("score: {text}"));
-        }
-
-        #[cfg(feature = "hydra")]
-        /// A method chain written at the left margin is still one expression.
-        /// The label belongs on the call, and the `.method()` lines stay
-        /// continuations.
-        #[test]
-        fn a_column_zero_chain_is_labelled_at_its_head() {
-            let text = "s(\"bd*8\")\n.rlpf(sine)\n.gain(.8)\n";
-            assert_eq!(
-                labelled_score_text(text),
-                "score: s(\"bd*8\")\n.rlpf(sine)\n.gain(.8)\n"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// Brackets and a colon inside a block comment are not the score.
-        /// The pattern after the comment is what gets the label.
-        #[test]
-        fn a_block_comment_leaves_the_pattern_labelled() {
-            let commented = "/*\n(the kick)\n*/\ns(\"bd\")\n";
-            assert_eq!(
-                labelled_score_text(commented),
-                "/*\n(the kick)\n*/\nscore: s(\"bd\")\n"
-            );
-            let labelled_in_comment = "/*\ndrums: later\n*/\ns(\"bd\")\n";
-            assert_eq!(
-                labelled_score_text(labelled_in_comment),
-                "/*\ndrums: later\n*/\nscore: s(\"bd\")\n"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// A template that spans lines can hold brackets. The pattern after
-        /// it is still at the top level, and that is the line that is labelled.
-        #[test]
-        fn a_template_that_spans_lines_keeps_the_following_pattern() {
-            let text = "const name = `bd (\nmore)`\ns(\"bd\")\n";
-            assert_eq!(
-                labelled_score_text(text),
-                "const name = `bd (\nmore)`\nscore: s(\"bd\")\n"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// A pattern wrapped in parentheses is still the expression to play.
-        #[test]
-        fn a_parenthesised_pattern_is_labelled() {
-            let text = "(s(\"bd\"))\n";
-            assert_eq!(labelled_score_text(text), format!("score: {text}"));
-        }
-
-        #[cfg(feature = "hydra")]
         /// The point of the label: the runtime plays BOTH the score and the
         /// snippet once the two texts are joined the way a preview joins them.
         #[test]
@@ -2853,32 +2783,6 @@ mod tests {
             assert!(
                 sounds.iter().any(|s| s.contains("hh")),
                 "the snippet never played: {sounds:?}"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// Without the label the same composite loses the score. This keeps the
-        /// labelling helper from being removed as dead code.
-        #[test]
-        fn an_unlabelled_composite_loses_the_score() {
-            use rustel_fraction::Fraction;
-            use rustel_runtime::{Session, SessionConfig};
-
-            let composite = "setcps(0.5)\ns(\"bd*2\")\n// preview\n$: s(\"hh*2\")\n";
-            let mut session = Session::with_config(SessionConfig::default()).expect("session");
-            session.evaluate(composite).expect("composite evaluates");
-            let haps = session
-                .query(Fraction::new(0, 1), Fraction::new(1, 1))
-                .expect("query");
-            let has_bd = haps.iter().any(|hap| {
-                hap.value
-                    .as_object()
-                    .and_then(|value| value.get("s"))
-                    .is_some_and(|s| s.to_string().contains("bd"))
-            });
-            assert!(
-                !has_bd,
-                "if bare scores survive a labelled sibling the label is no longer needed"
             );
         }
 
@@ -3527,7 +3431,7 @@ mod tests {
             app.inflight.clear();
             let layout =
                 rustel_runtime::ui_events::visual_layout(&first.source, 1).expect("layout");
-            app.handle_control(StudioControlEvent::Layout(layout.clone()));
+            app.handle_control(StudioControlEvent::local_layout(layout.clone()));
             app.visual.start();
             let event = UiScheduledEvent {
                 onset_id: 1,

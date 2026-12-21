@@ -8,7 +8,7 @@ impl Session {
     /// loud-once sample failure channel; this only returns an error when the
     /// compiled manifest metadata or loader construction itself is invalid.
     pub fn enable_default_samples(&mut self) -> Result<(), RuntimeError> {
-        self.default_samples_on_demand = false;
+        self.default_samples_on_demand = DefaultSamplesOnDemand::Off;
         if self.samples.is_none() {
             let library = crate::samples::SampleLibrary::load_default_async_for_session()
                 .map_err(RuntimeError::Message)?;
@@ -38,7 +38,15 @@ impl Session {
     /// manifest loader unless the rendered onsets actually request a sample.
     pub fn enable_default_samples_on_demand(&mut self) {
         if self.samples.is_none() {
-            self.default_samples_on_demand = true;
+            self.default_samples_on_demand = DefaultSamplesOnDemand::Sounds;
+        }
+    }
+
+    /// Arm the default sample library for a command that plays no sample:
+    /// it starts only for a score that asks a sample's duration.
+    pub fn enable_default_samples_for_durations(&mut self) {
+        if self.samples.is_none() {
+            self.default_samples_on_demand = DefaultSamplesOnDemand::Durations;
         }
     }
 
@@ -101,14 +109,24 @@ impl Session {
     /// being evaluated, under the same grant an evaluation would use. See
     /// [`crate::samples::SampleLibrary::look_up_samples_source`].
     pub fn look_up_samples_source(&mut self, spec: &str) -> Result<(), RuntimeError> {
+        self.look_up_samples_source_for(spec, self.next_origin)
+    }
+
+    /// Fetch the map of a `samples("…")` a score names under the policy of `origin`.
+    pub fn look_up_samples_source_for(
+        &mut self,
+        spec: &str,
+        origin: ScoreOrigin,
+    ) -> Result<(), RuntimeError> {
         if self.samples.is_none() {
             self.enable_default_samples()?;
         }
+        let access = self.score_sample_access_for(origin);
         let Some(library) = self.samples.clone() else {
             return Ok(());
         };
         library
-            .look_up_samples_source(spec, &self.config.score_sample_access)
+            .look_up_samples_source(spec, &access)
             .map_err(RuntimeError::Message)
     }
 
@@ -136,8 +154,8 @@ impl Session {
         let Some(library) = self.samples.clone() else {
             return 0;
         };
-        let files = match library.warm_score_sounds_async(&names, &self.config.score_sample_access)
-        {
+        let access = self.score_sample_access_for(self.next_origin);
+        let files = match library.warm_score_sounds_async(&names, &access) {
             Ok(crate::samples::PrefetchStatus::Requested(files)) => files,
             Ok(crate::samples::PrefetchStatus::Deferred)
             | Ok(crate::samples::PrefetchStatus::Unknown) => 0,
@@ -274,11 +292,13 @@ impl Session {
         mut effects: rustel_jsruntime::SamplesEffects,
         bank_aliases: rustel_jsruntime::BankAliasEffects,
         names: Vec<String>,
+        origin: ScoreOrigin,
     ) {
         if effects.is_empty() && bank_aliases.is_empty() && names.is_empty() {
             return;
         }
-        if !effects.is_empty() && self.config.score_sample_access.is_denied() {
+        let access = self.score_sample_access_for(origin);
+        if !effects.is_empty() && access.is_denied() {
             let message =
                 "setup/score samples() cannot access files or the network without a host grant";
             self.report_diagnostic(
@@ -309,8 +329,7 @@ impl Session {
             return;
         };
         if !bank_aliases.is_empty()
-            && let Err(error) =
-                library.register_score_bank_aliases(&bank_aliases, &self.config.score_sample_access)
+            && let Err(error) = library.register_score_bank_aliases(&bank_aliases, &access)
         {
             self.report_diagnostic(
                 "samples-failed",
@@ -321,32 +340,46 @@ impl Session {
         if effects.is_empty() && names.is_empty() {
             return;
         }
-        let requested = match library.register_score_batch_async_for_session(
-            effects,
-            &names,
-            &self.config.score_sample_access,
-        ) {
-            Ok(crate::samples::PrefetchStatus::Requested(files)) => files,
-            Ok(crate::samples::PrefetchStatus::Deferred)
-            | Ok(crate::samples::PrefetchStatus::Unknown) => 0,
-            Err(error) => {
-                self.report_diagnostic(
-                    "samples-failed",
-                    error.clone(),
-                    serde_json::json!({ "samples_failed": { "message": &error } }),
-                );
-                0
-            }
-        };
+        let requested =
+            match library.register_score_batch_async_for_session(effects, &names, &access) {
+                Ok(crate::samples::PrefetchStatus::Requested(files)) => files,
+                Ok(crate::samples::PrefetchStatus::Deferred)
+                | Ok(crate::samples::PrefetchStatus::Unknown) => 0,
+                Err(error) => {
+                    self.report_diagnostic(
+                        "samples-failed",
+                        error.clone(),
+                        serde_json::json!({ "samples_failed": { "message": &error } }),
+                    );
+                    0
+                }
+            };
         self.preload_requested = self.preload_requested.saturating_add(requested);
     }
 
     /// Connect `JsRuntime`'s `getDuration(s, n?)` / `getDur(s, n?)` host lookup
     /// to this Session's sample library and score access policy.
     pub(super) fn sync_sample_duration_lookup(&self) {
-        let library = self.samples.clone();
-        let access = self.config.score_sample_access.clone();
-        self.js.set_sample_duration_lookup(Some(std::rc::Rc::new(
+        Self::install_sample_duration_lookup(
+            self.own_js(),
+            self.samples.clone(),
+            self.config.score_sample_access.clone(),
+        );
+        if self.is_shared_js_active() {
+            Self::install_sample_duration_lookup(
+                &self.js,
+                self.samples.clone(),
+                self.config.score_sample_access.for_shared(),
+            );
+        }
+    }
+
+    pub(super) fn install_sample_duration_lookup(
+        js: &JsRuntime,
+        library: Option<std::sync::Arc<crate::samples::SampleLibrary>>,
+        access: crate::ScoreSampleAccess,
+    ) {
+        js.set_sample_duration_lookup(Some(std::rc::Rc::new(
             move |sound, index, staged_samples, staged_aliases| {
                 // Enforce host policy before touching any staged sources.
                 if !staged_samples.is_empty() && access.is_denied() {
@@ -400,7 +433,7 @@ impl Session {
     pub(super) fn sync_soundfont_loader(&self) {
         let library = self.samples.clone();
         let access = self.config.score_sample_access.clone();
-        self.js
+        self.own_js()
             .set_soundfont_loader(Some(std::rc::Rc::new(move |url| {
                 let Some(lib) = library.as_ref() else {
                     return Err(
@@ -410,6 +443,9 @@ impl Session {
                 };
                 lib.load_custom_soundfont(url, &access)
             })));
+        if self.is_shared_js_active() {
+            self.js.set_soundfont_loader(None);
+        }
     }
 
     /// Start the default sample library that waits for its first use before
@@ -417,7 +453,10 @@ impl Session {
     /// would after it, so each command reads the same durations. Without a
     /// library the lookup knows only the bundled `bd`.
     pub(super) fn ensure_sample_library_for_durations(&mut self, source: &str) {
-        if self.default_samples_on_demand && self.samples.is_none() && source.contains("getDur") {
+        if self.default_samples_on_demand != DefaultSamplesOnDemand::Off
+            && self.samples.is_none()
+            && source.contains("getDur")
+        {
             self.start_default_samples_on_demand();
         }
     }
@@ -425,6 +464,12 @@ impl Session {
     /// Lazily attach an empty sample library when a score calls
     /// `loadSoundfont(...)` on a session that has not enabled default samples.
     pub(super) fn ensure_sample_library_for_soundfont(&mut self) {
+        if self.default_samples_on_demand == DefaultSamplesOnDemand::Sounds
+            && self.samples.is_none()
+        {
+            self.start_default_samples_on_demand();
+            return;
+        }
         if self.samples.is_none()
             && let Ok(library) =
                 crate::samples::SampleLibrary::load_default_sources_async(Some(&[]))

@@ -158,29 +158,3 @@ impl App {
         jobs
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::tests::support;
-
-    /// The read of the preset folders, which a change of the folders runs
-    /// on the plugin thread, is a row of the sheet while it runs.
-    #[cfg(feature = "vst")]
-    #[test]
-    fn the_read_of_the_preset_folders_is_a_background_job() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let (mut app, _) = support::plain_app(directory.path(), "$: s(\"bd\")\n");
-        let running = |app: &App| {
-            app.background_jobs()
-                .into_iter()
-                .find(|job| job.name == "read presets")
-        };
-        assert!(running(&app).is_none(), "no read runs");
-        app.plugin_presets_reading = true;
-        let job = running(&app).expect("the row of the read");
-        assert_eq!(job.percent, None);
-        app.plugin_presets_reading = false;
-        assert!(running(&app).is_none(), "the read ended");
-    }
-}

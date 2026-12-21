@@ -202,6 +202,11 @@ pub enum CollabEvent {
         pane: String,
         edits: Vec<ByteEdit>,
     },
+    /// The session cannot continue (for example, an oversized document): the
+    /// reason, for the status line. Studio leaves the session.
+    Refused(String),
+    /// The session's language subset changed.
+    Subset(CollabDialect),
     /// Someone came, left, or moved their caret.
     Peers,
     /// Someone evaluated a pane's text.
@@ -264,8 +269,9 @@ pub trait Session {
     fn removable(&self, pane: &str) -> Result<(), String>;
     /// Remove `pane` and its text for everyone, or say why not.
     fn remove_pane(&mut self, pane: &str) -> Result<(), String>;
-    /// Ask everyone in the session to play `body` in `pane`.
-    fn publish_evaluation(&mut self, pane: &str, body: &str);
+    /// Ask everyone in the session to play `body` in `pane`. Returns `true`
+    /// when the message was queued for delivery.
+    fn publish_evaluation(&mut self, pane: &str, body: &str) -> bool;
     /// Say goodbye and close the connection.
     fn leave(self: Box<Self>);
     fn status(&self) -> &CollabStatus;

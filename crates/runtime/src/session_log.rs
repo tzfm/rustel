@@ -23,6 +23,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::Language;
 use crate::product;
 use crate::ui_events::source_revision;
 
@@ -130,10 +131,11 @@ impl SessionRecorder {
         path: PathBuf,
         mode: SessionMode,
         baseline_cps: Option<f64>,
+        language: Language,
     ) -> Result<Self, String> {
         let file = File::create(&path)
             .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
-        Self::from_file(file, path, mode, baseline_cps)
+        Self::from_file(file, path, mode, baseline_cps, language)
     }
 
     /// Start a fresh tape without replacing an existing file. Collisions
@@ -143,45 +145,18 @@ impl SessionRecorder {
         path: PathBuf,
         mode: SessionMode,
         baseline_cps: Option<f64>,
+        language: Language,
     ) -> Result<Self, String> {
-        let mut number = 1_usize;
-        loop {
-            let candidate = if number == 1 {
-                path.clone()
-            } else {
-                let mut name = path.file_stem().unwrap_or_default().to_os_string();
-                name.push(format!("-{number}"));
-                if let Some(extension) = path.extension() {
-                    name.push(".");
-                    name.push(extension);
-                }
-                path.with_file_name(name)
-            };
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&candidate)
-            {
-                Ok(file) => {
-                    let recorder = Self::from_file(file, candidate.clone(), mode, baseline_cps);
-                    if recorder.is_err() {
-                        // Initialization has dropped the file handle, also
-                        // allowing removal on Windows. Only the file this
-                        // call exclusively created is ours to remove.
-                        let _ = std::fs::remove_file(&candidate);
-                    }
-                    return recorder;
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                    number = number.checked_add(1).ok_or_else(|| {
-                        format!("cannot find an unused session name for {}", path.display())
-                    })?;
-                }
-                Err(error) => {
-                    return Err(format!("cannot create {}: {error}", candidate.display()));
-                }
-            }
+        let (candidate, file) = create_unique_file(&path)
+            .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+        let recorder = Self::from_file(file, candidate.clone(), mode, baseline_cps, language);
+        if recorder.is_err() {
+            // Initialization has dropped the file handle, also allowing
+            // removal on Windows. Only the file this call exclusively
+            // created is ours to remove.
+            let _ = std::fs::remove_file(&candidate);
         }
+        recorder
     }
 
     fn from_file(
@@ -189,6 +164,7 @@ impl SessionRecorder {
         path: PathBuf,
         mode: SessionMode,
         baseline_cps: Option<f64>,
+        language: Language,
     ) -> Result<Self, String> {
         // The header holds only fields that change how a reader interprets
         // the tape:
@@ -212,7 +188,8 @@ impl SessionRecorder {
         // carries it) and the tempo (a score sets its own with `setCpm`).
         // `baseline_cps` appears only when the CLI was started with a tempo
         // that is not the engine default, the one case a replay cannot
-        // otherwise reconstruct.
+        // otherwise reconstruct. `language` appears only when the saves are
+        // not Strudel: a replay reads each save in it.
         let mut header = serde_json::json!({
             "version": 2,
             "recorded": iso8601_utc(unix_now()),
@@ -220,6 +197,9 @@ impl SessionRecorder {
         });
         if let Some(cps) = baseline_cps {
             header["baseline_cps"] = serde_json::json!(cps);
+        }
+        if language != Language::Strudel {
+            header["language"] = serde_json::json!(language.extension());
         }
         writeln!(file, "{header}").map_err(|error| format!("cannot write session: {error}"))?;
         file.flush()
@@ -432,11 +412,34 @@ pub struct SessionScript {
     /// The tempo the CLI started with, if the recording carried one. A score
     /// that calls `setCpm` sets its own and this is not it.
     pub baseline_cps: Option<f64>,
+    /// The language of each save. A tape that names none is Strudel.
+    pub language: Language,
     pub saves: Vec<SessionSave>,
     /// Diagnostics kept alongside the saves (debug recordings only).
     pub logs: usize,
-    /// Each master fader move the tape recorded: `(seconds, dB)`.
-    pub faders: Vec<(f64, f32)>,
+    /// Each control record the tape holds, in tape order.
+    pub controls: Vec<TapeControl>,
+}
+
+/// One control record of a tape: a master fader move, or a take that starts
+/// or ends. A rewrite of the tape writes its fields back as they were read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TapeControl {
+    /// Seconds into the tape.
+    pub at: f64,
+    /// The record without its `t` and `kind`.
+    pub fields: serde_json::Map<String, serde_json::Value>,
+}
+
+impl TapeControl {
+    /// The master level this record sets, in dB, if it is a fader move.
+    pub fn fader_db(&self) -> Option<f32> {
+        self.fields
+            .get("fader_db")
+            .and_then(|db| db.as_f64())
+            .filter(|db| db.is_finite())
+            .map(|db| db as f32)
+    }
 }
 
 impl SessionScript {
@@ -477,7 +480,7 @@ impl SessionScript {
 
         let mut saves = Vec::new();
         let mut logs = 0usize;
-        let mut faders = Vec::new();
+        let mut controls = Vec::new();
         for line_number in 2.. {
             let Some(line) = read_session_line(&mut reader, path, line_number)? else {
                 break;
@@ -543,11 +546,17 @@ impl SessionScript {
                 }
                 Some("log") => logs += 1,
                 Some("control") => {
-                    if let Some(db) = record.get("fader_db").and_then(|db| db.as_f64())
-                        && db.is_finite()
-                    {
-                        let at = record.get("t").and_then(|t| t.as_f64()).unwrap_or(0.0);
-                        faders.push((at, db as f32));
+                    let at = record.get("t").and_then(|t| t.as_f64()).unwrap_or(0.0);
+                    let serde_json::Value::Object(mut fields) = record else {
+                        continue;
+                    };
+                    fields.remove("t");
+                    fields.remove("kind");
+                    let control = TapeControl { at, fields };
+                    let bad_fader =
+                        control.fields.contains_key("fader_db") && control.fader_db().is_none();
+                    if at.is_finite() && !bad_fader {
+                        controls.push(control);
                     }
                 }
                 _ => {}
@@ -571,9 +580,15 @@ impl SessionScript {
                 .get("baseline_cps")
                 .or_else(|| header.get("cps"))
                 .and_then(|c| c.as_f64()),
+            language: match header.get("language").and_then(|name| name.as_str()) {
+                Some(name) => name
+                    .parse()
+                    .map_err(|error| format!("{}: {error}", path.display()))?,
+                None => Language::Strudel,
+            },
             saves,
             logs,
-            faders,
+            controls,
         })
     }
 
@@ -598,32 +613,33 @@ impl SessionScript {
         if let Some(cps) = self.baseline_cps {
             header["baseline_cps"] = serde_json::Value::from(cps);
         }
+        if self.language != Language::Strudel {
+            header["language"] = serde_json::Value::from(self.language.extension());
+        }
         let mut text = header.to_string();
         text.push('\n');
-        let mut faders: Vec<(f64, f32)> = self
-            .faders
+        let mut controls: Vec<&TapeControl> = self
+            .controls
             .iter()
-            .copied()
-            .filter(|(at, db)| at.is_finite() && db.is_finite())
+            .filter(|control| control.at.is_finite())
             .collect();
-        faders.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-        let mut next_fader = 0usize;
-        let write_fader = |text: &mut String, at: f64, db: f32| {
-            let record = serde_json::json!({
-                "t": at,
-                "kind": "control",
-                "fader_db": f64::from(db),
-            });
-            text.push_str(&record.to_string());
+        controls.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut next_control = 0usize;
+        let write_control = |text: &mut String, control: &TapeControl| {
+            let mut record = serde_json::Map::new();
+            record.insert("t".into(), control.at.into());
+            record.insert("kind".into(), "control".into());
+            record.extend(control.fields.clone());
+            text.push_str(&serde_json::Value::Object(record).to_string());
             text.push('\n');
         };
         let mut seen: HashMap<String, usize> = HashMap::new();
         for (index, save) in self.saves.iter().enumerate() {
-            while let Some(&(at, db)) = faders.get(next_fader)
-                && at <= save.at
+            while let Some(control) = controls.get(next_control)
+                && control.at <= save.at
             {
-                write_fader(&mut text, at, db);
-                next_fader += 1;
+                write_control(&mut text, control);
+                next_control += 1;
             }
             let mut record = serde_json::json!({
                 // Edited block lengths can be finer than the recorder's
@@ -650,8 +666,8 @@ impl SessionScript {
             text.push_str(&record.to_string());
             text.push('\n');
         }
-        for &(at, db) in &faders[next_fader..] {
-            write_fader(&mut text, at, db);
+        for control in &controls[next_control..] {
+            write_control(&mut text, control);
         }
         crate::atomic_file::replace_file(
             path,
@@ -693,8 +709,7 @@ pub fn iso8601_utc_millis(unix_millis: i64) -> String {
     )
 }
 
-/// `2026-08-19T18:18:04Z` - sortable, unambiguous, and the same clock the
-/// filename uses.
+/// `2026-08-19T18:18:04Z` - sortable and unambiguous.
 pub fn iso8601_utc(unix_seconds: i64) -> String {
     let (year, month, day, hour, minute, second) = civil_from_unix(unix_seconds);
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
@@ -760,8 +775,8 @@ pub fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
 /// `sessions/` in rustel's own folder - `~/<data dir>/sessions`, unless
 /// `RUSTEL_CONFIG_DIR` moves the folder - else the working directory.
 pub fn default_session_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os(product::SESSION_DIRECTORY_ENV) {
-        return PathBuf::from(dir);
+    if let Some(dir) = crate::config_dir::folder_var(product::SESSION_DIRECTORY_ENV) {
+        return dir;
     }
     // The same folder the settings, sets and sample cache are in: resolved
     // here on its own, it once put the tapes somewhere the settings were not.
@@ -773,7 +788,7 @@ pub fn default_session_dir() -> PathBuf {
     }
 }
 
-/// The score's name and UTC recording time form a sortable session filename.
+/// The score's name and local recording time form a sortable session filename.
 /// The header carries neither the name nor the score's path: the filename
 /// holds the name, and the path must not travel with the tape.
 ///
@@ -792,7 +807,7 @@ pub fn default_session_filename(unix_seconds: i64, score: Option<&Path>) -> Stri
     )
 }
 
-/// The name a studio launch without an explicit score writes: just the UTC
+/// The name a studio launch without an explicit score writes: just the local
 /// time, so the newest set sorts last in a folder full of them. Same dash-only
 /// timestamp as the tapes above, for the same cross-platform reason.
 pub fn default_score_filename(unix_seconds: i64) -> String {
@@ -803,11 +818,124 @@ pub fn default_score_filename(unix_seconds: i64) -> String {
     )
 }
 
-/// `2026-08-18T14-32-05` - the sortable, colon-free form shared by tape and
-/// score filenames.
+/// `2026-08-18T11-32-05` - the sortable, colon-free form shared by tape and
+/// score filenames, in the machine's local time: a name is read by the person
+/// who played the set. The tape's header keeps the exact UTC instant.
 pub fn dashed_timestamp(unix_seconds: i64) -> String {
-    let (year, month, day, hour, minute, second) = civil_from_unix(unix_seconds);
+    let (year, month, day, hour, minute, second) = local_time(unix_seconds);
     format!("{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}")
+}
+
+/// The hour and minute this machine's clock showed at `unix_seconds`.
+pub fn local_hour_minute(unix_seconds: i64) -> (u32, u32) {
+    let (_, _, _, hour, minute, _) = local_time(unix_seconds);
+    (hour, minute)
+}
+
+/// The local counterpart of `civil_from_unix`: the date and time this
+/// machine's clock showed at `unix_seconds`.
+fn local_time(unix_seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
+    civil_from_unix(unix_seconds.saturating_add(utc_offset(unix_seconds)))
+}
+
+/// Seconds east of UTC at `unix_seconds`, looked up for each instant so a
+/// daylight-saving change or a new time zone applies at once. Zero when the
+/// system cannot say.
+#[cfg(unix)]
+fn utc_offset(unix_seconds: i64) -> i64 {
+    static TZ_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // POSIX, but not declared by the `libc` crate.
+    unsafe extern "C" {
+        fn tzset();
+    }
+    // `time_t` is 32 bits on some targets; out-of-range instants fall back to UTC.
+    let Some(time) = libc::time_t::try_from(unix_seconds).ok() else {
+        return 0;
+    };
+    let _guard = TZ_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: `TZ_LOCK` serializes `tzset` and `localtime_r` within this module.
+    // `tm` is plain data that `localtime_r` fills in; both pointers are
+    // valid for the call and it keeps neither.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // `localtime_r` need not reread the zone (glibc reads it once), so a
+    // zone the musician changes mid-set would go unseen without this.
+    unsafe { tzset() };
+    if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
+        return 0;
+    }
+    tm.tm_gmtoff as i64
+}
+
+#[cfg(windows)]
+fn utc_offset(unix_seconds: i64) -> i64 {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+    };
+    // 100-nanosecond ticks between 1601-01-01, where FILETIME counts from,
+    // and the Unix epoch.
+    const EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+    let ticks =
+        |file: FILETIME| (i64::from(file.dwHighDateTime) << 32) | i64::from(file.dwLowDateTime);
+    let Some(utc_ticks) = unix_seconds
+        .checked_mul(10_000_000)
+        .and_then(|ticks| ticks.checked_add(EPOCH_TICKS))
+        .filter(|ticks| *ticks >= 0)
+    else {
+        return 0;
+    };
+    let utc_file = FILETIME {
+        dwLowDateTime: utc_ticks as u32,
+        dwHighDateTime: (utc_ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    let mut local_file = FILETIME::default();
+    // SAFETY: every pointer names a live local for the duration of the call;
+    // a null zone asks for the system's current one.
+    let converted = unsafe {
+        FileTimeToSystemTime(&utc_file, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+            && SystemTimeToFileTime(&local, &mut local_file) != 0
+    };
+    if !converted {
+        return 0;
+    }
+    (ticks(local_file) - utc_ticks) / 10_000_000
+}
+
+/// `path` with `-{number}` before its extension: `take.wav` becomes
+/// `take-2.wav`. Number 1 is `path` itself.
+pub fn numbered_path(path: &Path, number: usize) -> PathBuf {
+    if number <= 1 {
+        return path.to_path_buf();
+    }
+    let mut name = path.file_stem().unwrap_or_default().to_os_string();
+    name.push(format!("-{number}"));
+    if let Some(extension) = path.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    path.with_file_name(name)
+}
+
+/// Create a new file at `path`, or at `name-2.ext`, `name-3.ext`... when
+/// it is taken, never replacing a file. Returns the path used.
+pub fn create_unique_file(path: &Path) -> std::io::Result<(PathBuf, File)> {
+    for number in 1.. {
+        let candidate = numbered_path(path, number);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            result => return result.map(|file| (candidate, file)),
+        }
+    }
+    unreachable!("every numbered name for {} is taken", path.display())
 }
 
 /// Days-since-epoch → civil date (Howard Hinnant's `civil_from_days`).
@@ -836,6 +964,25 @@ fn civil_from_unix(unix_seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tape_keeps_the_language_of_its_saves() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tidal.rustel-session");
+        let mut recorder =
+            SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Tidal)
+                .unwrap();
+        recorder.record_save(0.0, SaveStatus::Installed, "d1 $ s \"bd\"", None);
+        drop(recorder);
+
+        let script = SessionScript::load(&path).unwrap();
+        assert_eq!(script.language, Language::Tidal);
+        script.write(&path).unwrap();
+        assert_eq!(
+            SessionScript::load(&path).unwrap().language,
+            Language::Tidal
+        );
+    }
+
     /// A tape ends on the last source recorded as installed, whether it was
     /// written out or as a reference; a rejected save in debug mode does not
     /// change it.
@@ -846,6 +993,7 @@ mod tests {
             directory.path().join("ends.rustel-session"),
             SessionMode::Debug,
             None,
+            Language::Strudel,
         )
         .unwrap();
         assert!(!recorder.ends_on("a"));
@@ -869,7 +1017,8 @@ mod tests {
             let path = directory.path().join("large.rustel-session");
             let source = "x".repeat(16 * 1024 * 1024);
             let mut recorder =
-                SessionRecorder::create(path.clone(), SessionMode::Normal, None).unwrap();
+                SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Strudel)
+                    .unwrap();
             recorder.record_save(0.0, SaveStatus::Installed, &source, None);
             drop(recorder);
 
@@ -900,7 +1049,8 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("oversized.rustel-session");
             let mut recorder =
-                SessionRecorder::create(path.clone(), SessionMode::Normal, None).unwrap();
+                SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Strudel)
+                    .unwrap();
             recorder.record_save(0.0, SaveStatus::Installed, "s(\"bd\")", None);
             drop(recorder);
 
@@ -925,8 +1075,13 @@ mod tests {
     fn a_valid_empty_tape_opens_for_editing_but_not_cli_playback() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("empty.rustel-session");
-        let recorder =
-            SessionRecorder::create_unique(path.clone(), SessionMode::Normal, None).unwrap();
+        let recorder = SessionRecorder::create_unique(
+            path.clone(),
+            SessionMode::Normal,
+            None,
+            Language::Strudel,
+        )
+        .unwrap();
         drop(recorder);
         assert!(SessionScript::load(&path).is_err());
         assert!(
@@ -949,8 +1104,13 @@ mod tests {
         let second = directory.path().join("live.set-2.rustel-session");
         std::fs::write(&path, "first tape must survive\n").unwrap();
         std::fs::write(&second, "second tape must survive\n").unwrap();
-        let mut recorder =
-            SessionRecorder::create_unique(path.clone(), SessionMode::Normal, Some(0.75)).unwrap();
+        let mut recorder = SessionRecorder::create_unique(
+            path.clone(),
+            SessionMode::Normal,
+            Some(0.75),
+            Language::Strudel,
+        )
+        .unwrap();
         assert_eq!(
             recorder.path(),
             directory.path().join("live.set-3.rustel-session")
@@ -997,9 +1157,13 @@ mod tests {
                     let path = &path;
                     scope.spawn(move || {
                         barrier.wait();
-                        let mut recorder =
-                            SessionRecorder::create_unique(path.clone(), SessionMode::Debug, None)
-                                .unwrap();
+                        let mut recorder = SessionRecorder::create_unique(
+                            path.clone(),
+                            SessionMode::Debug,
+                            None,
+                            Language::Strudel,
+                        )
+                        .unwrap();
                         recorder
                             .try_record_save_via(
                                 0.0,
@@ -1037,7 +1201,10 @@ mod tests {
         let parent = directory.path().join("a-file");
         std::fs::write(&parent, "unchanged").unwrap();
         let path = parent.join("new.rustel-session");
-        assert!(SessionRecorder::create_unique(path, SessionMode::Normal, None).is_err());
+        assert!(
+            SessionRecorder::create_unique(path, SessionMode::Normal, None, Language::Strudel)
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&parent).unwrap(), "unchanged");
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
@@ -1050,7 +1217,16 @@ mod tests {
         // A read-only handle reliably refuses writes on every platform,
         // including privileged test runners that bypass file mode bits.
         let file = File::open(&path).unwrap();
-        assert!(SessionRecorder::from_file(file, path.clone(), SessionMode::Normal, None).is_err());
+        assert!(
+            SessionRecorder::from_file(
+                file,
+                path.clone(),
+                SessionMode::Normal,
+                None,
+                Language::Strudel
+            )
+            .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "unchanged");
     }
 
@@ -1058,8 +1234,13 @@ mod tests {
     fn failed_checked_and_ordinary_saves_never_advance_reference_indices() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("checked.rustel-session");
-        let mut recorder =
-            SessionRecorder::create_unique(path.clone(), SessionMode::Normal, None).unwrap();
+        let mut recorder = SessionRecorder::create_unique(
+            path.clone(),
+            SessionMode::Normal,
+            None,
+            Language::Strudel,
+        )
+        .unwrap();
         let header = std::fs::read(&path).unwrap();
         recorder.file = File::open(&path).unwrap();
         assert!(
@@ -1108,7 +1289,9 @@ mod tests {
             "old bytes that must not remain after explicit creation",
         )
         .unwrap();
-        let recorder = SessionRecorder::create(path.clone(), SessionMode::Normal, None).unwrap();
+        let recorder =
+            SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Strudel)
+                .unwrap();
         assert_eq!(recorder.path(), path);
         let text = std::fs::read_to_string(&path).unwrap();
         let header: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1121,7 +1304,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("set.rustel-session");
         let mut recorder =
-            SessionRecorder::create(path.clone(), SessionMode::Normal, None).unwrap();
+            SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Strudel)
+                .unwrap();
         recorder.record_save(1.0, SaveStatus::Installed, "$: s(\"bd\")", None);
         recorder.record_save(2.0, SaveStatus::Installed, "$: s(\"hh\")", None);
         recorder.record_save(3.0, SaveStatus::Installed, "$: s(\"bd\")", None);
@@ -1192,26 +1376,75 @@ mod tests {
     #[test]
     fn the_default_filename_is_sortable_and_filesystem_safe() {
         // Reference points spanning the leap-year arithmetic.
+        assert_eq!(iso8601_utc(1_787_063_525), "2026-08-18T14:32:05Z");
+        assert_eq!(iso8601_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso8601_utc(1_000_000_000), "2001-09-09T01:46:40Z");
         assert_eq!(
             default_session_filename(1_787_063_525, Some(Path::new("/srv/sets/song.strudel"))),
-            format!("song-2026-08-18T14-32-05{}", product::SESSION_FILE_SUFFIX)
-        );
-        assert_eq!(
-            default_session_filename(0, None),
             format!(
-                "session-1970-01-01T00-00-00{}",
-                product::SESSION_FILE_SUFFIX
-            )
-        );
-        assert_eq!(
-            default_session_filename(1_000_000_000, None),
-            format!(
-                "session-2001-09-09T01-46-40{}",
+                "song-{}{}",
+                dashed_timestamp(1_787_063_525),
                 product::SESSION_FILE_SUFFIX
             )
         );
         let name = default_session_filename(1_787_063_525, None);
         assert!(!name.contains(':'), "windows cannot hold a colon: {name}");
+    }
+
+    /// 14:32 UTC in a zone three hours west of it: the filename reads the
+    /// local 11:32, the header the exact 14:32. The zone is the process's,
+    /// so the check runs in a child of this test binary with `TZ` set, and
+    /// then changes it, as a musician changing zones mid-set would.
+    #[cfg(unix)]
+    #[test]
+    fn a_filename_reads_local_time_and_the_header_utc() {
+        const CHILD: &str = "RUSTEL_LOCAL_TIME_CHILD";
+        // 2026-08-18T14:32:05Z.
+        const INSTANT: i64 = 1_787_063_525;
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(
+                default_session_filename(INSTANT, Some(Path::new("/sets/song.strudel"))),
+                format!("song-2026-08-18T11-32-05{}", product::SESSION_FILE_SUFFIX)
+            );
+            assert_eq!(iso8601_utc(INSTANT), "2026-08-18T14:32:05Z");
+            // A zone changed while the program runs applies to the next name.
+            // SAFETY: the child runs this one test on one thread.
+            unsafe { std::env::set_var("TZ", "UTC0") };
+            assert_eq!(dashed_timestamp(INSTANT), "2026-08-18T14-32-05");
+            return;
+        }
+        let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::a_filename_reads_local_time_and_the_header_utc"),
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            // POSIX spelling of UTC-3: three hours west.
+            .env("TZ", "<-03>3")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_number_and_the_first_file_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take-2026-11-01T01-30-00.wav");
+        std::fs::write(&path, "first").unwrap();
+        let (second, mut file) = create_unique_file(&path).unwrap();
+        assert_eq!(second, dir.path().join("take-2026-11-01T01-30-00-2.wav"));
+        file.write_all(b"second").unwrap();
+        let (third, _) = create_unique_file(&path).unwrap();
+        assert_eq!(third, dir.path().join("take-2026-11-01T01-30-00-3.wav"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "second");
     }
 
     #[test]
@@ -1266,7 +1499,8 @@ mod tests {
 
         for (mode, expected_saves) in [(SessionMode::Normal, 1), (SessionMode::Debug, 2)] {
             let path = dir.join(format!("{}.rustel-session", mode.as_str()));
-            let mut recorder = SessionRecorder::create(path.clone(), mode, None).expect("recorder");
+            let mut recorder = SessionRecorder::create(path.clone(), mode, None, Language::Strudel)
+                .expect("recorder");
             recorder.record_save(0.0, SaveStatus::Installed, "s(\"bd\")", None);
             recorder.record_save(1.5, SaveStatus::Rejected, "s(\"bd\"", Some("syntax"));
             recorder.record_log(1.6, r#"{"live_error":{"kind":"evaluation"}}"#);
@@ -1298,7 +1532,8 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("cut.rustel-session");
         let mut recorder =
-            SessionRecorder::create(path.clone(), SessionMode::Normal, None).expect("recorder");
+            SessionRecorder::create(path.clone(), SessionMode::Normal, None, Language::Strudel)
+                .expect("recorder");
         recorder.record_save(0.0, SaveStatus::Installed, "s(\"bd\")", None);
         recorder.record_save(2.0, SaveStatus::Installed, "s(\"sd\")", None);
         drop(recorder);

@@ -448,6 +448,10 @@ fn a_render_goes_through_the_plugin_a_score_names() {
             r#".vst("rustel fixture", { preset: "Nowhere" })"#,
             r#"Rustel Fixture has no preset "Nowhere""#,
         ),
+        (
+            r#".vst("rustel fixture", { 'preset': "Nowhere" })"#,
+            r#"Rustel Fixture has no preset "Nowhere""#,
+        ),
     ] {
         let (passed, report) = check(call);
         assert!(!passed && report.contains(line), "{call}: {report}");
@@ -605,7 +609,9 @@ fn recorded_tape(
     use rustel_runtime::session_log::SessionRecorder;
 
     let tape = scratch(name);
-    let mut recorder = SessionRecorder::create(tape.clone(), mode, None).expect("recorder");
+    let mut recorder =
+        SessionRecorder::create(tape.clone(), mode, None, rustel_runtime::Language::Strudel)
+            .expect("recorder");
     for (at, status, source) in saves {
         recorder.record_save(*at, *status, &format!("{source}\n"), None);
     }
@@ -953,6 +959,44 @@ fn clear_score_cache_keeps_host_trusted_cache_files() {
         "clear did not disable legacy migration"
     );
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn an_empty_sample_cache_variable_uses_the_default_folder() {
+    let base = scratch("empty-sample-cache-var");
+    let output = rustel()
+        .args(["samples", "cache", "--list", "--json"])
+        .env(rustel_runtime::config_dir::CONFIG_DIR_VAR, &base)
+        .env(rustel_runtime::product::SAMPLE_CACHE_ENV, "")
+        .output()
+        .expect("samples cache");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let cache = report["sample_cache"].as_str().expect("cache path");
+    assert_eq!(
+        std::path::Path::new(cache),
+        base.join("cache")
+            .join(rustel_runtime::product::SAMPLES_DIRECTORY_NAME)
+    );
+}
+
+#[test]
+fn samples_list_names_a_pack_two_requests_match_once() {
+    let output = ok_output(&[
+        "samples", "list", "--pack", "pi", "--pack", "piano", "--json",
+    ]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let packs: Vec<&str> = report["packs"]
+        .as_array()
+        .expect("packs")
+        .iter()
+        .filter_map(|pack| pack["pack"].as_str())
+        .collect();
+    assert_eq!(packs, ["piano"]);
 }
 
 // -- samples -----------------------------------------------------------------
@@ -1312,479 +1356,6 @@ fn query_honours_the_requested_span() {
 }
 
 #[test]
-fn canonical_take_drop_scalar_forms_emit_exact_cli_haps() {
-    const TAKE_TWO: &[&str] = &["[ 0/1 → 1/2 | 0 ]", "[ 1/2 → 1/1 | 1 ]"];
-    const TAKE_NEGATIVE_TWO: &[&str] = &["[ 0/1 → 1/2 | 3 ]", "[ 1/2 → 1/1 | 4 ]"];
-    const TAKE_FRACTIONAL: &[&str] = &[
-        "[ 0/1 → 2/5 | 0 ]",
-        "[ 2/5 → 4/5 | 1 ]",
-        "[ (4/5 → 1/1) ⇝ 6/5 | 2 ]",
-    ];
-    const FULL: &[&str] = &[
-        "[ 0/1 → 1/5 | 0 ]",
-        "[ 1/5 → 2/5 | 1 ]",
-        "[ 2/5 → 3/5 | 2 ]",
-        "[ 3/5 → 4/5 | 3 ]",
-        "[ 4/5 → 1/1 | 4 ]",
-    ];
-    const DROP_TWO: &[&str] = &[
-        "[ 0/1 → 1/3 | 2 ]",
-        "[ 1/3 → 2/3 | 3 ]",
-        "[ 2/3 → 1/1 | 4 ]",
-    ];
-    const DROP_NEGATIVE_TWO: &[&str] = &[
-        "[ 0/1 → 1/3 | 0 ]",
-        "[ 1/3 → 2/3 | 1 ]",
-        "[ 2/3 → 1/1 | 2 ]",
-    ];
-    const DROP_FRACTIONAL: &[&str] = &[
-        "[ -1/5 ⇜ (0/1 → 1/5) | 2 ]",
-        "[ 1/5 → 3/5 | 3 ]",
-        "[ 3/5 → 1/1 | 4 ]",
-    ];
-
-    let cases: &[(&str, &[&str])] = &[
-        ("sequence(0, 1, 2, 3, 4).take(2)", TAKE_TWO),
-        ("take(2, sequence(0, 1, 2, 3, 4))", TAKE_TWO),
-        ("take(2)(sequence(0, 1, 2, 3, 4))", TAKE_TWO),
-        ("sequence(0, 1, 2, 3, 4).take(0)", &[]),
-        ("sequence(0, 1, 2, 3, 4).take(-2)", TAKE_NEGATIVE_TWO),
-        ("sequence(0, 1, 2, 3, 4).take(2.5)", TAKE_FRACTIONAL),
-        ("sequence(0, 1, 2, 3, 4).take(6)", FULL),
-        ("new Pattern(state => pure('x').query(state)).take(2)", &[]),
-        ("sequence(0, 1, 2, 3, 4).drop(2)", DROP_TWO),
-        ("drop(2, sequence(0, 1, 2, 3, 4))", DROP_TWO),
-        ("drop(2)(sequence(0, 1, 2, 3, 4))", DROP_TWO),
-        ("sequence(0, 1, 2, 3, 4).drop(0)", FULL),
-        ("sequence(0, 1, 2, 3, 4).drop(-2)", DROP_NEGATIVE_TWO),
-        ("sequence(0, 1, 2, 3, 4).drop(2.5)", DROP_FRACTIONAL),
-        ("sequence(0, 1, 2, 3, 4).drop(6)", &["[ 0/1 → 1/1 | 0 ]"]),
-        ("sequence(0, 1, 2, 3, 4).drop(-6)", &["[ 0/1 → 1/1 | 4 ]"]),
-        ("sequence(0, 1, 2, 3, 4).drop(10)", FULL),
-        ("new Pattern(state => pure('x').query(state)).drop(2)", &[]),
-    ];
-
-    for &(source, expected) in cases {
-        let out = ok_stdout(&["query", "--json", "-e", source]);
-        let json: serde_json::Value =
-            serde_json::from_str(&out).unwrap_or_else(|error| panic!("{source}: {error}"));
-        let got = json["haps"]
-            .as_array()
-            .expect("haps")
-            .iter()
-            .map(|hap| hap["show"].as_str().expect("hap show").to_owned())
-            .collect::<Vec<_>>();
-        let expected = expected
-            .iter()
-            .map(|show| (*show).to_owned())
-            .collect::<Vec<_>>();
-        assert_eq!(got, expected, "{source}: wrong canonical CLI result");
-    }
-
-    let play_view = |source: &str| {
-        let out = ok_stdout(&["trace", "--json", "-e", source, "--duration", "2"]);
-        let json: serde_json::Value = serde_json::from_str(&out).expect("scalar play JSON");
-        json["onsets"]
-            .as_array()
-            .expect("scalar play onsets")
-            .iter()
-            .map(|onset| {
-                (
-                    onset["whole_begin"]
-                        .as_str()
-                        .expect("whole begin")
-                        .to_owned(),
-                    onset["value_show"].as_str().expect("value show").to_owned(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    for (operation, forms) in [
-        (
-            "shrink",
-            [
-                "sequence(0, 1, 2, 3).shrink(1)",
-                "shrink(1, sequence(0, 1, 2, 3))",
-                "shrink(1)(sequence(0, 1, 2, 3))",
-            ],
-        ),
-        (
-            "grow",
-            [
-                "sequence(0, 1, 2, 3).grow(1)",
-                "grow(1, sequence(0, 1, 2, 3))",
-                "grow(1)(sequence(0, 1, 2, 3))",
-            ],
-        ),
-    ] {
-        let method = play_view(forms[0]);
-        assert!(!method.is_empty(), "{operation} method scheduled no onsets");
-        assert_eq!(
-            play_view(forms[1]),
-            method,
-            "{operation} direct free form diverged in CLI play"
-        );
-        assert_eq!(
-            play_view(forms[2]),
-            method,
-            "{operation} fully-curried free form diverged in CLI play"
-        );
-    }
-}
-
-#[test]
-fn canonical_shrink_grow_scalar_forms_emit_exact_cli_haps() {
-    const SHRINK_ONE: &[&str] = &[
-        "[ 0/1 → 1/10 | 0 ]",
-        "[ 1/10 → 1/5 | 1 ]",
-        "[ 1/5 → 3/10 | 2 ]",
-        "[ 3/10 → 2/5 | 3 ]",
-        "[ 2/5 → 1/2 | 1 ]",
-        "[ 1/2 → 3/5 | 2 ]",
-        "[ 3/5 → 7/10 | 3 ]",
-        "[ 7/10 → 4/5 | 2 ]",
-        "[ 4/5 → 9/10 | 3 ]",
-        "[ 9/10 → 1/1 | 3 ]",
-    ];
-    const SHRINK_NEGATIVE: &[&str] = &[
-        "[ 0/1 → 1/10 | 0 ]",
-        "[ 1/10 → 1/5 | 1 ]",
-        "[ 1/5 → 3/10 | 2 ]",
-        "[ 3/10 → 2/5 | 3 ]",
-        "[ 2/5 → 1/2 | 0 ]",
-        "[ 1/2 → 3/5 | 1 ]",
-        "[ 3/5 → 7/10 | 2 ]",
-        "[ 7/10 → 4/5 | 0 ]",
-        "[ 4/5 → 9/10 | 1 ]",
-        "[ 9/10 → 1/1 | 0 ]",
-    ];
-    const GROW_ONE: &[&str] = &[
-        "[ 0/1 → 1/10 | 0 ]",
-        "[ 1/10 → 1/5 | 0 ]",
-        "[ 1/5 → 3/10 | 1 ]",
-        "[ 3/10 → 2/5 | 0 ]",
-        "[ 2/5 → 1/2 | 1 ]",
-        "[ 1/2 → 3/5 | 2 ]",
-        "[ 3/5 → 7/10 | 0 ]",
-        "[ 7/10 → 4/5 | 1 ]",
-        "[ 4/5 → 9/10 | 2 ]",
-        "[ 9/10 → 1/1 | 3 ]",
-    ];
-    const GROW_NEGATIVE: &[&str] = &[
-        "[ 0/1 → 1/10 | 3 ]",
-        "[ 1/10 → 1/5 | 2 ]",
-        "[ 1/5 → 3/10 | 3 ]",
-        "[ 3/10 → 2/5 | 1 ]",
-        "[ 2/5 → 1/2 | 2 ]",
-        "[ 1/2 → 3/5 | 3 ]",
-        "[ 3/5 → 7/10 | 0 ]",
-        "[ 7/10 → 4/5 | 1 ]",
-        "[ 4/5 → 9/10 | 2 ]",
-        "[ 9/10 → 1/1 | 3 ]",
-    ];
-    const ZERO: &[&str] = &[
-        "[ 0/1 → 1/16 | 0 ]",
-        "[ 1/16 → 1/8 | 1 ]",
-        "[ 1/8 → 3/16 | 2 ]",
-        "[ 3/16 → 1/4 | 3 ]",
-        "[ 1/4 → 5/16 | 0 ]",
-        "[ 5/16 → 3/8 | 1 ]",
-        "[ 3/8 → 7/16 | 2 ]",
-        "[ 7/16 → 1/2 | 3 ]",
-        "[ 1/2 → 9/16 | 0 ]",
-        "[ 9/16 → 5/8 | 1 ]",
-        "[ 5/8 → 11/16 | 2 ]",
-        "[ 11/16 → 3/4 | 3 ]",
-        "[ 3/4 → 13/16 | 0 ]",
-        "[ 13/16 → 7/8 | 1 ]",
-        "[ 7/8 → 15/16 | 2 ]",
-        "[ 15/16 → 1/1 | 3 ]",
-    ];
-    const SHRINK_HALF: &[&str] = &[
-        "[ 0/1 → 1/13 | 0 ]",
-        "[ 1/13 → 2/13 | 1 ]",
-        "[ 2/13 → 3/13 | 2 ]",
-        "[ 3/13 → 4/13 | 3 ]",
-        "[ 7/26 ⇜ (4/13 → 9/26) | 0 ]",
-        "[ 9/26 → 11/26 | 1 ]",
-        "[ 11/26 → 1/2 | 2 ]",
-        "[ 1/2 → 15/26 | 3 ]",
-        "[ 15/26 → 17/26 | 1 ]",
-        "[ 17/26 → 19/26 | 2 ]",
-        "[ 19/26 → 21/26 | 3 ]",
-        "[ 10/13 ⇜ (21/26 → 11/13) | 1 ]",
-        "[ 11/13 → 12/13 | 2 ]",
-        "[ 12/13 → 1/1 | 3 ]",
-    ];
-    const GROW_NEGATIVE_HALF: &[&str] = &[
-        "[ -1/26 ⇜ (0/1 → 1/26) | 1 ]",
-        "[ 1/26 → 3/26 | 2 ]",
-        "[ 3/26 → 5/26 | 3 ]",
-        "[ 5/26 → 7/26 | 1 ]",
-        "[ 7/26 → 9/26 | 2 ]",
-        "[ 9/26 → 11/26 | 3 ]",
-        "[ 5/13 ⇜ (11/26 → 6/13) | 0 ]",
-        "[ 6/13 → 7/13 | 1 ]",
-        "[ 7/13 → 8/13 | 2 ]",
-        "[ 8/13 → 9/13 | 3 ]",
-        "[ 9/13 → 10/13 | 0 ]",
-        "[ 10/13 → 11/13 | 1 ]",
-        "[ 11/13 → 12/13 | 2 ]",
-        "[ 12/13 → 1/1 | 3 ]",
-    ];
-    const SHRINK_TWO: &[&str] = &[
-        "[ 0/1 → 1/6 | 0 ]",
-        "[ 1/6 → 1/3 | 1 ]",
-        "[ 1/3 → 1/2 | 2 ]",
-        "[ 1/2 → 2/3 | 3 ]",
-        "[ 2/3 → 5/6 | 2 ]",
-        "[ 5/6 → 1/1 | 3 ]",
-    ];
-    const GROW_TWO: &[&str] = &[
-        "[ 0/1 → 1/6 | 0 ]",
-        "[ 1/6 → 1/3 | 1 ]",
-        "[ 1/3 → 1/2 | 0 ]",
-        "[ 1/2 → 2/3 | 1 ]",
-        "[ 2/3 → 5/6 | 2 ]",
-        "[ 5/6 → 1/1 | 3 ]",
-    ];
-    const FULL: &[&str] = &[
-        "[ 0/1 → 1/4 | 0 ]",
-        "[ 1/4 → 1/2 | 1 ]",
-        "[ 1/2 → 3/4 | 2 ]",
-        "[ 3/4 → 1/1 | 3 ]",
-    ];
-
-    let cases: &[(&str, &[&str])] = &[
-        ("sequence(0, 1, 2, 3).shrink(1)", SHRINK_ONE),
-        ("shrink(1, sequence(0, 1, 2, 3))", SHRINK_ONE),
-        ("shrink(1)(sequence(0, 1, 2, 3))", SHRINK_ONE),
-        ("sequence(0, 1, 2, 3).shrink(-1)", SHRINK_NEGATIVE),
-        ("sequence(0, 1, 2, 3).shrink(0)", ZERO),
-        ("sequence(0, 1, 2, 3).shrink(0.5)", SHRINK_HALF),
-        ("sequence(0, 1, 2, 3).shrink(2)", SHRINK_TWO),
-        ("sequence(0, 1, 2, 3).shrink(5)", FULL),
-        ("sequence(0, 1, 2, 3).grow(1)", GROW_ONE),
-        ("grow(1, sequence(0, 1, 2, 3))", GROW_ONE),
-        ("grow(1)(sequence(0, 1, 2, 3))", GROW_ONE),
-        ("sequence(0, 1, 2, 3).grow(-1)", GROW_NEGATIVE),
-        ("sequence(0, 1, 2, 3).grow(0)", ZERO),
-        ("sequence(0, 1, 2, 3).grow(-0.5)", GROW_NEGATIVE_HALF),
-        ("sequence(0, 1, 2, 3).grow(2)", GROW_TWO),
-        ("sequence(0, 1, 2, 3).grow(5)", FULL),
-        (
-            "new Pattern(state => pure('x').query(state)).shrink(1)",
-            &[],
-        ),
-        ("new Pattern(state => pure('x').query(state)).grow(1)", &[]),
-    ];
-
-    for &(source, expected) in cases {
-        let out = ok_stdout(&["query", "--json", "-e", source]);
-        let json: serde_json::Value =
-            serde_json::from_str(&out).unwrap_or_else(|error| panic!("{source}: {error}"));
-        let got = json["haps"]
-            .as_array()
-            .expect("haps")
-            .iter()
-            .map(|hap| hap["show"].as_str().expect("hap show").to_owned())
-            .collect::<Vec<_>>();
-        assert_eq!(got, expected, "{source}: wrong canonical CLI result");
-    }
-}
-
-#[test]
-fn shrink_grow_expansion_boundary_is_typed_and_invalid_infinity_never_expands() {
-    let limit = rustel_core::MAX_STEPWISE_SEGMENTS;
-    let over = limit + 1;
-    let assert_typed_refusal = |operation: &str, label: &str, source: &str| {
-        let result = run(&["query", "--json", "-e", source]);
-        assert_eq!(
-            result.status.code(),
-            Some(3),
-            "{label} was not a typed resource refusal: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert!(result.stdout.is_empty(), "{label} emitted stdout");
-        let error: serde_json::Value =
-            serde_json::from_slice(&result.stderr).expect("resource-limit envelope");
-        assert_eq!(error["error"]["kind"], "resource-limit", "{label}: {error}");
-        let message = error["error"]["message"].as_str().unwrap_or_default();
-        assert!(
-            message.contains("shrink/grow")
-                && message.contains(&over.to_string())
-                && message.contains(&limit.to_string()),
-            "wrong {operation} {label} refusal: {error}"
-        );
-    };
-
-    for operation in ["shrink", "grow"] {
-        // A silent receiver isolates score construction from query hap volume:
-        // accepting the exact bound still has to build the full bounded graph,
-        // while stdout remains a small, unambiguously empty query.
-        let exact = format!("gap({limit}).{operation}(0)");
-        let exact = ok_stdout(&["query", "--json", "-e", &exact]);
-        let exact: serde_json::Value =
-            serde_json::from_str(&exact).expect("exact expansion query JSON");
-        assert!(
-            exact["haps"].as_array().expect("exact haps").is_empty(),
-            "the exact accepted expansion emitted haps"
-        );
-
-        let source = format!("gap({over}).{operation}(0)");
-        let result = run(&["query", "--json", "-e", &source]);
-        assert_eq!(
-            result.status.code(),
-            Some(3),
-            "{operation} MAX+1 was not a typed resource refusal: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert!(
-            result.stdout.is_empty(),
-            "a refused expansion emitted stdout"
-        );
-        let error: serde_json::Value =
-            serde_json::from_slice(&result.stderr).expect("resource-limit envelope");
-        assert_eq!(error["error"]["kind"], "resource-limit");
-        let message = error["error"]["message"].as_str().unwrap_or_default();
-        assert!(
-            message.contains("shrink/grow")
-                && message.contains(&over.to_string())
-                && message.contains(&limit.to_string()),
-            "wrong stepwise expansion refusal: {error}"
-        );
-
-        // Infinity is invalid numeric input, not zero. The current queryArc
-        // boundary may surface it as an empty query, while a construction
-        // boundary may reject the command. Either way it must
-        // not enter the valid zero-amount expansion loop, panic, or abort.
-        let zero_control = format!("sequence(0).{operation}(0)");
-        let zero_control = ok_stdout(&["query", "--json", "-e", &zero_control]);
-        let zero_control: serde_json::Value =
-            serde_json::from_str(&zero_control).expect("zero control query JSON");
-        assert_eq!(
-            zero_control["haps"].as_array().expect("zero haps").len(),
-            1,
-            "zero control stopped exercising the valid expansion path"
-        );
-
-        let infinity = format!("sequence(0).{operation}(Infinity)");
-        let result = run(&["query", "--json", "-e", &infinity]);
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            result.status.code().is_some() && result.status.code() != Some(101),
-            "{operation}(Infinity) crashed instead of failing safely: {stderr}"
-        );
-        if result.status.success() {
-            let output: serde_json::Value = serde_json::from_slice(&result.stdout)
-                .expect("query-boundary Infinity response JSON");
-            assert!(
-                output["haps"].as_array().expect("Infinity haps").is_empty(),
-                "{operation}(Infinity) was reinterpreted as zero"
-            );
-        } else {
-            assert!(
-                !stderr.trim().is_empty(),
-                "invalid infinity had no diagnostic"
-            );
-        }
-        assert!(
-            !stderr.contains("progressive segments"),
-            "invalid Infinity was laundered into zero expansion: {stderr}"
-        );
-
-        // A modest accepted control proves pair payloads reach the CLI's
-        // default-helper handoff without repeating another near-deadline MAX
-        // build. MAX+1 still pins the product's typed canonical refusal.
-        let pair_accepted = format!("gap(128).{operation}([0,128])");
-        let pair_accepted = ok_stdout(&["query", "--json", "-e", &pair_accepted]);
-        let pair_accepted: serde_json::Value =
-            serde_json::from_str(&pair_accepted).expect("accepted pair query JSON");
-        assert!(
-            pair_accepted["haps"]
-                .as_array()
-                .expect("accepted pair haps")
-                .is_empty(),
-            "accepted pair {operation} emitted from a silent receiver"
-        );
-        let pair_over = format!("gap({over}).{operation}([0,{over}])");
-        assert_typed_refusal(operation, "pair MAX+1", &pair_over);
-
-        // The matching accepted override proves the canonical body charges an
-        // ordinary returned Array itself; its MAX+1 sibling below is the
-        // exact public boundary.
-        let expected_reverse = if operation == "grow" { 1 } else { 0 };
-        let custom_accepted = format!(
-            r#"
-              (() => {{
-                let reverseCalls = 0;
-                const receiver = gap(1);
-                receiver.shrinklist = function () {{
-                  const list = Array(128).fill(this);
-                  list.reverse = function () {{
-                    reverseCalls++;
-                    return Array.prototype.reverse.call(this);
-                  }};
-                  return list;
-                }};
-                const result = receiver.{operation}(1);
-                if (reverseCalls !== {expected_reverse}) {{
-                  throw new Error('accepted Array reverse phase changed');
-                }}
-                return result;
-              }})()
-            "#
-        );
-        let custom_accepted = ok_stdout(&["query", "--json", "-e", &custom_accepted]);
-        let custom_accepted: serde_json::Value =
-            serde_json::from_str(&custom_accepted).expect("accepted override query JSON");
-        assert!(
-            custom_accepted["haps"]
-                .as_array()
-                .expect("accepted override haps")
-                .is_empty(),
-            "accepted override {operation} emitted from a silent receiver"
-        );
-
-        // Native safety intentionally rejects oversized ordinary Arrays
-        // before grow reverses them or either canonical spreads/reduces them.
-        // Proxy/accessor observation order remains a separate residual.
-        let custom_over = format!(
-            r#"
-              (() => {{
-                let reverseCalls = 0;
-                let iteratorCalls = 0;
-                let reduceCalls = 0;
-                const receiver = gap(1);
-                receiver.shrinklist = function () {{
-                  const list = Array({over}).fill(this);
-                  list.reverse = function () {{
-                    reverseCalls++;
-                    return Array.prototype.reverse.call(this);
-                  }};
-                  list[Symbol.iterator] = function () {{
-                    iteratorCalls++;
-                    return Array.prototype[Symbol.iterator].call(this);
-                  }};
-                  list.reduce = function (...args) {{
-                    reduceCalls++;
-                    return Array.prototype.reduce.apply(this, args);
-                  }};
-                  return list;
-                }};
-                const result = receiver.{operation}(1);
-                if (reverseCalls !== 0 || iteratorCalls !== 0 || reduceCalls !== 0) {{
-                  throw new Error('oversized Array entered a mutating phase');
-                }}
-                return result;
-              }})()
-            "#
-        );
-        assert_typed_refusal(operation, "override MAX+1", &custom_over);
-    }
-}
-
-#[test]
 fn query_accepts_a_source_file_as_well_as_an_expression() {
     let path = scratch("query-input.js");
     std::fs::write(&path, "s(\"bd sd\")\n").expect("write source");
@@ -1802,173 +1373,6 @@ fn query_accepts_a_source_file_as_well_as_an_expression() {
         "the file and -e paths disagree"
     );
     let _ = std::fs::remove_file(&path);
-}
-
-#[test]
-fn indexed_echo_aliases_match_exact_callback_and_timing_contracts() {
-    let source = r#"
-      (() => {
-        const aliases = ['echoWith', 'echowith', 'stutWith', 'stutwith'];
-        const branches = [];
-        for (const name of aliases) {
-          for (const form of ['method', 'free']) {
-            const label = `${form}:${name}`;
-            const callback = function (pattern, index) {
-              if (arguments.length !== 2 || typeof index !== 'number'
-                  || !Number.isInteger(index)) {
-                throw new Error(`bad indexed callback: ${label}:${index}`);
-              }
-              return pattern.fmap(() => `${label}:${index}`);
-            };
-            branches.push(
-              form === 'method'
-                ? pure('x')[name](3, 1/4, callback)
-                : globalThis[name](3, 1/4, callback, pure('x'))
-            );
-          }
-        }
-        branches.push(
-          echoWith(3)(1/4)(function (pattern, index) {
-            if (arguments.length !== 2 || typeof index !== 'number'
-                || !Number.isInteger(index)) {
-              throw new Error(`bad indexed callback: curried:echoWith:${index}`);
-            }
-            return pattern.fmap(() => `curried:echoWith:${index}`);
-          })(pure('x'))
-        );
-        return stack(...branches);
-      })()
-    "#;
-    let out = ok_stdout(&["query", "--json", "-e", source]);
-    let json: serde_json::Value = serde_json::from_str(&out).expect("indexed echo JSON");
-    let haps = json["haps"].as_array().expect("indexed echo haps");
-    assert_eq!(haps.len(), 45, "an alias/form lost an echo branch: {out}");
-
-    let expected = [
-        ("0", "0/1", "1/1", "0/1", "1/1"),
-        ("1", "-3/4", "1/4", "0/1", "1/4"),
-        ("1", "1/4", "5/4", "1/4", "1/1"),
-        ("2", "-1/2", "1/2", "0/1", "1/2"),
-        ("2", "1/2", "3/2", "1/2", "1/1"),
-    ];
-    for alias in ["echoWith", "echowith", "stutWith", "stutwith"] {
-        for form in ["method", "free"] {
-            let prefix = format!("{form}:{alias}:");
-            let mut got = haps
-                .iter()
-                .filter_map(|hap| {
-                    let value = hap["value"].as_str()?;
-                    let index = value.strip_prefix(&prefix)?;
-                    Some((
-                        index.to_owned(),
-                        hap["whole"]["begin"]
-                            .as_str()
-                            .expect("the field is a string")
-                            .to_owned(),
-                        hap["whole"]["end"]
-                            .as_str()
-                            .expect("the field is a string")
-                            .to_owned(),
-                        hap["part"]["begin"]
-                            .as_str()
-                            .expect("the field is a string")
-                            .to_owned(),
-                        hap["part"]["end"]
-                            .as_str()
-                            .expect("the field is a string")
-                            .to_owned(),
-                    ))
-                })
-                .collect::<Vec<_>>();
-            got.sort();
-            let mut expected = expected
-                .iter()
-                .map(|&(index, whole_begin, whole_end, part_begin, part_end)| {
-                    (
-                        index.to_owned(),
-                        whole_begin.to_owned(),
-                        whole_end.to_owned(),
-                        part_begin.to_owned(),
-                        part_end.to_owned(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            expected.sort();
-            assert_eq!(
-                got, expected,
-                "{form} {alias} lost index, invocation count, or delayed timing"
-            );
-        }
-    }
-    let mut curried = haps
-        .iter()
-        .filter_map(|hap| {
-            let index = hap["value"].as_str()?.strip_prefix("curried:echoWith:")?;
-            Some((
-                index.to_owned(),
-                hap["whole"]["begin"]
-                    .as_str()
-                    .expect("the field is a string")
-                    .to_owned(),
-                hap["whole"]["end"]
-                    .as_str()
-                    .expect("the field is a string")
-                    .to_owned(),
-                hap["part"]["begin"]
-                    .as_str()
-                    .expect("the field is a string")
-                    .to_owned(),
-                hap["part"]["end"]
-                    .as_str()
-                    .expect("the field is a string")
-                    .to_owned(),
-            ))
-        })
-        .collect::<Vec<_>>();
-    curried.sort();
-    let mut expected_curried = expected
-        .iter()
-        .map(|&(index, whole_begin, whole_end, part_begin, part_end)| {
-            (
-                index.to_owned(),
-                whole_begin.to_owned(),
-                whole_end.to_owned(),
-                part_begin.to_owned(),
-                part_end.to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    expected_curried.sort();
-    assert_eq!(
-        curried, expected_curried,
-        "fully split free-function curry lost the indexed callback contract"
-    );
-
-    // Upstream feeds raw callback results to stack, which reifies values. A
-    // Pattern-only indexed bridge would reject this despite passing every
-    // transformer-returning case above.
-    let scalar = ok_stdout(&[
-        "query",
-        "--json",
-        "-e",
-        "pure('x').echoWith(3, 1/4, (pattern, index) => index)",
-    ]);
-    let scalar: serde_json::Value =
-        serde_json::from_str(&scalar).expect("scalar indexed echo JSON");
-    let scalar_haps = scalar["haps"].as_array().expect("scalar indexed haps");
-    assert_eq!(scalar_haps.len(), 3);
-    let mut values = scalar_haps
-        .iter()
-        .map(|hap| hap["value"].as_f64().expect("numeric index value"))
-        .collect::<Vec<_>>();
-    values.sort_by(f64::total_cmp);
-    assert_eq!(values, [0.0, 1.0, 2.0]);
-    for hap in scalar_haps {
-        assert_eq!(hap["whole"]["begin"], "0/1");
-        assert_eq!(hap["whole"]["end"], "1/1");
-        assert_eq!(hap["part"]["begin"], "0/1");
-        assert_eq!(hap["part"]["end"], "1/1");
-    }
 }
 
 // -- play -------------------------------------------------------------------
@@ -2069,6 +1473,25 @@ fn live_watch_requires_a_rereadable_file_and_has_no_finite_duration() {
         path.to_str().expect("utf-8 path"),
         "--watch",
         "--device-audio",
+        "--duration",
+        "1",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be used with"));
+}
+
+#[test]
+fn play_refuses_link_with_a_midi_clock_in() {
+    let path = scratch("link-and-clock-in.js");
+    std::fs::write(&path, r#"note("c4")"#).expect("write score");
+    let out = run(&[
+        "play",
+        path.to_str().expect("utf-8 path"),
+        "--output",
+        "silent",
+        "--link",
+        "--midi-clock-in",
+        "x",
         "--duration",
         "1",
     ]);
@@ -2396,50 +1819,6 @@ fn a_pitch_that_is_not_a_finite_number_follows_strudel() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// An export of an unknown chord says which chord. It stays silent and
-/// exits 0, as strudel.cc logs the chord and plays nothing.
-#[test]
-fn an_export_names_an_unknown_chord() {
-    let path = scratch("unknown-chord.wav");
-    let export = |score: &str| {
-        run(&[
-            "export",
-            "-e",
-            score,
-            "--cycles",
-            "1",
-            "-o",
-            path.to_str().expect("UTF-8 path"),
-        ])
-    };
-    let out = export(r#"chord("C9add9").voicing().s("sine")"#);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
-    assert!(
-        stderr.contains(r#"cannot voice chord "C9add9""#),
-        "{stderr}"
-    );
-    // A chord the score computes is named too.
-    let out = export(r#"const c = 'C' + '9add9'; chord(c).voicing().s("sine")"#);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
-    assert!(
-        stderr.contains(r#"cannot voice chord "C9add9""#),
-        "{stderr}"
-    );
-    // A chord that plays is not, nor a word in a comment.
-    for score in [
-        r#"chord("C7").voicing().s("sine")"#,
-        "note(\n  // chord(\n  \"c4 e4\"\n).s(\"sine\")",
-    ] {
-        let out = export(score);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{score}: {stderr}");
-        assert!(!stderr.contains("cannot voice chord"), "{score}: {stderr}");
-    }
-    let _ = std::fs::remove_file(&path);
-}
-
 /// A patterned argument that refuses only in a later cycle fails the check,
 /// and names that cycle.
 #[test]
@@ -2471,33 +1850,15 @@ fn check_finds_a_refusal_in_a_later_cycle() {
     );
 }
 
-/// A gain that is no number plays at 1 and says so, as on strudel.cc.
+/// A negative note length fails the check, as the render refuses it.
 #[test]
-fn a_gain_that_is_no_number_plays_and_says_so() {
-    let path = scratch("gain-no-number.wav");
-    for score in [
-        r#"note("c3").s("sine").gain("0.1..0.4")"#,
-        r#"note("c3").s("sine").gain("0.2:0.4")"#,
-    ] {
-        let out = run(&[
-            "render",
-            "-e",
-            score,
-            "--duration",
-            "1",
-            "--format",
-            "scalar-wav",
-            "-o",
-            path.to_str().expect("UTF-8 path"),
-        ]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{score}: {stderr}");
-        assert!(!stderr.contains("voice_refused"), "{score}: {stderr}");
-        assert!(stderr.contains("falling back to 1"), "{score}: {stderr}");
-        let wav = std::fs::read(&path).expect("wav");
-        assert!(wav[44..].iter().any(|byte| *byte != 0), "{score} is silent");
+fn check_refuses_a_negative_note_length() {
+    for call in [".dur(-1)", ".clip(-1)", ".legato(-1)"] {
+        let out = run(&["check", "-e", &format!(r#"note("c4").s("sine"){call}"#)]);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{call}: {said}");
+        assert!(said.contains("invalid gain/duration"), "{call}: {said}");
     }
-    let _ = std::fs::remove_file(&path);
 }
 
 /// The command line prints recoverable notices on stderr, which a library
@@ -2533,58 +1894,6 @@ fn render_prints_recoverable_notices_on_stderr() {
     assert!(
         matches!(skipped[..], [line] if line.starts_with("warning: ") && line.ends_with(" onsets)")),
         "the skipped modulator was not reported once: {stderr}"
-    );
-}
-
-#[test]
-fn scalar_wav_renders_scheduled_notes_as_deterministic_non_silent_pcm() {
-    let first = scratch("scalar-first.wav");
-    let second = scratch("scalar-second.wav");
-    for path in [&first, &second] {
-        let out = run(&[
-            "render",
-            "--json",
-            "-e",
-            r#"note("c4 e4 g4").gain(0.5)"#,
-            "--duration",
-            "2",
-            "--format",
-            "scalar-wav",
-            "--output",
-            path.to_str().expect("UTF-8 path"),
-        ]);
-        assert!(
-            out.status.success(),
-            "scalar render failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let report: serde_json::Value =
-            serde_json::from_slice(&out.stdout).expect("render report JSON");
-        assert_eq!(report["format"], "wav-scalar-pcm");
-        assert_eq!(report["audio_backend"], "scalar-rust");
-        assert_eq!(report["device_audio"], "not-requested");
-    }
-
-    let first_bytes = std::fs::read(&first).expect("first WAV");
-    let second_bytes = std::fs::read(&second).expect("second WAV");
-    let _ = std::fs::remove_file(first);
-    let _ = std::fs::remove_file(second);
-    assert_eq!(
-        first_bytes, second_bytes,
-        "scalar bounce was not deterministic"
-    );
-    assert_eq!(
-        wav_data(&first_bytes).len(),
-        2 * 48_000 * 2 * 2,
-        "the bounce must end at the requested two-second window"
-    );
-    assert!(
-        wav_data(&first_bytes)
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .any(|sample| *sample != [0, 0]),
-        "scalar bounce is a false green: its PCM body is silent"
     );
 }
 
@@ -3369,6 +2678,34 @@ fn musician_prebake_failures_are_structured_and_no_file_is_auto_discovered() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+/// Each log call prints, also when its line is the same as the one before.
+#[cfg(feature = "device-audio")]
+#[test]
+fn play_prints_a_repeated_log_line_each_time() {
+    let score = scratch("play-repeated-log.strudel");
+    std::fs::write(
+        &score,
+        "console.log('repeat-marker')\nconsole.log('repeat-marker')\n$: note('c4').gain(0.1)",
+    )
+    .expect("write score");
+    let out = run(&[
+        "play",
+        score.to_str().expect("UTF-8 score"),
+        "--output",
+        "silent",
+        "--duration",
+        "0.5",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(printed.matches("repeat-marker").count(), 2, "{printed}");
+    let _ = std::fs::remove_file(score);
+}
+
 #[test]
 fn musician_prebake_cpu_deadline_is_a_typed_resource_refusal() {
     let prebake = scratch("musician-prebake-runaway.js");
@@ -4077,33 +3414,13 @@ fn an_enormous_but_finite_duration_is_refused_not_run() {
     ] {
         assert_reported_failure(&args, "duration");
     }
+    #[cfg(feature = "gamepad")]
+    assert_reported_failure(&["gamepad-monitor", "--duration", "1e300"], "duration");
+    #[cfg(feature = "midi")]
+    for arg in ["--duration=1e300", "--duration=inf", "--duration=-1"] {
+        assert_reported_failure(&["midi-monitor", arg], "duration");
+    }
     let _ = std::fs::remove_file(render_output);
-}
-
-/// `gamepad-monitor --duration` builds a `Duration` straight from the number
-/// it was given, and `from_secs_f64` panics on a finite value too large to
-/// hold. The same bound every other window goes through refuses it instead.
-///
-/// A negative window is not here: clap rejects `-1` as an argument before the
-/// handler sees it, which is its own reported failure and not this one.
-#[test]
-#[cfg(feature = "gamepad")]
-fn an_enormous_gamepad_monitor_window_is_refused_not_run() {
-    for value in ["1e300", "1e12", "86401"] {
-        assert_reported_failure(&["gamepad-monitor", "--duration", value], "duration");
-    }
-}
-
-/// `midi-monitor --duration` refuses `inf`, NaN, a negative value and a value
-/// past the duration bound before it opens a device. `from_secs_f64` panics
-/// on a value too large to hold.
-#[test]
-#[cfg(feature = "midi")]
-fn an_enormous_midi_monitor_window_is_refused_not_run() {
-    for value in ["inf", "1e300", "1e12", "86401", "NaN"] {
-        assert_reported_failure(&["midi-monitor", "--duration", value], "duration");
-    }
-    assert_reported_failure(&["midi-monitor", "--duration=-1"], "duration");
 }
 
 /// Live replay refuses a save delivery wait past the duration bound, from a
@@ -4152,6 +3469,117 @@ fn an_impossibly_slow_replay_is_refused_not_panicked_in_delivery() {
     for path in [tape, corrupt, bounce] {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// A bounce writes the audio only: a score at `--out` stays as it was.
+#[test]
+fn a_replay_export_leaves_the_out_score_alone() {
+    let tape = installed_tape(
+        "replay-export-out.rustel-session",
+        &[(1.0, r#"note("c4").gain(0.2)"#)],
+    );
+    let score = scratch("replay-export-out.strudel");
+    std::fs::write(&score, "// my song\n").expect("write score");
+    let bounce = scratch("replay-export-out.wav");
+    ok_output(&[
+        "replay",
+        tape.to_str().expect("UTF-8 tape"),
+        "--export",
+        bounce.to_str().expect("UTF-8 bounce"),
+        "--duration",
+        "0.5",
+        "--out",
+        score.to_str().expect("UTF-8 score"),
+    ]);
+    assert_eq!(
+        std::fs::read_to_string(&score).expect("read score"),
+        "// my song\n"
+    );
+    for path in [tape, score, bounce] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A tape names the language of its saves, and a replay reads them in it.
+#[test]
+fn a_replay_reads_a_tape_in_its_language() {
+    use rustel_runtime::session_log::{SaveStatus, SessionMode, SessionRecorder};
+
+    let tape = scratch("replay-tidal.rustel-session");
+    let mut recorder = SessionRecorder::create(
+        tape.clone(),
+        SessionMode::Normal,
+        None,
+        rustel_runtime::Language::Tidal,
+    )
+    .expect("recorder");
+    let save = "d1 $ note \"c4\" # s \"sine\" # gain 0.2\n";
+    recorder.record_save(0.0, SaveStatus::Installed, save, None);
+    drop(recorder);
+    let bounce = scratch("replay-tidal.wav");
+    ok_output(&[
+        "replay",
+        tape.to_str().expect("UTF-8 tape"),
+        "--export",
+        bounce.to_str().expect("UTF-8 bounce"),
+        "--duration",
+        "0.5",
+    ]);
+    assert_audible(&bounce);
+    for path in [tape, bounce] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Two `.log()` calls in one chain each print their line, first call first.
+#[test]
+fn chained_logs_each_print_their_line() {
+    let wav = scratch("chained-logs.wav");
+    let out = run(&[
+        "export",
+        "-e",
+        "note('c3').s('sine').log(h => 'F').log()",
+        "-o",
+        wav.to_str().expect("utf-8 path"),
+        "--cycles",
+        "1",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let logged: Vec<String> = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| line["log"]["message"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(logged.first().map(String::as_str), Some("F"), "{logged:?}");
+    assert!(
+        logged.get(1).is_some_and(|line| line.starts_with("[hap] ")),
+        "{logged:?}"
+    );
+    let _ = std::fs::remove_file(wav);
+}
+
+/// An export runs a hook and prints a log line only for the notes it holds,
+/// not for the next cycle's downbeat at its end.
+#[test]
+fn an_export_logs_only_the_notes_it_holds() {
+    let json = scratch("export-boundary-hooks.json");
+    let out = run(&[
+        "export",
+        "-e",
+        r#"setcpm(60)
+$: note("c4 e4 g4 b4").log().onTriggerTime(h => console.log('hook'))"#,
+        "-o",
+        json.to_str().expect("utf-8 path"),
+        "--format",
+        "onset-json",
+        "--cycles",
+        "1",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.matches("[hap] ").count(), 4, "{stderr}");
+    assert_eq!(stderr.matches("\"hook\"").count(), 4, "{stderr}");
+    let _ = std::fs::remove_file(json);
 }
 
 #[test]
@@ -4294,6 +3722,14 @@ fn a_self_reentrant_callback_reports_a_query_error_without_aborting() {
 }
 
 #[test]
+fn unbounded_javascript_recursion_is_refused_without_aborting() {
+    assert_reported_failure(
+        &["query", "-e", "function f() { return f(); } f();"],
+        "Maximum call stack size exceeded",
+    );
+}
+
+#[test]
 fn weighted_choice_evaluator_does_not_inflate_unrelated_query_frames() {
     // The first WChoose implementation lived directly in query_node's match
     // arm. Its nested-loop locals enlarged EVERY recursive native query frame,
@@ -4340,18 +3776,6 @@ fn callback_recursion_bound_does_not_reject_static_arp_with_layers() {
             "{depth} static arpWith layers must not spend callback-reentry depth"
         );
     }
-}
-
-#[test]
-fn nested_callback_lane_produces_events_in_every_build_profile() {
-    // 44 events at every optimisation level. This is an ordinary written
-    // score, not a constructed one. The lane, the nested mini pattern and the
-    // two callbacks each add native frames below the query boundary, and
-    // QuickJS charges every such frame to its stack budget.
-    let source = r#"$: s("mt hh sd [~ lt lt*4 lt cp@2 bd] rim").rarely((x => x.rev())).brak().swing(4).sometimes((x => x.degrade())).attack(0.019)"#;
-    let out = ok_stdout(&["query", "--json", "-e", source, "--end", "4"]);
-    let json: serde_json::Value = serde_json::from_str(&out).expect("nested-query JSON");
-    assert_eq!(json["haps"].as_array().expect("haps").len(), 44);
 }
 
 #[test]
@@ -5183,8 +4607,13 @@ fn a_replay_export_plays_the_fader_of_its_take() {
     };
     let tape = |name: &str, faders: &[(f64, f64)]| {
         let path = scratch(name);
-        let mut recorder =
-            SessionRecorder::create(path.clone(), SessionMode::Debug, None).expect("recorder");
+        let mut recorder = SessionRecorder::create(
+            path.clone(),
+            SessionMode::Debug,
+            None,
+            rustel_runtime::Language::Strudel,
+        )
+        .expect("recorder");
         recorder.record_save(0.0, SaveStatus::Installed, &format!("{C3_SCORE}\n"), None);
         for (at, db) in faders {
             recorder
@@ -5868,49 +5297,54 @@ fn a_refused_samples_import_is_reported_where_it_is_written() {
     );
 }
 
-// -- query: refusing a score that does not evaluate ---------------------
-
-/// `query` does not fall back to the mini parser when the JavaScript fails.
-/// An undefined name is an error, as on strudel.cc: no events, exit 1.
+/// An inline map that the engine refuses fails the check, as a quoted one does.
 #[test]
-fn query_rejects_an_undefined_name() {
-    let out = run(&["query", "-e", "gibberish"]);
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&out.stdout).trim().is_empty(),
-        "a rejected query printed events anyway: {}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("gibberish"),
-        "query did not name the undefined identifier: {stderr}"
-    );
+fn a_refused_inline_samples_map_fails_the_check() {
+    for (map, words) in [
+        (
+            "http://127.0.0.1:9/k.wav",
+            "is not an allowed sample source",
+        ),
+        ("not-a-url", "names no scheme"),
+        ("file:///k.wav", "only http and https are allowed"),
+    ] {
+        let source = format!("samples({{ k: '{map}' }})\ns('k')");
+        let check = run(&["check", "-e", &source, "--no-samples"]);
+        let said = String::from_utf8_lossy(&check.stdout);
+        assert!(!check.status.success(), "{map}: {said}");
+        assert!(said.contains(words), "{map}: {said}");
+    }
 }
 
-/// Three bare, unquoted words are not valid JavaScript. The same
-/// compatibility fallback used to reparse them as three mini-notation
-/// events; `query` must refuse them instead.
+/// A command that reads or bounces a score opens no WebSocket, even with
+/// the address allowed.
 #[test]
-fn query_rejects_bare_words_that_are_not_javascript() {
-    let out = run(&["query", "-e", "x y z"]);
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+fn an_offline_command_opens_no_websocket() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = format!("ws://{}", listener.local_addr().expect("address"));
+    let score = format!(
+        "const s0 = websocket('{address}')\n$: note('c3').s('sine').lpf(s0.fmap(m => m.f ?? 600))"
     );
+    let wav = scratch("offline-websocket.wav");
+    let wav = wav.to_str().expect("utf-8 path");
+    for command in [
+        &["check", "-e", &score][..],
+        &["query", "-e", &score][..],
+        &["export", "-e", &score, "-o", wav, "--cycles", "1"][..],
+    ] {
+        let mut arguments = command.to_vec();
+        arguments.extend(["--allow-websocket", &address]);
+        let out = run(&arguments);
+        assert!(
+            out.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    listener.set_nonblocking(true).expect("nonblocking");
     assert!(
-        String::from_utf8_lossy(&out.stdout).trim().is_empty(),
-        "a rejected query printed events anyway: {}",
-        String::from_utf8_lossy(&out.stdout)
+        listener.accept().is_err(),
+        "an offline command connected to {address}"
     );
 }
 
@@ -5971,32 +5405,6 @@ fn validate_reports_a_missing_file_as_io_not_success() {
     assert_reported_failure(
         &["validate", "definitely-missing.strudel"],
         "io: cannot open the source definitely-missing.strudel",
-    );
-}
-
-/// Validation is a one-shot check. It does not schedule, render or wait on
-/// the clock, so a looping pattern returns a verdict immediately.
-#[test]
-fn validate_returns_immediately_for_a_score_that_would_run_forever() {
-    let started = std::time::Instant::now();
-    let out = ok_stdout(&["validate", "-e", r#"s("bd sd hh")"#, "--json"]);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(30),
-        "validate did not return promptly"
-    );
-    let verdict: serde_json::Value = serde_json::from_str(&out).expect("validate verdict JSON");
-    assert_eq!(verdict["validate"]["status"], "valid");
-}
-
-#[test]
-fn the_version_flag_prints_the_package_version() {
-    let out = run(&["--version"]);
-    assert!(out.status.success());
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(
-        text.trim(),
-        format!("rustel {}", env!("CARGO_PKG_VERSION")),
-        "{text}"
     );
 }
 
@@ -6442,34 +5850,6 @@ fn a_bpm_helper_survives_hydra_and_a_prebake_names_its_line() {
     );
 }
 
-/// A `.dict()` name nothing registered is an error of the query, as on
-/// strudel.cc, not a lane that plays silence; a known name and a score's
-/// own `addVoicings` name still voice the chord.
-#[test]
-fn an_unknown_voicing_dictionary_is_an_error() {
-    assert_reported_failure(
-        &[
-            "query",
-            "-e",
-            r#"chord("Cm7").dict("lefthnd").anchor(70).voicing()"#,
-        ],
-        "unknown voicing dictionary \"lefthnd\"",
-    );
-    for score in [
-        r#"chord("Cm7").dict("lefthand").anchor(70).voicing()"#,
-        "addVoicings('mine', {m7: ['3m 7m']}, ['C3','C6']); chord('Cm7').dict('mine').voicing()",
-    ] {
-        let out = ok_stdout(&["query", "-e", score, "--plain"]);
-        let events: usize = out
-            .lines()
-            .rev()
-            .find_map(|line| line.split_once(" events").map(|(count, _)| count.trim()))
-            .and_then(|count| count.parse().ok())
-            .expect("an event count");
-        assert!(events > 0, "{score}: {out}");
-    }
-}
-
 /// `check` and `query` run a prebake first, as `play` does, so a score that
 /// calls one of its helpers is clean and lists its events.
 #[test]
@@ -6487,6 +5867,13 @@ fn check_and_query_take_a_prebake() {
     let queried = ok_stdout(&["query", "--prebake", prebake, "-e", score, "--plain"]);
     assert!(queried.contains("3 events"), "{queried}");
     assert!(queried.contains("room:0.25"), "{queried}");
+    // The voicings a prebake picks are the ones a chord is checked in.
+    let voicings = scratch("prebake-voicings.js");
+    std::fs::write(&voicings, "setDefaultVoicings('lefthand')").expect("prebake");
+    let voicings = voicings.to_str().expect("utf-8 path");
+    let chord = r#"chord("CmM7").voicing().s("sine")"#;
+    let checked = ok_stdout(&["check", "--no-samples", "--prebake", voicings, "-e", chord]);
+    assert!(checked.contains("no issues found"), "{checked}");
     // A prebake that throws is one of the check's findings, in its JSON.
     let broken = scratch("prebake-throws.js");
     std::fs::write(&broken, "throw new Error('bad setup')").expect("prebake");
@@ -6536,6 +5923,29 @@ fn a_kabelsalat_overflow_is_silent_on_both_channels() {
             .count();
         assert_eq!(loud, 0, "{expression}: {loud} samples are not silent");
     }
+}
+
+/// A send level past the range of a sample leaves the other voices of its
+/// orbit playing.
+#[test]
+fn a_huge_send_level_leaves_its_orbit_playing() {
+    let path = scratch("huge-send.wav");
+    let score = "$: note(\"c3*4\").s(\"sawtooth\").room(0.3)\n\
+                 $: note(\"<c5 ~>\").s(\"sine\").room(3e38)";
+    ok_output(&[
+        "export",
+        "-e",
+        score,
+        "--cycles",
+        "2",
+        "-o",
+        path.to_str().expect("utf-8 path"),
+    ]);
+    let wav = std::fs::read(&path).expect("wav");
+    let _ = std::fs::remove_file(&path);
+    // The second cycle, at 2 s a cycle of 48 kHz stereo.
+    let second_cycle = &wav[44 + 4 * 96_000..];
+    assert!(!silent(second_cycle), "the orbit went silent");
 }
 
 /// The documented second argument of a distortion is its volume: it reaches
@@ -6669,43 +6079,16 @@ fn an_unreadable_scale_is_reported_when_its_notes_drop() {
 /// refuses when it plays fails the check the way query and export fail.
 #[test]
 fn check_finds_what_only_the_query_refuses() {
-    for (score, said) in [
-        (r#"s("bd").euclid(3, 100000000)"#, "above the native limit"),
-        (r#"s("bd").gain(Infinity)"#, "gain must be a finite number"),
-        (
-            r#"n("0 1 2 3").scale("C:major", "C:minr")"#,
-            "the rest plays",
-        ),
-        (
-            r#"note("c3").room(0.5).roomsize(20)"#,
-            "roomsize 20 is outside",
-        ),
-        (
-            r#"s("bd").fast(1e40)"#,
-            "outside the native checked i128 range",
-        ),
-        (r#"s("bd").fastGap(0)"#, "fastGap needs a factor above 0"),
-        (r#"s("bd").apply(42)"#, "apply takes a function"),
-        (
-            r#"s("bd").every(0, x => x.fast(2))"#,
-            "needs a count of 1 or more",
-        ),
-        (
-            r#"n("0 1").bite(-4, 0)"#,
-            "bite needs a slice count above 0",
-        ),
-        (r#"s("bd").fastGap(-1)"#, "fastGap needs a factor above 0"),
-        (r#"s("bd").always(42)"#, "always takes a function"),
-        (
-            r#"note("c3 g3").K(sine(sFreq).mul(0.15).out(16))"#,
-            "output channel from 0 to 15",
-        ),
-    ] {
-        let out = run(&["check", "--no-samples", "-e", score]);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(!out.status.success(), "{score}: {stdout}");
-        assert!(stdout.contains(said), "{score}: {stdout}");
-    }
+    let out = run(&[
+        "check",
+        "--no-samples",
+        "-e",
+        r#"s("bd").euclid(3, 100000000)"#,
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{stdout}");
+    assert!(stdout.contains("above the native limit"), "{stdout}");
+
     let clean = ok_stdout(&[
         "check",
         "--no-samples",

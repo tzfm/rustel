@@ -174,6 +174,11 @@ fn js_callback_under_register_general_path() {
     // Patterned leading argument -> general path -> appLeft fold -> innerJoin.
     let p = entry.call(&[fastcat(vec![atom("1"), atom("2")])], seq());
     assert!(!p.is_pure());
+    assert!(p.as_pure_pattern().is_none());
+    assert!(
+        p.purity().opaque,
+        "an opaque closure's reachable set is incomplete, so gc_mark must mark conservatively"
+    );
 
     rt.set_active(&b, p).unwrap();
     let haps = rt

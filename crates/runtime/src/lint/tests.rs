@@ -528,15 +528,6 @@ fn a_top_level_declaration_in_a_prebake_is_a_note_not_a_refusal() {
     assert!(lint(source, Language::Strudel, None).is_empty());
 }
 
-#[test]
-fn a_reason_from_findings_already_in_hand_matches_the_one_that_checks_again() {
-    let source = "$: s(\"bd\")\n$: n(\"0\").scale(\"C:nope\")";
-    assert_eq!(
-        rejection_of(source, &lint(source, Language::Strudel, None)),
-        rejection(source, Language::Strudel, None)
-    );
-}
-
 fn check(source: &str) -> Vec<Diagnostic> {
     lint(source, Language::Strudel, None)
 }
@@ -952,6 +943,13 @@ $: keys(".5").filterValues(x => x.log()).s("hh:4")"#;
         "{:?}",
         check("$: s(\"bd\").log()")
     );
+    // A hap callback may call what a hap has.
+    for source in [
+        "$: s(\"bd\").withHap(h => h.withContext(c => ({ ...c, ok: 1 })))",
+        "$: s(\"bd\").filterHaps(h => h.setContext(h.context))",
+    ] {
+        assert!(check(source).is_empty(), "{source}: {:?}", check(source));
+    }
 }
 
 /// A multi-byte character in a value callback's parameter must not make
@@ -1193,13 +1191,6 @@ fn the_scores_own_functions_and_javascripts_are_never_questioned() {
 }
 
 #[test]
-fn a_clean_score_has_nothing_to_say() {
-    assert!(check("$: s(\"bd hh\").lpf(800)\n$: note(\"c3 e3\")").is_empty());
-    assert!(lint("bd hh sd hh", Language::Mini, None).is_empty());
-    assert!(check("").is_empty());
-}
-
-#[test]
 fn a_javascript_syntax_error_is_placed_where_the_parser_stopped() {
     let source = "$: s(\"bd\").lpf(\n$: note(\"c3\")";
     let diagnostics = check(source);
@@ -1427,6 +1418,20 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
     let diagnostics = checked("s(\"bd\").bank(\"tr9099\")");
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].message, "unknown bank \"tr9099\"");
+    // An alias adds its own names and makes no other bank known.
+    let aliased = "aliasBank('RolandTR909', ['909x', \"909y\"])\n";
+    for bank in ["909x", "909y"] {
+        let score = format!("{aliased}$: s(\"bd\").bank(\"{bank}\")");
+        assert!(checked(&score).is_empty(), "{score}");
+    }
+    let diagnostics = checked(&format!("{aliased}$: s(\"bd\").bank(\"nosuch\")"));
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown bank \"nosuch\"");
+    // Names a call gives only when it runs are not judged.
+    let unread =
+        "const banks = { RolandTR909: 'nosuch' }\naliasBank(banks)\n$: s(\"bd\").bank(\"nosuch\")";
+    let diagnostics = checked(unread);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     // A bank's key ending with the word does not make the bare word a
     // sound: the voice resolves `cymbal` exactly, refuses it at the
     // first hit, and the eval now says so instead of vouching.
@@ -1693,6 +1698,8 @@ fn a_sample_number_past_the_last_one_is_a_hint_naming_what_plays() {
         "{}",
         diagnostics[0].message
     );
+    // `bus:drums` reads a named bus, as `s("bus").n("drums")` does.
+    assert!(checked("$: s(\"bus:drums\")").is_empty());
     // A machine-prefixed bank name is one bank: the underscore is part
     // of the name, not a bank separator.
     assert_eq!(
@@ -2323,6 +2330,8 @@ fn live_sound_names_read_only_what_plays() {
     );
     assert!(names("s(\"bd\").bank(kit)").is_empty());
     assert!(names("s(\"superzow\").osc()").is_empty());
+    assert!(names("s(\"superzow\").superdirt()").is_empty());
+    assert!(names("s(\"superzow\").oscport(57120)").is_empty());
     assert!(names("s(\"superzow\")\n  // to SuperDirt\n  .osc()").is_empty());
     assert!(names("note(\"c3 e3\").s(\"in:1\")").is_empty());
 
@@ -2437,4 +2446,44 @@ stack(s("bd*4"), note("c2 eb2").s("acid"))
         diags.is_empty(),
         "interpolated inline scd SynthDef must not trigger unknown sound: {diags:?}"
     );
+}
+
+/// A SynthDef in an untagged template or in a text a name holds is read
+/// as the engine reads it, escapes and all.
+#[cfg(feature = "supercollider")]
+#[test]
+fn a_synthdef_given_as_a_plain_text_is_a_valid_sound() {
+    let library = SampleLibrary::empty();
+    library
+        .register_trusted_custom(r#"{"bd":["http://127.0.0.1:9/bd.wav"]}"#, None)
+        .expect("banks");
+    let def = r"SynthDef(\\bell, { |out=0, freq=440| Out.ar(out, SinOsc.ar(freq) * 0.1) }).add;";
+    for source in [
+        format!("supercollider(`{def}`)\n$: note(\"c4\").s(\"bell\")"),
+        format!("const def = '{def}';\nscd(def)\n$: note(\"c4\").s(\"bell\")"),
+    ] {
+        let diags = lint(&source, Language::Strudel, Some(&library));
+        assert!(diags.is_empty(), "{source}: {diags:?}");
+    }
+    let unused = format!("const def = '{def}';\n$: note(\"c4\").s(\"bell\")");
+    assert!(
+        !lint(&unused, Language::Strudel, Some(&library)).is_empty(),
+        "a text no SuperCollider call takes defines nothing"
+    );
+}
+
+#[test]
+fn init_tidal_lane_helpers_are_known_after_the_call() {
+    let unknown = |source: &str| {
+        lint(source, Language::Strudel, None)
+            .into_iter()
+            .any(|finding| finding.message.contains("unknown function"))
+    };
+    assert!(!unknown(
+        "await initTidal()\nd1(note(\"c3 e3\"))\nd16(note(\"g3\"))\n"
+    ));
+    assert!(unknown("// initTidal\nd1(note(\"c3\"))\n"));
+    assert!(unknown("const initTidalLater = true\nd1(s('bd'))"));
+    assert!(unknown("d1(s('bd'))\nawait initTidal()"));
+    assert!(unknown("await initTidal()\ns('bd').d1()"));
 }

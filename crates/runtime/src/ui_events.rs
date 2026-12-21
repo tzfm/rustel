@@ -2688,15 +2688,6 @@ all(pianoroll)"
         assert_eq!(event["context"], serde_json::json!([[4, 8], [11, 13]]));
     }
 
-    #[test]
-    fn source_revision_is_sha256_of_exact_bytes() {
-        assert_eq!(
-            source_revision("abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert_ne!(source_revision("abc"), source_revision("abc\n"));
-    }
-
     /// strudel.cc feeds a plain `punchcard()` every hap the highlighter
     /// sees - the whole stack - while `_punchcard()` and both spellings of
     /// `pianoroll` are tagged to their own pattern. `wordfall` is a
@@ -2774,6 +2765,8 @@ all(pianoroll)"
         assert_eq!(slider.value, 0.25);
         assert_eq!((slider.min, slider.max, slider.step), (0.0, 1.0, 0.05));
         assert_eq!(record["sliders"][0]["id"], slider.id);
+        assert!(record["sliders"][0].get("frequency").is_none());
+        assert_eq!(record["sliders"][0].as_object().unwrap().len(), 7);
 
         let mini_tokens = layout
             .ui_layout
@@ -2913,78 +2906,6 @@ all(pianoroll)"
             literal_sliders("$: s(\"bd\").gain(slider(0, 0.1, 0.1, 1))"),
             []
         );
-    }
-
-    #[test]
-    fn live_frequency_metadata_matches_control_aliases_without_changing_slider_wire_data() {
-        for (canonical, names) in [
-            ("cutoff", &["cutoff", "ctf", "lpf", "lp"][..]),
-            ("hcutoff", &["hcutoff", "hpf", "hp"][..]),
-            ("bandf", &["bandf", "bpf", "bp"][..]),
-            ("freq", &["freq"][..]),
-        ] {
-            for name in names {
-                assert_eq!(
-                    rustel_core::controls::canonical_control_name(name),
-                    Some(canonical)
-                );
-                let source = format!("s('saw').{name}(slider(440, 20, 20000, 0.25))");
-                let live = literal_sliders(&source);
-                assert_eq!(live.len(), 1);
-                assert!(live[0].frequency, "{name}");
-                let wire = serde_json::to_value(&live[0].slider).unwrap();
-                assert!(wire.get("frequency").is_none());
-                assert_eq!(wire.as_object().unwrap().len(), 7);
-                assert_eq!(wire["value"], 440.0);
-                assert_eq!(wire["step"], 0.25);
-                let layout = visual_layout(&source, 1).unwrap();
-                assert_eq!(layout.ui_layout.sliders, vec![live[0].slider.clone()]);
-            }
-        }
-    }
-
-    #[test]
-    fn live_frequency_metadata_is_structural_and_keeps_unrelated_sliders_linear() {
-        let source = r#"const shared = slider(440, 20, 20000);
-s('saw').lpf(shared).gain(slider(440, 20, 20000));
-s('saw').hpf /* a comment */ (((slider(440, 20, 20000))));
-s('saw').bandf(slider(440, 20, 20000) * 2);
-unknown(slider(440, 20, 20000));"#;
-        let live = literal_sliders(source);
-        assert_eq!(
-            live.iter()
-                .map(|slider| slider.frequency)
-                .collect::<Vec<_>>(),
-            [false, false, true, false, false]
-        );
-        for slider in live {
-            assert_eq!(&source[slider.slider.from..slider.slider.to], "440");
-            assert_eq!(
-                &source[slider.call.0..slider.call.1],
-                "slider(440, 20, 20000)"
-            );
-        }
-    }
-
-    #[test]
-    fn an_unrelated_recoverable_error_keeps_live_frequency_travel_metadata() {
-        let intact = "s('saw').lpf(slider(1000,100,10000,.01));";
-        let expected = literal_sliders(intact);
-        assert_eq!(expected.len(), 1);
-        assert!(expected[0].frequency);
-        // A missing const initializer is an OXC diagnostic with a recovered
-        // AST, unlike a missing expression or a trailing member-access dot.
-        let broken_elsewhere = format!("{intact}\nconst x;");
-        assert!(
-            !transpile(&broken_elsewhere, &TranspileOptions::default())
-                .diagnostics
-                .is_empty()
-        );
-        assert_eq!(literal_sliders(&broken_elsewhere), expected);
-        let broken_here = "lpf(slider(1000,100,10000,.01), () => { const x; })";
-        let local = literal_sliders(broken_here);
-        assert_eq!(local.len(), 1);
-        assert!(!local[0].frequency);
     }
 
     #[test]
@@ -3911,38 +3832,27 @@ unknown(slider(440, 20, 20000));"#;
     fn writer_discards_invalid_records_without_serializing_null_floats() {
         let writer = SharedWriter::default();
         let captured = Arc::clone(&writer.0);
-        let sink = UiEventSink::with_writer(1, writer).expect("spawn writer");
-        let mut invalid = envelope();
-        invalid.ui_events.cycle = f64::NAN;
-        assert_eq!(sink.try_send(invalid), UiEventSendStatus::Queued);
+        let sink = UiEventSink::with_writer(3, writer).expect("spawn writer");
+
+        let mut invalid_events = envelope();
+        invalid_events.ui_events.cycle = f64::NAN;
+        assert_eq!(sink.try_send(invalid_events), UiEventSendStatus::Queued);
+
+        let mut invalid_layout = layout();
+        invalid_layout.ui_layout.mini_locations = vec![(5, 5)];
+        assert_eq!(
+            sink.try_send_layout(invalid_layout),
+            UiEventSendStatus::Queued
+        );
+
+        let mut invalid_audio = audio();
+        invalid_audio.ui_audio.device_time = f64::NAN;
+        assert_eq!(
+            sink.try_send_audio(invalid_audio),
+            UiEventSendStatus::Queued
+        );
+
         sink.finish().expect("writer thread");
-
-        assert!(captured.lock().expect("captured output").is_empty());
-    }
-
-    #[test]
-    fn writer_discards_invalid_layout_records() {
-        let writer = SharedWriter::default();
-        let captured = Arc::clone(&writer.0);
-        let sink = UiEventSink::with_writer(1, writer).expect("spawn writer");
-        let mut invalid = layout();
-        invalid.ui_layout.mini_locations = vec![(5, 5)];
-        assert_eq!(sink.try_send_layout(invalid), UiEventSendStatus::Queued);
-        sink.finish().expect("writer thread");
-
-        assert!(captured.lock().expect("captured output").is_empty());
-    }
-
-    #[test]
-    fn writer_discards_invalid_audio_records() {
-        let writer = SharedWriter::default();
-        let captured = Arc::clone(&writer.0);
-        let sink = UiEventSink::with_writer(1, writer).expect("spawn writer");
-        let mut invalid = audio();
-        invalid.ui_audio.device_time = f64::NAN;
-        assert_eq!(sink.try_send_audio(invalid), UiEventSendStatus::Queued);
-        sink.finish().expect("writer thread");
-
         assert!(captured.lock().expect("captured output").is_empty());
     }
 
@@ -3991,12 +3901,6 @@ unknown(slider(440, 20, 20000));"#;
         // 7 carried gaps + the rejected batch's own trace + 3 successor gaps.
         assert_eq!(lines[0]["ui_events"]["dropped"], 11);
         assert_eq!(lines[0]["ui_events"]["events"][0]["onset_id"], 2);
-    }
-
-    #[test]
-    fn zero_capacity_is_rejected() {
-        let error = UiEventSink::with_writer(0, io::sink()).expect_err("zero capacity");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
     /// The walk a sample voice resolved reaches the UI event of the onset

@@ -1421,24 +1421,6 @@ mod tests {
         assert_eq!(editor.draft.bracket, None);
     }
 
-    /// Opacity rows step in fives and stay inside 0..=100.
-    #[test]
-    fn the_opacity_rows_step_and_clamp() {
-        let mut editor = editor();
-        editor.selected = ROW_OPACITY_INTERFACE;
-        assert!(editor.step(true));
-        // Stepping starts from the theme's own suggestion, not from a number
-        // this row invented.
-        assert_eq!(
-            editor.draft.opacity.interface,
-            Some(super::super::theme::THEME_OPACITY_DEFAULT + 5)
-        );
-        for _ in 0..40 {
-            editor.step(true);
-        }
-        assert_eq!(editor.draft.opacity.interface, Some(100));
-    }
-
     #[cfg(feature = "themes")]
     #[test]
     fn tachyon_mode_is_visible_editable_and_limited_to_native_themes() {

@@ -372,6 +372,7 @@ impl App {
         if self.theme_editor_sheet_visible() && self.focus != Focus::Panel(PanelKind::ThemeEditor) {
             self.focus = Focus::Panel(PanelKind::ThemeEditor);
         }
+        self.disarm_slider_if_stale();
         #[cfg(feature = "hydra")]
         self.sync_settings_webcam_preview();
     }
@@ -387,7 +388,7 @@ impl App {
                 .push(LogLevel::Debug, "focus", format!("{} panel", kind.label()));
             // A slider armed in the score must not catch arrows meant for
             // the panel.
-            self.armed_slider = None;
+            self.disarm_slider();
             self.focus = Focus::Panel(kind);
             super::vim::focus_changed(self);
             self.dirty_frame = true;
@@ -1054,12 +1055,12 @@ mod tests {
             }
             let (x, y) = target.expect("an exposed reference row over the first visual band");
             assert_eq!(app.pointer_shape_at(x, y), SHAPE_POINTER);
-            app.handle_terminal_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: x,
-                row: y,
-                modifiers: KeyModifiers::NONE,
-            }))
+            app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                x,
+                y,
+                KeyModifiers::NONE,
+            )))
             .unwrap();
             assert_eq!(app.focus, Focus::Panel(PanelKind::Reference));
             assert!(
@@ -1153,12 +1154,12 @@ mod tests {
             let point = (rows.x + 2, rows.y + row);
             assert_eq!(app.pointer_shape_at(point.0, point.1), SHAPE_POINTER);
             let before = app.theme_picker.as_ref().map(|picker| picker.selected);
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: point.0,
-                row: point.1,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                point.0,
+                point.1,
+                KeyModifiers::NONE,
+            ))
             .expect("click");
             assert_eq!(
                 app.focus,
@@ -1192,12 +1193,12 @@ mod tests {
                 .and_then(|picker| picker.geometry(app.frame))
                 .expect("room");
             assert_eq!(app.pointer_shape_at(rows.x + 2, rows.y), SHAPE_POINTER);
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: rows.x + 2,
-                row: rows.y,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                rows.x + 2,
+                rows.y,
+                KeyModifiers::NONE,
+            ))
             .expect("click");
             assert_eq!(app.focus, Focus::Panel(PanelKind::Theme));
         }

@@ -30,22 +30,13 @@ const LAST_RETRY: Duration = Duration::from_millis(2500);
 /// A socket that has said nothing for this long is gone. A relay server
 /// pings every 30 s.
 const SILENT_LIMIT: Duration = Duration::from_secs(45);
-/// The largest message a server may send, in bytes. A whole document of a
-/// score fits many times over, and a server that sends more is cut off
-/// before the bytes reach the decoder.
-const MAX_MESSAGE: usize = 1024 * 1024;
+/// The largest message a server may send, in bytes: one byte past the
+/// largest frame the room takes. The room then refuses a larger frame with
+/// its own message. A smaller cap here drops the socket on a frame the room
+/// accepts, and the link connects again without end.
+const MAX_MESSAGE: usize = super::room::MAX_ROOM_FRAME_BYTES + 1;
 
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
-
-/// To the network.
-pub enum Up {
-    /// A document frame. Dropped while the socket is down: the next
-    /// connection resyncs the whole document anyway.
-    Doc(Vec<u8>),
-    /// An evaluation for the room, `{topic, msg}`. Dropped while the
-    /// evaluation socket is down, as the web editor drops it.
-    Publish { topic: String, message: Value },
-}
 
 /// From the network.
 pub enum Down {
@@ -98,29 +89,23 @@ impl Link {
         })
     }
 
-    /// Queue a message. A full queue hands it back to retry next frame.
-    pub fn send(&self, message: Up) -> Result<(), Up> {
-        match message {
-            Up::Doc(frame) => match self
-                .doc
-                .try_send(Outgoing::Frame(Frame::Binary(frame.into())))
-            {
-                Ok(()) | Err(TrySendError::Disconnected(_)) => Ok(()),
-                Err(TrySendError::Full(Outgoing::Frame(Frame::Binary(bytes)))) => {
-                    Err(Up::Doc(bytes.to_vec()))
-                }
-                Err(TrySendError::Full(_)) => Ok(()),
-            },
-            Up::Publish { topic, message } => {
-                let Some(pubsub) = &self.pubsub else {
-                    return Ok(());
-                };
-                let publish =
-                    json!({ "type": "publish", "payload": { "topic": topic, "msg": message } });
-                // An evaluation that cannot go now is not worth sending late.
-                let _ = pubsub.try_send(Outgoing::Frame(Frame::Text(publish.to_string().into())));
-                Ok(())
-            }
+    /// A full document queue hands the frame back to retry.
+    pub fn send_doc(&self, frame: Vec<u8>) -> Result<(), Vec<u8>> {
+        match self
+            .doc
+            .try_send(Outgoing::Frame(Frame::Binary(frame.into())))
+        {
+            Err(TrySendError::Full(Outgoing::Frame(Frame::Binary(bytes)))) => Err(bytes.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// A live play request expires if the evaluation channel cannot accept it.
+    pub fn publish(&self, topic: &str, message: Value) {
+        if let Some(pubsub) = &self.pubsub {
+            let publish =
+                json!({ "type": "publish", "payload": { "topic": topic, "msg": message } });
+            let _ = pubsub.try_send(Outgoing::Frame(Frame::Text(publish.to_string().into())));
         }
     }
 
@@ -204,19 +189,12 @@ fn run(
                 thread::sleep(POLL);
                 continue;
             }
-            match open(url) {
-                Ok(mut opened) => {
+            match open(url, kind) {
+                Ok(opened) => {
                     failures = 0;
                     heard = Instant::now();
                     said_down = false;
-                    let announced = match kind {
-                        Kind::Doc => inbox.send(Down::DocOpened).is_ok(),
-                        Kind::PubSub(topics) => {
-                            let state = json!({ "type": "state", "payload": { "topics": topics } });
-                            opened.send(Frame::Text(state.to_string().into())).is_ok()
-                        }
-                    };
-                    if !announced {
+                    if matches!(kind, Kind::Doc) && inbox.send(Down::DocOpened).is_err() {
                         return;
                     }
                     socket = Some(opened);
@@ -279,7 +257,8 @@ fn run(
                 }
                 Ok(Frame::Text(text)) => {
                     heard = Instant::now();
-                    if let Some(down) = published(&text)
+                    if matches!(kind, Kind::PubSub(_))
+                        && let Some(down) = published(&text)
                         && inbox.send(down).is_err()
                     {
                         return;
@@ -314,7 +293,7 @@ fn run(
 
 /// Connect with a time limit on every step: the TCP connect, the TLS and
 /// WebSocket handshake, and each send after it.
-fn open(url: &str) -> Result<Socket, String> {
+fn open(url: &str, kind: &Kind) -> Result<Socket, String> {
     let request = url
         .into_client_request()
         .map_err(|error| error.to_string())?;
@@ -354,6 +333,12 @@ fn open(url: &str) -> Result<Socket, String> {
         .max_frame_size(Some(MAX_MESSAGE));
     let (mut socket, _) = tungstenite::client_tls_with_config(request, stream, Some(limits), None)
         .map_err(|error| error.to_string())?;
+    if let Kind::PubSub(topics) = kind {
+        let state = json!({ "type": "state", "payload": { "topics": topics } });
+        socket
+            .send(Frame::Text(state.to_string().into()))
+            .map_err(|error| error.to_string())?;
+    }
     let tcp = match socket.get_mut() {
         MaybeTlsStream::Plain(tcp) => tcp,
         MaybeTlsStream::Rustls(tls) => &mut tls.sock,
@@ -389,6 +374,48 @@ fn published(text: &str) -> Option<Down> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stalled_peer_receives_every_edit_and_the_current_caret() {
+        use super::super::client::CollabSession;
+        use super::super::room::{Room, Start};
+        use super::super::target::parse_target;
+        use crate::collab::CollabDialect;
+
+        let (doc, sent) = sync_channel(1);
+        let (inbox, down) = sync_channel(1);
+        let link = Link {
+            doc,
+            pubsub: None,
+            down,
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let target = parse_target("https://relay.invalid", "session").unwrap();
+        let start = Some(Start {
+            target: "strudel",
+            subset: CollabDialect::Strudel,
+        });
+        let mut host = CollabSession::with_link(target, start, "host".into(), link);
+        let mut peer = Room::new("guest".into(), None);
+        let empty = peer.receive(&peer.opening()[0]).replies.pop().unwrap();
+        peer.receive(&empty);
+        inbox.send(Down::Doc(empty)).unwrap();
+        host.poll();
+
+        let mut score = String::from("bd");
+        host.push_text("1", &score);
+        host.push_caret("1", 0, 1);
+        for _ in 0..1_300 {
+            score.push('x');
+            host.push_text("1", &score);
+        }
+        while let Ok(Outgoing::Frame(Frame::Binary(frame))) = sent.try_recv() {
+            peer.receive(&frame);
+            host.poll();
+        }
+        assert_eq!(peer.text("1"), Some(score.as_str()));
+        assert_eq!(peer.peers()[0].caret, Some((0, 1)));
+    }
 
     #[test]
     fn a_publish_reads_its_topic_message_and_sender() {

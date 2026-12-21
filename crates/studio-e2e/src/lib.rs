@@ -148,8 +148,13 @@ impl Hermetic {
             "session-{timestamp}{}",
             rustel_runtime::product::SESSION_FILE_SUFFIX
         ));
-        let mut recorder =
-            SessionRecorder::create(path.clone(), SessionMode::Normal, None).expect("tape opens");
+        let mut recorder = SessionRecorder::create(
+            path.clone(),
+            SessionMode::Normal,
+            None,
+            rustel_runtime::Language::Strudel,
+        )
+        .expect("tape opens");
         for (at, source) in saves {
             recorder.record_save(at, SaveStatus::Installed, source.as_ref(), None);
         }
@@ -232,6 +237,15 @@ impl Hermetic {
             self.studio.pump();
             std::thread::sleep(POLL);
         }
+    }
+
+    /// Wait for the writer to name the open take or report why it failed.
+    pub fn wait_for_take_start(&mut self) {
+        self.pump_until(
+            REC_CHIP_BUDGET,
+            "the writer answered the take request",
+            |studio| studio.status() != "● recording…",
+        );
     }
 
     /// Turn the loop until the header's `● REC` chip has landed: the start

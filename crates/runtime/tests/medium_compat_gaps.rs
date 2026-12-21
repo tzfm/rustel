@@ -162,8 +162,8 @@ fn dynamic_import_returns_es_module_exports_and_confines_local_paths() {
 
     let mut import_access = ScoreImportAccess::denied();
     import_access
-        .permit_local_root(dir.path())
-        .expect("permit local root");
+        .permit_script_root(dir.path())
+        .expect("permit script root");
     let config = SessionConfig::default().with_score_import_access(import_access);
     let mut session = Session::with_config(config).expect("session");
 
@@ -188,14 +188,47 @@ fn dynamic_import_returns_es_module_exports_and_confines_local_paths() {
         "path traversal must be refused"
     );
 
-    // Relative import without a local_root grant must be refused.
-    let mut denied_session = Session::new().expect("denied session");
+    // The orchestra folder grants data files, not scripts.
+    let mut orchestras_only = ScoreImportAccess::denied();
+    orchestras_only
+        .permit_local_root(dir.path())
+        .expect("permit local root");
+    let config = SessionConfig::default().with_score_import_access(orchestras_only);
+    let mut denied_session = Session::with_config(config).expect("denied session");
     assert!(
         denied_session
             .evaluate(r#"await import('./scale_helper.mjs'); note("c3")"#)
             .is_err(),
-        "local import without grant must be refused"
+        "local import without a script grant must be refused"
     );
+}
+
+#[test]
+fn dynamic_import_returns_declaration_exports() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("decl.mjs"),
+        "export const lead = \"c4 e4 g4\";\nexport function bump(pat) { return pat.fast(2); }\n",
+    )
+    .expect("write esm helper");
+    let mut imports = ScoreImportAccess::denied();
+    imports
+        .permit_script_root(dir.path())
+        .expect("permit script root");
+    let config = SessionConfig::default().with_score_import_access(imports);
+    let mut session = Session::with_config(config).expect("session");
+    session
+        .evaluate(
+            r#"
+              const { lead, bump } = await import('./decl.mjs');
+              bump(note(mini(lead)))
+            "#,
+        )
+        .expect("evaluate declaration exports");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query imported pattern");
+    assert_eq!(haps.len(), 6);
 }
 
 #[cfg(feature = "test-support")]
@@ -236,6 +269,47 @@ fn load_soundfont_renders_custom_sf2_and_enforces_access_policy() {
     assert!(
         denied_session.evaluate(score).is_err(),
         "loadSoundfont without source access must fail"
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn load_soundfont_called_by_an_imported_script_plays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bytes = rustel_runtime::samples::build_test_sf2(&[("Sine Piano", 261.63, 60)]);
+    std::fs::write(dir.path().join("mini.sf2"), bytes).expect("write sf2");
+    std::fs::write(
+        dir.path().join("sf_helper.mjs"),
+        "globalThis.loadMini = () => loadSoundfont('mini.sf2');",
+    )
+    .expect("write helper");
+
+    let mut samples = ScoreSampleAccess::denied();
+    samples
+        .permit_local_root(dir.path())
+        .expect("permit samples");
+    let mut imports = ScoreImportAccess::denied();
+    imports
+        .permit_script_root(dir.path())
+        .expect("permit imports");
+    let config = SessionConfig::default()
+        .with_score_sample_access(samples)
+        .with_score_import_access(imports);
+    let mut session = Session::with_config(config).expect("session");
+    session
+        .evaluate(
+            r#"
+              await import('./sf_helper.mjs');
+              const sf = await loadMini();
+              note("c4 e4").soundfont(sf)
+            "#,
+        )
+        .expect("evaluate imported loadSoundfont");
+    let pcm = session.render_pcm(1.0).expect("render");
+    let peak = pcm.iter().copied().map(f32::abs).fold(0.0_f32, f32::max);
+    assert!(
+        peak > 0.05,
+        "expected audible .sf2 playback, got peak {peak}"
     );
 }
 

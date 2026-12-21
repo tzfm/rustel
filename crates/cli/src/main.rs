@@ -648,7 +648,7 @@ fn run_command(
             json,
         } => {
             let source = read_source(&input)?;
-            let mut session = Session::with_config(with_sample_access(
+            let mut session = Session::with_config(with_offline_access(
                 session_config(dispatch),
                 &input.sample_access,
             )?)?;
@@ -717,11 +717,8 @@ fn run_command(
                 rustel_runtime::lint::Level::Note => "note",
             };
             let line_of = |from: usize| {
-                source[..from.min(source.len())]
-                    .bytes()
-                    .filter(|byte| *byte == b'\n')
-                    .count()
-                    + 1
+                let end = source.floor_char_boundary(from.min(source.len()));
+                source[..end].bytes().filter(|byte| *byte == b'\n').count() + 1
             };
             if json {
                 for diagnostic in diagnostics {
@@ -873,7 +870,7 @@ fn run_command(
             end,
             json,
         } => {
-            let mut session = Session::with_config(with_sample_access(
+            let mut session = Session::with_config(with_offline_access(
                 session_config(dispatch),
                 &input.sample_access,
             )?)?;
@@ -951,6 +948,8 @@ fn run_command(
                 session_config(dispatch).with_cps(cps),
                 &input.sample_access,
             )?)?;
+            // A trace plays no sample, but a getDuration call reads one.
+            session.enable_default_samples_for_durations();
             let live_output = LiveOutput::new(verbosity, false, json_asked());
             if watch {
                 session.set_direct_diagnostic_logging(live_output.structured());
@@ -1112,13 +1111,20 @@ fn run_command(
                 None
             };
             let length = match (cycles, duration.as_deref()) {
+                // A count of cycles is not a time: the render checks the
+                // played length against the cap once it knows the tempo.
+                (Some(cycles), _) if cycles.is_finite() && cycles >= 0.0 => {
+                    RenderLength::Cycles(cycles)
+                }
                 (Some(cycles), _) => {
-                    RenderLength::Cycles(parse_positive_seconds("cycles", cycles)?)
+                    return Err(RuntimeError::Message(format!(
+                        "--cycles must be a finite number, zero or more, got {cycles}"
+                    )));
                 }
                 (None, Some(text)) => parse_render_length(text)?,
                 (None, None) => RenderLength::Cycles(DEFAULT_RENDER_CYCLES),
             };
-            let mut session = Session::with_config(with_sample_access(
+            let mut session = Session::with_config(with_offline_access(
                 session_config(dispatch)
                     .with_cps(cps)
                     .with_sample_rate(sample_rate),
@@ -1126,9 +1132,11 @@ fn run_command(
             )?)?;
             let _watcher = watch_for_interrupt(session.transport());
             // Armed before the score runs, so a getDuration call starts the
-            // library as a sound does.
+            // library as a sound does. A MIDI file plays no sample.
             if midi_options.is_none() {
                 session.enable_default_samples_on_demand();
+            } else {
+                session.enable_default_samples_for_durations();
             }
             if let Some(path) = &prebake {
                 let source = read_bounded_file(path, "prebake")?;
@@ -1220,8 +1228,8 @@ fn run_command(
                     // A bounce of cycles says the count asked: a tempo lane
                     // can make a cycle last more or less than the session
                     // tempo says. A silence stop can end it early.
-                    let cycles = match length {
-                        RenderLength::Cycles(cycles) if !until_silence => cycles,
+                    let cycles = match whole_cycles {
+                        Some(cycles) if !until_silence => cycles,
                         _ => seconds * score_cps,
                     };
                     let format_text = match format {
@@ -1289,7 +1297,7 @@ fn run_command(
             json,
         } => bench::run_bench(dispatch, &input, &begin, &end, iterations, json),
         Command::Validate { input, json } => {
-            let mut session = Session::with_config(with_sample_access(
+            let mut session = Session::with_config(with_offline_access(
                 session_config(dispatch),
                 &input.sample_access,
             )?)?;
@@ -1401,6 +1409,14 @@ pub(crate) fn resolve_doc_entry<'a>(
     name: &str,
 ) -> Option<&'a rustel_studio::reference::Entry> {
     use rustel_studio::reference::ReferenceScope;
+    // SuperCollider names keep their case, so `Saw` is the UGen, not `saw`.
+    #[cfg(feature = "supercollider")]
+    if let Some(entry) = reference
+        .lookup_in(name, ReferenceScope::SuperCollider)
+        .and_then(|index| reference.entry(index))
+    {
+        return Some(entry);
+    }
     let resolved = reference.resolve(name);
     if let Some(entry) = resolved
         .filter(|&index| {
@@ -1688,7 +1704,8 @@ mod dsp_selection_tests {
             .join("../runtime/tests/e2e/scores/corpus/regressions/supersaw-plain.strudel");
         let tape = directory.path().join("set.jsonl");
         let mut recorder =
-            SessionRecorder::create(tape.clone(), SessionMode::Normal, None).expect("test tape");
+            SessionRecorder::create(tape.clone(), SessionMode::Normal, None, Language::Strudel)
+                .expect("test tape");
         recorder.record_save(
             0.0,
             SaveStatus::Installed,

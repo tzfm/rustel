@@ -68,6 +68,7 @@ impl App {
             self.dirty_frame = true;
             return;
         }
+        self.disarm_slider();
         self.strip_mode = SceneStripMode::Learning;
         self.status = format!(
             "learning - hit the pad that should launch {:?} (Esc cancels)",
@@ -704,7 +705,7 @@ mod tests {
             let directory = tempfile::tempdir().expect("temp dir");
             let (mut app, scene, call) = slider_app(directory.path());
             app.audible_scene = Some(scene);
-            app.armed_slider = None;
+            app.disarm_slider();
             let pad = rustel_core::gamepad::pad(3).expect("pad 3");
             pad.set_connected(true);
             app.ui_settings.mappings[0] = Some(MappingSource::Stick(StickAxis::X1));

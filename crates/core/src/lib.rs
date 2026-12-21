@@ -7538,13 +7538,9 @@ impl Pattern {
         {
             return silence();
         }
-        // A zero-width window is a division by zero, which THROWS. `compress`
-        // runs inside `pressBy`'s `fmap`, i.e. at query time, so the throw is
-        // caught by `queryArc` and the whole query yields nothing.
-        // `pressBy(1)` is the reachable case.
+        // A zero-width window is a division by zero, which THROWS.
         if e == b {
-            signal_query_error(|| "Division by zero".into());
-            return silence();
+            return division_by_zero();
         }
         let Some(rate) = e
             .checked_sub(b)
@@ -7569,9 +7565,7 @@ impl Pattern {
     /// Overflow in the query-time maps refuses as `late` or `fast`.
     pub fn focus(&self, b: Fraction, e: Fraction) -> Self {
         if e == b {
-            // Division by zero throws. See `compress`.
-            signal_query_error(|| "Division by zero".into());
-            return silence();
+            return division_by_zero();
         }
         let Some(rate) = e
             .checked_sub(b)
@@ -8574,6 +8568,22 @@ fn query_with_rand_seed(pat: &Pattern, seed: f64, state: &State) -> Vec<Hap> {
 /// mistyped device must not take the audio down with it.
 pub const UNREADABLE_MIDI_PORT: &str = "(unreadable port name)";
 
+/// The zero-width window of `compress(b, b)` or `focus(b, b)`.
+///
+/// Inside a query, as `pressBy(1)` calls `compress`, the throw is caught by
+/// `queryArc` and the whole query yields nothing. A window built with the
+/// score fails only the queries that reach it, as a patterned window does,
+/// so the other lanes still play.
+fn division_by_zero() -> Pattern {
+    const MESSAGE: &str = "Division by zero";
+    if query_in_progress() {
+        signal_query_error(|| MESSAGE.into());
+        silence()
+    } else {
+        query_error_pattern(MESSAGE)
+    }
+}
+
 /// A pattern that fails when queried, for a `TypeError` that only surfaces at
 /// query time.
 ///
@@ -8730,10 +8740,10 @@ impl Pattern {
                     }
                 }
                 Node::NumberSignal(body) | Node::SegmentSignal { body, .. } => {
-                    if signal::is_rand_body(*body) {
-                        2
-                    } else {
+                    if signal::is_settings_independent_body(*body) {
                         3
+                    } else {
+                        2
                     }
                 }
                 Node::Sequence(layers) => {
@@ -9032,7 +9042,7 @@ impl Pattern {
         }
         match self.node_kind() {
             Node::IntRange { .. } => true,
-            Node::SegmentSignal { body, .. } => !signal::is_rand_body(*body),
+            Node::SegmentSignal { body, .. } => signal::is_settings_independent_body(*body),
             Node::Sequence(layers) => sequence::holds_data(layers),
             Node::Iter(node) => {
                 !node.inner.has_runtime_settings()
@@ -9071,12 +9081,20 @@ impl Pattern {
         if !sequence::builds_each_node()
             && !self.has_runtime_settings()
             && !self.is_volatile()
-            && let Node::NumberSignal(body) = *self.node_kind()
             && rate.denom() == 1
             && rate.numer() >= 1
             && let Ok(steps) = u32::try_from(rate.numer())
         {
-            return Pattern::of(Node::SegmentSignal { body, steps }).with_steps(Some(rate));
+            let body = match *self.node_kind() {
+                Node::NumberSignal(body) => Some(body),
+                _ if (steps & 1) == 0 && self.pure_loc_raw().is_none() => {
+                    signal::even_segment_body(self)
+                }
+                _ => None,
+            };
+            if let Some(body) = body {
+                return Pattern::of(Node::SegmentSignal { body, steps }).with_steps(Some(rate));
+            }
         }
         let pulse = if !sequence::builds_each_node()
             && rate.denom() == 1

@@ -225,6 +225,23 @@ impl LiveScalarDevice {
         Ok(name)
     }
 
+    /// Close the audio input and give what a new one opens onto: the ring
+    /// `s("in")` reads, and the output's rate. A slow host open can then run
+    /// on another thread with [`AudioInput::open`], and
+    /// [`Self::adopt_input`] takes the result.
+    pub fn input_target(&mut self) -> (Arc<crate::input::InputRing>, u32) {
+        self.close_input();
+        (Arc::clone(&self.shared.input), self.sample_rate)
+    }
+
+    /// Take an input opened onto [`Self::input_target`]'s ring. Answers its
+    /// name.
+    pub fn adopt_input(&mut self, input: AudioInput) -> String {
+        let name = input.name().to_owned();
+        self.input = Some(input);
+        name
+    }
+
     /// Close the audio input; `s("in")` voices read silence.
     pub fn close_input(&mut self) {
         self.input = None;

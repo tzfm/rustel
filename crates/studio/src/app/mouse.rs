@@ -494,7 +494,7 @@ impl App {
             return Ok(true);
         }
         // Any other press lets go of an armed slider.
-        self.armed_slider = None;
+        self.disarm_slider();
         self.own_text_selection(TextSurface::Score);
         self.pointer = Some(Pointer::Editor);
         Ok(false)
@@ -616,6 +616,14 @@ impl App {
             // The release can contain the last motion (or be the
             // only report after a quick click-and-drag).
             self.drag_slider(scene, call_from, track, x);
+            // A release that moved nothing leaves the drag's mouse hint up;
+            // an armed slider goes back to naming its keys.
+            if self.armed_slider == Some((scene, call_from))
+                && let Some(chip) = self.live_chip_at(scene, call_from)
+            {
+                self.status = self.slider_hint(chip.span.value, chip.span.step, chip.travel);
+                self.dirty_frame = true;
+            }
             self.follow_pointer_shape(x, y);
             return true;
         }
@@ -1075,12 +1083,12 @@ mod tests {
                 MouseEventKind::Down(MouseButton::Left),
                 MouseEventKind::Up(MouseButton::Left),
             ] {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
                     kind,
-                    column: x,
-                    row: y,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                    x,
+                    y,
+                    KeyModifiers::NONE,
+                )))
                 .expect("the click is handled");
             }
         }
@@ -1391,12 +1399,12 @@ mod tests {
             );
             app.refresh_cell_pixels(Some((11, 22)));
             assert_eq!(app.features.cell_pixels, Some((11, 22)));
-            let mut event = Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Moved,
-                column: 38,
-                row: 55,
-                modifiers: KeyModifiers::NONE,
-            });
+            let mut event = Event::Mouse(MouseEvent::new(
+                MouseEventKind::Moved,
+                38,
+                55,
+                KeyModifiers::NONE,
+            ));
             app.pointer_to_cells(&mut event);
             let Event::Mouse(converted) = event else {
                 panic!("mouse event")
@@ -1442,12 +1450,12 @@ mod tests {
             let directory = tempfile::tempdir().expect("temp dir");
             let mut app = app_over(directory.path());
             let report = |column: u16, row: u16| {
-                Event::Mouse(MouseEvent {
-                    kind: MouseEventKind::Moved,
+                Event::Mouse(MouseEvent::new(
+                    MouseEventKind::Moved,
                     column,
                     row,
-                    modifiers: KeyModifiers::NONE,
-                })
+                    KeyModifiers::NONE,
+                ))
             };
             app.features.pixel_mouse = true;
             app.features.cell_pixels = Some((9, 18));
@@ -1602,12 +1610,12 @@ mod tests {
             let x = inner.x.max(sheet.x) + 1;
             assert!(within(sheet, x, meter_y) && within(app.regions.reference, x, meter_y));
 
-            app.handle_mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: x,
-                row: meter_y,
-                modifiers: KeyModifiers::NONE,
-            })
+            app.handle_mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                x,
+                meter_y,
+                KeyModifiers::NONE,
+            ))
             .expect("click");
 
             assert_eq!(app.focus, Focus::Panel(PanelKind::Reference));
@@ -1647,12 +1655,12 @@ mod tests {
             assert_eq!(app.pointer_shape_at(chip.right() + 4, chip.y), "default");
 
             let press = |app: &mut App, x: u16, y: u16| {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: x,
-                    row: y,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
+                    MouseEventKind::Down(MouseButton::Left),
+                    x,
+                    y,
+                    KeyModifiers::NONE,
+                )))
                 .expect("mouse handled");
             };
 
@@ -2152,12 +2160,12 @@ mod tests {
             let (mut app, _, _) = slider_app(directory.path());
             app.frame = Rect::new(0, 0, 100, 50);
             let moved = |column, row| {
-                Event::Mouse(MouseEvent {
-                    kind: MouseEventKind::Moved,
+                Event::Mouse(MouseEvent::new(
+                    MouseEventKind::Moved,
                     column,
                     row,
-                    modifiers: KeyModifiers::NONE,
-                })
+                    KeyModifiers::NONE,
+                ))
             };
             let at = |app: &App| (app.score_pointer.x.get(), app.score_pointer.y.get());
             app.follow_score_pointer(&moved(49, 24));

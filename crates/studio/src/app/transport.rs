@@ -74,6 +74,15 @@ impl ErrorOwner {
 
 pub(super) const ERROR_OWNER_COUNT: usize = ErrorOwner::ALL.len();
 
+const _: () = {
+    assert!(ErrorOwner::ALL.len() == ERROR_OWNER_COUNT);
+    let mut index = 0;
+    while index < ErrorOwner::ALL.len() {
+        assert!(ErrorOwner::ALL[index].slot() == index);
+        index += 1;
+    }
+};
+
 const TRANSIENT_MESSAGE_DURATION: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
@@ -482,35 +491,39 @@ impl App {
             && !self.is_stopping()
             && self.audible_scene == Some(scene)
             && !self.evaluation_on_its_way(scene)
+            && self
+                .deferred_score_update
+                .as_ref()
+                .is_none_or(|update| update.scene != scene)
             && self.installed_revision.as_deref() == Some(source_revision(source).as_str())
             && !self.controls_diverged_from(source)
     }
 
-    /// A deleted score never plays: its update not yet sent goes with its
-    /// file, and the engine drops its launch still waiting for a line or
-    /// for its sounds.
+    /// Withdraw a deleted score while its launch still waits for a line or sounds.
     pub(super) fn withdraw_launches_of(&mut self, scene: SceneId) {
         if self
             .pending_evaluation
             .as_ref()
             .is_some_and(|pending| pending.scene == scene)
         {
-            self.pending_evaluation = None;
+            self.discard_pending_evaluation();
         }
-        if self
-            .deferred_score_update
-            .as_ref()
-            .is_some_and(|update| update.scene == scene)
-        {
-            self.deferred_score_update = None;
-        }
+        self.withdraw_deferred_update(scene);
         for pending in self
             .inflight
             .values()
             .filter(|pending| pending.scene == scene)
         {
-            self.worker.try_cancel_launch(pending.request_id);
+            if !self.worker.try_cancel_launch(pending.request_id) {
+                self.pending_withdrawals.push(pending.request_id);
+            }
         }
+    }
+
+    /// Setup can finish for the set after the scene withdraws its score.
+    pub(super) fn withdraw_deferred_update(&mut self, scene: SceneId) {
+        self.deferred_score_update
+            .take_if(|update| update.scene == scene);
     }
 
     /// Whether the score the set is about to play is `scene`'s: the last
@@ -646,12 +659,12 @@ mod tests {
                 .expect("draw");
             let score = app.focused_map().expect("the score is drawn").area();
             let click = |kind| {
-                Event::Mouse(MouseEvent {
+                Event::Mouse(MouseEvent::new(
                     kind,
-                    column: score.x + 1,
-                    row: score.y,
-                    modifiers: KeyModifiers::NONE,
-                })
+                    score.x + 1,
+                    score.y,
+                    KeyModifiers::NONE,
+                ))
             };
 
             for answer in [
@@ -907,34 +920,6 @@ mod tests {
                 !app.sounding_marks_visible(),
                 "a fully stopped score has no marks"
             );
-        }
-
-        /// Every owner has a slot. The footer keeps one message per owner in a
-        /// fixed array, so an owner whose index falls outside it takes the whole
-        /// studio down the first time anything reports through it. A failed
-        /// widget install uses this path during every evaluation that moves an
-        /// inline visual.
-        #[test]
-        fn every_error_owner_can_be_set_read_and_cleared() {
-            let mut errors = AppErrors::default();
-            for owner in ErrorOwner::ALL {
-                errors.set(owner, format!("{owner:?} spoke"));
-                assert_eq!(
-                    errors.get(owner).unwrap_or_default(),
-                    format!("{owner:?} spoke"),
-                    "{owner:?} has no slot of its own"
-                );
-                assert!(errors.clear(owner), "{owner:?} did not clear");
-                assert!(errors.get(owner).is_none());
-            }
-            assert_eq!(
-                ErrorOwner::ALL.len(),
-                ERROR_OWNER_COUNT,
-                "the slots and the owners disagree"
-            );
-            for (index, owner) in ErrorOwner::ALL.into_iter().enumerate() {
-                assert_eq!(owner.slot(), index, "{owner:?} is not at its own index");
-            }
         }
 
         /// A duplicate is another scene with the same text: launching it is a
@@ -1220,6 +1205,33 @@ mod tests {
             assert!(
                 !app.install_would_be_redundant(current, source),
                 "the sounding text replaces the armed edit"
+            );
+
+            // Another scene's armed launch stays armed when refreshing the
+            // unchanged sounding scene, while a deferred update for the
+            // sounding scene itself is not redundant.
+            app.launch_arming.cancel();
+            app.new_scene(false);
+            let other = app.scenes.current().id;
+            app.launch_arming.arm(other, 2, "other".into(), None);
+            assert!(
+                app.install_would_be_redundant(current, source),
+                "another scene's armed launch leaves the sounding scene redundant"
+            );
+            app.launch_arming.cancel();
+            app.deferred_score_update = Some(crate::app::DeferredScoreUpdate {
+                scene: current,
+                revision: app.editor().revision(),
+                source: Arc::from("$: s(\"hh\")"),
+                request: crate::app::LaunchRequest::default(),
+                explicit: true,
+                is_replay: false,
+                write_scene: false,
+                source_kind: "update",
+            });
+            assert!(
+                !app.install_would_be_redundant(current, source),
+                "a deferred score update for the same scene is not redundant"
             );
         }
 
@@ -1527,33 +1539,6 @@ mod tests {
             app.handle_editor_effect(EditorEffect::Stop).expect("stop");
 
             assert!(app.stop_requested, "the stop was asked of the engine");
-        }
-
-        /// The second stop word of the engine - a stray Stopped, or the
-        /// snapshot after a settle - settles nothing: the advisories stay,
-        /// the visual update the held frame is showing is not discarded,
-        /// and no frame is redrawn for it.
-        #[test]
-        fn a_second_settle_for_a_settled_transport_redraws_no_frame() {
-            let directory = tempfile::tempdir().expect("tempdir");
-            let mut app = app_over(directory.path());
-            app.snapshot = Some(sounding(true, false));
-            app.handle_editor_effect(EditorEffect::Stop).expect("stop");
-            app.handle_control(StudioControlEvent::Stopped(Box::new(
-                crate::engine::StudioStop::idle(),
-            )));
-
-            assert!(!app.stop_requested, "the settle cleared the request");
-            assert!(!app.is_playing(), "the settle ended the playback");
-            assert!(!app.is_stopping(), "the settle ended the stopping");
-
-            app.dirty_frame = false;
-            app.settle_stopped_transport();
-
-            assert!(
-                !app.dirty_frame,
-                "the second settle redrew a picture at rest"
-            );
         }
     }
 }

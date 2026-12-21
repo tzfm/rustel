@@ -28,6 +28,7 @@ const IMPORT_CACHE_DIR: &str = "imports";
 pub struct ScoreImportAccess {
     origins: Vec<String>,
     local_root: Option<Arc<crate::sample_server::ServedRoot>>,
+    script_root: Option<Arc<crate::sample_server::ServedRoot>>,
     csound: bool,
 }
 
@@ -42,7 +43,7 @@ pub(crate) enum ImportRefusal {
 }
 
 /// An approved script import source: either a remote URL on a trusted origin
-/// or a confined relative path (`./...`) inside `ScoreImportAccess::local_root`.
+/// or a confined relative path (`./...`) inside `ScoreImportAccess::script_root`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ApprovedImport {
     Remote(Url),
@@ -89,6 +90,8 @@ impl ScoreImportAccess {
 
     /// Trust local orchestra files beneath this directory. Symlinks cannot
     /// leave the directory, and sample access grants do not imply this grant.
+    /// It grants data files only: a script import needs
+    /// [`Self::permit_script_root`].
     pub fn permit_local_root(&mut self, root: impl AsRef<std::path::Path>) -> Result<(), String> {
         self.local_root = Some(Arc::new(crate::sample_server::ServedRoot::open(
             root.as_ref(),
@@ -96,19 +99,34 @@ impl ScoreImportAccess {
         Ok(())
     }
 
-    pub(crate) fn local_orchestra(&self, specifier: &str) -> Result<String, String> {
+    /// Trust the scripts beneath this directory for `import('./...')`. A
+    /// script runs as setup code, so this grant is separate from the
+    /// orchestra folder.
+    pub fn permit_script_root(&mut self, root: impl AsRef<std::path::Path>) -> Result<(), String> {
+        self.script_root = Some(Arc::new(crate::sample_server::ServedRoot::open(
+            root.as_ref(),
+        )?));
+        Ok(())
+    }
+
+    fn read_confined_local_bytes(
+        &self,
+        specifier: &str,
+        label: &str,
+        max_bytes: usize,
+        too_large_error: &str,
+    ) -> Result<Vec<u8>, String> {
         use std::io::Read;
 
-        let specifier = specifier.strip_prefix("local:").unwrap_or(specifier);
         let root = self
             .local_root
             .as_ref()
-            .ok_or("local orchestra access is not enabled")?;
+            .ok_or_else(|| format!("{label} access is not enabled"))?;
         let path = if specifier.starts_with("file:") {
             Url::parse(specifier)
                 .ok()
                 .and_then(|url| url.to_file_path().ok())
-                .ok_or("invalid local orchestra URL")?
+                .ok_or_else(|| format!("invalid {label} URL"))?
         } else {
             std::path::PathBuf::from(specifier)
         };
@@ -124,22 +142,36 @@ impl ScoreImportAccess {
                 .components()
                 .any(|component| matches!(component, std::path::Component::ParentDir))
             {
-                return Err(
-                    "local orchestra is outside the trusted directory or cannot be read".to_owned(),
-                );
+                return Err(format!(
+                    "{label} is outside the trusted directory or cannot be read"
+                ));
             }
             root.path().join(path)
         };
-        let (file, _) = root
+        let (file, size) = root
             .open_score_file(&path)
-            .map_err(|_| "local orchestra is outside the trusted directory or cannot be read")?;
-        let mut bytes = Vec::new();
-        file.take(MAX_IMPORT_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "cannot read local orchestra")?;
-        if bytes.len() > MAX_IMPORT_BYTES {
-            return Err("local orchestra is larger than 1024 KiB".into());
+            .map_err(|_| format!("{label} is outside the trusted directory or cannot be read"))?;
+        if size > max_bytes as u64 {
+            return Err(too_large_error.to_owned());
         }
+        let mut bytes = Vec::new();
+        file.take(max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| format!("cannot read {label}"))?;
+        if bytes.len() > max_bytes {
+            return Err(too_large_error.to_owned());
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn local_orchestra(&self, specifier: &str) -> Result<String, String> {
+        let specifier = specifier.strip_prefix("local:").unwrap_or(specifier);
+        let bytes = self.read_confined_local_bytes(
+            specifier,
+            "local orchestra",
+            MAX_IMPORT_BYTES,
+            "local orchestra is larger than 1024 KiB",
+        )?;
         String::from_utf8(bytes).map_err(|_| "local orchestra is not UTF-8 text".into())
     }
 
@@ -151,54 +183,19 @@ impl ScoreImportAccess {
         specifier: &str,
         max_bytes: usize,
     ) -> Result<Vec<u8>, String> {
-        use std::io::Read;
-
-        let root = self
-            .local_root
-            .as_ref()
-            .ok_or("local buffer access is not enabled")?;
-        let path = if specifier.starts_with("file:") {
-            Url::parse(specifier)
-                .ok()
-                .and_then(|url| url.to_file_path().ok())
-                .ok_or("invalid local buffer URL")?
-        } else {
-            std::path::PathBuf::from(specifier)
-        };
-        let path = if path.is_absolute() {
-            path
-        } else {
-            if path
-                .components()
-                .any(|component| matches!(component, std::path::Component::ParentDir))
-            {
-                return Err(
-                    "local buffer is outside the trusted directory or cannot be read".to_owned(),
-                );
-            }
-            root.path().join(path)
-        };
-        let (file, size) = root
-            .open_score_file(&path)
-            .map_err(|_| "local buffer is outside the trusted directory or cannot be read")?;
-        if size > max_bytes as u64 {
-            return Err("local buffer exceeds maximum size".to_owned());
-        }
-        let mut bytes = Vec::new();
-        file.take(max_bytes as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "cannot read local buffer")?;
-        if bytes.len() > max_bytes {
-            return Err("local buffer exceeds maximum size".to_owned());
-        }
-        Ok(bytes)
+        self.read_confined_local_bytes(
+            specifier,
+            "local buffer",
+            max_bytes,
+            "local buffer exceeds maximum size",
+        )
     }
 
     pub(crate) fn approve_import(&self, specifier: &str) -> Result<ApprovedImport, ImportRefusal> {
         if specifier.starts_with("./") {
-            if self.local_root.is_none() {
+            if self.script_root.is_none() {
                 return Err(ImportRefusal::Invalid(
-                    "relative script import is disabled without a trusted local directory"
+                    "relative script import needs a trusted folder. Grant one with --allow-local-scripts DIR"
                         .to_owned(),
                 ));
             }
@@ -221,7 +218,7 @@ impl ScoreImportAccess {
         use std::io::Read;
 
         let root = self
-            .local_root
+            .script_root
             .as_ref()
             .ok_or("local script import access is not enabled")?;
         let rel = specifier

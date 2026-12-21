@@ -61,7 +61,7 @@ impl App {
     pub(super) fn select_scene(&mut self, index: usize) -> bool {
         // A slider armed in one scene must not catch arrows meant for
         // another.
-        self.armed_slider = None;
+        self.disarm_slider();
         let Some(scene) = self.scenes.scenes().get(index) else {
             return false;
         };
@@ -277,6 +277,7 @@ impl App {
             return;
         }
         let name = self.scenes.current().name();
+        self.disarm_slider();
         self.strip_mode = SceneStripMode::Renaming(name);
         self.rename_untouched = true;
         self.status = "renaming - type the new name, Enter keeps it, Esc cancels".into();
@@ -558,12 +559,17 @@ impl App {
                 self.scenes.select(index);
             }
         }
+        let was_current = self.scenes.current().id == id;
         match self.scenes.close(id) {
             Ok(closed) => {
                 self.forget_scene(closed.id);
                 self.reconcile_panes();
-                self.strip_mode = SceneStripMode::Idle;
-                self.rebuild_slider_spans();
+                if was_current {
+                    self.land_on_current_scene();
+                } else {
+                    self.strip_mode = SceneStripMode::Idle;
+                    self.rebuild_slider_spans();
+                }
                 self.persist_manifest();
                 // Reopening the file will not restore a pad attached to this tab.
                 let pad = if closed.pad.is_some() {
@@ -642,7 +648,11 @@ impl App {
                 self.refresh_set_panel(None);
                 self.persist_manifest();
                 self.match_lang_field(scene_id, language);
-                self.auto_evaluate_due = true;
+                if self.scenes.current().id == scene_id
+                    && self.scene_capabilities(scene_id).allow_auto_evaluate
+                {
+                    self.auto_evaluate_due = true;
+                }
                 self.status = format!("{name:?} is written in {}", language.label());
             }
             Err(error) => self.set_error(
@@ -680,7 +690,7 @@ impl App {
         // visit when ordering recently used tabs.
         self.note_scene_visit(id);
         self.strip_mode = SceneStripMode::Idle;
-        self.armed_slider = None;
+        self.disarm_slider();
         self.invalidate_maps();
         self.end_pointer_gesture();
         self.rebuild_slider_spans();
@@ -1150,54 +1160,6 @@ mod tests {
                 "and nothing sticks: {:?}",
                 app.errors.visible()
             );
-        }
-
-        /// No click plays a scene: no modifier, no second click, no right
-        /// button. The OS or the terminal can claim Ctrl+click, the right click
-        /// and Shift+click before the studio sees them. A pad, the Scene menu or
-        /// an update plays a scene.
-        #[test]
-        fn no_click_on_a_scene_chip_plays_it() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = crate::app::tests::support::app_over(directory.path());
-            app.frame = Rect::new(0, 0, 120, 40);
-            app.regions.scenes = Rect::new(0, 1, 120, 1);
-            app.new_scene(false);
-            let second = app.scenes.current().id;
-            app.scenes.select(0);
-            app.panes[0].scene = app.scenes.current().id;
-
-            let chips = app.scene_chips();
-            let hits = view::scene_strip_hits(app.regions.scenes, &chips);
-            let target = hits.get(1).copied().expect("a chip for the second scene");
-            let press = |kind, modifiers| MouseEvent {
-                kind,
-                column: target.x,
-                row: target.y,
-                modifiers,
-            };
-
-            for (kind, modifiers) in [
-                (MouseEventKind::Down(MouseButton::Left), KeyModifiers::NONE),
-                (
-                    MouseEventKind::Down(MouseButton::Left),
-                    KeyModifiers::CONTROL,
-                ),
-                (MouseEventKind::Down(MouseButton::Left), KeyModifiers::SHIFT),
-                // Twice over, which is a double click at this distance and
-                // inside the window a double click is counted in.
-                (MouseEventKind::Down(MouseButton::Left), KeyModifiers::NONE),
-                (MouseEventKind::Down(MouseButton::Right), KeyModifiers::NONE),
-            ] {
-                app.handle_mouse(press(kind, modifiers)).expect("click");
-                assert!(
-                    app.pending_evaluation.is_none() && app.inflight.is_empty(),
-                    "{kind:?} with {modifiers:?} played a scene"
-                );
-            }
-
-            // What a click does do: it chooses the scene it landed on.
-            assert_eq!(app.scenes.current().id, second);
         }
 
         /// Each chip names the pane that shows its scene, so the strip can

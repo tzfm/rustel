@@ -438,6 +438,59 @@ impl PreparedSupersaw {
     }
 }
 
+impl PreparedWavetable {
+    pub(super) fn new(controls: &crate::backend::WavetableControls) -> Self {
+        let voices_raw = controls.voices.max(1.0);
+        let voices = (voices_raw.ceil() as usize).clamp(1, MAX_UNISON);
+        let panspread = if voices_raw > 1.0 {
+            (controls.panspread + 0.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let pan_gains = (
+            (0.5 - 0.5 * panspread).sqrt(),
+            (0.5 + 0.5 * panspread).sqrt(),
+        );
+        let normalizer = 1.0 / (voices as f32).sqrt();
+        let spread = (controls.freqspread + 0.0).max(0.0);
+        // getDetuner(unison, detune): raw-float division, `< 2` on the raw.
+        let (scale, center) = if voices_raw < 2.0 {
+            (0.0, 0.0)
+        } else {
+            (spread / (voices_raw - 1.0), spread * 0.5)
+        };
+        let mut detune_ratios = [1.0f64; MAX_UNISON];
+        for (n, ratio) in detune_ratios.iter_mut().enumerate().take(voices) {
+            let detune = f64::from(n as f32 * scale - center);
+            *ratio = 2.0f64.powf(detune / 12.0);
+        }
+        Self {
+            voices_raw,
+            voices,
+            normalizer,
+            pan_gains,
+            detune_ratios,
+        }
+    }
+
+    #[inline]
+    fn pan_gains(&self, base_panspread: f32, addition: f32) -> (f32, f32) {
+        if addition.to_bits() == 0 {
+            self.pan_gains
+        } else {
+            let panspread = if self.voices_raw > 1.0 {
+                (base_panspread + addition).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (
+                (0.5 - 0.5 * panspread).sqrt(),
+                (0.5 + 0.5 * panspread).sqrt(),
+            )
+        }
+    }
+}
+
 /// How many of the oldest sounds are killed before a new one is admitted.
 ///
 /// The kill loop re-reads its own condition as the pool shrinks, so it does
@@ -977,6 +1030,7 @@ impl ScalarBackend {
     pub(super) fn wavetable_sample(
         bank: &SampleBank,
         controls: &crate::backend::WavetableControls,
+        plan: &PreparedWavetable,
         phases: &mut [f64; MAX_UNISON],
         lfo_phase: &mut Option<f64>,
         warp_lfo_phase: &mut Option<f64>,
@@ -1086,22 +1140,27 @@ impl ScalarBackend {
             a + (b - a) * frac
         };
 
-        let voices_raw = controls.voices.max(1.0);
-        let voices = (voices_raw.ceil() as usize).clamp(1, MAX_UNISON);
-        let panspread = if voices_raw > 1.0 {
-            (controls.panspread + adds.panspread).clamp(0.0, 1.0)
+        let voices = plan.voices;
+        let (gain1, gain2) = plan.pan_gains(controls.panspread, adds.panspread);
+        let normalizer = plan.normalizer;
+        let mod_detune_ratios;
+        let detune_ratios: &[f64; MAX_UNISON] = if adds.freqspread.to_bits() == 0 {
+            &plan.detune_ratios
         } else {
-            0.0
-        };
-        let gain1 = (0.5 - 0.5 * panspread).sqrt();
-        let gain2 = (0.5 + 0.5 * panspread).sqrt();
-        let normalizer = 1.0 / (voices as f32).sqrt();
-        let spread = (controls.freqspread + adds.freqspread).max(0.0);
-        // getDetuner(unison, detune): raw-float division, `< 2` on the raw.
-        let (scale, center) = if voices_raw < 2.0 {
-            (0.0, 0.0)
-        } else {
-            (spread / (voices_raw - 1.0), spread * 0.5)
+            let spread = (controls.freqspread + adds.freqspread).max(0.0);
+            // getDetuner(unison, detune): raw-float division, `< 2` on the raw.
+            let (scale, center) = if plan.voices_raw < 2.0 {
+                (0.0, 0.0)
+            } else {
+                (spread / (plan.voices_raw - 1.0), spread * 0.5)
+            };
+            let mut ratios = [1.0f64; MAX_UNISON];
+            for (n, ratio) in ratios.iter_mut().enumerate().take(voices) {
+                let detune = f64::from(n as f32 * scale - center);
+                *ratio = 2.0f64.powf(detune / 12.0);
+            }
+            mod_detune_ratios = ratios;
+            &mod_detune_ratios
         };
         let mut left = 0.0f32;
         let mut right = 0.0f32;
@@ -1118,8 +1177,7 @@ impl ScalarBackend {
                 gain1,
                 gain2,
                 normalizer,
-                scale,
-                center,
+                detune_ratios,
                 freq_hz,
                 sample_rate,
                 warp,
@@ -1136,8 +1194,7 @@ impl ScalarBackend {
             } else {
                 (gain1, gain2)
             };
-            let detune = f64::from(n as f32 * scale - center);
-            let voice_freq = f64::from(freq_hz) * 2.0f64.powf(detune / 12.0);
+            let voice_freq = f64::from(freq_hz) * detune_ratios[n];
             let d_phase = voice_freq / f64::from(sample_rate);
             let raw_phase = *phase;
             let ph = crate::warp::warp_phase(raw_phase as f32, warp, mode);
@@ -1177,8 +1234,7 @@ impl ScalarBackend {
         gain1: f32,
         gain2: f32,
         normalizer: f32,
-        scale: f32,
-        center: f32,
+        detune_ratios: &[f64; MAX_UNISON],
         freq_hz: f32,
         sample_rate: f32,
         warp: f32,
@@ -1192,8 +1248,7 @@ impl ScalarBackend {
         let mut phase_steps = [0.0f64; MAX_UNISON];
         let mut flips = [false; MAX_UNISON];
         for n in 0..voices {
-            let detune = f64::from(n as f32 * scale - center);
-            let voice_freq = f64::from(freq_hz) * 2.0f64.powf(detune / 12.0);
+            let voice_freq = f64::from(freq_hz) * detune_ratios[n];
             phase_steps[n] = voice_freq / f64::from(sample_rate);
             let raw_phase = phases[n];
             warped_phases[n] = crate::warp::warp_phase(raw_phase as f32, warp, mode);
@@ -3512,9 +3567,11 @@ mod tests {
                             }
                             expected *= 0.5_f32.sqrt();
                             let mut phases = [f64::from(phase); MAX_UNISON];
+                            let plan = PreparedWavetable::new(&controls);
                             let (left, right) = ScalarBackend::wavetable_sample(
                                 &bank,
                                 &controls,
+                                &plan,
                                 &mut phases,
                                 &mut None,
                                 &mut None,

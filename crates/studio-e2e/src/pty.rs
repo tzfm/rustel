@@ -16,9 +16,14 @@ pub fn rustel_binary() -> Option<PathBuf> {
         "rustel"
     };
     if let Ok(test) = std::env::current_exe()
-        && let Some(deps) = test.parent()
-        && deps.file_name().is_some_and(|name| name == "deps")
-        && let Some(profile) = deps.parent()
+        && let Some(profile) = test
+            .ancestors()
+            .skip(1)
+            .find(|dir| {
+                dir.file_name()
+                    .is_some_and(|name| name == "deps" || name == "build")
+            })
+            .and_then(Path::parent)
     {
         let binary = profile.join(exe);
         return binary.is_file().then_some(binary);

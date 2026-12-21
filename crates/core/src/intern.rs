@@ -2547,6 +2547,33 @@ impl Deduper {
         Some(updated)
     }
 
+    fn dedup_pat_pair(&mut self, a: &Pattern, b: &Pattern) -> Option<(Pattern, Pattern)> {
+        let p0 = self.dedup_pat_child(a);
+        let p1 = self.dedup_pat_child(b);
+        if p0.is_some() || p1.is_some() {
+            Some((
+                p0.unwrap_or_else(|| a.clone()),
+                p1.unwrap_or_else(|| b.clone()),
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn dedup_keyed_slice<K: Clone>(
+        &mut self,
+        entries: &[(K, Pattern)],
+    ) -> Option<Box<[(K, Pattern)]>> {
+        let mut owned: Option<Vec<(K, Pattern)>> = None;
+        for (idx, (_, pat)) in entries.iter().enumerate() {
+            if let Some(next) = self.dedup_pat_child(pat) {
+                let vec = owned.get_or_insert_with(|| entries.to_vec());
+                vec[idx].1 = next;
+            }
+        }
+        owned.map(Vec::into_boxed_slice)
+    }
+
     fn dedup_slice(&mut self, pats: &[Pattern]) -> Option<Box<[Pattern]>> {
         let mut owned: Option<Vec<Pattern>> = None;
         for (idx, pat) in pats.iter().enumerate() {
@@ -2724,36 +2751,22 @@ impl Deduper {
                         enumerable_len,
                         length,
                         entries,
-                    } => {
-                        let mut owned: Option<Vec<(usize, Pattern)>> = None;
-                        for (idx, (_, pat)) in entries.iter().enumerate() {
-                            if let Some(next) = self.dedup_pat_child(pat) {
-                                let vec = owned.get_or_insert_with(|| entries.to_vec());
-                                vec[idx].1 = next;
-                            }
-                        }
-                        owned.map(|vec| CompactPickLookup::Array {
+                    } => self
+                        .dedup_keyed_slice(entries)
+                        .map(|entries| CompactPickLookup::Array {
                             enumerable_len: *enumerable_len,
                             length: *length,
-                            entries: vec.into_boxed_slice(),
-                        })
-                    }
+                            entries,
+                        }),
                     CompactPickLookup::Object {
                         enumerable_len,
                         entries,
-                    } => {
-                        let mut owned: Option<Vec<(crate::value::SharedStr, Pattern)>> = None;
-                        for (idx, (_, pat)) in entries.iter().enumerate() {
-                            if let Some(next) = self.dedup_pat_child(pat) {
-                                let vec = owned.get_or_insert_with(|| entries.to_vec());
-                                vec[idx].1 = next;
-                            }
-                        }
-                        owned.map(|vec| CompactPickLookup::Object {
+                    } => self
+                        .dedup_keyed_slice(entries)
+                        .map(|entries| CompactPickLookup::Object {
                             enumerable_len: *enumerable_len,
-                            entries: vec.into_boxed_slice(),
-                        })
-                    }
+                            entries,
+                        }),
                 };
                 if next_sel.is_some() || next_lookup.is_some() {
                     Some(Node::Pick(Box::new(PickNode {
@@ -2766,181 +2779,55 @@ impl Deduper {
                     None
                 }
             }
-            Node::AppLeft(app) => {
-                let p0 = self.dedup_pat_child(&app.0);
-                let p1 = self.dedup_pat_child(&app.1);
-                if p0.is_some() || p1.is_some() {
-                    Some(Node::AppLeft(Box::new(AppLeftNode(
-                        p0.unwrap_or_else(|| app.0.clone()),
-                        p1.unwrap_or_else(|| app.1.clone()),
-                        ValueReading::default(),
-                        app.3.clone(),
-                        app.4,
-                    ))))
-                } else {
-                    None
-                }
-            }
-            Node::AppRight(app) => {
-                let p0 = self.dedup_pat_child(&app.0);
-                let p1 = self.dedup_pat_child(&app.1);
-                if p0.is_some() || p1.is_some() {
-                    Some(Node::AppRight(Box::new(AppNode(
-                        p0.unwrap_or_else(|| app.0.clone()),
-                        p1.unwrap_or_else(|| app.1.clone()),
-                        app.2.clone(),
-                        app.3,
-                    ))))
-                } else {
-                    None
-                }
-            }
-            Node::AppBoth(app) => {
-                let p0 = self.dedup_pat_child(&app.0);
-                let p1 = self.dedup_pat_child(&app.1);
-                if p0.is_some() || p1.is_some() {
-                    Some(Node::AppBoth(Box::new(AppNode(
-                        p0.unwrap_or_else(|| app.0.clone()),
-                        p1.unwrap_or_else(|| app.1.clone()),
-                        app.2.clone(),
-                        app.3,
-                    ))))
-                } else {
-                    None
-                }
-            }
-            Node::AddContext(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::AddContext(Box::new((p, Arc::clone(&boxed.1)))))
-                } else {
-                    None
-                }
-            }
-            Node::FilterValues(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::FilterValues(Box::new((p, Arc::clone(&boxed.1)))))
-                } else {
-                    None
-                }
-            }
-            Node::FilterHaps(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::FilterHaps(Box::new((p, Arc::clone(&boxed.1)))))
-                } else {
-                    None
-                }
-            }
-            Node::MapHapsOwned(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::MapHapsOwned(Box::new((
-                        p,
-                        Arc::clone(&boxed.1),
-                        boxed.2,
-                    ))))
-                } else {
-                    None
-                }
-            }
-            Node::MapHapsNative(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::MapHapsNative(Box::new((
-                        p,
-                        Arc::clone(&boxed.1),
-                        boxed.2,
-                    ))))
-                } else {
-                    None
-                }
-            }
-            Node::ExpandHapsNative(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::ExpandHapsNative(Box::new((
-                        p,
-                        Arc::clone(&boxed.1),
-                        boxed.2,
-                    ))))
-                } else {
-                    None
-                }
-            }
-            Node::FmapNative(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::FmapNative(Box::new((p, Arc::clone(&boxed.1)))))
-                } else {
-                    None
-                }
-            }
-            Node::Rev(pat) => {
-                let next = self.dedup_cell(pat.node_arc(), pat.node_flags());
-                if !Arc::ptr_eq(pat.node_arc(), &next) {
-                    let mut p = (**pat).clone();
-                    p.set_node_arc(next);
-                    Some(Node::Rev(Box::new(p)))
-                } else {
-                    None
-                }
-            }
-            Node::WithRandSeed(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::WithRandSeed(Box::new((p, boxed.1))))
-                } else {
-                    None
-                }
-            }
-            Node::FastGap(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::FastGap(Box::new((p, boxed.1))))
-                } else {
-                    None
-                }
-            }
-            Node::RepeatCycles(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::RepeatCycles(Box::new((p, boxed.1))))
-                } else {
-                    None
-                }
-            }
-            Node::LoopAt(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::LoopAt(Box::new((p, boxed.1))))
-                } else {
-                    None
-                }
-            }
+            Node::AppLeft(app) => self.dedup_pat_pair(&app.0, &app.1).map(|(p0, p1)| {
+                Node::AppLeft(Box::new(AppLeftNode(
+                    p0,
+                    p1,
+                    ValueReading::default(),
+                    app.3.clone(),
+                    app.4,
+                )))
+            }),
+            Node::AppRight(app) => self
+                .dedup_pat_pair(&app.0, &app.1)
+                .map(|(p0, p1)| Node::AppRight(Box::new(AppNode(p0, p1, app.2.clone(), app.3)))),
+            Node::AppBoth(app) => self
+                .dedup_pat_pair(&app.0, &app.1)
+                .map(|(p0, p1)| Node::AppBoth(Box::new(AppNode(p0, p1, app.2.clone(), app.3)))),
+            Node::AddContext(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::AddContext(Box::new((p, Arc::clone(&boxed.1))))),
+            Node::FilterValues(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::FilterValues(Box::new((p, Arc::clone(&boxed.1))))),
+            Node::FilterHaps(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::FilterHaps(Box::new((p, Arc::clone(&boxed.1))))),
+            Node::MapHapsOwned(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::MapHapsOwned(Box::new((p, Arc::clone(&boxed.1), boxed.2)))),
+            Node::MapHapsNative(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::MapHapsNative(Box::new((p, Arc::clone(&boxed.1), boxed.2)))),
+            Node::ExpandHapsNative(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::ExpandHapsNative(Box::new((p, Arc::clone(&boxed.1), boxed.2)))),
+            Node::FmapNative(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::FmapNative(Box::new((p, Arc::clone(&boxed.1))))),
+            Node::Rev(pat) => self.dedup_pat_child(pat).map(|p| Node::Rev(Box::new(p))),
+            Node::WithRandSeed(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::WithRandSeed(Box::new((p, boxed.1)))),
+            Node::FastGap(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::FastGap(Box::new((p, boxed.1)))),
+            Node::RepeatCycles(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::RepeatCycles(Box::new((p, boxed.1)))),
+            Node::LoopAt(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::LoopAt(Box::new((p, boxed.1)))),
             Node::Cpm(boxed) => self
                 .dedup_pat_child(&boxed.0)
                 .map(|p| Node::Cpm(Box::new((p, TempoRate::new(boxed.1.cpm))))),
@@ -2961,181 +2848,71 @@ impl Deduper {
             Node::JoinBoxed(boxed) => self
                 .dedup_pat_child(&boxed.0)
                 .map(|p| Node::JoinBoxed(Box::new((p, boxed.1)))),
-            Node::StepJoin(pat) => {
-                let next = self.dedup_cell(pat.node_arc(), pat.node_flags());
-                if !Arc::ptr_eq(pat.node_arc(), &next) {
-                    let mut p = (**pat).clone();
-                    p.set_node_arc(next);
-                    Some(Node::StepJoin(Box::new(p)))
-                } else {
-                    None
-                }
-            }
-            Node::PolyJoin(pat) => {
-                let next = self.dedup_cell(pat.node_arc(), pat.node_flags());
-                if !Arc::ptr_eq(pat.node_arc(), &next) {
-                    let mut p = (**pat).clone();
-                    p.set_node_arc(next);
-                    Some(Node::PolyJoin(Box::new(p)))
-                } else {
-                    None
-                }
-            }
-            Node::PurePattern(pat) => {
-                let next = self.dedup_cell(pat.node_arc(), pat.node_flags());
-                if !Arc::ptr_eq(pat.node_arc(), &next) {
-                    let mut p = (**pat).clone();
-                    p.set_node_arc(next);
-                    Some(Node::PurePattern(Box::new(p)))
-                } else {
-                    None
-                }
-            }
-            Node::SortHapsByPart(pat) => {
-                let next = self.dedup_cell(pat.node_arc(), pat.node_flags());
-                if !Arc::ptr_eq(pat.node_arc(), &next) {
-                    let mut p = (**pat).clone();
-                    p.set_node_arc(next);
-                    Some(Node::SortHapsByPart(Box::new(p)))
-                } else {
-                    None
-                }
-            }
-            Node::Collect(pat) => {
-                let next = self.dedup_cell(pat.node_arc(), pat.node_flags());
-                if !Arc::ptr_eq(pat.node_arc(), &next) {
-                    let mut p = (**pat).clone();
-                    p.set_node_arc(next);
-                    Some(Node::Collect(Box::new(p)))
-                } else {
-                    None
-                }
-            }
-            Node::CycleOnsetIndex(pat) => {
-                let next = self.dedup_cell(pat.node_arc(), pat.node_flags());
-                if !Arc::ptr_eq(pat.node_arc(), &next) {
-                    let mut p = (**pat).clone();
-                    p.set_node_arc(next);
-                    Some(Node::CycleOnsetIndex(Box::new(p)))
-                } else {
-                    None
-                }
-            }
-            Node::CycleOnsetCount(pat) => {
-                let next = self.dedup_cell(pat.node_arc(), pat.node_flags());
-                if !Arc::ptr_eq(pat.node_arc(), &next) {
-                    let mut p = (**pat).clone();
-                    p.set_node_arc(next);
-                    Some(Node::CycleOnsetCount(Box::new(p)))
-                } else {
-                    None
-                }
-            }
-            Node::WithQueryTime(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::WithQueryTime(Box::new((p, Arc::clone(&boxed.1)))))
-                } else {
-                    None
-                }
-            }
-            Node::WithHapTime(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::WithHapTime(Box::new((p, Arc::clone(&boxed.1)))))
-                } else {
-                    None
-                }
-            }
-            Node::WithQuerySpan(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::WithQuerySpan(Box::new((p, Arc::clone(&boxed.1)))))
-                } else {
-                    None
-                }
-            }
-            Node::WithHapSpan(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::WithHapSpan(Box::new((p, Arc::clone(&boxed.1)))))
-                } else {
-                    None
-                }
-            }
-            Node::MapHapsWithState(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::MapHapsWithState(Box::new((p, Arc::clone(&boxed.1)))))
-                } else {
-                    None
-                }
-            }
-            Node::InnerJoin(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::InnerJoin(Box::new((p, Arc::clone(&boxed.1)))))
-                } else {
-                    None
-                }
-            }
+            Node::StepJoin(pat) => self
+                .dedup_pat_child(pat)
+                .map(|p| Node::StepJoin(Box::new(p))),
+            Node::PolyJoin(pat) => self
+                .dedup_pat_child(pat)
+                .map(|p| Node::PolyJoin(Box::new(p))),
+            Node::PurePattern(pat) => self
+                .dedup_pat_child(pat)
+                .map(|p| Node::PurePattern(Box::new(p))),
+            Node::SortHapsByPart(pat) => self
+                .dedup_pat_child(pat)
+                .map(|p| Node::SortHapsByPart(Box::new(p))),
+            Node::Collect(pat) => self
+                .dedup_pat_child(pat)
+                .map(|p| Node::Collect(Box::new(p))),
+            Node::CycleOnsetIndex(pat) => self
+                .dedup_pat_child(pat)
+                .map(|p| Node::CycleOnsetIndex(Box::new(p))),
+            Node::CycleOnsetCount(pat) => self
+                .dedup_pat_child(pat)
+                .map(|p| Node::CycleOnsetCount(Box::new(p))),
+            Node::WithQueryTime(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::WithQueryTime(Box::new((p, Arc::clone(&boxed.1))))),
+            Node::WithHapTime(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::WithHapTime(Box::new((p, Arc::clone(&boxed.1))))),
+            Node::WithQuerySpan(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::WithQuerySpan(Box::new((p, Arc::clone(&boxed.1))))),
+            Node::WithHapSpan(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::WithHapSpan(Box::new((p, Arc::clone(&boxed.1))))),
+            Node::MapHapsWithState(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::MapHapsWithState(Box::new((p, Arc::clone(&boxed.1))))),
+            Node::InnerJoin(boxed) => self
+                .dedup_pat_child(&boxed.0)
+                .map(|p| Node::InnerJoin(Box::new((p, Arc::clone(&boxed.1))))),
             Node::ChooseCycles(boxed) => self
                 .dedup_slice(&boxed.0)
                 .map(|pats| Node::ChooseCycles(Box::new((pats, boxed.1)))),
-            Node::PatternOfPure(boxed) => {
-                let next = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
-                if !Arc::ptr_eq(boxed.0.node_arc(), &next) {
-                    let mut p = boxed.0.clone();
-                    p.set_node_arc(next);
-                    Some(Node::PatternOfPure(Box::new((
-                        p,
-                        Arc::clone(&boxed.1),
-                        ConstructionMemo::default(),
-                    ))))
-                } else {
-                    None
-                }
-            }
+            Node::PatternOfPure(boxed) => self.dedup_pat_child(&boxed.0).map(|p| {
+                Node::PatternOfPure(Box::new((
+                    p,
+                    Arc::clone(&boxed.1),
+                    ConstructionMemo::default(),
+                )))
+            }),
             Node::PatternOfPureOperand(pair, map) => {
-                let n0 = self.dedup_cell(pair.0.node_arc(), pair.0.node_flags());
-                let n1 = self.dedup_cell(pair.1.node_arc(), pair.1.node_flags());
-                if !Arc::ptr_eq(pair.0.node_arc(), &n0) || !Arc::ptr_eq(pair.1.node_arc(), &n1) {
-                    let mut p0 = pair.0.clone();
-                    let mut p1 = pair.1.clone();
-                    p0.set_node_arc(n0);
-                    p1.set_node_arc(n1);
-                    Some(Node::PatternOfPureOperand(
+                self.dedup_pat_pair(&pair.0, &pair.1).map(|(p0, p1)| {
+                    Node::PatternOfPureOperand(
                         Box::new(OperandPureNode(p0, p1, ConstructionMemo::default())),
                         Arc::clone(map),
-                    ))
-                } else {
-                    None
-                }
+                    )
+                })
             }
             Node::PatternOfHap(bind) => {
-                let n0 = self.dedup_cell(bind.0.node_arc(), bind.0.node_flags());
+                let p0 = self.dedup_pat_child(&bind.0);
                 let deps = self.dedup_slice(&bind.1);
-                if !Arc::ptr_eq(bind.0.node_arc(), &n0) || deps.is_some() {
-                    let mut p0 = bind.0.clone();
-                    p0.set_node_arc(n0);
-                    let new_deps = deps
-                        .map(<[Pattern]>::into_vec)
-                        .unwrap_or_else(|| bind.1.clone());
+                if p0.is_some() || deps.is_some() {
                     Some(Node::PatternOfHap(Box::new(HapBind(
-                        p0,
-                        new_deps,
+                        p0.unwrap_or_else(|| bind.0.clone()),
+                        deps.map(<[Pattern]>::into_vec)
+                            .unwrap_or_else(|| bind.1.clone()),
                         Arc::clone(&bind.2),
                     ))))
                 } else {
@@ -3143,22 +2920,14 @@ impl Deduper {
                 }
             }
             Node::WChoose(choice) => {
-                let nc = self.dedup_cell(choice.chooser.node_arc(), choice.chooser.node_flags());
-                let nt = self.dedup_cell(choice.total.node_arc(), choice.total.node_flags());
+                let chooser = self.dedup_pat_child(&choice.chooser);
+                let total = self.dedup_pat_child(&choice.total);
                 let ncum = self.dedup_slice(&choice.cumulative);
                 let nval = self.dedup_slice(&choice.values);
-                if !Arc::ptr_eq(choice.chooser.node_arc(), &nc)
-                    || !Arc::ptr_eq(choice.total.node_arc(), &nt)
-                    || ncum.is_some()
-                    || nval.is_some()
-                {
-                    let mut chooser = choice.chooser.clone();
-                    let mut total = choice.total.clone();
-                    chooser.set_node_arc(nc);
-                    total.set_node_arc(nt);
+                if chooser.is_some() || total.is_some() || ncum.is_some() || nval.is_some() {
                     Some(Node::WChoose(Box::new(WeightedChoice {
-                        chooser,
-                        total,
+                        chooser: chooser.unwrap_or_else(|| choice.chooser.clone()),
+                        total: total.unwrap_or_else(|| choice.total.clone()),
                         cumulative: ncum
                             .map(<[Pattern]>::into_vec)
                             .unwrap_or_else(|| choice.cumulative.clone()),
@@ -3171,52 +2940,29 @@ impl Deduper {
                     None
                 }
             }
-            Node::Arp(pair) => {
-                let n0 = self.dedup_cell(pair.0.node_arc(), pair.0.node_flags());
-                let n1 = self.dedup_cell(pair.1.node_arc(), pair.1.node_flags());
-                if !Arc::ptr_eq(pair.0.node_arc(), &n0) || !Arc::ptr_eq(pair.1.node_arc(), &n1) {
-                    let mut p0 = pair.0.clone();
-                    let mut p1 = pair.1.clone();
-                    p0.set_node_arc(n0);
-                    p1.set_node_arc(n1);
-                    Some(Node::Arp(Box::new(PatternPair(p0, p1))))
-                } else {
-                    None
-                }
-            }
+            Node::Arp(pair) => self
+                .dedup_pat_pair(&pair.0, &pair.1)
+                .map(|(p0, p1)| Node::Arp(Box::new(PatternPair(p0, p1)))),
             Node::PickPatternified {
                 patterns,
                 index_mode,
                 mode,
-            } => {
-                let n0 = self.dedup_cell(patterns.0.node_arc(), patterns.0.node_flags());
-                let n1 = self.dedup_cell(patterns.1.node_arc(), patterns.1.node_flags());
-                if !Arc::ptr_eq(patterns.0.node_arc(), &n0)
-                    || !Arc::ptr_eq(patterns.1.node_arc(), &n1)
-                {
-                    let mut p0 = patterns.0.clone();
-                    let mut p1 = patterns.1.clone();
-                    p0.set_node_arc(n0);
-                    p1.set_node_arc(n1);
-                    Some(Node::PickPatternified {
-                        patterns: Box::new(PatternPair(p0, p1)),
-                        index_mode: *index_mode,
-                        mode: *mode,
-                    })
-                } else {
-                    None
-                }
-            }
+            } => self
+                .dedup_pat_pair(&patterns.0, &patterns.1)
+                .map(|(p0, p1)| Node::PickPatternified {
+                    patterns: Box::new(PatternPair(p0, p1)),
+                    index_mode: *index_mode,
+                    mode: *mode,
+                }),
             Node::XenPatterns(boxed) => {
-                let n0 = self.dedup_cell(boxed.0.node_arc(), boxed.0.node_flags());
+                let p0 = self.dedup_pat_child(&boxed.0);
                 let nr = self.dedup_slice(&boxed.1);
-                if !Arc::ptr_eq(boxed.0.node_arc(), &n0) || nr.is_some() {
-                    let mut p0 = boxed.0.clone();
-                    p0.set_node_arc(n0);
-                    let ratios = nr
-                        .map(<[Pattern]>::into_vec)
-                        .unwrap_or_else(|| boxed.1.clone());
-                    Some(Node::XenPatterns(Box::new((p0, ratios))))
+                if p0.is_some() || nr.is_some() {
+                    Some(Node::XenPatterns(Box::new((
+                        p0.unwrap_or_else(|| boxed.0.clone()),
+                        nr.map(<[Pattern]>::into_vec)
+                            .unwrap_or_else(|| boxed.1.clone()),
+                    ))))
                 } else {
                     None
                 }

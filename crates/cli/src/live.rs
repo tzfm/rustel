@@ -104,33 +104,40 @@ pub(super) fn run_musician(
         (!no_save_session && watch).then(|| save_session.unwrap_or(SessionModeArg::Normal));
     let recorder = match recording {
         Some(mode) => {
-            let path = session_file.unwrap_or_else(|| {
-                let seconds = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|since| since.as_secs() as i64)
-                    .unwrap_or(0);
-                let name = rustel_runtime::session_log::default_session_filename(
-                    seconds,
-                    input.file.as_deref(),
-                );
-                session_dir().join(name)
-            });
+            use rustel_runtime::session_log::{
+                SessionRecorder, default_session_filename, unix_now,
+            };
             // Only worth recording when it is not the value every engine
             // starts from; a score that calls `setCpm` sets its own anyway.
             let baseline_cps = (cps != SessionConfig::default().cps).then_some(cps);
-            if let Some(parent) = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-            {
-                let _ = std::fs::create_dir_all(parent);
-            }
             // A recording that cannot be written must never stop the set. The
             // tape is insurance; the music is the job.
-            match rustel_runtime::session_log::SessionRecorder::create(
-                path,
-                mode.into(),
-                baseline_cps,
-            ) {
+            let created = match session_file {
+                // A path the musician gave is written as given.
+                Some(path) => {
+                    if let Some(parent) = path
+                        .parent()
+                        .filter(|parent| !parent.as_os_str().is_empty())
+                    {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    SessionRecorder::create(path, mode.into(), baseline_cps, input.language())
+                }
+                // A name from the clock can repeat (the hour a daylight-saving
+                // change replays), so a taken one becomes `-2`, `-3`...
+                None => {
+                    let directory = session_dir();
+                    let _ = std::fs::create_dir_all(&directory);
+                    let name = default_session_filename(unix_now(), input.file.as_deref());
+                    SessionRecorder::create_unique(
+                        directory.join(name),
+                        mode.into(),
+                        baseline_cps,
+                        input.language(),
+                    )
+                }
+            };
+            match created {
                 Ok(recorder) => {
                     output.event(
                         LiveDetail::Verbose,
@@ -1415,8 +1422,9 @@ fn report_session_diagnostics(
     for diagnostic in diagnostics {
         // The session gives a plugin line one time for each evaluation, so
         // the list does not take it. The list still has the lines of the
-        // score before, and would hide the line of the new score.
-        if diagnostic.kind != rustel_runtime::PLUGIN_DIAGNOSTIC {
+        // score before, and would hide the line of the new score. A log line
+        // is one for each event or call, so a repeat is printed too.
+        if diagnostic.kind != rustel_runtime::PLUGIN_DIAGNOSTIC && diagnostic.kind != "log" {
             let key = (diagnostic.kind.clone(), diagnostic.message.clone());
             if reported.contains(&key) {
                 continue;

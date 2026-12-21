@@ -54,7 +54,7 @@ impl App {
     /// Would this key edit the score if it fell through? Under the
     /// editor's sheet the score is invisible, so such a key is swallowed
     /// rather than let it edit a document nobody can see.
-    fn key_would_edit_hidden_score(
+    pub(super) fn key_would_edit_hidden_score(
         &self,
         code: KeyCode,
         primary: bool,
@@ -1433,12 +1433,12 @@ mod tests {
             let (x, y) = (code.x + 2, code.y + 1);
 
             let click = |app: &mut App, kind: MouseEventKind| {
-                app.handle_terminal_event(Event::Mouse(MouseEvent {
+                app.handle_terminal_event(Event::Mouse(MouseEvent::new(
                     kind,
-                    column: x,
-                    row: y,
-                    modifiers: KeyModifiers::NONE,
-                }))
+                    x,
+                    y,
+                    KeyModifiers::NONE,
+                )))
                 .expect("mouse handled");
             };
             click(&mut app, MouseEventKind::Down(MouseButton::Left));
@@ -1947,12 +1947,12 @@ mod tests {
                 .geometry(mouse_app.frame)
                 .expect("picker geometry");
             mouse_app
-                .handle_mouse(MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: list.x,
-                    row: list.y + 1,
-                    modifiers: KeyModifiers::NONE,
-                })
+                .handle_mouse(MouseEvent::new(
+                    MouseEventKind::Down(MouseButton::Left),
+                    list.x,
+                    list.y + 1,
+                    KeyModifiers::NONE,
+                ))
                 .expect("mouse preview");
             assert_eq!(mouse_app.theme.name, "webcam-distort");
             assert!(
@@ -2141,13 +2141,8 @@ mod tests {
             app.frame = Rect::new(0, 0, 120, 40);
             app.toggle_theme_picker();
             let wheel = |app: &mut App, kind: MouseEventKind| {
-                app.handle_mouse(MouseEvent {
-                    kind,
-                    column: 10,
-                    row: 10,
-                    modifiers: KeyModifiers::NONE,
-                })
-                .expect("mouse");
+                app.handle_mouse(MouseEvent::new(kind, 10, 10, KeyModifiers::NONE))
+                    .expect("mouse");
             };
             // The picker opens on the theme in use, wherever that is in the list.
             // A short list wraps, so the steps are counted modulo its length.
@@ -2521,36 +2516,6 @@ mod tests {
                 app.ui_settings.backdrop_opacity, before_opacity,
                 "Esc puts the opacity back with the theme"
             );
-        }
-
-        #[test]
-        fn score_theme_switches_live_without_mutating_prefs_and_restores_on_stop() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let initial_theme_name = app.theme.name.clone();
-            let initial_prefs_theme = app.prefs.theme.clone();
-            let initial_prefs_backdrop = app.prefs.backdrop_opacity;
-
-            let expected_paper = if cfg!(feature = "themes") {
-                "rustel-light"
-            } else {
-                "rustel-dark"
-            };
-
-            app.sync_score_theme(Some("paper"));
-            assert_eq!(app.theme.name, expected_paper);
-            assert_eq!(app.prefs.theme, initial_prefs_theme);
-            assert_eq!(app.prefs.backdrop_opacity, initial_prefs_backdrop);
-
-            // Unsafe path selector leaves the active theme alone and never touches prefs.
-            app.sync_score_theme(Some("../outside.json"));
-            assert_eq!(app.theme.name, expected_paper);
-            assert_eq!(app.prefs.theme, initial_prefs_theme);
-
-            // Clearing score theme (e.g. on playback stop) restores the user's theme.
-            app.sync_score_theme(None);
-            assert_eq!(app.theme.name, initial_theme_name);
-            assert_eq!(app.prefs.theme, initial_prefs_theme);
         }
     }
 }
