@@ -315,10 +315,8 @@ impl ProgramCompiler {
                             }
                         }
                         "sched" | "schedAbs" => {
-                            let delta = args
-                                .first()
-                                .and_then(|a| self.eval_top_value(&a.value).ok())
-                                .and_then(|v| v.as_num())
+                            let delta = self
+                                .eval_arg_num(args, 0)
                                 .filter(|v| v.is_finite())
                                 .unwrap_or(0.0)
                                 .max(0.0);

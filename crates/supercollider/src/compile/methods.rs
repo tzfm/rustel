@@ -155,19 +155,11 @@ impl ProgramCompiler {
                 Ok(TopVal::Nil)
             }
             ("Bus", "audio") => {
-                let ch = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(2.0) as usize;
+                let ch = self.eval_arg_num(args, 1).unwrap_or(2.0) as usize;
                 Ok(TopVal::Bus(self.server.alloc_audio_bus(ch)))
             }
             ("Bus", "control") => {
-                let ch = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0) as usize;
+                let ch = self.eval_arg_num(args, 1).unwrap_or(1.0) as usize;
                 Ok(TopVal::Bus(self.server.alloc_control_bus(ch)))
             }
             ("Group", "new" | "head" | "tail" | "before" | "after") => {
@@ -202,16 +194,12 @@ impl ProgramCompiler {
                     .get(1)
                     .and_then(|a| self.eval_sym_or_str(&a.value))
                     .unwrap_or_else(|| "bd".to_owned());
-                let start_frame = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let start_frame = self
+                    .eval_arg_num(args, 2)
                     .unwrap_or(0.0)
                     .clamp(0.0, 2_000_000.0) as usize;
-                let num_frames = args
-                    .get(3)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let num_frames = self
+                    .eval_arg_num(args, 3)
                     .filter(|n| n.is_finite() && *n > 0.0)
                     .map(|n| n.clamp(1.0, 2_000_000.0) as usize);
                 let id = self.server.alloc_buffer(|bufnum| BufferRequest::Read {
@@ -223,18 +211,11 @@ impl ProgramCompiler {
                 Ok(TopVal::Buffer(id))
             }
             ("Buffer", "alloc") => {
-                let frames = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let frames = self
+                    .eval_arg_num(args, 1)
                     .unwrap_or(4096.0)
                     .clamp(16.0, 480_000.0) as usize;
-                let channels = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0)
-                    .clamp(1.0, 2.0) as usize;
+                let channels = self.eval_arg_num(args, 2).unwrap_or(1.0).clamp(1.0, 2.0) as usize;
                 let id = self.server.alloc_buffer(|bufnum| BufferRequest::Alloc {
                     bufnum,
                     frames,
@@ -255,12 +236,7 @@ impl ProgramCompiler {
                         _ => Vec::new(),
                     })
                     .unwrap_or_default();
-                let channels = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0)
-                    .clamp(1.0, 2.0) as usize;
+                let channels = self.eval_arg_num(args, 2).unwrap_or(1.0).clamp(1.0, 2.0) as usize;
                 let id = self
                     .server
                     .alloc_buffer(|bufnum| BufferRequest::Collection {
@@ -315,24 +291,12 @@ impl ProgramCompiler {
                 Ok(TopVal::Buffer(id))
             }
             ("Buffer", "allocConsecutive") => {
-                let count = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(4.0)
-                    .clamp(1.0, 16.0) as usize;
-                let frames = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let count = self.eval_arg_num(args, 0).unwrap_or(4.0).clamp(1.0, 16.0) as usize;
+                let frames = self
+                    .eval_arg_num(args, 2)
                     .unwrap_or(2048.0)
                     .clamp(16.0, 65_536.0) as usize;
-                let channels = args
-                    .get(3)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0)
-                    .clamp(1.0, 2.0) as usize;
+                let channels = self.eval_arg_num(args, 3).unwrap_or(1.0).clamp(1.0, 2.0) as usize;
                 let mut bufs = Vec::with_capacity(count);
                 for _ in 0..count {
                     let id = self.server.alloc_buffer(|bufnum| BufferRequest::Alloc {
@@ -348,10 +312,8 @@ impl ProgramCompiler {
             ("Scale", scale_name) => Ok(TopVal::Scale(ScScale::from_name(scale_name))),
             ("Tuning", "new") => self.eval_tuning_new(args),
             ("Tuning", "et") => {
-                let n = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let n = self
+                    .eval_arg_num(args, 0)
                     .unwrap_or(12.0)
                     .round()
                     .clamp(1.0, 120.0) as usize;
@@ -362,12 +324,7 @@ impl ProgramCompiler {
             ("MIDIOut", "new" | "newByName") => self.eval_top_call(receiver, args, orig.span),
             ("Routine", "new") | ("Task", "new") => self.eval_top_call(receiver, args, orig.span),
             ("Array", "fill") => {
-                let n = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 256.0) as usize;
+                let n = self.eval_arg_num(args, 0).unwrap_or(0.0).clamp(0.0, 256.0) as usize;
                 let mut out = Vec::with_capacity(n);
                 let mut weight = 1usize;
                 for i in 0..n {
@@ -390,44 +347,18 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(out))
             }
             ("Array", "series") => {
-                let size = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 256.0) as usize;
-                let start = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let step = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let size = self.eval_arg_num(args, 0).unwrap_or(0.0).clamp(0.0, 256.0) as usize;
+                let start = self.eval_arg_num(args, 1).unwrap_or(0.0);
+                let step = self.eval_arg_num(args, 2).unwrap_or(1.0);
                 let out = (0..size)
                     .map(|i| TopVal::Num(start + step * i as f64))
                     .collect();
                 Ok(TopVal::Array(out))
             }
             ("Array", "fib") => {
-                let size = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 256.0) as usize;
-                let mut x = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let mut y = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let size = self.eval_arg_num(args, 0).unwrap_or(0.0).clamp(0.0, 256.0) as usize;
+                let mut x = self.eval_arg_num(args, 1).unwrap_or(0.0);
+                let mut y = self.eval_arg_num(args, 2).unwrap_or(1.0);
                 let mut out = Vec::with_capacity(size);
                 for _ in 0..size {
                     out.push(TopVal::Num(y));
@@ -438,44 +369,20 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(out))
             }
             ("Array", "geom") => {
-                let size = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 256.0) as usize;
-                let start = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
-                let grow = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(2.0);
+                let size = self.eval_arg_num(args, 0).unwrap_or(0.0).clamp(0.0, 256.0) as usize;
+                let start = self.eval_arg_num(args, 1).unwrap_or(1.0);
+                let grow = self.eval_arg_num(args, 2).unwrap_or(2.0);
                 let out = (0..size)
                     .map(|i| TopVal::Num(start * libm::pow(grow, i as f64)))
                     .collect();
                 Ok(TopVal::Array(out))
             }
             ("Array", "rand" | "exprand") => {
-                let size = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 256.0) as usize;
-                let lo = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let size = self.eval_arg_num(args, 0).unwrap_or(0.0).clamp(0.0, 256.0) as usize;
+                let lo = self
+                    .eval_arg_num(args, 1)
                     .unwrap_or(if method == "exprand" { 0.01 } else { 0.0 });
-                let hi = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let hi = self.eval_arg_num(args, 2).unwrap_or(1.0);
                 let mut out = Vec::with_capacity(size);
                 for _ in 0..size {
                     let v = if method == "exprand" {
@@ -488,22 +395,9 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(out))
             }
             ("Array", "interpolation") => {
-                let size = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 256.0) as usize;
-                let start = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let end = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let size = self.eval_arg_num(args, 0).unwrap_or(0.0).clamp(0.0, 256.0) as usize;
+                let start = self.eval_arg_num(args, 1).unwrap_or(0.0);
+                let end = self.eval_arg_num(args, 2).unwrap_or(1.0);
                 let out = (0..size)
                     .map(|i| {
                         let t = if size <= 1 {
@@ -517,12 +411,7 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(out))
             }
             ("Array", "iota") => {
-                let size = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 256.0) as usize;
+                let size = self.eval_arg_num(args, 0).unwrap_or(0.0).clamp(0.0, 256.0) as usize;
                 let out = (1..=size).map(|i| TopVal::Num(i as f64)).collect();
                 Ok(TopVal::Array(out))
             }
@@ -645,11 +534,7 @@ impl ProgramCompiler {
                 Ok(TopVal::Num(ans as f64))
             }
             (TopVal::Num(n), "trunc") => {
-                let q = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let q = self.eval_arg_num(args, 0).unwrap_or(1.0);
                 let out = if q.abs() > 1e-12 {
                     (n / q).trunc() * q
                 } else {
@@ -658,11 +543,7 @@ impl ProgramCompiler {
                 Ok(TopVal::Num(out))
             }
             (TopVal::Num(n), "mod") => {
-                let b = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let b = self.eval_arg_num(args, 0).unwrap_or(1.0);
                 Ok(TopVal::Num(if b.abs() > 1e-12 {
                     n.rem_euclid(b)
                 } else {
@@ -670,38 +551,21 @@ impl ProgramCompiler {
                 }))
             }
             (TopVal::Num(n), "excess") => {
-                let b = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0)
-                    .abs();
+                let b = self.eval_arg_num(args, 0).unwrap_or(1.0).abs();
                 let clamped = if b.is_nan() { n } else { n.max(-b).min(b) };
                 Ok(TopVal::Num(n - clamped))
             }
             (TopVal::Num(n), "hypot") => {
-                let b = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
+                let b = self.eval_arg_num(args, 0).unwrap_or(0.0);
                 Ok(TopVal::Num(libm::hypot(n, b)))
             }
             (TopVal::Num(n), "atan2") => {
-                let b = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let b = self.eval_arg_num(args, 0).unwrap_or(1.0);
                 Ok(TopVal::Num(libm::atan2(n, b)))
             }
             (TopVal::Num(n), "bilin") => {
-                let mut g = |i: usize, def: f64| -> f64 {
-                    args.get(i)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
-                        .unwrap_or(def)
-                };
+                let mut g =
+                    |i: usize, def: f64| -> f64 { self.eval_arg_num(args, i).unwrap_or(def) };
                 let (in_c, in_lo, in_hi) = (g(0, 0.0), g(1, -1.0), g(2, 1.0));
                 let (out_c, out_lo, out_hi) = (g(3, 0.0), g(4, -1.0), g(5, 1.0));
                 let out = if n >= in_c {
@@ -714,12 +578,8 @@ impl ProgramCompiler {
                 Ok(TopVal::Num(out))
             }
             (TopVal::Num(n), "lincurve") => {
-                let mut g = |i: usize, def: f64| -> f64 {
-                    args.get(i)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
-                        .unwrap_or(def)
-                };
+                let mut g =
+                    |i: usize, def: f64| -> f64 { self.eval_arg_num(args, i).unwrap_or(def) };
                 let (in_lo, in_hi, out_lo, out_hi, raw_curve) =
                     (g(0, 0.0), g(1, 1.0), g(2, 0.0), g(3, 1.0), g(4, -4.0));
                 let in_span = in_hi - in_lo;
@@ -744,12 +604,8 @@ impl ProgramCompiler {
                 Ok(TopVal::Num(out))
             }
             (TopVal::Num(n), "curvelin") => {
-                let mut g = |i: usize, def: f64| -> f64 {
-                    args.get(i)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
-                        .unwrap_or(def)
-                };
+                let mut g =
+                    |i: usize, def: f64| -> f64 { self.eval_arg_num(args, i).unwrap_or(def) };
                 let (in_lo, in_hi, out_lo, out_hi, raw_curve) =
                     (g(0, 0.0), g(1, 1.0), g(2, 0.0), g(3, 1.0), g(4, -4.0));
                 let in_span = in_hi - in_lo;
@@ -788,11 +644,7 @@ impl ProgramCompiler {
                         _ => vec![0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0],
                     })
                     .unwrap_or_else(|| vec![0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0]);
-                let spo = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(12.0);
+                let spo = self.eval_arg_num(args, 1).unwrap_or(12.0);
                 if scale.is_empty() {
                     return Ok(TopVal::Num(n));
                 }
@@ -819,12 +671,7 @@ impl ProgramCompiler {
                         _ => vec![0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0],
                     })
                     .unwrap_or_else(|| vec![0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0]);
-                let spo = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(12.0)
-                    .max(1.0);
+                let spo = self.eval_arg_num(args, 1).unwrap_or(12.0).max(1.0);
                 let oct = (n / spo).floor();
                 let rem = n - oct * spo;
                 let mut deg = 0.0;
@@ -847,11 +694,7 @@ impl ProgramCompiler {
             (TopVal::Num(n), "log2") => Ok(TopVal::Num(libm::log2(n.max(1e-12)))),
             (TopVal::Num(n), "log10") => Ok(TopVal::Num(libm::log10(n.max(1e-12)))),
             (TopVal::Num(n), "round") => {
-                let step = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let step = self.eval_arg_num(args, 0).unwrap_or(1.0);
                 let out = if step.abs() > 1e-12 {
                     (n / step).round() * step
                 } else {
@@ -865,16 +708,8 @@ impl ProgramCompiler {
                 Ok(TopVal::Num((self.rng.unit() - self.rng.unit()) * n))
             }
             (TopVal::Num(n), "clip") => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                 let (a, b) = (lo.min(hi), lo.max(hi));
                 let out = if a.is_nan() || b.is_nan() {
                     n
@@ -884,16 +719,8 @@ impl ProgramCompiler {
                 Ok(TopVal::Num(out))
             }
             (TopVal::Num(n), "wrap") => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                 let (a, b) = (lo.min(hi), lo.max(hi));
                 let range = b - a;
                 Ok(TopVal::Num(if range > 1e-12 {
@@ -903,16 +730,8 @@ impl ProgramCompiler {
                 }))
             }
             (TopVal::Num(n), "fold") => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                 let (a, b) = (lo.min(hi), lo.max(hi));
                 let range = b - a;
                 Ok(TopVal::Num(if range > 1e-12 {
@@ -925,25 +744,15 @@ impl ProgramCompiler {
             (TopVal::Num(n), "linlin" | "linexp" | "explin" | "expexp") => {
                 let src_exp = method == "explin" || method == "expexp";
                 let dst_exp = method == "linexp" || method == "expexp";
-                let sl = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let sl = self
+                    .eval_arg_num(args, 0)
                     .unwrap_or(if src_exp { 0.01 } else { 0.0 });
-                let sh = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
-                let dl = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let sh = self.eval_arg_num(args, 1).unwrap_or(1.0);
+                let dl = self
+                    .eval_arg_num(args, 2)
                     .unwrap_or(if dst_exp { 1.0 } else { 0.0 });
-                let dh = args
-                    .get(3)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let dh = self
+                    .eval_arg_num(args, 3)
                     .unwrap_or(if dst_exp { 2.0 } else { 1.0 });
                 let norm = if src_exp && sl > 0.0 && sh > 0.0 && n > 0.0 {
                     let d = libm::log(sh / sl);
@@ -968,29 +777,16 @@ impl ProgramCompiler {
                 Ok(TopVal::Num(out))
             }
             (TopVal::Num(lo), "rrand") => {
-                let hi = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let hi = self.eval_arg_num(args, 0).unwrap_or(1.0);
                 Ok(TopVal::Num(self.rng.range(lo, hi)))
             }
             (TopVal::Num(lo), "exprand") => {
-                let hi = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let hi = self.eval_arg_num(args, 0).unwrap_or(1.0);
                 Ok(TopVal::Num(self.rng.exprange(lo, hi)))
             }
             (TopVal::Num(p), "coin") => Ok(TopVal::Bool(self.rng.unit() < p)),
             (TopVal::Num(n), "dup") => {
-                let count = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(2.0)
-                    .clamp(1.0, 64.0) as usize;
+                let count = self.eval_arg_num(args, 0).unwrap_or(2.0).clamp(1.0, 64.0) as usize;
                 Ok(TopVal::Array(vec![TopVal::Num(n); count]))
             }
             (TopVal::Num(n), "isPrime") => {
@@ -1137,21 +933,9 @@ impl ProgramCompiler {
                     .collect(),
             )),
             (TopVal::Scale(sc), "degreeToFreq") => {
-                let d = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let root_freq = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(261.625_565_300_598_6);
-                let octave = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
+                let d = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let root_freq = self.eval_arg_num(args, 1).unwrap_or(261.625_565_300_598_6);
+                let octave = self.eval_arg_num(args, 2).unwrap_or(0.0);
                 let oct_ratio = libm::pow(sc.tuning.octave_ratio.max(1.01), octave);
                 Ok(TopVal::Num(root_freq * oct_ratio * sc.degree_to_ratio(d)))
             }
@@ -1167,12 +951,7 @@ impl ProgramCompiler {
             (TopVal::Tuning(t), "size") => Ok(TopVal::Num(t.semitones.len() as f64)),
             (TopVal::Tuning(t), "octaveRatio") => Ok(TopVal::Num(t.octave_ratio)),
             (TopVal::Tuning(t), "at" | "wrapAt") if !t.semitones.is_empty() => {
-                let raw = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .floor();
+                let raw = self.eval_arg_num(args, 0).unwrap_or(0.0).floor();
                 let idx = wrap_index_f64(raw, t.semitones.len());
                 Ok(TopVal::Num(t.semitones[idx]))
             }
@@ -1180,11 +959,7 @@ impl ProgramCompiler {
                 sc.degrees.into_iter().map(TopVal::Num).collect(),
             )),
             (TopVal::Scale(sc), "degreeToRatio") => {
-                let d = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
+                let d = self.eval_arg_num(args, 0).unwrap_or(0.0);
                 Ok(TopVal::Num(sc.degree_to_ratio(d)))
             }
             // Full sclang SequenceableCollection methods!
@@ -1196,16 +971,8 @@ impl ProgramCompiler {
                 items.iter().filter_map(TopVal::as_num).product(),
             )),
             (TopVal::Array(items), "normalize") => {
-                let out_lo = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let out_hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let out_lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let out_hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                 let nums: Vec<f64> = items.iter().filter_map(TopVal::as_num).collect();
                 let lo = nums.iter().copied().fold(f64::INFINITY, f64::min);
                 let hi = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -1226,12 +993,7 @@ impl ProgramCompiler {
             }
             (TopVal::Array(mut items), "rotate") => {
                 if !items.is_empty() {
-                    let n = args
-                        .first()
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
-                        .unwrap_or(1.0)
-                        .round();
+                    let n = self.eval_arg_num(args, 0).unwrap_or(1.0).round();
                     let k = wrap_index_f64(n, items.len());
                     items.rotate_right(k);
                 }
@@ -1372,11 +1134,7 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(items))
             }
             (TopVal::Array(items), "keep") => {
-                let raw = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(items.len() as f64);
+                let raw = self.eval_arg_num(args, 0).unwrap_or(items.len() as f64);
                 let n = if raw.is_finite() {
                     raw.round().clamp(-1e15, 1e15) as i64
                 } else {
@@ -1391,11 +1149,7 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(out))
             }
             (TopVal::Array(items), "drop") => {
-                let raw = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
+                let raw = self.eval_arg_num(args, 0).unwrap_or(0.0);
                 let n = if raw.is_finite() {
                     raw.round().clamp(-1e15, 1e15) as i64
                 } else {
@@ -1425,10 +1179,8 @@ impl ProgramCompiler {
             (TopVal::Array(items), "notEmpty") => Ok(TopVal::Bool(!items.is_empty())),
             (TopVal::Array(items), "copy") => Ok(TopVal::Array(items)),
             (TopVal::Array(items), "wrapExtend") => {
-                let n = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let n = self
+                    .eval_arg_num(args, 0)
                     .unwrap_or(items.len() as f64)
                     .clamp(0.0, 2048.0) as usize;
                 let max_w = items.iter().map(top_val_weight).max().unwrap_or(1);
@@ -1441,10 +1193,8 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(out))
             }
             (TopVal::Array(items), "clipExtend") => {
-                let n = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let n = self
+                    .eval_arg_num(args, 0)
                     .unwrap_or(items.len() as f64)
                     .clamp(0.0, 2048.0) as usize;
                 let max_w = items.iter().map(top_val_weight).max().unwrap_or(1);
@@ -1459,10 +1209,8 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(out))
             }
             (TopVal::Array(items), "foldExtend") => {
-                let n = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let n = self
+                    .eval_arg_num(args, 0)
                     .unwrap_or(items.len() as f64)
                     .clamp(0.0, 2048.0) as usize;
                 let max_w = items.iter().map(top_val_weight).max().unwrap_or(1);
@@ -1505,16 +1253,9 @@ impl ProgramCompiler {
                 if items.is_empty() {
                     return Ok(TopVal::Array(Vec::new()));
                 }
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .max(0.0) as usize;
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let lo = self.eval_arg_num(args, 0).unwrap_or(0.0).max(0.0) as usize;
+                let hi = self
+                    .eval_arg_num(args, 1)
                     .unwrap_or((items.len() - 1) as f64)
                     .max(0.0) as usize;
                 if lo >= items.len() || hi < lo {
@@ -1611,10 +1352,8 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(scramble(&items, &mut self.pat_rng)))
             }
             (TopVal::Array(items), "clump") => {
-                let n = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let n = self
+                    .eval_arg_num(args, 0)
                     .filter(|v| v.is_finite())
                     .unwrap_or(2.0)
                     .clamp(1.0, 256.0) as usize;
@@ -1637,10 +1376,8 @@ impl ProgramCompiler {
                         other => vec![other],
                     })
                     .collect();
-                let len = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let len = self
+                    .eval_arg_num(args, 0)
                     .filter(|v| v.is_finite())
                     .map(|n| n.clamp(0.0, MAX_EVAL_VALUES as f64) as usize);
                 let max_len = rows.iter().map(Vec::len).max().unwrap_or(0);
@@ -1673,12 +1410,7 @@ impl ProgramCompiler {
                 ))
             }
             (TopVal::Array(items), "stutter" | "dup") => {
-                let n = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(2.0)
-                    .clamp(1.0, 32.0) as usize;
+                let n = self.eval_arg_num(args, 0).unwrap_or(2.0).clamp(1.0, 32.0) as usize;
                 let base_weight: usize = items
                     .iter()
                     .fold(1usize, |acc, v| acc.saturating_add(top_val_weight(v)));
@@ -1727,11 +1459,7 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(out))
             }
             (TopVal::Array(items), "at" | "wrapAt" | "clipAt" | "foldAt") if !items.is_empty() => {
-                let raw_f = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
+                let raw_f = self.eval_arg_num(args, 0).unwrap_or(0.0);
                 let raw = if raw_f.is_finite() {
                     raw_f.clamp(-1e15, 1e15) as i64
                 } else {
@@ -1764,10 +1492,8 @@ impl ProgramCompiler {
                 Ok(items[idx].clone())
             }
             (TopVal::Array(items), "blendAt") if !items.is_empty() => {
-                let f = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let f = self
+                    .eval_arg_num(args, 0)
                     .unwrap_or(0.0)
                     .clamp(0.0, (items.len() - 1) as f64);
                 let i0 = f.floor() as usize;
@@ -2195,12 +1921,7 @@ impl ProgramCompiler {
                 Ok(TopVal::Num(d))
             }
             (TopVal::Str(mut cur), "rewriteString") => {
-                let level = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(4.0)
-                    .clamp(0.0, 10.0) as usize;
+                let level = self.eval_arg_num(args, 1).unwrap_or(4.0).clamp(0.0, 10.0) as usize;
                 for _ in 0..level {
                     let mut next = String::with_capacity(cur.len().saturating_mul(2).min(64));
                     for ch in cur.chars() {

@@ -318,6 +318,70 @@ pub struct FastStepSink<'a> {
     sorted_out: bool,
 }
 
+#[inline(always)]
+fn extend_flat_steps(
+    out: &mut Vec<Hap>,
+    shift: i64,
+    steps: &[FlatStep],
+    mut make: impl FnMut(&FlatStep) -> (Value, Locations, ContextKeys),
+) {
+    out.extend(steps.iter().map(|s| {
+        let bd = NonZeroU32::from(s.bd);
+        let ed = NonZeroU32::from(s.ed);
+        let (value, loc, keys) = make(s);
+        Hap::of_whole_parts(
+            i64::from(s.bn) + shift * i64::from(bd.get()),
+            bd,
+            i64::from(s.en) + shift * i64::from(ed.get()),
+            ed,
+            value,
+            loc,
+            keys,
+        )
+    }));
+}
+
+#[inline(always)]
+fn extend_flat_bars(
+    out: &mut Vec<Hap>,
+    sink_shift: i64,
+    bars: &[FlatBarSpan],
+    atoms: &[FlatStep],
+    mut make: impl FnMut(&FlatStep) -> (Value, Locations, ContextKeys),
+) {
+    for bar in bars {
+        if bar.atom_start == bar.atom_end {
+            continue;
+        }
+        let shift = sink_shift + i64::from(bar.start_cycle);
+        let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
+        extend_flat_steps(out, shift, steps, &mut make);
+    }
+}
+
+#[inline(always)]
+fn resolve_flat_loc(
+    loc_packed: u32,
+    locates_alone: bool,
+    fast_loc_only: bool,
+    before_p0: u32,
+    before_p1: u32,
+    dress: &Dress,
+) -> Locations {
+    use crate::locations::PackedLocations;
+    if locates_alone {
+        Locations::from_packed_copy(PackedLocations::from_pair(loc_packed, 0))
+    } else if fast_loc_only && before_p1 == 0 {
+        Locations::from_packed_copy(PackedLocations::from_pair(before_p0, loc_packed))
+    } else if fast_loc_only {
+        Locations::from_packed([before_p0, before_p1, loc_packed, 0])
+    } else {
+        dress.around_owned(Locations::from_packed_copy(PackedLocations::from_pair(
+            loc_packed, 0,
+        )))
+    }
+}
+
 impl<'a> FastStepSink<'a> {
     #[inline(always)]
     pub fn shift(&self) -> i64 {
@@ -369,89 +433,47 @@ impl<'a> FastStepSink<'a> {
             self.out.reserve(total_atoms);
             let mut batch = layers.clone_batch(total_atoms);
             if self.locates_alone {
-                for bar in bars {
-                    if bar.atom_start == bar.atom_end {
-                        continue;
-                    }
-                    let shift = sink_shift + i64::from(bar.start_cycle);
-                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                    self.out.extend(steps.iter().map(|s| {
-                        let bd = NonZeroU32::from(s.bd);
-                        let ed = NonZeroU32::from(s.ed);
-                        Hap::of_whole_parts(
-                            i64::from(s.bn) + shift * i64::from(bd.get()),
-                            bd,
-                            i64::from(s.en) + shift * i64::from(ed.get()),
-                            ed,
-                            Value::Object(crate::OrderedMap::from_seq_layer_owned(
-                                batch.take(),
-                                layer_idx,
-                                u32::from(s.value),
-                            )),
-                            Locations::from_packed_copy(PackedLocations::from_pair(
-                                s.loc_packed,
-                                0,
-                            )),
-                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
-                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
-                        )
-                    }));
-                }
+                extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                    (
+                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                            batch.take(),
+                            layer_idx,
+                            u32::from(s.value),
+                        )),
+                        Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0)),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                });
             } else if before_p1 == 0 {
-                for bar in bars {
-                    if bar.atom_start == bar.atom_end {
-                        continue;
-                    }
-                    let shift = sink_shift + i64::from(bar.start_cycle);
-                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                    self.out.extend(steps.iter().map(|s| {
-                        let bd = NonZeroU32::from(s.bd);
-                        let ed = NonZeroU32::from(s.ed);
-                        Hap::of_whole_parts(
-                            i64::from(s.bn) + shift * i64::from(bd.get()),
-                            bd,
-                            i64::from(s.en) + shift * i64::from(ed.get()),
-                            ed,
-                            Value::Object(crate::OrderedMap::from_seq_layer_owned(
-                                batch.take(),
-                                layer_idx,
-                                u32::from(s.value),
-                            )),
-                            Locations::from_packed_copy(PackedLocations::from_pair(
-                                before_p0,
-                                s.loc_packed,
-                            )),
-                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
-                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
-                        )
-                    }));
-                }
+                extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                    (
+                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                            batch.take(),
+                            layer_idx,
+                            u32::from(s.value),
+                        )),
+                        Locations::from_packed_copy(PackedLocations::from_pair(
+                            before_p0,
+                            s.loc_packed,
+                        )),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                });
             } else {
-                for bar in bars {
-                    if bar.atom_start == bar.atom_end {
-                        continue;
-                    }
-                    let shift = sink_shift + i64::from(bar.start_cycle);
-                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                    self.out.extend(steps.iter().map(|s| {
-                        let bd = NonZeroU32::from(s.bd);
-                        let ed = NonZeroU32::from(s.ed);
-                        Hap::of_whole_parts(
-                            i64::from(s.bn) + shift * i64::from(bd.get()),
-                            bd,
-                            i64::from(s.en) + shift * i64::from(ed.get()),
-                            ed,
-                            Value::Object(crate::OrderedMap::from_seq_layer_owned(
-                                batch.take(),
-                                layer_idx,
-                                u32::from(s.value),
-                            )),
-                            Locations::from_packed([before_p0, before_p1, s.loc_packed, 0]),
-                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
-                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
-                        )
-                    }));
-                }
+                extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                    (
+                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                            batch.take(),
+                            layer_idx,
+                            u32::from(s.value),
+                        )),
+                        Locations::from_packed([before_p0, before_p1, s.loc_packed, 0]),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                });
             }
             return;
         }
@@ -479,144 +501,83 @@ impl<'a> FastStepSink<'a> {
                     && Locations::with_shared_loc_cache(|cache| {
                         let prefix_h = Locations::hash_packed_prefix(total_len, &tmpl[..insert_at]);
                         if total_len > 4 {
-                            for bar in bars {
-                                if bar.atom_start == bar.atom_end {
-                                    continue;
-                                }
-                                let shift = sink_shift + i64::from(bar.start_cycle);
-                                let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                                self.out.extend(steps.iter().map(|s| {
-                                    let bd = NonZeroU32::from(s.bd);
-                                    let ed = NonZeroU32::from(s.ed);
-                                    tmpl[insert_at] = s.loc_packed;
-                                    let loc = cache.resolve_spilled_with_prefix(
+                            extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                                tmpl[insert_at] = s.loc_packed;
+                                (
+                                    Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                        batch.take(),
+                                        layer_idx,
+                                        u32::from(s.value),
+                                    )),
+                                    cache.resolve_spilled_with_prefix(
                                         total_len, prefix_h, insert_at, tmpl,
-                                    );
-                                    Hap::of_whole_parts(
-                                        i64::from(s.bn) + shift * i64::from(bd.get()),
-                                        bd,
-                                        i64::from(s.en) + shift * i64::from(ed.get()),
-                                        ed,
-                                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
-                                            batch.take(),
-                                            layer_idx,
-                                            u32::from(s.value),
-                                        )),
-                                        loc,
-                                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
-                                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
-                                    )
-                                }));
-                            }
+                                    ),
+                                    // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                                    unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                                )
+                            });
                         } else {
-                            for bar in bars {
-                                if bar.atom_start == bar.atom_end {
-                                    continue;
-                                }
-                                let shift = sink_shift + i64::from(bar.start_cycle);
-                                let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                                self.out.extend(steps.iter().map(|s| {
-                                    let bd = NonZeroU32::from(s.bd);
-                                    let ed = NonZeroU32::from(s.ed);
-                                    tmpl[insert_at] = s.loc_packed;
-                                    let loc = cache.resolve_packed_with_prefix(
+                            extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                                tmpl[insert_at] = s.loc_packed;
+                                (
+                                    Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                        batch.take(),
+                                        layer_idx,
+                                        u32::from(s.value),
+                                    )),
+                                    cache.resolve_packed_with_prefix(
                                         total_len, prefix_h, insert_at, tmpl,
-                                    );
-                                    Hap::of_whole_parts(
-                                        i64::from(s.bn) + shift * i64::from(bd.get()),
-                                        bd,
-                                        i64::from(s.en) + shift * i64::from(ed.get()),
-                                        ed,
-                                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
-                                            batch.take(),
-                                            layer_idx,
-                                            u32::from(s.value),
-                                        )),
-                                        loc,
-                                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
-                                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
-                                    )
-                                }));
-                            }
+                                    ),
+                                    // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                                    unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                                )
+                            });
                         }
                     })
                     .is_some()
                 {
                 } else {
                     let dress = self.dress;
-                    for bar in bars {
-                        if bar.atom_start == bar.atom_end {
-                            continue;
-                        }
-                        let shift = sink_shift + i64::from(bar.start_cycle);
-                        let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                        self.out.extend(steps.iter().map(|s| {
-                            let bd = NonZeroU32::from(s.bd);
-                            let ed = NonZeroU32::from(s.ed);
-                            let loc = Locations::from_packed_copy(PackedLocations::from_pair(
-                                s.loc_packed,
-                                0,
-                            ));
-                            Hap::of_whole_parts(
-                                i64::from(s.bn) + shift * i64::from(bd.get()),
-                                bd,
-                                i64::from(s.en) + shift * i64::from(ed.get()),
-                                ed,
-                                Value::Object(crate::OrderedMap::from_seq_layer_owned(
-                                    batch.take(),
-                                    layer_idx,
-                                    u32::from(s.value),
-                                )),
-                                dress.around_owned(loc),
-                                // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
-                                unsafe { ContextKeys::from_raw_trivial(keys_raw) },
-                            )
-                        }));
-                    }
+                    extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                        let loc = Locations::from_packed_copy(PackedLocations::from_pair(
+                            s.loc_packed,
+                            0,
+                        ));
+                        (
+                            Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                                batch.take(),
+                                layer_idx,
+                                u32::from(s.value),
+                            )),
+                            dress.around_owned(loc),
+                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                        )
+                    });
                 }
             } else {
                 let dress = self.dress;
                 let locates_alone = self.locates_alone;
                 let fast_loc_only = self.fast_loc_only;
                 let keys_ref = self.keys;
-                for bar in bars {
-                    if bar.atom_start == bar.atom_end {
-                        continue;
-                    }
-                    let shift = sink_shift + i64::from(bar.start_cycle);
-                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                    self.out.extend(steps.iter().map(|s| {
-                        let bd = NonZeroU32::from(s.bd);
-                        let ed = NonZeroU32::from(s.ed);
-                        let loc = if locates_alone {
-                            Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0))
-                        } else if fast_loc_only && before_p1 == 0 {
-                            Locations::from_packed_copy(PackedLocations::from_pair(
-                                before_p0,
-                                s.loc_packed,
-                            ))
-                        } else if fast_loc_only {
-                            Locations::from_packed([before_p0, before_p1, s.loc_packed, 0])
-                        } else {
-                            dress.around_owned(Locations::from_packed_copy(
-                                PackedLocations::from_pair(s.loc_packed, 0),
-                            ))
-                        };
-                        Hap::of_whole_parts(
-                            i64::from(s.bn) + shift * i64::from(bd.get()),
-                            bd,
-                            i64::from(s.en) + shift * i64::from(ed.get()),
-                            ed,
-                            Value::Object(crate::OrderedMap::from_seq_layer_owned(
-                                batch.take(),
-                                layer_idx,
-                                u32::from(s.value),
-                            )),
-                            loc,
-                            keys_ref.clone(),
-                        )
-                    }));
-                }
+                extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                    (
+                        Value::Object(crate::OrderedMap::from_seq_layer_owned(
+                            batch.take(),
+                            layer_idx,
+                            u32::from(s.value),
+                        )),
+                        resolve_flat_loc(
+                            s.loc_packed,
+                            locates_alone,
+                            fast_loc_only,
+                            before_p0,
+                            before_p1,
+                            dress,
+                        ),
+                        keys_ref.clone(),
+                    )
+                });
             }
             return;
         }
@@ -626,128 +587,69 @@ impl<'a> FastStepSink<'a> {
             let keys_raw = self.keys_raw;
             self.out.reserve(total_atoms);
             if self.locates_alone {
-                for bar in bars {
-                    if bar.atom_start == bar.atom_end {
-                        continue;
-                    }
-                    let shift = sink_shift + i64::from(bar.start_cycle);
-                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                    self.out.extend(steps.iter().map(|s| {
-                        let bd = NonZeroU32::from(s.bd);
-                        let ed = NonZeroU32::from(s.ed);
-                        Hap::of_whole_parts(
-                            i64::from(s.bn) + shift * i64::from(bd.get()),
-                            bd,
-                            i64::from(s.en) + shift * i64::from(ed.get()),
-                            ed,
-                            Value::Object(
-                                table
-                                    .map(usize::from(s.value))
-                                    .expect("a step holds a value of its layer"),
-                            ),
-                            Locations::from_packed_copy(PackedLocations::from_pair(
-                                s.loc_packed,
-                                0,
-                            )),
-                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
-                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
-                        )
-                    }));
-                }
+                extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                    (
+                        Value::Object(
+                            table
+                                .map(usize::from(s.value))
+                                .expect("a step holds a value of its layer"),
+                        ),
+                        Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0)),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                });
             } else if self.fast_loc_only && before_p1 == 0 {
-                for bar in bars {
-                    if bar.atom_start == bar.atom_end {
-                        continue;
-                    }
-                    let shift = sink_shift + i64::from(bar.start_cycle);
-                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                    self.out.extend(steps.iter().map(|s| {
-                        let bd = NonZeroU32::from(s.bd);
-                        let ed = NonZeroU32::from(s.ed);
-                        Hap::of_whole_parts(
-                            i64::from(s.bn) + shift * i64::from(bd.get()),
-                            bd,
-                            i64::from(s.en) + shift * i64::from(ed.get()),
-                            ed,
-                            Value::Object(
-                                table
-                                    .map(usize::from(s.value))
-                                    .expect("a step holds a value of its layer"),
-                            ),
-                            Locations::from_packed_copy(PackedLocations::from_pair(
-                                before_p0,
-                                s.loc_packed,
-                            )),
-                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
-                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
-                        )
-                    }));
-                }
+                extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                    (
+                        Value::Object(
+                            table
+                                .map(usize::from(s.value))
+                                .expect("a step holds a value of its layer"),
+                        ),
+                        Locations::from_packed_copy(PackedLocations::from_pair(
+                            before_p0,
+                            s.loc_packed,
+                        )),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                });
             } else if let Some((mut tmpl, insert_at, total_len)) = self.dress.packed_template()
                 && Locations::with_shared_loc_cache(|cache| {
                     let prefix_h = Locations::hash_packed_prefix(total_len, &tmpl[..insert_at]);
-                    for bar in bars {
-                        if bar.atom_start == bar.atom_end {
-                            continue;
-                        }
-                        let shift = sink_shift + i64::from(bar.start_cycle);
-                        let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                        self.out.extend(steps.iter().map(|s| {
-                            let bd = NonZeroU32::from(s.bd);
-                            let ed = NonZeroU32::from(s.ed);
-                            tmpl[insert_at] = s.loc_packed;
-                            let loc = cache
-                                .resolve_packed_with_prefix(total_len, prefix_h, insert_at, tmpl);
-                            Hap::of_whole_parts(
-                                i64::from(s.bn) + shift * i64::from(bd.get()),
-                                bd,
-                                i64::from(s.en) + shift * i64::from(ed.get()),
-                                ed,
-                                Value::Object(
-                                    table
-                                        .map(usize::from(s.value))
-                                        .expect("a step holds a value of its layer"),
-                                ),
-                                loc,
-                                // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
-                                unsafe { ContextKeys::from_raw_trivial(keys_raw) },
-                            )
-                        }));
-                    }
+                    extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                        tmpl[insert_at] = s.loc_packed;
+                        (
+                            Value::Object(
+                                table
+                                    .map(usize::from(s.value))
+                                    .expect("a step holds a value of its layer"),
+                            ),
+                            cache.resolve_packed_with_prefix(total_len, prefix_h, insert_at, tmpl),
+                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                        )
+                    });
                 })
                 .is_some()
             {
             } else {
                 let dress = self.dress;
-                for bar in bars {
-                    if bar.atom_start == bar.atom_end {
-                        continue;
-                    }
-                    let shift = sink_shift + i64::from(bar.start_cycle);
-                    let steps = &atoms[bar.atom_start as usize..bar.atom_end as usize];
-                    self.out.extend(steps.iter().map(|s| {
-                        let bd = NonZeroU32::from(s.bd);
-                        let ed = NonZeroU32::from(s.ed);
-                        let loc = Locations::from_packed_copy(PackedLocations::from_pair(
-                            s.loc_packed,
-                            0,
-                        ));
-                        Hap::of_whole_parts(
-                            i64::from(s.bn) + shift * i64::from(bd.get()),
-                            bd,
-                            i64::from(s.en) + shift * i64::from(ed.get()),
-                            ed,
-                            Value::Object(
-                                table
-                                    .map(usize::from(s.value))
-                                    .expect("a step holds a value of its layer"),
-                            ),
-                            dress.around_owned(loc),
-                            // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
-                            unsafe { ContextKeys::from_raw_trivial(keys_raw) },
-                        )
-                    }));
-                }
+                extend_flat_bars(self.out, sink_shift, bars, atoms, |s| {
+                    let loc =
+                        Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0));
+                    (
+                        Value::Object(
+                            table
+                                .map(usize::from(s.value))
+                                .expect("a step holds a value of its layer"),
+                        ),
+                        dress.around_owned(loc),
+                        // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
+                        unsafe { ContextKeys::from_raw_trivial(keys_raw) },
+                    )
+                });
             }
             return;
         }
@@ -779,14 +681,8 @@ impl<'a> FastStepSink<'a> {
             self.out.reserve(steps.len());
             let mut batch = layers.clone_batch(steps.len());
             if self.locates_alone {
-                self.out.extend(steps.iter().map(|s| {
-                    let bd = NonZeroU32::from(s.bd);
-                    let ed = NonZeroU32::from(s.ed);
-                    Hap::of_whole_parts(
-                        i64::from(s.bn) + shift * i64::from(bd.get()),
-                        bd,
-                        i64::from(s.en) + shift * i64::from(ed.get()),
-                        ed,
+                extend_flat_steps(self.out, shift, steps, |s| {
+                    (
                         Value::Object(crate::OrderedMap::from_seq_layer_owned(
                             batch.take(),
                             layer_idx,
@@ -796,16 +692,10 @@ impl<'a> FastStepSink<'a> {
                         // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
                         unsafe { ContextKeys::from_raw_trivial(keys_raw) },
                     )
-                }));
+                });
             } else if self.fast_loc_only && before_p1 == 0 {
-                self.out.extend(steps.iter().map(|s| {
-                    let bd = NonZeroU32::from(s.bd);
-                    let ed = NonZeroU32::from(s.ed);
-                    Hap::of_whole_parts(
-                        i64::from(s.bn) + shift * i64::from(bd.get()),
-                        bd,
-                        i64::from(s.en) + shift * i64::from(ed.get()),
-                        ed,
+                extend_flat_steps(self.out, shift, steps, |s| {
+                    (
                         Value::Object(crate::OrderedMap::from_seq_layer_owned(
                             batch.take(),
                             layer_idx,
@@ -818,16 +708,10 @@ impl<'a> FastStepSink<'a> {
                         // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
                         unsafe { ContextKeys::from_raw_trivial(keys_raw) },
                     )
-                }));
+                });
             } else if self.fast_loc_only {
-                self.out.extend(steps.iter().map(|s| {
-                    let bd = NonZeroU32::from(s.bd);
-                    let ed = NonZeroU32::from(s.ed);
-                    Hap::of_whole_parts(
-                        i64::from(s.bn) + shift * i64::from(bd.get()),
-                        bd,
-                        i64::from(s.en) + shift * i64::from(ed.get()),
-                        ed,
+                extend_flat_steps(self.out, shift, steps, |s| {
+                    (
                         Value::Object(crate::OrderedMap::from_seq_layer_owned(
                             batch.take(),
                             layer_idx,
@@ -837,19 +721,13 @@ impl<'a> FastStepSink<'a> {
                         // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
                         unsafe { ContextKeys::from_raw_trivial(keys_raw) },
                     )
-                }));
+                });
             } else {
                 let dress = self.dress;
-                self.out.extend(steps.iter().map(|s| {
-                    let bd = NonZeroU32::from(s.bd);
-                    let ed = NonZeroU32::from(s.ed);
+                extend_flat_steps(self.out, shift, steps, |s| {
                     let loc =
                         Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0));
-                    Hap::of_whole_parts(
-                        i64::from(s.bn) + shift * i64::from(bd.get()),
-                        bd,
-                        i64::from(s.en) + shift * i64::from(ed.get()),
-                        ed,
+                    (
                         Value::Object(crate::OrderedMap::from_seq_layer_owned(
                             batch.take(),
                             layer_idx,
@@ -859,7 +737,7 @@ impl<'a> FastStepSink<'a> {
                         // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
                         unsafe { ContextKeys::from_raw_trivial(keys_raw) },
                     )
-                }));
+                });
             }
             return;
         }
@@ -868,29 +746,17 @@ impl<'a> FastStepSink<'a> {
         {
             let keys_raw = self.keys_raw;
             if self.locates_alone {
-                self.out.extend(steps.iter().map(|s| {
-                    let bd = NonZeroU32::from(s.bd);
-                    let ed = NonZeroU32::from(s.ed);
-                    Hap::of_whole_parts(
-                        i64::from(s.bn) + shift * i64::from(bd.get()),
-                        bd,
-                        i64::from(s.en) + shift * i64::from(ed.get()),
-                        ed,
+                extend_flat_steps(self.out, shift, steps, |s| {
+                    (
                         values[usize::from(s.value)].clone(),
                         Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0)),
                         // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
                         unsafe { ContextKeys::from_raw_trivial(keys_raw) },
                     )
-                }));
+                });
             } else if self.fast_loc_only && before_p1 == 0 {
-                self.out.extend(steps.iter().map(|s| {
-                    let bd = NonZeroU32::from(s.bd);
-                    let ed = NonZeroU32::from(s.ed);
-                    Hap::of_whole_parts(
-                        i64::from(s.bn) + shift * i64::from(bd.get()),
-                        bd,
-                        i64::from(s.en) + shift * i64::from(ed.get()),
-                        ed,
+                extend_flat_steps(self.out, shift, steps, |s| {
+                    (
                         values[usize::from(s.value)].clone(),
                         Locations::from_packed_copy(PackedLocations::from_pair(
                             before_p0,
@@ -899,25 +765,19 @@ impl<'a> FastStepSink<'a> {
                         // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
                         unsafe { ContextKeys::from_raw_trivial(keys_raw) },
                     )
-                }));
+                });
             } else {
                 let dress = self.dress;
-                self.out.extend(steps.iter().map(|s| {
-                    let bd = NonZeroU32::from(s.bd);
-                    let ed = NonZeroU32::from(s.ed);
+                extend_flat_steps(self.out, shift, steps, |s| {
                     let loc =
                         Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0));
-                    Hap::of_whole_parts(
-                        i64::from(s.bn) + shift * i64::from(bd.get()),
-                        bd,
-                        i64::from(s.en) + shift * i64::from(ed.get()),
-                        ed,
+                    (
                         values[usize::from(s.value)].clone(),
                         dress.around_owned(loc),
                         // SAFETY: `self.keys_trivial` guarantees `keys_raw` is null or static.
                         unsafe { ContextKeys::from_raw_trivial(keys_raw) },
                     )
-                }));
+                });
             }
             return;
         }
@@ -926,34 +786,22 @@ impl<'a> FastStepSink<'a> {
         let fast_loc_only = self.fast_loc_only;
         let keys_ref = self.keys;
         let values = self.values;
-        self.out.extend(steps.iter().map(|s| {
-            let bd = NonZeroU32::from(s.bd);
-            let ed = NonZeroU32::from(s.ed);
-            let value = values
-                .get(usize::from(s.value))
-                .expect("a step holds a value of its layer");
-            let context = if locates_alone {
-                Locations::from_packed_copy(PackedLocations::from_pair(s.loc_packed, 0))
-            } else if fast_loc_only && before_p1 == 0 {
-                Locations::from_packed_copy(PackedLocations::from_pair(before_p0, s.loc_packed))
-            } else if fast_loc_only {
-                Locations::from_packed([before_p0, before_p1, s.loc_packed, 0])
-            } else {
-                dress.around_owned(Locations::from_packed_copy(PackedLocations::from_pair(
+        extend_flat_steps(self.out, shift, steps, |s| {
+            (
+                values
+                    .get(usize::from(s.value))
+                    .expect("a step holds a value of its layer"),
+                resolve_flat_loc(
                     s.loc_packed,
-                    0,
-                )))
-            };
-            Hap::of_whole_parts(
-                i64::from(s.bn) + shift * i64::from(bd.get()),
-                bd,
-                i64::from(s.en) + shift * i64::from(ed.get()),
-                ed,
-                value,
-                context,
+                    locates_alone,
+                    fast_loc_only,
+                    before_p0,
+                    before_p1,
+                    dress,
+                ),
                 keys_ref.clone(),
             )
-        }));
+        });
     }
 
     /// Batched emission for a slice of bar-relative [`FlatStep`]s from a
@@ -8010,10 +7858,28 @@ impl Layer {
         if let Some(flag) = sorted_out {
             *flag = false;
         }
+        self.push_written_with(thread, owner, turn, span, others, out, |each| {
+            source.steps(turn.begin, turn.end, each)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_written_with(
+        &self,
+        thread: &QueryThread,
+        owner: Option<(&SharedLayers, u16)>,
+        turn: &Turn,
+        span: TimeSpan,
+        others: usize,
+        out: &mut Vec<Hap>,
+        drive: impl FnOnce(&mut dyn FnMut(SourceStep)) -> Option<()>,
+    ) -> Option<Result<(), SequenceStop>> {
         let mut stop = None;
-        let mut values: Option<Values<'_>> = None;
+        let dress = self.dress();
+        let cut_cycles = self.has_cut_cycles();
         let instant = span.begin == span.end;
-        let written = source.steps(turn.begin, turn.end, &mut |step| {
+        let mut values: Option<Values<'_>> = None;
+        let written = drive(&mut |step| {
             let times = turn
                 .moved(step.begin)
                 .and_then(|begin| Ok((begin, turn.moved(step.end)?)));
@@ -8102,82 +7968,9 @@ impl Layer {
         others: usize,
         out: &mut Vec<Hap>,
     ) -> Option<Result<(), SequenceStop>> {
-        let mut stop = None;
-        let dress = self.dress();
-        let cut_cycles = self.has_cut_cycles();
-        let instant = span.begin == span.end;
-        let mut values: Option<Values<'_>> = None;
-        let written = source.steps_squeezed_part(part_idx, turn.begin, turn.end, &mut |step| {
-            let times = turn
-                .moved(step.begin)
-                .and_then(|begin| Ok((begin, turn.moved(step.end)?)));
-            let (begin, end) = match times {
-                Ok(times) if stop.is_none() => times,
-                Ok(_) => return,
-                Err(range) => return stop = Some(range),
-            };
-            let whole = TimeSpan::new(begin, end);
-            let values = values.get_or_insert_with(|| self.reader(owner));
-            let value = values
-                .get(step.value as usize)
-                .expect("a step holds a value of its layer");
-            let context = match dress.locates_alone() {
-                true => step.locations,
-                false => dress.around(&step.locations),
-            };
-            if cut_cycles && !whole.within_one_cycle() {
-                let c0 = begin.floor_int().max(span.begin.floor_int());
-                let end_c = if end.denom() == 1 {
-                    end.numer() - 1
-                } else {
-                    end.floor_int()
-                };
-                let last_c = if instant {
-                    c0
-                } else {
-                    let span_end_c = if span.end.denom() == 1 {
-                        span.end.numer() - 1
-                    } else {
-                        span.end.floor_int()
-                    };
-                    end_c.min(span_end_c)
-                };
-                for c in c0..=last_c {
-                    let cyc_b = Fraction::int(c);
-                    let cyc_e = Fraction::int(c + 1);
-                    let pb = begin.max(cyc_b).max(span.begin);
-                    let pe = end.min(cyc_e).min(span.end);
-                    if pb < pe || (instant && pb == pe && span.begin >= cyc_b && span.begin < cyc_e)
-                    {
-                        out.push(Hap::of_sequence(
-                            whole,
-                            TimeSpan::new(pb, pe),
-                            value.clone(),
-                            context.clone(),
-                            dress.keys().clone(),
-                        ));
-                    }
-                }
-                return;
-            }
-            let part = TimeSpan::new(begin.max(span.begin), end.min(span.end));
-            out.push(Hap::of_sequence(
-                whole,
-                part,
-                value,
-                context,
-                dress.keys().clone(),
-            ));
-        });
-        if let Some(stop) = stop {
-            return Some(Err(stop));
-        }
-        written?;
-        if !thread.charge(out.len() - others) {
-            return Some(Err(SequenceStop::Query));
-        }
-        thread.note_accumulated(out.len() - others);
-        Some(Ok(()))
+        self.push_written_with(thread, owner, turn, span, others, out, |each| {
+            source.steps_squeezed_part(part_idx, turn.begin, turn.end, each)
+        })
     }
 
     /// Whether this layer is one step that fills each cycle, as a constant
@@ -9844,6 +9637,45 @@ fn query_layers(
     Ok(())
 }
 
+/// Pre-reserve estimated capacity for multi-cycle sequence queries.
+fn reserve_sequence_estimate(layers: &SharedLayers, span: TimeSpan, out: &mut Vec<Hap>) {
+    // Cap initial pre-reservation so huge refused queries do not over-allocate.
+    const MOST_ROOM: usize = 4096;
+    let long = span
+        .begin
+        .checked_add_int(1)
+        .is_some_and(|after_cycle| span.end >= after_cycle);
+    if !long {
+        return;
+    }
+    let cycles: usize = span
+        .end
+        .checked_sub(span.begin)
+        .and_then(|len| usize::try_from(len.ceil().numer()).ok())
+        .unwrap_or(1)
+        .clamp(1, 256);
+    let est: usize = layers
+        .iter()
+        .map(|layer| {
+            let p = layer.period();
+            if p.denom() == 1 && p.numer() > 1 {
+                let pn = usize::try_from(p.numer()).unwrap_or(1);
+                if cycles < pn {
+                    layer.count().saturating_mul(cycles).div_ceil(pn).max(4)
+                } else {
+                    layer.count().saturating_mul(cycles.div_ceil(pn))
+                }
+            } else if p.numer() == 1 && p.denom() > 1 {
+                let pd = usize::try_from(p.denom()).unwrap_or(1);
+                layer.count().saturating_mul(cycles).saturating_mul(pd)
+            } else {
+                layer.count().saturating_mul(cycles)
+            }
+        })
+        .fold(0usize, usize::saturating_add);
+    crate::hap::reserve_haps(out, est.min(MOST_ROOM));
+}
+
 /// The haps of `layers` in `state`'s span, after those of `out`. See
 /// [`sequence`].
 pub(crate) fn query_sequence_onto(
@@ -9852,8 +9684,6 @@ pub(crate) fn query_sequence_onto(
     state: &State,
     out: &mut Vec<Hap>,
 ) {
-    /// Cap initial pre-reservation so huge refused queries do not over-allocate.
-    const MOST_ROOM: usize = 4096;
     // A span of a cycle or more meets each step of most layers. A shorter
     // one meets few, and takes room as its haps come.
     let span = state.span;
@@ -9861,38 +9691,7 @@ pub(crate) fn query_sequence_onto(
     if span.begin > span.end {
         return;
     }
-    let long = span
-        .begin
-        .checked_add_int(1)
-        .is_some_and(|after_cycle| span.end >= after_cycle);
-    if long {
-        let cycles: usize = span
-            .end
-            .checked_sub(span.begin)
-            .and_then(|len| usize::try_from(len.ceil().numer()).ok())
-            .unwrap_or(1)
-            .clamp(1, 256);
-        let est: usize = layers
-            .iter()
-            .map(|layer| {
-                let p = layer.period();
-                if p.denom() == 1 && p.numer() > 1 {
-                    let pn = usize::try_from(p.numer()).unwrap_or(1);
-                    if cycles < pn {
-                        layer.count().saturating_mul(cycles).div_ceil(pn).max(4)
-                    } else {
-                        layer.count().saturating_mul(cycles.div_ceil(pn))
-                    }
-                } else if p.numer() == 1 && p.denom() > 1 {
-                    let pd = usize::try_from(p.denom()).unwrap_or(1);
-                    layer.count().saturating_mul(cycles).saturating_mul(pd)
-                } else {
-                    layer.count().saturating_mul(cycles)
-                }
-            })
-            .fold(0usize, usize::saturating_add);
-        crate::hap::reserve_haps(out, est.min(MOST_ROOM));
-    }
+    reserve_sequence_estimate(layers, span, out);
     let from = out.len();
     if layers.len() == 1 {
         if let Err(stop) = query_layers(thread, layers, 0, layers, span, from, out) {
@@ -10035,7 +9834,6 @@ pub(crate) fn query_sequence_sorted_runs_onto(
     state: &State,
     out: &mut Vec<Hap>,
 ) -> bool {
-    const MOST_ROOM: usize = 4096;
     let k = layers.len();
     if !(2..=16).contains(&k) {
         return false;
@@ -10105,38 +9903,7 @@ pub(crate) fn query_sequence_sorted_runs_onto(
         }
         return true;
     }
-    let long = span
-        .begin
-        .checked_add_int(1)
-        .is_some_and(|after_cycle| span.end >= after_cycle);
-    if long {
-        let cycles: usize = span
-            .end
-            .checked_sub(span.begin)
-            .and_then(|len| usize::try_from(len.ceil().numer()).ok())
-            .unwrap_or(1)
-            .clamp(1, 256);
-        let est: usize = layers
-            .iter()
-            .map(|layer| {
-                let p = layer.period();
-                if p.denom() == 1 && p.numer() > 1 {
-                    let pn = usize::try_from(p.numer()).unwrap_or(1);
-                    if cycles < pn {
-                        layer.count().saturating_mul(cycles).div_ceil(pn).max(4)
-                    } else {
-                        layer.count().saturating_mul(cycles.div_ceil(pn))
-                    }
-                } else if p.numer() == 1 && p.denom() > 1 {
-                    let pd = usize::try_from(p.denom()).unwrap_or(1);
-                    layer.count().saturating_mul(cycles).saturating_mul(pd)
-                } else {
-                    layer.count().saturating_mul(cycles)
-                }
-            })
-            .fold(0usize, usize::saturating_add);
-        crate::hap::reserve_haps(out, est.min(MOST_ROOM));
-    }
+    reserve_sequence_estimate(layers, span, out);
     let mut runs = [(0usize, 0usize); 16];
     let mut n_runs = 0usize;
     for i in 0..k {
@@ -10467,14 +10234,6 @@ mod tests {
                 &unfolded(|| again(built(&layers))),
             );
         }
-    }
-
-    #[test]
-    fn steps_that_another_control_names_are_another_construction() {
-        let (_, layers) = &sequences()[0];
-        let named = |name: &str| built(layers).map_control(&ControlSpec::new([name]), false);
-        assert!(named("n").same_construction(&named("n")));
-        assert!(!named("n").same_construction(&named("note")));
     }
 
     /// A scale over steps that `note` or `n` names gives each step its

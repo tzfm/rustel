@@ -161,21 +161,14 @@ impl ProgramCompiler {
                     .first()
                     .and_then(|a| self.eval_sym_or_str(&a.value))
                     .unwrap_or_else(|| "127.0.0.1".to_owned());
-                let port = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let port = self
+                    .eval_arg_num(args, 1)
                     .unwrap_or(57120.0)
                     .clamp(1.0, 65535.0) as u16;
                 Ok(TopVal::NetAddr(NetAddrHandle { host, port }))
             }
             "MIDIOut" => {
-                let port = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 255.0) as u8;
+                let port = self.eval_arg_num(args, 0).unwrap_or(0.0).clamp(0.0, 255.0) as u8;
                 Ok(TopVal::MidiOut(MidiOutHandle { port, channel: 0 }))
             }
             "OSCdef" => {
@@ -320,22 +313,10 @@ impl ProgramCompiler {
                 Ok(last)
             }
             "for" | "forBy" => {
-                let start = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let end = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
+                let start = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let end = self.eval_arg_num(args, 1).unwrap_or(0.0);
                 let (step, fn_idx) = if name == "forBy" {
-                    let st = args
-                        .get(2)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
-                        .unwrap_or(1.0);
+                    let st = self.eval_arg_num(args, 2).unwrap_or(1.0);
                     (st, 3)
                 } else {
                     (if end >= start { 1.0 } else { -1.0 }, 2)
@@ -385,29 +366,13 @@ impl ProgramCompiler {
                 Ok(last)
             }
             "rrand" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                 Ok(TopVal::Num(self.rng.range(lo, hi)))
             }
             "exprand" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.01);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let lo = self.eval_arg_num(args, 0).unwrap_or(0.01);
+                let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                 Ok(TopVal::Num(self.rng.exprange(lo, hi)))
             }
             "Pbind" | "Pmono" | "PmonoArtic" | "Pchain" | "Pbindf" | "Pfindur" | "Pfin"

@@ -1,10 +1,12 @@
 use super::*;
 
 impl<'r> GraphBuilder<'r> {
-    pub(super) fn emit_pan2_stereo(
+    pub(super) fn emit_equal_power_stereo(
         &mut self,
-        input: usize,
+        left_in: usize,
+        right_in: usize,
         pan: usize,
+        level: Option<usize>,
         rate: Rate,
         span: Span,
     ) -> Result<Signal, Diagnostic> {
@@ -17,9 +19,23 @@ impl<'r> GraphBuilder<'r> {
         let angle = self.push(rate, UgenOp::Mul(shifted, quarter_pi), span)?;
         let lg = self.push(rate, UgenOp::Cos(angle), span)?;
         let rg = self.push(rate, UgenOp::Sin(angle), span)?;
-        let l = self.push(rate, UgenOp::Mul(input, lg), span)?;
-        let r = self.push(rate, UgenOp::Mul(input, rg), span)?;
+        let mut l = self.push(rate, UgenOp::Mul(left_in, lg), span)?;
+        let mut r = self.push(rate, UgenOp::Mul(right_in, rg), span)?;
+        if let Some(lvl) = level {
+            l = self.push(rate, UgenOp::Mul(l, lvl), span)?;
+            r = self.push(rate, UgenOp::Mul(r, lvl), span)?;
+        }
         Ok(Signal::Multi(vec![l, r]))
+    }
+
+    pub(super) fn emit_pan2_stereo(
+        &mut self,
+        input: usize,
+        pan: usize,
+        rate: Rate,
+        span: Span,
+    ) -> Result<Signal, Diagnostic> {
+        self.emit_equal_power_stereo(input, input, pan, None, rate, span)
     }
 
     pub(super) fn extract_const_array(&mut self, expr: &Expr) -> Vec<f64> {
@@ -152,6 +168,31 @@ impl<'r> GraphBuilder<'r> {
             let scale = Signal::Mono(self.push_const(std::f64::consts::FRAC_1_SQRT_2, span)?);
             self.map_binary(&bw_sig, &scale, span, UgenOp::Mul)
         }
+    }
+
+    pub(super) fn with_mul_add(
+        &mut self,
+        args: &[Arg],
+        mul_pos: usize,
+        span: Span,
+        build: impl FnOnce(&mut Self) -> Result<Signal, Diagnostic>,
+    ) -> Result<Signal, Diagnostic> {
+        let mul = self.arg_or_const(args, mul_pos, "mul", 1.0, span)?;
+        let add = self.arg_or_const(args, mul_pos + 1, "add", 0.0, span)?;
+        let sig = build(self)?;
+        self.apply_mul_add(sig, mul, add, span)
+    }
+
+    pub(super) fn const_arg_num(
+        &mut self,
+        args: &[Arg],
+        pos: usize,
+        name: &str,
+        default: f64,
+    ) -> f64 {
+        find_arg(args, pos, name)
+            .and_then(|e| self.eval_const_num_in_graph(e))
+            .unwrap_or(default)
     }
 
     pub(super) fn apply_mul_add(

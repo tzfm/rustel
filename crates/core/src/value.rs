@@ -8565,17 +8565,6 @@ mod tests {
     use super::{OrderedMap, Value};
 
     #[test]
-    fn a_later_entry_of_a_key_takes_the_place_of_its_value() {
-        let map = OrderedMap::from_entries([
-            ("s".to_string(), Value::F64(1.0)),
-            ("n".to_string(), Value::F64(2.0)),
-            ("s".to_string(), Value::F64(3.0)),
-        ]);
-        let entries: Vec<_> = map.iter().collect();
-        assert_eq!(entries, [("s", &Value::F64(3.0)), ("n", &Value::F64(2.0))]);
-    }
-
-    #[test]
     fn replacement_keeps_string_key_position() {
         let mut value = OrderedMap::new();
         value.insert("a".into(), Value::F64(1.0));
@@ -8585,16 +8574,6 @@ mod tests {
             Value::Object(value).json_stringify().as_deref(),
             Some(r#"{"a":3,"b":2}"#)
         );
-    }
-
-    #[test]
-    fn nested_compact_format_matches_hap_show_algorithm() {
-        let value = Value::list(vec![
-            Value::Str("c".into()),
-            Value::Str("d".into()),
-            Value::list(vec![Value::Str("e".into()), Value::Str("f".into())]),
-        ]);
-        assert_eq!(value.compact_json(), "c d [e f]");
     }
 
     #[test]

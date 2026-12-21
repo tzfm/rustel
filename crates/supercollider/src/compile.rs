@@ -280,6 +280,26 @@ impl ProgramCompiler {
         Ok(())
     }
 
+    pub(super) fn eval_arg_num(&mut self, args: &[Arg], idx: usize) -> Option<f64> {
+        args.get(idx)
+            .and_then(|a| self.eval_top_value(&a.value).ok())
+            .and_then(|v| v.as_num())
+    }
+
+    pub(super) fn compile_arg_stream_or_num(
+        &mut self,
+        args: &[Arg],
+        idx: usize,
+        depth: usize,
+        default: f64,
+    ) -> Result<ValueStream, Diagnostic> {
+        Ok(args
+            .get(idx)
+            .map(|a| self.compile_value_stream(&a.value, depth))
+            .transpose()?
+            .unwrap_or(ValueStream::Const(PatVal::Num(default))))
+    }
+
     fn ensure_weight(per_item: usize, count: usize, span: Span) -> Result<(), Diagnostic> {
         if per_item.saturating_mul(count) > MAX_EVAL_VALUES {
             return Err(value_limit_err(span));

@@ -1728,133 +1728,141 @@ fn try_query_fast_pow2_int_range_onto(
         return Some(());
     }
     let from = out.len();
+    if !emit_dyadic_int_range_onto(
+        thread, out, from, first_i64, last_i64, shift, start, count, named_id, step_neg, packed_loc,
+    ) {
+        return Some(());
+    }
+    thread.note_accumulated(total);
+    thread.note_materialised(total);
+    Some(())
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn emit_dyadic_int_chunks(
+    thread: &QueryThread,
+    out: &mut Vec<Hap>,
+    from: usize,
+    first_i64: i64,
+    last_i64: i64,
+    shift: u32,
+    packed_loc: crate::locations::PackedLocations,
+    mut make_val: impl FnMut(i64) -> Value,
+) -> bool {
+    let mut cur_k = first_i64;
+    while cur_k < last_i64 {
+        if cur_k != first_i64 && thread.stop_requested() {
+            out.truncate(from);
+            return false;
+        }
+        let chunk_end = (cur_k + 1024).min(last_i64);
+        let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
+        out.extend((cur_k..chunk_end).map(|k| {
+            let (bn, bd) = (cur_bn, cur_bd);
+            let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
+            cur_bn = en;
+            cur_bd = ed;
+            Hap::of_whole_parts(
+                bn,
+                bd,
+                en,
+                ed,
+                make_val(k),
+                Locations::from_packed_copy(packed_loc),
+                ContextKeys::default(),
+            )
+        }));
+        cur_k = chunk_end;
+    }
+    true
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn emit_dyadic_int_range_onto(
+    thread: &QueryThread,
+    out: &mut Vec<Hap>,
+    from: usize,
+    first_i64: i64,
+    last_i64: i64,
+    shift: u32,
+    start: i32,
+    count: u32,
+    named_id: u16,
+    step_neg: bool,
+    packed_loc: crate::locations::PackedLocations,
+) -> bool {
+    let total = (last_i64 - first_i64) as usize;
     let dir = if step_neg { -1i64 } else { 1i64 };
-    let min_v = i64::from(start).min(i64::from(start) + i64::from(count - 1) * dir);
-    let max_v = i64::from(start).max(i64::from(start) + i64::from(count - 1) * dir);
+    let base_start = i64::from(start);
+    let min_v = base_start.min(base_start + i64::from(count - 1) * dir);
+    let max_v = base_start.max(base_start + i64::from(count - 1) * dir);
     let mask = i64::from(count - 1);
     crate::hap::reserve_haps(out, total);
     if named_id != 0 && min_v >= i64::from(i8::MIN) && max_v <= i64::from(i8::MAX) {
-        let mut cur_k = first_i64;
-        let base_start = i64::from(start);
         if !step_neg {
-            while cur_k < last_i64 {
-                if cur_k != first_i64 && thread.stop_requested() {
-                    out.truncate(from);
-                    return Some(());
-                }
-                let chunk_end = (cur_k + 1024).min(last_i64);
-                let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-                out.extend((cur_k..chunk_end).map(move |k| {
-                    let (bn, bd) = (cur_bn, cur_bd);
-                    let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                    cur_bn = en;
-                    cur_bd = ed;
+            emit_dyadic_int_chunks(
+                thread,
+                out,
+                from,
+                first_i64,
+                last_i64,
+                shift,
+                packed_loc,
+                |k| {
                     let iv = (base_start + (k & mask)) as i8;
-                    Hap::of_whole_parts(
-                        bn,
-                        bd,
-                        en,
-                        ed,
-                        Value::Object(OrderedMap::from_static_int(named_id, iv, false)),
-                        Locations::from_packed_copy(packed_loc),
-                        ContextKeys::default(),
-                    )
-                }));
-                cur_k = chunk_end;
-            }
+                    Value::Object(OrderedMap::from_static_int(named_id, iv, false))
+                },
+            )
         } else {
-            while cur_k < last_i64 {
-                if cur_k != first_i64 && thread.stop_requested() {
-                    out.truncate(from);
-                    return Some(());
-                }
-                let chunk_end = (cur_k + 1024).min(last_i64);
-                let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-                out.extend((cur_k..chunk_end).map(move |k| {
-                    let (bn, bd) = (cur_bn, cur_bd);
-                    let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                    cur_bn = en;
-                    cur_bd = ed;
+            emit_dyadic_int_chunks(
+                thread,
+                out,
+                from,
+                first_i64,
+                last_i64,
+                shift,
+                packed_loc,
+                |k| {
                     let iv = (base_start - (k & mask)) as i8;
-                    Hap::of_whole_parts(
-                        bn,
-                        bd,
-                        en,
-                        ed,
-                        Value::Object(OrderedMap::from_static_int(named_id, iv, false)),
-                        Locations::from_packed_copy(packed_loc),
-                        ContextKeys::default(),
-                    )
-                }));
-                cur_k = chunk_end;
-            }
+                    Value::Object(OrderedMap::from_static_int(named_id, iv, false))
+                },
+            )
         }
     } else if named_id == 0 {
-        let mut cur_k = first_i64;
-        let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-        while cur_k < last_i64 {
-            if cur_k != first_i64 && thread.stop_requested() {
-                out.truncate(from);
-                return Some(());
-            }
-            let chunk_end = (cur_k + 1024).min(last_i64);
-            out.extend((cur_k..chunk_end).map(|k| {
-                let (bn, bd) = (cur_bn, cur_bd);
-                let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                cur_bn = en;
-                cur_bd = ed;
-                let num = i64::from(start) + (k & mask) * dir;
-                Hap::of_whole_parts(
-                    bn,
-                    bd,
-                    en,
-                    ed,
-                    Value::F64(num as f64),
-                    Locations::from_packed_copy(packed_loc),
-                    ContextKeys::default(),
-                )
-            }));
-            cur_k = chunk_end;
-        }
+        emit_dyadic_int_chunks(
+            thread,
+            out,
+            from,
+            first_i64,
+            last_i64,
+            shift,
+            packed_loc,
+            |k| Value::F64((base_start + (k & mask) * dir) as f64),
+        )
     } else {
         let packed_key = controls::builtin_spec_by_id(named_id).map(|spec| spec.packed_key);
-        let mut cur_k = first_i64;
-        let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-        while cur_k < last_i64 {
-            if cur_k != first_i64 && thread.stop_requested() {
-                out.truncate(from);
-                return Some(());
-            }
-            let chunk_end = (cur_k + 1024).min(last_i64);
-            out.extend((cur_k..chunk_end).map(|k| {
-                let (bn, bd) = (cur_bn, cur_bd);
-                let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                cur_bn = en;
-                cur_bd = ed;
-                let num = i64::from(start) + (k & mask) * dir;
-                let val = if let Ok(iv) = i8::try_from(num) {
+        emit_dyadic_int_chunks(
+            thread,
+            out,
+            from,
+            first_i64,
+            last_i64,
+            shift,
+            packed_loc,
+            |k| {
+                let num = base_start + (k & mask) * dir;
+                if let Ok(iv) = i8::try_from(num) {
                     Value::Object(OrderedMap::from_static_int(named_id, iv, false))
                 } else if let Some(pk) = packed_key {
                     Value::Object(OrderedMap::from_single_packed(pk, Value::F64(num as f64)))
                 } else {
                     Value::F64(num as f64)
-                };
-                Hap::of_whole_parts(
-                    bn,
-                    bd,
-                    en,
-                    ed,
-                    val,
-                    Locations::from_packed_copy(packed_loc),
-                    ContextKeys::default(),
-                )
-            }));
-            cur_k = chunk_end;
-        }
+                }
+            },
+        )
     }
-    thread.note_accumulated(total);
-    thread.note_materialised(total);
-    Some(())
 }
 
 /// Emit `Node::IntRange { start, count, loc0, loc1, named_id, step_neg }`
@@ -1962,122 +1970,13 @@ pub(crate) fn query_int_range_onto(
         if shift < 24
             && let Some(packed_loc) = base_loc.as_packed_copy()
         {
-            let mask = i64::from(count - 1);
-            crate::hap::reserve_haps(out, total);
-            if named_id != 0 && min_v >= i64::from(i8::MIN) && max_v <= i64::from(i8::MAX) {
-                let mut cur_k = first_i64;
-                let base_start = i64::from(start);
-                if !step_neg {
-                    while cur_k < last_i64 {
-                        if cur_k != first_i64 && thread.stop_requested() {
-                            out.truncate(from);
-                            return;
-                        }
-                        let chunk_end = (cur_k + 1024).min(last_i64);
-                        let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-                        out.extend((cur_k..chunk_end).map(move |k| {
-                            let (bn, bd) = (cur_bn, cur_bd);
-                            let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                            cur_bn = en;
-                            cur_bd = ed;
-                            let iv = (base_start + (k & mask)) as i8;
-                            Hap::of_whole_parts(
-                                bn,
-                                bd,
-                                en,
-                                ed,
-                                Value::Object(OrderedMap::from_static_int(named_id, iv, false)),
-                                Locations::from_packed_copy(packed_loc),
-                                ContextKeys::default(),
-                            )
-                        }));
-                        cur_k = chunk_end;
-                    }
-                } else {
-                    while cur_k < last_i64 {
-                        if cur_k != first_i64 && thread.stop_requested() {
-                            out.truncate(from);
-                            return;
-                        }
-                        let chunk_end = (cur_k + 1024).min(last_i64);
-                        let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-                        out.extend((cur_k..chunk_end).map(move |k| {
-                            let (bn, bd) = (cur_bn, cur_bd);
-                            let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                            cur_bn = en;
-                            cur_bd = ed;
-                            let iv = (base_start - (k & mask)) as i8;
-                            Hap::of_whole_parts(
-                                bn,
-                                bd,
-                                en,
-                                ed,
-                                Value::Object(OrderedMap::from_static_int(named_id, iv, false)),
-                                Locations::from_packed_copy(packed_loc),
-                                ContextKeys::default(),
-                            )
-                        }));
-                        cur_k = chunk_end;
-                    }
-                }
-            } else if named_id == 0 {
-                let mut cur_k = first_i64;
-                let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-                while cur_k < last_i64 {
-                    if cur_k != first_i64 && thread.stop_requested() {
-                        out.truncate(from);
-                        return;
-                    }
-                    let chunk_end = (cur_k + 1024).min(last_i64);
-                    out.extend((cur_k..chunk_end).map(|k| {
-                        let (bn, bd) = (cur_bn, cur_bd);
-                        let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                        cur_bn = en;
-                        cur_bd = ed;
-                        let idx = k & mask;
-                        let num = i64::from(start) + idx * dir;
-                        Hap::of_whole_parts(
-                            bn,
-                            bd,
-                            en,
-                            ed,
-                            Value::F64(num as f64),
-                            Locations::from_packed_copy(packed_loc),
-                            ContextKeys::default(),
-                        )
-                    }));
-                    cur_k = chunk_end;
-                }
-            } else {
-                let mut cur_k = first_i64;
-                let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-                while cur_k < last_i64 {
-                    if cur_k != first_i64 && thread.stop_requested() {
-                        out.truncate(from);
-                        return;
-                    }
-                    let chunk_end = (cur_k + 1024).min(last_i64);
-                    out.extend((cur_k..chunk_end).map(|k| {
-                        let (bn, bd) = (cur_bn, cur_bd);
-                        let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                        cur_bn = en;
-                        cur_bd = ed;
-                        let idx = (k & mask) as u32;
-                        Hap::of_whole_parts(
-                            bn,
-                            bd,
-                            en,
-                            ed,
-                            make_value(idx),
-                            Locations::from_packed_copy(packed_loc),
-                            ContextKeys::default(),
-                        )
-                    }));
-                    cur_k = chunk_end;
-                }
+            if emit_dyadic_int_range_onto(
+                thread, out, from, first_i64, last_i64, shift, start, count, named_id, step_neg,
+                packed_loc,
+            ) {
+                thread.note_accumulated(total);
+                thread.note_materialised(total);
             }
-            thread.note_accumulated(total);
-            thread.note_materialised(total);
             return;
         }
     }
@@ -2128,107 +2027,24 @@ pub(crate) fn query_int_range_onto(
         if shift < 24
             && let Some(packed_loc) = base_loc.as_packed_copy()
         {
-            let first_i64 = first_k as i64;
-            let last_i64 = last_k as i64;
-            let mask = i64::from(count - 1);
-            crate::hap::reserve_haps(out, total);
-            if named_id != 0 && min_v >= i64::from(i8::MIN) && max_v <= i64::from(i8::MAX) {
-                let mut cur_k = first_i64;
-                let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-                while cur_k < last_i64 {
-                    if cur_k != first_i64 && thread.stop_requested() {
-                        out.truncate(from);
-                        return;
-                    }
-                    let chunk_end = (cur_k + 1024).min(last_i64);
-                    out.extend((cur_k..chunk_end).map(|k| {
-                        let (bn, bd) = (cur_bn, cur_bd);
-                        let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                        cur_bn = en;
-                        cur_bd = ed;
-                        let idx = k & mask;
-                        let iv = (i64::from(start) + idx * dir) as i8;
-                        Hap::of_whole_parts(
-                            bn,
-                            bd,
-                            en,
-                            ed,
-                            Value::Object(OrderedMap::from_static_int(named_id, iv, false)),
-                            Locations::from_packed_copy(packed_loc),
-                            ContextKeys::default(),
-                        )
-                    }));
-                    cur_k = chunk_end;
+            if emit_dyadic_int_range_onto(
+                thread,
+                out,
+                from,
+                first_k as i64,
+                last_k as i64,
+                shift,
+                start,
+                count,
+                named_id,
+                step_neg,
+                packed_loc,
+            ) {
+                let added = out.len() - from;
+                if added > 0 {
+                    thread.note_accumulated(added);
+                    thread.note_materialised(added);
                 }
-            } else if named_id == 0 {
-                let mut cur_k = first_i64;
-                let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-                while cur_k < last_i64 {
-                    if cur_k != first_i64 && thread.stop_requested() {
-                        out.truncate(from);
-                        return;
-                    }
-                    let chunk_end = (cur_k + 1024).min(last_i64);
-                    out.extend((cur_k..chunk_end).map(|k| {
-                        let (bn, bd) = (cur_bn, cur_bd);
-                        let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                        cur_bn = en;
-                        cur_bd = ed;
-                        let idx = k & mask;
-                        let num = i64::from(start) + idx * dir;
-                        Hap::of_whole_parts(
-                            bn,
-                            bd,
-                            en,
-                            ed,
-                            Value::F64(num as f64),
-                            Locations::from_packed_copy(packed_loc),
-                            ContextKeys::default(),
-                        )
-                    }));
-                    cur_k = chunk_end;
-                }
-            } else {
-                let packed_key = controls::builtin_spec_by_id(named_id).map(|s| s.packed_key);
-                let mut cur_k = first_i64;
-                let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(cur_k, shift);
-                while cur_k < last_i64 {
-                    if cur_k != first_i64 && thread.stop_requested() {
-                        out.truncate(from);
-                        return;
-                    }
-                    let chunk_end = (cur_k + 1024).min(last_i64);
-                    out.extend((cur_k..chunk_end).map(|k| {
-                        let (bn, bd) = (cur_bn, cur_bd);
-                        let (en, ed) = Fraction::dyadic_i64_parts(k + 1, shift);
-                        cur_bn = en;
-                        cur_bd = ed;
-                        let idx = k & mask;
-                        let num = i64::from(start) + idx * dir;
-                        let val = match packed_key {
-                            Some(pk) => Value::Object(OrderedMap::from_single_packed(
-                                pk,
-                                Value::F64(num as f64),
-                            )),
-                            None => Value::F64(num as f64),
-                        };
-                        Hap::of_whole_parts(
-                            bn,
-                            bd,
-                            en,
-                            ed,
-                            val,
-                            Locations::from_packed_copy(packed_loc),
-                            ContextKeys::default(),
-                        )
-                    }));
-                    cur_k = chunk_end;
-                }
-            }
-            let added = out.len() - from;
-            if added > 0 {
-                thread.note_accumulated(added);
-                thread.note_materialised(added);
             }
             return;
         }
@@ -2330,18 +2146,33 @@ pub(crate) fn query_int_range_onto(
     }
 }
 
-/// Fused L1-hot query for `iter(parts)` (optionally wrapped in `fast(2^fast_shift)`)
-/// directly over a power-of-two `Node::IntRange` (`n("0 .. 63").iter(64).fast(64)`).
-/// Returns `Some(true)` when handled in sorted order.
-fn try_query_iter_int_range_pow2_onto(
+struct IterIntRangePlan {
+    start: i32,
+    count: u32,
+    named_id: u16,
+    step_neg: bool,
+    dir: i64,
+    parts_u32: u32,
+    cycle_count: usize,
+    start_i64: i64,
+    packed_loc: crate::locations::PackedLocations,
+}
+
+enum IterIntRangePrep {
+    Skip,
+    Refused,
+    Ready(IterIntRangePlan),
+}
+
+fn prepare_iter_int_range(
     thread: &QueryThread,
     node: &IterNode,
-    fast_shift: u32,
-    state: &State,
+    from: usize,
     out: &mut Vec<Hap>,
-) -> Option<bool> {
+    scale_span: impl FnOnce(u32) -> Option<(Fraction, Fraction)>,
+) -> IterIntRangePrep {
     if node.inner.has_runtime_settings() || (node.inner.node_flags() & FLAG_VOLATILE) != 0 {
-        return None;
+        return IterIntRangePrep::Skip;
     }
     let Node::IntRange {
         start,
@@ -2352,119 +2183,192 @@ fn try_query_iter_int_range_pow2_onto(
         step_neg,
     } = *node.inner.node_kind()
     else {
-        return None;
+        return IterIntRangePrep::Skip;
     };
-    if !count.is_power_of_two() || named_id == 0 {
-        return None;
+    if count == 0 || named_id == 0 {
+        return IterIntRangePrep::Skip;
     }
-    let parts_u32 = u32::try_from(node.parts).ok()?;
+    let Ok(parts_u32) = u32::try_from(node.parts) else {
+        return IterIntRangePrep::Skip;
+    };
     if parts_u32 == 0
         || count % parts_u32 != 0
         || node.times != Fraction::int(i128::from(parts_u32))
     {
-        return None;
-    }
-    let ticks_shift = count.trailing_zeros();
-    let total_shift = ticks_shift.checked_add(fast_shift)?;
-    if total_shift >= 24 {
-        return None;
+        return IterIntRangePrep::Skip;
     }
     let dir = if step_neg { -1i64 } else { 1i64 };
     let min_v = i64::from(start).min(i64::from(start) + i64::from(count - 1) * dir);
     let max_v = i64::from(start).max(i64::from(start) + i64::from(count - 1) * dir);
     if min_v < i64::from(i8::MIN) || max_v > i64::from(i8::MAX) {
-        return None;
+        return IterIntRangePrep::Skip;
     }
-    let (ab, ae) = if fast_shift == 0 {
-        (state.span.begin, state.span.end)
-    } else {
-        (
-            state.span.begin.checked_mul_pow2(fast_shift)?,
-            state.span.end.checked_mul_pow2(fast_shift)?,
-        )
+    let Some((ab, ae)) = scale_span(count) else {
+        return IterIntRangePrep::Skip;
     };
     if ab >= ae || ab.denom() != 1 || ae.denom() != 1 {
-        return None;
+        return IterIntRangePrep::Skip;
     }
     let start_cycle = ab.numer();
     let end_cycle = ae.numer();
-    let cycle_span = end_cycle.checked_sub(start_cycle)?;
+    let Some(cycle_span) = end_cycle.checked_sub(start_cycle) else {
+        return IterIntRangePrep::Skip;
+    };
     if cycle_span > MAX_QUERY_SPAN_CYCLES {
         refuse(QueryLimit::QuerySpan {
             cycles: MAX_QUERY_SPAN_CYCLES,
         });
-        return Some(true);
+        return IterIntRangePrep::Refused;
     }
-    let cycle_count = usize::try_from(cycle_span).ok()?;
-    let start_i64 = i64::try_from(start_cycle).ok()?;
-    let end_i64 = i64::try_from(end_cycle).ok()?;
+    let (Ok(cycle_count), Ok(start_i64), Ok(end_i64)) = (
+        usize::try_from(cycle_span),
+        i64::try_from(start_cycle),
+        i64::try_from(end_cycle),
+    ) else {
+        return IterIntRangePrep::Skip;
+    };
     let max_abs_cycle = start_i64.unsigned_abs().max(end_i64.unsigned_abs());
-    if max_abs_cycle
-        .checked_add(1)?
-        .checked_mul(u64::from(count))?
-        > (1u64 << 37)
-    {
-        return None;
+    let Some(max_ticks) = max_abs_cycle
+        .checked_add(1)
+        .and_then(|v| v.checked_mul(u64::from(count)))
+    else {
+        return IterIntRangePrep::Skip;
+    };
+    if max_ticks > (1u64 << 37) {
+        return IterIntRangePrep::Skip;
     }
     let base_loc = int_range_locations(loc0, loc1);
-    let packed_loc = base_loc.as_packed_copy()?;
-    let total_haps = cycle_count.checked_mul(count as usize)?;
-    let from = out.len();
+    let Some(packed_loc) = base_loc.as_packed_copy() else {
+        return IterIntRangePrep::Skip;
+    };
+    let Some(total_haps) = cycle_count.checked_mul(count as usize) else {
+        return IterIntRangePrep::Skip;
+    };
     if !thread.charge(out.len() - from + total_haps) {
         out.truncate(from);
-        return Some(true);
+        return IterIntRangePrep::Refused;
     }
     crate::hap::reserve_haps(out, total_haps);
-    let stride = count / parts_u32;
+    IterIntRangePrep::Ready(IterIntRangePlan {
+        start,
+        count,
+        named_id,
+        step_neg,
+        dir,
+        parts_u32,
+        cycle_count,
+        start_i64,
+        packed_loc,
+    })
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn emit_pow2_iter_cycle<const STEP_NEG: bool>(
+    out: &mut Vec<Hap>,
+    count: u32,
+    mask: u32,
+    base_rot: u32,
+    offset: i64,
+    total_shift: u32,
+    base_start: i64,
+    named_id: u16,
+    packed_loc: crate::locations::PackedLocations,
+) {
+    let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(offset, total_shift);
+    out.extend((0..count).map(move |i| {
+        let (bn, bd) = (cur_bn, cur_bd);
+        let (en, ed) = Fraction::dyadic_i64_parts(offset + i64::from(i) + 1, total_shift);
+        cur_bn = en;
+        cur_bd = ed;
+        let idx = i64::from((i + base_rot) & mask);
+        let iv = if STEP_NEG {
+            (base_start - idx) as i8
+        } else {
+            (base_start + idx) as i8
+        };
+        Hap::of_whole_parts(
+            bn,
+            bd,
+            en,
+            ed,
+            Value::Object(OrderedMap::from_static_int(named_id, iv, false)),
+            Locations::from_packed_copy(packed_loc),
+            ContextKeys::default(),
+        )
+    }));
+}
+
+/// Fused L1-hot query for `iter(parts)` (optionally wrapped in `fast(2^fast_shift)`)
+/// directly over a power-of-two `Node::IntRange` (`n("0 .. 63").iter(64).fast(64)`).
+/// Returns `Some(true)` when handled in sorted order.
+fn try_query_iter_int_range_pow2_onto(
+    thread: &QueryThread,
+    node: &IterNode,
+    fast_shift: u32,
+    state: &State,
+    out: &mut Vec<Hap>,
+) -> Option<bool> {
+    let from = out.len();
+    let plan = match prepare_iter_int_range(thread, node, from, out, |count| {
+        if !count.is_power_of_two() || count.trailing_zeros().checked_add(fast_shift)? >= 24 {
+            return None;
+        }
+        if fast_shift == 0 {
+            Some((state.span.begin, state.span.end))
+        } else {
+            Some((
+                state.span.begin.checked_mul_pow2(fast_shift)?,
+                state.span.end.checked_mul_pow2(fast_shift)?,
+            ))
+        }
+    }) {
+        IterIntRangePrep::Skip => return None,
+        IterIntRangePrep::Refused => return Some(true),
+        IterIntRangePrep::Ready(plan) => plan,
+    };
+    let count = plan.count;
+    let ticks_shift = count.trailing_zeros();
+    let total_shift = ticks_shift + fast_shift;
+    let stride = count / plan.parts_u32;
     let mask = count - 1;
-    let parts_i64 = i64::from(parts_u32);
+    let parts_i64 = i64::from(plan.parts_u32);
     let back = node.back;
-    let base_start = i64::from(start);
-    for step_idx in 0..cycle_count {
+    let base_start = i64::from(plan.start);
+    for step_idx in 0..plan.cycle_count {
         if step_idx != 0 && (step_idx & 15) == 0 && thread.stop_requested() {
             out.truncate(from);
             return Some(true);
         }
-        let cycle_i64 = start_i64 + step_idx as i64;
+        let cycle_i64 = plan.start_i64 + step_idx as i64;
         let k = cycle_i64.rem_euclid(parts_i64) as u32;
         let rot = (k * stride) & mask;
         let base_rot = if back { (count - rot) & mask } else { rot };
         let offset = cycle_i64 << ticks_shift;
-        let (mut cur_bn, mut cur_bd) = Fraction::dyadic_i64_parts(offset, total_shift);
-        if !step_neg {
-            out.extend((0..count).map(move |i| {
-                let (bn, bd) = (cur_bn, cur_bd);
-                let (en, ed) = Fraction::dyadic_i64_parts(offset + i64::from(i) + 1, total_shift);
-                cur_bn = en;
-                cur_bd = ed;
-                let iv = (base_start + i64::from((i + base_rot) & mask)) as i8;
-                Hap::of_whole_parts(
-                    bn,
-                    bd,
-                    en,
-                    ed,
-                    Value::Object(OrderedMap::from_static_int(named_id, iv, false)),
-                    Locations::from_packed_copy(packed_loc),
-                    ContextKeys::default(),
-                )
-            }));
+        if !plan.step_neg {
+            emit_pow2_iter_cycle::<false>(
+                out,
+                count,
+                mask,
+                base_rot,
+                offset,
+                total_shift,
+                base_start,
+                plan.named_id,
+                plan.packed_loc,
+            );
         } else {
-            out.extend((0..count).map(move |i| {
-                let (bn, bd) = (cur_bn, cur_bd);
-                let (en, ed) = Fraction::dyadic_i64_parts(offset + i64::from(i) + 1, total_shift);
-                cur_bn = en;
-                cur_bd = ed;
-                let iv = (base_start - i64::from((i + base_rot) & mask)) as i8;
-                Hap::of_whole_parts(
-                    bn,
-                    bd,
-                    en,
-                    ed,
-                    Value::Object(OrderedMap::from_static_int(named_id, iv, false)),
-                    Locations::from_packed_copy(packed_loc),
-                    ContextKeys::default(),
-                )
-            }));
+            emit_pow2_iter_cycle::<true>(
+                out,
+                count,
+                mask,
+                base_rot,
+                offset,
+                total_shift,
+                base_start,
+                plan.named_id,
+                plan.packed_loc,
+            );
         }
     }
     let added = out.len() - from;
@@ -2511,74 +2415,29 @@ fn try_query_iter_int_range_scaled_onto(
     state: &State,
     out: &mut Vec<Hap>,
 ) -> Option<bool> {
-    if node.inner.has_runtime_settings() || (node.inner.node_flags() & FLAG_VOLATILE) != 0 {
-        return None;
-    }
-    let Node::IntRange {
-        start,
-        count,
-        loc0,
-        loc1,
-        named_id,
-        step_neg,
-    } = *node.inner.node_kind()
-    else {
-        return None;
-    };
-    if count == 0 || named_id == 0 {
-        return None;
-    }
-    let parts_u32 = u32::try_from(node.parts).ok()?;
-    if parts_u32 == 0
-        || count % parts_u32 != 0
-        || node.times != Fraction::int(i128::from(parts_u32))
-    {
-        return None;
-    }
-    let total_den = count.checked_mul(scale)?;
-    let dir = if step_neg { -1i64 } else { 1i64 };
-    let min_v = i64::from(start).min(i64::from(start) + i64::from(count - 1) * dir);
-    let max_v = i64::from(start).max(i64::from(start) + i64::from(count - 1) * dir);
-    if min_v < i64::from(i8::MIN) || max_v > i64::from(i8::MAX) {
-        return None;
-    }
-    let scale_frac = Fraction::int(i128::from(scale));
-    let ab = state.span.begin.checked_mul(scale_frac)?;
-    let ae = state.span.end.checked_mul(scale_frac)?;
-    if ab >= ae || ab.denom() != 1 || ae.denom() != 1 {
-        return None;
-    }
-    let start_cycle = ab.numer();
-    let end_cycle = ae.numer();
-    let cycle_span = end_cycle.checked_sub(start_cycle)?;
-    if cycle_span > MAX_QUERY_SPAN_CYCLES {
-        refuse(QueryLimit::QuerySpan {
-            cycles: MAX_QUERY_SPAN_CYCLES,
-        });
-        return Some(true);
-    }
-    let cycle_count = usize::try_from(cycle_span).ok()?;
-    let start_i64 = i64::try_from(start_cycle).ok()?;
-    let end_i64 = i64::try_from(end_cycle).ok()?;
-    let max_abs_cycle = start_i64.unsigned_abs().max(end_i64.unsigned_abs());
-    if max_abs_cycle
-        .checked_add(1)?
-        .checked_mul(u64::from(count))?
-        > (1u64 << 37)
-    {
-        return None;
-    }
-    let base_loc = int_range_locations(loc0, loc1);
-    let packed_loc = base_loc.as_packed_copy()?;
-    let total_haps = cycle_count.checked_mul(count as usize)?;
     let from = out.len();
-    if !thread.charge(out.len() - from + total_haps) {
-        out.truncate(from);
-        return Some(true);
-    }
-    crate::hap::reserve_haps(out, total_haps);
-    let stride = count / parts_u32;
-    let parts_i64 = i64::from(parts_u32);
+    let mut total_den = 0u32;
+    let plan = match prepare_iter_int_range(thread, node, from, out, |count| {
+        total_den = count.checked_mul(scale)?;
+        let scale_frac = Fraction::int(i128::from(scale));
+        Some((
+            state.span.begin.checked_mul(scale_frac)?,
+            state.span.end.checked_mul(scale_frac)?,
+        ))
+    }) {
+        IterIntRangePrep::Skip => return None,
+        IterIntRangePrep::Refused => return Some(true),
+        IterIntRangePrep::Ready(plan) => plan,
+    };
+    let start = plan.start;
+    let count = plan.count;
+    let named_id = plan.named_id;
+    let dir = plan.dir;
+    let cycle_count = plan.cycle_count;
+    let start_i64 = plan.start_i64;
+    let packed_loc = plan.packed_loc;
+    let stride = count / plan.parts_u32;
+    let parts_i64 = i64::from(plan.parts_u32);
     let count_i64 = i64::from(count);
     let back = node.back;
     let den_tz = total_den.trailing_zeros();
@@ -4092,6 +3951,67 @@ fn meet_each(
 /// one hap, so each meeting is made where the hap is, or of the hap and the
 /// constant. A hap that covers several cycles meets each constant as the
 /// node of its application does. A query that stops writes no hap.
+#[inline(always)]
+fn run_meetings_single_cycle<const N: usize>(
+    thread: &QueryThread,
+    meetings: &[RunMeeting],
+    from: usize,
+    want_sorted: bool,
+    out: &mut Vec<Hap>,
+) {
+    let mut stopped = false;
+    let mut changed_part = false;
+    let mut caches: [value::SharedWaveCache; N] = std::array::from_fn(|_| Default::default());
+    let mut loc_caches: [locations::LocMergeCache; N] =
+        [const { locations::LocMergeCache::new() }; N];
+    retain_from(out, from, |hf| {
+        if stopped {
+            return false;
+        }
+        let cur_part = hf.part();
+        let Some(part) = (match hf.whole() {
+            None => (cur_part.begin <= cur_part.end).then_some(cur_part),
+            Some(whole) if whole == cur_part => {
+                (cur_part.begin <= cur_part.end).then_some(cur_part)
+            }
+            Some(whole) => cur_part.intersection(&whole),
+        }) else {
+            return false;
+        };
+        if part != cur_part {
+            changed_part = true;
+        }
+        for (m_idx, meeting) in meetings.iter().enumerate() {
+            if Meeting::in_place_run_meeting(
+                hf,
+                meeting,
+                part,
+                caches.get_mut(m_idx),
+                loc_caches.get_mut(m_idx),
+            ) {
+                continue;
+            }
+            let constant = meeting.as_hap();
+            let apply = meeting.combine();
+            *hf = applied_hap(hf, &constant, hf.whole(), part, &apply, meeting.flow());
+            if thread.stop_requested() {
+                stopped = true;
+                return false;
+            }
+        }
+        if thread.stop_requested() {
+            stopped = true;
+            return false;
+        }
+        true
+    });
+    if stopped {
+        out.truncate(from);
+    } else if want_sorted && changed_part {
+        crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+    }
+}
+
 fn query_run(
     thread: &QueryThread,
     base: &Pattern,
@@ -4164,156 +4084,10 @@ fn query_run_ordered(
             }
         });
     if single_cycle {
-        let mut stopped = false;
-        let mut changed_part = false;
-        if let [meeting] = meetings {
-            let mut cache = value::SharedWaveCache::default();
-            let mut loc_cache = locations::LocMergeCache::new();
-            retain_from(out, from, |hf| {
-                if stopped {
-                    return false;
-                }
-                let cur_part = hf.part();
-                let Some(part) = (match hf.whole() {
-                    None => (cur_part.begin <= cur_part.end).then_some(cur_part),
-                    Some(whole) if whole == cur_part => {
-                        (cur_part.begin <= cur_part.end).then_some(cur_part)
-                    }
-                    Some(whole) => cur_part.intersection(&whole),
-                }) else {
-                    return false;
-                };
-                if part != cur_part {
-                    changed_part = true;
-                }
-                if !Meeting::in_place_run_meeting(
-                    hf,
-                    meeting,
-                    part,
-                    Some(&mut cache),
-                    Some(&mut loc_cache),
-                ) {
-                    let constant = meeting.as_hap();
-                    let apply = meeting.combine();
-                    *hf = applied_hap(hf, &constant, hf.whole(), part, &apply, meeting.flow());
-                    if thread.stop_requested() {
-                        stopped = true;
-                        return false;
-                    }
-                }
-                if thread.stop_requested() {
-                    stopped = true;
-                    return false;
-                }
-                true
-            });
-            if stopped {
-                out.truncate(from);
-            } else if want_sorted && changed_part {
-                crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
-            }
-            return;
-        }
-        if meetings.len() == 2 {
-            let mut caches: [value::SharedWaveCache; 2] = Default::default();
-            let mut loc_caches: [locations::LocMergeCache; 2] =
-                [const { locations::LocMergeCache::new() }; 2];
-            retain_from(out, from, |hf| {
-                if stopped {
-                    return false;
-                }
-                let cur_part = hf.part();
-                let Some(part) = (match hf.whole() {
-                    None => (cur_part.begin <= cur_part.end).then_some(cur_part),
-                    Some(whole) if whole == cur_part => {
-                        (cur_part.begin <= cur_part.end).then_some(cur_part)
-                    }
-                    Some(whole) => cur_part.intersection(&whole),
-                }) else {
-                    return false;
-                };
-                if part != cur_part {
-                    changed_part = true;
-                }
-                for (m_idx, meeting) in meetings.iter().enumerate() {
-                    if Meeting::in_place_run_meeting(
-                        hf,
-                        meeting,
-                        part,
-                        caches.get_mut(m_idx),
-                        loc_caches.get_mut(m_idx),
-                    ) {
-                        continue;
-                    }
-                    let constant = meeting.as_hap();
-                    let apply = meeting.combine();
-                    *hf = applied_hap(hf, &constant, hf.whole(), part, &apply, meeting.flow());
-                    if thread.stop_requested() {
-                        stopped = true;
-                        return false;
-                    }
-                }
-                if thread.stop_requested() {
-                    stopped = true;
-                    return false;
-                }
-                true
-            });
-            if stopped {
-                out.truncate(from);
-            } else if want_sorted && changed_part {
-                crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
-            }
-            return;
-        }
-        let mut caches: [value::SharedWaveCache; 4] = Default::default();
-        let mut loc_caches: [locations::LocMergeCache; 4] =
-            [const { locations::LocMergeCache::new() }; 4];
-        retain_from(out, from, |hf| {
-            if stopped {
-                return false;
-            }
-            let cur_part = hf.part();
-            let Some(part) = (match hf.whole() {
-                None => (cur_part.begin <= cur_part.end).then_some(cur_part),
-                Some(whole) if whole == cur_part => {
-                    (cur_part.begin <= cur_part.end).then_some(cur_part)
-                }
-                Some(whole) => cur_part.intersection(&whole),
-            }) else {
-                return false;
-            };
-            if part != cur_part {
-                changed_part = true;
-            }
-            for (m_idx, meeting) in meetings.iter().enumerate() {
-                if Meeting::in_place_run_meeting(
-                    hf,
-                    meeting,
-                    part,
-                    caches.get_mut(m_idx),
-                    loc_caches.get_mut(m_idx),
-                ) {
-                    continue;
-                }
-                let constant = meeting.as_hap();
-                let apply = meeting.combine();
-                *hf = applied_hap(hf, &constant, hf.whole(), part, &apply, meeting.flow());
-                if thread.stop_requested() {
-                    stopped = true;
-                    return false;
-                }
-            }
-            if thread.stop_requested() {
-                stopped = true;
-                return false;
-            }
-            true
-        });
-        if stopped {
-            out.truncate(from);
-        } else if want_sorted && changed_part {
-            crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+        match meetings.len() {
+            1 => run_meetings_single_cycle::<1>(thread, meetings, from, want_sorted, out),
+            2 => run_meetings_single_cycle::<2>(thread, meetings, from, want_sorted, out),
+            _ => run_meetings_single_cycle::<4>(thread, meetings, from, want_sorted, out),
         }
         return;
     }
@@ -5975,101 +5749,27 @@ impl Pattern {
                 let mut small_cache: [Option<SmallStepSlot>; 4] = [None, None, None, None];
                 let mut small_next = 0u8;
                 let mut ok = true;
-                for mut hf in stack_haps[..inner_len].iter_mut().filter_map(Option::take) {
-                    let cached_one = match one_last {
-                        Some((lp, ln)) if lp == hf.part() => Some(ln),
-                        _ => fused::StepWave::step_number(
-                            &item.wave,
-                            item.steps,
-                            &hf.part(),
-                            &state.controls,
-                        )
-                        .inspect(|&n| {
-                            one_last = Some((hf.part(), n));
-                            one_cache = value::SharedWaveCache::default();
-                        }),
-                    };
-                    if let Some(num) = cached_one {
-                        let part = hf.part();
-                        if !Meeting::set_number_in_place_cached(
-                            &mut hf,
-                            key,
-                            num,
-                            part,
-                            &apply,
-                            LookupFlow::Set,
-                            Some(&mut one_cache),
-                        ) {
-                            ok = false;
-                            break;
-                        }
-                        if thread.stop_requested() || !thread.push_budgeted(out, from, hf) {
-                            out.truncate(from);
-                            return true;
-                        }
-                        fused::note(fused::Hit::StepOne);
-                        continue;
-                    }
-                    let Some(grid) = fused::StepWave::step_grid_over(item.steps, &hf.part()) else {
-                        ok = false;
-                        break;
-                    };
-                    let count = grid.len();
-                    if count == 0 {
-                        continue;
-                    }
-                    if count == 1 {
-                        let k = grid.steps().start;
-                        let (Some(begin), Some(end)) = (grid.time(k), grid.time(k + 1)) else {
-                            ok = false;
-                            break;
-                        };
-                        let piece = grid.cut(k, TimeSpan::new(begin, end), hf.part());
-                        let Some(num) = item.wave.step_value_at(&begin, &state.controls) else {
-                            ok = false;
-                            break;
-                        };
-                        if one_last.is_none_or(|(lp, _)| lp != hf.part()) {
-                            one_last = Some((hf.part(), num));
-                            one_cache = value::SharedWaveCache::default();
-                        }
-                        if !Meeting::set_number_in_place_cached(
-                            &mut hf,
-                            key,
-                            num,
-                            piece,
-                            &apply,
-                            LookupFlow::Set,
-                            Some(&mut one_cache),
-                        ) {
-                            ok = false;
-                            break;
-                        }
-                        if thread.stop_requested() || !thread.push_budgeted(out, from, hf) {
-                            out.truncate(from);
-                            return true;
-                        }
-                        fused::note(fused::Hit::StepMany);
-                        continue;
-                    }
-                    match meet_steps_small(
+                for hf in stack_haps[..inner_len].iter_mut().filter_map(Option::take) {
+                    match apply_step_wave_hap_small(
                         thread,
                         hf,
+                        item,
                         key,
-                        &item.wave,
-                        &grid,
+                        &apply,
+                        &mut one_cache,
+                        &mut one_last,
                         &mut small_cache,
                         &mut small_next,
                         state,
                         from,
                         out,
                     ) {
-                        Some(true) => {}
-                        Some(false) => {
+                        SmallStepResult::Handled => {}
+                        SmallStepResult::Stopped => {
                             out.truncate(from);
                             return true;
                         }
-                        None => {
+                        SmallStepResult::Fallback | SmallStepResult::Large(..) => {
                             ok = false;
                             break;
                         }
@@ -6145,200 +5845,137 @@ impl Pattern {
                 if !valid {
                     return None;
                 }
-                let apply_into = |src: &mut Vec<Hap>,
-                                  dst: &mut Vec<Hap>,
-                                  dst_from: usize|
-                 -> Option<bool> {
-                    let mut one_cache = value::SharedWaveCache::default();
-                    let mut one_last: Option<(TimeSpan, f64)> = None;
-                    let mut small_cache: [Option<SmallStepSlot>; 4] = [None, None, None, None];
-                    let mut small_next = 0u8;
-                    let mut large_cache = StepWaveCacheSet::default();
-                    for mut hf in src.drain(..) {
-                        let cached_one = match one_last {
-                            Some((lp, ln)) if lp == hf.part() => Some(ln),
-                            _ => fused::StepWave::step_number(
-                                &item.wave,
-                                item.steps,
-                                &hf.part(),
-                                &state.controls,
-                            )
-                            .inspect(|&n| {
-                                one_last = Some((hf.part(), n));
-                                one_cache = value::SharedWaveCache::default();
-                            }),
-                        };
-                        if let Some(num) = cached_one {
-                            let part = hf.part();
-                            if !Meeting::set_number_in_place_cached(
-                                &mut hf,
-                                key,
-                                num,
-                                part,
-                                &apply,
-                                LookupFlow::Set,
-                                Some(&mut one_cache),
-                            ) {
-                                return None;
-                            }
-                            if thread.stop_requested() || !thread.push_budgeted(dst, dst_from, hf) {
-                                return Some(false);
-                            }
-                            fused::note(fused::Hit::StepOne);
-                            continue;
-                        }
-                        let grid = fused::StepWave::step_grid_over(item.steps, &hf.part())?;
-                        let count = grid.len();
-                        if count == 0 {
-                            continue;
-                        }
-                        if count == 1 {
-                            let k = grid.steps().start;
-                            let begin = grid.time(k)?;
-                            let end = grid.time(k + 1)?;
-                            let piece = grid.cut(k, TimeSpan::new(begin, end), hf.part());
-                            let num = item.wave.step_value_at(&begin, &state.controls)?;
-                            if one_last.is_none_or(|(lp, _)| lp != hf.part()) {
-                                one_last = Some((hf.part(), num));
-                                one_cache = value::SharedWaveCache::default();
-                            }
-                            if !Meeting::set_number_in_place_cached(
-                                &mut hf,
-                                key,
-                                num,
-                                piece,
-                                &apply,
-                                LookupFlow::Set,
-                                Some(&mut one_cache),
-                            ) {
-                                return None;
-                            }
-                            if thread.stop_requested() || !thread.push_budgeted(dst, dst_from, hf) {
-                                return Some(false);
-                            }
-                            fused::note(fused::Hit::StepMany);
-                            continue;
-                        }
-                        if count <= 8 {
-                            if !meet_steps_small(
+                let apply_into =
+                    |src: &mut Vec<Hap>, dst: &mut Vec<Hap>, dst_from: usize| -> Option<bool> {
+                        let mut one_cache = value::SharedWaveCache::default();
+                        let mut one_last: Option<(TimeSpan, f64)> = None;
+                        let mut small_cache: [Option<SmallStepSlot>; 4] = [None, None, None, None];
+                        let mut small_next = 0u8;
+                        let mut large_cache = StepWaveCacheSet::default();
+                        for hf in src.drain(..) {
+                            let (hf, grid) = match apply_step_wave_hap_small(
                                 thread,
                                 hf,
+                                item,
                                 key,
-                                &item.wave,
-                                &grid,
+                                &apply,
+                                &mut one_cache,
+                                &mut one_last,
                                 &mut small_cache,
                                 &mut small_next,
                                 state,
                                 dst_from,
                                 dst,
-                            )? {
-                                return Some(false);
-                            }
-                            continue;
-                        }
-                        // Large multi-cycle step count (> 8): share one `Table` across steps.
-                        let Value::Object(base_map) = &hf.value else {
-                            return None;
-                        };
-                        let cached = if large_cache.find(hf.part()).is_some() {
-                            large_cache.find(hf.part()).expect("checked present")
-                        } else {
-                            let mut pieces = large_cache.take_victim_pieces(count);
-                            let mut begin = grid.time(grid.steps().start)?;
-                            let mut vals = Vec::with_capacity(count);
-                            for k in grid.steps() {
-                                if thread.stop_requested() {
-                                    return Some(false);
+                            ) {
+                                SmallStepResult::Handled => continue,
+                                SmallStepResult::Stopped => return Some(false),
+                                SmallStepResult::Fallback => return None,
+                                SmallStepResult::Large(hf, grid) => (hf, grid),
+                            };
+                            let count = grid.len();
+                            // Large multi-cycle step count (> 8): share one `Table` across steps.
+                            let Value::Object(base_map) = &hf.value else {
+                                return None;
+                            };
+                            let cached = if large_cache.find(hf.part()).is_some() {
+                                large_cache.find(hf.part()).expect("checked present")
+                            } else {
+                                let mut pieces = large_cache.take_victim_pieces(count);
+                                let mut begin = grid.time(grid.steps().start)?;
+                                let mut vals = Vec::with_capacity(count);
+                                for k in grid.steps() {
+                                    if thread.stop_requested() {
+                                        return Some(false);
+                                    }
+                                    let end = grid.time(k + 1)?;
+                                    pieces.push(grid.cut(k, TimeSpan::new(begin, end), hf.part()));
+                                    vals.push(Value::F64(
+                                        item.wave.step_value_at(&begin, &state.controls)?,
+                                    ));
+                                    begin = end;
                                 }
-                                let end = grid.time(k + 1)?;
-                                pieces.push(grid.cut(k, TimeSpan::new(begin, end), hf.part()));
-                                vals.push(Value::F64(
-                                    item.wave.step_value_at(&begin, &state.controls)?,
-                                ));
-                                begin = end;
-                            }
-                            large_cache.insert(StepWaveCache {
-                                part: hf.part(),
-                                values: Arc::from(vals),
-                                pieces,
-                                table: None,
-                            })
-                        };
-                        let shared_patched =
-                            if let Some((base_source, base_row)) = base_map.dressed_base() {
-                                if let Some((cached_base, cached_patched)) = &cached.table
-                                    && cached_base.same_source(&base_source)
-                                {
-                                    Some((Arc::clone(cached_patched), base_row))
-                                } else if let Some(patched) = value::Table::patched_keyed_table(
-                                    &base_source,
-                                    key.clone(),
-                                    Arc::clone(&cached.values),
-                                ) {
-                                    let patched = Arc::new(patched);
-                                    cached.table = Some((base_source, Arc::clone(&patched)));
-                                    Some((patched, base_row))
+                                large_cache.insert(StepWaveCache {
+                                    part: hf.part(),
+                                    values: Arc::from(vals),
+                                    pieces,
+                                    table: None,
+                                })
+                            };
+                            let shared_patched =
+                                if let Some((base_source, base_row)) = base_map.dressed_base() {
+                                    if let Some((cached_base, cached_patched)) = &cached.table
+                                        && cached_base.same_source(&base_source)
+                                    {
+                                        Some((Arc::clone(cached_patched), base_row))
+                                    } else if let Some(patched) = value::Table::patched_keyed_table(
+                                        &base_source,
+                                        key.clone(),
+                                        Arc::clone(&cached.values),
+                                    ) {
+                                        let patched = Arc::new(patched);
+                                        cached.table = Some((base_source, Arc::clone(&patched)));
+                                        Some((patched, base_row))
+                                    } else {
+                                        None
+                                    }
                                 } else {
                                     None
-                                }
+                                };
+                            let fallback_table = if shared_patched.is_none() {
+                                Some(Arc::new(value::Table::patched(
+                                    base_map,
+                                    key.clone(),
+                                    Arc::clone(&cached.values),
+                                )?))
                             } else {
                                 None
                             };
-                        let fallback_table = if shared_patched.is_none() {
-                            Some(Arc::new(value::Table::patched(
-                                base_map,
-                                key.clone(),
-                                Arc::clone(&cached.values),
-                            )?))
-                        } else {
-                            None
-                        };
-                        let mut template = hf.clone();
-                        template.value = Value::Undefined;
-                        if !template.keys.is_empty() {
-                            let slot = controls::live_slot(key.as_str());
-                            let k = template.keys.get();
-                            if k.slider_binding != 0
-                                || slot.is_some_and(|s| k.live_controls[s] != 0)
-                            {
-                                let mut edit = template.keys.edit();
-                                if let Some(slot) = slot {
-                                    edit.live_controls[slot] = 0;
+                            let mut template = hf.clone();
+                            template.value = Value::Undefined;
+                            if !template.keys.is_empty() {
+                                let slot = controls::live_slot(key.as_str());
+                                let k = template.keys.get();
+                                if k.slider_binding != 0
+                                    || slot.is_some_and(|s| k.live_controls[s] != 0)
+                                {
+                                    let mut edit = template.keys.edit();
+                                    if let Some(slot) = slot {
+                                        edit.live_controls[slot] = 0;
+                                    }
+                                    edit.slider_binding = 0;
+                                    drop(edit);
+                                    template.keys.trim();
                                 }
-                                edit.slider_binding = 0;
-                                drop(edit);
-                                template.keys.trim();
                             }
-                        }
-                        let step_count = cached.pieces.len();
-                        dst.reserve(step_count);
-                        let bulk_ok = thread.charge(dst.len() - dst_from + step_count);
-                        for (index, &piece) in cached.pieces.iter().enumerate() {
-                            let map = match &shared_patched {
-                                Some((table, base_row)) => table.map_packed(*base_row, index),
-                                None => fallback_table
-                                    .as_ref()
-                                    .expect("fallback table")
-                                    .map(index)?,
-                            };
-                            let mut hap = template.clone();
-                            hap.value = Value::Object(map);
-                            hap.set_part(piece);
+                            let step_count = cached.pieces.len();
+                            dst.reserve(step_count);
+                            let bulk_ok = thread.charge(dst.len() - dst_from + step_count);
+                            for (index, &piece) in cached.pieces.iter().enumerate() {
+                                let map = match &shared_patched {
+                                    Some((table, base_row)) => table.map_packed(*base_row, index),
+                                    None => fallback_table
+                                        .as_ref()
+                                        .expect("fallback table")
+                                        .map(index)?,
+                                };
+                                let mut hap = template.clone();
+                                hap.value = Value::Object(map);
+                                hap.set_part(piece);
+                                if bulk_ok {
+                                    dst.push(hap);
+                                } else if thread.stop_requested()
+                                    || !thread.push_budgeted(dst, dst_from, hap)
+                                {
+                                    return Some(false);
+                                }
+                            }
                             if bulk_ok {
-                                dst.push(hap);
-                            } else if thread.stop_requested()
-                                || !thread.push_budgeted(dst, dst_from, hap)
-                            {
-                                return Some(false);
+                                thread.note_accumulated(dst.len() - dst_from);
                             }
+                            fused::note(fused::Hit::StepMany);
                         }
-                        if bulk_ok {
-                            thread.note_accumulated(dst.len() - dst_from);
-                        }
-                        fused::note(fused::Hit::StepMany);
-                    }
-                    Some(true)
-                };
+                        Some(true)
+                    };
                 if is_last {
                     if !apply_into(buf, out, from)? {
                         out.truncate(from);
@@ -6770,24 +6407,9 @@ impl Pattern {
         });
     }
 
-    /// [`Self::query`] with the haps in `order`, and whether a table gave
-    /// the answer, so that it holds data only. The list has room for
-    /// `room` haps: it is the list of the query of a caller, which takes
-    /// most answers with no move.
-    fn answer_with_room(
-        &self,
-        state: &State,
-        order: table::Order,
-        room: usize,
-    ) -> (Vec<Hap>, bool) {
-        let mut haps = Vec::with_capacity(room);
-        let data_only =
-            QUERY_THREAD.with(|thread| self.answer_onto(thread, state, order, &mut haps));
-        (haps, data_only)
-    }
-
-    /// [`Self::answer_with_room`] after the haps of `out`, on the counters
-    /// of the thread that asks, reached one time for the node.
+    /// Append the haps for `state` in `order` onto `out`, on the counters of
+    /// the thread that asks, reached one time for the node, returning whether a
+    /// table gave the answer so that it holds data only.
     pub(crate) fn answer_onto(
         &self,
         thread: &QueryThread,
@@ -7292,143 +6914,21 @@ impl Pattern {
                     && Arc::ptr_eq(d0.0.node_arc(), d1.0.node_arc())
                     && d0.0.is_pure()
                     && const1.1.iter().all(|m| m.in_place_op().is_some())
+                    && try_query_sometimes_by_sorted_onto(
+                        thread, &d0.0, d0.1, d1.1, &const1.1, state, from, out,
+                    )
                 {
-                    let base = &d0.0;
-                    let a0 = d0.1;
-                    let a1 = d1.1;
-                    let meetings = &const1.1;
-                    stack_child_onto(thread, out, |out| {
-                        base.answer_child_sorted_onto(thread, state, out);
-                    });
-                    if out.len() == from || thread.stop_requested() {
-                        return true;
-                    }
-                    if out[from..].iter().all(Hap::is_uncut_whole_in_one_cycle) {
-                        let random_seed = if state.controls.is_empty() {
-                            0.0
-                        } else {
-                            state
-                                .controls
-                                .get("randSeed")
-                                .and_then(Value::as_f64)
-                                .unwrap_or(0.0)
-                        };
-                        let mode = rng::rng_mode();
-                        let seed_i32 = if matches!(mode, rng::RngMode::Precise) {
-                            crate::compose::to_int32(random_seed)
-                        } else {
-                            0
-                        };
-                        let mut cache = value::SharedWaveCache::default();
-                        let mut loc_cache = locations::LocMergeCache::new();
-                        let mut both_extras: Vec<(usize, Hap)> = Vec::new();
-                        let mut write = from;
-                        let end = out.len();
-                        let mut ok = true;
-                        for read in from..end {
-                            let (b, _) = out[read].whole_or_part_begin_f64();
-                            let r = rng::rand_at_time_with_mode(mode, b, random_seed, seed_i32);
-                            let keep_plain =
-                                r.partial_cmp(&a0) == Some(std::cmp::Ordering::Greater);
-                            let keep_trans =
-                                (1.0 - r).partial_cmp(&a1) == Some(std::cmp::Ordering::Greater);
-                            if keep_plain && !keep_trans {
-                                if write != read {
-                                    out.swap(write, read);
-                                }
-                                write += 1;
-                            } else if !keep_plain && keep_trans {
-                                if write != read {
-                                    out.swap(write, read);
-                                }
-                                let hf = &mut out[write];
-                                let part = hf.part();
-                                for meeting in meetings.iter() {
-                                    if !Meeting::in_place_run_meeting(
-                                        hf,
-                                        meeting,
-                                        part,
-                                        Some(&mut cache),
-                                        Some(&mut loc_cache),
-                                    ) {
-                                        ok = false;
-                                        break;
-                                    }
-                                }
-                                if !ok {
-                                    break;
-                                }
-                                write += 1;
-                            } else if keep_plain && keep_trans {
-                                if write != read {
-                                    out.swap(write, read);
-                                }
-                                let mut extra = out[write].clone();
-                                let part = extra.part();
-                                for meeting in meetings.iter() {
-                                    if !Meeting::in_place_run_meeting(
-                                        &mut extra,
-                                        meeting,
-                                        part,
-                                        Some(&mut cache),
-                                        Some(&mut loc_cache),
-                                    ) {
-                                        ok = false;
-                                        break;
-                                    }
-                                }
-                                if !ok {
-                                    break;
-                                }
-                                both_extras.push((write, extra));
-                                write += 1;
-                            }
-                        }
-                        if ok {
-                            out.truncate(write);
-                            if !both_extras.is_empty() {
-                                out.reserve(both_extras.len());
-                                for (idx, extra) in both_extras.into_iter().rev() {
-                                    out.insert(idx + 1, extra);
-                                }
-                            }
-                            return true;
-                        }
-                    }
-                    out.truncate(from);
+                    return true;
                 }
-                let mut runs = [(0usize, 0usize); 16];
-                let mut run_count = 0usize;
-                let mut overflow = false;
-                for cell in cells.iter() {
-                    if matches!(cell.kind, Node::Silence) {
-                        continue;
-                    }
-                    let before = out.len();
-                    stack_child_onto(thread, out, |out| {
-                        plain_pattern(cell, 0).answer_child_sorted_onto(thread, state, out);
-                    });
-                    let after = out.len();
-                    if after > before {
-                        if run_count < runs.len() {
-                            runs[run_count] = (before, after);
-                            run_count += 1;
-                        } else {
-                            overflow = true;
-                        }
-                    }
-                    let held = after - from;
-                    if !thread.charge(held) {
-                        out.truncate(from);
-                        return true;
-                    }
-                    thread.note_accumulated(held);
-                }
-                if overflow {
-                    crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
-                } else if run_count > 1 {
-                    merge_sorted_runs_in_place(out, from, &runs[..run_count]);
-                }
+                query_stack_runs_sorted_onto(
+                    thread,
+                    cells
+                        .iter()
+                        .filter(|cell| !matches!(cell.kind, Node::Silence)),
+                    from,
+                    out,
+                    |cell, out| plain_pattern(cell, 0).answer_child_sorted_onto(thread, state, out),
+                );
                 true
             }
             Node::UiVisual(node) => {
@@ -7626,140 +7126,19 @@ impl Pattern {
                     && Arc::ptr_eq(d0.0.node_arc(), d1.0.node_arc())
                     && d0.0.is_pure()
                     && c1.1.iter().all(|m| m.in_place_op().is_some())
+                    && try_query_sometimes_by_sorted_onto(
+                        thread, &d0.0, d0.1, d1.1, &c1.1, state, from, out,
+                    )
                 {
-                    let base = &d0.0;
-                    let a0 = d0.1;
-                    let a1 = d1.1;
-                    let meetings = &c1.1;
-                    stack_child_onto(thread, out, |out| {
-                        base.answer_child_sorted_onto(thread, state, out);
-                    });
-                    if out.len() == from || thread.stop_requested() {
-                        return true;
-                    }
-                    if out[from..].iter().all(Hap::is_uncut_whole_in_one_cycle) {
-                        let random_seed = if state.controls.is_empty() {
-                            0.0
-                        } else {
-                            state
-                                .controls
-                                .get("randSeed")
-                                .and_then(Value::as_f64)
-                                .unwrap_or(0.0)
-                        };
-                        let mode = rng::rng_mode();
-                        let seed_i32 = if matches!(mode, rng::RngMode::Precise) {
-                            crate::compose::to_int32(random_seed)
-                        } else {
-                            0
-                        };
-                        let mut cache = value::SharedWaveCache::default();
-                        let mut loc_cache = locations::LocMergeCache::new();
-                        let mut both_extras: Vec<(usize, Hap)> = Vec::new();
-                        let mut write = from;
-                        let end = out.len();
-                        let mut ok = true;
-                        for read in from..end {
-                            let (b, _) = out[read].whole_or_part_begin_f64();
-                            let r = rng::rand_at_time_with_mode(mode, b, random_seed, seed_i32);
-                            let keep_plain =
-                                r.partial_cmp(&a0) == Some(std::cmp::Ordering::Greater);
-                            let keep_trans =
-                                (1.0 - r).partial_cmp(&a1) == Some(std::cmp::Ordering::Greater);
-                            if keep_plain && !keep_trans {
-                                if write != read {
-                                    out.swap(write, read);
-                                }
-                                write += 1;
-                            } else if !keep_plain && keep_trans {
-                                if write != read {
-                                    out.swap(write, read);
-                                }
-                                let hf = &mut out[write];
-                                let part = hf.part();
-                                for meeting in meetings.iter() {
-                                    if !Meeting::in_place_run_meeting(
-                                        hf,
-                                        meeting,
-                                        part,
-                                        Some(&mut cache),
-                                        Some(&mut loc_cache),
-                                    ) {
-                                        ok = false;
-                                        break;
-                                    }
-                                }
-                                if !ok {
-                                    break;
-                                }
-                                write += 1;
-                            } else if keep_plain && keep_trans {
-                                if write != read {
-                                    out.swap(write, read);
-                                }
-                                let mut extra = out[write].clone();
-                                let part = extra.part();
-                                for meeting in meetings.iter() {
-                                    if !Meeting::in_place_run_meeting(
-                                        &mut extra,
-                                        meeting,
-                                        part,
-                                        Some(&mut cache),
-                                        Some(&mut loc_cache),
-                                    ) {
-                                        ok = false;
-                                        break;
-                                    }
-                                }
-                                if !ok {
-                                    break;
-                                }
-                                both_extras.push((write, extra));
-                                write += 1;
-                            }
-                        }
-                        if ok {
-                            out.truncate(write);
-                            if !both_extras.is_empty() {
-                                out.reserve(both_extras.len());
-                                for (idx, extra) in both_extras.into_iter().rev() {
-                                    out.insert(idx + 1, extra);
-                                }
-                            }
-                            return true;
-                        }
-                    }
-                    out.truncate(from);
+                    return true;
                 }
-                let mut runs = [(0usize, 0usize); 16];
-                let mut run_count = 0usize;
-                let mut overflow = false;
-                for pat in pats.iter().filter(|pat| !pat.is_rest()) {
-                    let before = out.len();
-                    stack_child_onto(thread, out, |out| {
-                        pat.answer_child_sorted_onto(thread, state, out);
-                    });
-                    let after = out.len();
-                    if after > before {
-                        if run_count < runs.len() {
-                            runs[run_count] = (before, after);
-                            run_count += 1;
-                        } else {
-                            overflow = true;
-                        }
-                    }
-                    let held = after - from;
-                    if !thread.charge(held) {
-                        out.truncate(from);
-                        return true;
-                    }
-                    thread.note_accumulated(held);
-                }
-                if overflow {
-                    crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
-                } else if run_count > 1 {
-                    merge_sorted_runs_in_place(out, from, &runs[..run_count]);
-                }
+                query_stack_runs_sorted_onto(
+                    thread,
+                    pats.iter().filter(|pat| !pat.is_rest()),
+                    from,
+                    out,
+                    |pat, out| pat.answer_child_sorted_onto(thread, state, out),
+                );
                 true
             }
             Node::IntRange {
@@ -9009,6 +8388,194 @@ impl Pattern {
                 query_app_both_onto(pat_func, pat_val, apply, *lookup_flow, thread, state, out);
             }
 
+            Node::LoopAt(boxed) => {
+                let factor = boxed.1;
+                if factor.numer() == 0 {
+                    return;
+                }
+                let cps = state
+                    .controls
+                    .get("_cps")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.5);
+                if factor > Fraction::ZERO && compose::default_alignment() == compose::Alignment::In
+                {
+                    let Some(rate) = Fraction::ONE.checked_div(factor) else {
+                        refuse(mark_stepwise_refusal(QueryLimit::NativeFraction {
+                            operation: "slow",
+                        }));
+                        return;
+                    };
+                    let speed = cps / factor.to_f64();
+                    let meeting = RunMeeting {
+                        value: Value::object([
+                            ("speed".into(), Value::F64(speed)),
+                            ("unit".into(), Value::Str("c".into())),
+                        ]),
+                        apply: RunApply::Composed {
+                            op: compose::ComposeOp::Set,
+                            flow: LookupFlow::Set,
+                            merged: true,
+                            single_key: 0,
+                            loc0: 0,
+                        },
+                    };
+                    query_faster_with_onto(thread, rate, None, "slow", state, out, |asked, out| {
+                        query_run(thread, &boxed.0, std::slice::from_ref(&meeting), asked, out);
+                    });
+                } else {
+                    combinators::loop_at_cps(&boxed.0, factor, cps)
+                        .answer_child_onto(thread, state, out);
+                }
+            }
+
+            // See `Pattern::fast_gap`.
+            Node::FastGap(boxed) => {
+                let (pat, factor) = (&boxed.0, boxed.1);
+                let span = state.span;
+                let cycle = span.begin.sam();
+                let one = Fraction::ONE;
+                let Some(inner_span) = (|| {
+                    let bpos = span.begin.checked_sub(cycle)?.checked_mul(factor)?.min(one);
+                    let epos = span.end.checked_sub(cycle)?.checked_mul(factor)?.min(one);
+                    if bpos >= one {
+                        return None;
+                    }
+                    Some(TimeSpan::new(
+                        cycle.checked_add(bpos)?,
+                        cycle.checked_add(epos)?,
+                    ))
+                })() else {
+                    if span
+                        .begin
+                        .checked_sub(cycle)
+                        .and_then(|d| d.checked_mul(factor))
+                        .is_none()
+                    {
+                        refuse(QueryLimit::NativeFraction {
+                            operation: "fastGap",
+                        });
+                    }
+                    return;
+                };
+                let from = out.len();
+                let asked = state.set_span(inner_span);
+                pat.answer_child_onto(thread, &asked, out);
+                if thread.stop_requested() {
+                    out.truncate(from);
+                    return;
+                }
+                for hap in &mut out[from..] {
+                    let Some((new_whole, new_part)) = fast_gap_unmap_spans(hap, factor) else {
+                        out.truncate(from);
+                        refuse(QueryLimit::NativeFraction {
+                            operation: "fastGap",
+                        });
+                        return;
+                    };
+                    hap.set_spans(new_whole, new_part);
+                }
+            }
+
+            Node::RepeatCycles(boxed) => {
+                let (pattern, count) = (&boxed.0, boxed.1);
+                let refuse_shift = || {
+                    refuse(QueryLimit::NativeFraction {
+                        operation: "repeatCycles",
+                    });
+                };
+                let cycle = state.span.begin.sam();
+                let Some(delta) = cycle
+                    .checked_div(count)
+                    .and_then(|source| cycle.checked_sub(source.sam()))
+                else {
+                    refuse_shift();
+                    return;
+                };
+                let shifted = state.with_span(|span| {
+                    match (span.begin.checked_sub(delta), span.end.checked_sub(delta)) {
+                        (Some(begin), Some(end)) => TimeSpan::new(begin, end),
+                        _ => {
+                            refuse_shift();
+                            *span
+                        }
+                    }
+                });
+                let from = out.len();
+                pattern.answer_child_onto(thread, &shifted, out);
+                for hap in &mut out[from..] {
+                    hap.update_span(|span| {
+                        span.with_time(|time| match time.checked_add(delta) {
+                            Some(shifted) => shifted,
+                            None => {
+                                refuse_shift();
+                                time
+                            }
+                        })
+                    });
+                }
+            }
+
+            Node::Timeline(pair, timelines) => {
+                let PatternPair(time_pattern, pattern) = &**pair;
+                let scheduler = state.controls.get("cyclist").is_some_and(Value::js_truthy);
+                let from = out.len();
+                let ok = with_list(|time_haps| {
+                    time_pattern.answer_child_onto(thread, state, time_haps);
+                    if thread.stop_requested() {
+                        return false;
+                    }
+                    for time_hap in time_haps.iter() {
+                        let key = pick_property_key(&time_hap.value);
+                        let is_zero = matches!(&time_hap.value, Value::F64(value) if *value == 0.0);
+                        let offset = if is_zero {
+                            Fraction::ZERO
+                        } else if let Some(offset) = timelines.get(&key) {
+                            offset
+                        } else {
+                            let arc = time_hap.whole_or_part();
+                            if !scheduler || state.span.begin < arc.midpoint() {
+                                arc.begin
+                            } else {
+                                arc.end
+                            }
+                        };
+                        if scheduler {
+                            timelines.insert(key, offset);
+                            if !is_zero {
+                                let negative = Value::F64(-pick_js_number(&time_hap.value));
+                                timelines.remove(&pick_property_key(&negative));
+                            }
+                        }
+                        let inner_from = out.len();
+                        let asked = state.set_span(time_hap.part());
+                        pattern.query_moved_onto(thread, offset, "late", &asked, out);
+                        if thread.stop_requested() {
+                            return false;
+                        }
+                        for hap in &mut out[inner_from..] {
+                            hap.context.append(&time_hap.context);
+                            hap.keys = ContextKeys::merge_with(
+                                &time_hap.keys,
+                                &hap.keys,
+                                hap.live_controls(),
+                                hap.slider_binding(),
+                                hap.pick_lookup_arc(),
+                            );
+                        }
+                        let count = out.len() - from;
+                        if !thread.charge(count) {
+                            return false;
+                        }
+                        thread.note_accumulated(count);
+                    }
+                    true
+                });
+                if !ok {
+                    out.truncate(from);
+                }
+            }
+
             _ => hand_over(self.query_node(state), out),
         }
     }
@@ -9039,6 +8606,10 @@ impl Pattern {
             | Node::AppWave(..)
             | Node::AppRight(..)
             | Node::AppBoth(..)
+            | Node::LoopAt(..)
+            | Node::FastGap(..)
+            | Node::RepeatCycles(..)
+            | Node::Timeline(..)
             | Node::Pick(..)
             | Node::SlowCat(_)
             | Node::SlowCatPure(_)
@@ -9207,14 +8778,6 @@ impl Pattern {
             // control aborts otherwise).
             Node::WithRandSeed(boxed) => query_with_rand_seed(&boxed.0, boxed.1, state),
 
-            Node::LoopAt(boxed) => {
-                let cps = state
-                    .controls
-                    .get("_cps")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.5);
-                combinators::loop_at_cps(&boxed.0, boxed.1, cps).query(state)
-            }
             Node::MidiKeys(boxed) => query_midi_keys(&boxed.0, &boxed.1, state),
 
             Node::WChoose(choice) => query_wchoose(
@@ -9232,169 +8795,12 @@ impl Pattern {
                 mode,
             } => query_patternified_pick(&patterns.0, &patterns.1, *index_mode, *mode, state),
 
-            // See `Pattern::fast_gap`.
-            Node::FastGap(boxed) => {
-                let (pat, factor) = (&boxed.0, boxed.1);
-                let span = state.span;
-                let cycle = span.begin.sam();
-                let one = Fraction::ONE;
-                // Checked on the way IN as well as out: the span scaled by the
-                // factor overflows just as readily as the haps scaled back by
-                // it, and only fixing the mapping left this side still able to
-                // panic.
-                let Some(inner_span) = (|| {
-                    let bpos = span.begin.checked_sub(cycle)?.checked_mul(factor)?.min(one);
-                    let epos = span.end.checked_sub(cycle)?.checked_mul(factor)?.min(one);
-                    // `if (bpos >= 1) return undefined` - drops zero-width
-                    // queries landing at the start of the next cycle.
-                    if bpos >= one {
-                        return None;
-                    }
-                    Some(TimeSpan::new(
-                        cycle.checked_add(bpos)?,
-                        cycle.checked_add(epos)?,
-                    ))
-                })() else {
-                    // An unrepresentable span and the empty `bpos >= 1` case
-                    // both land here. The empty case is ordinary and silent;
-                    // an overflow additionally records a refusal below, so the
-                    // two stay distinguishable to the caller.
-                    if span
-                        .begin
-                        .checked_sub(cycle)
-                        .and_then(|d| d.checked_mul(factor))
-                        .is_none()
-                    {
-                        refuse(QueryLimit::NativeFraction {
-                            operation: "fastGap",
-                        });
-                    }
-                    return Vec::new();
-                };
-                // The division by `factor` can leave the representable range:
-                // a very small factor scales a span into numerators no i128
-                // can hold. An unchecked overflow would panic, which ends the
-                // set, not the query.
-                //
-                // Refuse as a resource limit instead, as the stepwise family
-                // does when its exact arithmetic leaves the native range.
-                // Refuse the whole node rather than drop the offending hap:
-                // a partial span plays wrong events with no error, while a
-                // refusal is visible and the last good score keeps playing.
-                let mapped: Option<Vec<Hap>> = pat
-                    .query(&state.set_span(inner_span))
-                    .into_iter()
-                    .map(|hap| Self::fast_gap_unmap_hap(&hap, factor))
-                    .collect();
-                match mapped {
-                    Some(haps) => haps,
-                    None => {
-                        refuse(QueryLimit::NativeFraction {
-                            operation: "fastGap",
-                        });
-                        Vec::new()
-                    }
-                }
-            }
-
-            Node::RepeatCycles(boxed) => {
-                let (pattern, count) = (&boxed.0, boxed.1);
-                // Every shift is checked: a span at the far edge of the
-                // native range refuses rather than unwinds, as `fastGap`
-                // does.
-                let refuse_shift = || {
-                    refuse(QueryLimit::NativeFraction {
-                        operation: "repeatCycles",
-                    });
-                };
-                let cycle = state.span.begin.sam();
-                let Some(delta) = cycle
-                    .checked_div(count)
-                    .and_then(|source| cycle.checked_sub(source.sam()))
-                else {
-                    refuse_shift();
-                    return Vec::new();
-                };
-                let shifted = state.with_span(|span| {
-                    match (span.begin.checked_sub(delta), span.end.checked_sub(delta)) {
-                        (Some(begin), Some(end)) => TimeSpan::new(begin, end),
-                        _ => {
-                            refuse_shift();
-                            *span
-                        }
-                    }
-                });
-                pattern
-                    .query(&shifted)
-                    .into_iter()
-                    .map(|mut hap| {
-                        hap.update_span(|span| {
-                            span.with_time(|time| match time.checked_add(delta) {
-                                Some(shifted) => shifted,
-                                None => {
-                                    refuse_shift();
-                                    time
-                                }
-                            })
-                        });
-                        hap
-                    })
-                    .collect()
-            }
-
             Node::FmapJs(boxed) => map_js_haps(boxed.0.query(state), boxed.1, false, None),
             Node::FmapJsPreservingControls(boxed) => {
                 map_js_haps(boxed.0.query(state), boxed.1, true, boxed.2)
             }
 
             Node::JsQuery(id) => host_call_query(*id, state),
-
-            Node::Timeline(pair, timelines) => {
-                let PatternPair(time_pattern, pattern) = &**pair;
-                let scheduler = state.controls.get("cyclist").is_some_and(Value::js_truthy);
-                let mut result = Vec::new();
-                for time_hap in time_pattern.query(state) {
-                    let key = pick_property_key(&time_hap.value);
-                    let is_zero = matches!(&time_hap.value, Value::F64(value) if *value == 0.0);
-                    let offset = if is_zero {
-                        Fraction::ZERO
-                    } else if let Some(offset) = timelines.get(&key) {
-                        offset
-                    } else {
-                        let arc = time_hap.whole_or_part();
-                        if !scheduler || state.span.begin < arc.midpoint() {
-                            arc.begin
-                        } else {
-                            arc.end
-                        }
-                    };
-                    if scheduler {
-                        timelines.insert(key, offset);
-                        if !is_zero {
-                            let negative = Value::F64(-pick_js_number(&time_hap.value));
-                            timelines.remove(&pick_property_key(&negative));
-                        }
-                    }
-                    for hap in pattern.late(offset).query(&state.set_span(time_hap.part())) {
-                        let mut context = hap.context.clone();
-                        context.append(&time_hap.context);
-                        let keys = ContextKeys::merge_with(
-                            &time_hap.keys,
-                            &hap.keys,
-                            hap.live_controls(),
-                            hap.slider_binding(),
-                            hap.pick_lookup_arc(),
-                        );
-                        if !push_budgeted(
-                            &mut result,
-                            Hap::from_parts(hap.whole(), hap.part(), hap.value, context, keys),
-                        ) {
-                            return Vec::new();
-                        }
-                    }
-                }
-                result
-            }
 
             // A `PatternOf*` queried without a join would yield PATTERN-VALUED
             // haps, which nothing downstream can serialise; the node resolves
@@ -10258,24 +9664,7 @@ impl Pattern {
     /// Shared by the query path and the pattern-of-patterns resolution so a
     /// join consumes exactly the same compressed windows the query produces.
     pub(crate) fn fast_gap_unmap_hap(hap: &Hap, factor: Fraction) -> Option<Hap> {
-        let begin = hap.part().begin;
-        let end = hap.part().end;
-        let cyc = begin.sam();
-        let one = Fraction::ONE;
-        let begin_pos = begin.checked_sub(cyc)?.checked_div(factor)?.min(one);
-        let end_pos = end.checked_sub(cyc)?.checked_div(factor)?.min(one);
-        let new_part = TimeSpan::new(cyc.checked_add(begin_pos)?, cyc.checked_add(end_pos)?);
-        let new_whole = match hap.whole() {
-            Some(w) => Some(TimeSpan::new(
-                new_part
-                    .begin
-                    .checked_sub(begin.checked_sub(w.begin)?.checked_div(factor)?)?,
-                new_part
-                    .end
-                    .checked_add(w.end.checked_sub(end)?.checked_div(factor)?)?,
-            )),
-            None => None,
-        };
+        let (new_whole, new_part) = fast_gap_unmap_spans(hap, factor)?;
         Some(Hap::from_parts(
             new_whole,
             new_part,
@@ -10357,6 +9746,18 @@ impl Pattern {
         budget: u64,
     ) -> Result<QueryArcOutcome, QueryLimit> {
         self.query_arc_outcome_in(state, budget, table::Order::Graph)
+    }
+
+    /// [`Self::query_arc_outcome_with_budget`] writing haps into a caller-owned
+    /// buffer to avoid per-query vector allocation. Returns `Ok(None)` when
+    /// haps were written to `out`, or `Ok(Some(message))` when the query threw.
+    pub fn query_arc_outcome_into_with_budget(
+        &self,
+        state: &State,
+        budget: u64,
+        out: &mut Vec<Hap>,
+    ) -> Result<Option<String>, QueryLimit> {
+        self.query_arc_outcome_into_in(state, budget, table::Order::Graph, out)
     }
 
     /// Single-TLS-scope top-level sorted query for native patterns under a
@@ -10731,17 +10132,11 @@ impl Pattern {
                                 }
                             }
                             Node::Stack(pats) if !pats.is_empty() => {
-                                let root_ptr = Arc::as_ptr(&self.node) as usize;
-                                let span_key = root_ptr
-                                    ^ (state.span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
-                                    ^ (state.span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
-                                    ^ ((state.span.end.denom() as usize) << 16);
-                                let (hk, hcap) = thread.long_query_hint.get();
-                                let cap = if hk == span_key && hcap > 0 {
-                                    (hcap as usize).min(4096)
-                                } else {
-                                    64
-                                };
+                                let span_key = long_query_span_key(
+                                    Arc::as_ptr(&self.node) as usize,
+                                    state.span,
+                                );
+                                let cap = long_query_cap(thread, span_key);
                                 let mut haps = Vec::with_capacity(cap);
                                 if self.query_sorted_inner_onto(thread, state, &mut haps) {
                                     let peak = if haps.capacity() > cap {
@@ -10749,25 +10144,16 @@ impl Pattern {
                                     } else {
                                         haps.len()
                                     };
-                                    let next = (peak.clamp(16, 4096)) as u32;
-                                    if hk != span_key || next > hcap {
-                                        thread.long_query_hint.set((span_key, next));
-                                    }
+                                    record_long_query_hint(thread, span_key, peak);
                                     return haps;
                                 }
                             }
                             Node::UiVisual(node) => {
-                                let root_ptr = Arc::as_ptr(&self.node) as usize;
-                                let span_key = root_ptr
-                                    ^ (state.span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
-                                    ^ (state.span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
-                                    ^ ((state.span.end.denom() as usize) << 16);
-                                let (hk, hcap) = thread.long_query_hint.get();
-                                let cap = if hk == span_key && hcap > 0 {
-                                    (hcap as usize).min(4096)
-                                } else {
-                                    64
-                                };
+                                let span_key = long_query_span_key(
+                                    Arc::as_ptr(&self.node) as usize,
+                                    state.span,
+                                );
+                                let cap = long_query_cap(thread, span_key);
                                 let mut haps = Vec::with_capacity(cap);
                                 if node.inner.same_or_no_runtime(thread)
                                     && let Node::Pick(pick) = node.inner.node_kind()
@@ -10798,26 +10184,17 @@ impl Pattern {
                                 } else {
                                     haps.len()
                                 };
-                                let next = (peak.clamp(16, 4096)) as u32;
-                                if hk != span_key || next > hcap {
-                                    thread.long_query_hint.set((span_key, next));
-                                }
+                                record_long_query_hint(thread, span_key, peak);
                                 return haps;
                             }
                             Node::Pick(pick)
                                 if matches!(pick.mode, JoinMode::Restart | JoinMode::Reset) =>
                             {
-                                let root_ptr = Arc::as_ptr(&self.node) as usize;
-                                let span_key = root_ptr
-                                    ^ (state.span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
-                                    ^ (state.span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
-                                    ^ ((state.span.end.denom() as usize) << 16);
-                                let (hk, hcap) = thread.long_query_hint.get();
-                                let cap = if hk == span_key && hcap > 0 {
-                                    (hcap as usize).min(4096)
-                                } else {
-                                    64
-                                };
+                                let span_key = long_query_span_key(
+                                    Arc::as_ptr(&self.node) as usize,
+                                    state.span,
+                                );
+                                let cap = long_query_cap(thread, span_key);
                                 let mut haps = Vec::with_capacity(cap);
                                 query_pick_sorted(
                                     thread,
@@ -10833,172 +10210,28 @@ impl Pattern {
                                 } else {
                                     haps.len()
                                 };
-                                let next = (peak.clamp(16, 4096)) as u32;
-                                if hk != span_key || next > hcap {
-                                    thread.long_query_hint.set((span_key, next));
-                                }
+                                record_long_query_hint(thread, span_key, peak);
                                 return haps;
                             }
                             _ => {}
                         }
                     }
                 }
-                let self_sizes_exact_always = match self.node_kind() {
-                    Node::IntRange { .. } | Node::SegmentSignal { .. } | Node::Iter(_) => true,
-                    Node::Fast(node) => matches!(node.0.node_kind(), Node::Iter(_)),
-                    Node::FastSmall(cell, ..) => {
-                        matches!(cell.kind, Node::Iter(_) | Node::IntRange { .. })
-                    }
-                    _ => false,
-                };
                 let raw_query_attaches_metadata = thread.depth.get() == 0;
                 let root_ptr = Arc::as_ptr(&self.node) as usize;
-                let (is_short, default_cap, room) = if self_sizes_exact_always {
-                    (false, 0usize, 0usize)
-                } else {
-                    let (is_short, is_narrow) = if state.span.end <= state.span.begin {
-                        (true, true)
-                    } else {
-                        let b_cycle = state.span.begin.floor_int();
-                        let e_cycle = state.span.end.floor_int();
-                        let check_narrow = || {
-                            let bn = state.span.begin.numer();
-                            let bd = state.span.begin.denom();
-                            let en = state.span.end.numer();
-                            let ed = state.span.end.denom();
-                            en.checked_mul(bd)
-                                .zip(bn.checked_mul(ed))
-                                .zip(bd.checked_mul(ed))
-                                .and_then(|((lhs, rhs), den)| {
-                                    lhs.checked_sub(rhs)?
-                                        .checked_mul(4)
-                                        .map(|diff4| diff4 <= den)
-                                })
-                                .unwrap_or(false)
-                        };
-                        match e_cycle.checked_sub(b_cycle) {
-                            Some(0) => (true, check_narrow()),
-                            Some(1) => {
-                                let short =
-                                    state.span.end.cycle_pos() <= state.span.begin.cycle_pos();
-                                (short, short && check_narrow())
-                            }
-                            _ => (false, false),
-                        }
-                    };
-                    let default_cap = match self.node_kind() {
-                        Node::Sequence(layers) => {
-                            if is_narrow && layers.len() <= 8 {
-                                let mut bound = 0usize;
-                                for layer in layers.iter() {
-                                    bound = bound.saturating_add(layer.narrow_hap_bound());
-                                    if bound > 8 {
-                                        break;
-                                    }
-                                }
-                                if bound <= 8 {
-                                    bound.clamp(1, 8)
-                                } else {
-                                    16usize
-                                }
-                            } else {
-                                16usize
-                            }
-                        }
-                        _ => 32usize,
-                    };
-                    let room = if is_short {
-                        let (ptr, cap) = thread.short_query_hint.get();
-                        if ptr == root_ptr {
-                            usize::from(cap)
-                        } else {
-                            default_cap
-                        }
-                    } else if match self.node_kind() {
-                        Node::Sequence(_) | Node::StackPure(_) => true,
-                        Node::Fast(node) => split_slowcat_slice(node.0.node_kind()).is_some(),
-                        Node::FastSmall(cell, ..) => split_slowcat_slice(&cell.kind).is_some(),
-                        Node::FilterValues(boxed) => {
-                            Pattern::is_keep_defined(&boxed.1)
-                                && matches!(boxed.0.node_kind(), Node::AppRight(_))
-                        }
-                        _ => false,
-                    } {
-                        0
-                    } else {
-                        let span_key = root_ptr
-                            ^ (state.span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
-                            ^ (state.span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
-                            ^ ((state.span.end.denom() as usize) << 16);
-                        let (hk, hcap) = thread.long_query_hint.get();
-                        if hk == span_key && hcap > 0 {
-                            (hcap as usize).min(4096)
-                        } else {
-                            64
-                        }
-                    };
-                    (is_short, default_cap, room)
-                };
-                let mut haps = Vec::with_capacity(room);
+                let sizing =
+                    TopLevelSizing::plan(self.node_kind(), root_ptr, state.span, thread, true);
+                let mut haps = Vec::with_capacity(sizing.room);
                 let data_only = self.answer_onto(thread, state, table::Order::Sorted, &mut haps);
-                if !is_short && !self_sizes_exact_always && room > 0 {
-                    let span_key = root_ptr
-                        ^ (state.span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
-                        ^ (state.span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
-                        ^ ((state.span.end.denom() as usize) << 16);
-                    let (hk, hcap) = thread.long_query_hint.get();
-                    let next = (haps.len().clamp(16, 4096)) as u32;
-                    if hk != span_key || next > hcap {
-                        thread.long_query_hint.set((span_key, next));
-                    }
-                } else if is_short && !self_sizes_exact_always {
-                    let len = haps.len();
-                    let base = default_cap as u16;
-                    let needed = if len <= usize::from(base) {
-                        base
-                    } else if len <= 8 {
-                        8u16
-                    } else if len <= 16 {
-                        16u16
-                    } else if len <= 24 {
-                        24u16
-                    } else if len <= 32 {
-                        32u16
-                    } else if len <= 48 {
-                        48u16
-                    } else {
-                        64u16
-                    };
-                    let (ptr, cap) = thread.short_query_hint.get();
-                    let next = if ptr == root_ptr {
-                        cap.max(needed)
-                    } else {
-                        needed
-                    };
-                    thread.short_query_hint.set((root_ptr, next));
-                }
+                sizing.record(thread, root_ptr, state.span, haps.len(), true);
                 if data_only || data_only_known {
                     return haps;
                 }
-                let metadata_owner = bound_settings
-                    .cloned()
-                    .or_else(settings::RuntimeSettings::current_requested);
-                if self.is_pure() && metadata_owner.is_none() {
-                    return haps;
-                }
-                for hap in &mut haps {
-                    let materialized = hap.value.contains_js_value();
-                    if materialized {
-                        hap.value = materialize_js_value(&hap.value);
-                        hap.clear_live_bindings();
-                    }
-                    if let Some(settings) = &metadata_owner
-                        && (materialized || !raw_query_attaches_metadata)
-                        && !hap.value.attach_runtime_settings(settings, 0)
-                    {
-                        return Vec::new();
-                    }
-                }
+                self.finalize_top_level_haps(
+                    bound_settings,
+                    raw_query_attaches_metadata,
+                    &mut haps,
+                );
                 haps
             })
         };
@@ -11030,170 +10263,88 @@ impl Pattern {
         self.query_arc_outcome_in(state, budget, table::Order::Sorted)
     }
 
+    fn finalize_top_level_haps(
+        &self,
+        bound_settings: Option<&settings::RuntimeSettings>,
+        raw_query_attaches_metadata: bool,
+        haps: &mut Vec<Hap>,
+    ) {
+        let metadata_owner = bound_settings
+            .cloned()
+            .or_else(settings::RuntimeSettings::current_requested);
+        if self.is_pure() && metadata_owner.is_none() {
+            return;
+        }
+        // JS-owned arrays/objects preserve their identity throughout the
+        // graph, but the host that can resolve that identity exists only
+        // during the outer query. Convert returned values here so every
+        // later renderer receives an ordinary host-independent Value.
+        for hap in haps.iter_mut() {
+            let materialized = hap.value.contains_js_value();
+            if materialized {
+                hap.value = materialize_js_value(&hap.value);
+                hap.clear_live_bindings();
+            }
+            if let Some(settings) = &metadata_owner
+                && (materialized || !raw_query_attaches_metadata)
+                && !hap.value.attach_runtime_settings(settings, 0)
+            {
+                haps.clear();
+                return;
+            }
+        }
+    }
+
     fn query_arc_outcome_in(
         &self,
         state: &State,
         budget: u64,
         order: table::Order,
     ) -> Result<QueryArcOutcome, QueryLimit> {
+        let mut haps = Vec::new();
+        match self.query_arc_outcome_into_in(state, budget, order, &mut haps)? {
+            Some(message) => Ok(QueryArcOutcome::Thrown(message)),
+            None => Ok(QueryArcOutcome::Haps(haps)),
+        }
+    }
+
+    fn query_arc_outcome_into_in(
+        &self,
+        state: &State,
+        budget: u64,
+        order: table::Order,
+        out: &mut Vec<Hap>,
+    ) -> Result<Option<String>, QueryLimit> {
+        out.clear();
         // A fresh top-level query clears any stale published failure and
         // establishes a `queryArc` error boundary in a single TLS access.
         let error_boundary = QueryErrorBoundary::enter_top_level();
         let bound_settings = self.runtime_settings();
-        let query = || {
+        let root_ptr = Arc::as_ptr(&self.node) as usize;
+        let mut query = || {
             with_hap_budget(budget, || {
-                let (is_short, is_narrow) = if state.span.end <= state.span.begin {
-                    (true, true)
-                } else {
-                    let b_cycle = state.span.begin.floor_int();
-                    let e_cycle = state.span.end.floor_int();
-                    let check_narrow = || {
-                        let bn = state.span.begin.numer();
-                        let bd = state.span.begin.denom();
-                        let en = state.span.end.numer();
-                        let ed = state.span.end.denom();
-                        en.checked_mul(bd)
-                            .zip(bn.checked_mul(ed))
-                            .zip(bd.checked_mul(ed))
-                            .and_then(|((lhs, rhs), den)| {
-                                lhs.checked_sub(rhs)?
-                                    .checked_mul(4)
-                                    .map(|diff4| diff4 <= den)
-                            })
-                            .unwrap_or(false)
-                    };
-                    match e_cycle.checked_sub(b_cycle) {
-                        Some(0) => (true, check_narrow()),
-                        Some(1) => {
-                            let short = state.span.end.cycle_pos() <= state.span.begin.cycle_pos();
-                            (short, short && check_narrow())
-                        }
-                        _ => (false, false),
-                    }
-                };
-                let root_ptr = Arc::as_ptr(&self.node) as usize;
-                let default_cap = match self.node_kind() {
-                    Node::Sequence(layers) => {
-                        if is_narrow && layers.len() <= 8 {
-                            let mut bound = 0usize;
-                            for layer in layers.iter() {
-                                bound = bound.saturating_add(layer.narrow_hap_bound());
-                                if bound > 8 {
-                                    break;
-                                }
-                            }
-                            if bound <= 8 {
-                                bound.clamp(1, 8)
-                            } else {
-                                16usize
-                            }
-                        } else {
-                            16usize
-                        }
-                    }
-                    _ => 32usize,
-                };
-                let self_sizes_exact_always = match self.node_kind() {
-                    Node::IntRange { .. } | Node::SegmentSignal { .. } | Node::Iter(_) => true,
-                    Node::Fast(node) => matches!(node.0.node_kind(), Node::Iter(_)),
-                    Node::FastSmall(cell, ..) => {
-                        matches!(cell.kind, Node::Iter(_) | Node::IntRange { .. })
-                    }
-                    _ => false,
-                };
-                let (raw_query_attaches_metadata, room) = QUERY_THREAD.with(|thread| {
+                let (raw_query_attaches_metadata, data_only) = QUERY_THREAD.with(|thread| {
                     let top = thread.depth.get() == 0;
-                    let room = if self_sizes_exact_always {
-                        0
-                    } else if is_short {
-                        let (ptr, cap) = thread.short_query_hint.get();
-                        if ptr == root_ptr {
-                            usize::from(cap)
-                        } else {
-                            default_cap
-                        }
-                    } else if match self.node_kind() {
-                        Node::Sequence(_) | Node::StackPure(_) => true,
-                        Node::Fast(node) => split_slowcat_slice(node.0.node_kind()).is_some(),
-                        Node::FastSmall(cell, ..) => split_slowcat_slice(&cell.kind).is_some(),
-                        Node::FilterValues(boxed) => {
-                            Pattern::is_keep_defined(&boxed.1)
-                                && matches!(boxed.0.node_kind(), Node::AppRight(_))
-                        }
-                        _ => false,
-                    } {
-                        // These multi-cycle producers size `out` directly with
-                        // `reserve_exact`, so starting empty avoids a throwaway alloc + realloc.
-                        0
-                    } else {
-                        64
-                    };
-                    (top, room)
+                    let sizing =
+                        TopLevelSizing::plan(self.node_kind(), root_ptr, state.span, thread, false);
+                    if sizing.room > 0 && out.capacity() < sizing.room {
+                        out.reserve(sizing.room);
+                    }
+                    let data_only = self.answer_onto(thread, state, order, out);
+                    sizing.record(thread, root_ptr, state.span, out.len(), false);
+                    (top, data_only)
                 });
-                let (mut haps, data_only) = self.answer_with_room(state, order, room);
-                if is_short {
-                    let len = haps.len();
-                    let base = default_cap as u16;
-                    let needed = if len <= usize::from(base) {
-                        base
-                    } else if len <= 8 {
-                        8u16
-                    } else if len <= 16 {
-                        16u16
-                    } else if len <= 24 {
-                        24u16
-                    } else if len <= 32 {
-                        32u16
-                    } else if len <= 48 {
-                        48u16
-                    } else {
-                        64u16
-                    };
-                    QUERY_THREAD.with(|thread| {
-                        let (ptr, cap) = thread.short_query_hint.get();
-                        let next = if ptr == root_ptr {
-                            cap.max(needed)
-                        } else {
-                            needed
-                        };
-                        thread.short_query_hint.set((root_ptr, next));
-                    });
-                }
                 // Pure graphs with no bound runtime cannot produce JS-owned
                 // values, and tables hold data only.
                 if data_only {
-                    return haps;
+                    return;
                 }
-                let metadata_owner = bound_settings
-                    .cloned()
-                    .or_else(settings::RuntimeSettings::current_requested);
-                if self.is_pure() && metadata_owner.is_none() {
-                    return haps;
-                }
-                // JS-owned arrays/objects preserve their identity throughout the
-                // graph, but the host that can resolve that identity exists only
-                // during the outer query. Convert returned values here so every
-                // later renderer (CLI JSON, scheduler events, Hap::show) receives
-                // an ordinary host-independent Value.
-                for hap in &mut haps {
-                    let materialized = hap.value.contains_js_value();
-                    if materialized {
-                        hap.value = materialize_js_value(&hap.value);
-                        hap.clear_live_bindings();
-                    }
-                    if let Some(settings) = &metadata_owner
-                        && (materialized || !raw_query_attaches_metadata)
-                        && !hap.value.attach_runtime_settings(settings, 0)
-                    {
-                        return Vec::new();
-                    }
-                }
-                haps
+                self.finalize_top_level_haps(bound_settings, raw_query_attaches_metadata, out);
             })
         };
         // The owner governs the complete public query operation, including
         // JS container materialisation after the recursive graph returns.
-        let (haps, refusal) = match bound_settings {
+        let ((), refusal) = match bound_settings {
             Some(settings) if !settings.is_current_requested() => settings.with(query),
             _ => query(),
         };
@@ -11201,15 +10352,18 @@ impl Pattern {
         // Cancellation is checked FIRST: a query stopped part way will usually
         // also look under-budget, and reporting the limit would be misleading.
         if cancellation_requested() {
+            out.clear();
             return Err(QueryLimit::Cancelled);
         }
         if let Some(limit) = refusal {
+            out.clear();
             return Err(limit);
         }
-        Ok(match thrown {
-            Some(message) => QueryArcOutcome::Thrown(message),
-            None => QueryArcOutcome::Haps(haps),
-        })
+        if let Some(message) = thrown {
+            out.clear();
+            return Ok(Some(message));
+        }
+        Ok(None)
     }
 
     /// Sorted as Strudel's `sortHapsByPart()` does. The order is part of the
@@ -11810,9 +10964,470 @@ fn query_app_both_onto(
     }
 }
 
+enum SmallStepResult {
+    Handled,
+    Stopped,
+    Fallback,
+    Large(Hap, fused::StepGrid),
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn apply_step_wave_hap_small(
+    thread: &QueryThread,
+    mut hf: Hap,
+    item: &AppWaveItem,
+    key: &Key,
+    apply: &Combine,
+    one_cache: &mut value::SharedWaveCache,
+    one_last: &mut Option<(TimeSpan, f64)>,
+    small_cache: &mut [Option<SmallStepSlot>; 4],
+    small_next: &mut u8,
+    state: &State,
+    dst_from: usize,
+    dst: &mut Vec<Hap>,
+) -> SmallStepResult {
+    let cached_one = match *one_last {
+        Some((lp, ln)) if lp == hf.part() => Some(ln),
+        _ => fused::StepWave::step_number(&item.wave, item.steps, &hf.part(), &state.controls)
+            .inspect(|&n| {
+                *one_last = Some((hf.part(), n));
+                *one_cache = value::SharedWaveCache::default();
+            }),
+    };
+    if let Some(num) = cached_one {
+        let part = hf.part();
+        if !Meeting::set_number_in_place_cached(
+            &mut hf,
+            key,
+            num,
+            part,
+            apply,
+            LookupFlow::Set,
+            Some(one_cache),
+        ) {
+            return SmallStepResult::Fallback;
+        }
+        if thread.stop_requested() || !thread.push_budgeted(dst, dst_from, hf) {
+            return SmallStepResult::Stopped;
+        }
+        fused::note(fused::Hit::StepOne);
+        return SmallStepResult::Handled;
+    }
+    let Some(grid) = fused::StepWave::step_grid_over(item.steps, &hf.part()) else {
+        return SmallStepResult::Fallback;
+    };
+    let count = grid.len();
+    if count == 0 {
+        return SmallStepResult::Handled;
+    }
+    if count == 1 {
+        let k = grid.steps().start;
+        let (Some(begin), Some(end)) = (grid.time(k), grid.time(k + 1)) else {
+            return SmallStepResult::Fallback;
+        };
+        let piece = grid.cut(k, TimeSpan::new(begin, end), hf.part());
+        let Some(num) = item.wave.step_value_at(&begin, &state.controls) else {
+            return SmallStepResult::Fallback;
+        };
+        if one_last.is_none_or(|(lp, _)| lp != hf.part()) {
+            *one_last = Some((hf.part(), num));
+            *one_cache = value::SharedWaveCache::default();
+        }
+        if !Meeting::set_number_in_place_cached(
+            &mut hf,
+            key,
+            num,
+            piece,
+            apply,
+            LookupFlow::Set,
+            Some(one_cache),
+        ) {
+            return SmallStepResult::Fallback;
+        }
+        if thread.stop_requested() || !thread.push_budgeted(dst, dst_from, hf) {
+            return SmallStepResult::Stopped;
+        }
+        fused::note(fused::Hit::StepMany);
+        return SmallStepResult::Handled;
+    }
+    if count <= 8 {
+        return match meet_steps_small(
+            thread,
+            hf,
+            key,
+            &item.wave,
+            &grid,
+            small_cache,
+            small_next,
+            state,
+            dst_from,
+            dst,
+        ) {
+            Some(true) => SmallStepResult::Handled,
+            Some(false) => SmallStepResult::Stopped,
+            None => SmallStepResult::Fallback,
+        };
+    }
+    SmallStepResult::Large(hf, grid)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_query_sometimes_by_sorted_onto(
+    thread: &QueryThread,
+    base: &Pattern,
+    a0: f64,
+    a1: f64,
+    meetings: &ConstantsMeetings,
+    state: &State,
+    from: usize,
+    out: &mut Vec<Hap>,
+) -> bool {
+    stack_child_onto(thread, out, |out| {
+        base.answer_child_sorted_onto(thread, state, out);
+    });
+    if out.len() == from || thread.stop_requested() {
+        return true;
+    }
+    if out[from..].iter().all(Hap::is_uncut_whole_in_one_cycle) {
+        let random_seed = if state.controls.is_empty() {
+            0.0
+        } else {
+            state
+                .controls
+                .get("randSeed")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+        };
+        let mode = rng::rng_mode();
+        let seed_i32 = if matches!(mode, rng::RngMode::Precise) {
+            crate::compose::to_int32(random_seed)
+        } else {
+            0
+        };
+        let mut cache = value::SharedWaveCache::default();
+        let mut loc_cache = locations::LocMergeCache::new();
+        let mut both_extras: Vec<(usize, Hap)> = Vec::new();
+        let mut write = from;
+        let end = out.len();
+        let mut ok = true;
+        for read in from..end {
+            let (b, _) = out[read].whole_or_part_begin_f64();
+            let r = rng::rand_at_time_with_mode(mode, b, random_seed, seed_i32);
+            let keep_plain = r.partial_cmp(&a0) == Some(std::cmp::Ordering::Greater);
+            let keep_trans = (1.0 - r).partial_cmp(&a1) == Some(std::cmp::Ordering::Greater);
+            if keep_plain && !keep_trans {
+                if write != read {
+                    out.swap(write, read);
+                }
+                write += 1;
+            } else if !keep_plain && keep_trans {
+                if write != read {
+                    out.swap(write, read);
+                }
+                let hf = &mut out[write];
+                let part = hf.part();
+                for meeting in meetings.iter() {
+                    if !Meeting::in_place_run_meeting(
+                        hf,
+                        meeting,
+                        part,
+                        Some(&mut cache),
+                        Some(&mut loc_cache),
+                    ) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    break;
+                }
+                write += 1;
+            } else if keep_plain && keep_trans {
+                if write != read {
+                    out.swap(write, read);
+                }
+                let mut extra = out[write].clone();
+                let part = extra.part();
+                for meeting in meetings.iter() {
+                    if !Meeting::in_place_run_meeting(
+                        &mut extra,
+                        meeting,
+                        part,
+                        Some(&mut cache),
+                        Some(&mut loc_cache),
+                    ) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    break;
+                }
+                both_extras.push((write, extra));
+                write += 1;
+            }
+        }
+        if ok {
+            out.truncate(write);
+            if !both_extras.is_empty() {
+                out.reserve(both_extras.len());
+                for (idx, extra) in both_extras.into_iter().rev() {
+                    out.insert(idx + 1, extra);
+                }
+            }
+            return true;
+        }
+    }
+    out.truncate(from);
+    false
+}
+
+fn query_stack_runs_sorted_onto<T>(
+    thread: &QueryThread,
+    items: impl Iterator<Item = T>,
+    from: usize,
+    out: &mut Vec<Hap>,
+    mut query_item: impl FnMut(T, &mut Vec<Hap>),
+) {
+    let mut runs = [(0usize, 0usize); 16];
+    let mut run_count = 0usize;
+    let mut overflow = false;
+    for item in items {
+        let before = out.len();
+        stack_child_onto(thread, out, |out| query_item(item, out));
+        let after = out.len();
+        if after > before {
+            if run_count < runs.len() {
+                runs[run_count] = (before, after);
+                run_count += 1;
+            } else {
+                overflow = true;
+            }
+        }
+        let held = after - from;
+        if !thread.charge(held) {
+            out.truncate(from);
+            return;
+        }
+        thread.note_accumulated(held);
+    }
+    if overflow {
+        crate::hap::sort_haps_for_query_in_place(&mut out[from..]);
+    } else if run_count > 1 {
+        merge_sorted_runs_in_place(out, from, &runs[..run_count]);
+    }
+}
+
+fn fast_gap_unmap_spans(hap: &Hap, factor: Fraction) -> Option<(Option<TimeSpan>, TimeSpan)> {
+    let begin = hap.part().begin;
+    let end = hap.part().end;
+    let cyc = begin.sam();
+    let one = Fraction::ONE;
+    let begin_pos = begin.checked_sub(cyc)?.checked_div(factor)?.min(one);
+    let end_pos = end.checked_sub(cyc)?.checked_div(factor)?.min(one);
+    let new_part = TimeSpan::new(cyc.checked_add(begin_pos)?, cyc.checked_add(end_pos)?);
+    let new_whole = match hap.whole() {
+        Some(w) => Some(TimeSpan::new(
+            new_part
+                .begin
+                .checked_sub(begin.checked_sub(w.begin)?.checked_div(factor)?)?,
+            new_part
+                .end
+                .checked_add(w.end.checked_sub(end)?.checked_div(factor)?)?,
+        )),
+        None => None,
+    };
+    Some((new_whole, new_part))
+}
+
 /// Whether `hap`'s part lies inside its whole, so that a discrete side asked
 /// over the part answers as it does asked over the whole, cut to the part.
 fn part_within_whole(hap: &Hap) -> bool {
     hap.whole()
         .is_none_or(|whole| whole.begin <= hap.part().begin && hap.part().end <= whole.end)
+}
+
+#[inline(always)]
+fn long_query_span_key(root_ptr: usize, span: TimeSpan) -> usize {
+    root_ptr
+        ^ (span.end.numer() as usize).wrapping_mul(0x9e37_79b9)
+        ^ (span.begin.numer() as usize).wrapping_mul(0x517c_c1b7)
+        ^ ((span.end.denom() as usize) << 16)
+}
+
+#[inline(always)]
+fn long_query_cap(thread: &QueryThread, span_key: usize) -> usize {
+    let (hk, hcap) = thread.long_query_hint.get();
+    if hk == span_key && hcap > 0 {
+        (hcap as usize).min(4096)
+    } else {
+        64
+    }
+}
+
+#[inline(always)]
+fn record_long_query_hint(thread: &QueryThread, span_key: usize, peak: usize) {
+    let (hk, hcap) = thread.long_query_hint.get();
+    let next = peak.clamp(16, 4096) as u32;
+    if hk != span_key || next > hcap {
+        thread.long_query_hint.set((span_key, next));
+    }
+}
+
+struct TopLevelSizing {
+    exact_always: bool,
+    is_short: bool,
+    default_cap: usize,
+    room: usize,
+}
+
+impl TopLevelSizing {
+    #[inline]
+    fn plan(
+        kind: &Node,
+        root_ptr: usize,
+        span: TimeSpan,
+        thread: &QueryThread,
+        use_long_hint: bool,
+    ) -> Self {
+        let exact_always = match kind {
+            Node::IntRange { .. } | Node::SegmentSignal { .. } | Node::Iter(_) => true,
+            Node::Fast(node) => matches!(node.0.node_kind(), Node::Iter(_)),
+            Node::FastSmall(cell, ..) => {
+                matches!(cell.kind, Node::Iter(_) | Node::IntRange { .. })
+            }
+            _ => false,
+        };
+        if exact_always {
+            return Self {
+                exact_always: true,
+                is_short: false,
+                default_cap: 0,
+                room: 0,
+            };
+        }
+        let (is_short, is_narrow) = if span.end <= span.begin {
+            (true, true)
+        } else {
+            let b_cycle = span.begin.floor_int();
+            let e_cycle = span.end.floor_int();
+            let check_narrow = || {
+                let bn = span.begin.numer();
+                let bd = span.begin.denom();
+                let en = span.end.numer();
+                let ed = span.end.denom();
+                en.checked_mul(bd)
+                    .zip(bn.checked_mul(ed))
+                    .zip(bd.checked_mul(ed))
+                    .and_then(|((lhs, rhs), den)| {
+                        lhs.checked_sub(rhs)?
+                            .checked_mul(4)
+                            .map(|diff4| diff4 <= den)
+                    })
+                    .unwrap_or(false)
+            };
+            match e_cycle.checked_sub(b_cycle) {
+                Some(0) => (true, check_narrow()),
+                Some(1) => {
+                    let short = span.end.cycle_pos() <= span.begin.cycle_pos();
+                    (short, short && check_narrow())
+                }
+                _ => (false, false),
+            }
+        };
+        let default_cap = match kind {
+            Node::Sequence(layers) => {
+                if is_narrow && layers.len() <= 8 {
+                    let mut bound = 0usize;
+                    for layer in layers.iter() {
+                        bound = bound.saturating_add(layer.narrow_hap_bound());
+                        if bound > 8 {
+                            break;
+                        }
+                    }
+                    if bound <= 8 {
+                        bound.clamp(1, 8)
+                    } else {
+                        16usize
+                    }
+                } else {
+                    16usize
+                }
+            }
+            _ => 32usize,
+        };
+        let room = if is_short {
+            let (ptr, cap) = thread.short_query_hint.get();
+            if ptr == root_ptr {
+                usize::from(cap)
+            } else {
+                default_cap
+            }
+        } else if match kind {
+            Node::Sequence(_) | Node::StackPure(_) => true,
+            Node::Fast(node) => split_slowcat_slice(node.0.node_kind()).is_some(),
+            Node::FastSmall(cell, ..) => split_slowcat_slice(&cell.kind).is_some(),
+            Node::FilterValues(boxed) => {
+                Pattern::is_keep_defined(&boxed.1)
+                    && matches!(boxed.0.node_kind(), Node::AppRight(_))
+            }
+            _ => false,
+        } {
+            0
+        } else if use_long_hint {
+            long_query_cap(thread, long_query_span_key(root_ptr, span))
+        } else {
+            64
+        };
+        Self {
+            exact_always: false,
+            is_short,
+            default_cap,
+            room,
+        }
+    }
+
+    #[inline]
+    fn record(
+        &self,
+        thread: &QueryThread,
+        root_ptr: usize,
+        span: TimeSpan,
+        len: usize,
+        record_long: bool,
+    ) {
+        if self.exact_always {
+            return;
+        }
+        if !self.is_short {
+            if record_long && self.room > 0 {
+                record_long_query_hint(thread, long_query_span_key(root_ptr, span), len);
+            }
+            return;
+        }
+        let base = self.default_cap as u16;
+        let needed = if len <= usize::from(base) {
+            base
+        } else if len <= 8 {
+            8u16
+        } else if len <= 16 {
+            16u16
+        } else if len <= 24 {
+            24u16
+        } else if len <= 32 {
+            32u16
+        } else if len <= 48 {
+            48u16
+        } else {
+            64u16
+        };
+        let (ptr, cap) = thread.short_query_hint.get();
+        let next = if ptr == root_ptr {
+            cap.max(needed)
+        } else {
+            needed
+        };
+        thread.short_query_hint.set((root_ptr, next));
+    }
 }

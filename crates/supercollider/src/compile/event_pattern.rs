@@ -102,12 +102,7 @@ impl ProgramCompiler {
                         Ok(acc)
                     }
                     "Pfindur" => {
-                        let dur = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(4.0)
-                            .max(0.125);
+                        let dur = self.eval_arg_num(args, 0).unwrap_or(4.0).max(0.125);
                         let mut spec = if let Some(inner) = args.get(1) {
                             self.compile_event_pattern(&inner.value, depth + 1)?
                         } else {
@@ -117,12 +112,8 @@ impl ProgramCompiler {
                         Ok(spec)
                     }
                     "Pfin" => {
-                        let count = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(4.0)
-                            .clamp(0.0, 512.0) as usize;
+                        let count =
+                            self.eval_arg_num(args, 0).unwrap_or(4.0).clamp(0.0, 512.0) as usize;
                         let mut spec = if let Some(inner) = args.get(1) {
                             self.compile_event_pattern(&inner.value, depth + 1)?
                         } else {
@@ -137,15 +128,8 @@ impl ProgramCompiler {
                         } else {
                             EventPatternSpec::default()
                         };
-                        let quant = args
-                            .get(1)
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(4.0);
-                        let maxdur = args
-                            .get(2)
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num());
+                        let quant = self.eval_arg_num(args, 1).unwrap_or(4.0);
+                        let maxdur = self.eval_arg_num(args, 2);
                         spec.quant = Some(quant);
                         if let Some(md) = maxdur {
                             spec.max_dur = Some(md);
@@ -171,11 +155,7 @@ impl ProgramCompiler {
                             .first()
                             .and_then(|a| self.eval_sym_or_str(&a.value))
                             .unwrap_or_else(|| "mtranspose".to_owned());
-                        let val_stream = args
-                            .get(1)
-                            .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                            .transpose()?
-                            .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                        let val_stream = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                         let mut base = if let Some(inner) = args.get(2) {
                             self.compile_event_pattern(&inner.value, depth + 1)?
                         } else {
@@ -257,11 +237,7 @@ impl ProgramCompiler {
                         })
                     }
                     "Pstretch" | "Pstretchp" => {
-                        let scale = args
-                            .first()
-                            .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                            .transpose()?
-                            .unwrap_or(ValueStream::Const(PatVal::Num(1.0)));
+                        let scale = self.compile_arg_stream_or_num(args, 0, depth + 1, 1.0)?;
                         let mut base = if let Some(inner) = args.get(1) {
                             self.compile_event_pattern(&inner.value, depth + 1)?
                         } else {
@@ -293,12 +269,7 @@ impl ProgramCompiler {
                         } else {
                             EventPatternSpec::default()
                         };
-                        let fade_time = args
-                            .get(1)
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(1.0)
-                            .max(1e-4);
+                        let fade_time = self.eval_arg_num(args, 1).unwrap_or(1.0).max(1e-4);
                         let is_in = class == "PfadeIn";
                         let ramp = ValueStream::LinMap {
                             inner: Box::new(ValueStream::Time {
@@ -418,30 +389,17 @@ impl ProgramCompiler {
                 let mut spec = self.compile_event_pattern(receiver, depth + 1)?;
                 match method.as_str() {
                     "quant" | "quant_" => {
-                        if let Some(q) = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                        {
+                        if let Some(q) = self.eval_arg_num(args, 0) {
                             spec.quant = Some(q);
                         }
                     }
                     "fin" => {
-                        let count = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(4.0)
-                            .clamp(0.0, 512.0) as usize;
+                        let count =
+                            self.eval_arg_num(args, 0).unwrap_or(4.0).clamp(0.0, 512.0) as usize;
                         spec.max_events = Some(count);
                     }
                     "finDur" => {
-                        let dur = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(4.0)
-                            .max(0.125);
+                        let dur = self.eval_arg_num(args, 0).unwrap_or(4.0).max(0.125);
                         spec.max_dur = Some(dur);
                     }
                     "trace" => {}

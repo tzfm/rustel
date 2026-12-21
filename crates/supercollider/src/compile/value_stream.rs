@@ -204,26 +204,16 @@ impl ProgramCompiler {
                     "linlin" | "linexp" | "explin" | "expexp" => {
                         let src_exp = method == "explin" || method == "expexp";
                         let dst_exp = method == "linexp" || method == "expexp";
-                        let sl = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(if src_exp { 0.01 } else { 0.0 });
-                        let sh = args
-                            .get(1)
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(1.0);
-                        let dl = args
-                            .get(2)
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(if dst_exp { 1.0 } else { 0.0 });
-                        let dh = args
-                            .get(3)
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(if dst_exp { 2.0 } else { 1.0 });
+                        let sl =
+                            self.eval_arg_num(args, 0)
+                                .unwrap_or(if src_exp { 0.01 } else { 0.0 });
+                        let sh = self.eval_arg_num(args, 1).unwrap_or(1.0);
+                        let dl =
+                            self.eval_arg_num(args, 2)
+                                .unwrap_or(if dst_exp { 1.0 } else { 0.0 });
+                        let dh =
+                            self.eval_arg_num(args, 3)
+                                .unwrap_or(if dst_exp { 2.0 } else { 1.0 });
                         Ok(ValueStream::LinMap {
                             inner: Box::new(inner),
                             srclo: sl,
@@ -275,106 +265,62 @@ impl ProgramCompiler {
                         inner: Box::new(inner),
                     }),
                     "round" => {
-                        let step = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(1.0);
+                        let step = self.eval_arg_num(args, 0).unwrap_or(1.0);
                         Ok(ValueStream::UnaryTransform {
                             kind: UnaryStreamOp::Round(step),
                             inner: Box::new(inner),
                         })
                     }
                     "clip" => {
-                        let lo = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(0.0);
-                        let hi = args
-                            .get(1)
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(1.0);
+                        let lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                        let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                         Ok(ValueStream::UnaryTransform {
                             kind: UnaryStreamOp::Clip(lo, hi),
                             inner: Box::new(inner),
                         })
                     }
                     "wrap" => {
-                        let lo = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(0.0);
-                        let hi = args
-                            .get(1)
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(1.0);
+                        let lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                        let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                         Ok(ValueStream::UnaryTransform {
                             kind: UnaryStreamOp::Wrap(lo, hi),
                             inner: Box::new(inner),
                         })
                     }
                     "fold" => {
-                        let lo = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(0.0);
-                        let hi = args
-                            .get(1)
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(1.0);
+                        let lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                        let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                         Ok(ValueStream::UnaryTransform {
                             kind: UnaryStreamOp::Fold(lo, hi),
                             inner: Box::new(inner),
                         })
                     }
                     "stutter" | "dup" => {
-                        let n = args
-                            .first()
-                            .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                            .transpose()?
-                            .unwrap_or(ValueStream::Const(PatVal::Num(2.0)));
+                        let n = self.compile_arg_stream_or_num(args, 0, depth + 1, 2.0)?;
                         Ok(ValueStream::Stutter {
                             n: Box::new(n),
                             inner: Box::new(inner),
                         })
                     }
                     "clump" => {
-                        let n = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(2.0)
-                            .clamp(1.0, 256.0) as usize;
+                        let n =
+                            self.eval_arg_num(args, 0).unwrap_or(2.0).clamp(1.0, 256.0) as usize;
                         Ok(ValueStream::Clump {
                             n,
                             inner: Box::new(inner),
                         })
                     }
                     "fin" | "keep" => {
-                        let count = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(4.0)
-                            .clamp(0.0, 512.0) as usize;
+                        let count =
+                            self.eval_arg_num(args, 0).unwrap_or(4.0).clamp(0.0, 512.0) as usize;
                         Ok(ValueStream::Fin {
                             count,
                             inner: Box::new(inner),
                         })
                     }
                     "drop" => {
-                        let count = args
-                            .first()
-                            .and_then(|a| self.eval_top_value(&a.value).ok())
-                            .and_then(|v| v.as_num())
-                            .unwrap_or(1.0)
-                            .clamp(0.0, 512.0) as usize;
+                        let count =
+                            self.eval_arg_num(args, 0).unwrap_or(1.0).clamp(0.0, 512.0) as usize;
                         Ok(ValueStream::Drop {
                             count,
                             inner: Box::new(inner),
@@ -475,32 +421,18 @@ impl ProgramCompiler {
 
         match class {
             "Rest" => {
-                let d = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.25);
+                let d = self.eval_arg_num(args, 0).unwrap_or(0.25);
                 Ok(ValueStream::Const(PatVal::Rest(d)))
             }
             "Pseq" => Ok(ValueStream::Seq {
                 items: parse_list(self, 0)?,
                 repeats: parse_repeats(self, 1, 1),
-                offset: args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .max(0.0) as usize,
+                offset: self.eval_arg_num(args, 2).unwrap_or(0.0).max(0.0) as usize,
             }),
             "Pser" => Ok(ValueStream::Ser {
                 items: parse_list(self, 0)?,
                 length: parse_repeats(self, 1, 4),
-                offset: args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .max(0.0) as usize,
+                offset: self.eval_arg_num(args, 2).unwrap_or(0.0).max(0.0) as usize,
             }),
             "Prand" => Ok(ValueStream::Rand {
                 items: parse_list(self, 0)?,
@@ -531,16 +463,8 @@ impl ProgramCompiler {
                 repeats: parse_repeats(self, 1, 1),
             }),
             "Pwhite" => {
-                let lo = args
-                    .first()
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
-                let hi = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(1.0)));
+                let lo = self.compile_arg_stream_or_num(args, 0, depth + 1, 0.0)?;
+                let hi = self.compile_arg_stream_or_num(args, 1, depth + 1, 1.0)?;
                 Ok(ValueStream::White {
                     lo: Box::new(lo),
                     hi: Box::new(hi),
@@ -548,16 +472,8 @@ impl ProgramCompiler {
                 })
             }
             "Pexprand" => {
-                let lo = args
-                    .first()
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.01)));
-                let hi = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(1.0)));
+                let lo = self.compile_arg_stream_or_num(args, 0, depth + 1, 0.01)?;
+                let hi = self.compile_arg_stream_or_num(args, 1, depth + 1, 1.0)?;
                 Ok(ValueStream::Exprand {
                     lo: Box::new(lo),
                     hi: Box::new(hi),
@@ -565,16 +481,8 @@ impl ProgramCompiler {
                 })
             }
             "Pgauss" => {
-                let mean = args
-                    .first()
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
-                let dev = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(1.0)));
+                let mean = self.compile_arg_stream_or_num(args, 0, depth + 1, 0.0)?;
+                let dev = self.compile_arg_stream_or_num(args, 1, depth + 1, 1.0)?;
                 Ok(ValueStream::Gauss {
                     mean: Box::new(mean),
                     dev: Box::new(dev),
@@ -582,16 +490,8 @@ impl ProgramCompiler {
                 })
             }
             "Pmeanrand" | "Plprand" | "Phprand" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                 let length = parse_repeats(self, 2, usize::MAX);
                 Ok(match class {
                     "Plprand" => ValueStream::Lprand { lo, hi, length },
@@ -600,26 +500,10 @@ impl ProgramCompiler {
                 })
             }
             "Pbeta" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
-                let prob1 = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
-                let prob2 = args
-                    .get(3)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
+                let prob1 = self.eval_arg_num(args, 2).unwrap_or(1.0);
+                let prob2 = self.eval_arg_num(args, 3).unwrap_or(1.0);
                 Ok(ValueStream::Beta {
                     lo,
                     hi,
@@ -629,17 +513,8 @@ impl ProgramCompiler {
                 })
             }
             "Pcauchy" => {
-                let mean = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let spread = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0)
-                    .abs();
+                let mean = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let spread = self.eval_arg_num(args, 1).unwrap_or(1.0).abs();
                 Ok(ValueStream::Cauchy {
                     mean,
                     spread,
@@ -647,11 +522,7 @@ impl ProgramCompiler {
                 })
             }
             "Ppoisson" => {
-                let mean = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let mean = self.eval_arg_num(args, 0).unwrap_or(1.0);
                 Ok(ValueStream::Poisson {
                     mean,
                     length: parse_repeats(self, 1, usize::MAX),
@@ -660,26 +531,14 @@ impl ProgramCompiler {
             "Pslide" => {
                 let items = parse_list(self, 0)?;
                 let repeats = parse_repeats(self, 1, 1);
-                let len = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(3.0)
-                    .clamp(1.0, 256.0) as usize;
-                let step = args
-                    .get(3)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let len = self.eval_arg_num(args, 2).unwrap_or(3.0).clamp(1.0, 256.0) as usize;
+                let step = self
+                    .eval_arg_num(args, 3)
                     .filter(|n| n.is_finite())
                     .unwrap_or(1.0)
                     .clamp(-1_000_000.0, 1_000_000.0)
                     .round() as isize;
-                let start = args
-                    .get(4)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .max(0.0) as usize;
+                let start = self.eval_arg_num(args, 4).unwrap_or(0.0).max(0.0) as usize;
                 let wrap_at_end = args
                     .get(5)
                     .and_then(|a| self.eval_top_value(&a.value).ok())
@@ -713,32 +572,14 @@ impl ProgramCompiler {
                 Ok(ValueStream::Patlace {
                     items,
                     repeats: parse_repeats(self, 1, 1),
-                    offset: args
-                        .get(2)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
-                        .unwrap_or(0.0)
-                        .max(0.0) as usize,
+                    offset: self.eval_arg_num(args, 2).unwrap_or(0.0).max(0.0) as usize,
                 })
             }
             "Pwalk" => {
                 let items = parse_list(self, 0)?;
-                let step = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(1.0)));
-                let direction = args
-                    .get(2)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(1.0)));
-                let start = args
-                    .get(3)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0)
-                    .max(0.0) as usize;
+                let step = self.compile_arg_stream_or_num(args, 1, depth + 1, 1.0)?;
+                let direction = self.compile_arg_stream_or_num(args, 2, depth + 1, 1.0)?;
+                let start = self.eval_arg_num(args, 3).unwrap_or(0.0).max(0.0) as usize;
                 Ok(ValueStream::Walk {
                     items,
                     step: Box::new(step),
@@ -747,37 +588,17 @@ impl ProgramCompiler {
                 })
             }
             "Pclutch" => {
-                let inner = args
-                    .first()
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
-                let connected = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(1.0)));
+                let inner = self.compile_arg_stream_or_num(args, 0, depth + 1, 0.0)?;
+                let connected = self.compile_arg_stream_or_num(args, 1, depth + 1, 1.0)?;
                 Ok(ValueStream::Clutch {
                     inner: Box::new(inner),
                     connected: Box::new(connected),
                 })
             }
             "Pif" => {
-                let cond = args
-                    .first()
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(1.0)));
-                let if_true = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
-                let if_false = args
-                    .get(2)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let cond = self.compile_arg_stream_or_num(args, 0, depth + 1, 1.0)?;
+                let if_true = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
+                let if_false = self.compile_arg_stream_or_num(args, 2, depth + 1, 0.0)?;
                 let default = args.get(3).and_then(|a| self.eval_pat_val(&a.value).ok());
                 Ok(ValueStream::If {
                     cond: Box::new(cond),
@@ -787,23 +608,9 @@ impl ProgramCompiler {
                 })
             }
             "Pconst" => {
-                let sum = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(4.0)
-                    .max(0.01);
-                let inner = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(1.0)));
-                let tolerance = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.001)
-                    .max(0.0);
+                let sum = self.eval_arg_num(args, 0).unwrap_or(4.0).max(0.01);
+                let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 1.0)?;
+                let tolerance = self.eval_arg_num(args, 2).unwrap_or(0.001).max(0.0);
                 Ok(ValueStream::ConstSum {
                     sum,
                     inner: Box::new(inner),
@@ -811,37 +618,17 @@ impl ProgramCompiler {
                 })
             }
             "Prorate" => {
-                let proportion = args
-                    .first()
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.5)));
-                let inner = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(1.0)));
+                let proportion = self.compile_arg_stream_or_num(args, 0, depth + 1, 0.5)?;
+                let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 1.0)?;
                 Ok(ValueStream::Prorate {
                     proportion: Box::new(proportion),
                     inner: Box::new(inner),
                 })
             }
             "Pbrown" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
-                let step = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.125);
+                let lo = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
+                let step = self.eval_arg_num(args, 2).unwrap_or(0.125);
                 Ok(ValueStream::Brown {
                     lo,
                     hi,
@@ -850,16 +637,8 @@ impl ProgramCompiler {
                 })
             }
             "Pgeom" => {
-                let start = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
-                let grow = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(2.0);
+                let start = self.eval_arg_num(args, 0).unwrap_or(1.0);
+                let grow = self.eval_arg_num(args, 1).unwrap_or(2.0);
                 Ok(ValueStream::Geom {
                     start,
                     grow,
@@ -867,16 +646,8 @@ impl ProgramCompiler {
                 })
             }
             "Pseries" => {
-                let start = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let step = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let start = self.eval_arg_num(args, 0).unwrap_or(0.0);
+                let step = self.eval_arg_num(args, 1).unwrap_or(1.0);
                 Ok(ValueStream::Series {
                     start,
                     step,
@@ -931,16 +702,8 @@ impl ProgramCompiler {
                 })
             }
             "Pstutter" | "Pdup" => {
-                let n = args
-                    .first()
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(2.0)));
-                let inner = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let n = self.compile_arg_stream_or_num(args, 0, depth + 1, 2.0)?;
+                let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 Ok(ValueStream::Stutter {
                     n: Box::new(n),
                     inner: Box::new(inner),
@@ -951,11 +714,7 @@ impl ProgramCompiler {
                     Some(a) => self.compile_pfunc(&a.value)?,
                     None => Arc::new(|_, inp, _, _| inp.cloned().unwrap_or(PatVal::Num(0.0))),
                 };
-                let inner = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 Ok(ValueStream::Func {
                     func,
                     repeats: usize::MAX,
@@ -967,11 +726,7 @@ impl ProgramCompiler {
                     Some(a) => self.compile_pfunc(&a.value)?,
                     None => const_pat_fn(1.0),
                 };
-                let inner = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 Ok(ValueStream::Filter {
                     inner: Box::new(inner),
                     predicate,
@@ -979,17 +734,8 @@ impl ProgramCompiler {
                 })
             }
             "Pclump" => {
-                let n = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(2.0)
-                    .clamp(1.0, 256.0) as usize;
-                let inner = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let n = self.eval_arg_num(args, 0).unwrap_or(2.0).clamp(1.0, 256.0) as usize;
+                let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 Ok(ValueStream::Clump {
                     n,
                     inner: Box::new(inner),
@@ -1001,11 +747,7 @@ impl ProgramCompiler {
             }),
             "Pswitch" | "Pswitch1" => {
                 let items = parse_list(self, 0)?;
-                let which = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let which = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 Ok(ValueStream::Switch {
                     items,
                     which: Box::new(which),
@@ -1018,11 +760,7 @@ impl ProgramCompiler {
                     .map(|a| self.compile_value_stream(&a.value, depth + 1))
                     .transpose()?
                     .unwrap_or(ValueStream::Const(PatVal::Array(vec![PatVal::Num(0.0)])));
-                let index = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let index = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 let repeats = parse_repeats(self, 2, 1);
                 Ok(ValueStream::Index {
                     list: Box::new(list),
@@ -1031,11 +769,7 @@ impl ProgramCompiler {
                 })
             }
             "Pn" => {
-                let inner = args
-                    .first()
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let inner = self.compile_arg_stream_or_num(args, 0, depth + 1, 0.0)?;
                 Ok(ValueStream::Repeat {
                     inner: Box::new(inner),
                     repeats: parse_repeats(self, 1, usize::MAX),
@@ -1043,11 +777,7 @@ impl ProgramCompiler {
             }
             "Pfin" | "Pfinval" => {
                 let count = parse_repeats(self, 0, 4);
-                let inner = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 Ok(ValueStream::Fin {
                     count,
                     inner: Box::new(inner),
@@ -1055,11 +785,7 @@ impl ProgramCompiler {
             }
             "Pdrop" => {
                 let count = parse_repeats(self, 0, 1);
-                let inner = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 Ok(ValueStream::Drop {
                     count,
                     inner: Box::new(inner),
@@ -1070,16 +796,8 @@ impl ProgramCompiler {
                     .first()
                     .and_then(|a| self.eval_sym_or_str(&a.value))
                     .unwrap_or_else(|| "+".to_owned());
-                let left = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
-                let right = args
-                    .get(2)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let left = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
+                let right = self.compile_arg_stream_or_num(args, 2, depth + 1, 0.0)?;
                 let op = match op_name.as_str() {
                     "-" => StreamBinOp::Sub,
                     "*" => StreamBinOp::Mul,
@@ -1105,11 +823,7 @@ impl ProgramCompiler {
                     .first()
                     .and_then(|a| self.eval_sym_or_str(&a.value))
                     .unwrap_or_else(|| "neg".to_owned());
-                let inner = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 let kind = match op_name.as_str() {
                     "midicps" => UnaryStreamOp::MidiCps,
                     "cpsmidi" => UnaryStreamOp::CpsMidi,
@@ -1133,11 +847,7 @@ impl ProgramCompiler {
                     .first()
                     .and_then(|a| self.eval_sym_or_str(&a.value))
                     .unwrap_or_default();
-                let stream = args
-                    .get(1)
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let stream = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 if !key.is_empty() {
                     self.insert_pdefn(key, stream.clone(), orig.span)?;
                 }
@@ -1237,31 +947,15 @@ impl ProgramCompiler {
                 }
             }
             "Pdiff" => {
-                let inner = args
-                    .first()
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
+                let inner = self.compile_arg_stream_or_num(args, 0, depth + 1, 0.0)?;
                 Ok(ValueStream::Diff {
                     inner: Box::new(inner),
                 })
             }
             "Pwrap" => {
-                let inner = args
-                    .first()
-                    .map(|a| self.compile_value_stream(&a.value, depth + 1))
-                    .transpose()?
-                    .unwrap_or(ValueStream::Const(PatVal::Num(0.0)));
-                let lo = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(2)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(1.0);
+                let inner = self.compile_arg_stream_or_num(args, 0, depth + 1, 0.0)?;
+                let lo = self.eval_arg_num(args, 1).unwrap_or(0.0);
+                let hi = self.eval_arg_num(args, 2).unwrap_or(1.0);
                 Ok(ValueStream::UnaryTransform {
                     kind: UnaryStreamOp::Wrap(lo, hi),
                     inner: Box::new(inner),
@@ -1341,11 +1035,7 @@ impl ProgramCompiler {
         if let ExprKind::Call { callee, args } = &expr.kind
             && ident_name(callee) == Some("Rest")
         {
-            let d = args
-                .first()
-                .and_then(|a| self.eval_top_value(&a.value).ok())
-                .and_then(|v| v.as_num())
-                .unwrap_or(0.25);
+            let d = self.eval_arg_num(args, 0).unwrap_or(0.25);
             return Ok(PatVal::Rest(d));
         }
         let val = self.eval_top_value(expr)?;

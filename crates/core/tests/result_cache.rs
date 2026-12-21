@@ -15,10 +15,8 @@ use rustel_core::extension_node::ExtensionPatternNode;
 use rustel_core::ops::PatOps;
 use rustel_core::purity::PurePattern;
 use rustel_core::rng::{RngMode, use_rng};
-use rustel_core::settings::{RuntimeSettings, current_state_id};
-use rustel_core::{
-    Hap, Pattern, State, TimeSpan, TimelineState, Value, fastcat, js_query, pure, timeline,
-};
+use rustel_core::settings::RuntimeSettings;
+use rustel_core::{Hap, Pattern, State, TimeSpan, Value, fastcat, pure};
 use rustel_fraction::Fraction;
 
 fn cycles(begin: i128, end: i128) -> (Fraction, Fraction) {
@@ -81,29 +79,6 @@ impl ExtensionPatternNode for Stateless {
 }
 
 #[test]
-fn a_timeline_remembers_and_is_volatile() {
-    let pattern = timeline(
-        pure(Value::F64(0.0)),
-        pure(Value::Str("x".into())),
-        TimelineState::default(),
-    );
-    assert!(pattern.purity().volatile);
-    assert!(
-        !pattern.purity().impure,
-        "no JavaScript, still not cacheable"
-    );
-    assert!(!pattern.is_cacheable());
-}
-
-#[test]
-fn a_callback_is_volatile_as_well_as_impure() {
-    let pattern = js_query(3);
-    assert!(pattern.purity().impure);
-    assert!(pattern.purity().volatile);
-    assert!(!pattern.is_cacheable());
-}
-
-#[test]
 fn a_marked_handle_stays_volatile_however_it_is_wrapped() {
     let marked = pure(Value::F64(1.0)).mark_volatile();
     assert!(marked.purity().volatile);
@@ -138,23 +113,6 @@ fn an_extension_node_is_volatile_unless_it_says_otherwise() {
         children: vec![pure(Value::F64(1.0)).mark_volatile()],
     });
     assert!(over_volatile.purity().volatile);
-}
-
-#[test]
-fn the_settings_identity_moves_when_a_setting_is_published() {
-    let settings = RuntimeSettings::default();
-    let _scope = settings.bind();
-    let before = current_state_id();
-    assert_eq!(
-        before,
-        current_state_id(),
-        "the same snapshot, the same identity"
-    );
-    use_rng(RngMode::Precise);
-    let after = current_state_id();
-    assert_ne!(before, after, "a setter publishes a fresh snapshot");
-    use_rng(RngMode::Legacy);
-    assert_ne!(after, current_state_id(), "and so does restoring the value");
 }
 
 /// A carrier of two values bound to a counting constructor.

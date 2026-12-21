@@ -16,32 +16,32 @@ impl<'r> GraphBuilder<'r> {
                 let mix = self.arg_or_const(args, 2, "mix", 0.33, span)?;
                 let room = self.arg_or_const(args, 3, "room", 0.5, span)?;
                 let damp = self.arg_or_const(args, 4, "damp", 0.5, span)?;
-                let mul = self.arg_or_const(args, 5, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 6, "add", 0.0, span)?;
-                let m = mix.first();
-                let r = room.first();
-                let d = damp.first();
-                let l = self.push(
-                    rate,
-                    UgenOp::FreeVerb {
-                        input: in_l.first(),
-                        mix: m,
-                        room: r,
-                        damp: d,
-                    },
-                    span,
-                )?;
-                let r_out = self.push(
-                    rate,
-                    UgenOp::FreeVerb {
-                        input: in_r.first(),
-                        mix: m,
-                        room: r,
-                        damp: d,
-                    },
-                    span,
-                )?;
-                self.apply_mul_add(Signal::Multi(vec![l, r_out]), mul, add, span)
+                self.with_mul_add(args, 5, span, |b| {
+                    let m = mix.first();
+                    let r = room.first();
+                    let d = damp.first();
+                    let l = b.push(
+                        rate,
+                        UgenOp::FreeVerb {
+                            input: in_l.first(),
+                            mix: m,
+                            room: r,
+                            damp: d,
+                        },
+                        span,
+                    )?;
+                    let r_out = b.push(
+                        rate,
+                        UgenOp::FreeVerb {
+                            input: in_r.first(),
+                            mix: m,
+                            room: r,
+                            damp: d,
+                        },
+                        span,
+                    )?;
+                    Ok(Signal::Multi(vec![l, r_out]))
+                })
             }
             "GVerb" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
@@ -51,60 +51,59 @@ impl<'r> GraphBuilder<'r> {
                 let drylevel = self.arg_or_const(args, 6, "drylevel", 1.0, span)?;
                 let earlyref = self.arg_or_const(args, 7, "earlyreflevel", 0.7, span)?;
                 let tail = self.arg_or_const(args, 8, "taillevel", 0.5, span)?;
-                let mul = self.arg_or_const(args, 10, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 11, "add", 0.0, span)?;
-                let rs = roomsize.first();
-                let rt = revtime.first();
-                let dp = damping.first();
-                let dl = drylevel.first();
-                let er = earlyref.first();
-                let tl = tail.first();
-                let l = self.push(
-                    rate,
-                    UgenOp::GVerb {
-                        input: input.first(),
-                        roomsize: rs,
-                        revtime: rt,
-                        damping: dp,
-                        drylevel: dl,
-                        earlyref: er,
-                        tail: tl,
-                        channel: 0,
-                    },
-                    span,
-                )?;
-                let r = self.push(
-                    rate,
-                    UgenOp::GVerb {
-                        input: input.channels().last().copied().unwrap_or(input.first()),
-                        roomsize: rs,
-                        revtime: rt,
-                        damping: dp,
-                        drylevel: dl,
-                        earlyref: er,
-                        tail: tl,
-                        channel: 1,
-                    },
-                    span,
-                )?;
-                self.apply_mul_add(Signal::Multi(vec![l, r]), mul, add, span)
+                self.with_mul_add(args, 10, span, |b| {
+                    let rs = roomsize.first();
+                    let rt = revtime.first();
+                    let dp = damping.first();
+                    let dl = drylevel.first();
+                    let er = earlyref.first();
+                    let tl = tail.first();
+                    let l = b.push(
+                        rate,
+                        UgenOp::GVerb {
+                            input: input.first(),
+                            roomsize: rs,
+                            revtime: rt,
+                            damping: dp,
+                            drylevel: dl,
+                            earlyref: er,
+                            tail: tl,
+                            channel: 0,
+                        },
+                        span,
+                    )?;
+                    let r = b.push(
+                        rate,
+                        UgenOp::GVerb {
+                            input: input.channels().last().copied().unwrap_or(input.first()),
+                            roomsize: rs,
+                            revtime: rt,
+                            damping: dp,
+                            drylevel: dl,
+                            earlyref: er,
+                            tail: tl,
+                            channel: 1,
+                        },
+                        span,
+                    )?;
+                    Ok(Signal::Multi(vec![l, r]))
+                })
             }
             "Lag" | "Lag2" | "Lag3" | "Ramp" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let time = self.arg_or_const(args, 1, "lagTime", 0.1, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
                 let order = match class {
                     "Lag2" => 2,
                     "Lag3" => 3,
                     _ => 1,
                 };
-                let sig = self.map_binary_at(&input, &time, rate, span, |i, t| UgenOp::Lag {
-                    input: i,
-                    time: t,
-                    order,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 2, span, |b| {
+                    b.map_binary_at(&input, &time, rate, span, |i, t| UgenOp::Lag {
+                        input: i,
+                        time: t,
+                        order,
+                    })
+                })
             }
             "AmpComp" => {
                 // Psychoacoustic loudness compensation: `(root / freq.max(20)).pow(exp)`
@@ -144,101 +143,97 @@ impl<'r> GraphBuilder<'r> {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let up = self.arg_or_const(args, 1, "lagTimeU", 0.1, span)?;
                 let dn = self.arg_or_const(args, 2, "lagTimeD", 0.1, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let u = up.first();
-                let d = dn.first();
-                let stages = match class {
-                    "Lag2UD" => 2,
-                    "Lag3UD" => 3,
-                    _ => 1,
-                };
-                let mut sig = input;
-                for _ in 0..stages {
-                    sig = self.map_unary_at(&sig, rate, span, |i| UgenOp::LagUD {
-                        input: i,
-                        up: u,
-                        down: d,
-                    })?;
-                }
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 3, span, |b| {
+                    let u = up.first();
+                    let d = dn.first();
+                    let stages = match class {
+                        "Lag2UD" => 2,
+                        "Lag3UD" => 3,
+                        _ => 1,
+                    };
+                    let mut sig = input;
+                    for _ in 0..stages {
+                        sig = b.map_unary_at(&sig, rate, span, |i| UgenOp::LagUD {
+                            input: i,
+                            up: u,
+                            down: d,
+                        })?;
+                    }
+                    Ok(sig)
+                })
             }
             "VarLag" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let time = self.arg_or_const(args, 1, "time", 0.1, span)?;
-                let mul = self.arg_or_const(args, 5, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 6, "add", 0.0, span)?;
-                let sig = self.map_binary_at(&input, &time, rate, span, |i, t| UgenOp::Lag {
-                    input: i,
-                    time: t,
-                    order: 1,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 5, span, |b| {
+                    b.map_binary_at(&input, &time, rate, span, |i, t| UgenOp::Lag {
+                        input: i,
+                        time: t,
+                        order: 1,
+                    })
+                })
             }
             "FreqShift" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "freq", 0.0, span)?;
                 let phase = self.arg_or_const(args, 2, "phase", 0.0, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let p_id = phase.first();
-                let sig =
-                    self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::FreqShift {
+                self.with_mul_add(args, 3, span, |b| {
+                    let p_id = phase.first();
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::FreqShift {
                         input: i,
                         freq: f,
                         phase: p_id,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
+                    })
+                })
             }
             "Hilbert" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let src = input.first();
-                let real = self.push(
-                    rate,
-                    UgenOp::Hilbert {
-                        input: src,
-                        imag: false,
-                    },
-                    span,
-                )?;
-                let imag = self.push(
-                    rate,
-                    UgenOp::Hilbert {
-                        input: src,
-                        imag: true,
-                    },
-                    span,
-                )?;
-                self.apply_mul_add(Signal::Multi(vec![real, imag]), mul, add, span)
+                self.with_mul_add(args, 1, span, |b| {
+                    let src = input.first();
+                    let real = b.push(
+                        rate,
+                        UgenOp::Hilbert {
+                            input: src,
+                            imag: false,
+                        },
+                        span,
+                    )?;
+                    let imag = b.push(
+                        rate,
+                        UgenOp::Hilbert {
+                            input: src,
+                            imag: true,
+                        },
+                        span,
+                    )?;
+                    Ok(Signal::Multi(vec![real, imag]))
+                })
             }
             "Slew" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let up = self.arg_or_const(args, 1, "up", 1.0, span)?;
                 let dn = self.arg_or_const(args, 2, "dn", 1.0, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let u = up.first();
-                let d = dn.first();
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::Slew {
-                    input: i,
-                    up: u,
-                    down: d,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 3, span, |b| {
+                    let u = up.first();
+                    let d = dn.first();
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::Slew {
+                        input: i,
+                        up: u,
+                        down: d,
+                    })
+                })
             }
 
             // --- Triggers, Envelopes, Clocks, Demand ---
             "Impulse" => {
                 let freq = self.arg_or_const(args, 0, "freq", 1.0, span)?;
                 let phase = self.arg_or_const(args, 1, "phase", 0.0, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
-                let sig = self.map_binary_at(&freq, &phase, rate, span, |f, p| {
-                    UgenOp::Impulse { freq: f, phase: p }
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 2, span, |b| {
+                    b.map_binary_at(&freq, &phase, rate, span, |f, p| UgenOp::Impulse {
+                        freq: f,
+                        phase: p,
+                    })
+                })
             }
             "PulseDivider" => {
                 let trig = self.arg_or_const(args, 0, "trig", 0.0, span)?;
@@ -294,9 +289,7 @@ impl<'r> GraphBuilder<'r> {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let amp = self.arg_or_const(args, 1, "amp", 0.0001, span)?.first();
                 let time = self.arg_or_const(args, 2, "time", 0.1, span)?.first();
-                let done_action = find_arg(args, 3, "doneAction")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(0.0) as u8;
+                let done_action = self.const_arg_num(args, 3, "doneAction", 0.0) as u8;
                 self.map_unary_at(&input, rate, span, |i| UgenOp::DetectSilence {
                     input: i,
                     amp,
@@ -318,23 +311,20 @@ impl<'r> GraphBuilder<'r> {
                 let bufnum = self.arg_or_const(args, 0, "bufnum", 0.0, span)?.first();
                 let input = self.arg_or_const(args, 1, "in", 0.0, span)?;
                 let octave = self.arg_or_const(args, 2, "octave", 12.0, span)?.first();
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::DegreeToKey {
-                    bufnum,
-                    input: i,
-                    octave,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 3, span, |b| {
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::DegreeToKey {
+                        bufnum,
+                        input: i,
+                        octave,
+                    })
+                })
             }
             "Linen" => {
                 let gate = self.arg_or_const(args, 0, "gate", 1.0, span)?;
                 let attack = self.arg_or_const(args, 1, "attackTime", 0.01, span)?;
                 let sus_level = self.arg_or_const(args, 2, "susLevel", 1.0, span)?;
                 let release = self.arg_or_const(args, 3, "releaseTime", 1.0, span)?;
-                let done_action = find_arg(args, 4, "doneAction")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(0.0) as u8;
+                let done_action = self.const_arg_num(args, 4, "doneAction", 0.0) as u8;
                 let a = attack.first();
                 let s = sus_level.first();
                 let r = release.first();
@@ -362,39 +352,23 @@ impl<'r> GraphBuilder<'r> {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let attack = self.arg_or_const(args, 1, "attackTime", 0.01, span)?;
                 let release = self.arg_or_const(args, 2, "releaseTime", 0.01, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let a = attack.first();
-                let r = release.first();
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::Amplitude {
-                    input: i,
-                    attack: a,
-                    release: r,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "Peak" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let trig = self.arg_or_const(args, 1, "trig", 0.0, span)?;
-                self.map_binary_at(&input, &trig, rate, span, |i, t| UgenOp::Peak {
-                    input: i,
-                    trig: t,
+                self.with_mul_add(args, 3, span, |b| {
+                    let a = attack.first();
+                    let r = release.first();
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::Amplitude {
+                        input: i,
+                        attack: a,
+                        release: r,
+                    })
                 })
             }
-            "RunningMax" => {
+            "Peak" | "RunningMax" | "RunningMin" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let trig = self.arg_or_const(args, 1, "trig", 0.0, span)?;
-                self.map_binary_at(&input, &trig, rate, span, |i, t| UgenOp::RunningMax {
-                    input: i,
-                    trig: t,
-                })
-            }
-            "RunningMin" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let trig = self.arg_or_const(args, 1, "trig", 0.0, span)?;
-                self.map_binary_at(&input, &trig, rate, span, |i, t| UgenOp::RunningMin {
-                    input: i,
-                    trig: t,
+                self.map_binary_at(&input, &trig, rate, span, |input, trig| match class {
+                    "Peak" => UgenOp::Peak { input, trig },
+                    "RunningMax" => UgenOp::RunningMax { input, trig },
+                    _ => UgenOp::RunningMin { input, trig },
                 })
             }
             "RunningSum" => {
@@ -469,28 +443,26 @@ impl<'r> GraphBuilder<'r> {
             "Decay" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let decay = self.arg_or_const(args, 1, "decayTime", 1.0, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
-                let sig = self.map_binary_at(&input, &decay, rate, span, |i, d| UgenOp::Decay {
-                    input: i,
-                    decay: d,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 2, span, |b| {
+                    b.map_binary_at(&input, &decay, rate, span, |i, d| UgenOp::Decay {
+                        input: i,
+                        decay: d,
+                    })
+                })
             }
             "Decay2" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let attack = self.arg_or_const(args, 1, "attackTime", 0.01, span)?;
                 let decay = self.arg_or_const(args, 2, "decayTime", 1.0, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let a = attack.first();
-                let d = decay.first();
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::Decay2 {
-                    input: i,
-                    attack: a,
-                    decay: d,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 3, span, |b| {
+                    let a = attack.first();
+                    let d = decay.first();
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::Decay2 {
+                        input: i,
+                        attack: a,
+                        decay: d,
+                    })
+                })
             }
             "Line" | "XLine" => {
                 let is_exp = class == "XLine";
@@ -499,28 +471,22 @@ impl<'r> GraphBuilder<'r> {
                 let end =
                     self.arg_or_const(args, 1, "end", if is_exp { 2.0 } else { 1.0 }, span)?;
                 let dur = self.arg_or_const(args, 2, "dur", 1.0, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let done_action = clamp_count(
-                    find_arg(args, 5, "doneAction")
-                        .and_then(|e| self.eval_const_num_in_graph(e))
-                        .unwrap_or(0.0),
-                    0,
-                    14,
-                    0,
-                ) as u8;
-                let id = self.push(
-                    rate,
-                    UgenOp::Line {
-                        start: start.first(),
-                        end: end.first(),
-                        dur: dur.first(),
-                        exp: is_exp,
-                        done_action,
-                    },
-                    span,
-                )?;
-                self.apply_mul_add(Signal::Mono(id), mul, add, span)
+                let done_action =
+                    clamp_count(self.const_arg_num(args, 5, "doneAction", 0.0), 0, 14, 0) as u8;
+                self.with_mul_add(args, 3, span, |b| {
+                    let id = b.push(
+                        rate,
+                        UgenOp::Line {
+                            start: start.first(),
+                            end: end.first(),
+                            dur: dur.first(),
+                            exp: is_exp,
+                            done_action,
+                        },
+                        span,
+                    )?;
+                    Ok(Signal::Mono(id))
+                })
             }
             "LinExp" | "LinLin" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
@@ -623,14 +589,8 @@ impl<'r> GraphBuilder<'r> {
                     Some(e) => self.eval_optional_signal(e)?,
                     None => None,
                 };
-                let done_action = clamp_count(
-                    find_arg(args, 5, "doneAction")
-                        .and_then(|e| self.eval_const_num_in_graph(e))
-                        .unwrap_or(0.0),
-                    0,
-                    14,
-                    0,
-                ) as u8;
+                let done_action =
+                    clamp_count(self.const_arg_num(args, 5, "doneAction", 0.0), 0, 14, 0) as u8;
                 let id = self.push(
                     rate,
                     UgenOp::EnvGen {
@@ -672,20 +632,16 @@ impl<'r> GraphBuilder<'r> {
                     rate: r,
                 })
             }
-            "Latch" => {
+            "Latch" | "Gate" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let trig = self.arg_or_const(args, 1, "trig", 0.0, span)?;
-                self.map_binary_at(&input, &trig, rate, span, |i, t| UgenOp::Latch {
-                    input: i,
-                    trig: t,
-                })
-            }
-            "Gate" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let trig = self.arg_or_const(args, 1, "trig", 0.0, span)?;
-                self.map_binary_at(&input, &trig, rate, span, |i, t| UgenOp::GateUgen {
-                    input: i,
-                    trig: t,
+                let is_latch = class == "Latch";
+                self.map_binary_at(&input, &trig, rate, span, |input, trig| {
+                    if is_latch {
+                        UgenOp::Latch { input, trig }
+                    } else {
+                        UgenOp::GateUgen { input, trig }
+                    }
                 })
             }
             "Trig" | "Trig1" => {
@@ -796,14 +752,8 @@ impl<'r> GraphBuilder<'r> {
                         repeats: usize::MAX,
                     }),
                 };
-                let done_action = clamp_count(
-                    find_arg(args, 3, "doneAction")
-                        .and_then(|e| self.eval_const_num_in_graph(e))
-                        .unwrap_or(0.0),
-                    0,
-                    14,
-                    0,
-                ) as u8;
+                let done_action =
+                    clamp_count(self.const_arg_num(args, 3, "doneAction", 0.0), 0, 14, 0) as u8;
                 let id = self.push(
                     rate,
                     UgenOp::Duty {
@@ -817,26 +767,15 @@ impl<'r> GraphBuilder<'r> {
                 )?;
                 Ok(Signal::Mono(id))
             }
-            "SampleRate" => Ok(Signal::Mono(self.push(
-                Rate::Scalar,
-                UgenOp::SampleRate,
-                span,
-            )?)),
-            "SampleDur" => Ok(Signal::Mono(self.push(
-                Rate::Scalar,
-                UgenOp::SampleDur,
-                span,
-            )?)),
-            "ControlRate" => Ok(Signal::Mono(self.push(
-                Rate::Scalar,
-                UgenOp::ControlRate,
-                span,
-            )?)),
-            "ControlDur" => Ok(Signal::Mono(self.push(
-                Rate::Scalar,
-                UgenOp::ControlDur,
-                span,
-            )?)),
+            "SampleRate" | "SampleDur" | "ControlRate" | "ControlDur" => {
+                let op = match class {
+                    "SampleRate" => UgenOp::SampleRate,
+                    "SampleDur" => UgenOp::SampleDur,
+                    "ControlRate" => UgenOp::ControlRate,
+                    _ => UgenOp::ControlDur,
+                };
+                Ok(Signal::Mono(self.push(Rate::Scalar, op, span)?))
+            }
             "BlockSize" => Ok(Signal::Mono(self.push_const(64.0, span)?)),
             "MouseX" | "MouseY" => {
                 let lo = args
@@ -874,22 +813,14 @@ impl<'r> GraphBuilder<'r> {
             // --- Buffer UGens ---
             "PlayBuf" => {
                 // `PlayBuf.ar(numChannels, bufnum, rate, trigger, startPos, loop, doneAction)`
-                let num_ch = clamp_count(
-                    find_arg(args, 0, "numChannels")
-                        .and_then(|e| self.eval_const_num_in_graph(e))
-                        .unwrap_or(1.0),
-                    1,
-                    2,
-                    1,
-                );
+                let num_ch = clamp_count(self.const_arg_num(args, 0, "numChannels", 1.0), 1, 2, 1);
                 let bufnum = self.arg_or_const(args, 1, "bufnum", 0.0, span)?;
                 let p_rate = self.arg_or_const(args, 2, "rate", 1.0, span)?;
                 let trig = self.arg_or_const(args, 3, "trigger", 1.0, span)?;
                 let start_pos = self.arg_or_const(args, 4, "startPos", 0.0, span)?;
                 let loop_flag = self.arg_or_const(args, 5, "loop", 0.0, span)?;
-                let done_action = find_arg(args, 6, "doneAction")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(0.0)
+                let done_action = self
+                    .const_arg_num(args, 6, "doneAction", 0.0)
                     .clamp(0.0, 14.0) as u8;
                 let id = self.push(
                     rate,
@@ -911,14 +842,7 @@ impl<'r> GraphBuilder<'r> {
             }
             "BufRd" => {
                 // `BufRd.ar(numChannels, bufnum, phase, loop, interpolation)`
-                let num_ch = clamp_count(
-                    find_arg(args, 0, "numChannels")
-                        .and_then(|e| self.eval_const_num_in_graph(e))
-                        .unwrap_or(1.0),
-                    1,
-                    2,
-                    1,
-                );
+                let num_ch = clamp_count(self.const_arg_num(args, 0, "numChannels", 1.0), 1, 2, 1);
                 let bufnum = self.arg_or_const(args, 1, "bufnum", 0.0, span)?;
                 let phase = self.arg_or_const(args, 2, "phase", 0.0, span)?;
                 let loop_flag = self.arg_or_const(args, 3, "loop", 1.0, span)?;
@@ -947,9 +871,7 @@ impl<'r> GraphBuilder<'r> {
                 let run = self.arg_or_const(args, 5, "run", 1.0, span)?;
                 let loop_flag = self.arg_or_const(args, 6, "loop", 1.0, span)?;
                 let trig = self.arg_or_const(args, 7, "trigger", 1.0, span)?;
-                let done_action = find_arg(args, 8, "doneAction")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(0.0) as u8;
+                let done_action = self.const_arg_num(args, 8, "doneAction", 0.0) as u8;
                 let id = self.push(
                     rate,
                     UgenOp::RecordBuf {
@@ -985,49 +907,15 @@ impl<'r> GraphBuilder<'r> {
                 )?;
                 Ok(Signal::Mono(id))
             }
-            "BufFrames" => {
-                let bufnum = self.arg_or_const(args, 0, "bufnum", 0.0, span)?;
-                let id = self.push(
-                    rate,
-                    UgenOp::BufFrames {
-                        bufnum: bufnum.first(),
-                    },
-                    span,
-                )?;
-                Ok(Signal::Mono(id))
-            }
-            "BufRateScale" => {
-                let bufnum = self.arg_or_const(args, 0, "bufnum", 0.0, span)?;
-                let id = self.push(
-                    rate,
-                    UgenOp::BufRateScale {
-                        bufnum: bufnum.first(),
-                    },
-                    span,
-                )?;
-                Ok(Signal::Mono(id))
-            }
-            "BufDur" => {
-                let bufnum = self.arg_or_const(args, 0, "bufnum", 0.0, span)?;
-                let id = self.push(
-                    rate,
-                    UgenOp::BufDur {
-                        bufnum: bufnum.first(),
-                    },
-                    span,
-                )?;
-                Ok(Signal::Mono(id))
-            }
-            "BufSampleRate" => {
-                let bufnum = self.arg_or_const(args, 0, "bufnum", 0.0, span)?;
-                let id = self.push(
-                    rate,
-                    UgenOp::BufSampleRate {
-                        bufnum: bufnum.first(),
-                    },
-                    span,
-                )?;
-                Ok(Signal::Mono(id))
+            "BufFrames" | "BufRateScale" | "BufDur" | "BufSampleRate" => {
+                let bufnum = self.arg_or_const(args, 0, "bufnum", 0.0, span)?.first();
+                let op = match class {
+                    "BufFrames" => UgenOp::BufFrames { bufnum },
+                    "BufRateScale" => UgenOp::BufRateScale { bufnum },
+                    "BufDur" => UgenOp::BufDur { bufnum },
+                    _ => UgenOp::BufSampleRate { bufnum },
+                };
+                Ok(Signal::Mono(self.push(rate, op, span)?))
             }
             "BufChannels" => {
                 let id = self.push_const(1.0, span)?;
@@ -1074,41 +962,40 @@ impl<'r> GraphBuilder<'r> {
                 let bufnum = self.arg_or_const(args, 0, "buffer", 0.0, span)?;
                 let phase = self.arg_or_const(args, 1, "phase", 0.0, span)?;
                 let del_time = self.arg_or_const(args, 2, "delTime", 0.01, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let sr = self.push(Rate::Scalar, UgenOp::SampleRate, span)?;
-                let frames = self.push(
-                    Rate::Scalar,
-                    UgenOp::BufFrames {
-                        bufnum: bufnum.first(),
-                    },
-                    span,
-                )?;
-                let one = self.push_const(1.0, span)?;
-                let b_id = bufnum.first();
-                let p_id = phase.first();
-                let sig = self.map_unary_at(&del_time, rate, span, |dt| UgenOp::Mul(dt, sr))?;
-                let mut chs = Vec::with_capacity(sig.channels().len());
-                for d_samps in sig.channels() {
-                    let raw = self.push(rate, UgenOp::Sub(p_id, d_samps), span)?;
-                    let wrapped = self.push(rate, UgenOp::Mod(raw, frames), span)?;
-                    let rd = self.push(
-                        rate,
-                        UgenOp::BufRd {
-                            bufnum: b_id,
-                            phase: wrapped,
-                            loop_flag: one,
+                self.with_mul_add(args, 4, span, |b| {
+                    let sr = b.push(Rate::Scalar, UgenOp::SampleRate, span)?;
+                    let frames = b.push(
+                        Rate::Scalar,
+                        UgenOp::BufFrames {
+                            bufnum: bufnum.first(),
                         },
                         span,
                     )?;
-                    chs.push(rd);
-                }
-                let out = if chs.len() == 1 {
-                    Signal::Mono(chs[0])
-                } else {
-                    Signal::Multi(chs)
-                };
-                self.apply_mul_add(out, mul, add, span)
+                    let one = b.push_const(1.0, span)?;
+                    let b_id = bufnum.first();
+                    let p_id = phase.first();
+                    let sig = b.map_unary_at(&del_time, rate, span, |dt| UgenOp::Mul(dt, sr))?;
+                    let mut chs = Vec::with_capacity(sig.channels().len());
+                    for d_samps in sig.channels() {
+                        let raw = b.push(rate, UgenOp::Sub(p_id, d_samps), span)?;
+                        let wrapped = b.push(rate, UgenOp::Mod(raw, frames), span)?;
+                        let rd = b.push(
+                            rate,
+                            UgenOp::BufRd {
+                                bufnum: b_id,
+                                phase: wrapped,
+                                loop_flag: one,
+                            },
+                            span,
+                        )?;
+                        chs.push(rd);
+                    }
+                    Ok(if chs.len() == 1 {
+                        Signal::Mono(chs[0])
+                    } else {
+                        Signal::Multi(chs)
+                    })
+                })
             }
             "LocalBuf" => {
                 let frames = clamp_count(
@@ -1136,54 +1023,30 @@ impl<'r> GraphBuilder<'r> {
             }
 
             // --- Scalar Random ---
-            "Rand" => {
+            "Rand" | "ExpRand" | "IRand" | "LinRand" => {
+                let (def_lo, def_hi) = match class {
+                    "ExpRand" => (0.01, 1.0),
+                    "IRand" => (0.0, 10.0),
+                    _ => (0.0, 1.0),
+                };
                 let lo = args
                     .first()
                     .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0);
+                    .unwrap_or(def_lo);
                 let hi = args
                     .get(1)
                     .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0);
-                let val = self.rng.range(lo, hi);
-                Ok(Signal::Mono(self.push_const(val, span)?))
-            }
-            "ExpRand" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.01);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0);
-                let val = self.rng.exprange(lo, hi);
-                Ok(Signal::Mono(self.push_const(val, span)?))
-            }
-            "IRand" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(10.0);
-                let val = self.rng.range(lo, hi + 0.999).floor();
-                Ok(Signal::Mono(self.push_const(val, span)?))
-            }
-            "LinRand" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0);
-                let a = self.rng.unit();
-                let b = self.rng.unit();
-                let val = lo + (hi - lo) * a.min(b);
+                    .unwrap_or(def_hi);
+                let val = match class {
+                    "ExpRand" => self.rng.exprange(lo, hi),
+                    "IRand" => self.rng.range(lo, hi + 0.999).floor(),
+                    "LinRand" => {
+                        let a = self.rng.unit();
+                        let b = self.rng.unit();
+                        lo + (hi - lo) * a.min(b)
+                    }
+                    _ => self.rng.range(lo, hi),
+                };
                 Ok(Signal::Mono(self.push_const(val, span)?))
             }
             "FFT" => self.arg_or_const(args, 1, "in", 0.0, span),

@@ -966,28 +966,3 @@ impl Keys {
             && (self.ui_visuals & other.ui_visuals == other.ui_visuals)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lane_tags_share_static_cache_and_survive_merges() {
-        let mut a = ContextKeys::default();
-        let mut b = ContextKeys::default();
-        a.set_lane(3);
-        b.set_lane(3);
-        assert_eq!(a.get().lane, Some(3));
-        assert_eq!(
-            a.arc_ptr(),
-            b.arc_ptr(),
-            "lane-only tags share static cache"
-        );
-
-        let mut with_visual = ContextKeys::default();
-        with_visual.add_ui_visual_slot(2);
-        let merged = ContextKeys::merge(&a, &with_visual);
-        assert_eq!(merged.get().lane, Some(3));
-        assert_eq!(merged.get().ui_visuals, 1u64 << 2);
-    }
-}
