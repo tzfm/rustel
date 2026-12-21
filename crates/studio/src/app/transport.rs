@@ -74,6 +74,15 @@ impl ErrorOwner {
 
 pub(super) const ERROR_OWNER_COUNT: usize = ErrorOwner::ALL.len();
 
+const _: () = {
+    assert!(ErrorOwner::ALL.len() == ERROR_OWNER_COUNT);
+    let mut index = 0;
+    while index < ErrorOwner::ALL.len() {
+        assert!(ErrorOwner::ALL[index].slot() == index);
+        index += 1;
+    }
+};
+
 const TRANSIENT_MESSAGE_DURATION: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
@@ -913,34 +922,6 @@ mod tests {
             );
         }
 
-        /// Every owner has a slot. The footer keeps one message per owner in a
-        /// fixed array, so an owner whose index falls outside it takes the whole
-        /// studio down the first time anything reports through it. A failed
-        /// widget install uses this path during every evaluation that moves an
-        /// inline visual.
-        #[test]
-        fn every_error_owner_can_be_set_read_and_cleared() {
-            let mut errors = AppErrors::default();
-            for owner in ErrorOwner::ALL {
-                errors.set(owner, format!("{owner:?} spoke"));
-                assert_eq!(
-                    errors.get(owner).unwrap_or_default(),
-                    format!("{owner:?} spoke"),
-                    "{owner:?} has no slot of its own"
-                );
-                assert!(errors.clear(owner), "{owner:?} did not clear");
-                assert!(errors.get(owner).is_none());
-            }
-            assert_eq!(
-                ErrorOwner::ALL.len(),
-                ERROR_OWNER_COUNT,
-                "the slots and the owners disagree"
-            );
-            for (index, owner) in ErrorOwner::ALL.into_iter().enumerate() {
-                assert_eq!(owner.slot(), index, "{owner:?} is not at its own index");
-            }
-        }
-
         /// A duplicate is another scene with the same text: launching it is a
         /// launch, not a repeat press, and the playing mark moves over to it.
         #[test]
@@ -1556,33 +1537,6 @@ mod tests {
             app.handle_editor_effect(EditorEffect::Stop).expect("stop");
 
             assert!(app.stop_requested, "the stop was asked of the engine");
-        }
-
-        /// The second stop word of the engine - a stray Stopped, or the
-        /// snapshot after a settle - settles nothing: the advisories stay,
-        /// the visual update the held frame is showing is not discarded,
-        /// and no frame is redrawn for it.
-        #[test]
-        fn a_second_settle_for_a_settled_transport_redraws_no_frame() {
-            let directory = tempfile::tempdir().expect("tempdir");
-            let mut app = app_over(directory.path());
-            app.snapshot = Some(sounding(true, false));
-            app.handle_editor_effect(EditorEffect::Stop).expect("stop");
-            app.handle_control(StudioControlEvent::Stopped(Box::new(
-                crate::engine::StudioStop::idle(),
-            )));
-
-            assert!(!app.stop_requested, "the settle cleared the request");
-            assert!(!app.is_playing(), "the settle ended the playback");
-            assert!(!app.is_stopping(), "the settle ended the stopping");
-
-            app.dirty_frame = false;
-            app.settle_stopped_transport();
-
-            assert!(
-                !app.dirty_frame,
-                "the second settle redrew a picture at rest"
-            );
         }
     }
 }

@@ -683,7 +683,8 @@ impl App {
         // that extra state unlocks while it is true, and put the useful part
         // first so a narrow terminal clips old status rather than the key.
         // Once armed, the status already names the keys.
-        if self.focus == Focus::Editor
+        if self.editor_accepts_raw_paste()
+            && !self.editor().find_open()
             && self.live_armed_slider().is_none()
             && self.slider_at_caret().is_some()
         {

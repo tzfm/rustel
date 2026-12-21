@@ -52,7 +52,7 @@ use crate::mmcss::WorkerWake;
 use crate::insert::{EFFECT_CHAIN, MAX_INSERT_BUSES, NO_STAGE, OrbitInsert};
 use crate::reverb::REVERB_BLOCK;
 use crate::scalar::{
-    InsertMix, drain_insert_block, effect_stage_wakes, enable_denormal_flush, fade_effect_stage,
+    DenormalFlushGuard, InsertMix, drain_insert_block, effect_stage_wakes, fade_effect_stage,
     ordered_stages, render_leaving_insert, settle_insert_block,
 };
 use crate::tripwire;
@@ -1124,7 +1124,7 @@ fn work(shared: &PoolShared, worker: usize, mut promoted: u64) {
             state.leave_idle();
             state.held = Some(slot);
             shared.wake(worker);
-            enable_denormal_flush();
+            let _denormal_flush = DenormalFlushGuard::enter();
             // SAFETY: the claim gives this worker the job until its done bit.
             let job = unsafe { shared.job(slot) };
             let started = shared.late_rule.then(|| shared.worker_ticks()).flatten();

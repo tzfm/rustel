@@ -184,7 +184,7 @@ fn dispatch_builtin(app: &mut App, key: KeyEvent) -> Result<bool, RuntimeError> 
     if !handled && let Some(command) = app.editor().vim_insert_command(key) {
         // Typing lets a clicked slider go, as it does outside Vim.
         if edits_document(&command) {
-            app.armed_slider = None;
+            app.disarm_slider();
         }
         app.dispatch_editor(command)?;
         return Ok(true);
@@ -201,7 +201,7 @@ fn dispatch_builtin(app: &mut App, key: KeyEvent) -> Result<bool, RuntimeError> 
         if app.editor().revision() != before {
             #[cfg(feature = "hydra")]
             app.sync_settings_webcam_preview();
-            app.armed_slider = None;
+            app.disarm_slider();
             app.drop_pane_selection();
         }
         app.after_document_change(before, true);

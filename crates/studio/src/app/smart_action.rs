@@ -745,20 +745,24 @@ impl App {
             selection.anchor.0.min(selection.head.0),
             selection.anchor.0.max(selection.head.0),
         );
-        // One blanking pass answers both halves: whether the number is
-        // code, and whether the caret is in a `slider(` that is code.
-        let code = rustel_runtime::lint::code_only(&source);
-        if let Some(range) = number_meant(&source, from, to, caret)
-            && !is_blank(&code, range)
-        {
-            return true;
+        if self.holds_strudel() {
+            // One blanking pass answers both halves: whether the number is
+            // code, and whether the caret is in a `slider(` that is code.
+            let code = rustel_runtime::lint::code_only(&source);
+            if let Some(range) = number_meant(&source, from, to, caret)
+                && !is_blank(&code, range)
+            {
+                return true;
+            }
+            if in_slider_call(&code, caret)
+                || rustel_runtime::has_lane_stack_action(&source, from..to)
+            {
+                return true;
+            }
         }
-        in_slider_call(&code, caret)
-            || (self.holds_strudel() && rustel_runtime::has_lane_stack_action(&source, from..to))
-            || self
-                .last_recorded_sample
-                .as_deref()
-                .is_some_and(|sound| sample_paste(&source, caret, sound).is_some())
+        self.last_recorded_sample
+            .as_deref()
+            .is_some_and(|sound| sample_paste(&source, caret, sound).is_some())
     }
 
     /// `^J`, or Edit ▸ Quick action. Reads what the caret is on and opens
@@ -775,8 +779,9 @@ impl App {
             selection.anchor.0.min(selection.head.0),
             selection.anchor.0.max(selection.head.0),
         );
+        let strudel = self.holds_strudel();
         let format_options = self.ui_settings.format.options;
-        let lane_actions = if self.holds_strudel() {
+        let lane_actions = if strudel {
             rustel_runtime::lane_stack_actions(&source, from..to, &format_options)
         } else {
             Vec::new()
@@ -796,13 +801,15 @@ impl App {
         // that, so this and the linter agree about a `//` inside a string
         // and a quote inside a comment, and about a template literal that
         // runs over several lines.
-        let number = if stacking_selection {
+        let number = if !strudel || stacking_selection {
             None
         } else {
             number_meant(&source, from, to, caret)
         };
         let on_number = number.is_some();
-        let target = if stacking_selection {
+        let target = if !strudel {
+            Target::Nothing("faders are only supported in Strudel scenes")
+        } else if stacking_selection {
             Target::Nothing("")
         } else if let Some(widget) = rustel_runtime::ui_events::literal_sliders(&source)
             .into_iter()
@@ -2896,6 +2903,39 @@ mod tests {
                     area.y >= frame.y && area.bottom() <= frame.bottom(),
                     "{area:?} vs {frame:?}"
                 );
+            }
+        }
+
+        #[test]
+        fn non_strudel_scenes_do_not_offer_slider_quick_action() {
+            use rustel_runtime::Language;
+
+            let cases = [
+                (Language::Tidal, "d1 $ s \"bd\" # lpf 800\n", "800"),
+                (Language::Mondo, "s bd # lpf 800\n", "800"),
+                #[cfg(feature = "supercollider")]
+                (Language::SuperCollider, "{ SinOsc.ar(440) }.play\n", "440"),
+            ];
+            for (language, source, needle) in cases {
+                let directory = tempfile::tempdir().expect("temp dir");
+                let (mut app, _) = plain_app(directory.path(), "");
+                app.scenes.current_mut().editor =
+                    crate::editor::Editor::new(source).expect("editor");
+                app.set_scene_language(language);
+                let at = source.find(needle).expect("number");
+                app.editor_mut()
+                    .set_selection(Selection::caret(ByteOffset(at)))
+                    .expect("caret on number");
+                assert!(
+                    !app.smart_action_offers(),
+                    "{language:?} should not offer slider"
+                );
+                precision_key(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+                assert!(
+                    app.smart_action_view().is_none(),
+                    "{language:?} opened popup"
+                );
+                assert_eq!(app.editor().source(), source, "{language:?} modified score");
             }
         }
     }

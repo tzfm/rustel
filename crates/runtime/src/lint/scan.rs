@@ -234,6 +234,102 @@ pub(crate) fn matching_pair(source: &str, open: usize, open_ch: u8, close_ch: u8
     None
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ParenNode {
+    open: usize,
+    close: Option<usize>,
+    parent: Option<usize>,
+}
+
+/// Precomputed round-bracket nesting for `code_only` text, built in one linear
+/// pass so repeated queries avoid rescanning from byte zero.
+pub(crate) struct ParenIndex {
+    nodes: Vec<ParenNode>,
+    /// Strictly increasing `(pos, top_node)` transitions recorded just after
+    /// each `(` or matched `)`.
+    events: Vec<(usize, Option<usize>)>,
+}
+
+impl ParenIndex {
+    pub(crate) fn new(code: &str) -> Self {
+        let mut nodes: Vec<ParenNode> = Vec::new();
+        let mut events: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut top: Option<usize> = None;
+        for (index, byte) in code.bytes().enumerate() {
+            match byte {
+                b'(' => {
+                    let id = nodes.len();
+                    nodes.push(ParenNode {
+                        open: index,
+                        close: None,
+                        parent: top,
+                    });
+                    top = Some(id);
+                    events.push((index + 1, top));
+                }
+                b')' => {
+                    if let Some(id) = top {
+                        nodes[id].close = Some(index);
+                        top = nodes[id].parent;
+                        events.push((index + 1, top));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self { nodes, events }
+    }
+
+    fn innermost_node_at(&self, at: usize) -> Option<usize> {
+        let idx = self.events.partition_point(|&(start, _)| start <= at);
+        idx.checked_sub(1).and_then(|i| self.events[i].1)
+    }
+
+    /// Each `(` still open at `at`, innermost first.
+    pub(crate) fn open_parens(&self, at: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut current = self.innermost_node_at(at);
+        std::iter::from_fn(move || {
+            let id = current?;
+            let node = self.nodes[id];
+            current = node.parent;
+            Some(node.open)
+        })
+    }
+
+    /// Each `(open, close)` pair still open at `at`, innermost first.
+    fn open_nodes(&self, at: usize) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
+        let mut current = self.innermost_node_at(at);
+        std::iter::from_fn(move || {
+            let id = current?;
+            let node = self.nodes[id];
+            current = node.parent;
+            Some((node.open, node.close))
+        })
+    }
+
+    /// The `(` matching the `)` at `close`.
+    pub(crate) fn opening_paren(&self, close: usize) -> Option<usize> {
+        self.open_parens(close).next()
+    }
+
+    /// The `)` matching the `(` at `open`.
+    pub(crate) fn matching_paren(&self, open: usize) -> Option<usize> {
+        let idx = self
+            .nodes
+            .binary_search_by_key(&open, |node| node.open)
+            .ok()?;
+        self.nodes[idx].close
+    }
+}
+
+fn opening_paren_in(code: &str, parens: Option<&ParenIndex>, close: usize) -> Option<usize> {
+    parens.map_or_else(|| opening_paren(code, close), |p| p.opening_paren(close))
+}
+
+fn matching_paren_in(code: &str, parens: Option<&ParenIndex>, open: usize) -> Option<usize> {
+    parens.map_or_else(|| matching_paren(code, open), |p| p.matching_paren(open))
+}
+
 /// One call in a method chain: its name, its `(`, and its `)` when closed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Link {
@@ -245,11 +341,11 @@ pub struct Link {
 impl Link {
     /// The call named `name` whose `(` is at `open`, with the `)` that
     /// closes it, if one does.
-    fn opened_at(code: &str, name: Range<usize>, open: usize) -> Self {
+    fn opened_at(code: &str, parens: Option<&ParenIndex>, name: Range<usize>, open: usize) -> Self {
         Self {
             name,
             open,
-            close: matching_paren(code, open),
+            close: matching_paren_in(code, parens, open),
         }
     }
 }
@@ -258,18 +354,35 @@ impl Link {
 /// A `(` with no name before it groups, and its name is empty.
 fn parens_around(code: &str, at: usize) -> impl Iterator<Item = Link> + '_ {
     open_parens(code, at).map(move |open| {
-        Link::opened_at(code, name_ending_at(code, space_before(code, open)), open)
+        Link::opened_at(
+            code,
+            None,
+            name_ending_at(code, space_before(code, open)),
+            open,
+        )
+    })
+}
+
+fn parens_around_indexed<'a>(
+    code: &'a str,
+    parens: &'a ParenIndex,
+    at: usize,
+) -> impl Iterator<Item = Link> + 'a {
+    parens.open_nodes(at).map(move |(open, close)| Link {
+        name: name_ending_at(code, space_before(code, open)),
+        open,
+        close,
     })
 }
 
 /// The call whose `)` ends the text before `at`, skipping whitespace.
 /// `None` when that text ends in anything but a named call.
-pub(crate) fn call_before(code: &str, at: usize) -> Option<Link> {
+fn call_before_in(code: &str, parens: Option<&ParenIndex>, at: usize) -> Option<Link> {
     let close = space_before(code, at).checked_sub(1)?;
     if code.as_bytes()[close] != b')' {
         return None;
     }
-    let open = opening_paren(code, close)?;
+    let open = opening_paren_in(code, parens, close)?;
     let name = name_before(code, open)?;
     Some(Link {
         name,
@@ -281,14 +394,18 @@ pub(crate) fn call_before(code: &str, at: usize) -> Option<Link> {
 /// The call before the `.` that precedes the name starting at `start`.
 /// `None` at a chain's head or when the receiver is not a call.
 pub fn link_before(code: &str, start: usize) -> Option<Link> {
-    call_before(code, dot_before(code, start)?)
+    call_before_in(code, None, dot_before(code, start)?)
+}
+
+pub(crate) fn link_before_indexed(code: &str, parens: &ParenIndex, start: usize) -> Option<Link> {
+    call_before_in(code, Some(parens), dot_before(code, start)?)
 }
 
 /// The call chained after the `)` at `close`, or `None` when the chain
 /// ends there or continues with something other than a call.
-pub(crate) fn link_after(code: &str, close: usize) -> Option<Link> {
+fn link_after_in(code: &str, parens: Option<&ParenIndex>, close: usize) -> Option<Link> {
     let (name, open) = method_at(code, space_after(code, close + 1))?;
-    Some(Link::opened_at(code, name, open))
+    Some(Link::opened_at(code, parens, name, open))
 }
 
 /// Each `,` from `from` up to `to` that no bracket opened after `from`
@@ -349,6 +466,10 @@ impl FunctionHead {
 /// `x =>`, `(x, i) =>` or `function [name](x)`. `None` when no function
 /// opens there.
 pub(crate) fn function_head(code: &str, start: usize) -> Option<FunctionHead> {
+    function_head_in(code, None, start)
+}
+
+fn function_head_in(code: &str, parens: Option<&ParenIndex>, start: usize) -> Option<FunctionHead> {
     let bytes = code.as_bytes();
     let at = space_after(code, start);
     let past_arrow = |from: usize| {
@@ -376,7 +497,7 @@ pub(crate) fn function_head(code: &str, start: usize) -> Option<FunctionHead> {
     if bytes.get(open) != Some(&b'(') {
         return None;
     }
-    let close = matching_paren(code, open)?;
+    let close = matching_paren_in(code, parens, open)?;
     let end = if keyword {
         close + 1
     } else {
@@ -421,9 +542,34 @@ pub fn holds_function(code: &str) -> bool {
 /// chain inside it hangs off a parameter of a function opening the argument
 /// that holds the chain, as in `.off(1/8, x => x.s(…))`.
 pub(crate) fn applied_links(code: &str, at: usize, head: Option<usize>) -> Vec<Link> {
-    let mut own = links_after(code, head);
-    let mut around = parens_around(code, at);
-    let direct = match resting_call(code, at) {
+    applied_links_inner(code, None, at, head, parens_around(code, at))
+}
+
+/// [`applied_links`] backed by a precomputed [`ParenIndex`].
+pub(crate) fn applied_links_indexed(
+    code: &str,
+    parens: &ParenIndex,
+    at: usize,
+    head: Option<usize>,
+) -> Vec<Link> {
+    applied_links_inner(
+        code,
+        Some(parens),
+        at,
+        head,
+        parens_around_indexed(code, parens, at),
+    )
+}
+
+fn applied_links_inner(
+    code: &str,
+    parens: Option<&ParenIndex>,
+    at: usize,
+    head: Option<usize>,
+    mut around: impl Iterator<Item = Link>,
+) -> Vec<Link> {
+    let mut own = links_after_in(code, parens, head);
+    let direct = match resting_call_in(code, parens, at) {
         Some(call) => call,
         None => loop {
             let Some(paren) = around.next() else {
@@ -432,7 +578,7 @@ pub(crate) fn applied_links(code: &str, at: usize, head: Option<usize>) -> Vec<L
             if !paren.name.is_empty() {
                 break paren;
             }
-            own.extend(links_after(code, paren.close));
+            own.extend(links_after_in(code, parens, paren.close));
         },
     };
     let mut inherited = Vec::new();
@@ -441,20 +587,20 @@ pub(crate) fn applied_links(code: &str, at: usize, head: Option<usize>) -> Vec<L
     let mut inner = direct.name.start;
     for paren in around {
         if !paren.name.is_empty() {
-            inherits = inherits && hands_on_receiver(code, &paren, inner);
+            inherits = inherits && hands_on_receiver_in(code, parens, &paren, inner);
             if inherits {
-                inherited.push(links_before(code, paren.name.start));
+                inherited.push(links_before_in(code, parens, paren.name.start));
             }
             inner = paren.name.start;
         }
-        wrapping.extend(links_after(code, paren.close));
+        wrapping.extend(links_after_in(code, parens, paren.close));
     }
     let mut applied: Vec<Link> = inherited.into_iter().rev().flatten().collect();
-    applied.extend(links_before(code, direct.name.start));
+    applied.extend(links_before_in(code, parens, direct.name.start));
     applied.extend(own);
     let close = direct.close;
     applied.push(direct);
-    applied.extend(links_after(code, close));
+    applied.extend(links_after_in(code, parens, close));
     applied.extend(wrapping);
     applied
 }
@@ -463,15 +609,15 @@ pub(crate) fn applied_links(code: &str, at: usize, head: Option<usize>) -> Vec<L
 /// link whose name starts at `link`: that chain hangs off a bare name, and
 /// the argument of `call` holding the chain opens with a function taking
 /// that name as a parameter, as `x` does in `.off(1/8, x => x.s(…))`.
-fn hands_on_receiver(code: &str, call: &Link, link: usize) -> bool {
-    let head = links_before(code, link)
+fn hands_on_receiver_in(code: &str, parens: Option<&ParenIndex>, call: &Link, link: usize) -> bool {
+    let head = links_before_in(code, parens, link)
         .first()
         .map_or(link, |first| first.name.start);
     let Some(receiver) = bare_receiver(code, head) else {
         return false;
     };
     let start = argument_start(code, call.open, receiver.start);
-    function_head(code, start).is_some_and(|function| {
+    function_head_in(code, parens, start).is_some_and(|function| {
         function
             .names(code)
             .any(|name| name == &code[receiver.clone()])
@@ -493,22 +639,24 @@ fn bare_receiver(code: &str, head: usize) -> Option<Range<usize>> {
 
 /// The call `at` rests after: the one before a `.` it is typing a name
 /// after, or one ending on the same line.
-fn resting_call(code: &str, at: usize) -> Option<Link> {
+fn resting_call_in(code: &str, parens: Option<&ParenIndex>, at: usize) -> Option<Link> {
     let typed = name_ending_at(code, at).start;
-    if let Some(link) = link_before(code, typed) {
+    if let Some(link) = dot_before(code, typed).and_then(|dot| call_before_in(code, parens, dot)) {
         return Some(link);
     }
-    let call = call_before(code, typed)?;
+    let call = call_before_in(code, parens, typed)?;
     let close = call.close?;
     (!code[close..typed].contains('\n')).then_some(call)
 }
 
 /// The links chained before the one whose name starts at `start`, head
 /// first.
-fn links_before(code: &str, start: usize) -> Vec<Link> {
+fn links_before_in(code: &str, parens: Option<&ParenIndex>, start: usize) -> Vec<Link> {
     let mut links = Vec::new();
     let mut from = start;
-    while let Some(before) = link_before(code, from) {
+    while let Some(before) =
+        dot_before(code, from).and_then(|dot| call_before_in(code, parens, dot))
+    {
         from = before.name.start;
         links.push(before);
     }
@@ -517,9 +665,9 @@ fn links_before(code: &str, start: usize) -> Vec<Link> {
 }
 
 /// The links chained after the `)` at `close`, in order.
-fn links_after(code: &str, mut close: Option<usize>) -> Vec<Link> {
+fn links_after_in(code: &str, parens: Option<&ParenIndex>, mut close: Option<usize>) -> Vec<Link> {
     let mut links = Vec::new();
-    while let Some(after) = close.and_then(|close| link_after(code, close)) {
+    while let Some(after) = close.and_then(|close| link_after_in(code, parens, close)) {
         close = after.close;
         links.push(after);
     }

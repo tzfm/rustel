@@ -245,6 +245,16 @@ impl MenuItem {
         Self::new(MenuItemKind::Action(id), label, mnemonic, accel)
     }
 
+    pub fn toggle(
+        id: MenuAction,
+        on: bool,
+        label: &str,
+        mnemonic: char,
+        accel: impl Into<String>,
+    ) -> Self {
+        Self::new(MenuItemKind::Toggle { id, on }, label, mnemonic, accel)
+    }
+
     pub fn new(kind: MenuItemKind, label: &str, mnemonic: char, accel: impl Into<String>) -> Self {
         Self {
             kind,
@@ -1592,11 +1602,9 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             // belongs to the scene rather than to the key that plays it,
             // so whatever fires it - this row, ^S, a pad, a click - does
             // the same thing, and the chip wears ⟲ to say so.
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::SceneRewind,
-                    on: cx.scene_rewinds && cx.allow_eval_restart,
-                },
+            MenuItem::toggle(
+                MenuAction::SceneRewind,
+                cx.scene_rewinds && cx.allow_eval_restart,
                 "Rewind on play",
                 'e',
                 hint(BindAction::SceneRewind),
@@ -1613,11 +1621,9 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
         ]
         .into_iter()
         .chain(crate::scenes::SCENE_LANGUAGES.map(|language| {
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::SceneLanguage(language),
-                    on: cx.scene_language == language,
-                },
+            MenuItem::toggle(
+                MenuAction::SceneLanguage(language),
+                cx.scene_language == language,
                 language.label(),
                 language_mnemonic(language),
                 "",
@@ -1812,48 +1818,38 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 hint(BindAction::PianoMode),
             ),
             MenuItem::separator(),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::SetPanel,
-                    on: cx.set_panel,
-                },
+            MenuItem::toggle(
+                MenuAction::SetPanel,
+                cx.set_panel,
                 "Set panel",
                 's',
                 hint(BindAction::SetPanel),
             ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::CollabPanel,
-                    on: cx.collab_panel_open,
-                },
+            MenuItem::toggle(
+                MenuAction::CollabPanel,
+                cx.collab_panel_open,
                 "Collab panel",
                 'p',
                 "",
             )
             .enabled(cx.in_collab_session),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::VizPanel,
-                    on: cx.viz_panels[0],
-                },
+            MenuItem::toggle(
+                MenuAction::VizPanel,
+                cx.viz_panels[0],
                 "Visuals 1",
                 'u',
                 hint(BindAction::VisualsOne),
             ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::VizPanelTwo,
-                    on: cx.viz_panels[1],
-                },
+            MenuItem::toggle(
+                MenuAction::VizPanelTwo,
+                cx.viz_panels[1],
                 "Visuals 2",
                 'v',
                 hint(BindAction::VisualsTwo),
             ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::Visualizers,
-                    on: cx.visualizers,
-                },
+            MenuItem::toggle(
+                MenuAction::Visualizers,
+                cx.visualizers,
                 "Inline visualizers",
                 'e',
                 hint(BindAction::Visualizers),
@@ -1881,74 +1877,52 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 'c',
                 hint(BindAction::FocusPanels),
             ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::LineNumbers,
-                    on: cx.line_numbers,
-                },
+            MenuItem::toggle(
+                MenuAction::LineNumbers,
+                cx.line_numbers,
                 "Line numbers",
                 'n',
                 "",
             ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::Wrap,
-                    on: cx.wrap,
-                },
+            MenuItem::toggle(
+                MenuAction::Wrap,
+                cx.wrap,
                 "Word wrap",
                 'w',
                 hint(BindAction::Wrap),
             ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::Log,
-                    on: cx.log,
-                },
+            MenuItem::toggle(
+                MenuAction::Log,
+                cx.log,
                 "Log",
                 'l',
                 with_alias(BindAction::Log),
             ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::Jobs,
-                    on: cx.jobs,
-                },
+            MenuItem::toggle(
+                MenuAction::Jobs,
+                cx.jobs,
                 "Background jobs",
                 'b',
                 hint(BindAction::Jobs),
             ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::Mixer,
-                    on: cx.mixer,
-                },
+            MenuItem::toggle(
+                MenuAction::Mixer,
+                cx.mixer,
                 "Mixer",
                 'm',
                 with_alias(BindAction::Mixer),
             ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::Knobs,
-                    on: cx.knobs,
-                },
+            MenuItem::toggle(
+                MenuAction::Knobs,
+                cx.knobs,
                 "Knobs",
                 'k',
                 hint(BindAction::Knobs),
             ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::Outline,
-                    on: cx.outline,
-                },
-                "Score outline",
-                'o',
-                "",
-            ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::Zen,
-                    on: cx.zen,
-                },
+            MenuItem::toggle(MenuAction::Outline, cx.outline, "Score outline", 'o', ""),
+            MenuItem::toggle(
+                MenuAction::Zen,
+                cx.zen,
                 "Zen mode",
                 'z',
                 hint(BindAction::Zen),
@@ -1962,33 +1936,9 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
         "Options",
         'O',
         vec![
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::ShowMenu,
-                    on: cx.show_menu,
-                },
-                "Menu bar",
-                'm',
-                "",
-            ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::ShowHeader,
-                    on: cx.show_header,
-                },
-                "Header",
-                'h',
-                "",
-            ),
-            MenuItem::new(
-                MenuItemKind::Toggle {
-                    id: MenuAction::ShowFooter,
-                    on: cx.show_footer,
-                },
-                "Footer",
-                'f',
-                "",
-            ),
+            MenuItem::toggle(MenuAction::ShowMenu, cx.show_menu, "Menu bar", 'm', ""),
+            MenuItem::toggle(MenuAction::ShowHeader, cx.show_header, "Header", 'h', ""),
+            MenuItem::toggle(MenuAction::ShowFooter, cx.show_footer, "Footer", 'f', ""),
             MenuItem::separator(),
             MenuItem::action(
                 MenuAction::Settings,

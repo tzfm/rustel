@@ -297,93 +297,54 @@ fn resolve_insert_mod_target(
     sub_control: Option<&str>,
     samples: &dyn SampleLookup,
 ) -> Option<(rustel_audio::ModTarget, f64, f64)> {
-    // Explicit instrument target: `.vsti("...").lfo({ sc: "cutoff" })` or
-    // `lfo({ c: "vsti", sc: "modwheel" })`.
-    if control == "vsti" {
-        let param_name = sub_control?;
-        let plugin = object.get("vsti")?.as_object()?;
+    let resolve_param = |plugin: &serde_json::Map<String, serde_json::Value>,
+                         is_instrument: bool,
+                         stage: u8,
+                         param_name: &str,
+                         depth_scale: f64| {
         let plugin_name = plugin.get("name")?.as_str()?;
-        let (param_id, default_val) = samples.insert_param(plugin_name, true, param_name)?;
+        let (param_id, default_val) =
+            samples.insert_param(plugin_name, is_instrument, param_name)?;
         let base = insert_param_base(
             object,
             plugin,
             plugin_name,
-            true,
+            is_instrument,
             param_id,
             default_val,
             samples,
         );
-        return Some((
-            rustel_audio::ModTarget::InsertParam {
-                stage: rustel_audio::EFFECT_CHAIN as u8,
-                param_id,
-            },
+        Some((
+            rustel_audio::ModTarget::InsertParam { stage, param_id },
             base,
-            1.0,
-        ));
+            depth_scale,
+        ))
+    };
+    let instrument_stage = rustel_audio::EFFECT_CHAIN as u8;
+
+    // Explicit instrument target: `.vsti("...").lfo({ sc: "cutoff" })` or
+    // `lfo({ c: "vsti", sc: "modwheel" })`.
+    if control == "vsti" {
+        let plugin = object.get("vsti")?.as_object()?;
+        return resolve_param(plugin, true, instrument_stage, sub_control?, 1.0);
     }
     // Effect stage target: `.vst("...").lfo({ sc: "mix" })` or
     // `lfo({ c: "vst0", sc: "mix" })`.
     if control == "vst" || matches!(control, "vst0" | "vst1" | "vst2" | "vst3") {
         let param_name = sub_control?;
         let chain = object.get("vst")?.as_array()?;
-        let limit = chain.len().min(rustel_audio::EFFECT_CHAIN);
         if control == "vst" {
             // Search from the last effect backward so `.vst(a).vst(b).lfo({ sc })`
             // targets the effect immediately preceding the modulator.
-            for place in (0..limit).rev() {
-                let Some(plugin) = chain[place].as_object() else {
-                    continue;
-                };
-                let Some(plugin_name) = plugin.get("name").and_then(serde_json::Value::as_str)
-                else {
-                    continue;
-                };
-                if let Some((param_id, default_val)) =
-                    samples.insert_param(plugin_name, false, param_name)
-                {
-                    let base = insert_param_base(
-                        object,
-                        plugin,
-                        plugin_name,
-                        false,
-                        param_id,
-                        default_val,
-                        samples,
-                    );
-                    return Some((
-                        rustel_audio::ModTarget::InsertParam {
-                            stage: place as u8,
-                            param_id,
-                        },
-                        base,
-                        1.0,
-                    ));
-                }
-            }
-            return None;
+            let limit = chain.len().min(rustel_audio::EFFECT_CHAIN);
+            return (0..limit).rev().find_map(|place| {
+                let plugin = chain[place].as_object()?;
+                resolve_param(plugin, false, place as u8, param_name, 1.0)
+            });
         }
         let place = (control.as_bytes()[3] - b'0') as usize;
         let plugin = chain.get(place)?.as_object()?;
-        let plugin_name = plugin.get("name")?.as_str()?;
-        let (param_id, default_val) = samples.insert_param(plugin_name, false, param_name)?;
-        let base = insert_param_base(
-            object,
-            plugin,
-            plugin_name,
-            false,
-            param_id,
-            default_val,
-            samples,
-        );
-        return Some((
-            rustel_audio::ModTarget::InsertParam {
-                stage: place as u8,
-                param_id,
-            },
-            base,
-            1.0,
-        ));
+        return resolve_param(plugin, false, place as u8, param_name, 1.0);
     }
     // Shorthand MIDI controls on a `vsti` note: `.midibend(0).lfo()`,
     // `.miditouch(0).lfo()`, `.ccn(1).ccv(0.5).lfo()`, or
@@ -392,28 +353,10 @@ fn resolve_insert_mod_target(
         return None;
     }
     let plugin = object.get("vsti")?.as_object()?;
-    let plugin_name = plugin.get("name")?.as_str()?;
     if control == "midibend" {
-        let (param_id, default_val) = samples.insert_param(plugin_name, true, "pitchbend")?;
-        let base = insert_param_base(
-            object,
-            plugin,
-            plugin_name,
-            true,
-            param_id,
-            default_val,
-            samples,
-        );
-        // Strudel `midibend` spans [-1, 1] (width 2); VST3 pitch bend spans
-        // [0, 1] (width 1), so depth in midibend units scales by 0.5.
-        return Some((
-            rustel_audio::ModTarget::InsertParam {
-                stage: rustel_audio::EFFECT_CHAIN as u8,
-                param_id,
-            },
-            base,
-            0.5,
-        ));
+        // `midibend` spans [-1, 1] (width 2) while VST3 pitch bend spans
+        // [0, 1] (width 1), so depth scales by 0.5.
+        return resolve_param(plugin, true, instrument_stage, "pitchbend", 0.5);
     }
     if control == "ccv" {
         let ccn = object
@@ -421,44 +364,10 @@ fn resolve_insert_mod_target(
             .and_then(serde_json::Value::as_f64)
             .filter(|v| v.is_finite() && v.fract() == 0.0 && (0.0..=127.0).contains(v))?;
         let cc_name = format!("cc{}", ccn as u8);
-        let (param_id, default_val) = samples.insert_param(plugin_name, true, &cc_name)?;
-        let base = insert_param_base(
-            object,
-            plugin,
-            plugin_name,
-            true,
-            param_id,
-            default_val,
-            samples,
-        );
-        return Some((
-            rustel_audio::ModTarget::InsertParam {
-                stage: rustel_audio::EFFECT_CHAIN as u8,
-                param_id,
-            },
-            base,
-            1.0,
-        ));
+        return resolve_param(plugin, true, instrument_stage, &cc_name, 1.0);
     }
     if is_vsti_midi_shorthand(control) {
-        let (param_id, default_val) = samples.insert_param(plugin_name, true, control)?;
-        let base = insert_param_base(
-            object,
-            plugin,
-            plugin_name,
-            true,
-            param_id,
-            default_val,
-            samples,
-        );
-        return Some((
-            rustel_audio::ModTarget::InsertParam {
-                stage: rustel_audio::EFFECT_CHAIN as u8,
-                param_id,
-            },
-            base,
-            1.0,
-        ));
+        return resolve_param(plugin, true, instrument_stage, control, 1.0);
     }
     None
 }

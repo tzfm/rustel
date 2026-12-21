@@ -487,7 +487,7 @@ impl App {
             return Ok(true);
         }
         // Any other press lets go of an armed slider.
-        self.armed_slider = None;
+        self.disarm_slider();
         self.own_text_selection(TextSurface::Score);
         self.pointer = Some(Pointer::Editor);
         Ok(false)

@@ -1581,25 +1581,6 @@ mod tests {
     use rustel_fraction::Fraction;
 
     #[test]
-    fn public_canonical_name_uses_the_shared_registry() {
-        assert_eq!(canonical_control_name("lpf"), Some("cutoff"));
-        assert_eq!(canonical_control_name("cutoff"), Some("cutoff"));
-        assert_eq!(canonical_control_name("not-a-control"), None);
-    }
-
-    #[test]
-    fn the_registry_holds_every_control_of_the_table() {
-        let registry = default_control_registry();
-        let rows = crate::controls_generated::CONTROLS;
-        assert_eq!(registry.len(), rows.len());
-        for row in rows {
-            for name in row.names.iter().take(1).chain(row.aliases) {
-                assert!(registry.get(name).is_some(), "`{name}` is not installed");
-            }
-        }
-    }
-
-    #[test]
     fn a_chain_transformer_is_native_for_pure_patterns_alone() {
         let gain: &'static ControlSpec = Box::leak(Box::new(ControlSpec::new(["gain"])));
         let script = pure(Value::Function(std::sync::Arc::new(

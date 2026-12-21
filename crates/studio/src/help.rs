@@ -220,13 +220,13 @@ impl HelpContext {
             ],
             Self::Slider => [
                 (
-                    "←/→ · ↑/↓ (h/l · k/j in Vim)",
-                    "step the armed slider, faster when held / arm the one before or after",
+                    "←/→ · ↑/↓ (h/l · k/j)",
+                    "step armed slider (held accelerates) / previous or next",
                 ),
                 ("Enter / Esc", "expand for exact entry / let go"),
                 (
-                    "drag · Shift/Alt drag · wheel",
-                    "set under the pointer / fine, a tenth as far / nudge - a controller reaches a slider through the mixer's desk and a mapping slot, not through this",
+                    "drag · ⇧/Alt · wheel",
+                    "set / fine (tenth) / nudge · map controllers in mixer",
                 ),
             ],
             Self::Viz => [

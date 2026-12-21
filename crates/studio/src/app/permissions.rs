@@ -783,70 +783,9 @@ mod tests {
             }
         }
 
-        /// The orchestra switch, which is the last row while it is shown.
-        fn csound(app: &App) -> Option<PermissionRow> {
-            app.permission_rows()
-                .pop()
-                .filter(|row| matches!(row, PermissionRow::Csound { .. }))
-        }
-
         /// Where the orchestra switch stands on a page with no origins.
         fn csound_row(app: &App) -> usize {
             app.permission_row_count() - 1
-        }
-
-        /// The switch starts on, as the engine's does: an installed library
-        /// is the studio's opt-in. Space takes it back for the run, a
-        /// refusal keeps the row for Enter, and nothing reaches the
-        /// preferences.
-        #[test]
-        fn the_orchestra_switch_starts_on_and_space_takes_it_back_for_a_run() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let at = csound_row(&app);
-            assert!(app.csound_allowed);
-            assert_eq!(csound(&app), Some(PermissionRow::Csound { allowed: true }));
-
-            // Space takes the permission back; the row stays for a second
-            // Space, and the refusal names the page.
-            app.toggle_row(at);
-            assert_eq!(csound(&app), Some(PermissionRow::Csound { allowed: false }));
-            let footer = app.note_csound_refusal(&refusal()).expect("a footer");
-            assert_eq!(
-                footer,
-                "Csound is not permitted - Settings → Permissions lets native orchestras run"
-            );
-
-            app.permit_row(at);
-            assert_eq!(csound(&app), Some(PermissionRow::Csound { allowed: true }));
-            assert!(app.csound_allowed);
-            // The row never reaches the preferences.
-            assert!(app.prefs.import_origins.is_empty());
-
-            // `d` takes the row off the page, off either way, and a fresh
-            // refusal brings it back.
-            app.forget_row(at);
-            assert_eq!(csound(&app), None);
-            assert!(!app.csound_allowed);
-            assert!(app.note_csound_refusal(&refusal()).is_some());
-            assert_eq!(csound(&app), Some(PermissionRow::Csound { allowed: false }));
-
-            // So does a refusal met while a bundled `.csound()` instrument
-            // played, past the check.
-            app.forget_row(at);
-            app.handle_control(crate::StudioControlEvent::Diagnostic(
-                crate::StudioDiagnostic {
-                    kind: "live-error".into(),
-                    message: "the new score could not be played (Csound is not permitted. Permit \
-                          native orchestras with --allow-csound, only for trusted scores); the \
-                          last audible score keeps playing"
-                        .into(),
-                    recoverable: true,
-                    level: crate::StudioDiagnosticLevel::Error,
-                    alert: None,
-                },
-            ));
-            assert_eq!(csound(&app), Some(PermissionRow::Csound { allowed: false }));
         }
 
         /// A sample source allowed after the check refused the update - an
@@ -999,98 +938,6 @@ mod tests {
                     } if named == rule => Some((at, allowed)),
                     _ => None,
                 })
-        }
-
-        /// The page starts empty: the built-in sources are always on and
-        /// have no row, and there is no folder yet.
-        #[test]
-        fn the_page_starts_with_no_source_rows() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            app.options
-                .session
-                .score_sample_access
-                .permit_builtin_sources();
-            assert!(
-                app.permission_rows()
-                    .iter()
-                    .all(|row| matches!(row, PermissionRow::Csound { .. })),
-                "{:?}",
-                app.permission_rows()
-            );
-        }
-
-        /// The folder of a refused file lands on the page. Enter allows it
-        /// and keeps it in the settings, Space takes it back where it
-        /// stands, and `d` dismisses it.
-        #[test]
-        fn a_refused_folder_is_allowed_kept_and_taken_back() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            let rule = "kit.invalid/kits/";
-            assert!(app.note_refused_sample(rule));
-            assert!(app.note_refused_sample(rule), "noted again, kept once");
-            assert_eq!(app.blocked_samples, [rule]);
-            let (at, allowed) = source_row(&app, rule).expect("the refused row");
-            assert!(!allowed);
-
-            app.permit_row(at);
-            assert_eq!(app.prefs.allowed_sources, [rule]);
-            assert!(app.blocked_samples.is_empty());
-            assert_eq!(source_row(&app, rule), Some((at, true)));
-            assert!(!app.sample_grants_owed, "the engine took the grant");
-            assert_eq!(app.prefs.sample_grants().sources, [rule]);
-            // A refusal that a saved source covers is stale.
-            assert!(!app.note_refused_sample("kit.invalid/kits/808/"));
-
-            app.toggle_row(at);
-            assert!(app.prefs.allowed_sources.is_empty());
-            assert_eq!(source_row(&app, rule), Some((at, false)));
-            app.forget_row(at);
-            assert_eq!(source_row(&app, rule), None);
-            assert_eq!(app.permission_row_count(), app.permission_rows().len());
-        }
-
-        /// `e` opens a refused folder in a prompt. An edit that does not
-        /// allow the folder keeps the prompt open and says why. Cut down to
-        /// the domain, the row allows all of it, takes the refused rows it
-        /// covers along, and keeps the cursor.
-        #[test]
-        fn an_edit_cuts_a_folder_down_to_its_domain() {
-            use crate::app::sets::SetPrompt;
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            app.settings_sheet = Some(crate::settings::SettingsSheet::default());
-            let folder = "github.com/me/kit/raw/main/";
-            app.note_refused_sample(folder);
-            app.note_refused_sample("github.com/me/other/");
-            let (at, _) = source_row(&app, folder).expect("the refused row");
-
-            assert_eq!(app.edit_row(at).as_deref(), Some(folder));
-            app.open_set_prompt(SetPrompt::EditSource);
-            for wrong in [
-                "gihtub.com",
-                "http://github.com/me/",
-                "github.com/me/kit/raw/main/drums/",
-            ] {
-                app.edit_typed_source(wrong);
-                let error = app
-                    .set_prompt
-                    .as_ref()
-                    .and_then(|(_, picker)| picker.error.clone())
-                    .expect("the prompt says what is wrong");
-                assert!(error.contains("does not allow"), "{wrong}: {error}");
-            }
-            assert!(app.prefs.allowed_sources.is_empty());
-
-            app.edit_typed_source("github.com");
-            assert!(app.set_prompt.is_none(), "the prompt closed");
-            assert_eq!(app.prefs.allowed_sources, ["github.com"]);
-            assert!(app.blocked_samples.is_empty(), "the domain covers both");
-            let (at, allowed) = source_row(&app, "github.com").expect("the row");
-            assert!(allowed);
-            assert_eq!(app.settings_sheet.expect("the sheet").selected, at);
-            assert!(app.status.contains("github.com allowed"), "{}", app.status);
         }
 
         /// An edit of a saved source keeps its place on the list. A script

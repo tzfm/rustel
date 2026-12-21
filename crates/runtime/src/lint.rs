@@ -317,10 +317,11 @@ fn lint_with_scan(
     // letter while the string grows. The scanner below knows the string:
     // the mark runs from the opening quote to where the string stops, and
     // follows the typing.
-    let mut open_strings = string_literals(source)
-        .into_iter()
+    let literals = string_literals(source);
+    let mut open_strings = literals
+        .iter()
         .filter(|literal| literal.open)
-        .map(|literal| literal.content);
+        .map(|literal| literal.content.clone());
     for diagnostic in &output.diagnostics {
         let mut from = clamp_boundary(source, diagnostic.offset.unwrap_or(0));
         let mut to = next_boundary(source, from);
@@ -403,12 +404,13 @@ fn lint_with_scan(
         .cloned()
         .collect::<Vec<_>>();
     let code = code_only(source);
+    let parens = scan::ParenIndex::new(&code);
     // Collect SynthDef names declared in inline `supercollider\`...\`` or `supercollider("...")`
     // blocks so `.s("acid")` is recognized as a score-defined sound without false unknown-sound errors.
     #[cfg(feature = "supercollider")]
     let sc_arguments = inline_sc_arguments(&code);
     #[cfg(feature = "supercollider")]
-    for literal in string_literals(source) {
+    for literal in &literals {
         if literal.open {
             continue;
         }
@@ -421,7 +423,7 @@ fn lint_with_scan(
         let is_inline_sc_call = matches!(
             callee_before(source, quote_pos),
             Some("supercollider" | "scd" | "loadSuperCollider")
-        ) || initializes_one_of(&code, &literal, &sc_arguments);
+        ) || initializes_one_of(&code, literal, &sc_arguments);
         if is_inline_sc_tag || is_inline_sc_call {
             if context.room {
                 if diagnostics.len() < MAX_DIAGNOSTICS {
@@ -539,7 +541,7 @@ fn lint_with_scan(
         let room = MAX_DIAGNOSTICS.saturating_sub(diagnostics.len());
         diagnostics.extend(failed_samples_imports(&imports, library).take(room));
     }
-    ignored_midi_options(source, &mut diagnostics);
+    ignored_midi_options(&code, &parens, &mut diagnostics);
     #[cfg(feature = "vst")]
     plugin_key_problems(source, &mut diagnostics);
     #[cfg(feature = "vst")]
@@ -565,9 +567,33 @@ fn lint_with_scan(
     // as `m('…', offset)`, offset being the opening quote - is parsed the
     // way the engine will parse it. The transpiler's own per-word locations
     // only exist for strings that parsed, so they cannot be the signal.
-    let mini_quotes = mini_string_offsets(&output.output);
-    let helpers = helper_arguments(&code, known_names());
-    for literal in string_literals(source) {
+    let mini_quotes: HashSet<usize> = mini_string_offsets(&output.output).into_iter().collect();
+    let mut mini_location_starts: Vec<usize> = output
+        .mini_locations
+        .iter()
+        .map(|&(from, _)| from)
+        .collect();
+    mini_location_starts.sort_unstable();
+    let mut helpers = helper_arguments(&code, known_names());
+    helpers.sort_unstable_by_key(|range| range.start);
+    let mut merged_helpers: Vec<std::ops::Range<usize>> = Vec::with_capacity(helpers.len());
+    for range in helpers {
+        if range.is_empty() {
+            continue;
+        }
+        if let Some(last) = merged_helpers.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged_helpers.push(range);
+        }
+    }
+    let in_helper = |pos: usize| {
+        let after = merged_helpers.partition_point(|range| range.start <= pos);
+        after > 0 && pos < merged_helpers[after - 1].end
+    };
+    for literal in &literals {
         if diagnostics.len() >= MAX_DIAGNOSTICS {
             break;
         }
@@ -610,13 +636,18 @@ fn lint_with_scan(
             }
             continue;
         }
-        let is_pattern = mini_quotes
-            .iter()
-            .any(|&quote| quote + 1 == literal.content.start)
-            || output
-                .mini_locations
-                .iter()
-                .any(|&(from, _)| from >= literal.content.start && from <= literal.content.end);
+        let is_pattern = literal
+            .content
+            .start
+            .checked_sub(1)
+            .is_some_and(|quote| mini_quotes.contains(&quote))
+            || {
+                let idx =
+                    mini_location_starts.partition_point(|&from| from < literal.content.start);
+                mini_location_starts
+                    .get(idx)
+                    .is_some_and(|&from| from <= literal.content.end)
+            };
         // A single-quoted argument stays a plain JavaScript string rather
         // than `m(...)`, but `s('bd')` still names a sound and
         // `chord('am7')` a chord, so their names are judged too.
@@ -629,7 +660,7 @@ fn lint_with_scan(
         // A MIDI port is named in a plain single-quoted string, which is
         // never a pattern, so this check has to happen before the pattern
         // gate below or it would never run at all.
-        check_midi_port(source, &literal, context, &mut diagnostics);
+        check_midi_port(source, literal, context, &mut diagnostics);
         if !is_pattern && !raw_named_argument {
             continue;
         }
@@ -662,7 +693,7 @@ fn lint_with_scan(
         // sees them: `s("<a b>".pick({a: "bd(3,8)"}))` plays `bd`, so `a` is
         // a key and not a sound.
         let chained = callee_after(source, literal.content.end.saturating_add(1));
-        let Some(callee) = literal_role(source, &literal) else {
+        let Some(callee) = literal_role(source, literal) else {
             continue;
         };
         // The words as the engine builds them from the mini-notation: an
@@ -674,24 +705,23 @@ fn lint_with_scan(
         if matches!(callee, "s" | "sound") {
             input_channels::check_literal(
                 source,
-                &literal,
+                literal,
                 &words,
                 context,
                 &mut diagnostics,
                 &mut notes,
             );
         }
-        // The machines this string plays through: those of the bank that
-        // applies to the pattern it builds, never a sibling's in a `stack`
-        // and never one on another `$:`.
-        let (banks, banked_opaquely) = literal_banks(source, &code, &literal);
-        // A statement whose notes another instrument plays names that
-        // instrument's sounds, not this engine's: see `plays_elsewhere`. So
-        // may a pattern handed to a helper: see `helper_arguments`.
-        let elsewhere = plays_elsewhere(&code, &literal)
-            || helpers
-                .iter()
-                .any(|call| call.contains(&literal.content.start));
+        // The machines this string plays through and whether another instrument
+        // owns its sounds. Both inspect the same chain, so compute it once.
+        let (banks, banked_opaquely, elsewhere) = if matches!(callee, "s" | "sound") {
+            let links = literal_applied_links(&code, &parens, literal);
+            let (banks, banked_opaquely) = banks_from_links(source, &code, &links);
+            let elsewhere = links_play_elsewhere(&code, &links) || in_helper(literal.content.start);
+            (banks, banked_opaquely, elsewhere)
+        } else {
+            (Vec::new(), false, false)
+        };
         let judge = |word: &str| -> Option<(Level, String)> {
             let head = word.split(':').next().unwrap_or(word);
             let numeric = head.parse::<f64>().is_ok();
@@ -1094,7 +1124,7 @@ fn lint_with_scan(
                 || known.contains(name.as_str())
                 || registered.contains(name.as_str())
                 || JAVASCRIPT_GLOBALS.contains(&name.as_str())
-                || unknown.contains(&(span.start, span.end))
+                || unknown.binary_search(&(span.start, span.end)).is_ok()
                 || in_graph(span.start)
                 || diagnostics
                     .iter()
@@ -1163,7 +1193,7 @@ fn lint_with_scan(
         }
         // `note("c").sine` reads `undefined`: a sound or a global value is not
         // a pattern method, and the pattern queries as silence.
-        for name in values_read_off_patterns(&code, &unresolved_reads, &registered) {
+        for name in values_read_off_patterns(&code, &parens, &unresolved_reads, &registered) {
             if in_graph(name.start) || dynamic_method_at(name.start) {
                 continue;
             }
@@ -1355,10 +1385,15 @@ fn engine_names() -> &'static EngineNames {
 /// Preserve registered methods and properties on other objects.
 fn values_read_off_patterns(
     code: &str,
+    parens: &scan::ParenIndex,
     unresolved_reads: &[(String, std::ops::Range<usize>)],
     registered: &HashSet<String>,
 ) -> Vec<std::ops::Range<usize>> {
     let names = engine_names();
+    let unresolved: HashSet<(&str, usize, usize)> = unresolved_reads
+        .iter()
+        .map(|(read, span)| (read.as_str(), span.start, span.end))
+        .collect();
     let mut found = Vec::new();
     for (dot, _) in code.match_indices('.') {
         let Some(name) = scan::identifier_at(code, scan::space_after(code, dot + 1)) else {
@@ -1375,7 +1410,7 @@ fn values_read_off_patterns(
         {
             continue;
         }
-        let Some(mut link) = scan::link_before(code, name.start) else {
+        let Some(mut link) = scan::link_before_indexed(code, parens, name.start) else {
             continue;
         };
         loop {
@@ -1385,15 +1420,13 @@ fn values_read_off_patterns(
             }
             if scan::dot_before(code, link.name.start).is_none() {
                 if !names.method_only.contains(receiver)
-                    && unresolved_reads
-                        .iter()
-                        .any(|(read, span)| read == receiver && *span == link.name)
+                    && unresolved.contains(&(receiver, link.name.start, link.name.end))
                 {
                     found.push(name);
                 }
                 break;
             }
-            let Some(previous) = scan::link_before(code, link.name.start) else {
+            let Some(previous) = scan::link_before_indexed(code, parens, link.name.start) else {
                 break;
             };
             link = previous;
@@ -1983,9 +2016,9 @@ use catalog::{
     replaced_engine_names, unknown_calls,
 };
 use extract::{
-    character_at, clamp_boundary, helper_arguments, ignored_midi_options, is_plain_atom,
-    literal_bank_aliases, literal_banks, literal_role, mini_string_offsets, next_boundary,
-    plays_elsewhere, plays_instead, push_word_diagnostics, template_tag_before,
+    banks_from_links, character_at, clamp_boundary, helper_arguments, ignored_midi_options,
+    is_plain_atom, links_play_elsewhere, literal_applied_links, literal_bank_aliases, literal_role,
+    mini_string_offsets, next_boundary, plays_instead, push_word_diagnostics, template_tag_before,
 };
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};

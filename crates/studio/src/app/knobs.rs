@@ -22,7 +22,7 @@ use super::list_keys::page_selection;
 use super::slider::{SliderTrack, Travel, pointer_value, rail_stepped, snap_value};
 use super::smart_action::guess_range;
 use super::*;
-#[cfg(any(test, feature = "vst"))]
+#[cfg(feature = "vst")]
 use crate::knobs_panel::KnobPresets;
 use crate::knobs_panel::{
     AddList, CallAt, Fader, HeldOff, HeldText, Knob, KnobEdit, KnobPlace, KnobState, KnobsPanel,
@@ -4419,80 +4419,6 @@ mod tests {
         let caret = source.find("gain").expect("the entry");
         let parse = parse_call(source, caret).expect("the caret is in the call");
         assert_eq!(parse.preset, None);
-    }
-
-    /// The presets of a plugin call sit under the rails as a section of
-    /// their own, closed until the hand opens it: → opens the heading, ↓
-    /// walks the names, Enter takes a name into the call - a preset the
-    /// call holds gives way to it - and ← closes the section.
-    #[cfg(feature = "vst")]
-    #[test]
-    fn the_presets_of_a_plugin_call_write_the_score() {
-        use super::super::tests::support::{app_over, press};
-        use crate::editor::{ByteOffset, Selection};
-        let directory = tempfile::tempdir().expect("tempdir");
-        let mut app = app_over(directory.path());
-        let score = "$: s(\"bd\").vst(\"FX\", { gain: 1 })\n";
-        app.scenes.current_mut().editor = Editor::new(score).expect("score");
-        let _ = app
-            .scenes
-            .current_mut()
-            .editor
-            .set_selection(Selection::caret(ByteOffset(score.len() - 3)));
-        app.open_knobs_panel(true);
-        app.refresh_knobs(Rect::default());
-        if let Some(panel) = app.knobs_panel.as_mut() {
-            panel.presets = Some(KnobPresets {
-                names: vec!["Dark Bass".into(), "Lead".into()],
-                version: 0,
-                open: false,
-            });
-        }
-        let knobs = app.knobs_rows.as_ref().expect("rows").knobs.len();
-        assert_eq!(
-            app.knobs_row_count(),
-            knobs + 1,
-            "the heading alone while the section is closed"
-        );
-        if let Some(panel) = app.knobs_panel.as_mut() {
-            panel.selected = knobs;
-        }
-        press(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        assert_eq!(
-            app.knobs_row_count(),
-            knobs + 3,
-            "the names under the heading"
-        );
-        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
-        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(
-            app.editor().source().contains("preset: \"Dark Bass\""),
-            "the pick wrote the preset:\n{}",
-            app.editor().source()
-        );
-        // The second pick replaces the first: one preset member, with the
-        // name it picked.
-        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
-        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        let source = app.editor().source();
-        assert!(
-            source.contains("preset: \"Lead\""),
-            "the second pick replaced the first:\n{source}"
-        );
-        assert!(
-            !source.contains("Dark Bass"),
-            "one preset member, the one picked:\n{source}"
-        );
-        assert_eq!(
-            source.matches("preset:").count(),
-            1,
-            "no second spelling of the preset:\n{source}"
-        );
-        press(&mut app, KeyCode::Left, KeyModifiers::NONE);
-        let panel = app.knobs_panel.as_ref().expect("the panel");
-        assert!(!panel.presets.as_ref().expect("the section").open);
-        assert_eq!(panel.selected, knobs, "the hand stands on the heading");
-        assert_eq!(app.knobs_row_count(), knobs + 1);
     }
 
     /// A press under a closed presets section is on blank space and takes

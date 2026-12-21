@@ -4008,7 +4008,15 @@ mod tests {
             assert_eq!(plain[1900..2048], [0.0; 148], "silence before the note");
             for (frame, (plain, quiet)) in plain.iter().zip(&quiet).enumerate().skip(2048) {
                 assert!((quiet - plain * 0.25).abs() < 1e-6, "frame {}", frame / 2);
-                assert_eq!(halved[frame], plain * 0.5, "frame {}", frame / 2);
+                let expected = plain * 0.5;
+                assert!(
+                    halved[frame] == expected
+                        || (halved[frame] == 0.0 && expected.abs() < f32::MIN_POSITIVE),
+                    "frame {}: left {} != right {}",
+                    frame / 2,
+                    halved[frame],
+                    expected,
+                );
             }
             // The tail of the first note still sounds: the level moves, and
             // the new stage fades in.

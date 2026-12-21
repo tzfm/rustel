@@ -859,10 +859,16 @@ impl Editor {
                 self.vim_record_insert_step(vim::repeat::InsertStep::Paste(text));
             }
             Command::Undo => {
-                self.undo()?;
+                if self.undo()? && self.vim_is_normal() && !self.primary_selection().is_empty() {
+                    self.vim_place_caret(self.primary_selection().ordered().start)?;
+                    self.vim_normalize_caret()?;
+                }
             }
             Command::Redo => {
-                self.redo()?;
+                if self.redo()? && self.vim_is_normal() && !self.primary_selection().is_empty() {
+                    self.vim_place_caret(self.primary_selection().ordered().start)?;
+                    self.vim_normalize_caret()?;
+                }
             }
             Command::Evaluate => {
                 self.history.close_group();

@@ -52,7 +52,7 @@ impl App {
         }
         // A slider armed in one pane must not catch arrows meant for
         // another.
-        self.armed_slider = None;
+        self.disarm_slider();
         // Which pane has the caret is part of how the set was left, so a
         // hop owes the set file a write - debounced, because a hand going
         // back and forth between two panes is one thought, not six.
@@ -86,7 +86,7 @@ impl App {
             if pane != self.focused {
                 self.focus_pane(pane);
             }
-            self.armed_slider = None;
+            self.disarm_slider();
             self.pointer = Some(Pointer::Panel);
             self.dirty_frame = true;
             return true;

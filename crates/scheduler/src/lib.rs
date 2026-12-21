@@ -794,6 +794,11 @@ pub struct Scheduler {
     /// retained, so ordinary fills avoid rebuilding the hash table without an
     /// exceptional dense score permanently setting the scheduler footprint.
     pass_ordinals: std::collections::HashMap<EmittedKey, u32>,
+    /// Reusable scratch buffer for per-fill query haps, avoiding a heap
+    /// allocation on every scheduler tick.
+    hap_scratch: Vec<Hap>,
+    /// Reusable scratch buffer for rendering hap values into emitted keys.
+    show_scratch: String,
     /// How long a stale schedule may be reused before the transport degrades.
     stale_limit: f64,
     /// When the schedule was last known to be fresh: a tick that queried, a
@@ -981,6 +986,8 @@ impl Scheduler {
             retimed: false,
             overlap: None,
             pass_ordinals: std::collections::HashMap::new(),
+            hap_scratch: Vec::new(),
+            show_scratch: String::new(),
             stale_limit: 1.0,
             last_fill_time: 0.0,
             trace_enabled: false,
@@ -2282,12 +2289,14 @@ impl Scheduler {
         let profiling = profile.is_some();
         let query_started = profiling.then(std::time::Instant::now);
         let mut callback = rustel_core::CallbackQueryMetrics::default();
+        let mut haps = std::mem::take(&mut self.hap_scratch);
+        haps.clear();
         let query = if profiling {
             rustel_core::with_callback_query_metrics(&mut callback, || {
-                pattern.query_arc_outcome_with_budget(&state, self.query_hap_budget)
+                pattern.query_arc_outcome_into_with_budget(&state, self.query_hap_budget, &mut haps)
             })
         } else {
-            pattern.query_arc_outcome_with_budget(&state, self.query_hap_budget)
+            pattern.query_arc_outcome_into_with_budget(&state, self.query_hap_budget, &mut haps)
         };
         if let Some(profile) = profile.as_deref_mut() {
             profile.query_nanos =
@@ -2296,15 +2305,16 @@ impl Scheduler {
             profile.callback_kind_sample = callback.kind_sample();
             profile.callback_nanos = callback.busy_nanos();
         }
-        let mut haps: Vec<Hap> = match query {
-            Ok(rustel_core::QueryArcOutcome::Haps(haps)) => haps,
+        match query {
+            Ok(None) => {}
             // The `queryArc` catch: this window is silent, and the throw is
             // kept so somebody can say why.
-            Ok(rustel_core::QueryArcOutcome::Thrown(message)) => {
+            Ok(Some(message)) => {
                 self.thrown = Some(message);
-                Vec::new()
+                haps.clear();
             }
             Err(limit) => {
+                self.restore_hap_scratch(haps);
                 if self.moves_past_fixed_refusals && limit.is_fixed() {
                     let next_cycle = begin.next_sam();
                     let to_next = next_cycle.sub(begin).to_f64();
@@ -2325,7 +2335,7 @@ impl Scheduler {
                 }
                 return TickStatus::Refused;
             }
-        };
+        }
         // A contained per-hap callback failure (a throwing filter predicate)
         // did not abort the query; remember it so the caller can report it
         // once. First failure per tick wins.
@@ -2398,182 +2408,186 @@ impl Scheduler {
         // Assign stable ordinals to identical haps so stacked voices remain
         // distinct while a repeated query remains deduplicated.
         self.pass_ordinals.clear();
-        let mut show_scratch = String::new();
+        let mut show_scratch = std::mem::take(&mut self.show_scratch);
         let mut position = 0usize;
-        let mut pending = haps.into_iter();
-        while let Some(hap) = pending.next() {
-            let at = position;
-            position += 1;
-            // Checked INSIDE the fill loop, not after it: the point is to stop
-            // allocating, so a caller-side check on the finished vector is too
-            // late by construction.
-            if self.queue_at_cap() {
-                queue_full = true;
-                unprocessed_begin = std::iter::once(&hap)
-                    .chain(pending.as_slice())
-                    .filter(|hap| hap.has_onset() || has_superdirt_bus_controls(&hap.value))
-                    .map(|hap| hap.part().begin)
-                    .min();
-                break;
-            }
-            let is_part_update = !hap.has_onset();
-            if is_part_update && !has_superdirt_bus_controls(&hap.value) {
-                continue;
-            }
-            let (event_begin, event_end) = if is_part_update {
-                let part = hap.part();
-                (part.begin, part.end)
-            } else {
-                let Some(whole) = hap.whole() else { continue };
-                (whole.begin, whole.end)
-            };
-            let target_time = self.tempo.time_at_cycle(event_begin);
-            // After a slower tempo, an onset past the horizon waits for a
-            // later fill. The cursor stops at it.
-            if tempo_changed && target_time > now + self.horizon {
-                unprocessed_begin = Some(event_begin);
-                break;
-            }
-            if !is_part_update
-                && has_tempo
-                && let Some(cps) = hap_tempo(&hap.value)
-            {
-                tempo_changed |= self.tempo.change_at(event_begin, cps);
-            }
-            show_scratch.clear();
-            hap.value.write_show_into(&mut show_scratch);
-            let value_show: Arc<str> = Arc::from(show_scratch.as_str());
-            let mut key = EmittedKey {
-                generation,
-                begin: event_begin,
-                end: event_end,
-                value: Arc::clone(&value_show),
-                occurrence: 0,
-            };
-            let occurrence = self.pass_ordinals.entry(key.clone()).or_insert(0);
-            key.occurrence = *occurrence;
-            *occurrence += 1;
-            if !is_part_update && let Some((copy_begin, copy)) = stand_ins.remove(&at) {
-                // The device plays an outgoing copy in this hap's place until
-                // the takeover. The copy is spent and the hap counts as
-                // emitted, so a re-query of this begin decides the same
-                // again.
-                if let Some(window) = &mut self.overlap {
-                    window.spend(copy_begin, |held| *held == copy);
+        {
+            let mut pending = haps.drain(..);
+            while let Some(hap) = pending.next() {
+                let at = position;
+                position += 1;
+                // Checked INSIDE the fill loop, not after it: the point is to stop
+                // allocating, so a caller-side check on the finished vector is too
+                // late by construction.
+                if self.queue_at_cap() {
+                    queue_full = true;
+                    unprocessed_begin = std::iter::once(&hap)
+                        .chain(pending.as_slice())
+                        .filter(|hap| hap.has_onset() || has_superdirt_bus_controls(&hap.value))
+                        .map(|hap| hap.part().begin)
+                        .min();
+                    break;
                 }
-                // The hap takes the mark of the copy, at the time of the
-                // copy: one mark for one copy on the device.
-                let copy_time = self.emitted.remove(&EmittedKey {
-                    generation,
-                    begin: copy_begin,
-                    end: copy.end,
-                    value: copy.value,
-                    occurrence: copy.occurrence,
-                });
-                self.emitted.insert(key, copy_time.unwrap_or(target_time));
-                continue;
-            }
-            match self.emitted.entry(key) {
-                std::collections::hash_map::Entry::Occupied(marked) => {
-                    // The copy with this key is this hap's. A later pass of
-                    // the window must not give it to another hap.
-                    if !is_part_update {
-                        let key = marked.key();
-                        if let Some(window) = &mut self.overlap {
-                            window.spend(key.begin, |held| {
-                                held.end == key.end
-                                    && held.occurrence == key.occurrence
-                                    && held.value == key.value
-                            });
-                        }
-                    }
+                let is_part_update = !hap.has_onset();
+                if is_part_update && !has_superdirt_bus_controls(&hap.value) {
                     continue;
                 }
-                std::collections::hash_map::Entry::Vacant(free) => {
-                    free.insert(target_time);
-                }
-            }
-            let duration = if is_part_update {
-                event_end.sub(event_begin)
-            } else {
-                hap.duration()
-            };
-            let onset_id = self.next_onset_id;
-            // Trace reads the complete hap, so capture it before transferring
-            // the already-owned value into the scheduler event. A full or
-            // disabled trace queue keeps the same short-circuit behavior.
-            let trace = if !is_part_update
-                && self.trace_enabled
-                && self.trace_events.len() < MAX_QUEUED_TRACE_EVENTS
-            {
-                ScheduleTraceEvent::from_hap_with_show(
-                    &hap,
-                    generation,
-                    onset_id,
-                    target_time,
-                    &value_show,
-                )
-            } else {
-                None
-            };
-            let ui_visuals = if is_part_update {
-                0
-            } else {
-                hap.ui_visuals_context()
-            };
-            let log_line = if is_part_update {
-                None
-            } else {
-                hap.log_line().map(std::sync::Arc::from)
-            };
-            let live_controls = if is_part_update {
-                [0; 4]
-            } else {
-                hap.live_controls()
-            };
-            let schedule_hooks = if is_part_update {
-                None
-            } else {
-                hap.schedule_hooks_arc()
-            };
-            let hook_hap = schedule_hooks
-                .is_some()
-                .then(|| HookHap(std::sync::Arc::new(hap.clone())));
-            self.queue.push(Event {
-                onset_id,
-                generation,
-                whole_begin: event_begin,
-                whole_end: event_end,
-                duration,
-                target_time,
-                cps: self.tempo.pattern_cps_at(event_begin),
-                live_controls,
-                value: hap.value,
-                value_show,
-                ui_visuals,
-                log_line,
-                schedule_hooks,
-                hook_hap,
-                is_part_update,
-            });
-            if let Some(profile) = profile.as_deref_mut() {
-                profile.accepted_events = profile.accepted_events.saturating_add(1);
-            }
-            self.next_onset_id += 1;
-            // Scheduler-queue acceptance is the trace boundary: analog haps
-            // and duplicate onsets never appear here. The live host correlates
-            // these IDs with its downstream audio-ring pushes before exposing
-            // them as device-submitted UI events.
-            if !is_part_update && self.trace_enabled {
-                if let Some(trace) = trace {
-                    self.trace_events.push(trace);
+                let (event_begin, event_end) = if is_part_update {
+                    let part = hap.part();
+                    (part.begin, part.end)
                 } else {
-                    self.trace_events_dropped = self.trace_events_dropped.saturating_add(1);
-                    self.trace_events_dropped_total =
-                        self.trace_events_dropped_total.saturating_add(1);
+                    let Some(whole) = hap.whole() else { continue };
+                    (whole.begin, whole.end)
+                };
+                let target_time = self.tempo.time_at_cycle(event_begin);
+                // After a slower tempo, an onset past the horizon waits for a
+                // later fill. The cursor stops at it.
+                if tempo_changed && target_time > now + self.horizon {
+                    unprocessed_begin = Some(event_begin);
+                    break;
+                }
+                if !is_part_update
+                    && has_tempo
+                    && let Some(cps) = hap_tempo(&hap.value)
+                {
+                    tempo_changed |= self.tempo.change_at(event_begin, cps);
+                }
+                show_scratch.clear();
+                hap.value.write_show_into(&mut show_scratch);
+                let value_show: Arc<str> = Arc::from(show_scratch.as_str());
+                let mut key = EmittedKey {
+                    generation,
+                    begin: event_begin,
+                    end: event_end,
+                    value: Arc::clone(&value_show),
+                    occurrence: 0,
+                };
+                let occurrence = self.pass_ordinals.entry(key.clone()).or_insert(0);
+                key.occurrence = *occurrence;
+                *occurrence += 1;
+                if !is_part_update && let Some((copy_begin, copy)) = stand_ins.remove(&at) {
+                    // The device plays an outgoing copy in this hap's place until
+                    // the takeover. The copy is spent and the hap counts as
+                    // emitted, so a re-query of this begin decides the same
+                    // again.
+                    if let Some(window) = &mut self.overlap {
+                        window.spend(copy_begin, |held| *held == copy);
+                    }
+                    // The hap takes the mark of the copy, at the time of the
+                    // copy: one mark for one copy on the device.
+                    let copy_time = self.emitted.remove(&EmittedKey {
+                        generation,
+                        begin: copy_begin,
+                        end: copy.end,
+                        value: copy.value,
+                        occurrence: copy.occurrence,
+                    });
+                    self.emitted.insert(key, copy_time.unwrap_or(target_time));
+                    continue;
+                }
+                match self.emitted.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(marked) => {
+                        // The copy with this key is this hap's. A later pass of
+                        // the window must not give it to another hap.
+                        if !is_part_update {
+                            let key = marked.key();
+                            if let Some(window) = &mut self.overlap {
+                                window.spend(key.begin, |held| {
+                                    held.end == key.end
+                                        && held.occurrence == key.occurrence
+                                        && held.value == key.value
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                    std::collections::hash_map::Entry::Vacant(free) => {
+                        free.insert(target_time);
+                    }
+                }
+                let duration = if is_part_update {
+                    event_end.sub(event_begin)
+                } else {
+                    hap.duration()
+                };
+                let onset_id = self.next_onset_id;
+                // Trace reads the complete hap, so capture it before transferring
+                // the already-owned value into the scheduler event. A full or
+                // disabled trace queue keeps the same short-circuit behavior.
+                let trace = if !is_part_update
+                    && self.trace_enabled
+                    && self.trace_events.len() < MAX_QUEUED_TRACE_EVENTS
+                {
+                    ScheduleTraceEvent::from_hap_with_show(
+                        &hap,
+                        generation,
+                        onset_id,
+                        target_time,
+                        &value_show,
+                    )
+                } else {
+                    None
+                };
+                let ui_visuals = if is_part_update {
+                    0
+                } else {
+                    hap.ui_visuals_context()
+                };
+                let log_line = if is_part_update {
+                    None
+                } else {
+                    hap.log_line().map(std::sync::Arc::from)
+                };
+                let live_controls = if is_part_update {
+                    [0; 4]
+                } else {
+                    hap.live_controls()
+                };
+                let schedule_hooks = if is_part_update {
+                    None
+                } else {
+                    hap.schedule_hooks_arc()
+                };
+                let hook_hap = schedule_hooks
+                    .is_some()
+                    .then(|| HookHap(std::sync::Arc::new(hap.clone())));
+                self.queue.push(Event {
+                    onset_id,
+                    generation,
+                    whole_begin: event_begin,
+                    whole_end: event_end,
+                    duration,
+                    target_time,
+                    cps: self.tempo.pattern_cps_at(event_begin),
+                    live_controls,
+                    value: hap.value,
+                    value_show,
+                    ui_visuals,
+                    log_line,
+                    schedule_hooks,
+                    hook_hap,
+                    is_part_update,
+                });
+                if let Some(profile) = profile.as_deref_mut() {
+                    profile.accepted_events = profile.accepted_events.saturating_add(1);
+                }
+                self.next_onset_id += 1;
+                // Scheduler-queue acceptance is the trace boundary: analog haps
+                // and duplicate onsets never appear here. The live host correlates
+                // these IDs with its downstream audio-ring pushes before exposing
+                // them as device-submitted UI events.
+                if !is_part_update && self.trace_enabled {
+                    if let Some(trace) = trace {
+                        self.trace_events.push(trace);
+                    } else {
+                        self.trace_events_dropped = self.trace_events_dropped.saturating_add(1);
+                        self.trace_events_dropped_total =
+                            self.trace_events_dropped_total.saturating_add(1);
+                    }
                 }
             }
         }
+        self.restore_hap_scratch(haps);
+        self.restore_show_scratch(show_scratch);
         self.clear_pass_ordinals();
         self.tempo_changed |= tempo_changed;
         // The cursor advances only past onsets this fill queued, so a
@@ -2620,6 +2634,20 @@ fn has_superdirt_bus_controls(value: &Value) -> bool {
 }
 
 impl Scheduler {
+    fn restore_hap_scratch(&mut self, mut haps: Vec<Hap>) {
+        haps.clear();
+        if haps.capacity() <= PASS_ORDINAL_RETAIN_LIMIT {
+            self.hap_scratch = haps;
+        }
+    }
+
+    fn restore_show_scratch(&mut self, mut show: String) {
+        show.clear();
+        if show.capacity() <= PASS_ORDINAL_RETAIN_LIMIT {
+            self.show_scratch = show;
+        }
+    }
+
     fn clear_pass_ordinals(&mut self) {
         self.pass_ordinals.clear();
         if self.pass_ordinals.capacity() > PASS_ORDINAL_RETAIN_LIMIT {

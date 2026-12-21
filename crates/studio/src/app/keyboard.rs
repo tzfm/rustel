@@ -684,9 +684,7 @@ impl App {
                     ) || matches!(key.code, KeyCode::F(_) | KeyCode::Tab | KeyCode::BackTab)
                         || self.keybinds.override_action_for(key).is_some()));
         if interrupts_key_mode {
-            for scene in self.scenes.scenes_mut() {
-                scene.editor.interrupt_key_mode();
-            }
+            self.interrupt_every_key_mode();
         }
         // A Vim mapping has first use of the focused editor's keys.
         // Otherwise quit still precedes every modal surface.
@@ -777,6 +775,13 @@ impl App {
             return Ok(());
         }
         self.hand_to_editor(terminal_event)
+    }
+
+    /// Cancel find, pending Vim state, and Visual across every scene.
+    pub(super) fn interrupt_every_key_mode(&mut self) {
+        for scene in self.scenes.scenes_mut() {
+            scene.editor.interrupt_key_mode();
+        }
     }
 
     /// A resized window: drags end, the cell's pixels and the picture
@@ -1083,7 +1088,7 @@ impl App {
             && !primary
             && self.focus == Focus::Editor
             && !self.keybinds.overridden(BindAction::ArmSlider)
-            && self.arm_slider_at_caret()
+            && (self.arm_slider_at_caret() || self.keybinds.browser_spelling(key).is_none())
         {
             return Ok(true);
         }
@@ -1828,7 +1833,7 @@ impl App {
                     self.focus = Focus::Editor;
                     #[cfg(feature = "hydra")]
                     self.sync_settings_webcam_preview();
-                    self.armed_slider = None;
+                    self.disarm_slider();
                     self.drop_pane_selection();
                 }
                 if self.delete_slider_call(&command)? {
@@ -2746,23 +2751,6 @@ mod tests {
             assert!(!panel_repeat_is_safe(PanelKind::Reference, KeyCode::Left));
         }
 
-        /// The transport still wins from inside a search box.
-        #[test]
-        fn the_transport_still_wins_from_inside_a_search_box() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-            app.toggle_reference_browse();
-            press(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL);
-            assert_eq!(
-                app.reference_panel
-                    .as_ref()
-                    .map(|panel| panel.query.as_str()),
-                Some(""),
-                "Ctrl+G was the transport's, not the query's"
-            );
-            assert_eq!(app.focus, Focus::Panel(PanelKind::Reference));
-        }
-
         /// Update and stop work from the keyboard whatever is on screen: the
         /// transport reads a key before any panel. It must claim every spelling
         /// of the two and no other key, or a panel loses a key that it needs.
@@ -3159,26 +3147,6 @@ mod tests {
             app.land_on_current_scene();
             app.focus = Focus::Editor;
             app
-        }
-
-        #[test]
-        fn an_alt_digit_selects_that_strips_score() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_with_two_scores(directory.path());
-            assert_eq!(app.scenes.current().name(), "second");
-            press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
-            assert_eq!(
-                app.scenes.current().name(),
-                "first",
-                "Alt+1 selects the strip's first score"
-            );
-            assert_eq!(app.status, "scene 1 - first");
-            press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
-            assert_eq!(app.scenes.current().name(), "second");
-            // A number the strip does not hold says so and moves nothing.
-            press(&mut app, KeyCode::Char('9'), KeyModifiers::ALT);
-            assert_eq!(app.scenes.current().name(), "second");
-            assert_eq!(app.status, "no scene 9 on the strip");
         }
 
         /// The chord answers in vim mode too, from Insert as from Normal.

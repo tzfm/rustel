@@ -502,13 +502,10 @@ pub(crate) fn query_order(a: &Hap, b: &Hap) -> std::cmp::Ordering {
                 end_d: bed,
             },
         ) => {
-            let b_ord = (i128::from(abn) * i128::from(bbd.get()))
-                .cmp(&(i128::from(bbn) * i128::from(abd.get())));
-            if b_ord != std::cmp::Ordering::Equal {
-                return b_ord;
-            }
-            return (i128::from(aen) * i128::from(bed.get()))
-                .cmp(&(i128::from(ben) * i128::from(aed.get())));
+            return match cmp_i64_u32(abn, abd, bbn, bbd) {
+                std::cmp::Ordering::Equal => cmp_i64_u32(aen, aed, ben, bed),
+                ord => ord,
+            };
         }
         (
             SpansView::CutSmall {
@@ -596,26 +593,6 @@ pub(crate) fn query_order(a: &Hap, b: &Hap) -> std::cmp::Ordering {
             }),
             SpansView::Analog { .. } | SpansView::Wide(_) => None,
         }
-    }
-    if let (
-        SpansView::Whole {
-            begin_n: abn,
-            end_n: aen,
-            begin_d: abd,
-            end_d: aed,
-        },
-        SpansView::Whole {
-            begin_n: bbn,
-            end_n: ben,
-            begin_d: bbd,
-            end_d: bed,
-        },
-    ) = (a.spans.view(), b.spans.view())
-    {
-        return match cmp_i64_u32(abn, abd, bbn, bbd) {
-            std::cmp::Ordering::Equal => cmp_i64_u32(aen, aed, ben, bed),
-            ord => ord,
-        };
     }
     if let (Some(fa), Some(fb)) = (fast_discrete(&a.spans), fast_discrete(&b.spans)) {
         match cmp_i64_u32(fa.pb_n, fa.pb_d, fb.pb_n, fb.pb_d) {

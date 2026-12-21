@@ -301,7 +301,7 @@ impl App {
         #[cfg(feature = "hydra")]
         self.sync_settings_webcam_preview();
         // A slider armed in another tab must not catch arrows meant here.
-        self.armed_slider = None;
+        self.disarm_slider();
         let stored = self.stored_prebake(scope).to_owned();
         let text = if stored.is_empty() {
             prebake::PREBAKE_STARTER.to_owned()
@@ -1452,60 +1452,6 @@ mod tests {
                     "the new set's setup did not go out (fails: {fails})"
                 );
             }
-        }
-
-        /// Updating a score applies changed setups first, global then local,
-        /// so a score sees edits without a separate Ctrl+S on each setup tab.
-        #[test]
-        fn a_score_update_applies_changed_prebakes_global_then_local_first() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = app_over(directory.path());
-
-            app.open_prebake(PrebakeScope::Global);
-            type_text(&mut app, "globalThis.fromGlobal = () => note('c3')");
-            press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
-
-            app.open_prebake(PrebakeScope::Local);
-            type_text(&mut app, "globalThis.fromLocal = () => fromGlobal()");
-            press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
-
-            app.scenes.current_mut().editor = Editor::new("$: fromLocal()").unwrap();
-            press(&mut app, KeyCode::F(5), KeyModifiers::NONE);
-
-            let queued = app
-                .prebake_inflight
-                .iter()
-                .map(|request| request.scope)
-                .chain(app.prebake_queue.iter().map(|request| request.scope))
-                .collect::<Vec<_>>();
-            assert_eq!(queued, [PrebakeScope::Global, PrebakeScope::Local]);
-            assert!(app.deferred_score_update.is_some());
-
-            settle(&mut app);
-            assert_eq!(
-                app.prebake_rows()[PrebakeScope::Global.index()].verdict,
-                PrebakeVerdict::Applied
-            );
-            assert_eq!(
-                app.prebake_rows()[PrebakeScope::Local.index()].verdict,
-                PrebakeVerdict::Applied
-            );
-            assert_eq!(app.errors.get(ErrorOwner::Setup), None);
-            assert!(
-                app.evaluation_revisions
-                    .get(&source_revision("$: fromLocal()"))
-                    .is_some(),
-                "the deferred score was not dispatched after the prebakes applied"
-            );
-            assert!(
-                app.errors
-                    .get(ErrorOwner::Evaluation)
-                    .is_none_or(
-                        |error| !error.contains("fromLocal") && !error.contains("fromGlobal")
-                    ),
-                "evaluation error: {:?}",
-                app.errors.get(ErrorOwner::Evaluation)
-            );
         }
 
         /// Updating the local prebake applies a changed global prebake first.

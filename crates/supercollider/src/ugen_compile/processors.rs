@@ -108,37 +108,34 @@ impl<'r> GraphBuilder<'r> {
             }
             "GrainSin" => {
                 // `GrainSin.ar(numChannels, trigger, dur, freq, pan, envbufnum, maxGrains, mul, add)`
-                let num_ch = find_arg(args, 0, "numChannels")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(1.0)
+                let num_ch = self
+                    .const_arg_num(args, 0, "numChannels", 1.0)
                     .clamp(1.0, 2.0) as usize;
                 let trig = self.arg_or_const(args, 1, "trigger", 0.0, span)?;
                 let dur = self.arg_or_const(args, 2, "dur", 0.1, span)?;
                 let freq = self.arg_or_const(args, 3, "freq", 440.0, span)?;
                 let pan = self.arg_or_const(args, 4, "pan", 0.0, span)?;
-                let mul = self.arg_or_const(args, 7, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 8, "add", 0.0, span)?;
-                let id = self.push(
-                    rate,
-                    UgenOp::GrainSin {
-                        trig: trig.first(),
-                        dur: dur.first(),
-                        freq: freq.first(),
-                    },
-                    span,
-                )?;
-                let sig = if num_ch >= 2 {
-                    self.emit_pan2_stereo(id, pan.first(), rate, span)?
-                } else {
-                    Signal::Mono(id)
-                };
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 7, span, |b| {
+                    let id = b.push(
+                        rate,
+                        UgenOp::GrainSin {
+                            trig: trig.first(),
+                            dur: dur.first(),
+                            freq: freq.first(),
+                        },
+                        span,
+                    )?;
+                    if num_ch >= 2 {
+                        b.emit_pan2_stereo(id, pan.first(), rate, span)
+                    } else {
+                        Ok(Signal::Mono(id))
+                    }
+                })
             }
             "GrainFM" => {
                 // `GrainFM.ar(numChannels, trigger, dur, carfreq, modfreq, index, pan, envbufnum, maxGrains, mul, add)`
-                let num_ch = find_arg(args, 0, "numChannels")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(1.0)
+                let num_ch = self
+                    .const_arg_num(args, 0, "numChannels", 1.0)
                     .clamp(1.0, 2.0) as usize;
                 let trig = self.arg_or_const(args, 1, "trigger", 0.0, span)?;
                 let dur = self.arg_or_const(args, 2, "dur", 0.1, span)?;
@@ -146,31 +143,29 @@ impl<'r> GraphBuilder<'r> {
                 let modf = self.arg_or_const(args, 4, "modfreq", 200.0, span)?;
                 let index = self.arg_or_const(args, 5, "index", 1.0, span)?;
                 let pan = self.arg_or_const(args, 6, "pan", 0.0, span)?;
-                let mul = self.arg_or_const(args, 9, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 10, "add", 0.0, span)?;
-                let id = self.push(
-                    rate,
-                    UgenOp::GrainFM {
-                        trig: trig.first(),
-                        dur: dur.first(),
-                        car_freq: car.first(),
-                        mod_freq: modf.first(),
-                        index: index.first(),
-                    },
-                    span,
-                )?;
-                let sig = if num_ch >= 2 {
-                    self.emit_pan2_stereo(id, pan.first(), rate, span)?
-                } else {
-                    Signal::Mono(id)
-                };
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 9, span, |b| {
+                    let id = b.push(
+                        rate,
+                        UgenOp::GrainFM {
+                            trig: trig.first(),
+                            dur: dur.first(),
+                            car_freq: car.first(),
+                            mod_freq: modf.first(),
+                            index: index.first(),
+                        },
+                        span,
+                    )?;
+                    if num_ch >= 2 {
+                        b.emit_pan2_stereo(id, pan.first(), rate, span)
+                    } else {
+                        Ok(Signal::Mono(id))
+                    }
+                })
             }
             "GrainBuf" => {
                 // `GrainBuf.ar(numChannels, trigger, dur, sndbuf, rate, pos, interp, pan, envbufnum, maxGrains, mul, add)`
-                let num_ch = find_arg(args, 0, "numChannels")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(1.0)
+                let num_ch = self
+                    .const_arg_num(args, 0, "numChannels", 1.0)
                     .clamp(1.0, 2.0) as usize;
                 let trig = self.arg_or_const(args, 1, "trigger", 0.0, span)?;
                 let dur = self.arg_or_const(args, 2, "dur", 0.1, span)?;
@@ -178,30 +173,28 @@ impl<'r> GraphBuilder<'r> {
                 let g_rate = self.arg_or_const(args, 4, "rate", 1.0, span)?;
                 let pos = self.arg_or_const(args, 5, "pos", 0.0, span)?;
                 let pan = self.arg_or_const(args, 7, "pan", 0.0, span)?;
-                let mul = self.arg_or_const(args, 10, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 11, "add", 0.0, span)?;
-                let id = self.push(
-                    rate,
-                    UgenOp::GrainBuf {
-                        trig: trig.first(),
-                        dur: dur.first(),
-                        bufnum: bufnum.first(),
-                        rate: g_rate.first(),
-                        pos: pos.first(),
-                    },
-                    span,
-                )?;
-                let sig = if num_ch >= 2 {
-                    self.emit_pan2_stereo(id, pan.first(), rate, span)?
-                } else {
-                    Signal::Mono(id)
-                };
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 10, span, |b| {
+                    let id = b.push(
+                        rate,
+                        UgenOp::GrainBuf {
+                            trig: trig.first(),
+                            dur: dur.first(),
+                            bufnum: bufnum.first(),
+                            rate: g_rate.first(),
+                            pos: pos.first(),
+                        },
+                        span,
+                    )?;
+                    if num_ch >= 2 {
+                        b.emit_pan2_stereo(id, pan.first(), rate, span)
+                    } else {
+                        Ok(Signal::Mono(id))
+                    }
+                })
             }
             "TGrains" => {
-                let num_ch = find_arg(args, 0, "numChannels")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(2.0)
+                let num_ch = self
+                    .const_arg_num(args, 0, "numChannels", 2.0)
                     .clamp(1.0, 2.0) as usize;
                 let trig = self.arg_or_const(args, 1, "trigger", 0.0, span)?;
                 let bufnum = self.arg_or_const(args, 2, "bufnum", 0.0, span)?;
@@ -246,109 +239,83 @@ impl<'r> GraphBuilder<'r> {
                 }
             }
             "Warp1" => {
-                let num_ch = find_arg(args, 0, "numChannels")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(1.0)
+                let num_ch = self
+                    .const_arg_num(args, 0, "numChannels", 1.0)
                     .clamp(1.0, 2.0) as usize;
                 let bufnum = self.arg_or_const(args, 1, "bufnum", 0.0, span)?;
                 let pointer = self.arg_or_const(args, 2, "pointer", 0.0, span)?;
                 let freq_scale = self.arg_or_const(args, 3, "freqScale", 1.0, span)?;
                 let win_size = self.arg_or_const(args, 4, "windowSize", 0.2, span)?;
                 let overlaps = self.arg_or_const(args, 6, "overlaps", 8.0, span)?;
-                let mul = self.arg_or_const(args, 9, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 10, "add", 0.0, span)?;
-                let min_win = self.push_const(0.02, span)?;
-                let safe_win =
-                    self.push(Rate::Control, UgenOp::Max(win_size.first(), min_win), span)?;
-                let trig_freq =
-                    self.push(Rate::Control, UgenOp::Div(overlaps.first(), safe_win), span)?;
-                let zero = self.push_const(0.0, span)?;
-                let trig = self.push(
-                    rate,
-                    UgenOp::Impulse {
-                        freq: trig_freq,
-                        phase: zero,
-                    },
-                    span,
-                )?;
-                let raw = self.push(
-                    rate,
-                    UgenOp::GrainBuf {
-                        trig,
-                        dur: safe_win,
-                        bufnum: bufnum.first(),
-                        rate: freq_scale.first(),
-                        pos: pointer.first(),
-                    },
-                    span,
-                )?;
-                let sig = if num_ch == 2 {
-                    Signal::Multi(vec![raw, raw])
-                } else {
-                    Signal::Mono(raw)
-                };
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 9, span, |b| {
+                    let min_win = b.push_const(0.02, span)?;
+                    let safe_win =
+                        b.push(Rate::Control, UgenOp::Max(win_size.first(), min_win), span)?;
+                    let trig_freq =
+                        b.push(Rate::Control, UgenOp::Div(overlaps.first(), safe_win), span)?;
+                    let zero = b.push_const(0.0, span)?;
+                    let trig = b.push(
+                        rate,
+                        UgenOp::Impulse {
+                            freq: trig_freq,
+                            phase: zero,
+                        },
+                        span,
+                    )?;
+                    let raw = b.push(
+                        rate,
+                        UgenOp::GrainBuf {
+                            trig,
+                            dur: safe_win,
+                            bufnum: bufnum.first(),
+                            rate: freq_scale.first(),
+                            pos: pointer.first(),
+                        },
+                        span,
+                    )?;
+                    Ok(if num_ch == 2 {
+                        Signal::Multi(vec![raw, raw])
+                    } else {
+                        Signal::Mono(raw)
+                    })
+                })
             }
             "SoundIn" | "AudioIn" => {
                 let bus = self.arg_or_const(args, 0, "bus", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let z = self.push_const(0.0, span)?;
-                let n = bus.channels().len().max(1);
-                let sig = if n == 1 {
-                    Signal::Mono(z)
-                } else {
-                    Signal::Multi(vec![z; n])
-                };
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 1, span, |b| {
+                    let z = b.push_const(0.0, span)?;
+                    let n = bus.channels().len().max(1);
+                    Ok(if n == 1 {
+                        Signal::Mono(z)
+                    } else {
+                        Signal::Multi(vec![z; n])
+                    })
+                })
             }
 
             // --- Noise & Chaos ---
-            "WhiteNoise" => {
-                let mul = self.arg_or_const(args, 0, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 1, "add", 0.0, span)?;
-                let id = self.push(rate, UgenOp::WhiteNoise, span)?;
-                self.apply_mul_add(Signal::Mono(id), mul, add, span)
+            "WhiteNoise" | "PinkNoise" | "BrownNoise" | "GrayNoise" | "ClipNoise" => {
+                let op = match class {
+                    "WhiteNoise" => UgenOp::WhiteNoise,
+                    "PinkNoise" => UgenOp::PinkNoise,
+                    "BrownNoise" => UgenOp::BrownNoise,
+                    "GrayNoise" => UgenOp::GrayNoise,
+                    _ => UgenOp::ClipNoise,
+                };
+                self.with_mul_add(args, 0, span, |b| Ok(Signal::Mono(b.push(rate, op, span)?)))
             }
-            "PinkNoise" => {
-                let mul = self.arg_or_const(args, 0, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 1, "add", 0.0, span)?;
-                let id = self.push(rate, UgenOp::PinkNoise, span)?;
-                self.apply_mul_add(Signal::Mono(id), mul, add, span)
-            }
-            "BrownNoise" => {
-                let mul = self.arg_or_const(args, 0, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 1, "add", 0.0, span)?;
-                let id = self.push(rate, UgenOp::BrownNoise, span)?;
-                self.apply_mul_add(Signal::Mono(id), mul, add, span)
-            }
-            "GrayNoise" => {
-                let mul = self.arg_or_const(args, 0, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 1, "add", 0.0, span)?;
-                let id = self.push(rate, UgenOp::GrayNoise, span)?;
-                self.apply_mul_add(Signal::Mono(id), mul, add, span)
-            }
-            "ClipNoise" => {
-                let mul = self.arg_or_const(args, 0, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 1, "add", 0.0, span)?;
-                let id = self.push(rate, UgenOp::ClipNoise, span)?;
-                self.apply_mul_add(Signal::Mono(id), mul, add, span)
-            }
-            "Dust" => {
+            "Dust" | "Dust2" => {
                 let density = self.arg_or_const(args, 0, "density", 1.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig =
-                    self.map_unary_at(&density, rate, span, |d| UgenOp::Dust { density: d })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "Dust2" => {
-                let density = self.arg_or_const(args, 0, "density", 1.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig =
-                    self.map_unary_at(&density, rate, span, |d| UgenOp::Dust2 { density: d })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let is_bipolar = class == "Dust2";
+                self.with_mul_add(args, 1, span, |b| {
+                    b.map_unary_at(&density, rate, span, |d| {
+                        if is_bipolar {
+                            UgenOp::Dust2 { density: d }
+                        } else {
+                            UgenOp::Dust { density: d }
+                        }
+                    })
+                })
             }
             "TRand" | "TExpRand" | "TIRand" => {
                 let default_lo = if class == "TExpRand" { 0.01 } else { 0.0 };
@@ -359,501 +326,344 @@ impl<'r> GraphBuilder<'r> {
                 let integer = class == "TIRand";
                 let lo_id = lo.first();
                 let hi_id = hi.first();
-                let sig = self.map_unary_at(&trig, rate, span, |t| UgenOp::TRand {
+                self.map_unary_at(&trig, rate, span, |t| UgenOp::TRand {
                     lo: lo_id,
                     hi: hi_id,
                     trig: t,
                     exp,
                     integer,
-                })?;
-                Ok(sig)
+                })
             }
-            "LFNoise0" | "LFDNoise0" => {
+            "LFNoise0" | "LFDNoise0" | "LFNoise1" | "LFDNoise1" | "LFNoise2" | "LFDNoise3"
+            | "LFClipNoise" | "LFDClipNoise" => {
                 let freq = self.arg_or_const(args, 0, "freq", 5.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&freq, rate, span, |f| UgenOp::LfNoise0 { freq: f })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "LFNoise1" | "LFDNoise1" => {
-                let freq = self.arg_or_const(args, 0, "freq", 5.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&freq, rate, span, |f| UgenOp::LfNoise1 { freq: f })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "LFNoise2" | "LFDNoise3" => {
-                let freq = self.arg_or_const(args, 0, "freq", 5.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&freq, rate, span, |f| UgenOp::LfNoise2 { freq: f })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "LFClipNoise" | "LFDClipNoise" => {
-                let freq = self.arg_or_const(args, 0, "freq", 5.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig =
-                    self.map_unary_at(&freq, rate, span, |f| UgenOp::LfClipNoise { freq: f })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 1, span, |b| {
+                    b.map_unary_at(&freq, rate, span, |f| match class {
+                        "LFNoise0" | "LFDNoise0" => UgenOp::LfNoise0 { freq: f },
+                        "LFNoise1" | "LFDNoise1" => UgenOp::LfNoise1 { freq: f },
+                        "LFNoise2" | "LFDNoise3" => UgenOp::LfNoise2 { freq: f },
+                        _ => UgenOp::LfClipNoise { freq: f },
+                    })
+                })
             }
             "Crackle" => {
                 let chaos = self.arg_or_const(args, 0, "chaosParam", 1.5, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig =
-                    self.map_unary_at(&chaos, rate, span, |c| UgenOp::Crackle { param: c })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 1, span, |b| {
+                    b.map_unary_at(&chaos, rate, span, |c| UgenOp::Crackle { param: c })
+                })
             }
 
             // --- Filters & Dynamics ---
-            "LPF" => {
+            "LPF" | "HPF" => {
+                let is_hp = class == "HPF";
+                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
+                let freq =
+                    self.arg_or_const(args, 1, "freq", if is_hp { 440.0 } else { 1000.0 }, span)?;
+                self.with_mul_add(args, 2, span, |b| {
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| {
+                        if is_hp {
+                            UgenOp::Hpf { input: i, freq: f }
+                        } else {
+                            UgenOp::Lpf { input: i, freq: f }
+                        }
+                    })
+                })
+            }
+            "RLPF" | "BLowPass" | "BLowPass4" | "RHPF" | "BHiPass" | "BHiPass4" => {
+                let is_hp = matches!(class, "RHPF" | "BHiPass" | "BHiPass4");
+                let is_4 = matches!(class, "BLowPass4" | "BHiPass4");
+                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
+                let def_freq = if is_4 {
+                    1200.0
+                } else if is_hp {
+                    440.0
+                } else {
+                    1000.0
+                };
+                let freq = self.arg_or_const(args, 1, "freq", def_freq, span)?;
+                let rq = self.arg_or_const(args, 2, "rq", if is_4 { 1.0 } else { 0.5 }, span)?;
+                self.with_mul_add(args, 3, span, |b| {
+                    let rq_id = rq.first();
+                    let make = |i, f| {
+                        if is_hp {
+                            UgenOp::Rhpf {
+                                input: i,
+                                freq: f,
+                                rq: rq_id,
+                            }
+                        } else {
+                            UgenOp::Rlpf {
+                                input: i,
+                                freq: f,
+                                rq: rq_id,
+                            }
+                        }
+                    };
+                    let mut sig = b.map_binary_at(&input, &freq, rate, span, make)?;
+                    if is_4 {
+                        sig = b.map_binary_at(&sig, &freq, rate, span, make)?;
+                    }
+                    Ok(sig)
+                })
+            }
+            "BPF" | "BBandPass" | "BRF" | "BBandStop" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "freq", 1000.0, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
-                let sig = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Lpf {
-                    input: i,
-                    freq: f,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "HPF" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let freq = self.arg_or_const(args, 1, "freq", 440.0, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
-                let sig = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Hpf {
-                    input: i,
-                    freq: f,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "RLPF" | "BLowPass" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let freq = self.arg_or_const(args, 1, "freq", 1000.0, span)?;
-                let rq = self.arg_or_const(args, 2, "rq", 0.5, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let rq_id = rq.first();
-                let sig = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Rlpf {
-                    input: i,
-                    freq: f,
-                    rq: rq_id,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "BLowPass4" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let freq = self.arg_or_const(args, 1, "freq", 1200.0, span)?;
-                let rq = self.arg_or_const(args, 2, "rq", 1.0, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let rq_id = rq.first();
-                let s1 = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Rlpf {
-                    input: i,
-                    freq: f,
-                    rq: rq_id,
-                })?;
-                let s2 = self.map_binary_at(&s1, &freq, rate, span, |i, f| UgenOp::Rlpf {
-                    input: i,
-                    freq: f,
-                    rq: rq_id,
-                })?;
-                self.apply_mul_add(s2, mul, add, span)
-            }
-            "RHPF" | "BHiPass" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let freq = self.arg_or_const(args, 1, "freq", 440.0, span)?;
-                let rq = self.arg_or_const(args, 2, "rq", 0.5, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let rq_id = rq.first();
-                let sig = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Rhpf {
-                    input: i,
-                    freq: f,
-                    rq: rq_id,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "BHiPass4" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let freq = self.arg_or_const(args, 1, "freq", 1200.0, span)?;
-                let rq = self.arg_or_const(args, 2, "rq", 1.0, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let rq_id = rq.first();
-                let s1 = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Rhpf {
-                    input: i,
-                    freq: f,
-                    rq: rq_id,
-                })?;
-                let s2 = self.map_binary_at(&s1, &freq, rate, span, |i, f| UgenOp::Rhpf {
-                    input: i,
-                    freq: f,
-                    rq: rq_id,
-                })?;
-                self.apply_mul_add(s2, mul, add, span)
-            }
-            "BPF" | "BBandPass" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let freq = self.arg_or_const(args, 1, "freq", 1000.0, span)?;
-                let rq = self.resolve_bp_rq(class == "BBandPass", args, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let rq_id = rq.first();
-                let sig = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Bpf {
-                    input: i,
-                    freq: f,
-                    rq: rq_id,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "BRF" | "BBandStop" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let freq = self.arg_or_const(args, 1, "freq", 1000.0, span)?;
-                let rq = self.resolve_bp_rq(class == "BBandStop", args, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let rq_id = rq.first();
-                let sig = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Brf {
-                    input: i,
-                    freq: f,
-                    rq: rq_id,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let is_bw = matches!(class, "BBandPass" | "BBandStop");
+                let is_stop = matches!(class, "BRF" | "BBandStop");
+                let rq = self.resolve_bp_rq(is_bw, args, span)?;
+                self.with_mul_add(args, 3, span, |b| {
+                    let rq_id = rq.first();
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| {
+                        if is_stop {
+                            UgenOp::Brf {
+                                input: i,
+                                freq: f,
+                                rq: rq_id,
+                            }
+                        } else {
+                            UgenOp::Bpf {
+                                input: i,
+                                freq: f,
+                                rq: rq_id,
+                            }
+                        }
+                    })
+                })
             }
             "BPeakEQ" | "MidEQ" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "freq", 1200.0, span)?;
                 let rq = self.arg_or_const(args, 2, "rq", 1.0, span)?;
                 let db = self.arg_or_const(args, 3, "db", 0.0, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let rq_id = rq.first();
-                let db_id = db.first();
-                let sig =
-                    self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::BPeakEq {
+                self.with_mul_add(args, 4, span, |b| {
+                    let rq_id = rq.first();
+                    let db_id = db.first();
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::BPeakEq {
                         input: i,
                         freq: f,
                         rq: rq_id,
                         db: db_id,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
+                    })
+                })
             }
             "BAllPass" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "freq", 1200.0, span)?;
                 let rq = self.arg_or_const(args, 2, "rq", 1.0, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let rq_id = rq.first();
-                let sig =
-                    self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::BAllPass {
+                self.with_mul_add(args, 3, span, |b| {
+                    let rq_id = rq.first();
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::BAllPass {
                         input: i,
                         freq: f,
                         rq: rq_id,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
+                    })
+                })
             }
-            "HPZ1" => {
+            "HPZ1" | "LPZ1" | "HPZ2" | "LPZ2" | "BPZ2" | "BRZ2" | "Delay1" | "Delay2"
+            | "Hasher" | "Slope" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, UgenOp::Hpz1)?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "LPZ1" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, UgenOp::Lpz1)?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "HPZ2" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, UgenOp::Hpz2)?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "LPZ2" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, UgenOp::Lpz2)?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "BPZ2" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, UgenOp::Bpz2)?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "BRZ2" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, UgenOp::Brz2)?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "Delay1" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, UgenOp::Delay1)?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "Delay2" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, UgenOp::Delay2)?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "Hasher" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, UgenOp::Hasher)?;
-                self.apply_mul_add(sig, mul, add, span)
+                let op: fn(usize) -> UgenOp = match class {
+                    "HPZ1" => UgenOp::Hpz1,
+                    "LPZ1" => UgenOp::Lpz1,
+                    "HPZ2" => UgenOp::Hpz2,
+                    "LPZ2" => UgenOp::Lpz2,
+                    "BPZ2" => UgenOp::Bpz2,
+                    "BRZ2" => UgenOp::Brz2,
+                    "Delay1" => UgenOp::Delay1,
+                    "Delay2" => UgenOp::Delay2,
+                    "Hasher" => UgenOp::Hasher,
+                    _ => UgenOp::Slope,
+                };
+                self.with_mul_add(args, 1, span, |b| b.map_unary_at(&input, rate, span, op))
             }
             "MantissaMask" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let bits = self.arg_or_const(args, 1, "bits", 3.0, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
-                let b = bits.first();
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::MantissaMask {
-                    input: i,
-                    bits: b,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let bits = self.arg_or_const(args, 1, "bits", 3.0, span)?.first();
+                self.with_mul_add(args, 2, span, |b| {
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::MantissaMask {
+                        input: i,
+                        bits,
+                    })
+                })
             }
             "Integrator" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let coef = self.arg_or_const(args, 1, "coef", 1.0, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
-                let c_id = coef.first();
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::Integrator {
-                    input: i,
-                    coef: c_id,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let coef = self.arg_or_const(args, 1, "coef", 1.0, span)?.first();
+                self.with_mul_add(args, 2, span, |b| {
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::Integrator {
+                        input: i,
+                        coef,
+                    })
+                })
             }
-            "Slope" => {
+            "Normalizer" | "Limiter" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 1, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 2, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, UgenOp::Slope)?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "Normalizer" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let level = self.arg_or_const(args, 1, "level", 1.0, span)?;
-                let dur = self.arg_or_const(args, 2, "dur", 0.01, span)?;
-                let l_id = level.first();
-                let d_id = dur.first();
+                let level = self.arg_or_const(args, 1, "level", 1.0, span)?.first();
+                let dur = self.arg_or_const(args, 2, "dur", 0.01, span)?.first();
+                let normalize = class == "Normalizer";
                 self.map_unary_at(&input, rate, span, |i| UgenOp::Limiter {
                     input: i,
-                    level: l_id,
-                    dur: d_id,
-                    normalize: true,
+                    level,
+                    dur,
+                    normalize,
                 })
             }
             "PitchShift" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let win = self.arg_or_const(args, 1, "windowSize", 0.2, span)?;
-                let ratio = self.arg_or_const(args, 2, "pitchRatio", 1.0, span)?;
-                let mul = self.arg_or_const(args, 5, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 6, "add", 0.0, span)?;
-                let w_id = win.first();
-                let r_id = ratio.first();
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::PitchShift {
-                    input: i,
-                    window_size: w_id,
-                    pitch_ratio: r_id,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let window_size = self.arg_or_const(args, 1, "windowSize", 0.2, span)?.first();
+                let pitch_ratio = self.arg_or_const(args, 2, "pitchRatio", 1.0, span)?.first();
+                self.with_mul_add(args, 5, span, |b| {
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::PitchShift {
+                        input: i,
+                        window_size,
+                        pitch_ratio,
+                    })
+                })
             }
-            "BLowShelf" => {
+            "BLowShelf" | "BHiShelf" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "freq", 1200.0, span)?;
-                let rs = self.arg_or_const(args, 2, "rs", 1.0, span)?;
-                let db = self.arg_or_const(args, 3, "db", 0.0, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let rs_id = rs.first();
-                let db_id = db.first();
-                let sig =
-                    self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::BLowShelf {
-                        input: i,
-                        freq: f,
-                        rs: rs_id,
-                        db: db_id,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "BHiShelf" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let freq = self.arg_or_const(args, 1, "freq", 1200.0, span)?;
-                let rs = self.arg_or_const(args, 2, "rs", 1.0, span)?;
-                let db = self.arg_or_const(args, 3, "db", 0.0, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let rs_id = rs.first();
-                let db_id = db.first();
-                let sig =
-                    self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::BHiShelf {
-                        input: i,
-                        freq: f,
-                        rs: rs_id,
-                        db: db_id,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let rs = self.arg_or_const(args, 2, "rs", 1.0, span)?.first();
+                let db = self.arg_or_const(args, 3, "db", 0.0, span)?.first();
+                let is_hi = class == "BHiShelf";
+                self.with_mul_add(args, 4, span, |b| {
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| {
+                        if is_hi {
+                            UgenOp::BHiShelf {
+                                input: i,
+                                freq: f,
+                                rs,
+                                db,
+                            }
+                        } else {
+                            UgenOp::BLowShelf {
+                                input: i,
+                                freq: f,
+                                rs,
+                                db,
+                            }
+                        }
+                    })
+                })
             }
             "Resonz" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "freq", 440.0, span)?;
-                let bwr = self.arg_or_const(args, 2, "bwr", 1.0, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let bwr_id = bwr.first();
-                let sig = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Resonz {
-                    input: i,
-                    freq: f,
-                    bwr: bwr_id,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let bwr = self.arg_or_const(args, 2, "bwr", 1.0, span)?.first();
+                self.with_mul_add(args, 3, span, |b| {
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Resonz {
+                        input: i,
+                        freq: f,
+                        bwr,
+                    })
+                })
             }
             "Ringz" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "freq", 440.0, span)?;
-                let decay = self.arg_or_const(args, 2, "decaytime", 1.0, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let dec_id = decay.first();
-                let sig = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Ringz {
-                    input: i,
-                    freq: f,
-                    decay: dec_id,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let decay = self.arg_or_const(args, 2, "decaytime", 1.0, span)?.first();
+                self.with_mul_add(args, 3, span, |b| {
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Ringz {
+                        input: i,
+                        freq: f,
+                        decay,
+                    })
+                })
             }
             "Formlet" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "freq", 440.0, span)?;
-                let attack = self.arg_or_const(args, 2, "attacktime", 0.01, span)?;
-                let decay = self.arg_or_const(args, 3, "decaytime", 0.1, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let a_id = attack.first();
-                let d_id = decay.first();
-                let sig =
-                    self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Formlet {
+                let attack = self
+                    .arg_or_const(args, 2, "attacktime", 0.01, span)?
+                    .first();
+                let decay = self.arg_or_const(args, 3, "decaytime", 0.1, span)?.first();
+                self.with_mul_add(args, 4, span, |b| {
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::Formlet {
                         input: i,
                         freq: f,
-                        attack: a_id,
-                        decay: d_id,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
+                        attack,
+                        decay,
+                    })
+                })
             }
             "MoogFF" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "freq", 1000.0, span)?;
-                let gain = self.arg_or_const(args, 2, "gain", 2.0, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let g_id = gain.first();
-                let sig = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::MoogFF {
-                    input: i,
-                    freq: f,
-                    gain: g_id,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let gain = self.arg_or_const(args, 2, "gain", 2.0, span)?.first();
+                self.with_mul_add(args, 4, span, |b| {
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::MoogFF {
+                        input: i,
+                        freq: f,
+                        gain,
+                    })
+                })
             }
             "MoogLadder" | "MoogVCF" | "RLPFD" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "ffreq", 440.0, span)?;
                 let res = self.arg_or_const(args, 2, "res", 0.0, span)?;
                 let mul_pos = if class == "RLPFD" { 4 } else { 3 };
-                let mul = self.arg_or_const(args, mul_pos, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, mul_pos + 1, "add", 0.0, span)?;
-                let scale = self.push_const(3.8, span)?;
-                let g_id = self.push(Rate::Control, UgenOp::Mul(res.first(), scale), span)?;
-                let sig = self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::MoogFF {
-                    input: i,
-                    freq: f,
-                    gain: g_id,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "OnePole" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let coef = self.arg_or_const(args, 1, "coef", 0.5, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
-                let sig = self.map_binary_at(&input, &coef, rate, span, |i, c| {
-                    UgenOp::OnePole { input: i, coef: c }
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "OneZero" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let coef = self.arg_or_const(args, 1, "coef", 0.5, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
-                let sig = self.map_binary_at(&input, &coef, rate, span, |i, c| {
-                    UgenOp::OneZero { input: i, coef: c }
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "TwoZero" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let freq = self.arg_or_const(args, 1, "freq", 440.0, span)?;
-                let radius = self.arg_or_const(args, 2, "radius", 0.8, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let r = radius.first();
-                let sig =
-                    self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::TwoZero {
+                self.with_mul_add(args, mul_pos, span, |b| {
+                    let scale = b.push_const(3.8, span)?;
+                    let gain = b.push(Rate::Control, UgenOp::Mul(res.first(), scale), span)?;
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::MoogFF {
                         input: i,
                         freq: f,
-                        radius: r,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
+                        gain,
+                    })
+                })
             }
-            "TwoPole" => {
+            "OnePole" | "OneZero" => {
+                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
+                let coef = self.arg_or_const(args, 1, "coef", 0.5, span)?;
+                let is_zero = class == "OneZero";
+                self.with_mul_add(args, 2, span, |b| {
+                    b.map_binary_at(&input, &coef, rate, span, |i, c| {
+                        if is_zero {
+                            UgenOp::OneZero { input: i, coef: c }
+                        } else {
+                            UgenOp::OnePole { input: i, coef: c }
+                        }
+                    })
+                })
+            }
+            "TwoZero" | "TwoPole" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let freq = self.arg_or_const(args, 1, "freq", 440.0, span)?;
-                let radius = self.arg_or_const(args, 2, "radius", 0.8, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let r = radius.first();
-                let sig =
-                    self.map_binary_at(&input, &freq, rate, span, |i, f| UgenOp::TwoPole {
-                        input: i,
-                        freq: f,
-                        radius: r,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let radius = self.arg_or_const(args, 2, "radius", 0.8, span)?.first();
+                let is_pole = class == "TwoPole";
+                self.with_mul_add(args, 3, span, |b| {
+                    b.map_binary_at(&input, &freq, rate, span, |i, f| {
+                        if is_pole {
+                            UgenOp::TwoPole {
+                                input: i,
+                                freq: f,
+                                radius,
+                            }
+                        } else {
+                            UgenOp::TwoZero {
+                                input: i,
+                                freq: f,
+                                radius,
+                            }
+                        }
+                    })
+                })
             }
             "FOS" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let a0 = self.arg_or_const(args, 1, "a0", 0.0, span)?.first();
                 let a1 = self.arg_or_const(args, 2, "a1", 0.0, span)?.first();
                 let b1 = self.arg_or_const(args, 3, "b1", 0.0, span)?.first();
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::Fos {
-                    input: i,
-                    a0,
-                    a1,
-                    b1,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 4, span, |b| {
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::Fos {
+                        input: i,
+                        a0,
+                        a1,
+                        b1,
+                    })
+                })
             }
             "SOS" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
@@ -862,33 +672,23 @@ impl<'r> GraphBuilder<'r> {
                 let a2 = self.arg_or_const(args, 3, "a2", 0.0, span)?.first();
                 let b1 = self.arg_or_const(args, 4, "b1", 0.0, span)?.first();
                 let b2 = self.arg_or_const(args, 5, "b2", 0.0, span)?.first();
-                let mul = self.arg_or_const(args, 6, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 7, "add", 0.0, span)?;
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::Sos {
-                    input: i,
-                    a0,
-                    a1,
-                    a2,
-                    b1,
-                    b2,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 6, span, |b| {
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::Sos {
+                        input: i,
+                        a0,
+                        a1,
+                        a2,
+                        b1,
+                        b2,
+                    })
+                })
             }
             "Median" => {
-                let length = clamp_count(
-                    find_arg(args, 0, "length")
-                        .and_then(|e| self.eval_const_num_in_graph(e))
-                        .unwrap_or(3.0),
-                    3,
-                    5,
-                    3,
-                ) as u8;
+                let length = clamp_count(self.const_arg_num(args, 0, "length", 3.0), 3, 5, 3) as u8;
                 let input = self.arg_or_const(args, 1, "in", 0.0, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
-                let sig =
-                    self.map_unary_at(&input, rate, span, |i| UgenOp::Median { input: i, length })?;
-                self.apply_mul_add(sig, mul, add, span)
+                self.with_mul_add(args, 2, span, |b| {
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::Median { input: i, length })
+                })
             }
             "Spring" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
@@ -915,198 +715,118 @@ impl<'r> GraphBuilder<'r> {
             "LeakDC" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
                 let coef = self.arg_or_const(args, 1, "coef", 0.995, span)?;
-                let mul = self.arg_or_const(args, 2, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 3, "add", 0.0, span)?;
-                let sig = self.map_binary_at(&input, &coef, rate, span, |i, c| UgenOp::LeakDc {
-                    input: i,
-                    coef: c,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "Limiter" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let level = self.arg_or_const(args, 1, "level", 1.0, span)?;
-                let dur = self.arg_or_const(args, 2, "dur", 0.01, span)?;
-                let lvl = level.first();
-                let d = dur.first();
-                self.map_unary_at(&input, rate, span, |i| UgenOp::Limiter {
-                    input: i,
-                    level: lvl,
-                    dur: d,
-                    normalize: false,
+                self.with_mul_add(args, 2, span, |b| {
+                    b.map_binary_at(&input, &coef, rate, span, |i, c| UgenOp::LeakDc {
+                        input: i,
+                        coef: c,
+                    })
                 })
             }
-            "Compander" => {
+            "Compander" | "CompanderD" => {
+                let is_self = class == "CompanderD";
+                let off = usize::from(!is_self);
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let control = self.arg_or_const(args, 1, "control", 0.0, span)?;
-                let thresh = self.arg_or_const(args, 2, "thresh", 0.5, span)?;
-                let slope_below = self.arg_or_const(args, 3, "slopeBelow", 1.0, span)?;
-                let slope_above = self.arg_or_const(args, 4, "slopeAbove", 0.5, span)?;
-                let clamp_time = self.arg_or_const(args, 5, "clampTime", 0.01, span)?;
-                let relax_time = self.arg_or_const(args, 6, "relaxTime", 0.1, span)?;
-                let mul = self.arg_or_const(args, 7, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 8, "add", 0.0, span)?;
-                let ctrl = control.first();
-                let th = thresh.first();
-                let sb = slope_below.first();
-                let sa = slope_above.first();
-                let ct = clamp_time.first();
-                let rt = relax_time.first();
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::Compander {
-                    input: i,
-                    control: ctrl,
-                    thresh: th,
-                    slope_below: sb,
-                    slope_above: sa,
-                    clamp_time: ct,
-                    relax_time: rt,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "CompanderD" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let thresh = self.arg_or_const(args, 1, "thresh", 0.5, span)?;
-                let slope_below = self.arg_or_const(args, 2, "slopeBelow", 1.0, span)?;
-                let slope_above = self.arg_or_const(args, 3, "slopeAbove", 0.5, span)?;
-                let clamp_time = self.arg_or_const(args, 4, "clampTime", 0.01, span)?;
-                let relax_time = self.arg_or_const(args, 5, "relaxTime", 0.1, span)?;
-                let mul = self.arg_or_const(args, 6, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 7, "add", 0.0, span)?;
-                let th = thresh.first();
-                let sb = slope_below.first();
-                let sa = slope_above.first();
-                let ct = clamp_time.first();
-                let rt = relax_time.first();
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::Compander {
-                    input: i,
-                    control: i,
-                    thresh: th,
-                    slope_below: sb,
-                    slope_above: sa,
-                    clamp_time: ct,
-                    relax_time: rt,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let ctrl = if is_self {
+                    None
+                } else {
+                    Some(self.arg_or_const(args, 1, "control", 0.0, span)?.first())
+                };
+                let thresh = self
+                    .arg_or_const(args, off + 1, "thresh", 0.5, span)?
+                    .first();
+                let slope_below = self
+                    .arg_or_const(args, off + 2, "slopeBelow", 1.0, span)?
+                    .first();
+                let slope_above = self
+                    .arg_or_const(args, off + 3, "slopeAbove", 0.5, span)?
+                    .first();
+                let clamp_time = self
+                    .arg_or_const(args, off + 4, "clampTime", 0.01, span)?
+                    .first();
+                let relax_time = self
+                    .arg_or_const(args, off + 5, "relaxTime", 0.1, span)?
+                    .first();
+                self.with_mul_add(args, off + 6, span, |b| {
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::Compander {
+                        input: i,
+                        control: ctrl.unwrap_or(i),
+                        thresh,
+                        slope_below,
+                        slope_above,
+                        clamp_time,
+                        relax_time,
+                    })
+                })
             }
 
             // --- Delays, Combs, Allpass, Reverbs, Smoothers ---
-            "DelayN" | "DelayL" | "DelayC" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let maxdelay = find_arg(args, 1, "maxdelaytime")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(0.2);
+            "DelayN" | "DelayL" | "DelayC" | "BufDelayN" | "BufDelayL" | "BufDelayC" => {
+                let (input, maxdelay) = if class.starts_with("Buf") {
+                    let _buf = self.arg_or_const(args, 0, "buf", 0.0, span)?;
+                    (self.arg_or_const(args, 1, "in", 0.0, span)?, 2.0)
+                } else {
+                    (
+                        self.arg_or_const(args, 0, "in", 0.0, span)?,
+                        self.const_arg_num(args, 1, "maxdelaytime", 0.2),
+                    )
+                };
                 let delay_time = self.arg_or_const(args, 2, "delaytime", 0.2, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let sig =
-                    self.map_binary_at(&input, &delay_time, rate, span, |i, t| UgenOp::Delay {
+                self.with_mul_add(args, 3, span, |b| {
+                    b.map_binary_at(&input, &delay_time, rate, span, |i, t| UgenOp::Delay {
                         input: i,
                         maxdelay,
                         time: t,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
+                    })
+                })
             }
-            "BufDelayN" | "BufDelayL" | "BufDelayC" => {
-                let _buf = self.arg_or_const(args, 0, "buf", 0.0, span)?;
-                let input = self.arg_or_const(args, 1, "in", 0.0, span)?;
-                let delay_time = self.arg_or_const(args, 2, "delaytime", 0.2, span)?;
-                let mul = self.arg_or_const(args, 3, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 4, "add", 0.0, span)?;
-                let sig =
-                    self.map_binary_at(&input, &delay_time, rate, span, |i, t| UgenOp::Delay {
-                        input: i,
-                        maxdelay: 2.0,
-                        time: t,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "BufCombN" | "BufCombL" | "BufCombC" => {
-                let _buf = self.arg_or_const(args, 0, "buf", 0.0, span)?;
-                let input = self.arg_or_const(args, 1, "in", 0.0, span)?;
+            "BufCombN" | "BufCombL" | "BufCombC" | "BufAllpassN" | "BufAllpassL"
+            | "BufAllpassC" | "CombN" | "CombL" | "CombC" | "AllpassN" | "AllpassL"
+            | "AllpassC" => {
+                let is_allpass = class.contains("Allpass");
+                let (input, maxdelay) = if class.starts_with("Buf") {
+                    let _buf = self.arg_or_const(args, 0, "buf", 0.0, span)?;
+                    (self.arg_or_const(args, 1, "in", 0.0, span)?, 2.0)
+                } else {
+                    (
+                        self.arg_or_const(args, 0, "in", 0.0, span)?,
+                        self.const_arg_num(args, 1, "maxdelaytime", 0.2),
+                    )
+                };
                 let delay = self.arg_or_const(args, 2, "delaytime", 0.2, span)?;
-                let decay = self.arg_or_const(args, 3, "decaytime", 1.0, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let dec = decay.first();
-                let sig = self.map_binary_at(&input, &delay, rate, span, |i, d| UgenOp::Comb {
-                    input: i,
-                    maxdelay: 2.0,
-                    delay: d,
-                    decay: dec,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "BufAllpassN" | "BufAllpassL" | "BufAllpassC" => {
-                let _buf = self.arg_or_const(args, 0, "buf", 0.0, span)?;
-                let input = self.arg_or_const(args, 1, "in", 0.0, span)?;
-                let delay = self.arg_or_const(args, 2, "delaytime", 0.2, span)?;
-                let decay = self.arg_or_const(args, 3, "decaytime", 1.0, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let dec = decay.first();
-                let sig =
-                    self.map_binary_at(&input, &delay, rate, span, |i, d| UgenOp::Allpass {
-                        input: i,
-                        maxdelay: 2.0,
-                        delay: d,
-                        decay: dec,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "CombN" | "CombL" | "CombC" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let maxdelay = find_arg(args, 1, "maxdelaytime")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(0.2);
-                let delay = self.arg_or_const(args, 2, "delaytime", 0.2, span)?;
-                let decay = self.arg_or_const(args, 3, "decaytime", 1.0, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let dec = decay.first();
-                let sig = self.map_binary_at(&input, &delay, rate, span, |i, d| UgenOp::Comb {
-                    input: i,
-                    maxdelay,
-                    delay: d,
-                    decay: dec,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
-            }
-            "AllpassN" | "AllpassL" | "AllpassC" => {
-                let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let maxdelay = find_arg(args, 1, "maxdelaytime")
-                    .and_then(|e| self.eval_const_num_in_graph(e))
-                    .unwrap_or(0.2);
-                let delay = self.arg_or_const(args, 2, "delaytime", 0.2, span)?;
-                let decay = self.arg_or_const(args, 3, "decaytime", 1.0, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let dec = decay.first();
-                let sig =
-                    self.map_binary_at(&input, &delay, rate, span, |i, d| UgenOp::Allpass {
-                        input: i,
-                        maxdelay,
-                        delay: d,
-                        decay: dec,
-                    })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let decay = self.arg_or_const(args, 3, "decaytime", 1.0, span)?.first();
+                self.with_mul_add(args, 4, span, |b| {
+                    b.map_binary_at(&input, &delay, rate, span, |i, d| {
+                        if is_allpass {
+                            UgenOp::Allpass {
+                                input: i,
+                                maxdelay,
+                                delay: d,
+                                decay,
+                            }
+                        } else {
+                            UgenOp::Comb {
+                                input: i,
+                                maxdelay,
+                                delay: d,
+                                decay,
+                            }
+                        }
+                    })
+                })
             }
             "FreeVerb" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let mix = self.arg_or_const(args, 1, "mix", 0.33, span)?;
-                let room = self.arg_or_const(args, 2, "room", 0.5, span)?;
-                let damp = self.arg_or_const(args, 3, "damp", 0.5, span)?;
-                let mul = self.arg_or_const(args, 4, "mul", 1.0, span)?;
-                let add = self.arg_or_const(args, 5, "add", 0.0, span)?;
-                let m = mix.first();
-                let r = room.first();
-                let d = damp.first();
-                let sig = self.map_unary_at(&input, rate, span, |i| UgenOp::FreeVerb {
-                    input: i,
-                    mix: m,
-                    room: r,
-                    damp: d,
-                })?;
-                self.apply_mul_add(sig, mul, add, span)
+                let mix = self.arg_or_const(args, 1, "mix", 0.33, span)?.first();
+                let room = self.arg_or_const(args, 2, "room", 0.5, span)?.first();
+                let damp = self.arg_or_const(args, 3, "damp", 0.5, span)?.first();
+                self.with_mul_add(args, 4, span, |b| {
+                    b.map_unary_at(&input, rate, span, |i| UgenOp::FreeVerb {
+                        input: i,
+                        mix,
+                        room,
+                        damp,
+                    })
+                })
             }
             _ => self.eval_ugen_ctor_ext(class, rate, args, span),
         }

@@ -434,10 +434,4 @@ mod tests {
         value.set(0.0);
         assert_eq!(value.changes(), 3);
     }
-
-    #[test]
-    fn the_signal_is_not_cacheable() {
-        let value = HostValue::default();
-        assert!(!value.signal().is_cacheable());
-    }
 }

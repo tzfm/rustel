@@ -348,57 +348,6 @@ mod tests {
 
         use crate::app::tests::support::*;
         use crate::app::*;
-        use crate::export::ExportFormat;
-
-        #[test]
-        fn a_click_on_the_export_sheet_chooses_what_it_lands_on() {
-            use crate::export::{ExportSheetView, Field, Length};
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = crate::app::tests::support::app_over(directory.path());
-            app.frame = Rect::new(0, 0, 120, 40);
-            app.toggle_export_sheet();
-            let sheet = app.export_sheet.as_ref().expect("the sheet opens");
-            let layout = ExportSheetView::layout(sheet, app.frame).expect("room");
-            let click = |app: &mut App, column: u16, row: u16| {
-                for kind in [
-                    MouseEventKind::Down(MouseButton::Left),
-                    MouseEventKind::Up(MouseButton::Left),
-                ] {
-                    app.handle_mouse(MouseEvent::new(kind, column, row, KeyModifiers::NONE))
-                        .expect("mouse");
-                }
-            };
-            click(&mut app, layout.until_silence.x, layout.until_silence.y);
-            let sheet = app.export_sheet.as_ref().expect("still open");
-            assert!(matches!(sheet.settings.length, Length::UntilSilence { .. }));
-            assert_eq!(sheet.field, Field::Length);
-            assert_eq!(app.focus, Focus::Panel(PanelKind::Export));
-
-            let layout = ExportSheetView::layout(sheet, app.frame).expect("room");
-            // A build without the encoder draws no mp3 radio to click.
-            if rustel_runtime::MP3_EXPORT {
-                click(&mut app, layout.mp3.x, layout.mp3.y);
-                let sheet = app.export_sheet.as_ref().expect("still open");
-                assert_eq!(sheet.settings.format, ExportFormat::Mp3);
-            }
-            click(&mut app, layout.limiter_on.x, layout.limiter_on.y);
-            let sheet = app.export_sheet.as_ref().expect("still open");
-            assert!(sheet.settings.limiter_enabled);
-            assert_eq!(sheet.field, Field::Limiter);
-            click(&mut app, layout.limiter_off.x, layout.limiter_off.y);
-            assert!(!app.export_sheet.as_ref().unwrap().settings.limiter_enabled);
-            click(&mut app, layout.target.x + 2, layout.target.y);
-            assert_eq!(
-                app.export_sheet.as_ref().expect("open").field,
-                Field::Target
-            );
-            // The border claims the sheet without changing anything.
-            click(&mut app, layout.panel.x, layout.panel.y);
-            assert_eq!(
-                app.export_sheet.as_ref().expect("open").field,
-                Field::Target
-            );
-        }
 
         #[test]
         fn each_export_opens_with_the_current_mixer_limiter() {

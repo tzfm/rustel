@@ -1900,34 +1900,43 @@ impl<'a> Formatter<'a> {
         Doc::concat(vec![Doc::text("export "), decl_doc])
     }
 
-    fn format_export_named(
-        &mut self,
-        export: &'a ExportNamedDeclaration<'a>,
-        force_asi: bool,
+    fn format_export_specifiers(
+        &self,
+        specifiers: impl Iterator<Item = (&'a ModuleExportName<'a>, &'a ModuleExportName<'a>)>,
     ) -> Doc {
         let mut inner = vec![Doc::Line];
-        for (idx, spec) in export.specifiers.iter().enumerate() {
+        for (idx, (local, exported)) in specifiers.enumerate() {
             if idx > 0 {
                 inner.push(Doc::text(","));
                 inner.push(Doc::Line);
             }
-            let local = self.module_export_name(&spec.local);
-            let exported = self.module_export_name(&spec.exported);
+            let local = self.module_export_name(local);
+            let exported = self.module_export_name(exported);
             if local == exported {
                 inner.push(Doc::text(local));
             } else {
                 inner.push(Doc::text(format!("{local} as {exported}")));
             }
         }
+        Doc::group(Doc::concat(vec![
+            Doc::text("{"),
+            Doc::indent(Doc::concat(inner)),
+            self.trailing_comma_doc(),
+            Doc::Line,
+            Doc::text("}"),
+        ]))
+    }
+
+    fn format_export_named(
+        &mut self,
+        export: &'a ExportNamedDeclaration<'a>,
+        force_asi: bool,
+    ) -> Doc {
         Doc::concat(vec![
             Doc::text("export "),
-            Doc::group(Doc::concat(vec![
-                Doc::text("{"),
-                Doc::indent(Doc::concat(inner)),
-                self.trailing_comma_doc(),
-                Doc::Line,
-                Doc::text("}"),
-            ])),
+            self.format_export_specifiers(
+                export.specifiers.iter().map(|s| (&s.local, &s.exported)),
+            ),
             self.semi(force_asi),
         ])
     }
@@ -1940,29 +1949,11 @@ impl<'a> Formatter<'a> {
         if export.with_clause.is_some() {
             return self.raw_slice_doc(export.span);
         }
-        let mut inner = vec![Doc::Line];
-        for (idx, spec) in export.specifiers.iter().enumerate() {
-            if idx > 0 {
-                inner.push(Doc::text(","));
-                inner.push(Doc::Line);
-            }
-            let local = self.module_export_name(&spec.local);
-            let exported = self.module_export_name(&spec.exported);
-            if local == exported {
-                inner.push(Doc::text(local));
-            } else {
-                inner.push(Doc::text(format!("{local} as {exported}")));
-            }
-        }
         Doc::concat(vec![
             Doc::text("export "),
-            Doc::group(Doc::concat(vec![
-                Doc::text("{"),
-                Doc::indent(Doc::concat(inner)),
-                self.trailing_comma_doc(),
-                Doc::Line,
-                Doc::text("}"),
-            ])),
+            self.format_export_specifiers(
+                export.specifiers.iter().map(|s| (&s.local, &s.exported)),
+            ),
             Doc::text(" from "),
             Doc::text(self.slice(export.source.span)),
             self.semi(force_asi),
@@ -2536,25 +2527,37 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    fn push_hardline_comments(&self, comments: &[&'a Comment], out: &mut Vec<Doc>) {
+        for comment in comments {
+            out.push(Doc::HardLine);
+            out.push(self.format_comment(comment));
+        }
+    }
+
+    fn format_empty_delimited(
+        &mut self,
+        open: &'static str,
+        close: &'static str,
+        empty: &'static str,
+        end: u32,
+    ) -> Doc {
+        let inside = self.take_comments_before(end);
+        if inside.is_empty() {
+            return Doc::text(empty);
+        }
+        let mut inner = Vec::with_capacity(inside.len() * 2);
+        self.push_hardline_comments(&inside, &mut inner);
+        Doc::concat(vec![
+            Doc::text(open),
+            Doc::indent(Doc::concat(inner)),
+            Doc::HardLine,
+            Doc::text(close),
+        ])
+    }
+
     fn format_array(&mut self, arr: &'a ArrayExpression<'a>) -> Doc {
         if arr.elements.is_empty() {
-            let inside = self.take_comments_before(arr.span.end);
-            if inside.is_empty() {
-                return Doc::text("[]");
-            }
-            let mut inner = vec![Doc::HardLine];
-            for (idx, c) in inside.iter().enumerate() {
-                if idx > 0 {
-                    inner.push(Doc::HardLine);
-                }
-                inner.push(self.format_comment(c));
-            }
-            return Doc::concat(vec![
-                Doc::text("["),
-                Doc::indent(Doc::concat(inner)),
-                Doc::HardLine,
-                Doc::text("]"),
-            ]);
+            return self.format_empty_delimited("[", "]", "[]", arr.span.end);
         }
 
         let mut inner = vec![Doc::SoftLine];
@@ -2603,15 +2606,7 @@ impl<'a> Formatter<'a> {
         }
 
         let tail = self.take_comments_before(arr.span.end);
-        if !tail.is_empty() {
-            inner.push(Doc::HardLine);
-            for (idx, comment) in tail.iter().enumerate() {
-                if idx > 0 {
-                    inner.push(Doc::HardLine);
-                }
-                inner.push(self.format_comment(comment));
-            }
-        }
+        self.push_hardline_comments(&tail, &mut inner);
 
         Doc::group(Doc::concat(vec![
             Doc::text("["),
@@ -2623,23 +2618,7 @@ impl<'a> Formatter<'a> {
 
     fn format_object(&mut self, obj: &'a ObjectExpression<'a>) -> Doc {
         if obj.properties.is_empty() {
-            let inside = self.take_comments_before(obj.span.end);
-            if inside.is_empty() {
-                return Doc::text("{}");
-            }
-            let mut inner = vec![Doc::HardLine];
-            for (idx, c) in inside.iter().enumerate() {
-                if idx > 0 {
-                    inner.push(Doc::HardLine);
-                }
-                inner.push(self.format_comment(c));
-            }
-            return Doc::concat(vec![
-                Doc::text("{"),
-                Doc::indent(Doc::concat(inner)),
-                Doc::HardLine,
-                Doc::text("}"),
-            ]);
+            return self.format_empty_delimited("{", "}", "{}", obj.span.end);
         }
 
         let force_multiline = obj.properties.len() >= 2 && self.slice(obj.span).contains('\n');
@@ -2688,15 +2667,7 @@ impl<'a> Formatter<'a> {
         }
 
         let tail = self.take_comments_before(obj.span.end);
-        if !tail.is_empty() {
-            inner.push(Doc::HardLine);
-            for (idx, comment) in tail.iter().enumerate() {
-                if idx > 0 {
-                    inner.push(Doc::HardLine);
-                }
-                inner.push(self.format_comment(comment));
-            }
-        }
+        self.push_hardline_comments(&tail, &mut inner);
 
         Doc::group(Doc::concat(vec![
             Doc::text("{"),

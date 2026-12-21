@@ -4007,74 +4007,6 @@ pub(super) mod tests {
             );
         }
 
-        /// Released ids are the next ones reserved, oldest first, before the
-        /// counter moves - and a request the bank cannot seat whole takes
-        /// nothing, so a font is never half-reserved.
-        #[test]
-        fn reserve_takes_released_ids_oldest_first_before_advancing_the_counter() {
-            let library = SampleLibrary::empty();
-            let counter_before = library.shared.next_id.load(Ordering::Relaxed);
-            for id in [SampleId(5), SampleId(9)] {
-                library.shared.ready.lock().expect("ready").identities[id.0 as usize] =
-                    DecodedIdentity::Forgotten;
-            }
-            library.release_ids([SampleId(5), SampleId(9)]);
-            assert_eq!(library.free_id_count(), 2);
-
-            assert_eq!(
-                reserve_sample_ids(&library.shared, 1),
-                Ok(vec![SampleId(5)])
-            );
-            assert_eq!(
-                library.shared.next_id.load(Ordering::Relaxed),
-                counter_before,
-                "a reissued id does not move the counter"
-            );
-            let three = reserve_sample_ids(&library.shared, 3).expect("three");
-            assert_eq!(three[0], SampleId(9), "the older released id goes first");
-            assert_eq!(three[1], SampleId(counter_before));
-            assert_eq!(three[2], SampleId(counter_before + 1));
-
-            // Nothing is taken when the whole request cannot be seated.
-            library.shared.ready.lock().expect("ready").identities[11] = DecodedIdentity::Forgotten;
-            library.release_ids([SampleId(11)]);
-            library
-                .shared
-                .next_id
-                .store(SAMPLE_BANK_CAPACITY as u32 - 1, Ordering::Relaxed);
-            assert!(reserve_sample_ids(&library.shared, 3).is_err());
-            assert_eq!(library.free_id_count(), 1, "the released id is still there");
-            assert_eq!(
-                library.shared.next_id.load(Ordering::Relaxed),
-                SAMPLE_BANK_CAPACITY as u32 - 1,
-                "and the counter did not move"
-            );
-        }
-
-        /// Only an id the library has forgotten can be handed back: one a table
-        /// still promises, the bundled bd, or one never known are refused, and a
-        /// second release is a no-op.
-        #[test]
-        fn release_refuses_ids_still_promised_and_the_bundled_bd() {
-            let library = SampleLibrary::empty();
-            let promised = SampleId(4);
-            library.requeue_ready(
-                promised,
-                DecodedSample::from_parts(48_000, 1, vec![0.0; 4]).expect("pcm"),
-            );
-            library.release_ids([promised, BUNDLED_BD_SAMPLE_ID, SampleId(77)]);
-            assert_eq!(
-                library.free_id_count(),
-                0,
-                "nothing forgotten, nothing freed"
-            );
-
-            library.shared.ready.lock().expect("ready").identities[6] = DecodedIdentity::Forgotten;
-            library.release_ids([SampleId(6)]);
-            library.release_ids([SampleId(6)]);
-            assert_eq!(library.free_id_count(), 1, "a second release is a no-op");
-        }
-
         /// `blue` is ready as blue noise with no bank of its name, and waits
         /// for the file of a bank that has one.
         #[test]
@@ -5442,92 +5374,71 @@ pub(super) mod tests {
         }
 
         #[test]
-        fn drop_wins_at_custom_map_publication() {
-            let library = SampleLibrary::empty();
-            let (reached, release) = library
-                .shared
-                .publication
-                .install_test_barrier(PublicationKind::Custom);
-            async_register(
-                &library,
-                vec![(inline_bank("late", "http://127.0.0.1:9/late.wav"), None)],
-                &[],
-            )
-            .expect("job");
-            reached
-                .recv_timeout(ARRIVAL_TIMEOUT)
-                .expect("map ready to publish");
-            let custom = Arc::clone(&library.custom);
-            let shared = Arc::clone(&library.shared);
-            drop(library);
-            release.send(()).expect("release publication");
-            wait_for_manifest_jobs(&shared);
-            assert!(!custom.read().unwrap().contains_key("late"));
-        }
-
-        #[test]
-        fn drop_wins_at_default_map_publication() {
-            let root = test_dir("default-publication");
+        fn drop_wins_at_map_publication_for_custom_default_and_local_maps() {
+            let root = test_dir("map-publication");
             let manifest = root.join("default.json");
-            let body = inline_bank("late_default", "http://127.0.0.1:9/default.wav");
-            std::fs::write(&manifest, &body).expect("manifest fixture");
-            let library = SampleLibrary::empty();
-            let (reached, release) = library
-                .shared
-                .publication
-                .install_test_barrier(PublicationKind::Defaults);
-            library
-                .enqueue_manifest_work_async(ManifestWork::Defaults {
-                    sources: vec![PinnedSource {
-                        name: "fixture".to_owned(),
-                        url: format!("file://{}", manifest.display()),
-                        base: Some(String::new()),
-                        sha256: digest(body.as_bytes()),
-                        category: None,
-                    }],
-                    cache_dir: root.join("cache"),
-                })
-                .expect("default job");
-            reached
-                .recv_timeout(ARRIVAL_TIMEOUT)
-                .expect("defaults ready to publish");
-            let banks = Arc::clone(&library.banks);
-            let shared = Arc::clone(&library.shared);
-            drop(library);
-            release.send(()).expect("release publication");
-            wait_for_manifest_jobs(&shared);
-            assert!(!banks.read().unwrap().contains_key("late_default"));
-            let _ = std::fs::remove_dir_all(root);
-        }
+            let default_body = inline_bank("late_default", "http://127.0.0.1:9/default.wav");
+            std::fs::write(&manifest, &default_body).expect("manifest fixture");
+            let local_root = root.join("local");
+            std::fs::create_dir_all(local_root.join("kit")).expect("sample folder");
+            std::fs::write(local_root.join("kit/hit.wav"), b"RIFF").expect("sample fixture");
 
-        #[test]
-        fn drop_wins_at_local_map_publication() {
-            let root = test_dir("local-publication");
-            std::fs::create_dir_all(root.join("kit")).expect("sample folder");
-            std::fs::write(root.join("kit/hit.wav"), b"RIFF").expect("sample fixture");
-            let library = SampleLibrary::empty();
-            let (reached, release) = library
-                .shared
-                .publication
-                .install_test_barrier(PublicationKind::Local);
-            async_register(
-                &library,
-                vec![(
-                    serde_json::to_string(&format!("local:{}", root.display())).unwrap(),
-                    None,
-                )],
-                &[],
-            )
-            .expect("local job");
-            reached
-                .recv_timeout(ARRIVAL_TIMEOUT)
-                .expect("local map ready to publish");
-            let custom = Arc::clone(&library.custom);
-            let shared = Arc::clone(&library.shared);
-            drop(library);
-            release.send(()).expect("release publication");
-            wait_for_manifest_jobs(&shared);
-            assert!(!custom.read().unwrap().contains_key("kit"));
+            for kind in [
+                PublicationKind::Custom,
+                PublicationKind::Defaults,
+                PublicationKind::Local,
+            ] {
+                let library = SampleLibrary::empty();
+                let (reached, release) = library.shared.publication.install_test_barrier(kind);
+                let (table, key) = match kind {
+                    PublicationKind::Custom => {
+                        async_register(
+                            &library,
+                            vec![(inline_bank("late", "http://127.0.0.1:9/late.wav"), None)],
+                            &[],
+                        )
+                        .expect("job");
+                        (Arc::clone(&library.custom), "late")
+                    }
+                    PublicationKind::Defaults => {
+                        library
+                            .enqueue_manifest_work_async(ManifestWork::Defaults {
+                                sources: vec![PinnedSource {
+                                    name: "fixture".to_owned(),
+                                    url: format!("file://{}", manifest.display()),
+                                    base: Some(String::new()),
+                                    sha256: digest(default_body.as_bytes()),
+                                    category: None,
+                                }],
+                                cache_dir: root.join("cache"),
+                            })
+                            .expect("default job");
+                        (Arc::clone(&library.banks), "late_default")
+                    }
+                    PublicationKind::Local => {
+                        async_register(
+                            &library,
+                            vec![(
+                                serde_json::to_string(&format!("local:{}", local_root.display()))
+                                    .unwrap(),
+                                None,
+                            )],
+                            &[],
+                        )
+                        .expect("local job");
+                        (Arc::clone(&library.custom), "kit")
+                    }
+                    _ => unreachable!(),
+                };
+                reached
+                    .recv_timeout(ARRIVAL_TIMEOUT)
+                    .expect("map ready to publish");
+                let shared = Arc::clone(&library.shared);
+                drop(library);
+                release.send(()).expect("release publication");
+                wait_for_manifest_jobs(&shared);
+                assert!(!table.read().unwrap().contains_key(key), "{kind:?}");
+            }
             let _ = std::fs::remove_dir_all(root);
         }
 

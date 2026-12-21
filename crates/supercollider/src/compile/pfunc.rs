@@ -59,6 +59,64 @@ fn pat_val_eq(a: &PatVal, b: &PatVal, depth: usize) -> bool {
     }
 }
 
+fn eval_unary_math(method: &str, x: f64) -> Option<f64> {
+    Some(match method {
+        "midicps" => crate::units::midi_cps(x),
+        "cpsmidi" => crate::units::cps_midi(x),
+        "midiratio" => crate::units::midi_ratio(x),
+        "ratiomidi" => crate::units::ratio_midi(x),
+        "dbamp" => crate::units::db_amp(x),
+        "ampdb" => crate::units::amp_db(x),
+        "cpsoct" => crate::units::cps_oct(x),
+        "octcps" => crate::units::oct_cps(x),
+        "abs" => x.abs(),
+        "neg" => -x,
+        "round" => x.round(),
+        "floor" => x.floor(),
+        "ceil" => x.ceil(),
+        "frac" => x.fract(),
+        "trunc" | "asInteger" => x.trunc(),
+        "squared" => x * x,
+        "cubed" => x * x * x,
+        "sqrt" => x.max(0.0).sqrt(),
+        "sin" => libm::sin(x),
+        "cos" => libm::cos(x),
+        "tan" => libm::tan(x),
+        "tanh" => libm::tanh(x),
+        "exp" => libm::exp(x),
+        "log" => libm::log(x.max(1e-12)),
+        "log2" => libm::log2(x.max(1e-12)),
+        "log10" => libm::log10(x.max(1e-12)),
+        "reciprocal" => {
+            if x.abs() > 1e-12 {
+                1.0 / x
+            } else {
+                0.0
+            }
+        }
+        "sign" => {
+            if x > 0.0 {
+                1.0
+            } else if x < 0.0 {
+                -1.0
+            } else {
+                0.0
+            }
+        }
+        "asFloat" => x,
+        "softclip" => {
+            let ax = x.abs();
+            if ax <= 0.5 {
+                x
+            } else {
+                (ax - 0.25) / ax * x.signum()
+            }
+        }
+        "distort" => x / (1.0 + x.abs()),
+        _ => return None,
+    })
+}
+
 fn is_pfunc_value_method(method: &str) -> bool {
     matches!(
         method,
@@ -87,39 +145,7 @@ fn is_pfunc_value_method(method: &str) -> bool {
             | "clip"
             | "wrap"
             | "fold"
-            | "midicps"
-            | "cpsmidi"
-            | "midiratio"
-            | "ratiomidi"
-            | "dbamp"
-            | "ampdb"
-            | "cpsoct"
-            | "octcps"
-            | "abs"
-            | "neg"
-            | "round"
-            | "floor"
-            | "ceil"
-            | "frac"
-            | "trunc"
-            | "squared"
-            | "cubed"
-            | "sqrt"
-            | "sin"
-            | "cos"
-            | "tan"
-            | "tanh"
-            | "exp"
-            | "log"
-            | "log2"
-            | "log10"
-            | "reciprocal"
-            | "sign"
-            | "asFloat"
-            | "asInteger"
-            | "softclip"
-            | "distort"
-    )
+    ) || eval_unary_math(method, 0.0).is_some()
 }
 
 impl ProgramCompiler {
@@ -456,28 +482,20 @@ impl ProgramCompiler {
                     let inner = self.expr_to_pat_fn(receiver, ev_param, next_depth)?;
                     let src_exp = method == "explin" || method == "expexp";
                     let dst_exp = method == "linexp" || method == "expexp";
-                    let sl = args
-                        .first()
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    let sl = self
+                        .eval_arg_num(args, 0)
                         .filter(|v| v.is_finite())
                         .unwrap_or(if src_exp { 0.01 } else { 0.0 });
-                    let sh = args
-                        .get(1)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    let sh = self
+                        .eval_arg_num(args, 1)
                         .filter(|v| v.is_finite())
                         .unwrap_or(1.0);
-                    let dl = args
-                        .get(2)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    let dl = self
+                        .eval_arg_num(args, 2)
                         .filter(|v| v.is_finite())
                         .unwrap_or(if dst_exp { 1.0 } else { 0.0 });
-                    let dh = args
-                        .get(3)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    let dh = self
+                        .eval_arg_num(args, 3)
                         .filter(|v| v.is_finite())
                         .unwrap_or(if dst_exp { 2.0 } else { 1.0 });
                     return Ok(Arc::new(move |ev, input, locals, rng, budget| {
@@ -556,16 +574,12 @@ impl ProgramCompiler {
                 }
                 if matches!(method.as_str(), "clip" | "wrap" | "fold") {
                     let inner = self.expr_to_pat_fn(receiver, ev_param, next_depth)?;
-                    let lo = args
-                        .first()
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    let lo = self
+                        .eval_arg_num(args, 0)
                         .filter(|v| v.is_finite())
                         .unwrap_or(0.0);
-                    let hi = args
-                        .get(1)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    let hi = self
+                        .eval_arg_num(args, 1)
                         .filter(|v| v.is_finite())
                         .unwrap_or(1.0);
                     let (a, b) = (lo.min(hi), lo.max(hi));
@@ -591,41 +605,7 @@ impl ProgramCompiler {
                         PatVal::Num(sanitize_num(y))
                     }));
                 }
-                if matches!(
-                    method.as_str(),
-                    "midicps"
-                        | "cpsmidi"
-                        | "midiratio"
-                        | "ratiomidi"
-                        | "dbamp"
-                        | "ampdb"
-                        | "cpsoct"
-                        | "octcps"
-                        | "abs"
-                        | "neg"
-                        | "round"
-                        | "floor"
-                        | "ceil"
-                        | "frac"
-                        | "trunc"
-                        | "squared"
-                        | "cubed"
-                        | "sqrt"
-                        | "sin"
-                        | "cos"
-                        | "tan"
-                        | "tanh"
-                        | "exp"
-                        | "log"
-                        | "log2"
-                        | "log10"
-                        | "reciprocal"
-                        | "sign"
-                        | "asFloat"
-                        | "asInteger"
-                        | "softclip"
-                        | "distort"
-                ) {
+                if eval_unary_math(method.as_str(), 0.0).is_some() {
                     let inner = self.expr_to_pat_fn(receiver, ev_param, next_depth)?;
                     let m = method.clone();
                     return Ok(Arc::new(move |ev, input, locals, rng, budget| {
@@ -635,60 +615,7 @@ impl ProgramCompiler {
                         let x = inner(ev, input, locals, rng, budget)
                             .as_f64()
                             .unwrap_or(0.0);
-                        let y = match m.as_str() {
-                            "midicps" => crate::units::midi_cps(x),
-                            "cpsmidi" => crate::units::cps_midi(x),
-                            "midiratio" => crate::units::midi_ratio(x),
-                            "ratiomidi" => crate::units::ratio_midi(x),
-                            "dbamp" => crate::units::db_amp(x),
-                            "ampdb" => crate::units::amp_db(x),
-                            "cpsoct" => crate::units::cps_oct(x),
-                            "octcps" => crate::units::oct_cps(x),
-                            "abs" => x.abs(),
-                            "neg" => -x,
-                            "round" => x.round(),
-                            "floor" => x.floor(),
-                            "ceil" => x.ceil(),
-                            "frac" => x.fract(),
-                            "trunc" | "asInteger" => x.trunc(),
-                            "squared" => x * x,
-                            "cubed" => x * x * x,
-                            "sqrt" => x.max(0.0).sqrt(),
-                            "sin" => libm::sin(x),
-                            "cos" => libm::cos(x),
-                            "tan" => libm::tan(x),
-                            "tanh" => libm::tanh(x),
-                            "exp" => libm::exp(x),
-                            "log" => libm::log(x.max(1e-12)),
-                            "log2" => libm::log2(x.max(1e-12)),
-                            "log10" => libm::log10(x.max(1e-12)),
-                            "reciprocal" => {
-                                if x.abs() > 1e-12 {
-                                    1.0 / x
-                                } else {
-                                    0.0
-                                }
-                            }
-                            "sign" => {
-                                if x > 0.0 {
-                                    1.0
-                                } else if x < 0.0 {
-                                    -1.0
-                                } else {
-                                    0.0
-                                }
-                            }
-                            "softclip" => {
-                                let ax = x.abs();
-                                if ax <= 0.5 {
-                                    x
-                                } else {
-                                    (ax - 0.25) / ax * x.signum()
-                                }
-                            }
-                            "distort" => x / (1.0 + x.abs()),
-                            _ => x,
-                        };
+                        let y = eval_unary_math(m.as_str(), x).unwrap_or(x);
                         PatVal::Num(sanitize_num(y))
                     }));
                 }
@@ -764,10 +691,8 @@ impl ProgramCompiler {
                 }))
             }
             ExprKind::Call { callee, args } if ident_name(callee) == Some("Rest") => {
-                let d = args
-                    .first()
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                let d = self
+                    .eval_arg_num(args, 0)
                     .filter(|v| v.is_finite())
                     .unwrap_or(0.25);
                 Ok(Arc::new(move |_, _, _, _, _| PatVal::Rest(d)))

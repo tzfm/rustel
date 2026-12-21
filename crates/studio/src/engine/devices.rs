@@ -376,6 +376,7 @@ impl StudioEngine {
         // let this one go and open again for what is wanted now.
         if opening.wanted != wanted || opening.target != self.input_target_now() {
             drop(result);
+            self.clear_abandoned_input_target(opening.target);
             self.start_input_opening(wanted);
             return None;
         }
@@ -422,6 +423,26 @@ impl StudioEngine {
         });
     }
 
+    /// Take back ring channels left behind by an abandoned opening stream,
+    /// so `s("in")` does not read the last frames of a stopped stream.
+    fn clear_abandoned_input_target(&mut self, target: InputTarget) {
+        let InputTarget::Device(id) = target else {
+            return;
+        };
+        if let Some(live) = self.live.as_mut()
+            && live.device.stream_id() == id
+            && live.device.input_name().is_none()
+        {
+            live.device.close_input();
+        }
+        if let Some(device) = self.piano_output.as_mut()
+            && device.stream_id() == id
+            && device.input_name().is_none()
+        {
+            device.close_input();
+        }
+    }
+
     /// An input that finished opening for a choice no longer wanted closes
     /// here. One still opening keeps going: a new one waits for it, so two
     /// streams never write one ring.
@@ -437,15 +458,7 @@ impl StudioEngine {
         }
         let target = opening.target;
         self.input_opening = None;
-        // The stream that just closed gave its channels to the ring it
-        // opened onto. Take them back, or `s("in")` reads the last frames
-        // of a stopped stream.
-        if target == self.input_target_now()
-            && let Some(device) = self.input_device_mut()
-            && device.input_name().is_none()
-        {
-            device.close_input();
-        }
+        self.clear_abandoned_input_target(target);
     }
 
     /// The chosen input is opening and its ring is not ready yet.

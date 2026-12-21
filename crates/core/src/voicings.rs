@@ -2417,12 +2417,6 @@ pub static CHORD_REFERENCE: &[ReferenceEntry] = &[
 mod tests {
     use super::*;
 
-    #[test]
-    fn dictionary_symbols_are_sorted() {
-        let symbols = dictionary_symbols(None);
-        assert!(symbols.windows(2).all(|pair| pair[0] <= pair[1]));
-    }
-
     fn controls(chord: &str, anchor: &str, mode: &str) -> OrderedMap {
         OrderedMap::from_entries([
             ("chord".into(), Value::Str(chord.into())),

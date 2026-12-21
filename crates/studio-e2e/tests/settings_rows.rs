@@ -821,6 +821,31 @@ fn the_orchestra_switch_starts_on_and_space_takes_it_back_for_a_run() {
         Some(error) => assert!(error.contains("Csound 6 is not available"), "{error}"),
     }
 
+    // `d` takes the row off the page and revokes it for the run, and a fresh
+    // refusal brings it back off.
+    select_row(&mut studio, "▸ native orchestras");
+    studio.press(KeyCode::Char('d'), KeyModifiers::NONE);
+    studio.settle();
+    assert!(
+        studio
+            .rows()
+            .iter()
+            .all(|row| !row.contains("native orchestras")),
+        "{}",
+        studio.rows().join("\n")
+    );
+    studio.press(KeyCode::Esc, KeyModifiers::NONE);
+    studio.settle();
+    studio.set_score("loadCSound`instr voice\nendin`\n$: note(\"e3\").csound(\"voice\")");
+    studio.chord("ctrl+s");
+    studio.settle();
+    assert_eq!(
+        studio.errors().as_deref(),
+        Some("Csound is not permitted - Settings → Permissions lets native orchestras run"),
+    );
+    open_permissions(&mut studio);
+    assert!(studio.sheet_row("native orchestras").contains("  off"));
+
     studio.quit();
     let mut studio = reopen_over(studio);
     open_permissions(&mut studio);

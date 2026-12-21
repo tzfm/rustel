@@ -33,6 +33,7 @@ impl App {
         }
         // Keep the current screen and focus. Only note keys change meaning.
         self.disarm_slider();
+        self.slider_precision = None;
         self.piano.open = true;
         self.piano.show_octave = false;
         self.piano.notes_until = None;

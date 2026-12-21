@@ -345,11 +345,7 @@ impl ProgramCompiler {
                 _ => Vec::new(),
             })
             .unwrap_or_default();
-        let ppo = args
-            .get(1)
-            .and_then(|a| self.eval_top_value(&a.value).ok())
-            .and_then(|v| v.as_num())
-            .unwrap_or(12.0);
+        let ppo = self.eval_arg_num(args, 1).unwrap_or(12.0);
         let tuning = args
             .get(2)
             .and_then(|a| self.eval_top_value(&a.value).ok())
@@ -370,11 +366,7 @@ impl ProgramCompiler {
                 _ => Vec::new(),
             })
             .unwrap_or_default();
-        let oct_ratio = args
-            .get(1)
-            .and_then(|a| self.eval_top_value(&a.value).ok())
-            .and_then(|v| v.as_num())
-            .unwrap_or(2.0);
+        let oct_ratio = self.eval_arg_num(args, 1).unwrap_or(2.0);
         let name = args
             .get(2)
             .and_then(|a| self.eval_top_value(&a.value).ok())
@@ -434,12 +426,7 @@ impl ProgramCompiler {
 
         // `TempoClock.sched(delta, { ... })` / `SystemClock.sched(delta, { ... })`
         if method == "sched" || method == "schedAbs" {
-            let delta = args
-                .first()
-                .and_then(|a| self.eval_top_value(&a.value).ok())
-                .and_then(|v| v.as_num())
-                .unwrap_or(0.0)
-                .max(0.0);
+            let delta = self.eval_arg_num(args, 0).unwrap_or(0.0).max(0.0);
             if let Some(block_arg) = args.get(1)
                 && let ExprKind::Block { body, .. } = &block_arg.value.kind
             {
@@ -514,17 +501,13 @@ impl ProgramCompiler {
                 .map(|a| infer_callback_target(&a.value))
                 .unwrap_or((None, None));
             let cc_num = if kind == MidiDefKind::ControlChange {
-                args.get(func_idx + 1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .and_then(|v| v.as_num())
+                self.eval_arg_num(args, func_idx + 1)
                     .map(|n| n.clamp(0.0, 127.0) as u8)
             } else {
                 None
             };
-            let chan = args
-                .get(func_idx + 2)
-                .and_then(|a| self.eval_top_value(&a.value).ok())
-                .and_then(|v| v.as_num())
+            let chan = self
+                .eval_arg_num(args, func_idx + 2)
                 .map(|n| n.clamp(0.0, 15.0) as u8);
             let spec = MidiDefSpec {
                 name: name.clone(),
@@ -896,12 +879,7 @@ impl ProgramCompiler {
                         args.get(1).and_then(|a| self.eval_sym_or_str(&a.value))
                     && let Some(def) = self.synth_defs.get(&synth_name).cloned()
                 {
-                    let action_num = args
-                        .get(3)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
-                        .unwrap_or(0.0)
-                        .round() as i32;
+                    let action_num = self.eval_arg_num(args, 3).unwrap_or(0.0).round() as i32;
                     let action = match action_num {
                         1 => AddAction::AddToTail,
                         2 => AddAction::AddBefore,
@@ -931,23 +909,17 @@ impl ProgramCompiler {
             "noteOn" => {
                 let recv = self.eval_top_value(receiver)?;
                 if let TopVal::MidiOut(mout) = recv {
-                    let ch = args
-                        .first()
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    let ch = self
+                        .eval_arg_num(args, 0)
                         .unwrap_or(mout.channel as f64)
                         .clamp(0.0, 15.0) as u8;
-                    let note = args
-                        .get(1)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    let note = self
+                        .eval_arg_num(args, 1)
                         .filter(|n| n.is_finite())
                         .unwrap_or(60.0)
                         .clamp(-128.0, 256.0);
-                    let vel = args
-                        .get(2)
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    let vel = self
+                        .eval_arg_num(args, 2)
                         .filter(|n| n.is_finite())
                         .unwrap_or(100.0)
                         / 127.0;
@@ -969,10 +941,7 @@ impl ProgramCompiler {
             }
             "fadeTime_" => {
                 if let Some(ndef_name) = self.extract_ndef_name(receiver)
-                    && let Some(secs) = args
-                        .first()
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    && let Some(secs) = self.eval_arg_num(args, 0)
                 {
                     self.jit.ensure_ndef(&ndef_name, orig.span)?.fade_time_secs = secs.max(0.0);
                 }
@@ -980,10 +949,7 @@ impl ProgramCompiler {
             }
             "quant_" => {
                 if let Some(pdef_name) = self.extract_pdef_name(receiver)
-                    && let Some(q) = args
-                        .first()
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .and_then(|v| v.as_num())
+                    && let Some(q) = self.eval_arg_num(args, 0)
                 {
                     self.insert_pdef_quant(pdef_name, q.max(0.0), orig.span)?;
                 }

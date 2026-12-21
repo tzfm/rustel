@@ -248,7 +248,7 @@ pub struct Brickwall<const RING: usize> {
     /// A monotonic deque over `required`, holding the indices of the frames
     /// that could still be the minimum of a future window. Values increase
     /// from front to back, so the front is always the window's minimum.
-    monotonic: [usize; RING],
+    monotonic: [u16; RING],
     front: usize,
     back: usize,
     /// Running sum of the last `lookahead` released gains, so the mean costs
@@ -260,7 +260,9 @@ pub struct Brickwall<const RING: usize> {
     /// know they are still filling the runway.
     filled: usize,
     lookahead: usize,
-    release_coefficient: f32,
+    release_coefficient: f64,
+    /// Release envelope kept in `f64` so slow releases reach exact unity.
+    release_state: f64,
     threshold: f32,
     threshold_db: f32,
     character: Character,
@@ -285,7 +287,8 @@ impl<const RING: usize> Brickwall<RING> {
     /// and the deque has to be able to hold `lookahead + 1` entries and
     /// still tell full from empty.
     const MASK: usize = RING - 1;
-    const _RING_IS_A_POWER_OF_TWO: () = assert!(RING.is_power_of_two() && RING >= 4);
+    const _RING_IS_A_POWER_OF_TWO: () =
+        assert!(RING.is_power_of_two() && RING >= 4 && RING <= u16::MAX as usize);
 
     /// A limiter for a single voice, with one frame of runway.
     ///
@@ -319,6 +322,7 @@ impl<const RING: usize> Brickwall<RING> {
     }
 
     pub fn new(sample_rate: u32, threshold_db: f32, character: Character) -> Self {
+        const { assert!(RING.is_power_of_two() && RING >= 4 && RING <= u16::MAX as usize) };
         let mut limiter = Self {
             delay: [[0.0; CHANNELS]; RING],
             required: [1.0; RING],
@@ -331,6 +335,7 @@ impl<const RING: usize> Brickwall<RING> {
             filled: 0,
             lookahead: 1,
             release_coefficient: 0.0,
+            release_state: 1.0,
             threshold: 1.0,
             threshold_db: DEFAULT_THRESHOLD_DB,
             character,
@@ -424,8 +429,9 @@ impl<const RING: usize> Brickwall<RING> {
             .min(RING.saturating_sub(2).max(1));
         // One time constant per release, so the gain covers about 63% of the
         // distance back in the stated time and the rest asymptotically.
-        let release_frames = (character.release_millis() * rate / 1000.0).max(1.0);
-        self.release_coefficient = 1.0 - (-1.0 / release_frames).exp();
+        let release_frames =
+            (f64::from(character.release_millis()) * f64::from(rate) / 1000.0).max(1.0);
+        self.release_coefficient = -(-1.0 / release_frames).exp_m1();
     }
 
     /// Zero the state and keep the coefficients.
@@ -436,6 +442,7 @@ impl<const RING: usize> Brickwall<RING> {
         self.front = 0;
         self.back = 0;
         self.released_sum = 0.0;
+        self.release_state = 1.0;
         self.write = 0;
         self.filled = 0;
         self.reduction = 1.0;
@@ -493,7 +500,7 @@ impl<const RING: usize> Brickwall<RING> {
             self.write = write;
             self.filled = self.filled.saturating_add(frames);
             self.unity_frames = self.unity_frames.saturating_add(frames);
-            self.monotonic[0] = (write + Self::MASK) & Self::MASK;
+            self.monotonic[0] = ((write + Self::MASK) & Self::MASK) as u16;
             self.front = 0;
             self.back = 1;
             return;
@@ -549,13 +556,13 @@ impl<const RING: usize> Brickwall<RING> {
         // then drop the front if it has aged out of the window.
         while self.back != self.front {
             let last = (self.back + Self::MASK) & Self::MASK;
-            if self.required[self.monotonic[last]] >= required {
+            if self.required[usize::from(self.monotonic[last])] >= required {
                 self.back = last;
             } else {
                 break;
             }
         }
-        self.monotonic[self.back] = write;
+        self.monotonic[self.back] = write as u16;
         self.back = (self.back + 1) & Self::MASK;
         // The window is `[n - L, n]`: L + 1 frames, one more than the
         // runway. The ceiling holds because of that extra frame. The output
@@ -566,39 +573,62 @@ impl<const RING: usize> Brickwall<RING> {
         // does the limiting, audibly, on the transients this design must
         // catch.
         let oldest = (write + RING - self.lookahead - 1) & Self::MASK;
-        if self.monotonic[self.front] == oldest && self.filled > self.lookahead {
+        if usize::from(self.monotonic[self.front]) == oldest && self.filled > self.lookahead {
             self.front = (self.front + 1) & Self::MASK;
         }
-        let minimum = self.required[self.monotonic[self.front]];
+        let minimum = self.required[usize::from(self.monotonic[self.front])];
 
         // Release: down is immediate, up is gradual. `minimum` is already the
         // least required gain in the window, so falling to it is what buys the
-        // runway; rising from it is the only part with a time constant.
+        // runway. Stepping in f64 avoids the f32 asymptote stall before unity.
         let read = (write + RING - self.lookahead) & Self::MASK;
-        let previous = if self.filled == 0 {
-            1.0
+        let min = f64::from(minimum);
+        let next = if min < self.release_state {
+            min
         } else {
-            self.released[(write + Self::MASK) & Self::MASK]
+            let stepped =
+                self.release_state + (min - self.release_state) * self.release_coefficient;
+            if min - stepped <= min * 1e-7 {
+                min
+            } else {
+                stepped
+            }
         };
-        let released = if minimum < previous {
-            minimum
-        } else {
-            previous + (minimum - previous) * self.release_coefficient
-        };
+        self.release_state = next;
+        let released = next as f32;
 
-        // Boxcar mean over the runway, kept as a running sum.
-        self.released_sum += f64::from(released);
+        // Boxcar mean over the runway, kept as a running sum with resync on
+        // wrap or wide gain swings so f64 cancellation cannot collapse the mean.
         let leaving = self.released[read];
-        if self.filled >= self.lookahead {
-            self.released_sum -= f64::from(leaving);
-        }
         self.released[write] = released;
-
         let span = if self.filled >= self.lookahead {
             self.lookahead
         } else {
             self.filled + 1
         };
+        if self.lookahead == 1 {
+            self.released_sum = f64::from(released);
+        } else {
+            let entering = f64::from(released);
+            let leaving_f64 = f64::from(leaving);
+            self.released_sum += entering;
+            if self.filled >= self.lookahead {
+                self.released_sum -= leaving_f64;
+            }
+            let needs_resync = write == 0
+                || self.released_sum <= 0.0
+                || (self.filled >= self.lookahead
+                    && (entering < leaving_f64 * 1e-4
+                        || entering > leaving_f64 * 1e4
+                        || self.released_sum < leaving_f64 * 0.25));
+            if needs_resync {
+                let mut sum = 0.0f64;
+                for offset in 0..span {
+                    sum += f64::from(self.released[(write + RING - offset) & Self::MASK]);
+                }
+                self.released_sum = sum;
+            }
+        }
         let gain = (self.released_sum / span as f64) as f32;
         let gain = if gain.is_finite() {
             gain.clamp(0.0, 1.0)
@@ -831,18 +861,6 @@ mod tests {
             "reduction collapsed to silence: {reduction}"
         );
         assert_eq!(limiter.take_reduction(), 1.0, "the hold did not empty");
-    }
-
-    /// A character's name survives the preferences and a flag; an unknown one
-    /// is refused rather than quietly becoming the default, because a typo in
-    /// a limiter setting should not be silence about the ceiling.
-    #[test]
-    fn a_character_keeps_its_name_and_an_unknown_one_is_refused() {
-        for character in Character::ALL {
-            assert_eq!(Character::parse(character.key()), Some(character));
-        }
-        assert_eq!(Character::parse("brickwall"), None);
-        assert_eq!(Character::default(), Character::Transparent);
     }
 
     /// The runway a character gets is not always the one it asks for, and a
@@ -1127,5 +1145,65 @@ mod in_line_mechanism_tests {
         for (idx, (&a, &e)) in tail.iter().zip(&tail_exp).enumerate() {
             assert_eq!(a.to_bits(), e.to_bits(), "phase2 sample {idx}");
         }
+    }
+
+    #[test]
+    fn extreme_step_avoids_cancellation_mute_and_release_reaches_exact_unity() {
+        for level in [3.0e13_f32, 1.0e15, 1.0e18] {
+            for character in Character::ALL {
+                let mut limiter = Limiter::new(48_000, DEFAULT_THRESHOLD_DB, character);
+                let ceiling = limiter.threshold;
+                let runway = limiter.latency_frames();
+                let frames = runway * 8;
+                let mut worst = 0.0_f32;
+                let mut settled = 0.0_f32;
+                for frame in 0..frames {
+                    let sample = if frame < runway * 2 { 0.0 } else { level };
+                    let required = if sample > ceiling {
+                        (ceiling / sample).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let (left, right) = limiter.step(sample, sample, required);
+                    assert!(left.is_finite() && right.is_finite());
+                    let peak = left.abs().max(right.abs());
+                    worst = worst.max(peak);
+                    if frame + 1 == frames {
+                        settled = peak;
+                    }
+                }
+                assert!(
+                    (worst - ceiling) / ceiling < 1e-4,
+                    "{character:?} {level:e}: {worst}"
+                );
+                assert!(
+                    settled > ceiling * 0.99,
+                    "{character:?} {level:e}: muted to {settled}"
+                );
+            }
+        }
+
+        let mut inline = InlineLimiter::in_line(48_000, DEFAULT_THRESHOLD_DB, Character::Hard);
+        let ceiling = inline.threshold;
+        let mut last = 0.0_f32;
+        for frame in 0..16 {
+            let sample = if frame < 4 { 0.0 } else { 1.0e18_f32 };
+            let (left, right) = inline.process_frame(sample, sample);
+            assert!(left.is_finite() && right.is_finite());
+            last = left.abs().max(right.abs());
+        }
+        assert!(last > ceiling * 0.99, "inline limiter muted to {last}");
+
+        let mut limiter = Limiter::new(48_000, DEFAULT_THRESHOLD_DB, Character::Hard);
+        let mut burst = vec![2.0_f32; 256 * CHANNELS];
+        limiter.process_stereo(&mut burst);
+        assert!(limiter.take_reduction() < 1.0);
+        let mut silence = vec![0.0_f32; 28_000 * CHANNELS];
+        limiter.process_stereo(&mut silence);
+        let _ = limiter.take_reduction();
+        let mut quiet = vec![0.1_f32; 128 * CHANNELS];
+        limiter.process_stereo(&mut quiet);
+        assert_eq!(limiter.take_reduction(), 1.0);
+        assert!(limiter.unity_frames > limiter.lookahead);
     }
 }

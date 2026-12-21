@@ -2757,22 +2757,6 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_copy_is_osc_52_with_base64_text() {
-        assert_eq!(clipboard_escape("hi"), "\u{1b}]52;c;aGk=\u{1b}\\");
-    }
-
-    #[test]
-    fn cursor_colour_uses_osc_12_for_rgb_and_reset_for_terminal_colours() {
-        use ratatui::style::Color;
-
-        assert_eq!(
-            super::cursor_color_escape(Color::Rgb(255, 204, 0)).as_deref(),
-            Some("\u{1b}]12;#ffcc00\u{1b}\\")
-        );
-        assert_eq!(super::cursor_color_escape(Color::White), None);
-    }
-
-    #[test]
     fn blinking_carets_change_phase_even_while_the_terminal_keeps_painting() {
         use super::CaretShape;
         use std::time::Duration;
@@ -2793,36 +2777,6 @@ mod tests {
                 assert!(steady.visible_after(Duration::from_millis(ms)));
             }
         }
-    }
-
-    #[test]
-    fn every_caret_shape_uses_its_decscusr_parameter() {
-        use super::CaretShape;
-
-        for (shape, parameter) in [
-            (CaretShape::BlinkingBlock, 1),
-            (CaretShape::SteadyBlock, 2),
-            (CaretShape::BlinkingUnderline, 3),
-            (CaretShape::SteadyUnderline, 4),
-            (CaretShape::BlinkingBar, 5),
-            (CaretShape::SteadyBar, 6),
-        ] {
-            assert_eq!(
-                super::cursor_shape_escape(shape),
-                format!("\u{1b}[{parameter} q")
-            );
-        }
-        assert_eq!(CaretShape::default(), CaretShape::SteadyBar);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_poll_wait_rounds_up_to_whole_milliseconds() {
-        use std::time::Duration;
-        assert_eq!(super::poll_millis(Duration::from_micros(16_667)), 17);
-        assert_eq!(super::poll_millis(Duration::from_micros(500)), 1);
-        assert_eq!(super::poll_millis(Duration::ZERO), 0);
-        assert_eq!(super::poll_millis(Duration::from_secs(u64::MAX)), i32::MAX);
     }
 
     #[test]

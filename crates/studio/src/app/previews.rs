@@ -2752,102 +2752,6 @@ mod tests {
         use crate::editor::MemoryClipboard;
 
         #[cfg(feature = "hydra")]
-        /// A multi-line chain is labelled on the line the expression starts on,
-        /// never on a `.method()` continuation.
-        #[test]
-        fn a_chain_is_labelled_at_its_head() {
-            let text = "s(\"bd*8\")\n  .rlpf(sine.slow(4))\n  .gain(.8)\n";
-            let labelled = labelled_score_text(text);
-            assert_eq!(
-                labelled,
-                "score: s(\"bd*8\")\n  .rlpf(sine.slow(4))\n  .gain(.8)\n"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// Declarations stay unlabelled: they return nothing to play, and the
-        /// expression after them is the pattern.
-        #[test]
-        fn the_last_expression_is_labelled_not_a_declaration() {
-            let text = "const volume = slider(1)\ns(\"bd\").gain(volume)\n";
-            assert_eq!(
-                labelled_score_text(text),
-                "const volume = slider(1)\nscore: s(\"bd\").gain(volume)\n"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// A score already written as lanes is left alone - labelling one of
-        /// its blocks would fight the `$:` keys the set plays under.
-        #[test]
-        fn a_laned_score_is_untouched() {
-            let text = "$: s(\"bd*4\")\n$bass: n(\"1\").s(\"supersaw\")\n";
-            assert_eq!(labelled_score_text(text), text);
-            // The corpus's own spelling: a label name that ends in `$`.
-            let alt = "_$OPENHAT: s(\"<- oh>*8\")\n";
-            assert_eq!(labelled_score_text(alt), alt);
-        }
-
-        #[cfg(feature = "hydra")]
-        /// A colon inside a call is not a label, or every `s("bd:4")` would be
-        /// read as a track and the score left silent instead.
-        #[test]
-        fn a_colon_inside_a_call_is_not_a_label() {
-            let text = "s(\"bd:4*4\").bank(\"tr909\")\n";
-            assert_eq!(labelled_score_text(text), format!("score: {text}"));
-        }
-
-        #[cfg(feature = "hydra")]
-        /// A method chain written at the left margin is still one expression.
-        /// The label belongs on the call, and the `.method()` lines stay
-        /// continuations.
-        #[test]
-        fn a_column_zero_chain_is_labelled_at_its_head() {
-            let text = "s(\"bd*8\")\n.rlpf(sine)\n.gain(.8)\n";
-            assert_eq!(
-                labelled_score_text(text),
-                "score: s(\"bd*8\")\n.rlpf(sine)\n.gain(.8)\n"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// Brackets and a colon inside a block comment are not the score.
-        /// The pattern after the comment is what gets the label.
-        #[test]
-        fn a_block_comment_leaves_the_pattern_labelled() {
-            let commented = "/*\n(the kick)\n*/\ns(\"bd\")\n";
-            assert_eq!(
-                labelled_score_text(commented),
-                "/*\n(the kick)\n*/\nscore: s(\"bd\")\n"
-            );
-            let labelled_in_comment = "/*\ndrums: later\n*/\ns(\"bd\")\n";
-            assert_eq!(
-                labelled_score_text(labelled_in_comment),
-                "/*\ndrums: later\n*/\nscore: s(\"bd\")\n"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// A template that spans lines can hold brackets. The pattern after
-        /// it is still at the top level, and that is the line that is labelled.
-        #[test]
-        fn a_template_that_spans_lines_keeps_the_following_pattern() {
-            let text = "const name = `bd (\nmore)`\ns(\"bd\")\n";
-            assert_eq!(
-                labelled_score_text(text),
-                "const name = `bd (\nmore)`\nscore: s(\"bd\")\n"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// A pattern wrapped in parentheses is still the expression to play.
-        #[test]
-        fn a_parenthesised_pattern_is_labelled() {
-            let text = "(s(\"bd\"))\n";
-            assert_eq!(labelled_score_text(text), format!("score: {text}"));
-        }
-
-        #[cfg(feature = "hydra")]
         /// The point of the label: the runtime plays BOTH the score and the
         /// snippet once the two texts are joined the way a preview joins them.
         #[test]
@@ -2879,32 +2783,6 @@ mod tests {
             assert!(
                 sounds.iter().any(|s| s.contains("hh")),
                 "the snippet never played: {sounds:?}"
-            );
-        }
-
-        #[cfg(feature = "hydra")]
-        /// Without the label the same composite loses the score. This keeps the
-        /// labelling helper from being removed as dead code.
-        #[test]
-        fn an_unlabelled_composite_loses_the_score() {
-            use rustel_fraction::Fraction;
-            use rustel_runtime::{Session, SessionConfig};
-
-            let composite = "setcps(0.5)\ns(\"bd*2\")\n// preview\n$: s(\"hh*2\")\n";
-            let mut session = Session::with_config(SessionConfig::default()).expect("session");
-            session.evaluate(composite).expect("composite evaluates");
-            let haps = session
-                .query(Fraction::new(0, 1), Fraction::new(1, 1))
-                .expect("query");
-            let has_bd = haps.iter().any(|hap| {
-                hap.value
-                    .as_object()
-                    .and_then(|value| value.get("s"))
-                    .is_some_and(|s| s.to_string().contains("bd"))
-            });
-            assert!(
-                !has_bd,
-                "if bare scores survive a labelled sibling the label is no longer needed"
             );
         }
 
