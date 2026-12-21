@@ -292,33 +292,14 @@ impl CpuFeatureSet {
     }
 }
 
-#[cfg(target_arch = "x86")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_cpu_features() -> CpuFeatureSet {
+    #[cfg(target_arch = "x86")]
+    let architecture = CpuArchitecture::X86;
+    #[cfg(target_arch = "x86_64")]
+    let architecture = CpuArchitecture::X86_64;
     CpuFeatureSet {
-        architecture: CpuArchitecture::X86,
-        statuses: [
-            Some(CpuFeatureStatus::new(
-                CpuFeatureId::Avx2,
-                std::arch::is_x86_feature_detected!("avx2"),
-            )),
-            Some(CpuFeatureStatus::new(
-                CpuFeatureId::Fma,
-                std::arch::is_x86_feature_detected!("fma"),
-            )),
-            Some(CpuFeatureStatus::new(
-                CpuFeatureId::Avx512f,
-                std::arch::is_x86_feature_detected!("avx512f"),
-            )),
-            None,
-            None,
-        ],
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detect_cpu_features() -> CpuFeatureSet {
-    CpuFeatureSet {
-        architecture: CpuArchitecture::X86_64,
+        architecture,
         statuses: [
             Some(CpuFeatureStatus::new(
                 CpuFeatureId::Avx2,

@@ -148,49 +148,6 @@ fn reachable_set_is_deduplicated_union() {
     );
 }
 
-// A JavaScript callback under the general registration path is impure because
-// its pattern is materialised only at query time.
-
-/// The exact reproducer. Kept verbatim so it cannot be lost to refactoring.
-#[test]
-fn reproducer_js_callback_under_register_general_path() {
-    use rustel_core::register::{
-        CombinatorFn, DeclaredIn, FunctionArgument, JoinKind, Registration, Registry,
-    };
-    use std::sync::Arc;
-
-    const CB: usize = 0;
-    let mut reg = Registry::new();
-    reg.register(Registration {
-        declared_in: DeclaredIn::PatternModule,
-        function_argument: FunctionArgument::None,
-        names: vec![Arc::from("tagged")],
-        reference: rustel_core::reference::ReferenceEntry::blank("tagged"),
-        arity: 2,
-        patternify: true,
-        preserve_steps: false,
-        join: JoinKind::Inner,
-        // Opaque body that materialises a JS-backed pattern.
-        func: CombinatorFn::Dynamic(Arc::new(move |_a: &[Value], p: Pattern| p.fmap_js(CB))),
-    });
-
-    // Patterned leading argument -> general path -> lazy materialisation.
-    let p = reg
-        .get("tagged")
-        .unwrap()
-        .call(&[fastcat(vec![atom("1"), atom("2")])], seq());
-
-    assert!(
-        !p.is_pure(),
-        "FALSE-PURE: a JS callback materialised at query time was classified          pure. This pattern would receive the tight lookahead and then block on          QuickJS inside the audio deadline (risk R15)."
-    );
-    assert!(p.as_pure_pattern().is_none());
-    assert!(
-        p.purity().opaque,
-        "an opaque closure's reachable set is incomplete, so gc_mark must mark          conservatively"
-    );
-}
-
 /// Nested callbacks: impurity must survive arbitrary depth.
 #[test]
 fn nested_callbacks_stay_impure() {

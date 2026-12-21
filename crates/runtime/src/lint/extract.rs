@@ -8,7 +8,7 @@ use rustel_transpiler::Language;
 
 #[cfg(feature = "vst")]
 use super::closest;
-use super::scan::{self, matching_paren};
+use super::scan;
 use super::{Diagnostic, Level, LintContext, MAX_DIAGNOSTICS, lint, lint_with};
 /// What [`code_only`] blanked over a stretch of source, for a caller that
 /// has to tell a reader which of the two it was: see [`blanked_at`].
@@ -474,7 +474,18 @@ pub struct NamedSound {
     pub banks: Vec<String>,
 }
 
-/// Whether the pattern `literal` builds sends its notes to an instrument
+/// The links applying to `literal` in `code`, computed once using a prebuilt
+/// paren index so callers can inspect both banks and external outputs.
+pub(super) fn literal_applied_links(
+    code: &str,
+    parens: &scan::ParenIndex,
+    literal: &Literal,
+) -> Vec<scan::Link> {
+    let head = (!literal.open).then_some(literal.content.end);
+    scan::applied_links_indexed(code, parens, literal.content.start, head)
+}
+
+/// Whether the pattern built by `links` sends its notes to an instrument
 /// outside this engine's sounds. `.osc()`, `.oscport()` and `.superdirt()`
 /// send `s` to SuperDirt verbatim, so `superzow` is the point of an
 /// example, not a slip. A Csound
@@ -483,16 +494,13 @@ pub struct NamedSound {
 /// links of the literal's own chain count, as for its bank: a sibling in a
 /// `stack` keeps its own sounds. `code` has its comments blanked, so a
 /// commented-out call exempts nothing.
-pub(crate) fn plays_elsewhere(code: &str, literal: &Literal) -> bool {
-    let head = (!literal.open).then_some(literal.content.end);
-    scan::applied_links(code, literal.content.start, head)
-        .iter()
-        .any(|link| {
-            matches!(
-                &code[link.name.clone()],
-                "osc" | "oscport" | "superdirt" | "csound" | "csoundm" | "vsti" | "scsynth"
-            )
-        })
+pub(super) fn links_play_elsewhere(code: &str, links: &[scan::Link]) -> bool {
+    links.iter().any(|link| {
+        matches!(
+            &code[link.name.clone()],
+            "osc" | "oscport" | "superdirt" | "csound" | "csoundm" | "vsti" | "scsynth"
+        )
+    })
 }
 
 /// The argument lists of the calls to functions this engine does not
@@ -530,19 +538,24 @@ pub(crate) fn helper_arguments(code: &str, known: &HashSet<String>) -> Vec<std::
 
 /// Every sound word the live code names, in the order written. A comment,
 /// a muted lane (a label starting or ending with `_`), a pattern whose notes
-/// another instrument plays (see [`plays_elsewhere`]) and a bank named by
-/// anything but a quoted string name nothing here; nor do rests, numbers and the input `in`.
+/// another instrument plays and a bank named by anything but a quoted string
+/// name nothing here; nor do rests, numbers and the input `in`.
 pub fn live_sound_names(source: &str) -> Vec<NamedSound> {
     let code = code_only(source);
+    let parens = scan::ParenIndex::new(&code);
+    let lines = LineSpans::new(&code);
     let mut named = Vec::new();
     for literal in string_literals(source) {
         if !matches!(literal_role(source, &literal), Some("s" | "sound"))
-            || in_muted_lane(&code, literal.content.start)
-            || plays_elsewhere(&code, &literal)
+            || in_muted_lane(&code, &parens, &lines, literal.content.start)
         {
             continue;
         }
-        let (banks, banked_opaquely) = literal_banks(source, &code, &literal);
+        let links = literal_applied_links(&code, &parens, &literal);
+        if links_play_elsewhere(&code, &links) {
+            continue;
+        }
+        let (banks, banked_opaquely) = banks_from_links(source, &code, &links);
         let Some(words) = mini_words_of(&source[literal.content.clone()]) else {
             continue;
         };
@@ -742,6 +755,8 @@ struct PluginCall {
 /// Each plugin call of the code, in the order written.
 fn plugin_calls(source: &str) -> Vec<PluginCall> {
     let code = code_only(source);
+    let parens = scan::ParenIndex::new(&code);
+    let lines = LineSpans::new(&code);
     let literals = string_literals(source);
     let mut plugins = Vec::new();
     for literal in &literals {
@@ -760,7 +775,7 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
         // The call runs from its open bracket to its close bracket, or to
         // the end of a text still in the works.
         let open = scan::space_before(&code, at - 1) - 1;
-        let close = matching_paren(&code, open).unwrap_or(code.len());
+        let close = parens.matching_paren(open).unwrap_or(code.len());
         // The key before a value's opening quote is a name or a text:
         // `preset:` or `"preset":`. The text is read from the source, as
         // the code has it blanked.
@@ -795,7 +810,7 @@ fn plugin_calls(source: &str) -> Vec<PluginCall> {
         };
         plugins.push(PluginCall {
             plugin,
-            muted: in_muted_lane(&code, at),
+            muted: in_muted_lane(&code, &parens, &lines, at),
         });
     }
     plugins
@@ -819,9 +834,14 @@ fn taken_as_written(source: &str, code: &str, literal: &Literal, closer: u8) -> 
 /// The enclosing lane's label, after any indent or alone on the line
 /// above its statement. Inside a call, the lane is the outermost call's.
 /// `code` is the score with comments and strings blank.
-fn lane_label(code: &str, at: usize) -> Option<&str> {
-    let at = scan::open_parens(code, at).last().unwrap_or(at);
-    let statement = statement_around(code, at).start;
+fn lane_label<'a>(
+    code: &'a str,
+    parens: &scan::ParenIndex,
+    lines: &LineSpans,
+    at: usize,
+) -> Option<&'a str> {
+    let at = parens.open_parens(at).last().unwrap_or(at);
+    let statement = lines.statement_around(code, at).start;
     let statement = code[statement..at]
         .rfind(';')
         .map_or(statement, |offset| statement + offset + 1);
@@ -838,17 +858,22 @@ fn lane_label(code: &str, at: usize) -> Option<&str> {
 }
 
 /// Whether the enclosing lane starts or ends with `_`, which mutes it.
-fn in_muted_lane(code: &str, at: usize) -> bool {
-    lane_label(code, at).is_some_and(|label| label.starts_with('_') || label.ends_with('_'))
+fn in_muted_lane(code: &str, parens: &scan::ParenIndex, lines: &LineSpans, at: usize) -> bool {
+    lane_label(code, parens, lines, at)
+        .is_some_and(|label| label.starts_with('_') || label.ends_with('_'))
 }
 
-/// The machines of the bank applying to `literal`, a bank on the chain it
-/// heads included, and whether that bank names its machine by anything but
-/// a quoted string, which leaves the words to the score. An empty `.bank()`
-/// names none.
-pub(super) fn literal_banks(source: &str, code: &str, literal: &Literal) -> (Vec<String>, bool) {
-    let head = (!literal.open).then_some(literal.content.end);
-    let Some(bank) = applied_bank(code, literal.content.start, head) else {
+/// The machines of the bank applying to `links`, and whether that bank names
+/// its machine by anything but a quoted string, which leaves the words to the
+/// score. An empty `.bank()` names none.
+pub(super) fn banks_from_links(
+    source: &str,
+    code: &str,
+    links: &[scan::Link],
+) -> (Vec<String>, bool) {
+    let Some(bank) = links.iter().rev().find(|link| {
+        rustel_core::controls::canonical_control_name(&code[link.name.clone()]) == Some("bank")
+    }) else {
         return (Vec::new(), false);
     };
     match source
@@ -866,6 +891,62 @@ pub(super) fn literal_banks(source: &str, code: &str, literal: &Literal) -> (Vec
     }
 }
 
+/// Precomputed line byte ranges (excluding trailing `\n`) so repeated
+/// [`statement_around`] lookups avoid re-splitting the entire source.
+struct LineSpans {
+    lines: Vec<(usize, usize)>,
+}
+
+impl LineSpans {
+    fn new(source: &str) -> Self {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for line in source.split_inclusive('\n') {
+            lines.push((start, start + line.trim_end_matches('\n').len()));
+            start += line.len();
+        }
+        Self { lines }
+    }
+
+    fn statement_around(&self, source: &str, at: usize) -> std::ops::Range<usize> {
+        if self.lines.is_empty() {
+            return 0..0;
+        }
+        let text = |index: usize| &source[self.lines[index].0..self.lines[index].1];
+        let opens_below = |line: &str| {
+            let line = line.trim_end();
+            line.ends_with('(')
+                || line.ends_with(',')
+                || line.ends_with('.')
+                || line.ends_with("=>")
+        };
+        let hangs_above = |line: &str| {
+            let line = line.trim_start();
+            line.starts_with('.') || line.starts_with(')') || line.starts_with(']')
+        };
+        let at = at.min(source.len());
+        let idx = self.lines.partition_point(|&(_, to)| to < at);
+        let mut first = if idx < self.lines.len() && at >= self.lines[idx].0 {
+            idx
+        } else {
+            self.lines.len() - 1
+        };
+        let mut last = first;
+        let written = |index: &usize| !text(*index).trim().is_empty();
+        while let Some(above) = (0..first).rev().find(written)
+            && (hangs_above(text(first)) || opens_below(text(above)))
+        {
+            first = above;
+        }
+        while let Some(below) = (last + 1..self.lines.len()).find(written)
+            && (opens_below(text(last)) || hangs_above(text(below)))
+        {
+            last = below;
+        }
+        self.lines[first].0..self.lines[last].1
+    }
+}
+
 /// The lines of the statement a position sits in: its own line, the lines
 /// above that it continues (a chain broken after a `.`, a call left open on
 /// `(` or `,`) and the lines below that continue it. A blank line, as a
@@ -874,42 +955,7 @@ pub(super) fn literal_banks(source: &str, code: &str, literal: &Literal) -> (Vec
 /// without parsing the score, and no further, so a route on another `$:`
 /// line stays that line's.
 pub fn statement_around(source: &str, at: usize) -> std::ops::Range<usize> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    for line in source.split_inclusive('\n') {
-        lines.push((start, start + line.trim_end_matches('\n').len()));
-        start += line.len();
-    }
-    if lines.is_empty() {
-        return 0..0;
-    }
-    let text = |index: usize| &source[lines[index].0..lines[index].1];
-    let opens_below = |line: &str| {
-        let line = line.trim_end();
-        line.ends_with('(') || line.ends_with(',') || line.ends_with('.') || line.ends_with("=>")
-    };
-    let hangs_above = |line: &str| {
-        let line = line.trim_start();
-        line.starts_with('.') || line.starts_with(')') || line.starts_with(']')
-    };
-    let at = at.min(source.len());
-    let mut first = lines
-        .iter()
-        .position(|(from, to)| at >= *from && at <= *to)
-        .unwrap_or(lines.len() - 1);
-    let mut last = first;
-    let written = |index: &usize| !text(*index).trim().is_empty();
-    while let Some(above) = (0..first).rev().find(written)
-        && (hangs_above(text(first)) || opens_below(text(above)))
-    {
-        first = above;
-    }
-    while let Some(below) = (last + 1..lines.len()).find(written)
-        && (opens_below(text(last)) || hangs_above(text(below)))
-    {
-        last = below;
-    }
-    lines[first].0..lines[last].1
+    LineSpans::new(source).statement_around(source, at)
 }
 
 /// The words of a mini-notation string, each with its tails, or `None` when
@@ -1170,17 +1216,20 @@ pub(crate) fn string_literals(source: &str) -> Vec<Literal> {
 /// A `.midi()` option this engine has no use for, noted where it is
 /// written: `latencyMs` shifts strudel.cc's MIDI to meet its audio, and
 /// here MIDI is timed from the device clock, so the number does nothing.
-pub(super) fn ignored_midi_options(source: &str, diagnostics: &mut Vec<Diagnostic>) {
+pub(super) fn ignored_midi_options(
+    code: &str,
+    parens: &scan::ParenIndex,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     // A comment or a string is not a call, and every peer check here scans
     // the blanks-for-text version for exactly that reason: a lane commented
     // out while troubleshooting should not be noted for an option it no
     // longer uses. `code_only` blanks in place, so the offsets it answers
     // with are the source's own and the spans need no adjusting.
-    let code = code_only(source);
     let mut from = 0;
     while let Some(at) = code[from..].find(".midi(") {
         let open = from + at + ".midi".len();
-        let Some(close) = matching_paren(&code, open) else {
+        let Some(close) = parens.matching_paren(open) else {
             break;
         };
         if let Some(offset) = code[open..close].find("latencyMs") {

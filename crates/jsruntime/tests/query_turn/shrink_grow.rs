@@ -476,3 +476,222 @@ fn canonical_override_arrays_preflight_before_grow_mutation_and_reification() {
     assert_clean(&grown_default, "grown canonical helper handoff");
     grown_default.clear_active();
 }
+
+#[test]
+fn canonical_shrink_grow_scalar_forms_emit_exact_haps() {
+    const SHRINK_ONE: &[&str] = &[
+        "[ 0/1 → 1/10 | 0 ]",
+        "[ 1/10 → 1/5 | 1 ]",
+        "[ 1/5 → 3/10 | 2 ]",
+        "[ 3/10 → 2/5 | 3 ]",
+        "[ 2/5 → 1/2 | 1 ]",
+        "[ 1/2 → 3/5 | 2 ]",
+        "[ 3/5 → 7/10 | 3 ]",
+        "[ 7/10 → 4/5 | 2 ]",
+        "[ 4/5 → 9/10 | 3 ]",
+        "[ 9/10 → 1/1 | 3 ]",
+    ];
+    const SHRINK_NEGATIVE: &[&str] = &[
+        "[ 0/1 → 1/10 | 0 ]",
+        "[ 1/10 → 1/5 | 1 ]",
+        "[ 1/5 → 3/10 | 2 ]",
+        "[ 3/10 → 2/5 | 3 ]",
+        "[ 2/5 → 1/2 | 0 ]",
+        "[ 1/2 → 3/5 | 1 ]",
+        "[ 3/5 → 7/10 | 2 ]",
+        "[ 7/10 → 4/5 | 0 ]",
+        "[ 4/5 → 9/10 | 1 ]",
+        "[ 9/10 → 1/1 | 0 ]",
+    ];
+    const GROW_ONE: &[&str] = &[
+        "[ 0/1 → 1/10 | 0 ]",
+        "[ 1/10 → 1/5 | 0 ]",
+        "[ 1/5 → 3/10 | 1 ]",
+        "[ 3/10 → 2/5 | 0 ]",
+        "[ 2/5 → 1/2 | 1 ]",
+        "[ 1/2 → 3/5 | 2 ]",
+        "[ 3/5 → 7/10 | 0 ]",
+        "[ 7/10 → 4/5 | 1 ]",
+        "[ 4/5 → 9/10 | 2 ]",
+        "[ 9/10 → 1/1 | 3 ]",
+    ];
+    const GROW_NEGATIVE: &[&str] = &[
+        "[ 0/1 → 1/10 | 3 ]",
+        "[ 1/10 → 1/5 | 2 ]",
+        "[ 1/5 → 3/10 | 3 ]",
+        "[ 3/10 → 2/5 | 1 ]",
+        "[ 2/5 → 1/2 | 2 ]",
+        "[ 1/2 → 3/5 | 3 ]",
+        "[ 3/5 → 7/10 | 0 ]",
+        "[ 7/10 → 4/5 | 1 ]",
+        "[ 4/5 → 9/10 | 2 ]",
+        "[ 9/10 → 1/1 | 3 ]",
+    ];
+    const ZERO: &[&str] = &[
+        "[ 0/1 → 1/16 | 0 ]",
+        "[ 1/16 → 1/8 | 1 ]",
+        "[ 1/8 → 3/16 | 2 ]",
+        "[ 3/16 → 1/4 | 3 ]",
+        "[ 1/4 → 5/16 | 0 ]",
+        "[ 5/16 → 3/8 | 1 ]",
+        "[ 3/8 → 7/16 | 2 ]",
+        "[ 7/16 → 1/2 | 3 ]",
+        "[ 1/2 → 9/16 | 0 ]",
+        "[ 9/16 → 5/8 | 1 ]",
+        "[ 5/8 → 11/16 | 2 ]",
+        "[ 11/16 → 3/4 | 3 ]",
+        "[ 3/4 → 13/16 | 0 ]",
+        "[ 13/16 → 7/8 | 1 ]",
+        "[ 7/8 → 15/16 | 2 ]",
+        "[ 15/16 → 1/1 | 3 ]",
+    ];
+    const SHRINK_HALF: &[&str] = &[
+        "[ 0/1 → 1/13 | 0 ]",
+        "[ 1/13 → 2/13 | 1 ]",
+        "[ 2/13 → 3/13 | 2 ]",
+        "[ 3/13 → 4/13 | 3 ]",
+        "[ 7/26 ⇜ (4/13 → 9/26) | 0 ]",
+        "[ 9/26 → 11/26 | 1 ]",
+        "[ 11/26 → 1/2 | 2 ]",
+        "[ 1/2 → 15/26 | 3 ]",
+        "[ 15/26 → 17/26 | 1 ]",
+        "[ 17/26 → 19/26 | 2 ]",
+        "[ 19/26 → 21/26 | 3 ]",
+        "[ 10/13 ⇜ (21/26 → 11/13) | 1 ]",
+        "[ 11/13 → 12/13 | 2 ]",
+        "[ 12/13 → 1/1 | 3 ]",
+    ];
+    const GROW_NEGATIVE_HALF: &[&str] = &[
+        "[ -1/26 ⇜ (0/1 → 1/26) | 1 ]",
+        "[ 1/26 → 3/26 | 2 ]",
+        "[ 3/26 → 5/26 | 3 ]",
+        "[ 5/26 → 7/26 | 1 ]",
+        "[ 7/26 → 9/26 | 2 ]",
+        "[ 9/26 → 11/26 | 3 ]",
+        "[ 5/13 ⇜ (11/26 → 6/13) | 0 ]",
+        "[ 6/13 → 7/13 | 1 ]",
+        "[ 7/13 → 8/13 | 2 ]",
+        "[ 8/13 → 9/13 | 3 ]",
+        "[ 9/13 → 10/13 | 0 ]",
+        "[ 10/13 → 11/13 | 1 ]",
+        "[ 11/13 → 12/13 | 2 ]",
+        "[ 12/13 → 1/1 | 3 ]",
+    ];
+    const SHRINK_TWO: &[&str] = &[
+        "[ 0/1 → 1/6 | 0 ]",
+        "[ 1/6 → 1/3 | 1 ]",
+        "[ 1/3 → 1/2 | 2 ]",
+        "[ 1/2 → 2/3 | 3 ]",
+        "[ 2/3 → 5/6 | 2 ]",
+        "[ 5/6 → 1/1 | 3 ]",
+    ];
+    const GROW_TWO: &[&str] = &[
+        "[ 0/1 → 1/6 | 0 ]",
+        "[ 1/6 → 1/3 | 1 ]",
+        "[ 1/3 → 1/2 | 0 ]",
+        "[ 1/2 → 2/3 | 1 ]",
+        "[ 2/3 → 5/6 | 2 ]",
+        "[ 5/6 → 1/1 | 3 ]",
+    ];
+    const FULL: &[&str] = &[
+        "[ 0/1 → 1/4 | 0 ]",
+        "[ 1/4 → 1/2 | 1 ]",
+        "[ 1/2 → 3/4 | 2 ]",
+        "[ 3/4 → 1/1 | 3 ]",
+    ];
+
+    let cases: &[(&str, &[&str])] = &[
+        ("sequence(0, 1, 2, 3).shrink(1)", SHRINK_ONE),
+        ("shrink(1, sequence(0, 1, 2, 3))", SHRINK_ONE),
+        ("shrink(1)(sequence(0, 1, 2, 3))", SHRINK_ONE),
+        ("sequence(0, 1, 2, 3).shrink(-1)", SHRINK_NEGATIVE),
+        ("sequence(0, 1, 2, 3).shrink(0)", ZERO),
+        ("sequence(0, 1, 2, 3).shrink(0.5)", SHRINK_HALF),
+        ("sequence(0, 1, 2, 3).shrink(2)", SHRINK_TWO),
+        ("sequence(0, 1, 2, 3).shrink(5)", FULL),
+        ("sequence(0, 1, 2, 3).grow(1)", GROW_ONE),
+        ("grow(1, sequence(0, 1, 2, 3))", GROW_ONE),
+        ("grow(1)(sequence(0, 1, 2, 3))", GROW_ONE),
+        ("sequence(0, 1, 2, 3).grow(-1)", GROW_NEGATIVE),
+        ("sequence(0, 1, 2, 3).grow(0)", ZERO),
+        ("sequence(0, 1, 2, 3).grow(-0.5)", GROW_NEGATIVE_HALF),
+        ("sequence(0, 1, 2, 3).grow(2)", GROW_TWO),
+        ("sequence(0, 1, 2, 3).grow(5)", FULL),
+        (
+            "new Pattern(state => pure('x').query(state)).shrink(1)",
+            &[],
+        ),
+        ("new Pattern(state => pure('x').query(state)).grow(1)", &[]),
+    ];
+
+    let runtime = JsRuntime::new().expect("the runtime builds");
+    runtime
+        .install_semantic_bindings()
+        .expect("the bindings install");
+    for &(source, expected) in cases {
+        runtime
+            .evaluate_score(source, &TranspileOptions::default())
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        let got = query_active(&runtime, Fraction::ZERO, Fraction::ONE)
+            .unwrap_or_else(|error| panic!("{source}: {error:?}"))
+            .into_iter()
+            .map(|hap| hap.show())
+            .collect::<Vec<_>>();
+        assert_eq!(got, expected, "{source}: wrong canonical result");
+        assert_clean(&runtime, source);
+        runtime.clear_active();
+    }
+}
+
+#[test]
+fn shrink_grow_invalid_infinity_never_expands() {
+    let runtime = JsRuntime::new().expect("the runtime builds");
+    runtime
+        .install_semantic_bindings()
+        .expect("the bindings install");
+    for operation in ["shrink", "grow"] {
+        runtime
+            .evaluate_score(
+                &format!("sequence(0).{operation}(0)"),
+                &TranspileOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            query_active(&runtime, Fraction::ZERO, Fraction::ONE)
+                .unwrap()
+                .len(),
+            1,
+            "{operation}(0) control stopped producing a hap"
+        );
+        runtime.clear_active();
+
+        rustel_core::reset_stepwise_entries_materialised();
+        match runtime.evaluate_score(
+            &format!("sequence(0).{operation}(Infinity)"),
+            &TranspileOptions::default(),
+        ) {
+            Err(error) => {
+                let text = error.to_string();
+                assert!(
+                    !text.contains("progressive segments"),
+                    "invalid Infinity was laundered into zero expansion: {text}"
+                );
+            }
+            Ok(_) => {
+                let haps =
+                    query_active(&runtime, Fraction::ZERO, Fraction::ONE).unwrap_or_default();
+                assert!(
+                    haps.is_empty(),
+                    "{operation}(Infinity) was reinterpreted as zero: {haps:?}"
+                );
+                runtime.clear_active();
+            }
+        }
+        assert_eq!(
+            rustel_core::stepwise_entries_materialised(),
+            0,
+            "{operation}(Infinity) materialised stepwise entries"
+        );
+        assert_clean(&runtime, &format!("{operation}(Infinity)"));
+    }
+}

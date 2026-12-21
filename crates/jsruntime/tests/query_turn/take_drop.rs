@@ -223,3 +223,75 @@ fn raw_take_drop_are_neutral_to_the_shared_stepwise_pool() {
         "raw take/drop shared-pool neutrality",
     );
 }
+
+#[test]
+fn canonical_take_drop_scalar_forms_emit_exact_haps() {
+    const TAKE_TWO: &[&str] = &["[ 0/1 → 1/2 | 0 ]", "[ 1/2 → 1/1 | 1 ]"];
+    const TAKE_NEGATIVE_TWO: &[&str] = &["[ 0/1 → 1/2 | 3 ]", "[ 1/2 → 1/1 | 4 ]"];
+    const TAKE_FRACTIONAL: &[&str] = &[
+        "[ 0/1 → 2/5 | 0 ]",
+        "[ 2/5 → 4/5 | 1 ]",
+        "[ (4/5 → 1/1) ⇝ 6/5 | 2 ]",
+    ];
+    const FULL: &[&str] = &[
+        "[ 0/1 → 1/5 | 0 ]",
+        "[ 1/5 → 2/5 | 1 ]",
+        "[ 2/5 → 3/5 | 2 ]",
+        "[ 3/5 → 4/5 | 3 ]",
+        "[ 4/5 → 1/1 | 4 ]",
+    ];
+    const DROP_TWO: &[&str] = &[
+        "[ 0/1 → 1/3 | 2 ]",
+        "[ 1/3 → 2/3 | 3 ]",
+        "[ 2/3 → 1/1 | 4 ]",
+    ];
+    const DROP_NEGATIVE_TWO: &[&str] = &[
+        "[ 0/1 → 1/3 | 0 ]",
+        "[ 1/3 → 2/3 | 1 ]",
+        "[ 2/3 → 1/1 | 2 ]",
+    ];
+    const DROP_FRACTIONAL: &[&str] = &[
+        "[ -1/5 ⇜ (0/1 → 1/5) | 2 ]",
+        "[ 1/5 → 3/5 | 3 ]",
+        "[ 3/5 → 1/1 | 4 ]",
+    ];
+
+    let cases: &[(&str, &[&str])] = &[
+        ("sequence(0, 1, 2, 3, 4).take(2)", TAKE_TWO),
+        ("take(2, sequence(0, 1, 2, 3, 4))", TAKE_TWO),
+        ("take(2)(sequence(0, 1, 2, 3, 4))", TAKE_TWO),
+        ("sequence(0, 1, 2, 3, 4).take(0)", &[]),
+        ("sequence(0, 1, 2, 3, 4).take(-2)", TAKE_NEGATIVE_TWO),
+        ("sequence(0, 1, 2, 3, 4).take(2.5)", TAKE_FRACTIONAL),
+        ("sequence(0, 1, 2, 3, 4).take(6)", FULL),
+        ("new Pattern(state => pure('x').query(state)).take(2)", &[]),
+        ("sequence(0, 1, 2, 3, 4).drop(2)", DROP_TWO),
+        ("drop(2, sequence(0, 1, 2, 3, 4))", DROP_TWO),
+        ("drop(2)(sequence(0, 1, 2, 3, 4))", DROP_TWO),
+        ("sequence(0, 1, 2, 3, 4).drop(0)", FULL),
+        ("sequence(0, 1, 2, 3, 4).drop(-2)", DROP_NEGATIVE_TWO),
+        ("sequence(0, 1, 2, 3, 4).drop(2.5)", DROP_FRACTIONAL),
+        ("sequence(0, 1, 2, 3, 4).drop(6)", &["[ 0/1 → 1/1 | 0 ]"]),
+        ("sequence(0, 1, 2, 3, 4).drop(-6)", &["[ 0/1 → 1/1 | 4 ]"]),
+        ("sequence(0, 1, 2, 3, 4).drop(10)", FULL),
+        ("new Pattern(state => pure('x').query(state)).drop(2)", &[]),
+    ];
+
+    let runtime = JsRuntime::new().expect("the runtime builds");
+    runtime
+        .install_semantic_bindings()
+        .expect("the bindings install");
+    for &(source, expected) in cases {
+        runtime
+            .evaluate_score(source, &TranspileOptions::default())
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        let got = query_active(&runtime, Fraction::ZERO, Fraction::ONE)
+            .unwrap_or_else(|error| panic!("{source}: {error:?}"))
+            .into_iter()
+            .map(|hap| hap.show())
+            .collect::<Vec<_>>();
+        assert_eq!(got, expected, "{source}: wrong canonical result");
+        assert_clean(&runtime, source);
+        runtime.clear_active();
+    }
+}

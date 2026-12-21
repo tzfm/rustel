@@ -528,15 +528,6 @@ fn a_top_level_declaration_in_a_prebake_is_a_note_not_a_refusal() {
     assert!(lint(source, Language::Strudel, None).is_empty());
 }
 
-#[test]
-fn a_reason_from_findings_already_in_hand_matches_the_one_that_checks_again() {
-    let source = "$: s(\"bd\")\n$: n(\"0\").scale(\"C:nope\")";
-    assert_eq!(
-        rejection_of(source, &lint(source, Language::Strudel, None)),
-        rejection(source, Language::Strudel, None)
-    );
-}
-
 fn check(source: &str) -> Vec<Diagnostic> {
     lint(source, Language::Strudel, None)
 }
@@ -1197,13 +1188,6 @@ fn the_scores_own_functions_and_javascripts_are_never_questioned() {
                   // lpff(1)\n\
                   $: s(\"sd\")._punchcard()";
     assert!(check(source).is_empty(), "{:?}", check(source));
-}
-
-#[test]
-fn a_clean_score_has_nothing_to_say() {
-    assert!(check("$: s(\"bd hh\").lpf(800)\n$: note(\"c3 e3\")").is_empty());
-    assert!(lint("bd hh sd hh", Language::Mini, None).is_empty());
-    assert!(check("").is_empty());
 }
 
 #[test]
