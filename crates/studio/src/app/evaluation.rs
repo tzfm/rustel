@@ -147,6 +147,8 @@ pub(super) struct PendingEvaluation {
     pub(super) preview: bool,
     /// Whose text this evaluation runs.
     pub(super) origin: rustel_runtime::ScoreOrigin,
+    /// The part of a stack it replaces, or `None` for a whole score.
+    pub(super) part: Option<rustel_runtime::PartId>,
     /// The live numbers carried atomically into the engine with this
     /// evaluation, when the scene has live numbers.
     pub(super) live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
@@ -199,6 +201,16 @@ const UPDATE_PLAYING: &str = "updated - playing";
 /// How the producer begins the line for a replacement it refused.
 const REPLACEMENT_REFUSED: &str = "the new score could not be played";
 
+/// Per-part visual and live slider state while a multi-part stack plays.
+pub(super) struct PartVisual {
+    pub(super) revision: Revision,
+    pub(super) raw_mini_locations: Vec<(usize, usize)>,
+    pub(super) marks: Vec<SourceMark>,
+    pub(super) mini_spans: Vec<(usize, usize)>,
+    pub(super) sliders: Vec<SliderSpan>,
+    pub(super) sliders_revision: Option<Revision>,
+}
+
 /// An installed update the device has not played yet.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct AwaitedSwap {
@@ -227,6 +239,12 @@ impl App {
         }
         if let Some(revision) = self.live_numbers_revision(scene) {
             pins.push(revision);
+        }
+        if let Some(part) = self.playing_parts.get(&scene) {
+            pins.push(part.revision);
+            if let Some(revision) = part.sliders_revision {
+                pins.push(revision);
+            }
         }
         if let Some(set) = self.live_sliders.get(&scene) {
             pins.push(set.revision);
@@ -381,9 +399,7 @@ impl App {
     /// options last for this dispatch only: a dispatch that queues no
     /// evaluation leaves none of them for a later one.
     pub(super) fn evaluate_with(&mut self, request: LaunchRequest) -> Result<(), RuntimeError> {
-        if request.rewind && !self.current_scene_capabilities().allow_eval_restart {
-            self.status = "rewind update is unavailable in strudel-subset collab sessions".into();
-            self.dirty_frame = true;
+        if request.rewind && self.refuse_local_only(LocalOnly::Rewind) {
             return Ok(());
         }
         self.next_evaluation = request;
@@ -569,12 +585,16 @@ impl App {
         // rollback anyway.
         // A score whose `@lang` names another language is read in that one,
         // and its file takes the language only once the text is clean in it:
-        // the evaluation that follows reads the language off the file.
+        // the evaluation that follows reads the language off the file. A
+        // pane plays the language the session gives it, whatever it says.
         let from_room = update.source_kind == collab::FROM_THE_ROOM;
         let declared = (update.write_scene
             && !update.is_replay
             && !from_room
-            && !self.collab_sessions.contains_key(&update.scene))
+            && self
+                .scene_capabilities(update.scene)
+                .allows(LocalOnly::SceneLanguage)
+                .is_ok())
         .then(|| self.declared_language(update.scene, &update.source))
         .flatten();
         let language = declared.unwrap_or_else(|| {
@@ -583,10 +603,19 @@ impl App {
                 .map(|scene| scene.language())
                 .unwrap_or_default()
         });
+        let saved_failure = from_room.then_some(self.update_failure);
         if self.refuse_unclean_for(update.scene, update.revision, &update.source, language)
             || declared.is_some_and(|language| !self.write_current_in_declared(language))
         {
-            if update.explicit {
+            if let Some(previous) = saved_failure {
+                self.update_failure = previous;
+            }
+            if update.explicit
+                && self
+                    .evaluation_feedback
+                    .as_ref()
+                    .is_some_and(|feedback| feedback.scene == update.scene)
+            {
                 self.finish_evaluation_feedback(false);
             }
             self.dirty_frame = true;
@@ -598,7 +627,7 @@ impl App {
         // disk, exactly as a watched set behaves. A file that already holds
         // the text is left alone, so playing a set you only opened does not
         // touch it.
-        self.playing_pane = Some(self.focused);
+        self.panes.mark_playing_scene(update.scene);
         let scene = update.scene;
         // A replay tab's text is one block. Updates save normal tapes; live
         // recorder and debug tapes keep edits in the tab. On a replay ^S also
@@ -661,7 +690,7 @@ impl App {
             // mean "stop first to restart it" - the thing a rewind update
             // exists to save you from.
             let caps = self.scene_capabilities(scene);
-            let rewinding = caps.allow_eval_restart
+            let rewinding = caps.allows(LocalOnly::Rewind).is_ok()
                 && (update.request.rewind
                     || self
                         .scenes
@@ -774,6 +803,10 @@ impl App {
             write_scene: true,
             source_kind: "re-running the refused update",
         };
+        if self.in_collab_view() {
+            self.evaluate_pane(update);
+            return;
+        }
         match self.prepare_prebakes_for_score(update) {
             PrebakePreparation::Ready(update) => {
                 self.finish_score_update(update, false);
@@ -890,8 +923,11 @@ impl App {
         // Nothing played from the replay view goes on a tape: a run is
         // the tape being heard again, and a save in the tab is an edit
         // of a block, not a new one - so a tape never grows for being
-        // replayed.
-        let record = record && !self.replays.contains_key(&scene);
+        // replayed. A shared session's score does not either: a tape plays
+        // back as your own score, and others wrote that text.
+        let record = record
+            && !self.replays.contains_key(&scene)
+            && origin == rustel_runtime::ScoreOrigin::Own;
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
         let revision_hash = source_revision(&source);
@@ -901,6 +937,7 @@ impl App {
                 index,
             })
         });
+        let part = self.part_for(scene);
         self.evaluation_revisions.remember(
             revision_hash.clone(),
             revision,
@@ -908,6 +945,8 @@ impl App {
             scene,
             replay_block,
         );
+        self.evaluation_revisions
+            .remember_part(&revision_hash, part);
         let live_numbers = if request.live_reinstall {
             request.live_numbers
         } else {
@@ -926,7 +965,10 @@ impl App {
         // joins wherever the clock happened to stand. One pad mapped to
         // one scene therefore does the right thing without a second pad
         // for the rewinding kind.
-        let allow_restart = self.scene_capabilities(scene).allow_eval_restart;
+        let allow_restart = self
+            .scene_capabilities(scene)
+            .allows(LocalOnly::Rewind)
+            .is_ok();
         let flagged = allow_restart
             && self
                 .scenes
@@ -965,8 +1007,7 @@ impl App {
             .is_some_and(|preview| Arc::ptr_eq(&preview.source, &source));
         #[cfg(not(feature = "hydra"))]
         let preview = false;
-        self.discard_pending_evaluation();
-        self.pending_evaluation = Some(PendingEvaluation {
+        let next = PendingEvaluation {
             request_id,
             scene,
             editor_revision: revision,
@@ -977,8 +1018,37 @@ impl App {
             live_reinstall: request.live_reinstall,
             preview,
             origin,
+            part,
             live_numbers,
-        });
+        };
+        if let Some(part_id) = part {
+            self.pending_part_removals
+                .retain(|queued| *queued != part_id);
+            match &self.pending_evaluation {
+                None => self.pending_evaluation = Some(next),
+                Some(existing) if existing.part == Some(part_id) || existing.part.is_none() => {
+                    if let Some(dropped) = self.pending_evaluation.replace(next) {
+                        self.launch_arming.dropped_unsent(dropped.request_id);
+                        self.finish_evaluation_request(dropped.request_id, None);
+                    }
+                }
+                Some(_) => {
+                    if let Some(pos) = self
+                        .queued_part_evaluations
+                        .iter()
+                        .position(|queued| queued.part == Some(part_id))
+                        && let Some(dropped) = self.queued_part_evaluations.remove(pos)
+                    {
+                        self.launch_arming.dropped_unsent(dropped.request_id);
+                        self.finish_evaluation_request(dropped.request_id, None);
+                    }
+                    self.queued_part_evaluations.push_back(next);
+                }
+            }
+        } else {
+            self.discard_pending_evaluation();
+            self.pending_evaluation = Some(next);
+        }
         if !request.live_reinstall {
             self.refused_swap = None;
             self.status = EVALUATING.into();
@@ -1055,68 +1125,124 @@ impl App {
             self.launch_arming.dropped_unsent(pending.request_id);
             self.finish_evaluation_request(pending.request_id, None);
         }
+        while let Some(pending) = self.queued_part_evaluations.pop_front() {
+            self.launch_arming.dropped_unsent(pending.request_id);
+            self.finish_evaluation_request(pending.request_id, None);
+        }
+    }
+
+    /// Take a collab scene's part out of the playing stack without starting
+    /// playback or replacing other parts.
+    pub(super) fn queue_remove_part(&mut self, scene: SceneId) {
+        let part = rustel_runtime::PartId(scene.0);
+        self.playing_parts.remove(&scene);
+        if let Some(entry) = self.scenes.get_mut(scene) {
+            entry.editor.clear_virtual_rows();
+        }
+        if self
+            .pending_evaluation
+            .as_ref()
+            .is_some_and(|pending| pending.scene == scene)
+            && let Some(dropped) = self.pending_evaluation.take()
+        {
+            self.launch_arming.dropped_unsent(dropped.request_id);
+            self.finish_evaluation_request(dropped.request_id, None);
+        }
+        let mut kept = VecDeque::with_capacity(self.queued_part_evaluations.len());
+        while let Some(pending) = self.queued_part_evaluations.pop_front() {
+            if pending.scene == scene {
+                self.launch_arming.dropped_unsent(pending.request_id);
+                self.finish_evaluation_request(pending.request_id, None);
+            } else {
+                kept.push_back(pending);
+            }
+        }
+        self.queued_part_evaluations = kept;
+        if self.is_playing() && !self.pending_part_removals.contains(&part) {
+            self.pending_part_removals.push_back(part);
+        }
+        self.flush_pending_evaluation();
     }
 
     pub(super) fn flush_pending_evaluation(&mut self) {
         if !self.engine_connected {
             self.finish_evaluation_feedback(false);
             self.pending_evaluation = None;
+            self.queued_part_evaluations.clear();
+            self.pending_part_removals.clear();
             return;
         }
         self.pending_withdrawals
             .retain(|id| self.inflight.contains_key(id) && !self.worker.try_cancel_launch(*id));
+        while let Some(part) = self.pending_part_removals.front().copied() {
+            if self.worker.try_remove_part(part) {
+                self.pending_part_removals.pop_front();
+            } else {
+                break;
+            }
+        }
         // A score never overtakes a setup it may depend on. The engine
         // takes commands in order, so only what is still waiting here can
         // get ahead: hold it one turn.
         if !self.prebake_queue.is_empty() {
             return;
         }
-        let Some(pending) = self.pending_evaluation.take() else {
-            return;
-        };
-        let (preview, document) = self.install_mark(&pending);
-        // A snippet preview is Strudel text, alone or over a Strudel score.
-        let language = if preview {
-            Language::Strudel
-        } else {
-            self.scenes
-                .get(pending.scene)
-                .map(|scene| scene.language())
-                .unwrap_or_default()
-        };
-        let send_result = if preview {
-            self.worker.try_evaluate_snippet_preview(
-                pending.request_id,
-                pending.editor_revision.0,
-                Arc::clone(&pending.source),
-                language,
-                pending.launch,
-                pending.rewind,
-                document,
-                pending.origin,
-            )
-        } else {
-            self.worker.try_evaluate_document_with_live_numbers(
-                pending.request_id,
-                pending.editor_revision.0,
-                Arc::clone(&pending.source),
-                language,
-                pending.launch,
-                pending.rewind,
-                document,
-                pending.origin,
-                pending.live_numbers.clone(),
-            )
-        };
-        match send_result {
-            Ok(()) => {
-                self.inflight.insert(pending.request_id, pending);
-            }
-            Err(EvaluationSendError::Full(source)) => {
-                self.pending_evaluation = Some(PendingEvaluation { source, ..pending });
-            }
-            Err(EvaluationSendError::Disconnected(_)) => {
-                self.mark_engine_disconnected();
+        loop {
+            let Some(pending) = self
+                .pending_evaluation
+                .take()
+                .or_else(|| self.queued_part_evaluations.pop_front())
+            else {
+                return;
+            };
+            let (preview, document) = self.install_mark(&pending);
+            // A snippet preview is Strudel text, alone or over a Strudel score.
+            let language = if preview {
+                Language::Strudel
+            } else {
+                self.scenes
+                    .get(pending.scene)
+                    .map(|scene| scene.language())
+                    .unwrap_or_default()
+            };
+            let send_result = if preview {
+                self.worker.try_evaluate_snippet_preview(
+                    pending.request_id,
+                    pending.editor_revision.0,
+                    Arc::clone(&pending.source),
+                    language,
+                    pending.launch,
+                    pending.rewind,
+                    document,
+                    pending.origin,
+                    pending.part,
+                )
+            } else {
+                self.worker.try_evaluate_document_with_live_numbers(
+                    pending.request_id,
+                    pending.editor_revision.0,
+                    Arc::clone(&pending.source),
+                    language,
+                    pending.launch,
+                    pending.rewind,
+                    document,
+                    pending.origin,
+                    pending.part,
+                    pending.live_numbers.clone(),
+                )
+            };
+            match send_result {
+                Ok(()) => {
+                    self.inflight.insert(pending.request_id, pending);
+                }
+                Err(EvaluationSendError::Full(source)) => {
+                    self.pending_evaluation = Some(PendingEvaluation { source, ..pending });
+                    return;
+                }
+                Err(EvaluationSendError::Disconnected(_)) => {
+                    self.mark_engine_disconnected();
+                    return;
+                }
             }
         }
     }
@@ -1207,8 +1333,59 @@ impl App {
                         .install_layout_of(layout, Arc::clone(&entry.source)),
                     None => self.visual.install_layout(layout),
                 }
+                let mut is_part_layout = false;
+                let mut part_removed_layout = false;
                 match evaluated {
+                    Some(entry) if entry.part.is_some() => {
+                        is_part_layout = true;
+                        let part_prefix = format!("part:{}:", entry.scene.0);
+                        self.moved_slider_values
+                            .retain(|id, _| !id.starts_with(&part_prefix));
+                        self.visual_revision = entry.revision;
+                        self.visual_replay_block = entry.replay_block;
+                        self.evaluated_source = Some(entry.source);
+                        self.evaluated_origin = origin;
+                        self.audible_scene = Some(entry.scene);
+                        if let Some(revision) = entry.revision {
+                            let raw_mini_locations = self
+                                .visual
+                                .layout()
+                                .map(|layout| layout.mini_locations.clone())
+                                .unwrap_or_default();
+                            let previous = self
+                                .playing_parts
+                                .remove(&entry.scene)
+                                .map(|part| part.sliders)
+                                .unwrap_or_default();
+                            let (sliders, sliders_revision) =
+                                self.build_part_slider_spans(entry.scene, revision, &previous);
+                            self.playing_parts.insert(
+                                entry.scene,
+                                PartVisual {
+                                    revision,
+                                    raw_mini_locations,
+                                    marks: Vec::new(),
+                                    mini_spans: Vec::new(),
+                                    sliders,
+                                    sliders_revision,
+                                },
+                            );
+                            self.pin_visual_revision();
+                            self.install_virtual_rows(revision);
+                            self.sync_scene_pins(entry.scene);
+                        }
+                        self.accept_live_numbers_layout(entry.scene, &hash, entry.revision);
+                    }
                     Some(entry) => {
+                        // A whole score ends any multi-part stack.
+                        for part_scene in self.playing_parts.keys().copied().collect::<Vec<_>>() {
+                            if part_scene != entry.scene
+                                && let Some(previous) = self.scenes.get_mut(part_scene)
+                            {
+                                previous.editor.clear_virtual_rows();
+                            }
+                        }
+                        self.playing_parts.clear();
                         // Widgets leave a scene that stopped being the
                         // audible one, so switching back to it does not show
                         // rows for music that is no longer playing.
@@ -1233,16 +1410,28 @@ impl App {
                         self.accept_live_numbers_layout(entry.scene, &hash, entry.revision);
                     }
                     None => {
-                        self.visual_revision = None;
-                        self.visual_replay_block = None;
-                        self.evaluated_source = None;
-                        self.evaluated_origin = rustel_runtime::ScoreOrigin::Shared;
-                        self.audible_scene = None;
+                        if !self.playing_parts.is_empty() && hash == source_revision("") {
+                            // `remove_part_at` installs a new generation for the
+                            // remaining stack using an empty dummy source; keep
+                            // the remaining parts' visuals and sliders intact.
+                            part_removed_layout = true;
+                        } else {
+                            self.playing_parts.clear();
+                            self.visual_revision = None;
+                            self.visual_replay_block = None;
+                            self.evaluated_source = None;
+                            self.evaluated_origin = rustel_runtime::ScoreOrigin::Shared;
+                            self.audible_scene = None;
+                        }
                     }
                 }
-                self.moved_slider_values.clear();
-                self.rebuild_slider_spans();
-                self.sync_live_numbers();
+                if !is_part_layout && !part_removed_layout {
+                    self.moved_slider_values.clear();
+                }
+                if !part_removed_layout {
+                    self.rebuild_slider_spans();
+                    self.sync_live_numbers();
+                }
                 self.invalidate_maps();
                 self.dirty_frame = true;
             }
@@ -1761,6 +1950,8 @@ impl App {
             self.engine_connected = false;
             self.end_playback();
             self.pending_evaluation = None;
+            self.queued_part_evaluations.clear();
+            self.pending_part_removals.clear();
             self.inflight.clear();
             self.pending_withdrawals.clear();
             self.prebake_queue.clear();
@@ -1800,6 +1991,7 @@ pub(super) struct EvaluatedRevision {
     pub(super) source: Arc<str>,
     pub(super) scene: SceneId,
     pub(super) replay_block: Option<ReplayBlock>,
+    pub(super) part: Option<rustel_runtime::PartId>,
 }
 
 /// The editor revisions (and their text and scene) that were sent for
@@ -1830,6 +2022,7 @@ impl RevisionCache {
                 source,
                 scene,
                 replay_block,
+                part: None,
             },
         );
         self.order.push_back(hash);
@@ -1837,6 +2030,12 @@ impl RevisionCache {
             if let Some(oldest) = self.order.pop_front() {
                 self.entries.remove(&oldest);
             }
+        }
+    }
+
+    pub(super) fn remember_part(&mut self, hash: &str, part: Option<rustel_runtime::PartId>) {
+        if let Some(entry) = self.entries.get_mut(hash) {
+            entry.part = part;
         }
     }
 
@@ -2417,6 +2616,7 @@ mod tests {
                     live_reinstall: false,
                     preview: false,
                     origin: rustel_runtime::ScoreOrigin::Own,
+                    part: None,
                     live_numbers: None,
                 },
             );
@@ -2640,6 +2840,7 @@ mod tests {
                         live_reinstall: false,
                         preview: false,
                         origin: rustel_runtime::ScoreOrigin::Own,
+                        part: None,
                         live_numbers: None,
                     },
                 );
@@ -2977,6 +3178,7 @@ mod tests {
                     live_reinstall: false,
                     preview: false,
                     origin: rustel_runtime::ScoreOrigin::Own,
+                    part: None,
                     live_numbers: None,
                 },
             );
@@ -3265,6 +3467,7 @@ mod tests {
                     live_reinstall: false,
                     preview: false,
                     origin: rustel_runtime::ScoreOrigin::Own,
+                    part: None,
                     live_numbers: None,
                 },
             );

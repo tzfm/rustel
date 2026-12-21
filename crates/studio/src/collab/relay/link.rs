@@ -35,6 +35,9 @@ const SILENT_LIMIT: Duration = Duration::from_secs(45);
 /// its own message. A smaller cap here drops the socket on a frame the room
 /// accepts, and the link connects again without end.
 const MAX_MESSAGE: usize = super::room::MAX_ROOM_FRAME_BYTES + 1;
+/// Maximum evaluation pubsub message size in bytes, enough for a 256 KiB
+/// JSON-escaped score and its envelope.
+const MAX_PUBSUB_MESSAGE_BYTES: usize = 512 * 1024;
 
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
@@ -56,6 +59,7 @@ pub enum Down {
 pub struct Link {
     doc: SyncSender<Outgoing>,
     pubsub: Option<SyncSender<Outgoing>>,
+    pubsub_connected: Arc<AtomicBool>,
     down: Receiver<Down>,
     stop: Arc<AtomicBool>,
 }
@@ -76,14 +80,22 @@ impl Link {
     ) -> std::io::Result<Self> {
         let (inbox, down) = sync_channel(CAPACITY);
         let stop = Arc::new(AtomicBool::new(false));
-        let doc = spawn(doc_url, Kind::Doc, inbox.clone(), stop.clone())?;
+        let pubsub_connected = Arc::new(AtomicBool::new(false));
+        let doc = spawn(doc_url, Kind::Doc, inbox.clone(), stop.clone(), None)?;
         let pubsub = match pubsub_url {
-            Some(url) => Some(spawn(url, Kind::PubSub(topics), inbox, stop.clone())?),
+            Some(url) => Some(spawn(
+                url,
+                Kind::PubSub(topics),
+                inbox,
+                stop.clone(),
+                Some(pubsub_connected.clone()),
+            )?),
             None => None,
         };
         Ok(Self {
             doc,
             pubsub,
+            pubsub_connected,
             down,
             stop,
         })
@@ -101,12 +113,18 @@ impl Link {
     }
 
     /// A live play request expires if the evaluation channel cannot accept it.
-    pub fn publish(&self, topic: &str, message: Value) {
-        if let Some(pubsub) = &self.pubsub {
-            let publish =
-                json!({ "type": "publish", "payload": { "topic": topic, "msg": message } });
-            let _ = pubsub.try_send(Outgoing::Frame(Frame::Text(publish.to_string().into())));
+    /// Returns `true` when the message was queued on a live channel.
+    pub fn publish(&self, topic: &str, message: Value) -> bool {
+        if !self.pubsub_connected.load(Ordering::Acquire) {
+            return false;
         }
+        let Some(pubsub) = &self.pubsub else {
+            return false;
+        };
+        let publish = json!({ "type": "publish", "payload": { "topic": topic, "msg": message } });
+        pubsub
+            .try_send(Outgoing::Frame(Frame::Text(publish.to_string().into())))
+            .is_ok()
     }
 
     pub fn try_recv(&self) -> Option<Down> {
@@ -119,6 +137,7 @@ impl Link {
         if self.stop.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.pubsub_connected.store(false, Ordering::Release);
         let _ = self.doc.try_send(Outgoing::Leave(farewell));
         if let Some(pubsub) = &self.pubsub {
             let _ = pubsub.try_send(Outgoing::Leave(None));
@@ -139,11 +158,22 @@ enum Kind {
     PubSub(Vec<String>),
 }
 
+struct ClearOnDrop<'a>(Option<&'a AtomicBool>);
+
+impl Drop for ClearOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(flag) = self.0 {
+            flag.store(false, Ordering::Release);
+        }
+    }
+}
+
 fn spawn(
     url: String,
     kind: Kind,
     inbox: SyncSender<Down>,
     stop: Arc<AtomicBool>,
+    connected: Option<Arc<AtomicBool>>,
 ) -> std::io::Result<SyncSender<Outgoing>> {
     let (outbox_sender, outbox) = sync_channel(CAPACITY);
     let name = match kind {
@@ -152,7 +182,7 @@ fn spawn(
     };
     thread::Builder::new()
         .name(name.into())
-        .spawn(move || run(&url, &kind, &outbox, &inbox, &stop))?;
+        .spawn(move || run(&url, &kind, &outbox, &inbox, &stop, connected.as_deref()))?;
     Ok(outbox_sender)
 }
 
@@ -164,7 +194,9 @@ fn run(
     outbox: &Receiver<Outgoing>,
     inbox: &SyncSender<Down>,
     stop: &AtomicBool,
+    connected: Option<&AtomicBool>,
 ) {
+    let _clear_connected = ClearOnDrop(connected);
     let mut socket: Option<Socket> = None;
     let mut failures = 0u32;
     let mut retry_at = Instant::now();
@@ -194,6 +226,9 @@ fn run(
                     failures = 0;
                     heard = Instant::now();
                     said_down = false;
+                    if let Some(flag) = connected {
+                        flag.store(true, Ordering::Release);
+                    }
                     if matches!(kind, Kind::Doc) && inbox.send(Down::DocOpened).is_err() {
                         return;
                     }
@@ -278,6 +313,9 @@ fn run(
         }
 
         if let Some(reason) = dropped {
+            if let Some(flag) = connected {
+                flag.store(false, Ordering::Release);
+            }
             socket = None;
             failures = failures.saturating_add(1);
             retry_at = Instant::now() + backoff(failures);
@@ -328,9 +366,13 @@ fn open(url: &str, kind: &Kind) -> Result<Socket, String> {
             .map_err(|error| error.to_string())
     };
     timeouts(&stream, CONNECT_WAIT)?;
+    let max_bytes = match kind {
+        Kind::Doc => MAX_MESSAGE,
+        Kind::PubSub(_) => MAX_PUBSUB_MESSAGE_BYTES,
+    };
     let limits = tungstenite::protocol::WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE));
+        .max_message_size(Some(max_bytes))
+        .max_frame_size(Some(max_bytes));
     let (mut socket, _) = tungstenite::client_tls_with_config(request, stream, Some(limits), None)
         .map_err(|error| error.to_string())?;
     if let Kind::PubSub(topics) = kind {
@@ -356,6 +398,9 @@ fn backoff(failures: u32) -> Duration {
 
 /// `{"type":"publish","payload":{"topic","message","publisher","fromMe"}}`.
 fn published(text: &str) -> Option<Down> {
+    if text.len() > MAX_PUBSUB_MESSAGE_BYTES {
+        return None;
+    }
     let value: Value = serde_json::from_str(text).ok()?;
     if value.get("type")?.as_str()? != "publish" {
         return None;
@@ -372,50 +417,102 @@ fn published(text: &str) -> Option<Down> {
 }
 
 #[cfg(test)]
+pub(super) struct TestLink {
+    pub inbox: SyncSender<Down>,
+    doc_out: Receiver<Outgoing>,
+    pubsub_out: Receiver<Outgoing>,
+    pub pubsub_connected: Arc<AtomicBool>,
+}
+
+#[cfg(test)]
+impl TestLink {
+    pub(super) fn pair(capacity: usize, pubsub_connected: bool) -> (Link, Self) {
+        let (doc, doc_out) = sync_channel(capacity);
+        let (pubsub, pubsub_out) = sync_channel(capacity);
+        let (inbox, down) = sync_channel(capacity);
+        let connected = Arc::new(AtomicBool::new(pubsub_connected));
+        let link = Link {
+            doc,
+            pubsub: Some(pubsub),
+            pubsub_connected: connected.clone(),
+            down,
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        (
+            link,
+            Self {
+                inbox,
+                doc_out,
+                pubsub_out,
+                pubsub_connected: connected,
+            },
+        )
+    }
+
+    pub(super) fn try_recv_doc(&self) -> Option<Vec<u8>> {
+        match self.doc_out.try_recv().ok()? {
+            Outgoing::Frame(Frame::Binary(bytes)) => Some(bytes.to_vec()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn try_recv_pubsub(&self) -> Option<String> {
+        match self.pubsub_out.try_recv().ok()? {
+            Outgoing::Frame(Frame::Text(text)) => Some(text.to_string()),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_stalled_peer_receives_every_edit_and_the_current_caret() {
         use super::super::client::CollabSession;
-        use super::super::room::{PaneWish, Room};
+        use super::super::room::{Room, Start};
         use super::super::target::parse_target;
+        use crate::collab::CollabDialect;
 
         let (doc, sent) = sync_channel(1);
         let (inbox, down) = sync_channel(1);
         let link = Link {
             doc,
             pubsub: None,
+            pubsub_connected: Arc::new(AtomicBool::new(false)),
             down,
             stop: Arc::new(AtomicBool::new(false)),
         };
-        let target = parse_target("https://relay.invalid", "session").unwrap();
-        let mut host = CollabSession::with_link(target, None, "host".into(), link);
-        let mut peer = Room::new(
-            "guest".into(),
-            PaneWish {
-                target: None,
-                subset: None,
-                doc_id: None,
-            },
-        );
-        let empty = peer.receive(&peer.opening()[0]).replies.pop().unwrap();
+        let target = parse_target("https://relay.invalid", "session").expect("valid target");
+        let start = Some(Start {
+            target: "strudel",
+            subset: CollabDialect::Strudel,
+        });
+        let mut host =
+            CollabSession::with_link(target, start, CollabDialect::Strudel, "host".into(), link);
+        let mut peer = Room::new("guest".into(), None, CollabDialect::Rustel);
+        let empty = peer
+            .receive(&peer.opening()[0])
+            .replies
+            .pop()
+            .expect("sync2");
         peer.receive(&empty);
-        inbox.send(Down::Doc(empty)).unwrap();
+        inbox.send(Down::Doc(empty)).expect("deliver sync2");
         host.poll();
 
         let mut score = String::from("bd");
-        host.push_text(&score);
-        host.push_caret(0, 1);
+        host.push_text("1", &score);
+        host.push_caret("1", 0, 1);
         for _ in 0..1_300 {
             score.push('x');
-            host.push_text(&score);
+            host.push_text("1", &score);
         }
         while let Ok(Outgoing::Frame(Frame::Binary(frame))) = sent.try_recv() {
             peer.receive(&frame);
             host.poll();
         }
-        assert_eq!(peer.text(), score);
+        assert_eq!(peer.text("1"), Some(score.as_str()));
         assert_eq!(peer.peers()[0].caret, Some((0, 1)));
     }
 
@@ -434,5 +531,26 @@ mod tests {
         assert_eq!(message["user"], "ana");
         assert!(!from_me);
         assert!(published(r#"{"type":"id","payload":{"id":"x"}}"#).is_none());
+    }
+
+    #[test]
+    fn oversized_pubsub_message_is_ignored_before_parsing() {
+        let huge_body = "x".repeat(MAX_PUBSUB_MESSAGE_BYTES);
+        let text = format!(
+            r#"{{"type":"publish","payload":{{"topic":"t","message":{{"body":"{huge_body}"}},"fromMe":false}}}}"#
+        );
+        assert!(text.len() > MAX_PUBSUB_MESSAGE_BYTES);
+        assert!(published(&text).is_none());
+    }
+
+    #[test]
+    fn publish_requires_a_live_pubsub_connection() {
+        let (link, harness) = TestLink::pair(4, false);
+        assert!(!link.publish("topic", json!({"body": "bd"})));
+        assert!(harness.try_recv_pubsub().is_none());
+
+        harness.pubsub_connected.store(true, Ordering::Release);
+        assert!(link.publish("topic", json!({"body": "bd"})));
+        assert!(harness.try_recv_pubsub().is_some());
     }
 }

@@ -5959,6 +5959,16 @@ impl Pattern {
         self.fmap_keeping_live_with(map)
     }
 
+    /// Tag each hap with `part`, the score part its text plays as, so a host
+    /// can route the source ranges of each hap to the text of its part.
+    pub fn with_score_part(&self, part: u64) -> Self {
+        // One key set for the part, shared by every hap with no other key.
+        let only = context_keys::ContextKeys::score_part_only(part);
+        self.fmap_keeping_live_with(Arc::new(move |hap: Hap| {
+            Some(hap.with_score_part_context(part, &only))
+        }))
+    }
+
     /// Host-only provenance for a native query-time slider. Arbitrary value
     /// maps discard this tag before it can become an audio parameter binding.
     pub fn with_slider_binding(&self, binding: u64) -> Self {

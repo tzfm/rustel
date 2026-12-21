@@ -98,8 +98,8 @@ Regions from top to bottom, outside zen mode:
 | header | `view/header.rs` `Header` | `App::studio_chrome` in `app/render.rs` | Options ▸ Header is on and the frame has 3 rows or more |
 | beat line | `view/beat_line.rs` `BeatLine` | `settings::BeatLineStyle` | the header shows, the setting is not `off`, and the frame has 8 rows or more |
 | scene strip | `view/scene_strip.rs` `SceneStrip` | `app/scene_strip.rs` | the frame has 9 rows or more |
-| strip rule | `view/scene_strip.rs` | layout only | two panes, no band at the top, 11 rows or more |
-| pane title | `view/source.rs` `PaneTitle` | `app/panes.rs` | two panes and a body of 4 rows or more |
+| strip rule | `view/scene_strip.rs` | layout only | two or more panes, no band at the top, 11 rows or more |
+| pane title | `view/source.rs` `PaneTitle` | `app/panes.rs` | two or more panes and a pane height of 4 rows or more |
 | editor pane | `view/source.rs` `EditorPane` | `editor::Editor` per scene | always |
 | minimap | `minimap::MinimapView` | `Scene.minimap` | the minimap setting is on and the pane is 64 columns or wider |
 | scrollbar | `view/source.rs` `Scrollbar` | `app/panes.rs` | the minimap is off and the pane is 20 columns or wider |
@@ -477,6 +477,9 @@ group.
   bottom border in `muted`.
 - States: closed, bar focused with no dropdown, dropped, highlighted row,
   disabled row, open group.
+- A row a shared session locks is disabled, never removed.
+  `collab::SceneCapabilities::allows` answers for the row and for its key,
+  and the key says why in the status line.
 - Keys: `F1` toggles the bar. `Down` or `Enter` drops the menu. A title letter
   drops that menu. `Up` and `Down` step and wrap, and they skip separators and
   disabled rows. `Home` and `End` go to the first and last row. `PgUp` and `PgDn`
@@ -756,7 +759,7 @@ from `App::help_context` (`help::HelpContext`).
 │ ^Enter / F5             save and play the current scene
 │ ─ all studio shortcuts ───────────────────────────────
 │ F1                      open the menu bar
-│ Up/Down · PgUp/PgDn · Home/End · wheel          1-14 / 63
+│ Up/Down · PgUp/PgDn · Home/End · wheel          1-14 / 75
 ╰────────────────────────────────────────────────────────╯
 ```
 
@@ -1111,30 +1114,31 @@ node. `Esc` returns to the score. Zen refuses to open the column.
 ### 4.26 Collab column
 
 Owner: `collab_panel::CollabPanelView`. State: `collab_panel::CollabPanel`
-in each shared scene of `App.collab_sessions`, keys and mouse in
-`app/collab.rs`.
+in the session of `App.collab`, keys and mouse in `app/collab.rs`.
 
 ```text
 │● Flok · connected                  ×
-│subset: strudel · pane 1
+│subset: strudel
 │https://flok.cc/s/rustel-1a2b3c4d
 │▸ Copy link
 │  Copy session name
 │  Leave session
 │── Users (2) ────────────────────────
-│● ann (you)
-│● ben
+│● ann (you) · pane 1
+│● ben · pane 2
 │── Activity ─────────────────────────
-│ben joined
+│ben ran pane 2
 │↑/↓ action · Enter runs
 │PgUp/PgDn feed · Esc closes
 ```
 
-- It opens when a scene joins a shared session, and shows only while the
-  current scene is in one. 38 columns, at least 24.
+- It opens when Studio hosts or joins a shared session, and shows while
+  the session is attached, whatever scene is on screen. 38 columns, at
+  least 24.
 - The title names the server entry that the session joined through, from
   Settings ▸ collab. The dot is `ok` when connected and `warn` while it
-  connects. Each person has the colour the session gave them.
+  connects. Each person has the colour the session gave them, and the pane
+  their caret is in.
 - The selected action is `selection_text` on `selection`, BOLD. Leave
   session is `warn`.
 - Keys: `Up` and `Down` choose an action. `Enter` runs it. `PgUp`, `PgDn`,
@@ -1302,7 +1306,7 @@ Focus walk:
   the reference, the knobs, the outline.
 - The landing surface gets the landing flash for 300 ms. The status line
   says `keyboard on the mixer`, or `keyboard back on the score`.
-- `F10` moves the caret to the other pane of a split.
+- `F10` steps the caret to the next pane in the multi-pane grid. Directional pane actions and shipped Vim `Ctrl+W` mappings move focus by direction, resize borders, reset equal sizes, and zoom a pane.
 
 ### 5.2 Key routing
 

@@ -2189,7 +2189,7 @@ mod tests {
                 .drawing_at(flash.started)
                 .expect("preview flash draws");
             assert_eq!(animation, EvalAnimation::FadeFast);
-            assert_eq!(flash.pane, app.focused);
+            assert_eq!(flash.pane, app.panes.focused());
             assert!(flash.success);
         }
 

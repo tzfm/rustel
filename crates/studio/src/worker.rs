@@ -175,6 +175,9 @@ enum EngineCommand {
         /// Whose text this install runs: see
         /// [`StudioEngine::mark_next_install_origin`].
         origin: rustel_runtime::ScoreOrigin,
+        /// The part of a stack it replaces, or `None` for a whole score:
+        /// see [`StudioEngine::mark_next_install_part`].
+        part: Option<rustel_runtime::PartId>,
         /// The live numbers of `source` applied atomically before this
         /// evaluation, when the host carries live numbers for this text.
         live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
@@ -247,6 +250,8 @@ enum EngineCommand {
     CutSounding,
     /// Withdraw this request's launch or held edit while it still waits.
     CancelLaunch(u64),
+    /// Take one part out of a playing multi-part stack.
+    RemovePart(rustel_runtime::PartId),
     /// Which notes are bound to scene launch. A launch pad is a transport
     /// button, not a key: its press must never arm the keys watcher's
     /// at-once requery, which lands beside the launch's own install and
@@ -540,6 +545,7 @@ impl StudioWorker {
             document,
             rustel_runtime::ScoreOrigin::Own,
             None,
+            None,
         )
     }
 
@@ -557,6 +563,7 @@ impl StudioWorker {
         rewind: bool,
         document: u64,
         origin: rustel_runtime::ScoreOrigin,
+        part: Option<rustel_runtime::PartId>,
         live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
     ) -> Result<(), EvaluationSendError> {
         self.send_evaluate(
@@ -569,6 +576,7 @@ impl StudioWorker {
             false,
             document,
             origin,
+            part,
             live_numbers,
         )
     }
@@ -589,6 +597,7 @@ impl StudioWorker {
         rewind: bool,
         document: u64,
         origin: rustel_runtime::ScoreOrigin,
+        part: Option<rustel_runtime::PartId>,
     ) -> Result<(), EvaluationSendError> {
         self.send_evaluate(
             request_id,
@@ -600,6 +609,7 @@ impl StudioWorker {
             true,
             document,
             origin,
+            part,
             None,
         )
     }
@@ -616,6 +626,7 @@ impl StudioWorker {
         preview: bool,
         document: u64,
         origin: rustel_runtime::ScoreOrigin,
+        part: Option<rustel_runtime::PartId>,
         live_numbers: Option<Arc<[rustel_runtime::ui_events::LiveNumber]>>,
     ) -> Result<(), EvaluationSendError> {
         if self.shutdown_requested.load(Ordering::Acquire) {
@@ -633,6 +644,7 @@ impl StudioWorker {
             preview,
             document,
             origin,
+            part,
             live_numbers,
         }) {
             Ok(()) => Ok(()),
@@ -785,6 +797,16 @@ impl StudioWorker {
             && self
                 .commands
                 .try_send(EngineCommand::SetLiveNumbers { source, numbers })
+                .is_ok()
+    }
+
+    /// Take one part out of a playing multi-part stack. False when the
+    /// command queue is full so the app can retry on the next turn.
+    pub fn try_remove_part(&self, part: rustel_runtime::PartId) -> bool {
+        !self.shutdown_requested.load(Ordering::Acquire)
+            && self
+                .commands
+                .try_send(EngineCommand::RemovePart(part))
                 .is_ok()
     }
 
@@ -1596,6 +1618,7 @@ fn process_command(
             preview,
             document,
             origin,
+            part,
             live_numbers,
         } => {
             let cancelled = || {
@@ -1652,6 +1675,7 @@ fn process_command(
             engine.mark_next_install_preview(preview);
             engine.mark_next_install_document(document);
             engine.mark_next_install_origin(origin);
+            engine.mark_next_install_part(part);
             if !cancelled()
                 && let Some(numbers) = live_numbers
             {
@@ -1971,6 +1995,18 @@ fn process_command(
             {
                 engine.cancel_pending_launch();
                 answer_launch(engine, armed, pending);
+            }
+            false
+        }
+        EngineCommand::RemovePart(part) => {
+            if let Err(error) = engine.remove_part(part) {
+                push_control(
+                    pending,
+                    StudioControlEvent::Diagnostic(StudioDiagnostic::message(
+                        "update",
+                        format!("could not remove part {}: {error}", part.0),
+                    )),
+                );
             }
             false
         }
@@ -3241,6 +3277,7 @@ mod tests {
                 preview: false,
                 document: 0,
                 origin: rustel_runtime::ScoreOrigin::Own,
+                part: None,
                 live_numbers: None,
             },
             &epoch,
@@ -3276,6 +3313,7 @@ mod tests {
             preview: false,
             document: 0,
             origin: rustel_runtime::ScoreOrigin::Own,
+            part: None,
             live_numbers: None,
         }
     }
@@ -3844,6 +3882,7 @@ mod tests {
             preview: false,
             document: 0,
             origin: rustel_runtime::ScoreOrigin::Own,
+            part: None,
             live_numbers: None,
         };
         press(&mut engine, command, &mut armed, &mut pending);

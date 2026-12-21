@@ -92,6 +92,7 @@ impl JsRuntime {
         // A native graph in play is the last good score as it is. The realm
         // then holds no wrapper to keep.
         let native = self.native_active.borrow().clone();
+        let has_native_active = native.is_some();
         *self.native_last_good.borrow_mut() = native;
         // A runtime with no realm has no wrapper and no slider or voicing
         // state.
@@ -123,10 +124,10 @@ impl JsRuntime {
             }
         });
         // A wrapper and its own query function hold each other, so only a
-        // collection frees the wrapper that a native score replaced, and
-        // its graph with it. A native score runs no script: the script heap
-        // does not grow, and the engine does not collect of its own.
-        if replaces && self.evaluated_natively.get() {
+        // collection frees the wrapper that a native score or part removal
+        // replaced, and its graph with it. A native score runs no script: the
+        // script heap does not grow, and the engine does not collect of its own.
+        if replaces && (self.evaluated_natively.get() || has_native_active) {
             self.run_gc();
         }
     }

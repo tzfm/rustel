@@ -1736,7 +1736,7 @@ impl Deduper {
     }
 
     fn dedup_dress_keys(keys: &mut InternTable<Arc<Keys>>, k: &Arc<Keys>) -> Option<Arc<Keys>> {
-        if k.scale_definition.is_some() || k.pick_lookup.is_some() {
+        if k.scale_definition.is_some() || k.pick_lookup.is_some() || k.schedule_hooks.is_some() {
             return None;
         }
         let h = hash_keys(k);
@@ -3236,6 +3236,8 @@ fn hash_keys(k: &Keys) -> u64 {
         k.slider_binding.hash(state);
         k.ui_visuals.hash(state);
         k.ui_theme.as_deref().hash(state);
+        k.lane.hash(state);
+        k.score_part.hash(state);
     })
 }
 
@@ -3248,6 +3250,8 @@ fn same_keys(a: &Keys, b: &Keys) -> bool {
         && a.slider_binding == b.slider_binding
         && a.ui_visuals == b.ui_visuals
         && a.ui_theme.as_deref() == b.ui_theme.as_deref()
+        && a.lane == b.lane
+        && a.score_part == b.score_part
 }
 
 // --- CompactGrid ---

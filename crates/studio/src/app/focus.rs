@@ -325,7 +325,7 @@ impl App {
             RotationStop::Timeline => self
                 .regions
                 .panes
-                .get(self.focused)
+                .get(self.panes.focused())
                 .map(|pane| pane.timeline)
                 .unwrap_or_default(),
             RotationStop::Viz(index) => self.regions.viz[index],
@@ -533,7 +533,7 @@ impl App {
                 }
             }
             PanelKind::Collab => {
-                if self.hide_current_collab_panel() {
+                if self.hide_collab_panel() {
                     self.invalidate_maps();
                     self.status = "collab panel hidden · View > Collab panel reopens it".into();
                 }
@@ -661,7 +661,7 @@ mod tests {
             let mut app = app_over(directory.path());
             press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
             press(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
-            let focused = app.focused;
+            let focused = app.panes.focused();
             app.toggle_settings_sheet();
             assert_eq!(app.focus, Focus::Panel(PanelKind::Settings));
 
@@ -680,7 +680,11 @@ mod tests {
                     "{code:?} took the keyboard off the sheet"
                 );
                 assert!(app.settings_sheet.is_some(), "and the sheet is still up");
-                assert_eq!(app.focused, focused, "{code:?} hopped to a covered pane");
+                assert_eq!(
+                    app.panes.focused(),
+                    focused,
+                    "{code:?} hopped to a covered pane"
+                );
             }
             assert!(matches!(
                 app.focus_rotation_flash,

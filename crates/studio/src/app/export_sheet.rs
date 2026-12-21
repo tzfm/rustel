@@ -10,6 +10,9 @@ impl App {
     /// ⌘⇧E / Ctrl+Shift+E: the export sheet for the focused scene - one
     /// score, as written - or close it.
     pub(super) fn toggle_export_sheet(&mut self) {
+        if self.export_sheet.is_none() && self.refuse_local_only(LocalOnly::Export) {
+            return;
+        }
         if self.scenes.current().is_replay() && self.export_sheet.is_none() {
             self.status =
                 "a replay is not a score to bounce - rustel replay --export does that".into();

@@ -705,13 +705,15 @@ impl JsRuntime {
                 }
                 // Each score counts its `print()` calls from 1.
                 self.bridge().print_calls.set(0);
-                // Each score starts its timelines again. The score in play
-                // keeps its offsets until this score goes in play: see
-                // `restore_last_good_active`.
-                if let Some(offsets) = self
-                    .timeline_state
-                    .get()
-                    .map(rustel_core::TimelineState::take)
+                // Each score starts its timelines again, except while score
+                // parts play so other parts keep their live timeline offsets.
+                // The score in play keeps its offsets until this score goes
+                // in play: see `restore_last_good_active`.
+                if !self.plays_parts()
+                    && let Some(offsets) = self
+                        .timeline_state
+                        .get()
+                        .map(rustel_core::TimelineState::take)
                     && !offsets.is_empty()
                 {
                     self.last_good_timeline.borrow_mut().get_or_insert(offsets);
@@ -1053,10 +1055,11 @@ impl JsRuntime {
     pub fn stage_native_pattern(&self, pattern: Pattern) -> rustel_core::settings::RuntimeSettings {
         self.clear_staged_score();
         let _ = self.native_memo.take();
-        if let Some(offsets) = self
-            .timeline_state
-            .get()
-            .map(rustel_core::TimelineState::take)
+        if !self.plays_parts()
+            && let Some(offsets) = self
+                .timeline_state
+                .get()
+                .map(rustel_core::TimelineState::take)
             && !offsets.is_empty()
         {
             self.last_good_timeline.borrow_mut().get_or_insert(offsets);
@@ -1367,10 +1370,11 @@ impl JsRuntime {
                     return Err(QueryError::Limit(rustel_core::QueryLimit::Cancelled));
                 }
                 self.clear_staged_score();
-                if let Some(offsets) = self
-                    .timeline_state
-                    .get()
-                    .map(rustel_core::TimelineState::take)
+                if !self.plays_parts()
+                    && let Some(offsets) = self
+                        .timeline_state
+                        .get()
+                        .map(rustel_core::TimelineState::take)
                     && !offsets.is_empty()
                 {
                     self.last_good_timeline.borrow_mut().get_or_insert(offsets);
@@ -1524,7 +1528,13 @@ impl JsRuntime {
                         .map_err(QueryError::Message)?;
                     let _published_owner = self.core_settings.bind();
                     match (native.take(), &output) {
-                        (Some(score), _) => self.stage_native(score),
+                        (Some(score), _) => {
+                            let staged = self.stage_native(score);
+                            if self.plays_parts() {
+                                self.restore_last_good_timeline();
+                            }
+                            staged
+                        }
                         (None, Some(output)) => {
                             self.execute_score(&output.output, &output.line_map, true)
                         }

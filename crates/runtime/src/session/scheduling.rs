@@ -361,9 +361,10 @@ impl Session {
     }
 
     /// The tempo of an evaluation: `declared` by `setcps`/`setcpm`, else the
-    /// tempo [`Self::next_origin`] plays a score that names none at.
+    /// tempo the next install plays a score that names none at: see
+    /// [`Self::unset_cps`].
     pub(super) fn effective_cps(&self, declared: Option<f64>) -> Option<f64> {
-        declared.or_else(|| self.next_origin.unset_cps())
+        declared.or_else(|| self.unset_cps(self.next_part, self.next_origin))
     }
 
     /// Drop a from-zero request the reload it was set for never consumed.

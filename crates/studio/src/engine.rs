@@ -1077,6 +1077,9 @@ struct InstallMark {
     /// Whose text this install runs: see [`rustel_runtime::ScoreOrigin`].
     /// One install takes it; the next starts back at the performer's own.
     origin: rustel_runtime::ScoreOrigin,
+    /// The part of a stack the install replaces, or `None` for a whole
+    /// score: see [`rustel_runtime::PartId`]. One install takes it.
+    part: Option<rustel_runtime::PartId>,
 }
 
 impl InstallMark {
@@ -1086,6 +1089,7 @@ impl InstallMark {
         let mark = *self;
         self.preview = false;
         self.origin = rustel_runtime::ScoreOrigin::Own;
+        self.part = None;
         mark
     }
 }
@@ -2141,6 +2145,9 @@ impl StudioEngine {
         }
         self.stop_piano();
         self.session.transport().stop();
+        // Stopping playback ends any active multi-part stack so parts from
+        // this run or session cannot resurrect on the next start.
+        self.session.clear_parts();
     }
 
     pub fn generation(&self) -> u64 {
@@ -2752,6 +2759,9 @@ impl StudioEngine {
         self.piano_has_score_tail = false;
         self.piano_tail_silent_since = None;
         self.session.transport().stop();
+        // Stopping playback ends any active multi-part stack so parts from
+        // this run or session cannot resurrect on the next start.
+        self.session.clear_parts();
         // The score of a tab that closed while it played ends its chains.
         #[cfg(feature = "vst")]
         {
@@ -2888,6 +2898,9 @@ fn requeue_retained_samples(
 impl Drop for StudioEngine {
     fn drop(&mut self) {
         self.session.transport().stop();
+        // Stopping playback ends any active multi-part stack so parts from
+        // this run or session cannot resurrect on the next start.
+        self.session.clear_parts();
         // The last note-offs, and the workers behind the ports, before the
         // process goes: a wedged driver gets half a second, not forever.
         {

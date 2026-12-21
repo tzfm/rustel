@@ -80,6 +80,7 @@ use crossterm::event::{
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::collab::LocalOnly;
 use super::crash;
 use super::devices::{
     DeviceKind, DevicePanel, DevicePanelView, DeviceScanner, MidiDirection, MidiPanelRow,
@@ -250,7 +251,7 @@ use mixer::{
     orbits_in_source,
 };
 use mouse::{Pointer, TextSurface, widen_selection};
-use panes::{HorizontalScrollbarGrab, Pane, reserve_horizontal_scrollbar};
+use panes::{HorizontalScrollbarGrab, PaneBorder, Panes, reserve_horizontal_scrollbar};
 use persistence::PREFS_DEBOUNCE;
 use pointer_shape::{SHAPE_DEFAULT, SHAPE_GRABBING, SHAPE_POINTER, SHAPE_TEXT};
 use prebakes::{DeferredScoreUpdate, PrebakePreparation, PrebakeRequest};
@@ -945,16 +946,13 @@ struct App {
     /// only while the player keeps it, and nothing of it persists.
     #[cfg(feature = "video")]
     video_windows: Vec<video_window::VideoWindow>,
-    /// One or two panes, left to right. The focused one holds the caret and
-    /// is always the set's current scene.
-    panes: Vec<Pane>,
+    /// The editor's panes. The focused one holds the caret and is always
+    /// the set's current scene.
+    panes: Panes,
     /// The set's panes as they were when a tape took the studio: a replay
     /// has the strip and the panes to itself, and closing it puts the set
     /// back the way it was. `None` in the set view.
     replay_view: Option<SetStash>,
-    focused: usize,
-    /// The pane the last update was sent from: where a launch lands.
-    playing_pane: Option<usize>,
     reference: Reference,
     reference_panel: Option<ReferencePanel>,
     #[cfg(feature = "hydra")]
@@ -1009,19 +1007,14 @@ struct App {
     /// The newest finding per scene, in the coordinates of the revision
     /// it was checked at.
     lint: HashMap<SceneId, LintResult>,
-    /// Active shared collaborative sessions, keyed by scene ID.
-    collab_sessions: HashMap<SceneId, collab::SharedScene>,
+    /// The shared session this Studio is in, with the set of its panes.
+    collab: Option<collab::CollabView>,
     /// Server chosen for an in-progress Create / Join flow.
     pending_collab_server: Option<super::prefs::CollabServerPref>,
     /// Draft server being assembled in the Settings > Collab add wizard.
     pending_collab_draft: Option<collab::PendingCollabServerDraft>,
     /// A room waiting for the name to join it as.
     pending_session: Option<collab::PendingSession>,
-    /// A scene whose close was asked once: closing it leaves its room, so
-    /// the next close confirms and anything else calls it off.
-    leave_armed: Option<SceneId>,
-    /// While one keypress is handled, the scene that press confirms leaving.
-    leave_answer: Option<SceneId>,
     /// The header's dialect word for one text revision: the check parses
     /// the score, and the header is drawn every frame.
     dialect: std::cell::Cell<Option<(SceneId, Revision, bool)>>,
@@ -1452,6 +1445,14 @@ struct App {
     /// only that message without erasing unrelated status written since.
     lint_status: Option<(SceneId, Revision, String)>,
     pending_evaluation: Option<PendingEvaluation>,
+    /// Additional part evaluations waiting behind `pending_evaluation` so
+    /// concurrent multi-pane updates do not overwrite each other under
+    /// worker channel backpressure.
+    queued_part_evaluations: VecDeque<PendingEvaluation>,
+    /// Part removals waiting for a free slot on the engine command queue.
+    pending_part_removals: VecDeque<rustel_runtime::PartId>,
+    /// Active per-part visual and slider state when a multi-part stack plays.
+    playing_parts: HashMap<SceneId, evaluation::PartVisual>,
     /// The newest move of each slider the engine has not taken yet, in the
     /// order the sliders were first owed.
     pending_sliders: Vec<(String, f64, bool)>,
@@ -1866,13 +1867,8 @@ impl App {
             visual,
             #[cfg(feature = "video")]
             video_windows: Vec::new(),
-            panes: vec![Pane {
-                scene: first_scene,
-                last_map: None,
-            }],
+            panes: Panes::single(first_scene),
             replay_view: None,
-            focused: 0,
-            playing_pane: None,
             reference: Reference::load(engine_knows()),
             reference_panel: None,
             #[cfg(feature = "hydra")]
@@ -1904,12 +1900,10 @@ impl App {
             plugin_memory: Vec::new(),
             linter: Linter::spawn().map_err(RuntimeError::Io)?,
             lint: HashMap::new(),
-            collab_sessions: HashMap::new(),
+            collab: None,
             pending_collab_server: None,
             pending_collab_draft: None,
             pending_session: None,
-            leave_armed: None,
-            leave_answer: None,
             dialect: std::cell::Cell::new(None),
             // Check what was opened before anything is typed.
             lint_pending: true,
@@ -2080,6 +2074,9 @@ impl App {
             evaluation_alerts: HashMap::new(),
             lint_status: None,
             pending_evaluation: None,
+            queued_part_evaluations: VecDeque::new(),
+            pending_part_removals: VecDeque::new(),
+            playing_parts: HashMap::new(),
             pending_sliders: Vec::new(),
             moved_slider_values: HashMap::new(),
             next_request_id: 1,
@@ -2498,7 +2495,7 @@ impl App {
         view::regions_with_collab(
             self.frame,
             view::ChromeLayout::from_settings(&self.ui_settings),
-            self.panes.len(),
+            self.panes.grid(),
             self.reference_panel.is_some(),
             self.ui_settings.minimap,
             self.set_sidebar(),
@@ -2528,7 +2525,11 @@ impl App {
         let Some((budget_bytes, idle)) = self.sample_memory_owed else {
             return;
         };
-        if self.pending_evaluation.is_some() || !self.prebake_queue.is_empty() {
+        if self.pending_evaluation.is_some()
+            || !self.queued_part_evaluations.is_empty()
+            || !self.pending_part_removals.is_empty()
+            || !self.prebake_queue.is_empty()
+        {
             return;
         }
         if self.worker.try_set_sample_memory(budget_bytes, idle) {
@@ -2542,11 +2543,11 @@ impl App {
     }
 
     fn forget_scene(&mut self, id: SceneId) {
-        self.detach_collab_scene(id);
         self.scene_visits.retain(|visited| *visited != id);
         self.lint.remove(&id);
         self.live_sliders.remove(&id);
         self.live_numbers.remove(&id);
+        self.playing_parts.remove(&id);
         self.readiness.remove(&id);
         self.tabs_closed += 1;
         self.closed_documents.push(id.0);
@@ -2608,7 +2609,11 @@ impl App {
         }
         // The engine's queue is two deep and shared with evaluations: a
         // press on a pad must never wait a turn behind this.
-        if self.pending_evaluation.is_some() || !self.prebake_queue.is_empty() {
+        if self.pending_evaluation.is_some()
+            || !self.queued_part_evaluations.is_empty()
+            || !self.pending_part_removals.is_empty()
+            || !self.prebake_queue.is_empty()
+        {
             return;
         }
         // Loading ahead needs the library; until it is there, nothing is
@@ -3275,6 +3280,8 @@ mod tests {
                     && app.prebake_queue.is_empty()
                     && app.deferred_score_update.is_none()
                     && app.pending_evaluation.is_none()
+                    && app.queued_part_evaluations.is_empty()
+                    && app.pending_part_removals.is_empty()
                     && app.inflight.is_empty()
                 {
                     return;

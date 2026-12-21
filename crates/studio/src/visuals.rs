@@ -332,6 +332,7 @@ struct OnsetKey {
     whole_end: String,
     value: Option<String>,
     context: Vec<(usize, usize)>,
+    score_part: Option<u64>,
 }
 
 impl OnsetKey {
@@ -341,6 +342,7 @@ impl OnsetKey {
             whole_end: event.whole_end.clone(),
             value: event.value.clone(),
             context: event.context.clone(),
+            score_part: event.score_part,
         }
     }
 }
@@ -1138,6 +1140,15 @@ impl VisualState {
     /// event ends its range still, at a strength easing from one to
     /// nothing: a mark that lets go rather than blinks off.
     pub fn fading_marks(&self, fallback: Color, fade: f64) -> Vec<SourceMark> {
+        self.fading_part_marks(fallback, fade)
+            .into_iter()
+            .map(|(_, mark)| mark)
+            .collect()
+    }
+
+    /// Like [`Self::fading_marks`], paired with the event's `score_part` id
+    /// so multi-pane stacks route each mark to its originating scene.
+    pub fn fading_part_marks(&self, fallback: Color, fade: f64) -> Vec<(Option<u64>, SourceMark)> {
         // Nothing sounds while stopped, so nothing is marked as sounding.
         if !self.running {
             return Vec::new();
@@ -1172,12 +1183,18 @@ impl VisualState {
                     .as_deref()
                     .and_then(parse_color)
                     .unwrap_or(fallback);
-                event.context.iter().map(move |&(from, to)| SourceMark {
-                    from,
-                    to,
-                    color,
-                    onset_id: event.onset_id,
-                    strength,
+                let part = event.score_part;
+                event.context.iter().map(move |&(from, to)| {
+                    (
+                        part,
+                        SourceMark {
+                            from,
+                            to,
+                            color,
+                            onset_id: event.onset_id,
+                            strength,
+                        },
+                    )
                 })
             })
             .collect()

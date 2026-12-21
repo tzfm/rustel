@@ -953,7 +953,7 @@ mod tests {
                 let regions = regions_with_footer(
                     area,
                     ChromeLayout::shown(false),
-                    2,
+                    PaneGrid::even(2),
                     false,
                     false,
                     None,
@@ -1001,7 +1001,7 @@ mod tests {
             let regions = regions_with_footer(
                 Rect::new(0, 0, width, 30),
                 ChromeLayout::shown(false),
-                1,
+                PaneGrid::even(1),
                 false,
                 false,
                 None,
@@ -1232,7 +1232,7 @@ mod tests {
         let errored = regions_with_footer(
             layout_area,
             ChromeLayout::shown(false),
-            1,
+            PaneGrid::even(1),
             false,
             false,
             None,
