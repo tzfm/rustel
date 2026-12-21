@@ -109,18 +109,22 @@ impl PaneShares {
         span: u16,
         left_columns: u16,
     ) -> bool {
-        if span == 0 || left >= MAX_PANES || right >= MAX_PANES {
+        if span == 0 || left >= MAX_PANES || right >= MAX_PANES || left == right {
+            return false;
+        }
+        let total = u64::from(self.widths[left]) + u64::from(self.widths[right]);
+        if total < 2 {
             return false;
         }
         let least = RESIZE_MIN_COLUMNS.min(span / 2);
         let left_columns = left_columns.clamp(least, span - least);
-        let total = u64::from(self.widths[left]) + u64::from(self.widths[right]);
+        // Keep both weights in 1..=u32::MAX when two large weights sum past u32::MAX.
+        let low = total.saturating_sub(u64::from(u32::MAX)).max(1);
+        let high = u64::from(u32::MAX).min(total - 1);
         let weight = ((total * u64::from(left_columns) + u64::from(span) / 2) / u64::from(span))
-            .clamp(1, total - 1);
-        // Two weights of one row never add up past what two u32s hold.
-        let weight = u32::try_from(weight).unwrap_or(u32::MAX);
+            .clamp(low, high) as u32;
         let moved = self.widths[left] != weight;
-        self.widths[right] = u32::try_from(total - u64::from(weight)).unwrap_or(1);
+        self.widths[right] = (total - u64::from(weight)) as u32;
         self.widths[left] = weight;
         moved
     }
@@ -284,7 +288,9 @@ pub fn pane_areas(body: Rect, grid: PaneGrid) -> PaneAreas {
     };
     let top = PaneGrid::top_row(shown);
     let top_height = if shown > top {
-        ((u32::from(body.height) * u32::from(shares.top) + 500) / 1000) as u16
+        let min_row = RESIZE_MIN_ROWS.min(body.height / 2);
+        let raw = ((u32::from(body.height) * u32::from(shares.top) + 500) / 1000) as u16;
+        raw.clamp(min_row, body.height.saturating_sub(min_row))
     } else {
         body.height
     };
@@ -297,6 +303,10 @@ pub fn pane_areas(body: Rect, grid: PaneGrid) -> PaneAreas {
         ),
     ];
     for (panes, y, height) in rows {
+        let row_count = panes.len();
+        if row_count == 0 {
+            continue;
+        }
         let weights = &shares.widths[first + panes.start..first + panes.end];
         let total: u64 = weights.iter().map(|&weight| u64::from(weight)).sum();
         // Rounded up, so an odd column goes to the pane on the left.
@@ -306,11 +316,65 @@ pub fn pane_areas(body: Rect, grid: PaneGrid) -> PaneAreas {
                     .div_ceil(total.max(1))
                     .min(u64::from(body.width)) as u16
         };
-        let mut before = 0;
-        for (pane, &weight) in panes.zip(weights) {
+        let mut col_widths = [0u16; MAX_PANES];
+        let mut before = 0u64;
+        for (slot, &weight) in col_widths[..row_count].iter_mut().zip(weights) {
             let left = edge(before);
             before += u64::from(weight);
-            laid.areas[first + pane] = Rect::new(left, y, edge(before) - left, height);
+            *slot = edge(before) - left;
+        }
+        // Keep every visible pane in the row at least min_col wide after a shrink.
+        let min_col = if body.width >= row_count as u16 {
+            RESIZE_MIN_COLUMNS.min(body.width / row_count as u16).max(1)
+        } else {
+            0
+        };
+        let mut deficit = 0u16;
+        for width in &mut col_widths[..row_count] {
+            if *width < min_col {
+                deficit += min_col - *width;
+                *width = min_col;
+            }
+        }
+        if deficit > 0 {
+            let total_surplus: u32 = col_widths[..row_count]
+                .iter()
+                .map(|&width| u32::from(width.saturating_sub(min_col)))
+                .sum();
+            let mut deducted = 0u16;
+            for width in &mut col_widths[..row_count] {
+                let surplus = width.saturating_sub(min_col);
+                if surplus > 0
+                    && let Some(cut) =
+                        (u32::from(deficit) * u32::from(surplus)).checked_div(total_surplus)
+                {
+                    let cut = cut as u16;
+                    *width -= cut;
+                    deducted += cut;
+                }
+            }
+            let mut remaining = deficit.saturating_sub(deducted);
+            while remaining > 0 {
+                let mut trimmed = false;
+                for width in col_widths[..row_count].iter_mut().rev() {
+                    if remaining == 0 {
+                        break;
+                    }
+                    if *width > min_col {
+                        *width -= 1;
+                        remaining -= 1;
+                        trimmed = true;
+                    }
+                }
+                if !trimmed {
+                    break;
+                }
+            }
+        }
+        let mut x = body.x;
+        for (pane, &width) in panes.zip(&col_widths[..row_count]) {
+            laid.areas[first + pane] = Rect::new(x, y, width, height);
+            x = x.saturating_add(width);
         }
     }
     laid.hidden = count - shown;
@@ -1263,5 +1327,85 @@ mod tests {
         // A border stops short of closing a pane.
         grid.shares.move_column_border(0, 1, 240, 239);
         assert_eq!(pane_areas(body, grid).areas[1].width, RESIZE_MIN_COLUMNS);
+    }
+
+    #[test]
+    fn shrinking_a_resized_grid_never_collapses_a_pane_to_zero() {
+        let small = Rect::new(0, 0, 4 * PANE_MIN_WIDTH, 2 * PANE_MIN_HEIGHT);
+        for target_row in [RESIZE_MIN_ROWS, 1000 - RESIZE_MIN_ROWS] {
+            let mut grid = PaneGrid::even(8);
+            assert!(grid.shares.move_row_border(1000, target_row));
+            assert!(
+                grid.shares
+                    .move_column_border(0, 1, 2000, RESIZE_MIN_COLUMNS)
+            );
+            assert!(
+                grid.shares
+                    .move_column_border(2, 3, 2000, 2000 - RESIZE_MIN_COLUMNS)
+            );
+            assert!(
+                grid.shares
+                    .move_column_border(4, 5, 2000, RESIZE_MIN_COLUMNS)
+            );
+            assert!(
+                grid.shares
+                    .move_column_border(6, 7, 2000, 2000 - RESIZE_MIN_COLUMNS)
+            );
+            let laid = pane_areas(small, grid);
+            assert_eq!(laid.hidden, 0);
+            for (pane, area) in laid.areas.iter().copied().enumerate().take(8) {
+                assert!(
+                    area.width >= RESIZE_MIN_COLUMNS && area.height >= RESIZE_MIN_ROWS,
+                    "pane {pane} collapsed: {area:?}"
+                );
+            }
+            let top_width: u16 = laid.areas[..4].iter().map(|area| area.width).sum();
+            let bottom_width: u16 = laid.areas[4..8].iter().map(|area| area.width).sum();
+            assert_eq!(top_width, small.width);
+            assert_eq!(bottom_width, small.width);
+            assert_eq!(laid.areas[0].height + laid.areas[4].height, small.height);
+        }
+
+        let extreme = PaneGrid {
+            shares: PaneShares::from_parts(8, &[1, 100_000, 1, 1, 100_000, 1, 1, 1], 1),
+            ..PaneGrid::even(8)
+        };
+        let laid = pane_areas(small, extreme);
+        assert_eq!(laid.hidden, 0);
+        for (pane, area) in laid.areas.iter().copied().enumerate().take(8) {
+            assert!(
+                area.width >= RESIZE_MIN_COLUMNS && area.height >= RESIZE_MIN_ROWS,
+                "pane {pane} collapsed under extreme weights: {area:?}"
+            );
+        }
+        assert_eq!(
+            laid.areas[..4].iter().map(|area| area.width).sum::<u16>(),
+            small.width
+        );
+        assert_eq!(
+            laid.areas[4..8].iter().map(|area| area.width).sum::<u16>(),
+            small.width
+        );
+    }
+
+    #[test]
+    fn move_column_border_keeps_both_weights_within_u32_when_sum_exceeds_u32_max() {
+        let initial = u32::MAX - 10;
+        let expected_total = u64::from(initial) * 2;
+        let mut shares = PaneShares::from_parts(2, &[initial, initial], EVEN_TOP);
+
+        assert!(shares.move_column_border(0, 1, 200, RESIZE_MIN_COLUMNS));
+        assert_eq!(
+            u64::from(shares.widths(2)[0]) + u64::from(shares.widths(2)[1]),
+            expected_total
+        );
+        assert_eq!(shares.widths(2)[1], u32::MAX);
+
+        assert!(shares.move_column_border(0, 1, 200, 200 - RESIZE_MIN_COLUMNS));
+        assert_eq!(
+            u64::from(shares.widths(2)[0]) + u64::from(shares.widths(2)[1]),
+            expected_total
+        );
+        assert_eq!(shares.widths(2)[0], u32::MAX);
     }
 }

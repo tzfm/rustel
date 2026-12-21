@@ -702,7 +702,8 @@ impl App {
 
     /// The strip's chips, as drawn and as hit-tested.
     pub(super) fn scene_chips(&self) -> Vec<SceneChip> {
-        let playing_scene = self.is_playing().then_some(self.audible_scene).flatten();
+        let playing = self.is_playing();
+        let multi_part = !self.playing_parts.is_empty();
         // Under a tape the strip is the tape's alone.
         self.scenes
             .scenes()
@@ -717,7 +718,12 @@ impl App {
                 // The chip wears the colour of the pane that shows it. A click
                 // on one in the other pane moves the caret there.
                 pane: self.panes.iter().position(|shown| shown.scene == scene.id),
-                playing: playing_scene == Some(scene.id),
+                playing: playing
+                    && if multi_part {
+                        self.playing_parts.contains_key(&scene.id)
+                    } else {
+                        self.audible_scene == Some(scene.id)
+                    },
                 dirty: scene.dirty,
                 rewind: scene.rewind
                     && self

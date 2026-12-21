@@ -34,6 +34,95 @@ fn query_state(begin: Fraction, end: Fraction, controls: &[(&str, f64)]) -> Stat
     state
 }
 
+fn is_valid_slider_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':' | b'-'))
+}
+
+fn parse_part_slider_id(id: &str) -> Option<(u64, &str)> {
+    let rest = id.strip_prefix("part:")?;
+    let (digits, raw_id) = rest.split_once(':')?;
+    if digits.is_empty() || raw_id.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let part_key = digits.parse::<u64>().ok()?;
+    Some((part_key, raw_id))
+}
+
+fn part_slider_pair<'js>(
+    in_play: &rquickjs::Array<'js>,
+    index: usize,
+) -> Option<(rquickjs::Object<'js>, rquickjs::Object<'js>)> {
+    let pair = in_play.get::<rquickjs::Value>(index).ok()?.into_array()?;
+    let values = pair.get::<rquickjs::Value>(0).ok()?.into_object()?;
+    let bindings = pair.get::<rquickjs::Value>(1).ok()?.into_object()?;
+    Some((values, bindings))
+}
+
+fn read_slider_cell<'js>(
+    ctx: &Ctx<'js>,
+    values: &rquickjs::Object<'js>,
+    id: &str,
+) -> Result<Option<f64>, String> {
+    if !slider_cell_is_plain_number(ctx, values, id)? {
+        return Ok(None);
+    }
+    let value = values
+        .get::<_, f64>(id)
+        .map_err(|error| describe_js_error(ctx, error))?;
+    value
+        .is_finite()
+        .then_some(Some(value))
+        .ok_or_else(|| "slider cell is not finite".into())
+}
+
+fn read_slider_binding<'js>(
+    ctx: &Ctx<'js>,
+    values: &rquickjs::Object<'js>,
+    bindings: &rquickjs::Object<'js>,
+    id: &str,
+) -> Option<u64> {
+    if !slider_cell_is_plain_number(ctx, values, id).ok()? {
+        return None;
+    }
+    bindings
+        .get::<_, String>(id)
+        .ok()?
+        .parse::<u64>()
+        .ok()
+        .filter(|binding| *binding != 0)
+}
+
+fn collect_slider_cells<'js>(
+    ctx: &Ctx<'js>,
+    source: &rquickjs::Object<'js>,
+    cells: &mut Vec<(String, f64)>,
+    mut seen: Option<&mut HashSet<String>>,
+) -> Result<(), String> {
+    for id in source.keys::<String>() {
+        let id = id.map_err(|error| describe_js_error(ctx, error))?;
+        if seen.as_ref().is_some_and(|seen| seen.contains(&id)) {
+            continue;
+        }
+        if !slider_cell_is_plain_number(ctx, source, &id)? {
+            continue;
+        }
+        let value = source
+            .get::<_, f64>(id.as_str())
+            .map_err(|error| describe_js_error(ctx, error))?;
+        if value.is_finite() {
+            if let Some(seen) = seen.as_deref_mut() {
+                seen.insert(id.clone());
+            }
+            cells.push((id, value));
+        }
+    }
+    Ok(())
+}
+
 impl JsRuntime {
     /// A runtime with its script engine started.
     pub fn new() -> rquickjs::Result<Self> {
@@ -893,6 +982,22 @@ impl JsRuntime {
         rustel_core::midimap::midi_maps_json()
     }
 
+    fn part_slider_lookup<'a>(&self, id: &'a str) -> (usize, Option<(usize, &'a str)>) {
+        let parts = self.parts.borrow();
+        let count = parts.playing.len();
+        let target = (count > 0)
+            .then(|| parse_part_slider_id(id))
+            .flatten()
+            .and_then(|(part_key, raw_id)| {
+                let index = parts
+                    .playing
+                    .binary_search_by_key(&part_key, |(part, _)| *part)
+                    .ok()?;
+                Some((index, raw_id))
+            });
+        (count, target)
+    }
+
     /// Replace one already-registered slider cell without evaluating score
     /// text. The private rooted object cannot be redirected by replacing the
     /// public `sliderValues` compatibility global, and only plain writable
@@ -900,30 +1005,68 @@ impl JsRuntime {
     /// unknown id, or an accessor/exotic cell planted by the score - is
     /// reported as absent, so host writes never execute score JavaScript.
     pub fn set_slider_value(&self, id: &str, value: f64) -> Result<bool, String> {
-        if id.is_empty()
-            || id.len() > 256
-            || !id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':' | b'-'))
-        {
+        if !is_valid_slider_id(id) {
             return Err("slider id is invalid".into());
         }
         if !value.is_finite() {
             return Err("slider value must be finite".into());
         }
+        if self.realm.get().is_none() {
+            return Ok(false);
+        }
+        let (part_count, part_target) = self.part_slider_lookup(id);
         let _settings = self.core_settings.bind();
         with_ctx(self, |ctx| -> Result<bool, String> {
+            if let Some((index, raw_id)) = part_target {
+                let Some(in_play) = host_part_sliders(&ctx)
+                    .map_err(|error| error.to_string())?
+                    .get::<rquickjs::Value>(0)
+                    .map_err(|error| describe_js_error(&ctx, error))?
+                    .into_array()
+                else {
+                    return Ok(false);
+                };
+                let Some((values, _)) = part_slider_pair(&in_play, index) else {
+                    return Ok(false);
+                };
+                if !slider_cell_is_plain_number(&ctx, &values, raw_id)? {
+                    return Ok(false);
+                }
+                values
+                    .set(raw_id, value)
+                    .map_err(|error| describe_js_error(&ctx, error))?;
+                return Ok(true);
+            }
             let sets = host_slider_sets(&ctx).map_err(|error| error.to_string())?;
             let values: rquickjs::Object = sets
                 .get(0)
                 .map_err(|error| describe_js_error(&ctx, error))?;
-            if !slider_cell_is_plain_number(&ctx, &values, id)? {
-                return Ok(false);
+            if slider_cell_is_plain_number(&ctx, &values, id)? {
+                values
+                    .set(id, value)
+                    .map_err(|error| describe_js_error(&ctx, error))?;
+                return Ok(true);
             }
-            values
-                .set(id, value)
-                .map_err(|error| describe_js_error(&ctx, error))?;
-            Ok(true)
+            if part_count > 0
+                && let Some(in_play) = host_part_sliders(&ctx)
+                    .map_err(|error| error.to_string())?
+                    .get::<rquickjs::Value>(0)
+                    .map_err(|error| describe_js_error(&ctx, error))?
+                    .into_array()
+            {
+                for index in 0..part_count {
+                    let Some((part_values, _)) = part_slider_pair(&in_play, index) else {
+                        continue;
+                    };
+                    if slider_cell_is_plain_number(&ctx, &part_values, id)? {
+                        part_values
+                            .set(id, value)
+                            .map_err(|error| describe_js_error(&ctx, error))?;
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
         })
     }
 
@@ -950,6 +1093,10 @@ impl JsRuntime {
     /// Every active slider cell holding a plain finite number, read without
     /// invoking score code.
     pub fn slider_values(&self) -> Result<Vec<(String, f64)>, String> {
+        if self.realm.get().is_none() {
+            return Ok(Vec::new());
+        }
+        let part_count = self.parts.borrow().playing.len();
         let _settings = self.core_settings.bind();
         with_ctx(self, |ctx| -> Result<Vec<(String, f64)>, String> {
             let sets = host_slider_sets(&ctx).map_err(|error| error.to_string())?;
@@ -957,16 +1104,25 @@ impl JsRuntime {
                 .get(0)
                 .map_err(|error| describe_js_error(&ctx, error))?;
             let mut cells = Vec::new();
-            for id in values.keys::<String>() {
-                let id = id.map_err(|error| describe_js_error(&ctx, error))?;
-                if !slider_cell_is_plain_number(&ctx, &values, &id)? {
-                    continue;
-                }
-                let value = values
-                    .get::<_, f64>(id.as_str())
-                    .map_err(|error| describe_js_error(&ctx, error))?;
-                if value.is_finite() {
-                    cells.push((id, value));
+            let mut seen = HashSet::new();
+            collect_slider_cells(
+                &ctx,
+                &values,
+                &mut cells,
+                (part_count > 0).then_some(&mut seen),
+            )?;
+            if part_count > 0
+                && let Some(in_play) = host_part_sliders(&ctx)
+                    .map_err(|error| error.to_string())?
+                    .get::<rquickjs::Value>(0)
+                    .map_err(|error| describe_js_error(&ctx, error))?
+                    .into_array()
+            {
+                for index in 0..part_count {
+                    let Some((part_values, _)) = part_slider_pair(&in_play, index) else {
+                        continue;
+                    };
+                    collect_slider_cells(&ctx, &part_values, &mut cells, Some(&mut seen))?;
                 }
             }
             Ok(cells)
@@ -979,57 +1135,99 @@ impl JsRuntime {
     /// cells planted by the score read as `None` instead of executing their
     /// getters.
     pub fn slider_value(&self, id: &str) -> Result<Option<f64>, String> {
-        if id.is_empty()
-            || id.len() > 256
-            || !id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':' | b'-'))
-        {
+        if !is_valid_slider_id(id) {
             return Err("slider id is invalid".into());
         }
+        if self.realm.get().is_none() {
+            return Ok(None);
+        }
+        let (part_count, part_target) = self.part_slider_lookup(id);
         let _settings = self.core_settings.bind();
         with_ctx(self, |ctx| -> Result<Option<f64>, String> {
+            if let Some((index, raw_id)) = part_target {
+                let Some(in_play) = host_part_sliders(&ctx)
+                    .map_err(|error| error.to_string())?
+                    .get::<rquickjs::Value>(0)
+                    .map_err(|error| describe_js_error(&ctx, error))?
+                    .into_array()
+                else {
+                    return Ok(None);
+                };
+                let Some((values, _)) = part_slider_pair(&in_play, index) else {
+                    return Ok(None);
+                };
+                return read_slider_cell(&ctx, &values, raw_id);
+            }
             let sets = host_slider_sets(&ctx).map_err(|error| error.to_string())?;
             let values: rquickjs::Object = sets
                 .get(0)
                 .map_err(|error| describe_js_error(&ctx, error))?;
-            if !slider_cell_is_plain_number(&ctx, &values, id)? {
-                return Ok(None);
+            if let Some(value) = read_slider_cell(&ctx, &values, id)? {
+                return Ok(Some(value));
             }
-            let value = values
-                .get::<_, f64>(id)
-                .map_err(|error| describe_js_error(&ctx, error))?;
-            value
-                .is_finite()
-                .then_some(Some(value))
-                .ok_or_else(|| "slider cell is not finite".into())
+            if part_count > 0
+                && let Some(in_play) = host_part_sliders(&ctx)
+                    .map_err(|error| error.to_string())?
+                    .get::<rquickjs::Value>(0)
+                    .map_err(|error| describe_js_error(&ctx, error))?
+                    .into_array()
+            {
+                for index in 0..part_count {
+                    let Some((part_values, _)) = part_slider_pair(&in_play, index) else {
+                        continue;
+                    };
+                    if let Some(value) = read_slider_cell(&ctx, &part_values, id)? {
+                        return Ok(Some(value));
+                    }
+                }
+            }
+            Ok(None)
         })
     }
 
     /// Opaque audio binding for a plain numeric cell in the active score.
     /// Neither this lookup nor its validation can invoke score getters.
     pub fn slider_binding(&self, id: &str) -> Option<u64> {
-        if id.is_empty()
-            || id.len() > 256
-            || !id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':' | b'-'))
-        {
+        if !is_valid_slider_id(id) || self.realm.get().is_none() {
             return None;
         }
+        let (part_count, part_target) = self.part_slider_lookup(id);
         with_ctx(self, |ctx| {
+            if let Some((index, raw_id)) = part_target {
+                let in_play = host_part_sliders(&ctx)
+                    .ok()?
+                    .get::<rquickjs::Value>(0)
+                    .ok()?
+                    .into_array()?;
+                let (values, bindings) = part_slider_pair(&in_play, index)?;
+                return read_slider_binding(&ctx, &values, &bindings, raw_id);
+            }
             let sets = host_slider_sets(&ctx).ok()?;
             let values: rquickjs::Object = sets.get(0).ok()?;
-            if !slider_cell_is_plain_number(&ctx, &values, id).ok()? {
-                return None;
-            }
             let bindings: rquickjs::Object = sets.get(3).ok()?;
-            bindings
-                .get::<_, String>(id)
-                .ok()?
-                .parse::<u64>()
-                .ok()
-                .filter(|id| *id != 0)
+            if let Some(binding) = read_slider_binding(&ctx, &values, &bindings, id) {
+                return Some(binding);
+            }
+            if part_count > 0
+                && let Some(in_play) = host_part_sliders(&ctx)
+                    .ok()?
+                    .get::<rquickjs::Value>(0)
+                    .ok()?
+                    .into_array()
+            {
+                for index in 0..part_count {
+                    let Some((part_values, part_bindings)) = part_slider_pair(&in_play, index)
+                    else {
+                        continue;
+                    };
+                    if let Some(binding) =
+                        read_slider_binding(&ctx, &part_values, &part_bindings, id)
+                    {
+                        return Some(binding);
+                    }
+                }
+            }
+            None
         })
     }
 

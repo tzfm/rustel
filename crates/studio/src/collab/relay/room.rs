@@ -109,6 +109,34 @@ pub struct Received {
     pub oversized: bool,
 }
 
+impl Received {
+    fn refused() -> Self {
+        Self {
+            oversized: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// The result of matching local panes to the document's `targets` map.
+#[derive(Debug, Default)]
+pub struct PaneSync {
+    pub changes: Vec<PaneChange>,
+    /// Presence frame owed to peers when the removed pane held the local caret.
+    pub presence: Option<Vec<u8>>,
+    /// Set when `targets` or the resulting pane text exceeded safety limits.
+    pub oversized: bool,
+}
+
+impl PaneSync {
+    fn oversized() -> Self {
+        Self {
+            oversized: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// One pane: its shared text, the editor's copy of it, and this Studio's
 /// own undo history in it.
 struct Pane {
@@ -126,6 +154,10 @@ pub struct Room {
     awareness: Awareness,
     /// What this Studio writes into an empty session, when it hosts one.
     start: Option<Start>,
+    /// Upper bound on the subset this room may ever use.
+    max_dialect: CollabDialect,
+    /// Subset latched once synced and the first pane has arrived.
+    latched_dialect: Option<CollabDialect>,
     /// Whether the server's document has arrived.
     synced: bool,
     /// In pane order.
@@ -174,7 +206,15 @@ struct PeerCursor {
 }
 
 impl Room {
-    pub fn new(name: String, start: Option<Start>) -> Self {
+    pub fn new(name: String, start: Option<Start>, max_dialect: CollabDialect) -> Self {
+        let max_dialect = match start {
+            Some(start) => start.subset.clamp(max_dialect),
+            None => max_dialect,
+        };
+        let start = start.map(|start| Start {
+            target: start.target,
+            subset: start.subset.clamp(max_dialect),
+        });
         let doc = Doc::with_options(Options {
             offset_kind: OffsetKind::Utf16,
             ..Options::default()
@@ -183,6 +223,8 @@ impl Room {
         let mut room = Self {
             awareness: Awareness::new(doc),
             start,
+            max_dialect,
+            latched_dialect: None,
             synced: false,
             panes: Vec::new(),
             name,
@@ -222,16 +264,49 @@ impl Room {
         Some(self.pane(id)?.mirror.as_str())
     }
 
-    /// The session's subset: the one its first pane was written with. Read
-    /// from the document each time, since the host's write can arrive
-    /// after the pane.
-    pub fn subset(&self) -> Option<CollabDialect> {
+    /// The first pane's subset as written in the document's `subsets` map.
+    fn first_pane_subset(&self) -> Option<CollabDialect> {
+        let first = self.panes.first()?;
         let txn = self.awareness.doc().transact();
         let subsets = txn.get_map(SUBSETS)?;
-        self.panes.iter().find_map(|pane| {
-            let subset = subsets.get(&txn, &pane.id)?;
-            CollabDialect::from_label(&subset.to_string(&txn))
-        })
+        let subset = subsets.get(&txn, &first.id)?;
+        CollabDialect::from_label(&subset.to_string(&txn))
+    }
+
+    /// Latch the resolved subset once synced with at least one pane, allowing
+    /// narrowing to `Strudel` but never widening `Strudel` to `Rustel`.
+    fn latch_dialect(&mut self) {
+        if !self.synced || self.panes.is_empty() {
+            return;
+        }
+        let current = self
+            .first_pane_subset()
+            .unwrap_or_default()
+            .clamp(self.max_dialect);
+        self.latched_dialect = Some(match self.latched_dialect {
+            Some(previous) => current.clamp(previous),
+            None => current,
+        });
+    }
+
+    /// The session's subset: read from the first pane, capped by `max_dialect`,
+    /// and never widened past a latched `Strudel` subset.
+    pub fn subset(&self) -> Option<CollabDialect> {
+        if self.max_dialect == CollabDialect::Strudel {
+            return Some(CollabDialect::Strudel);
+        }
+        if let Some(latched) = self.latched_dialect {
+            if self.panes.is_empty() {
+                return Some(latched);
+            }
+            let current = self
+                .first_pane_subset()
+                .unwrap_or_default()
+                .clamp(self.max_dialect);
+            return Some(current.clamp(latched));
+        }
+        self.first_pane_subset()
+            .map(|dialect| dialect.clamp(self.max_dialect))
     }
 
     pub fn peers(&self) -> &[Peer] {
@@ -290,8 +365,7 @@ impl Room {
     pub fn receive(&mut self, frame: &[u8]) -> Received {
         let mut received = Received::default();
         if frame.len() > MAX_ROOM_FRAME_BYTES {
-            received.oversized = true;
-            return received;
+            return Received::refused();
         }
         let Ok(message) = Message::decode_v1(frame) else {
             return received;
@@ -330,32 +404,32 @@ impl Room {
                     .doc()
                     .transact()
                     .encode_state_as_update_v1(&yrs::StateVector::default());
-                if encoded.len() > MAX_ROOM_FRAME_BYTES {
-                    received.oversized = true;
-                    return received;
+                if encoded.len() > MAX_ROOM_DOC_BYTES {
+                    return Received::refused();
                 }
             }
         }
         // Text first: an edit to a pane that goes in this frame still
         // reaches its editor before the pane is gone.
         received.edits = self.drain_changes();
-        if self.panes.iter().any(|pane| pane.mirror.len() > MAX_ROOM_DOC_BYTES) {
-            received.edits.clear();
-            received.oversized = true;
-            return received;
+        if total_pane_bytes(&self.panes) > MAX_ROOM_DOC_BYTES {
+            return Received::refused();
         }
         if first_sync {
             self.synced = true;
             received.joined = true;
             received.replies.extend(self.start_if_empty());
         }
-        received.panes = self.sync_panes();
-        if self.panes.iter().any(|pane| pane.mirror.len() > MAX_ROOM_DOC_BYTES) {
-            received.edits.clear();
-            received.panes.clear();
-            received.oversized = true;
-            return received;
+        let synced = self.sync_panes();
+        if synced.oversized || total_pane_bytes(&self.panes) > MAX_ROOM_DOC_BYTES {
+            if first_sync {
+                self.synced = false;
+            }
+            return Received::refused();
         }
+        received.panes = synced.changes;
+        received.replies.extend(synced.presence);
+        self.latch_dialect();
         if let Some(previous) = previous_subset {
             let subset = self.subset().unwrap_or_default();
             received.subset = (subset != previous).then_some(subset);
@@ -378,7 +452,11 @@ impl Room {
         if targets.len(&doc.transact()) > 0 {
             return None;
         }
-        self.write_pane("1", start.target, Some(start.subset))
+        self.write_pane(
+            "1",
+            start.target,
+            Some(start.subset.clamp(self.max_dialect)),
+        )
     }
 
     /// Write pane `id` into the document's maps. Returns the update frame.
@@ -418,6 +496,13 @@ impl Room {
                 .map(|number| number.to_string())
                 .find(|id| self.pane(id).is_none())?,
         };
+        let subset = subset.map(|dialect| {
+            let capped = dialect.clamp(self.max_dialect);
+            match self.latched_dialect {
+                Some(latched) => capped.clamp(latched),
+                None => capped,
+            }
+        });
         let frame = self.write_pane(&id, target, subset)?;
         Some((id, frame))
     }
@@ -455,17 +540,70 @@ impl Room {
 
     /// Match the panes to the document's `targets` map: open the ones it
     /// added, retarget the ones it changed, drop the ones it removed.
-    pub fn sync_panes(&mut self) -> Vec<PaneChange> {
+    pub fn sync_panes(&mut self) -> PaneSync {
         let doc = self.awareness.doc().clone();
         let targets: MapRef = doc.get_or_insert_map(TARGETS);
-        let mut wanted = {
+        let (wanted, precheck_oversized) = {
             let txn = doc.transact();
-            targets
+            if targets.len(&txn) as usize > MAX_TARGETS_ENTRIES {
+                return PaneSync::oversized();
+            }
+            let mut entries = targets
                 .iter(&txn)
-                .map(|(id, target)| (id.to_owned(), target.to_string(&txn)))
-                .collect::<Vec<_>>()
+                .filter(|(id, _)| valid_pane_id(id))
+                .map(|(id, target)| (id.to_owned(), sanitize_target(&target.to_string(&txn))))
+                .collect::<Vec<_>>();
+            entries.sort_by(|a, b| pane_order(&a.0, &b.0));
+            let mut deduped: Vec<(String, String)> =
+                Vec::with_capacity(entries.len().min(MAX_PANES));
+            for entry in entries {
+                if deduped
+                    .iter()
+                    .any(|(kept, _)| kept.eq_ignore_ascii_case(&entry.0))
+                {
+                    continue;
+                }
+                deduped.push(entry);
+                if deduped.len() >= MAX_PANES {
+                    break;
+                }
+            }
+            let unchanged = self.panes.len() == deduped.len()
+                && self
+                    .panes
+                    .iter()
+                    .zip(&deduped)
+                    .all(|(pane, (id, target))| pane.id == *id && pane.target == *target);
+            if unchanged {
+                return PaneSync::default();
+            }
+            // Pre-check UTF-16 lengths against the room budget before opening
+            // panes: every UTF-16 code unit takes at least one UTF-8 byte.
+            let mut min_bytes = self
+                .panes
+                .iter()
+                .filter(|pane| deduped.iter().any(|(id, _)| *id == pane.id))
+                .map(|pane| pane.mirror.len())
+                .fold(0usize, usize::saturating_add);
+            let mut over = min_bytes > MAX_ROOM_DOC_BYTES;
+            if !over {
+                for (id, _) in &deduped {
+                    if self.pane(id).is_none()
+                        && let Some(text) = txn.get_text(format!("text:{id}"))
+                    {
+                        min_bytes = min_bytes.saturating_add(text.len(&txn) as usize);
+                        if min_bytes > MAX_ROOM_DOC_BYTES {
+                            over = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            (deduped, over)
         };
-        wanted.sort_by(|a, b| pane_order(&a.0, &b.0));
+        if precheck_oversized {
+            return PaneSync::oversized();
+        }
         let mut changes = Vec::new();
         self.panes.retain(|pane| {
             let kept = wanted.iter().any(|(id, _)| *id == pane.id);
@@ -477,7 +615,8 @@ impl Room {
             }
             kept
         });
-        for (id, target) in wanted.iter() {
+        let mut total_bytes = total_pane_bytes(&self.panes);
+        for (id, target) in &wanted {
             match self.pane_mut(id) {
                 Some(pane) if pane.target != *target => {
                     pane.target.clone_from(target);
@@ -488,7 +627,11 @@ impl Room {
                 }
                 Some(_) => {}
                 None => {
-                    let pane = open_pane(&doc, id, target);
+                    let budget = MAX_ROOM_DOC_BYTES.saturating_sub(total_bytes);
+                    let Some(pane) = open_pane(&doc, id, target, budget) else {
+                        return PaneSync::oversized();
+                    };
+                    total_bytes = total_bytes.saturating_add(pane.mirror.len());
                     changes.push(PaneChange::Added {
                         id: id.clone(),
                         target: target.clone(),
@@ -499,23 +642,41 @@ impl Room {
             }
         }
         self.panes.sort_by(|a, b| pane_order(&a.id, &b.id));
+        let mut presence = None;
         if let Some((id, _, _)) = &self.caret
             && self.pane(id).is_none()
         {
             self.caret = None;
             self.publish_presence();
+            presence = self.presence_frame();
         }
-        changes
+        PaneSync {
+            changes,
+            presence,
+            oversized: false,
+        }
     }
 
     fn trim_awareness(&mut self) {
         let local = self.awareness.client_id();
-        let mut others: Vec<_> = self
-            .awareness
-            .iter()
-            .map(|(client, _)| client)
-            .filter(|&client| client != local)
-            .collect();
+        let mut oversized = Vec::new();
+        let mut others = Vec::new();
+        for (client, state) in self.awareness.iter() {
+            if client == local {
+                continue;
+            }
+            let Some(data) = state.data.as_deref() else {
+                continue;
+            };
+            if data.len() > MAX_AWARENESS_CLIENT_BYTES {
+                oversized.push(client);
+            } else {
+                others.push(client);
+            }
+        }
+        for client in oversized {
+            self.awareness.remove_state(client);
+        }
         if others.len() <= MAX_AWARENESS_CLIENTS {
             return;
         }
@@ -811,10 +972,24 @@ impl Room {
     }
 }
 
-/// Open pane `id` of the document: watch its text for other people's
-/// edits, and keep an undo history of this Studio's own.
-fn open_pane(doc: &Doc, id: &str, target: &str) -> Pane {
-    let text = doc.get_or_insert_text(format!("text:{id}"));
+/// Open pane `id` of the document if its text fits within `budget` bytes:
+/// watch its text for other people's edits, and keep an undo history of
+/// this Studio's own.
+fn open_pane(doc: &Doc, id: &str, target: &str, budget: usize) -> Option<Pane> {
+    let key = format!("text:{id}");
+    {
+        let txn = doc.transact();
+        if let Some(existing) = txn.get_text(key.as_str())
+            && existing.len(&txn) as usize > budget
+        {
+            return None;
+        }
+    }
+    let text = doc.get_or_insert_text(key);
+    let mirror = text.get_string(&doc.transact());
+    if mirror.len() > budget {
+        return None;
+    }
     let (sender, changes) = channel();
     text.observe(LOCAL, move |txn, event: &TextEvent| {
         if txn
@@ -842,15 +1017,21 @@ fn open_pane(doc: &Doc, id: &str, target: &str) -> Pane {
     });
     undo.expand_scope(doc, &text);
     undo.include_origin(LOCAL);
-    let mirror = text.get_string(&doc.transact());
-    Pane {
+    Some(Pane {
         id: id.to_owned(),
         target: target.to_owned(),
         text,
         mirror,
         undo,
         changes,
-    }
+    })
+}
+
+fn total_pane_bytes(panes: &[Pane]) -> usize {
+    panes
+        .iter()
+        .map(|pane| pane.mirror.len())
+        .fold(0usize, usize::saturating_add)
 }
 
 /// A position as the web editor writes it: `type`, `tname`, `item` and
@@ -872,6 +1053,18 @@ fn web_position(sticky: &StickyIndex, pane: &str) -> serde_json::Value {
     position
 }
 
+/// The most panes a relay session holds: a Flok web page shows at most 8.
+pub const MAX_PANES: usize = 8;
+
+/// Sanity cap on raw entries in the shared `targets` map before refusal.
+const MAX_TARGETS_ENTRIES: usize = 64;
+
+/// Maximum byte length of a remote pane identifier.
+const MAX_PANE_ID_BYTES: usize = 32;
+
+/// Maximum byte length of a sanitized relay target name.
+const MAX_TARGET_BYTES: usize = 64;
+
 /// The most people of a room that Studio reads. A room's server can name
 /// any number, and each one costs a read on every change.
 const MAX_PEERS: usize = 64;
@@ -879,14 +1072,41 @@ const MAX_PEERS: usize = 64;
 /// Maximum retained awareness clients per room.
 const MAX_AWARENESS_CLIENTS: usize = 256;
 
+/// Maximum byte length of a single remote peer's awareness payload.
+const MAX_AWARENESS_CLIENT_BYTES: usize = 4 * 1024;
+
 /// Maximum size of a single incoming awareness frame, in bytes.
 const MAX_AWARENESS_BYTES: usize = 256 * 1024;
 
-/// Maximum pane text length accepted from a shared room.
-const MAX_ROOM_DOC_BYTES: usize = crate::editor::DEFAULT_MAX_DOCUMENT_BYTES;
+/// Maximum total text length accepted across all panes of a shared room.
+pub(super) const MAX_ROOM_DOC_BYTES: usize = crate::editor::DEFAULT_MAX_DOCUMENT_BYTES;
 
 /// Maximum incoming sync frame size (leaves headroom for Yjs framing metadata).
 pub(super) const MAX_ROOM_FRAME_BYTES: usize = MAX_ROOM_DOC_BYTES * 2;
+
+/// Whether `id` is safe as a pane identifier, tab name, and file stem.
+fn valid_pane_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_PANE_ID_BYTES
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// A relay target name safe for display and topic routing.
+fn sanitize_target(raw: &str) -> String {
+    let mut clean = shown_name(raw);
+    if clean.len() > MAX_TARGET_BYTES {
+        let mut end = MAX_TARGET_BYTES;
+        while end > 0 && !clean.is_char_boundary(end) {
+            end -= 1;
+        }
+        clean.truncate(end);
+        let trimmed = clean.trim_end().len();
+        clean.truncate(trimmed);
+    }
+    clean
+}
 
 /// The most cells a name from the room takes on screen.
 const NAME_CELLS: usize = 32;
@@ -961,10 +1181,10 @@ fn is_format(character: char) -> bool {
     )
 }
 
-/// The web client numbers panes `"1".."N"`; any other id sorts after them by name.
+/// The web client numbers panes `"1".."N"`, and any other id sorts after them by name.
 fn pane_order(a: &str, b: &str) -> std::cmp::Ordering {
     match (a.parse::<u32>(), b.parse::<u32>()) {
-        (Ok(a), Ok(b)) => a.cmp(&b),
+        (Ok(a_num), Ok(b_num)) => a_num.cmp(&b_num).then_with(|| a.cmp(b)),
         (Ok(_), Err(_)) => std::cmp::Ordering::Less,
         (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
         _ => a.cmp(b),
@@ -1038,7 +1258,7 @@ mod tests {
 
         fn with(name: &str, start: Option<Start>) -> Self {
             Self {
-                room: Room::new(name.into(), start),
+                room: Room::new(name.into(), start, CollabDialect::Rustel),
                 editors: BTreeMap::new(),
             }
         }
@@ -1120,7 +1340,7 @@ mod tests {
         assert_eq!(ben.room.subset(), Some(CollabDialect::Rustel));
 
         let (id, frame) = ana.room.add_pane("hydra", None).expect("added");
-        let changes = ana.room.sync_panes();
+        let changes = ana.room.sync_panes().changes;
         ana.panes(changes);
         exchange(&mut ana, &mut ben, vec![frame], Vec::new());
         assert_eq!(id, "2");
@@ -1136,7 +1356,7 @@ mod tests {
         let mut ben = Side::guest("ben");
         meet(&mut ana, &mut ben);
         let (_, frame) = ana.room.add_pane("strudel", None).expect("added");
-        let changes = ana.room.sync_panes();
+        let changes = ana.room.sync_panes().changes;
         ana.panes(changes);
         let mut frames = vec![frame];
         frames.extend(ana.type_text("2", "s(\"hh*4\")"));
@@ -1145,7 +1365,7 @@ mod tests {
 
         assert!(ana.room.remove_pane("1").is_err(), "pane 1 is not the last");
         let frame = ana.room.remove_pane("2").expect("removed");
-        let changes = ana.room.sync_panes();
+        let changes = ana.room.sync_panes().changes;
         ana.panes(changes);
         exchange(&mut ana, &mut ben, vec![frame], Vec::new());
         assert_eq!(panes(&ben), [("1", "strudel")]);
@@ -1288,7 +1508,7 @@ mod tests {
         let mut ben = Side::guest("ben");
         meet(&mut ana, &mut ben);
         let (_, frame) = ana.room.add_pane("strudel", None).expect("added");
-        let changes = ana.room.sync_panes();
+        let changes = ana.room.sync_panes().changes;
         ana.panes(changes);
         let mut frames = vec![frame];
         frames.extend(ana.type_text("1", "s(\"bd\")"));
@@ -1319,5 +1539,267 @@ mod tests {
         assert_eq!(message.mode, "web");
         assert_eq!((message.from, message.to), (Some(0), Some(7)));
         assert!(ana.room.evaluation("9", "s(\"bd\")").is_none());
+    }
+
+    fn utf16_doc() -> Doc {
+        Doc::with_options(Options {
+            offset_kind: OffsetKind::Utf16,
+            ..Options::default()
+        })
+    }
+
+    fn sync_step2_frame(doc: &Doc) -> Vec<u8> {
+        let update = doc
+            .transact()
+            .encode_state_as_update_v1(&yrs::StateVector::default());
+        Message::Sync(SyncMessage::SyncStep2(update)).encode_v1()
+    }
+
+    #[test]
+    fn invalid_and_case_colliding_pane_ids_are_filtered_and_targets_sanitized() {
+        let remote = utf16_doc();
+        let targets = remote.get_or_insert_map(TARGETS);
+        let long_id = "p".repeat(MAX_PANE_ID_BYTES + 1);
+        {
+            let mut txn = remote.transact_mut();
+            targets.insert(&mut txn, "../escape", "strudel");
+            targets.insert(&mut txn, "foo/bar", "strudel");
+            targets.insert(&mut txn, "foo\\bar", "strudel");
+            targets.insert(&mut txn, "\x1b[31m", "strudel");
+            targets.insert(&mut txn, "pane 1", "strudel");
+            targets.insert(&mut txn, "", "strudel");
+            targets.insert(&mut txn, long_id.as_str(), "strudel");
+            targets.insert(&mut txn, "a", "hydra");
+            targets.insert(&mut txn, "A", "strudel");
+            targets.insert(&mut txn, "1", "\x1b\u{202e}hydra\u{200b}\n");
+        }
+
+        let mut guest = Room::new("guest".into(), None, CollabDialect::Rustel);
+        let received = guest.receive(&sync_step2_frame(&remote));
+        assert!(!received.oversized);
+        assert_eq!(
+            guest.panes().collect::<Vec<_>>(),
+            vec![("1", "hydra"), ("A", "strudel")]
+        );
+        let combining = "a\u{0301}".repeat(32);
+        let clean = sanitize_target(&combining);
+        assert!(clean.len() <= MAX_TARGET_BYTES);
+    }
+
+    #[test]
+    fn excessive_targets_refuse_without_opening_panes_or_sending_replies() {
+        let remote = utf16_doc();
+        let targets = remote.get_or_insert_map(TARGETS);
+        let text = remote.get_or_insert_text("text:1");
+        {
+            let mut txn = remote.transact_mut();
+            text.insert(&mut txn, 0, "s(\"bd\")");
+            for index in 1..=(MAX_TARGETS_ENTRIES + 1) {
+                targets.insert(&mut txn, index.to_string(), "strudel");
+            }
+        }
+
+        let mut guest = Room::new("guest".into(), None, CollabDialect::Rustel);
+        let received = guest.receive(&sync_step2_frame(&remote));
+        assert!(received.oversized);
+        assert!(received.replies.is_empty());
+        assert!(!received.joined);
+        assert!(received.panes.is_empty());
+        assert!(received.edits.is_empty());
+        assert_eq!(guest.panes().count(), 0);
+        assert!(!guest.is_joined());
+
+        // Within the sanity limit, valid panes are capped at MAX_PANES in order.
+        let capped_doc = utf16_doc();
+        let capped_targets = capped_doc.get_or_insert_map(TARGETS);
+        {
+            let mut txn = capped_doc.transact_mut();
+            for index in 1..=(MAX_PANES + 4) {
+                capped_targets.insert(&mut txn, index.to_string(), "strudel");
+            }
+        }
+        let mut bounded = Room::new("bounded".into(), None, CollabDialect::Rustel);
+        let received = bounded.receive(&sync_step2_frame(&capped_doc));
+        assert!(!received.oversized);
+        assert_eq!(bounded.panes().count(), MAX_PANES);
+        let ids: Vec<&str> = bounded.panes().map(|(id, _)| id).collect();
+        assert_eq!(ids, ["1", "2", "3", "4", "5", "6", "7", "8"]);
+    }
+
+    #[test]
+    fn strudel_ceiling_and_first_pane_subset_cannot_be_widened() {
+        // Peer writes subsets["1"] = "rustel", but local ceiling is Strudel.
+        let remote = utf16_doc();
+        let targets = remote.get_or_insert_map(TARGETS);
+        let subsets = remote.get_or_insert_map(SUBSETS);
+        {
+            let mut txn = remote.transact_mut();
+            targets.insert(&mut txn, "1", "strudel");
+            subsets.insert(&mut txn, "1", "rustel");
+        }
+        let mut capped = Room::new("guest".into(), None, CollabDialect::Strudel);
+        let received = capped.receive(&sync_step2_frame(&remote));
+        assert!(received.joined);
+        assert_eq!(capped.subset(), Some(CollabDialect::Strudel));
+
+        // Adding pane 2 with "rustel" does not widen a Strudel-capped room.
+        let update = {
+            let mut txn = remote.transact_mut();
+            targets.insert(&mut txn, "2", "strudel");
+            subsets.insert(&mut txn, "2", "rustel");
+            txn.encode_update_v1()
+        };
+        let received = capped.receive(&Message::Sync(SyncMessage::Update(update)).encode_v1());
+        assert_eq!(received.subset, None);
+        assert_eq!(capped.subset(), Some(CollabDialect::Strudel));
+
+        // Locally adding a pane preserves Strudel even if Rustel is requested.
+        let (added_id, _) = capped
+            .add_pane("strudel", Some(CollabDialect::Rustel))
+            .expect("added");
+        let _ = capped.sync_panes();
+        let txn = capped.awareness.doc().transact();
+        let map = txn.get_map(SUBSETS).expect("subsets");
+        assert_eq!(
+            map.get(&txn, added_id.as_str())
+                .map(|value| value.to_string(&txn)),
+            Some("strudel".to_owned())
+        );
+
+        // Browser-Strudel room (pane 1 has no subset) plus peer pane 2 with "rustel".
+        let browser = utf16_doc();
+        let b_targets = browser.get_or_insert_map(TARGETS);
+        let b_subsets = browser.get_or_insert_map(SUBSETS);
+        {
+            let mut txn = browser.transact_mut();
+            b_targets.insert(&mut txn, "1", "strudel");
+            b_targets.insert(&mut txn, "2", "strudel");
+            b_subsets.insert(&mut txn, "2", "rustel");
+        }
+        let mut guest = Room::new("guest".into(), None, CollabDialect::Rustel);
+        let received = guest.receive(&sync_step2_frame(&browser));
+        assert!(received.joined);
+        assert_eq!(
+            guest.subset(),
+            Some(CollabDialect::Strudel),
+            "pane 2 subset must not override pane 1"
+        );
+
+        // A later write setting subsets["1"] = "rustel" cannot widen a latched Strudel room.
+        let widen = {
+            let mut txn = browser.transact_mut();
+            b_subsets.insert(&mut txn, "1", "rustel");
+            txn.encode_update_v1()
+        };
+        let received = guest.receive(&Message::Sync(SyncMessage::Update(widen)).encode_v1());
+        assert_eq!(received.subset, None);
+        assert_eq!(guest.subset(), Some(CollabDialect::Strudel));
+    }
+
+    #[test]
+    fn total_bytes_across_multiple_panes_refuses_without_opening_overflow_pane() {
+        let remote = utf16_doc();
+        let targets = remote.get_or_insert_map(TARGETS);
+        let text1 = remote.get_or_insert_text("text:1");
+        let half_plus = "a".repeat(MAX_ROOM_DOC_BYTES / 2 + 1024);
+        {
+            let mut txn = remote.transact_mut();
+            targets.insert(&mut txn, "1", "strudel");
+            text1.insert(&mut txn, 0, "bd");
+        }
+
+        let mut guest = Room::new("guest".into(), None, CollabDialect::Rustel);
+        let joined = guest.receive(&sync_step2_frame(&remote));
+        assert!(joined.joined);
+        // Grow pane 1 locally so the incoming frame for pane 2 is below MAX_ROOM_DOC_BYTES
+        // on its own while the combined total across panes exceeds MAX_ROOM_DOC_BYTES.
+        let _ = guest.local_text("1", &half_plus);
+
+        let text2 = remote.get_or_insert_text("text:2");
+        let add_pane2 = {
+            let mut txn = remote.transact_mut();
+            targets.insert(&mut txn, "2", "strudel");
+            text2.insert(&mut txn, 0, &half_plus);
+            txn.encode_update_v1()
+        };
+        let frame = Message::Sync(SyncMessage::Update(add_pane2)).encode_v1();
+        let received = guest.receive(&frame);
+        assert!(received.oversized);
+        assert!(received.replies.is_empty());
+        assert!(received.panes.is_empty());
+        assert!(received.edits.is_empty());
+        assert!(!received.joined);
+        assert!(guest.text("2").is_none(), "overflow pane must not open");
+    }
+
+    #[test]
+    fn removing_the_caret_pane_emits_a_presence_reply_clearing_the_caret() {
+        let mut ana = Side::host("ana");
+        let mut ben = Side::guest("ben");
+        meet(&mut ana, &mut ben);
+        let (_, add_frame) = ana.room.add_pane("strudel", None).expect("added");
+        let changes = ana.room.sync_panes().changes;
+        ana.panes(changes);
+        let mut frames = vec![add_frame];
+        frames.extend(ana.type_text("2", "s(\"hh\")"));
+        exchange(&mut ana, &mut ben, frames, Vec::new());
+
+        let caret_frame = ben.room.local_caret("2", 1, 1).expect("caret");
+        exchange(&mut ana, &mut ben, Vec::new(), vec![caret_frame]);
+        assert_eq!(ana.room.peers()[0].pane.as_deref(), Some("2"));
+
+        let remove_frame = ana.room.remove_pane("2").expect("removed");
+        let changes = ana.room.sync_panes().changes;
+        ana.panes(changes);
+        let received = ben.room.receive(&remove_frame);
+        assert!(
+            !received.replies.is_empty(),
+            "removing the caret pane must emit a presence reply"
+        );
+        for reply in received.replies {
+            let _ = ana.room.receive(&reply);
+        }
+        assert_eq!(ana.room.peers()[0].pane, None);
+        assert_eq!(ana.room.peers()[0].caret, None);
+    }
+
+    #[test]
+    fn trim_awareness_drops_oversized_remote_clients_and_keeps_local() {
+        let mut room = Room::new("local".into(), None, CollabDialect::Rustel);
+        let local_id = room.awareness.client_id();
+
+        let mut big_peer = Awareness::new(Doc::new());
+        let big_id = big_peer.client_id();
+        let big_payload = format!(
+            r#"{{"user":{{"name":"{}"}}}}"#,
+            "x".repeat(MAX_AWARENESS_CLIENT_BYTES + 128)
+        );
+        big_peer.set_local_state_raw(big_payload);
+        let big_frame = Message::Awareness(big_peer.update().expect("big awareness")).encode_v1();
+        let _ = room.receive(&big_frame);
+
+        let mut ok_peer = Awareness::new(Doc::new());
+        let ok_id = ok_peer.client_id();
+        ok_peer.set_local_state_raw(r##"{"user":{"name":"ok","color":"#30bced"}}"##);
+        let ok_frame = Message::Awareness(ok_peer.update().expect("ok awareness")).encode_v1();
+        let _ = room.receive(&ok_frame);
+
+        assert!(room.awareness.local_state_raw().is_some());
+        assert_eq!(room.awareness.client_id(), local_id);
+        let big_data = room
+            .awareness
+            .iter()
+            .find(|(client, _)| *client == big_id)
+            .and_then(|(_, state)| state.data);
+        assert!(
+            big_data.is_none(),
+            "oversized remote client must be dropped"
+        );
+        let ok_data = room
+            .awareness
+            .iter()
+            .find(|(client, _)| *client == ok_id)
+            .and_then(|(_, state)| state.data);
+        assert!(ok_data.is_some(), "normal remote client must remain");
     }
 }

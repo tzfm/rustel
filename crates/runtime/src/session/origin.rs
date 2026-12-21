@@ -164,32 +164,33 @@ impl super::Session {
         let origin = self.next_origin;
         let was_shared = self.parked_own_js.is_some();
         let saved_settings = (self.core_settings_owned, self.core_settings_initialized);
-        let shared_sliders = if was_shared && !origin.reaches_host() {
-            self.js.slider_values().ok()
-        } else {
-            None
-        };
-        let previous_js = match (was_shared, origin.reaches_host()) {
-            (false, true) => None,
+        let reuse_shared_parts = was_shared
+            && !origin.reaches_host()
+            && self.next_part.is_some()
+            && self.js.plays_parts();
+        let (previous_js, shared_sliders) = match (was_shared, origin.reaches_host()) {
+            (false, true) => (None, None),
             (false, false) => {
                 let shared = self.build_shared_js_runtime();
                 self.core_settings_owned = true;
                 self.core_settings_initialized = true;
                 let own = std::mem::replace(&mut self.js, shared);
                 self.parked_own_js = Some(own);
-                None
+                (None, None)
             }
+            (true, false) if reuse_shared_parts => (None, None),
             (true, false) => {
+                let sliders = self.js.slider_values().ok();
                 let shared = self.build_shared_js_runtime();
                 self.core_settings_owned = true;
                 self.core_settings_initialized = true;
-                Some(std::mem::replace(&mut self.js, shared))
+                (Some(std::mem::replace(&mut self.js, shared)), sliders)
             }
             (true, true) => {
                 let own = self.parked_own_js.take().expect("parked own runtime");
                 self.core_settings_owned = self.own_core_settings_owned;
                 self.core_settings_initialized = self.own_core_settings_initialized;
-                Some(std::mem::replace(&mut self.js, own))
+                (Some(std::mem::replace(&mut self.js, own)), None)
             }
         };
         let (result, committed) = f(self);
@@ -197,8 +198,12 @@ impl super::Session {
             if !was_shared && !origin.reaches_host() {
                 self.own_core_settings_owned = saved_settings.0;
                 self.own_core_settings_initialized = saved_settings.1;
+                if let Some(parked) = &self.parked_own_js {
+                    parked.clear_parts();
+                }
             }
-            if !origin.reaches_host()
+            if previous_js.is_some()
+                && !origin.reaches_host()
                 && let Some(sliders) = shared_sliders
             {
                 for (id, value) in sliders {

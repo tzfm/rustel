@@ -60,7 +60,29 @@ impl StudioEngine {
         // The document stays for the next install.
         self.next_install.preview = false;
         self.next_install.origin = rustel_runtime::ScoreOrigin::Own;
+        self.next_install.part = None;
         result
+    }
+
+    /// Take one part out of a live multi-part stack and schedule the cutover.
+    /// Returns `false` when no such part is playing.
+    pub fn remove_part(&mut self, part: rustel_runtime::PartId) -> Result<bool, RuntimeError> {
+        let Some(now) = self.live.as_ref().map(|live| live.device.clock_seconds()) else {
+            return self.session.remove_part_at(part, 0.0);
+        };
+        self.shield_evaluation()?;
+        let generation_before = self.session.generation();
+        let removed = self.session.remove_part_at(part, now)?;
+        self.sync_recovered_session();
+        if !removed {
+            return Ok(false);
+        }
+        let generation_after = self.session.generation();
+        if let Some(live) = self.live.as_mut() {
+            live.producer
+                .arm_replacement(generation_before, generation_after);
+        }
+        Ok(true)
     }
 
     /// Raise the session horizon when an evaluation of the playing score ran
@@ -324,9 +346,11 @@ impl StudioEngine {
         from_cycle: f64,
         mark: InstallMark,
     ) -> Option<bool> {
-        // Text from a shared session plays no plugin, so it has nothing to
-        // prepare, and it runs nowhere before its own install.
-        if mark.origin != rustel_runtime::ScoreOrigin::Own || !self.plays_plugins(source, language)
+        // Text from a shared session or a stack part plays no plugin, so it has
+        // nothing to prepare, and it runs nowhere before its own install.
+        if mark.origin != rustel_runtime::ScoreOrigin::Own
+            || mark.part.is_some()
+            || !self.plays_plugins(source, language)
         {
             return Some(false);
         }
@@ -579,6 +603,8 @@ impl StudioEngine {
             .set_continuity_margin(device.continuity_margin_seconds());
 
         let transport = self.session.transport();
+        // Starting from a stopped transport begins a fresh score or stack.
+        self.session.clear_parts();
         self.apply_install_mark(&mark);
         let evaluation = match mark.part {
             Some(part) => self.session.reload_part_at_cancellable(

@@ -12,12 +12,9 @@ use super::{
     ByteEdit, CollabDialect, CollabEvent, CollabProtocol, CollabStatus, NewSession, Peer, Session,
 };
 use client::CollabSession;
-use room::Start;
+use room::{MAX_PANES, Start};
 use rustel_transpiler::Language;
 use target::{parse_target, plays_only, target_of};
-
-/// The most panes a relay session holds: a Flok web page shows at most 8.
-const MAX_PANES: usize = 8;
 
 pub struct Relay;
 
@@ -48,22 +45,23 @@ impl CollabProtocol for Relay {
         target_of(language).map(|_| ()).ok_or_else(plays_only)
     }
 
-    fn join(
+    fn join_with_dialect(
         &self,
         server: &str,
         room: &str,
         start: Option<NewSession>,
+        max_dialect: CollabDialect,
         name: String,
     ) -> Result<Box<dyn Session>, String> {
         let start = match start {
             Some(start) => Some(Start {
                 target: target_of(start.language).ok_or_else(plays_only)?,
-                subset: start.subset,
+                subset: start.subset.clamp(max_dialect),
             }),
             None => None,
         };
         let target = parse_target(server, room).map_err(|error| error.to_string())?;
-        let session = CollabSession::connect(target, start, name)
+        let session = CollabSession::connect(target, start, max_dialect, name)
             .map_err(|error| format!("could not reach the server: {error}"))?;
         Ok(Box::new(session))
     }

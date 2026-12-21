@@ -1128,7 +1128,36 @@ impl App {
                 } else {
                     super::super::terminal::CaretShape::SteadyBlock
                 };
-                let decorations = if Some(pane.scene) == audible && settings::highlights() {
+                let multi_part = !self.playing_parts.is_empty();
+                let part_visual = multi_part
+                    .then(|| self.playing_parts.get(&pane.scene))
+                    .flatten();
+                let decorations = if multi_part {
+                    if let Some(part) = part_visual
+                        && settings::highlights()
+                    {
+                        Decorations {
+                            active: &part.marks,
+                            mini: &part.mini_spans,
+                            sliders: &chip_sets[index],
+                            errors: &inputs.lint_ranges[index],
+                            brackets: &inputs.bracket_ranges[index],
+                            caret_shape,
+                            overridden: &inputs.overridden_ranges[index],
+                            peers: &inputs.peer_marks[index],
+                        }
+                    } else {
+                        Decorations {
+                            sliders: &chip_sets[index],
+                            errors: &inputs.lint_ranges[index],
+                            brackets: &inputs.bracket_ranges[index],
+                            caret_shape,
+                            overridden: &inputs.overridden_ranges[index],
+                            peers: &inputs.peer_marks[index],
+                            ..Decorations::default()
+                        }
+                    }
+                } else if Some(pane.scene) == audible && settings::highlights() {
                     Decorations {
                         active: &self.marks,
                         mini: &self.mini_spans,
@@ -1150,6 +1179,11 @@ impl App {
                         ..Decorations::default()
                     }
                 };
+                let playing = if multi_part {
+                    self.is_playing() && part_visual.is_some()
+                } else {
+                    inputs.playing_scene == Some(pane.scene)
+                };
                 Some(PaneView {
                     index,
                     prebake: scene.prebake(),
@@ -1160,7 +1194,7 @@ impl App {
                     decorations,
                     name: scene.name(),
                     dirty: scene.dirty,
-                    playing: inputs.playing_scene == Some(pane.scene),
+                    playing,
                     focused: index == self.panes.focused(),
                     flash: flash_pulse.filter(|_| {
                         self.evaluation_flash
@@ -1996,6 +2030,10 @@ impl App {
     pub(super) fn refresh_decorations(&mut self) {
         self.marks.clear();
         self.mini_spans.clear();
+        for part in self.playing_parts.values_mut() {
+            part.marks.clear();
+            part.mini_spans.clear();
+        }
         #[cfg(feature = "hydra")]
         self.snippet_marks.clear();
         self.follow_slider_spans();
@@ -2004,17 +2042,6 @@ impl App {
         // events that are still active in the source. `stop_requested`
         // closes the snapshot's one-frame lag as soon as the key is pressed.
         let sounding_marks_visible = self.sounding_marks_visible();
-        let Some(revision) = self.visual_revision else {
-            return;
-        };
-        // Borrow the scene directly so the mark lists stay writable.
-        let Some(editor) = self
-            .audible_scene
-            .and_then(|id| self.scenes.get(id))
-            .map(|scene| &scene.editor)
-        else {
-            return;
-        };
         let fade = settings::highlight_fade().unwrap_or_else(|| self.theme.event_fade());
         #[cfg(feature = "hydra")]
         let preview = self.snippet_preview.clone();
@@ -2025,8 +2052,19 @@ impl App {
         let preview_installed = preview.as_ref().is_some_and(|preview| {
             self.installed_revision.as_deref() == Some(preview.revision.as_str())
         });
+        let mut any_fading = false;
         if sounding_marks_visible {
-            for mark in self.visual.fading_marks(self.theme.event, f64::from(fade)) {
+            let audible_editor = self.visual_revision.and_then(|revision| {
+                let editor = self
+                    .audible_scene
+                    .and_then(|id| self.scenes.get(id))
+                    .map(|scene| &scene.editor)?;
+                Some((revision, editor))
+            });
+            for (score_part, mark) in self
+                .visual
+                .fading_part_marks(self.theme.event, f64::from(fade))
+            {
                 // A snippet playing under the score sits past the end of it:
                 // its marks belong to the shelf, and following them into the
                 // score would light up whatever text happens to be there.
@@ -2037,7 +2075,24 @@ impl App {
                     }
                     continue;
                 }
-                if let Some(range) = editor.map_range_since(revision, mark.from..mark.to) {
+                if let Some(part_id) = score_part {
+                    let scene_id = SceneId(part_id);
+                    if let Some(part) = self.playing_parts.get_mut(&scene_id)
+                        && let Some(editor) = self.scenes.get(scene_id).map(|scene| &scene.editor)
+                        && let Some(range) =
+                            editor.map_range_since(part.revision, mark.from..mark.to)
+                    {
+                        any_fading |= mark.strength < 1.0;
+                        part.marks.push(SourceMark {
+                            from: range.start,
+                            to: range.end,
+                            ..mark
+                        });
+                    }
+                } else if let Some((revision, editor)) = audible_editor
+                    && let Some(range) = editor.map_range_since(revision, mark.from..mark.to)
+                {
+                    any_fading |= mark.strength < 1.0;
                     self.marks.push(SourceMark {
                         from: range.start,
                         to: range.end,
@@ -2056,10 +2111,27 @@ impl App {
             self.dirty_frame = true;
         }
         // A mark letting go keeps the screen drawing until it has.
-        if self.marks.iter().any(|mark| mark.strength < 1.0) {
+        if any_fading {
             self.dirty_frame = true;
         }
-        if let Some(layout) = self.visual.layout() {
+        for (&scene_id, part) in &mut self.playing_parts {
+            let Some(editor) = self.scenes.get(scene_id).map(|scene| &scene.editor) else {
+                continue;
+            };
+            for &(from, to) in &part.raw_mini_locations {
+                if let Some(range) = editor.map_range_since(part.revision, from..to) {
+                    part.mini_spans.push((range.start, range.end));
+                }
+            }
+        }
+        if self.playing_parts.is_empty()
+            && let Some(revision) = self.visual_revision
+            && let Some(editor) = self
+                .audible_scene
+                .and_then(|id| self.scenes.get(id))
+                .map(|scene| &scene.editor)
+            && let Some(layout) = self.visual.layout()
+        {
             for &(from, to) in &layout.mini_locations {
                 if let Some(range) = editor.map_range_since(revision, from..to) {
                     self.mini_spans.push((range.start, range.end));
@@ -2068,18 +2140,24 @@ impl App {
         }
     }
 
-    /// The screen cells under the sounding events' marks, in the pane that
-    /// shows the audible scene.
+    /// The screen cells under the sounding events' marks, in every pane that
+    /// carries active marks.
     fn marked_cells(&self, maps: &[Option<ScreenMap>]) -> std::collections::HashSet<(u16, u16)> {
         let mut cells = std::collections::HashSet::new();
-        if self.marks.is_empty() {
+        let multi_part = !self.playing_parts.is_empty();
+        if !multi_part && self.marks.is_empty() {
             return cells;
         }
         for (pane, map) in self.panes.iter().zip(maps) {
-            let Some(map) = map
-                .as_ref()
-                .filter(|_| Some(pane.scene) == self.audible_scene)
-            else {
+            let marks = if multi_part {
+                self.playing_parts
+                    .get(&pane.scene)
+                    .map(|part| part.marks.as_slice())
+                    .filter(|marks| !marks.is_empty())
+            } else {
+                (Some(pane.scene) == self.audible_scene).then_some(self.marks.as_slice())
+            };
+            let (Some(map), Some(marks)) = (map.as_ref(), marks) else {
                 continue;
             };
             for row in map.rows() {
@@ -2087,8 +2165,7 @@ impl App {
                     continue;
                 };
                 for cell in &row.cells {
-                    if self
-                        .marks
+                    if marks
                         .iter()
                         .any(|mark| cell.bytes.start.0 < mark.to && mark.from < cell.bytes.end.0)
                     {

@@ -171,3 +171,141 @@ fn a_part_keeps_the_tempo_unless_it_sets_one() {
     assert!(session.remove_part_at(B, 0.0).expect("remove B"));
     assert_eq!(session.cps(), 0.75);
 }
+
+#[test]
+fn a_part_whose_query_callback_fails_silent_keeps_its_last_good_pattern() {
+    let mut session = Session::new().expect("session");
+    part(&mut session, A, "s('bd')");
+    part(&mut session, B, "s('hh')");
+
+    let never = AtomicBool::new(false);
+    // A query callback failure that leaves Part B silent must fail the probe
+    // even while Part A still emits haps in the stacked cycle.
+    session
+        .reload_part_at_cancellable(
+            B,
+            "s('cp').filterHaps(() => { throw new Error('broken filter') }).filterHaps(() => false)",
+            Language::Strudel,
+            0.0,
+            &never,
+        )
+        .expect_err("a broken query callback leaving Part B silent");
+    assert_eq!(sounds(&session), ["bd", "hh"]);
+
+    // A pure scale lookup failure that drops Part B's haps is also refused.
+    session
+        .reload_part_at_cancellable(
+            B,
+            r#"n("0 2").scale("C4:notascale").s("sine")"#,
+            Language::Strudel,
+            0.0,
+            &never,
+        )
+        .expect_err("an invalid scale leaving Part B silent");
+    assert_eq!(sounds(&session), ["bd", "hh"]);
+}
+
+#[test]
+fn per_part_sliders_remain_live_across_other_part_evaluations() {
+    let mut session = Session::new().expect("session");
+    part(&mut session, A, "s('bd').gain(sliderWithID('mix', 0.25))");
+    part(&mut session, B, "s('hh').gain(sliderWithID('mix', 0.75))");
+
+    let binding_a = session
+        .slider_binding("part:1:mix")
+        .expect("Part A slider binding");
+    let binding_b = session
+        .slider_binding("part:2:mix")
+        .expect("Part B slider binding");
+    assert_ne!(binding_a, binding_b, "each part keeps its own binding");
+
+    assert_eq!(
+        session
+            .slider_value("part:1:mix")
+            .expect("read Part A slider"),
+        Some(0.25)
+    );
+    assert_eq!(
+        session
+            .slider_value("part:2:mix")
+            .expect("read Part B slider"),
+        Some(0.75)
+    );
+
+    let gains = |session: &Session| -> Vec<(Option<u64>, f64)> {
+        let mut out: Vec<(Option<u64>, f64)> = haps(session)
+            .iter()
+            .filter_map(|hap| {
+                Some((
+                    hap.score_part_context(),
+                    hap.value.as_object()?.get("gain")?.as_f64()?,
+                ))
+            })
+            .collect();
+        out.sort_by_key(|(part, _)| *part);
+        out
+    };
+
+    assert!(
+        session
+            .set_slider_value("part:1:mix", 0.4)
+            .expect("update Part A slider")
+    );
+    assert_eq!(gains(&session), [(Some(A.0), 0.4), (Some(B.0), 0.75)]);
+
+    // Replacing Part B with another slider ID keeps Part A's slider reachable
+    // under both its prefixed ID and plain ID fallback.
+    part(&mut session, B, "s('hh').gain(sliderWithID('other', 0.6))");
+    assert_eq!(session.slider_binding("part:1:mix"), Some(binding_a));
+    assert!(
+        session
+            .set_slider_value("mix", 0.3)
+            .expect("unprefixed update of Part A slider while Part B has another ID")
+    );
+    assert_eq!(gains(&session), [(Some(A.0), 0.3), (Some(B.0), 0.6)]);
+
+    // Replacing Part B with a plain native pattern still keeps Part A live.
+    part(&mut session, B, "s('hh').gain(0.5)");
+    assert_eq!(session.slider_binding("part:1:mix"), Some(binding_a));
+    assert!(
+        session
+            .set_slider_value("part:1:mix", 0.9)
+            .expect("update Part A slider after native Part B change")
+    );
+    assert_eq!(gains(&session), [(Some(A.0), 0.9), (Some(B.0), 0.5)]);
+}
+
+#[test]
+fn clear_parts_ends_the_stack_cleanly_across_origins() {
+    let mut session = Session::new().expect("session");
+    part(&mut session, A, "s('bd')");
+    part(&mut session, B, "s('hh')");
+    assert_eq!(sounds(&session), ["bd", "hh"]);
+
+    session.clear_parts();
+    assert_eq!(sounds(&session), ["bd", "hh"]);
+
+    // Starting a Shared part after clear_parts passes origin checks and does
+    // not resurrect old Own parts.
+    session.set_next_origin(ScoreOrigin::Shared);
+    part(&mut session, C, "s('rim')");
+    assert_eq!(sounds(&session), ["rim"]);
+
+    // Clearing while on Shared clears both active and parked runtimes, so
+    // returning to Own starts a fresh stack cleanly.
+    session.clear_parts();
+    session.set_next_origin(ScoreOrigin::Own);
+    part(&mut session, A, "s('cp')");
+    assert_eq!(sounds(&session), ["cp"]);
+
+    // A whole shared score also clears parked Own parts so returning to Own
+    // starts fresh.
+    part(&mut session, B, "s('sd')");
+    assert_eq!(sounds(&session), ["cp", "sd"]);
+    session.set_next_origin(ScoreOrigin::Shared);
+    session.evaluate("s('oh')").expect("whole shared score");
+    assert_eq!(sounds(&session), ["oh"]);
+    session.set_next_origin(ScoreOrigin::Own);
+    part(&mut session, C, "s('cb')");
+    assert_eq!(sounds(&session), ["cb"]);
+}

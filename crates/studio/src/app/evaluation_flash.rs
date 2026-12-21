@@ -151,7 +151,7 @@ impl EvalAnimation {
 /// An explicit evaluation waiting for its outcome: the pane that submitted
 /// it and the request ids it covers, a whole setup chain included.
 pub(super) struct EvaluationFeedback {
-    scene: SceneId,
+    pub(super) scene: SceneId,
     pane: usize,
     first_request: u64,
     pub(super) last_request: u64,

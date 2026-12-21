@@ -112,8 +112,14 @@ impl Panes {
     }
 
     /// The update just sent came from the pane with the caret.
+    #[cfg(test)]
     pub(super) fn mark_playing(&mut self) {
         self.playing = Some(self.focused);
+    }
+
+    /// The update just sent came from the pane showing `scene`, if any.
+    pub(super) fn mark_playing_scene(&mut self, scene: SceneId) {
+        self.playing = self.position(scene);
     }
 
     /// The pane showing `scene`.
@@ -308,11 +314,11 @@ impl App {
     }
 
     /// A press on a pane that does not hold the caret gives it the caret,
-    /// and - off its sliders and its timeline - goes on to its editor.
-    /// Returns true when the press went to the editor. Returns false when
-    /// it was not on such a pane, or was on one of its sliders or its
-    /// timeline: the pane has the caret then, and the press is left to the
-    /// checks that follow.
+    /// and - off its sliders, its timeline, its vertical scrollbar and its
+    /// minimap - goes on to its editor. Returns true when the press went to
+    /// the editor. Returns false when it was not on such a pane, or was on
+    /// one of those controls: the pane has the caret then, and the press is
+    /// left to the checks that follow.
     pub(super) fn click_unfocused_pane(
         &mut self,
         mouse: MouseEvent,
@@ -329,7 +335,11 @@ impl App {
             let map = self.panes[index].last_map.take();
             self.focus_pane(index);
             self.panes[index].last_map = map;
-            if self.slider_at(x, y).is_none() && !within(self.regions.panes[index].timeline, x, y) {
+            if self.slider_at(x, y).is_none()
+                && !within(self.regions.panes[index].timeline, x, y)
+                && !self.vertical_scrollbar_at(index, x, y)
+                && !within(self.regions.panes[index].minimap, x, y)
+            {
                 self.forward_mouse_to_editor(mouse)?;
                 return Ok(true);
             }
@@ -420,9 +430,14 @@ impl App {
         }
         let (scene, made) = match next {
             Some(index) => (self.scenes.scenes()[index].id, false),
-            // Every scene on screen and a wish for another pane: make the
-            // scene right here, the way Ctrl+N then Ctrl+E would.
+            // Every scene on screen and a wish for another pane: in a
+            // shared session ask the session for one, else make the scene
+            // right here the way Ctrl+N then Ctrl+E would.
             None => {
+                if self.in_collab_view() {
+                    self.new_pane();
+                    return;
+                }
                 let language = self.scenes.current().language();
                 match self.scenes.create("", language) {
                     Ok(id) => {
@@ -700,20 +715,21 @@ impl App {
         {
             self.focus_pane(pane);
         }
-        self.armed_slider = None;
+        self.disarm_slider();
         self.pointer = Some(Pointer::PaneBorder(border));
         self.dirty_frame = true;
         true
     }
 
     /// The held border follows the pointer. A pointer still on the border's
-    /// own cell leaves the shares as they are, so a click without a drag
+    /// current cell leaves the shares as they are, so a click without a drag
     /// changes nothing.
     pub(super) fn drag_pane_border(&mut self, border: PaneBorder, x: u16, y: u16) {
+        let laid = self.unzoomed_panes();
         let moved = match border {
             PaneBorder::Column { left, right, span } => {
                 let cells = x.saturating_sub(span.x);
-                cells != self.regions.panes[left].area.width
+                cells != laid.areas[left].width
                     && self
                         .panes
                         .shares
@@ -721,7 +737,7 @@ impl App {
             }
             PaneBorder::Row { span } => {
                 let cells = y.saturating_sub(span.y);
-                cells != self.regions.panes[0].area.height
+                cells != laid.areas[0].height
                     && self.panes.shares.move_row_border(span.height, cells)
             }
         };
@@ -1939,6 +1955,163 @@ mod tests {
             paint(&mut app);
             assert_eq!(app.panes.focused(), 2, "the title focused its pane");
             assert_eq!(app.regions.panes[0].area.height, left.height - 4);
+        }
+
+        /// Dragging a border away and back to its starting cell inside one
+        /// event batch restores the border, while a stationary click on an
+        /// odd frame leaves even shares untouched.
+        #[test]
+        fn dragging_a_pane_border_back_to_start_before_repaint_restores_shares() {
+            use crate::app::tests::support::mouse;
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.new_scene(false);
+            app.new_scene(false);
+            app.select_scene(0);
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(161, 41))
+                .expect("test terminal");
+            let mut paint = |app: &mut App| {
+                terminal
+                    .draw(|frame| app.paint_into(frame, Instant::now()).expect("frame paints"))
+                    .expect("draw");
+            };
+            paint(&mut app);
+            app.open_pane();
+            paint(&mut app);
+            app.open_pane();
+            paint(&mut app);
+
+            let left = app.regions.panes[0].area;
+            let edge = app.regions.panes[1].area;
+            let (x, y) = (edge.x, edge.y + 5);
+
+            app.dirty_frame = false;
+            app.manifest_pending = false;
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+            app.dirty_frame = false;
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+            assert_eq!(app.panes.grid().shares, view::PaneShares::EVEN);
+            assert!(!app.dirty_frame);
+            assert!(!app.manifest_pending);
+
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 10, y);
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+            paint(&mut app);
+            assert_eq!(app.regions.panes[0].area.width, left.width);
+            assert_eq!(app.regions.panes[1].area.x, edge.x);
+
+            let title = app.regions.panes[2].title;
+            mouse(
+                &mut app,
+                MouseEventKind::Down(MouseButton::Left),
+                title.x + 3,
+                title.y,
+            );
+            mouse(
+                &mut app,
+                MouseEventKind::Drag(MouseButton::Left),
+                title.x + 3,
+                title.y - 4,
+            );
+            mouse(
+                &mut app,
+                MouseEventKind::Up(MouseButton::Left),
+                title.x + 3,
+                title.y,
+            );
+            paint(&mut app);
+            assert_eq!(app.regions.panes[0].area.height, left.height);
+        }
+
+        /// Clicking the vertical scrollbar or minimap of an unfocused pane
+        /// focuses it and scrolls on the first click.
+        #[test]
+        fn clicking_an_unfocused_panes_scrollbar_or_minimap_scrolls_on_the_first_click() {
+            use crate::app::tests::support::mouse;
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.new_scene(false);
+            app.toggle_split();
+            let source = (0..200)
+                .map(|line| format!("// line {line}\n"))
+                .collect::<String>();
+            let right_scene = app.panes[1].scene;
+            app.scenes.get_mut(right_scene).expect("scene").editor =
+                Editor::new(&source).expect("editor");
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 30))
+                .expect("test terminal");
+            let mut paint = |app: &mut App| {
+                terminal
+                    .draw(|frame| app.paint_into(frame, Instant::now()).expect("frame paints"))
+                    .expect("draw");
+            };
+
+            app.ui_settings.minimap = false;
+            app.focus_pane(0);
+            paint(&mut app);
+            let bar = app.regions.panes[1].scrollbar;
+            assert!(!bar.is_empty());
+            assert!(app.vertical_scrollbar_at(1, bar.x, bar.bottom() - 1));
+            mouse(
+                &mut app,
+                MouseEventKind::Down(MouseButton::Left),
+                bar.x,
+                bar.bottom() - 1,
+            );
+            assert_eq!(app.panes.focused(), 1);
+            assert_eq!(app.pointer, Some(Pointer::Scrollbar));
+            assert!(app.editor().viewport().top_row > 0);
+            mouse(
+                &mut app,
+                MouseEventKind::Up(MouseButton::Left),
+                bar.x,
+                bar.bottom() - 1,
+            );
+
+            let mut viewport = app.editor().viewport();
+            viewport.top_row = 0;
+            app.editor_mut().set_viewport(viewport);
+            app.ui_settings.minimap = true;
+            app.focus_pane(0);
+            paint(&mut app);
+            let minimap = app.regions.panes[1].minimap;
+            assert!(!minimap.is_empty());
+            mouse(
+                &mut app,
+                MouseEventKind::Down(MouseButton::Left),
+                minimap.x,
+                minimap.bottom() - 1,
+            );
+            assert_eq!(app.panes.focused(), 1);
+            assert!(matches!(app.pointer, Some(Pointer::Minimap { .. })));
+            assert!(app.editor().viewport().top_row > 0);
+        }
+
+        #[test]
+        fn mark_playing_scene_tracks_the_evaluated_scenes_pane() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.new_scene(false);
+            app.new_scene(false);
+            app.select_scene(0);
+            app.open_pane();
+            app.focus_pane(0);
+
+            let first = app.panes[0].scene;
+            let second = app.panes[1].scene;
+            let hidden = app
+                .scenes
+                .scenes()
+                .iter()
+                .map(|scene| scene.id)
+                .find(|&id| id != first && id != second)
+                .expect("third scene");
+
+            app.panes.mark_playing_scene(second);
+            assert_eq!(app.panes.playing(), Some(1));
+            app.panes.mark_playing_scene(hidden);
+            assert_eq!(app.panes.playing(), None);
         }
 
         /// One click in the other pane both focuses it and lands the caret

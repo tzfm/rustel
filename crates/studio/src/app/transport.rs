@@ -348,6 +348,8 @@ impl App {
         self.sync_score_theme(None);
         self.pending_sliders.clear();
         self.moved_slider_values.clear();
+        self.playing_parts.clear();
+        self.pending_part_removals.clear();
         // No layout is owed by a set that stopped.
         self.layout_due = None;
         self.layout_due_is_live_reinstall = false;
@@ -433,6 +435,9 @@ impl App {
     /// back; the save worker is joined after the terminal is restored.
     pub(super) fn quit_now(&mut self) {
         self.quit_armed = false;
+        // Disconnect from any shared session early so its awareness farewell
+        // frame transmits while scenes, manifest, and preferences flush.
+        self.disconnect_collab_for_quit();
         // Silence first, then the filing.
         //
         // `request_stop` is an atomic flag the audio callback reads, so the

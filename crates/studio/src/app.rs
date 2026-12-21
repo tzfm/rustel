@@ -1445,6 +1445,14 @@ struct App {
     /// only that message without erasing unrelated status written since.
     lint_status: Option<(SceneId, Revision, String)>,
     pending_evaluation: Option<PendingEvaluation>,
+    /// Additional part evaluations waiting behind `pending_evaluation` so
+    /// concurrent multi-pane updates do not overwrite each other under
+    /// worker channel backpressure.
+    queued_part_evaluations: VecDeque<PendingEvaluation>,
+    /// Part removals waiting for a free slot on the engine command queue.
+    pending_part_removals: VecDeque<rustel_runtime::PartId>,
+    /// Active per-part visual and slider state when a multi-part stack plays.
+    playing_parts: HashMap<SceneId, evaluation::PartVisual>,
     /// The newest move of each slider the engine has not taken yet, in the
     /// order the sliders were first owed.
     pending_sliders: Vec<(String, f64, bool)>,
@@ -2066,6 +2074,9 @@ impl App {
             evaluation_alerts: HashMap::new(),
             lint_status: None,
             pending_evaluation: None,
+            queued_part_evaluations: VecDeque::new(),
+            pending_part_removals: VecDeque::new(),
+            playing_parts: HashMap::new(),
             pending_sliders: Vec::new(),
             moved_slider_values: HashMap::new(),
             next_request_id: 1,
@@ -2514,7 +2525,11 @@ impl App {
         let Some((budget_bytes, idle)) = self.sample_memory_owed else {
             return;
         };
-        if self.pending_evaluation.is_some() || !self.prebake_queue.is_empty() {
+        if self.pending_evaluation.is_some()
+            || !self.queued_part_evaluations.is_empty()
+            || !self.pending_part_removals.is_empty()
+            || !self.prebake_queue.is_empty()
+        {
             return;
         }
         if self.worker.try_set_sample_memory(budget_bytes, idle) {
@@ -2532,6 +2547,7 @@ impl App {
         self.lint.remove(&id);
         self.live_sliders.remove(&id);
         self.live_numbers.remove(&id);
+        self.playing_parts.remove(&id);
         self.readiness.remove(&id);
         self.tabs_closed += 1;
         self.closed_documents.push(id.0);
@@ -2593,7 +2609,11 @@ impl App {
         }
         // The engine's queue is two deep and shared with evaluations: a
         // press on a pad must never wait a turn behind this.
-        if self.pending_evaluation.is_some() || !self.prebake_queue.is_empty() {
+        if self.pending_evaluation.is_some()
+            || !self.queued_part_evaluations.is_empty()
+            || !self.pending_part_removals.is_empty()
+            || !self.prebake_queue.is_empty()
+        {
             return;
         }
         // Loading ahead needs the library; until it is there, nothing is
@@ -3260,6 +3280,8 @@ mod tests {
                     && app.prebake_queue.is_empty()
                     && app.deferred_score_update.is_none()
                     && app.pending_evaluation.is_none()
+                    && app.queued_part_evaluations.is_empty()
+                    && app.pending_part_removals.is_empty()
                     && app.inflight.is_empty()
                 {
                     return;

@@ -416,6 +416,11 @@ impl App {
                     self.dirty_frame = true;
                     return;
                 }
+                if self.in_collab_view() {
+                    self.status = "shared session panes come from the session".into();
+                    self.dirty_frame = true;
+                    return;
+                }
                 match self.scenes.open_file(&path) {
                     Ok(id) => {
                         let index = self.scenes.index_of(id).unwrap_or(0);
@@ -852,9 +857,13 @@ impl App {
     pub(super) fn open_set_prompt(&mut self, prompt: SetPrompt) {
         let local_only = match prompt {
             SetPrompt::OpenSet | SetPrompt::OpenRecent => Some(LocalOnly::SwitchSet),
-            SetPrompt::ImportStrudel | SetPrompt::ImportMidi | SetPrompt::AddSampleSource => {
-                Some(LocalOnly::ImportFiles)
-            }
+            SetPrompt::ImportStrudel
+            | SetPrompt::ImportMidi
+            | SetPrompt::AddSampleSource
+            | SetPrompt::EditSampleSource(_)
+            | SetPrompt::LocalSampleFolder => Some(LocalOnly::ImportFiles),
+            #[cfg(feature = "vst")]
+            SetPrompt::AddVstFolder | SetPrompt::AddPresetFolder => Some(LocalOnly::ImportFiles),
             _ => None,
         };
         if local_only.is_some_and(|action| self.refuse_local_only(action)) {
@@ -2088,9 +2097,10 @@ impl App {
 
     /// Put the current set down as it is and take up `set`.
     fn take_up_set(&mut self, mut set: SceneSet, verb: &str) {
-        // A shared session's panes are scenes of its set: the set going
-        // down leaves the session.
-        if self.in_collab_view() {
+        // A shared session's panes are scenes of its set: leaving the set
+        // leaves the session. A user set switch while still joining cancels
+        // that join so its first pane cannot hijack the newly opened set.
+        if self.in_collab_view() || (verb != "joined" && self.in_collab_session()) {
             self.leave_collab_session();
         }
         // A limiter mode still settling was chosen on this set, so it lands

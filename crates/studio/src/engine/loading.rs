@@ -674,9 +674,21 @@ impl StudioEngine {
         let mut producer = rustel_runtime::LiveFileProducer::unwatched(self.config.poll_interval)?;
         producer.adopt_recovery_epoch(&self.session);
         self.apply_install_mark(&mark);
-        let generation =
-            self.session
-                .reload_at_cancellable(source, language, now, transport.stopped_flag())?;
+        let generation = match mark.part {
+            Some(part) => self.session.reload_part_at_cancellable(
+                part,
+                source,
+                language,
+                now,
+                transport.stopped_flag(),
+            )?,
+            None => self.session.reload_at_cancellable(
+                source,
+                language,
+                now,
+                transport.stopped_flag(),
+            )?,
+        };
         // The held text never sounded, so its lead does not count. The look
         // of the first window of `source` gives the lead again.
         #[cfg(feature = "vst")]

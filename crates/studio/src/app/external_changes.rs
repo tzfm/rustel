@@ -228,6 +228,11 @@ impl App {
                 id
             }
             None => {
+                // Shared sessions own their scene list from the room: never
+                // open untracked files dropped into the collab set folder.
+                if self.in_collab_view() {
+                    return;
+                }
                 // `sync` follows only the active tab, so a file with no
                 // tab arrives here only in eval mode.
                 if self.replay_view.is_some() {

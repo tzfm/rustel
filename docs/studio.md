@@ -84,8 +84,8 @@ Use these alternatives if the terminal or operating system takes a shortcut.
 | Values for the argument at the caret; the reference | ^F or Ctrl+Space |
 | Docs for the function at the caret | ^D |
 | Piano mode | F12 |
-| Split / close the split | ^E |
-| Focus the other pane | F10 or ^⇧E |
+| Split the editor / close the focused pane | ^E |
+| Switch to the next pane | F10 or ^⇧E |
 | Quit | ^Q twice |
 
 A legacy terminal, such as tmux without extended keys, cannot send Ctrl+Shift
@@ -105,14 +105,20 @@ Vim changes Ctrl+R in the score editor and uses Ctrl+[ to leave Insert,
 Visual, or a pending command. In Normal mode, Ctrl+[ still switches to the
 previous scene. See [Settings](#settings) for Vim controls.
 
-In a split view, use **Ctrl+Shift+[ / Ctrl+Shift+]** to change scenes. F6 and F7
-also work. Each pane has its own caret and scroll position. A scene shows in one
-pane at a time. Each pane has its own colour: the first wears the theme's
-accent, and the second wears another accent. The pane's tab and its title both
-wear it, filled where the caret is and on a dim fill where it is not. Tabs that
-are nowhere open stay muted. A click on the tab of a scene in the other pane
-moves the caret to that pane, as F10 does. A split does not create a second
-player.
+The editor opens a multi-pane grid. Press ^E to open a second pane or close the
+focused pane. Pick View > Another pane to add more panes as room allows. Two
+panes stand side by side, and more panes arrange into two rows. Drag the left
+edge of a pane to resize columns, or drag a bottom-row pane title to resize the
+rows. Pick View > Full-size pane to zoom the focused pane across the grid, or
+pick View > Equal panes to reset every border.
+
+In a split view, press Ctrl+Shift+[ or Ctrl+Shift+] to change scenes in the
+focused pane. F6 and F7 also work. Each pane keeps its own caret and scroll
+position, and each scene opens in one pane at a time. Each pane wears its own
+accent colour on both its tab and its title, bright for the focused pane and dim
+for the others. Closed scene tabs stay muted. Click a tab or press F10 to move
+the caret to another open pane. Outside a shared session, a split view does not
+create a second player.
 
 F1 opens keyboard help when the menu bar is hidden. Menus show available
 actions and shortcuts. Press Esc to return to the editor. To cancel the first
@@ -1276,7 +1282,11 @@ include `U` update, `Q` stop, `]$` and `[$` for `$` labels, `M` for `_`, `jk`
 to leave Insert, `gcl` and `gc` to comment, and `gf` for the Reference. The
 shipped `<Space>` chords are `V` visualizers, `O` set panel, `H` and `L`
 previous and next scene, `P` local prebake, `I` panels, and `1` and `2`
-visual set one and two.
+visual set one and two. The shipped `Ctrl+W` Normal mappings control the pane
+grid: `h`, `j`, `k`, and `l` move focus by direction, `w` switches panes, `s`
+and `v` open another pane, `q` and `c` close the focused pane, `=` resets pane
+sizes, `z` zooms the focused pane, `+` and `-` change row height, and `<` and
+`>` change column width.
 
 Edit the file in your own editor. The Vim mappings path row appears below
 Editor keybindings when Vim is enabled. Press Enter to set a full file path,
@@ -1333,7 +1343,10 @@ The stable names for `<Action:...>` are:
   `local-prebake`, `devices`, `theme`,
   `reference`, `docs`, `piano-mode`, `set-panel`, `mixer`, `visuals-one`,
   `visuals-two`, `visualizers`, `log`, `log-sticky`, `focus-panels`, `jobs`,
-  `memory`, `export`, `smart-action`, `split`, `hop-pane`
+  `memory`, `export`, `knobs`, `smart-action`, `split`, `hop-pane`,
+  `open-pane`, `close-pane`, `pane-left`, `pane-down`, `pane-up`, `pane-right`,
+  `pane-wider`, `pane-narrower`, `pane-taller`, `pane-shorter`, `equal-panes`,
+  `zoom-pane`
 - Editor: `undo`, `redo`, `copy`, `copy-with-prebakes`, `cut`, `paste`,
   `select-all`, `comment`, `format`, `find`, `first-error`, `arm-slider`
 - Scenes: `new-scene`, `duplicate-scene`, `save-scene`, `record-take`, `record-sample`,
@@ -1414,9 +1427,9 @@ In the session:
 - Undo and redo take back only your own edits, in the pane you are in.
 - Ctrl+S plays the pane for everyone in the session, as Ctrl+Enter does on
   the Flok page. When someone else plays a pane, Studio plays it too, if the
-  text they played is in that pane or is a panic's `silence`. For now Studio
-  plays one pane at a time: the pane played last is the one you hear. Auto
-  evaluate stays off in shared sessions so half-typed edits never broadcast.
+  text they played is in that pane or is a panic's `silence`. Every playable
+  pane in a shared session plays together as one stack. Auto evaluate stays off
+  in shared sessions so half-typed edits never broadcast.
 - A pane that holds something Studio does not play, such as Hydra, is still
   a score of the set. Studio shows its text and does not play it.
 - Ctrl+N goes to an empty pane when there is one. Otherwise it adds a pane

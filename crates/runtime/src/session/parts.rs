@@ -120,6 +120,9 @@ impl Session {
     /// part starts a new stack.
     pub fn clear_parts(&mut self) {
         self.js.clear_parts();
+        if let Some(own) = &self.parked_own_js {
+            own.clear_parts();
+        }
     }
 
     /// The tempo of an install whose text sets none, or `None` to keep the
@@ -153,7 +156,10 @@ impl Session {
         // A commit took the change. A failed install leaves no change, no
         // mark and no staged stack, and the last good stack plays on.
         self.next_part = None;
-        if installed.is_err() {
+        if installed.is_err()
+            && !self.panic_poisoned
+            && !matches!(installed, Err(RuntimeError::Panic(_)))
+        {
             self.forget_failed_reload_intent();
             self.js.discard_part();
             self.js
@@ -183,7 +189,7 @@ impl Session {
             let scripted = session
                 .js
                 .stage_part(key, build)
-                .map_err(|error| RuntimeError::Js(error.to_string()))?;
+                .map_err(RuntimeError::from)?;
             let stack = session.js.active_pattern_for_session().ok_or_else(|| {
                 RuntimeError::Js("the stack of parts is not in the active slot".into())
             })?;

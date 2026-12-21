@@ -1014,10 +1014,17 @@ impl SceneSet {
         scene: &str,
         starter: impl Into<Starter<'a>>,
     ) -> Result<Self, SceneError> {
+        if !valid_name(scene) {
+            return Err(SceneError::BadName(scene.to_owned()));
+        }
         std::fs::create_dir_all(root)?;
         let directory = free_set_folder(root, folder);
         std::fs::create_dir(&directory)?;
-        Self::started(directory, scene, starter.into())
+        let started = Self::started(directory.clone(), scene, starter.into());
+        if started.is_err() {
+            let _ = std::fs::remove_dir_all(&directory);
+        }
+        started
     }
 
     /// A folder the studio just made, with one starter scene written into it.
@@ -3568,6 +3575,42 @@ mod tests {
         assert!(
             set.persist_manifest().unwrap(),
             "with the file moved aside the folder may earn its own"
+        );
+    }
+
+    #[test]
+    fn create_named_in_rejects_invalid_scene_names_and_cleans_up_on_start_failure() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let sets = root.path().join("sets");
+        let long_name = "a".repeat(41);
+        for bad in [
+            "pane ../escape",
+            "pane foo/bar",
+            "pane \x1b[31m",
+            "",
+            long_name.as_str(),
+        ] {
+            let result = SceneSet::create_named_in(&sets, "flok-collab-2026-12-21", bad, "");
+            assert!(
+                matches!(result, Err(SceneError::BadName(_))),
+                "expected BadName for {bad:?}"
+            );
+            assert!(
+                !sets.exists(),
+                "invalid scene name {bad:?} must not create directories"
+            );
+        }
+
+        let huge = "a".repeat(super::super::editor::DEFAULT_MAX_DOCUMENT_BYTES + 1);
+        let failed =
+            SceneSet::create_named_in(&sets, "flok-collab-2026-12-21", "pane 1", huge.as_str());
+        assert!(
+            matches!(failed, Err(SceneError::Editor(_))),
+            "oversized starter text must fail"
+        );
+        assert!(
+            !sets.join("flok-collab-2026-12-21").exists(),
+            "failed started() must remove the newly created set folder"
         );
     }
 }

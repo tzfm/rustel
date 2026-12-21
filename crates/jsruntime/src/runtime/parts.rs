@@ -36,7 +36,7 @@ type Table = Vec<(u64, Pattern)>;
 /// The parts in play and the table that one install stages.
 #[derive(Default)]
 pub(super) struct Parts {
-    playing: Table,
+    pub(super) playing: Table,
     staged: Option<Table>,
 }
 
@@ -53,16 +53,13 @@ fn apply<T>(entries: &mut Vec<T>, at: Result<usize, usize>, change: Option<T>) {
     }
 }
 
-/// The graph that plays `table`. Each hap names its part: see
+/// The graph that plays `table`. Each entry already names its part: see
 /// [`Pattern::with_score_part`].
 fn stack_of(table: &Table) -> Pattern {
-    let mut tagged = table
-        .iter()
-        .map(|(part, graph)| graph.with_score_part(*part));
-    match table.len() {
-        0 => rustel_core::silence(),
-        1 => tagged.next().expect("one part"),
-        _ => rustel_core::stack(tagged.collect()),
+    match table.as_slice() {
+        [] => rustel_core::silence(),
+        [(_, graph)] => graph.clone(),
+        entries => rustel_core::stack(entries.iter().map(|(_, graph)| graph.clone()).collect()),
     }
 }
 
@@ -89,58 +86,103 @@ impl JsRuntime {
         let joins = graph.is_some();
         // The staged table is a copy of the table in play with one change,
         // so a failed install leaves the table in play as it was. Its
-        // graphs are shared handles.
+        // graphs are shared handles tagged once with their part key.
         let mut table = self.parts.borrow().playing.clone();
         let playing = table.len();
         let at = table.binary_search_by_key(&key, |(part, _)| *part);
-        apply(&mut table, at, graph.map(|graph| (key, graph)));
+        apply(
+            &mut table,
+            at,
+            graph.map(|graph| (key, graph.with_score_part(key))),
+        );
         let stack = stack_of(&table);
         self.parts.borrow_mut().staged = Some(table);
-        // A runtime with no realm holds no wrapper of any part.
+        // A runtime with no realm holds no wrapper or slider of any part.
         if self.realm.get().is_none() {
             self.publish_native(stack);
             return Ok(false);
         }
-        with_ctx_running_no_script(self, |ctx| -> rquickjs::Result<bool> {
-            let active = host_active(&ctx)?;
-            let own = if from_slot {
-                wrapper_of(active.get(0))
-            } else {
-                None
-            };
-            let in_play = host_parts(&ctx)?.get::<rquickjs::Value>(0)?.into_array();
-            let mut wrappers: Vec<_> = (0..playing)
-                .map(|index| {
-                    in_play
-                        .as_ref()
-                        .and_then(|in_play| wrapper_of(in_play.get(index)))
-                })
-                .collect();
-            apply(&mut wrappers, at, joins.then_some(own));
-            // Host storage that score code never sees: with no prototype, no
-            // indexed setter of a score can observe the writes.
-            let staged = rquickjs::Array::new(ctx.clone())?;
-            staged.as_object().set_prototype(None)?;
-            for (index, wrapper) in wrappers.iter().enumerate() {
-                if let Some(wrapper) = wrapper {
-                    staged.set(index, wrapper.clone())?;
+        let has_native_active = self.native_active.borrow().is_some();
+        self.with_heap_boundary(|| {
+            with_ctx_running_no_script(self, |ctx| -> rquickjs::Result<bool> {
+                let active = host_active(&ctx)?;
+                let own = if from_slot {
+                    wrapper_of(active.get(0))
+                        .filter(|wrapper| !Sidecar::of(&wrapper.borrow()).is_empty())
+                } else {
+                    None
+                };
+                let own_sliders = if from_slot && !has_native_active {
+                    let sets = host_slider_sets(&ctx)?;
+                    let values: rquickjs::Value = sets.get(1)?;
+                    let bindings: rquickjs::Value = sets.get(4)?;
+                    if values.is_object() && bindings.is_object() {
+                        let pair = rquickjs::Array::new(ctx.clone())?;
+                        pair.as_object().set_prototype(None)?;
+                        pair.set(0, values)?;
+                        pair.set(1, bindings)?;
+                        Some(pair)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let in_play = host_parts(&ctx)?.get::<rquickjs::Value>(0)?.into_array();
+                let mut wrappers: Vec<_> = (0..playing)
+                    .map(|index| {
+                        in_play
+                            .as_ref()
+                            .and_then(|in_play| wrapper_of(in_play.get(index)))
+                            .filter(|wrapper| !Sidecar::of(&wrapper.borrow()).is_empty())
+                    })
+                    .collect();
+                apply(&mut wrappers, at, joins.then_some(own));
+                let in_play_sliders = host_part_sliders(&ctx)?
+                    .get::<rquickjs::Value>(0)?
+                    .into_array();
+                let mut sliders: Vec<_> = (0..playing)
+                    .map(|index| {
+                        in_play_sliders.as_ref().and_then(|in_play| {
+                            in_play.get::<rquickjs::Value>(index).ok()?.into_array()
+                        })
+                    })
+                    .collect();
+                apply(&mut sliders, at, joins.then_some(own_sliders));
+                // Host storage that score code never sees: with no prototype, no
+                // indexed setter of a score can observe the writes.
+                let staged = rquickjs::Array::new(ctx.clone())?;
+                staged.as_object().set_prototype(None)?;
+                for (index, wrapper) in wrappers.iter().enumerate() {
+                    if let Some(wrapper) = wrapper {
+                        staged.set(index, wrapper.clone())?;
+                    }
                 }
-            }
-            host_part_candidate(&ctx)?.set(0, staged)?;
-            let sidecars: Vec<Sidecar> = wrappers
-                .iter()
-                .flatten()
-                .map(|wrapper| Sidecar::of(&wrapper.borrow()))
-                .collect();
-            if sidecars.is_empty() {
-                self.publish_native(stack);
-                return Ok(false);
-            }
-            active.set(0, derive_wrapper(ctx.clone(), stack, &sidecars)?)?;
-            self.set_native_active(None);
-            Ok(true)
+                host_part_candidate(&ctx)?.set(0, staged)?;
+                let staged_sliders = rquickjs::Array::new(ctx.clone())?;
+                staged_sliders.as_object().set_prototype(None)?;
+                for (index, pair) in sliders.iter().enumerate() {
+                    if let Some(pair) = pair {
+                        staged_sliders.set(index, pair.clone())?;
+                    }
+                }
+                host_part_sliders_candidate(&ctx)?.set(0, staged_sliders)?;
+                let sidecars: Vec<Sidecar> = wrappers
+                    .iter()
+                    .flatten()
+                    .map(|wrapper| Sidecar::of(&wrapper.borrow()))
+                    .filter(|sidecar| !sidecar.is_empty())
+                    .collect();
+                if sidecars.is_empty() {
+                    self.publish_native(stack);
+                    return Ok(false);
+                }
+                active.set(0, derive_wrapper(ctx.clone(), stack, &sidecars)?)?;
+                self.set_native_active(None);
+                Ok(true)
+            })
+            .map_err(|error| QueryError::Message(error.to_string()))
         })
-        .map_err(|error| QueryError::Message(error.to_string()))
     }
 
     /// The install of the staged part went in play: its table and wrappers
@@ -149,21 +191,65 @@ impl JsRuntime {
         let Some(table) = self.parts.borrow_mut().staged.take() else {
             return;
         };
+        let playing_len = table.len();
         self.parts.borrow_mut().playing = table;
         if self.realm.get().is_none() {
             return;
         }
         with_ctx_running_no_script(self, |ctx| {
-            let (Ok(in_play), Ok(staged)) = (host_parts(&ctx), host_part_candidate(&ctx)) else {
-                return;
-            };
-            // Each write replaces an element that exists, so it allocates
-            // nothing and cannot be refused.
-            let wrappers = staged
-                .get::<rquickjs::Value>(0)
-                .unwrap_or_else(|_| rquickjs::Value::new_undefined(ctx.clone()));
-            let _ = in_play.set(0, wrappers);
-            let _ = staged.as_object().set("length", 0);
+            if let (Ok(in_play), Ok(staged)) = (host_parts(&ctx), host_part_candidate(&ctx)) {
+                // Each write replaces an element that exists, so it allocates
+                // nothing and cannot be refused.
+                let wrappers = staged
+                    .get::<rquickjs::Value>(0)
+                    .unwrap_or_else(|_| rquickjs::Value::new_undefined(ctx.clone()));
+                let _ = in_play.set(0, wrappers);
+                let _ = staged.as_object().set("length", 0);
+            }
+            if let (Ok(in_play), Ok(staged)) =
+                (host_part_sliders(&ctx), host_part_sliders_candidate(&ctx))
+            {
+                let sliders = staged
+                    .get::<rquickjs::Value>(0)
+                    .unwrap_or_else(|_| rquickjs::Value::new_undefined(ctx.clone()));
+                let _ = in_play.set(0, sliders.clone());
+                let _ = staged.as_object().set("length", 0);
+                // Keep the primary slider slots pointing at a live part when
+                // the previously active part left or became native.
+                if let Some(array) = sliders.into_array()
+                    && let Ok(sets) = host_slider_sets(&ctx)
+                    && let Ok(active_values) = sets.get::<rquickjs::Value>(0)
+                {
+                    let mut active_still_in_play = false;
+                    let mut fallback: Option<(rquickjs::Value, rquickjs::Value)> = None;
+                    for index in 0..playing_len {
+                        let Some(pair) = array
+                            .get::<rquickjs::Value>(index)
+                            .ok()
+                            .and_then(rquickjs::Value::into_array)
+                        else {
+                            continue;
+                        };
+                        let (Ok(values), Ok(bindings)) = (
+                            pair.get::<rquickjs::Value>(0),
+                            pair.get::<rquickjs::Value>(1),
+                        ) else {
+                            continue;
+                        };
+                        if crate::js_util::strict_equal(&ctx, &active_values, &values) {
+                            active_still_in_play = true;
+                            break;
+                        }
+                        fallback = Some((values, bindings));
+                    }
+                    if !active_still_in_play && let Some((values, bindings)) = fallback {
+                        let _ = sets.set(0, values.clone());
+                        let _ = sets.set(1, values);
+                        let _ = sets.set(3, bindings.clone());
+                        let _ = sets.set(4, bindings);
+                    }
+                }
+            }
         });
     }
 
@@ -175,6 +261,9 @@ impl JsRuntime {
         }
         with_ctx_running_no_script(self, |ctx| {
             if let Ok(staged) = host_part_candidate(&ctx) {
+                let _ = staged.as_object().set("length", 0);
+            }
+            if let Ok(staged) = host_part_sliders_candidate(&ctx) {
                 let _ = staged.as_object().set("length", 0);
             }
         });
@@ -200,12 +289,27 @@ impl JsRuntime {
             if let Ok(staged) = host_part_candidate(&ctx) {
                 let _ = staged.as_object().set("length", 0);
             }
+            if let Ok(in_play) = host_part_sliders(&ctx) {
+                let _ = in_play.set(0, rquickjs::Value::new_null(ctx.clone()));
+            }
+            if let Ok(staged) = host_part_sliders_candidate(&ctx) {
+                let _ = staged.as_object().set("length", 0);
+            }
         });
     }
 
     /// Whether a stack of parts plays in the active slot.
     pub fn plays_parts(&self) -> bool {
         !self.parts.borrow().playing.is_empty()
+    }
+
+    /// Whether a staged part table still has at least one part.
+    pub fn staged_parts_non_empty(&self) -> bool {
+        self.parts
+            .borrow()
+            .staged
+            .as_ref()
+            .is_some_and(|table| !table.is_empty())
     }
 
     /// Whether part `key` plays in the stack.

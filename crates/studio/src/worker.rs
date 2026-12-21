@@ -250,6 +250,8 @@ enum EngineCommand {
     CutSounding,
     /// Withdraw this request's launch or held edit while it still waits.
     CancelLaunch(u64),
+    /// Take one part out of a playing multi-part stack.
+    RemovePart(rustel_runtime::PartId),
     /// Which notes are bound to scene launch. A launch pad is a transport
     /// button, not a key: its press must never arm the keys watcher's
     /// at-once requery, which lands beside the launch's own install and
@@ -595,6 +597,7 @@ impl StudioWorker {
         rewind: bool,
         document: u64,
         origin: rustel_runtime::ScoreOrigin,
+        part: Option<rustel_runtime::PartId>,
     ) -> Result<(), EvaluationSendError> {
         self.send_evaluate(
             request_id,
@@ -606,7 +609,7 @@ impl StudioWorker {
             true,
             document,
             origin,
-            None,
+            part,
             None,
         )
     }
@@ -794,6 +797,16 @@ impl StudioWorker {
             && self
                 .commands
                 .try_send(EngineCommand::SetLiveNumbers { source, numbers })
+                .is_ok()
+    }
+
+    /// Take one part out of a playing multi-part stack. False when the
+    /// command queue is full so the app can retry on the next turn.
+    pub fn try_remove_part(&self, part: rustel_runtime::PartId) -> bool {
+        !self.shutdown_requested.load(Ordering::Acquire)
+            && self
+                .commands
+                .try_send(EngineCommand::RemovePart(part))
                 .is_ok()
     }
 
@@ -1982,6 +1995,18 @@ fn process_command(
             {
                 engine.cancel_pending_launch();
                 answer_launch(engine, armed, pending);
+            }
+            false
+        }
+        EngineCommand::RemovePart(part) => {
+            if let Err(error) = engine.remove_part(part) {
+                push_control(
+                    pending,
+                    StudioControlEvent::Diagnostic(StudioDiagnostic::message(
+                        "update",
+                        format!("could not remove part {}: {error}", part.0),
+                    )),
+                );
             }
             false
         }

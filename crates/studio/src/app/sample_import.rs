@@ -246,6 +246,9 @@ impl App {
     /// Only what the scores actually name is copied, not the whole of
     /// whatever folder they came from.
     pub(super) fn consolidate_samples(&mut self) {
+        if self.refuse_local_only(LocalOnly::ImportFiles) {
+            return;
+        }
         let Some(library) = self.worker.library() else {
             return;
         };

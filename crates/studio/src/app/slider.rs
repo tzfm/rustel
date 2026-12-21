@@ -164,9 +164,75 @@ impl App {
         self.sync_scene_pins(audible);
     }
 
+    /// Build slider spans for one part of a multi-part stack, scoping each
+    /// slider id with `part:<scene>:` so identical byte-offset ids across
+    /// panes route independently in `JsRuntime`.
+    pub(super) fn build_part_slider_spans(
+        &self,
+        scene: SceneId,
+        revision: Revision,
+        previous: &[SliderSpan],
+    ) -> (Vec<SliderSpan>, Option<Revision>) {
+        let Some(layout) = self.visual.layout() else {
+            return (Vec::new(), None);
+        };
+        let Some(editor) = self.scenes.get(scene).map(|scene| &scene.editor) else {
+            return (Vec::new(), None);
+        };
+        let mut spans = Vec::with_capacity(layout.sliders.len());
+        for slider in &layout.sliders {
+            let Some(range) = slider_span_range(editor, revision, slider, previous) else {
+                continue;
+            };
+            spans.push(SliderSpan {
+                id: format!("part:{}:{}", scene.0, slider.id),
+                from: range.start,
+                to: range.end,
+                min: slider.min,
+                max: slider.max,
+                step: slider.step,
+                value: slider.value,
+            });
+        }
+        (spans, Some(editor.revision()))
+    }
+
     /// Carry the slider spans through whatever was edited since they were
     /// last placed. A literal whose text was deleted stops being a control.
     pub(super) fn follow_slider_spans(&mut self) {
+        if !self.playing_parts.is_empty() {
+            let mut updated_scenes = Vec::new();
+            for (&scene_id, part) in &mut self.playing_parts {
+                let Some(revision) = part.sliders_revision else {
+                    continue;
+                };
+                let Some(editor) = self.scenes.get(scene_id).map(|scene| &scene.editor) else {
+                    part.sliders.clear();
+                    part.sliders_revision = None;
+                    continue;
+                };
+                let current = editor.revision();
+                if revision == current {
+                    continue;
+                }
+                let mut kept = Vec::with_capacity(part.sliders.len());
+                for span in part.sliders.drain(..) {
+                    if let Some(range) = editor.map_range_since(revision, span.from..span.to) {
+                        kept.push(SliderSpan {
+                            from: range.start,
+                            to: range.end,
+                            ..span
+                        });
+                    }
+                }
+                part.sliders = kept;
+                part.sliders_revision = Some(current);
+                updated_scenes.push(scene_id);
+            }
+            for scene_id in updated_scenes {
+                self.sync_scene_pins(scene_id);
+            }
+        }
         let Some(revision) = self.sliders_revision else {
             return;
         };
@@ -797,14 +863,25 @@ impl App {
         if chip.span.value == value {
             // An exact entry at the current target also finishes an audio
             // ramp that has not reached it yet, without another score edit.
-            if !smooth && Some(scene_id) == self.audible_scene {
+            if !smooth {
                 self.follow_slider_spans();
-                if let Some(span) = self
-                    .sliders
-                    .iter()
-                    .find(|span| span.from < chip.span.to && chip.span.from < span.to)
-                {
-                    self.owe_slider(span.id.clone(), span.clamp(value), false);
+                let target = if !self.playing_parts.is_empty() {
+                    self.playing_parts.get(&scene_id).and_then(|part| {
+                        part.sliders
+                            .iter()
+                            .find(|span| span.from < chip.span.to && chip.span.from < span.to)
+                            .map(|span| (span.id.clone(), span.clamp(value)))
+                    })
+                } else if Some(scene_id) == self.audible_scene {
+                    self.sliders
+                        .iter()
+                        .find(|span| span.from < chip.span.to && chip.span.from < span.to)
+                        .map(|span| (span.id.clone(), span.clamp(value)))
+                } else {
+                    None
+                };
+                if let Some((id, clamped)) = target {
+                    self.owe_slider(id, clamped, false);
                     self.flush_pending_sliders();
                 }
             }
@@ -957,6 +1034,48 @@ impl App {
         smooth: bool,
     ) -> bool {
         let (from, to) = (literal.start, literal.end);
+        if !self.playing_parts.is_empty() {
+            let Some(part) = self.playing_parts.get_mut(&scene_id) else {
+                return false;
+            };
+            let Some(index) = part
+                .sliders
+                .iter()
+                .position(|span| span.from < to && from < span.to)
+            else {
+                return false;
+            };
+            let Some(editor) = self.scenes.get(scene_id).map(|scene| &scene.editor) else {
+                return false;
+            };
+            let after = editor.revision();
+            let id = part.sliders[index].id.clone();
+            let engine_value = part.sliders[index].clamp(value);
+            let mut kept = Vec::with_capacity(part.sliders.len());
+            for (position, span) in part.sliders.drain(..).enumerate() {
+                if position == index {
+                    kept.push(SliderSpan {
+                        from,
+                        to: from + written,
+                        value,
+                        ..span
+                    });
+                } else if let Some(range) = editor.map_range_since(before, span.from..span.to) {
+                    kept.push(SliderSpan {
+                        from: range.start,
+                        to: range.end,
+                        ..span
+                    });
+                }
+            }
+            part.sliders = kept;
+            part.sliders_revision = Some(after);
+            self.sync_scene_pins(scene_id);
+            self.owe_slider(id, engine_value, smooth);
+            self.slider_tape_due = Some(Instant::now() + TAPE_GESTURE_SETTLE);
+            self.flush_pending_sliders();
+            return true;
+        }
         let audible_id = (Some(scene_id) == self.audible_scene)
             .then(|| {
                 self.sliders

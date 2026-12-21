@@ -36,7 +36,7 @@ fn enable_vim(studio: &mut Hermetic) {
 fn open_keybinding(studio: &mut Hermetic, action: &str) -> String {
     open_editor_keybindings(studio);
     let selected = format!("▸ {action}");
-    for _ in 0..60 {
+    for _ in 0..100 {
         if let Some(row) = studio
             .rows()
             .into_iter()

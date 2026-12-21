@@ -98,8 +98,8 @@ Regions from top to bottom, outside zen mode:
 | header | `view/header.rs` `Header` | `App::studio_chrome` in `app/render.rs` | Options ▸ Header is on and the frame has 3 rows or more |
 | beat line | `view/beat_line.rs` `BeatLine` | `settings::BeatLineStyle` | the header shows, the setting is not `off`, and the frame has 8 rows or more |
 | scene strip | `view/scene_strip.rs` `SceneStrip` | `app/scene_strip.rs` | the frame has 9 rows or more |
-| strip rule | `view/scene_strip.rs` | layout only | two panes, no band at the top, 11 rows or more |
-| pane title | `view/source.rs` `PaneTitle` | `app/panes.rs` | two panes and a body of 4 rows or more |
+| strip rule | `view/scene_strip.rs` | layout only | two or more panes, no band at the top, 11 rows or more |
+| pane title | `view/source.rs` `PaneTitle` | `app/panes.rs` | two or more panes and a pane height of 4 rows or more |
 | editor pane | `view/source.rs` `EditorPane` | `editor::Editor` per scene | always |
 | minimap | `minimap::MinimapView` | `Scene.minimap` | the minimap setting is on and the pane is 64 columns or wider |
 | scrollbar | `view/source.rs` `Scrollbar` | `app/panes.rs` | the minimap is off and the pane is 20 columns or wider |
@@ -759,7 +759,7 @@ from `App::help_context` (`help::HelpContext`).
 │ ^Enter / F5             save and play the current scene
 │ ─ all studio shortcuts ───────────────────────────────
 │ F1                      open the menu bar
-│ Up/Down · PgUp/PgDn · Home/End · wheel          1-14 / 63
+│ Up/Down · PgUp/PgDn · Home/End · wheel          1-14 / 75
 ╰────────────────────────────────────────────────────────╯
 ```
 
@@ -1306,7 +1306,7 @@ Focus walk:
   the reference, the knobs, the outline.
 - The landing surface gets the landing flash for 300 ms. The status line
   says `keyboard on the mixer`, or `keyboard back on the score`.
-- `F10` moves the caret to the other pane of a split.
+- `F10` steps the caret to the next pane in the multi-pane grid. Directional pane actions and shipped Vim `Ctrl+W` mappings move focus by direction, resize borders, reset equal sizes, and zoom a pane.
 
 ### 5.2 Key routing
 

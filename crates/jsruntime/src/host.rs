@@ -108,6 +108,12 @@ pub(super) struct HostRoots<'js> {
     /// At index 0, the same array for the parts table an install stages,
     /// until it commits or goes.
     pub(super) part_candidate: rquickjs::Array<'js>,
+    /// At index 0, the slider `[values, bindings]` pairs of the score parts in
+    /// play, aligned with `parts`.
+    pub(super) part_sliders: rquickjs::Array<'js>,
+    /// At index 0, the same array for the parts table an install stages,
+    /// until it commits or goes.
+    pub(super) part_sliders_candidate: rquickjs::Array<'js>,
     pub(super) repl_tempo_surface: rquickjs::Array<'js>,
     pub(super) slider_sets: rquickjs::Array<'js>,
     pub(super) voicing_sets: rquickjs::Array<'js>,
@@ -230,6 +236,20 @@ pub(super) fn host_parts<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Arra
 pub(super) fn host_part_candidate<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Array<'js>> {
     root_array(ctx, "staged score part", |roots| {
         roots.part_candidate.clone()
+    })
+}
+
+pub(super) fn host_part_sliders<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Array<'js>> {
+    root_array(ctx, "score part sliders", |roots| {
+        roots.part_sliders.clone()
+    })
+}
+
+pub(super) fn host_part_sliders_candidate<'js>(
+    ctx: &Ctx<'js>,
+) -> rquickjs::Result<rquickjs::Array<'js>> {
+    root_array(ctx, "staged score part sliders", |roots| {
+        roots.part_sliders_candidate.clone()
     })
 }
 

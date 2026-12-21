@@ -1335,6 +1335,9 @@ impl Session {
         restart_transport: bool,
         enforce_realtime_throughput: bool,
     ) -> Result<(), RuntimeError> {
+        if matches!(self.next_part, Some(parts::PartChange::Remove(_))) {
+            return Ok(());
+        }
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::ReplacementProbe);
         let pattern = match evaluated {
@@ -1452,6 +1455,8 @@ impl Session {
         let from_zero = std::mem::take(&mut self.next_from_zero);
         let origin = std::mem::take(&mut self.next_origin);
         let part = self.next_part.take();
+        let preserve_remaining_parts_effects =
+            matches!(part, Some(parts::PartChange::Remove(_))) && self.js.staged_parts_non_empty();
         // The takeover instant. A quantised rewind takes over exactly on its
         // line: the consumer's pre-armed cut sounds there, and a margin
         // after the line would replay the beat the line already had. An
@@ -1570,9 +1575,11 @@ impl Session {
                 // accepts the graph, and immediately before the scheduler's
                 // infallible generation transition. A thrown/timeout/refused
                 // candidate simply drops `effects` and its provisional ports.
-                self.js
-                    .commit_midi_input_effects(&mut effects, expected_generation)
-                    .map_err(RuntimeError::Js)?;
+                if !preserve_remaining_parts_effects {
+                    self.js
+                        .commit_midi_input_effects(&mut effects, expected_generation)
+                        .map_err(RuntimeError::Js)?;
+                }
                 self.js.adopt_runtime_settings(&settings);
                 #[cfg(feature = "supercollider")]
                 let has_inline_sc = csound
@@ -1580,7 +1587,10 @@ impl Session {
                     .is_some_and(crate::csound::Candidate::has_supercollider);
                 self.csound_commit(csound);
                 #[cfg(feature = "supercollider")]
-                if language != Language::SuperCollider && !has_inline_sc {
+                if !preserve_remaining_parts_effects
+                    && language != Language::SuperCollider
+                    && !has_inline_sc
+                {
                     self.clear_supercollider_if_active();
                 }
                 #[cfg(not(feature = "supercollider"))]
@@ -1661,7 +1671,9 @@ impl Session {
                     self.js.retire_midi_key_backlog(key_takeover_cycle);
                 }
                 self.last_path = eval_source;
-                self.score_theme = theme;
+                if !preserve_remaining_parts_effects {
+                    self.score_theme = theme;
+                }
                 #[cfg(feature = "hydra")]
                 self.promote_staged_hydra();
                 if gamepad {
@@ -1973,7 +1985,10 @@ impl Session {
             let query = || {
                 rustel_core::with_query_deadline(ceiling, || {
                     let budget = self.scheduler.query_hap_budget();
-                    Self::probe_outcome(pattern.query_arc_outcome_with_budget(&state, budget))
+                    Self::probe_outcome(
+                        pattern.query_arc_outcome_with_budget(&state, budget),
+                        self.next_part,
+                    )
                 })
             };
             let queried = match candidate_settings {
@@ -2007,6 +2022,7 @@ impl Session {
                             let budget = self.scheduler.query_hap_budget();
                             Self::probe_outcome(
                                 pattern.query_arc_outcome_with_budget(&state, budget),
+                                self.next_part,
                             )
                         })
                     })
@@ -2102,11 +2118,14 @@ impl Session {
     }
 
     /// The probe's verdict on its cycle. A lane whose throw a stack contained
-    /// fails the probe as a query-wide throw does; only playback keeps the
+    /// fails the probe as a query-wide throw does, while playback keeps the
     /// other lanes going. A callback that failed open, such as a filter, keeps
-    /// its notes and passes, but one that left the cycle silent fails it.
+    /// its notes and passes, but one that left the cycle silent fails it. For
+    /// a part edit, leaving that part silent fails the probe even when other
+    /// parts still emit haps.
     fn probe_outcome(
         queried: Result<QueryArcOutcome, rustel_core::QueryLimit>,
+        part: Option<parts::PartChange>,
     ) -> Result<QueryArcOutcome, rustel_core::QueryLimit> {
         let contained = rustel_core::take_query_contained_throw();
         let failed = rustel_core::take_query_callback_failure();
@@ -2114,8 +2133,18 @@ impl Session {
             (Ok(QueryArcOutcome::Haps(_)), Some(message), _) => {
                 Ok(QueryArcOutcome::Thrown(message))
             }
-            (Ok(QueryArcOutcome::Haps(haps)), None, Some(message)) if haps.is_empty() => {
-                Ok(QueryArcOutcome::Thrown(message))
+            (Ok(QueryArcOutcome::Haps(haps)), None, Some(message)) => {
+                let silent = match part {
+                    Some(parts::PartChange::Set(PartId(key))) => {
+                        !haps.iter().any(|hap| hap.score_part_context() == Some(key))
+                    }
+                    _ => haps.is_empty(),
+                };
+                if silent {
+                    Ok(QueryArcOutcome::Thrown(message))
+                } else {
+                    Ok(QueryArcOutcome::Haps(haps))
+                }
             }
             (queried, _, _) => queried,
         }

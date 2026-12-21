@@ -47,6 +47,14 @@ impl CollabDialect {
     pub const fn enforces_web_strudel(self) -> bool {
         matches!(self, Self::Strudel)
     }
+
+    /// Cap `self` to at most `max`: a `Strudel` ceiling never widens to `Rustel`.
+    pub const fn clamp(self, max: Self) -> Self {
+        match max {
+            Self::Strudel => Self::Strudel,
+            Self::Rustel => self,
+        }
+    }
 }
 
 /// Centralized capability policy for a scene, derived from whether it is in a
@@ -233,13 +241,28 @@ pub trait CollabProtocol: Sync {
     fn plays(&self, language: rustel_transpiler::Language) -> Result<(), String>;
     /// Join `room`, a name or a link to it, on `server` as `name`. A host
     /// passes `start`: what a session with no pane yet starts with.
+    /// `max_dialect` caps the subset the session may ever use.
+    fn join_with_dialect(
+        &self,
+        server: &str,
+        room: &str,
+        start: Option<NewSession>,
+        max_dialect: CollabDialect,
+        name: String,
+    ) -> Result<Box<dyn Session>, String>;
+
+    /// Join `room`, a name or a link to it, on `server` as `name`. A host
+    /// passes `start`: what a session with no pane yet starts with.
     fn join(
         &self,
         server: &str,
         room: &str,
         start: Option<NewSession>,
         name: String,
-    ) -> Result<Box<dyn Session>, String>;
+    ) -> Result<Box<dyn Session>, String> {
+        let max_dialect = start.map_or(CollabDialect::Rustel, |session| session.subset);
+        self.join_with_dialect(server, room, start, max_dialect, name)
+    }
 }
 
 /// What a session that this Studio hosts starts as. Everyone who joins it

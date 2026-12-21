@@ -76,6 +76,8 @@ pub(super) struct CollabView {
     server: String,
     /// Which language subset this session enforces (`strudel` vs `rustel`).
     dialect: CollabDialect,
+    /// Hard dialect ceiling from the server entry this session joined through.
+    max_dialect: CollabDialect,
     stage: Stage,
     /// The Collab panel, while it is open.
     panel: Option<CollabPanel>,
@@ -131,6 +133,9 @@ struct Heard {
     user: String,
     body: String,
     at: Instant,
+    /// Editor revision last checked when waiting for text to arrive, avoiding
+    /// repeated full-source scans on unchanged frames.
+    checked: Option<Revision>,
 }
 
 impl CollabView {
@@ -157,6 +162,7 @@ impl CollabView {
             protocol,
             server,
             dialect,
+            max_dialect: dialect,
             stage,
             panel: Some(CollabPanel::default()),
             activity: VecDeque::new(),
@@ -1204,7 +1210,8 @@ impl App {
             language,
             subset: server.dialect,
         });
-        let session = protocol.join(&server.server, room, start, name)?;
+        let session =
+            protocol.join_with_dialect(&server.server, room, start, server.dialect, name)?;
         self.attach_collab(session, protocol, server, language.is_some());
         Ok(())
     }
@@ -1260,6 +1267,14 @@ impl App {
         self.dirty_frame = true;
     }
 
+    /// Leave the shared session early during quit so the awareness farewell
+    /// frame can transmit while scenes and preferences flush.
+    pub(super) fn disconnect_collab_for_quit(&mut self) {
+        if let Some(view) = self.collab.take() {
+            view.session.leave();
+        }
+    }
+
     /// Ask for confirmation before leaving the shared session.
     pub(super) fn request_leave_collab_session(&mut self) {
         if self.collab.is_none() {
@@ -1308,8 +1323,31 @@ impl App {
             .pending_evaluation
             .as_ref()
             .is_some_and(|pending| panes.iter().any(|pane| pane.scene == pending.scene))
+            && let Some(dropped) = self.pending_evaluation.take()
         {
-            self.discard_pending_evaluation();
+            self.launch_arming.dropped_unsent(dropped.request_id);
+            self.finish_evaluation_request(dropped.request_id, None);
+        }
+        let mut kept_parts = VecDeque::with_capacity(self.queued_part_evaluations.len());
+        while let Some(pending) = self.queued_part_evaluations.pop_front() {
+            if panes.iter().any(|pane| pane.scene == pending.scene) {
+                self.launch_arming.dropped_unsent(pending.request_id);
+                self.finish_evaluation_request(pending.request_id, None);
+            } else {
+                kept_parts.push_back(pending);
+            }
+        }
+        self.queued_part_evaluations = kept_parts;
+        self.pending_part_removals.clear();
+        self.playing_parts.clear();
+        if in_set
+            || self
+                .update_failure
+                .is_some_and(|(scene, _)| panes.iter().any(|pane| pane.scene == scene))
+        {
+            self.update_failure = None;
+            self.refused_update_owed = false;
+            self.refused_update_awaits_look_ups = None;
         }
         self.log.push(
             LogLevel::Info,
@@ -1516,8 +1554,11 @@ impl App {
                 let (name, _) = view.session.me();
                 let link = view.session.link().to_owned();
                 let subset = view.session.subset();
-                self.log
-                    .push(LogLevel::Info, "session", format!("joined {link} as {name}"));
+                self.log.push(
+                    LogLevel::Info,
+                    "session",
+                    format!("joined {link} as {name}"),
+                );
                 self.apply_room_subset(subset, true);
             }
             CollabEvent::Subset(subset) => self.apply_room_subset(subset, false),
@@ -1561,13 +1602,11 @@ impl App {
                 view.note(colour, "▶", format!("{user} ran pane {pane}"));
                 let entry = &mut view.panes[at];
                 if entry.language.is_some() {
-                    // Kept twice: once to play, once for a later press to
-                    // be compared against.
-                    entry.last_room_source = Some(body.clone());
                     entry.heard = Some(Heard {
                         user,
                         body,
                         at: Instant::now(),
+                        checked: None,
                     });
                 }
             }
@@ -1578,6 +1617,7 @@ impl App {
         let Some(view) = self.collab.as_mut() else {
             return;
         };
+        let subset = subset.clamp(view.max_dialect);
         if view.dialect == subset {
             return;
         }
@@ -1708,6 +1748,13 @@ impl App {
                 return None;
             }
         };
+        self.discard_pending_evaluation();
+        if let Err(error) = self.handle_editor_effect(EditorEffect::Stop) {
+            self.log.push(LogLevel::Warn, "session", error.to_string());
+        }
+        self.export_sheet = None;
+        self.set_prompt = None;
+        self.pending_switch = None;
         self.switch_set(set, "joined");
         let view = self.collab.as_mut()?;
         view.stage = Stage::InSet;
@@ -1769,9 +1816,18 @@ impl App {
             return;
         };
         let entry = &mut view.panes[at];
+        let scene = entry.scene;
+        let stopped_playing = entry.language.is_some() && language.is_none();
         entry.kind = kind;
         entry.language = language;
-        let scene = entry.scene;
+        if stopped_playing {
+            entry.heard = None;
+            entry.played = None;
+            entry.last_room_source = None;
+            self.withdraw_launches_of(scene);
+            self.queue_remove_part(scene);
+            return;
+        }
         if let Some(language) = language
             && self
                 .scenes
@@ -1790,33 +1846,22 @@ impl App {
         let Some(at) = view.index_of(pane) else {
             return;
         };
-        // A pane that played leaves the stack silent: its part plays
-        // `silence` before its scene goes, while it is still a part.
         let entry = &view.panes[at];
-        if entry.played.is_some() || entry.last_room_source.is_some() {
-            let scene = entry.scene;
-            if let Some(revision) = self.scenes.get(scene).map(|scene| scene.editor.revision()) {
-                self.play_pane(DeferredScoreUpdate {
-                    scene,
-                    revision,
-                    source: Arc::from(PANIC),
-                    request: LaunchRequest::default(),
-                    explicit: true,
-                    is_replay: false,
-                    write_scene: false,
-                    source_kind: FROM_THE_ROOM,
-                });
-            }
-        }
-        let Some(view) = self.collab.as_mut() else {
-            return;
-        };
-        let scene = view.panes.remove(at).scene;
+        let scene = entry.scene;
+        let was_playable = entry.language.is_some();
+        let was_active = entry.played.is_some()
+            || entry.last_room_source.is_some()
+            || self.playing_parts.contains_key(&scene);
+        view.panes.remove(at);
+        let emptied = view.panes.is_empty();
         if view.caret.is_some_and(|(caret, ..)| caret == scene) {
             view.caret = None;
         }
         view.note(None, "·", format!("pane {pane} removed"));
         self.withdraw_launches_of(scene);
+        if was_playable && was_active {
+            self.queue_remove_part(scene);
+        }
         match self.scenes.delete_scene(scene) {
             Ok(_) => {
                 self.forget_scene(scene);
@@ -1825,11 +1870,22 @@ impl App {
                 self.persist_manifest();
                 self.refresh_set_panel(None);
             }
-            Err(error) => self.log.push(
-                LogLevel::Warn,
-                "session",
-                format!("pane {pane} left the session, and its scene stays: {error}"),
-            ),
+            Err(error) => {
+                if let Some(kept) = self.scenes.get_mut(scene)
+                    && kept.editor.history_is_shared()
+                {
+                    kept.editor.share_history(false);
+                }
+                self.log.push(
+                    LogLevel::Warn,
+                    "session",
+                    format!("pane {pane} left the session, and its scene stays: {error}"),
+                );
+            }
+        }
+        if emptied {
+            self.leave_collab_session();
+            self.status = "every pane of the session was removed - left the session".into();
         }
     }
 
@@ -1886,11 +1942,11 @@ impl App {
 
     /// Replace the scene's text with the session's. The caret stays where
     /// it was when that is still a place in the text, else goes to the
-    /// start. Returns `false` after leaving the session if it could not load.
-    fn take_room_text(&mut self, id: SceneId, text: &str) -> bool {
+    /// start.
+    fn take_room_text(&mut self, id: SceneId, text: &str) {
         let moment = self.moment();
         let Some(scene) = self.scenes.get_mut(id) else {
-            return false;
+            return;
         };
         let length = scene.editor.document().len_bytes();
         let caret = scene.editor.primary_selection().head.0;
@@ -1910,18 +1966,17 @@ impl App {
         // A caret inside a cluster is no place either: the start always is.
         if scene
             .editor
-            .apply_transaction(replace(caret), moment)
+            .apply_remote_transaction(replace(caret), moment)
             .is_err()
-            && let Err(error) = scene.editor.apply_transaction(replace(0), moment)
+            && let Err(error) = scene.editor.apply_remote_transaction(replace(0), moment)
         {
             let reason = format!("left the session because its text did not load: {error}");
             self.log.push(LogLevel::Error, "session", reason.clone());
             self.leave_collab_session();
             self.status = reason;
-            return false;
+            return;
         }
         self.after_room_text(id);
-        true
     }
 
     /// The bookkeeping after the session changed a pane's text.
@@ -1946,10 +2001,17 @@ impl App {
         self.invalidate_maps();
         self.disarm_slider_for_scene(id);
         self.rebuild_slider_spans();
+        if self.audible_scene == Some(id)
+            && let Some(visual_rev) = self.visual_revision
+        {
+            self.install_virtual_rows(visual_rev);
+        }
         self.lint_pending = true;
         self.submit_lint();
         // Another pane's `samples(...)` counts for the suggestions too.
-        self.sync_reference_compat();
+        if self.reference_panel.is_some() {
+            self.sync_reference_compat();
+        }
     }
 
     /// Play what someone evaluated, once their text has arrived. Only text
@@ -1958,6 +2020,9 @@ impl App {
     fn play_heard_evaluations(&mut self) {
         let count = self.collab.as_ref().map_or(0, |view| view.panes.len());
         for at in 0..count {
+            if self.queued_part_evaluations.len() >= 16 {
+                break;
+            }
             if let Some(update) = self.heard_update(at) {
                 self.play_pane(update);
             }
@@ -1969,8 +2034,28 @@ impl App {
     fn heard_update(&mut self, at: usize) -> Option<DeferredScoreUpdate> {
         let view = self.collab.as_mut()?;
         let pane = view.panes.get_mut(at)?;
-        let heard = pane.heard.as_ref()?;
+        pane.language?;
         let scene = self.scenes.get(pane.scene)?;
+        let revision = scene.editor.revision();
+        {
+            let heard = pane.heard.as_ref()?;
+            if heard.checked == Some(revision) {
+                if heard.at.elapsed() >= TEXT_WAIT
+                    && let Some(heard) = pane.heard.take()
+                {
+                    self.log.push(
+                        LogLevel::Warn,
+                        "session",
+                        format!(
+                            "{} evaluated text the session does not have - it did not play",
+                            heard.user
+                        ),
+                    );
+                }
+                return None;
+            }
+        }
+        let heard = pane.heard.as_ref()?;
         let text = scene.editor.source();
         let arrived = text.trim_end() == heard.body.trim_end();
         let block = whole_line_slice(&text, &heard.body);
@@ -1987,6 +2072,8 @@ impl App {
                         heard.user
                     ),
                 );
+            } else if let Some(heard) = pane.heard.as_mut() {
+                heard.checked = Some(revision);
             }
             return None;
         }
@@ -2002,6 +2089,7 @@ impl App {
         let said = format!("{} evaluated pane {}", heard.user, pane.pane);
         // A block plays alone at the offsets it has in the editor: the
         // sliders and the highlights of the evaluation are bound to them.
+        pane.last_room_source = Some(heard.body.clone());
         let source: Arc<str> = match block {
             _ if arrived => Arc::from(text),
             Some(block) => Arc::from(only_block(&text, block)),
@@ -2016,7 +2104,12 @@ impl App {
             scene: id,
             revision,
             source,
-            request: LaunchRequest::default(),
+            // Room evaluations land immediately without cancelling another
+            // pane's pending quantised launch.
+            request: LaunchRequest {
+                in_place: true,
+                ..LaunchRequest::default()
+            },
             explicit: true,
             is_replay: false,
             // A remote peer's evaluation never writes, renames, or switches the
@@ -2198,14 +2291,67 @@ fn whole_line_slice(text: &str, body: &str) -> Option<std::ops::Range<usize>> {
         })
         .collect();
     let window = text_lines.windows(body_lines.len()).find(|window| {
-        window
-            .iter()
-            .zip(body_lines)
-            .all(|((_, line), wanted)| line == wanted)
+        !starts_in_block_comment(text, window[0].0)
+            && window
+                .iter()
+                .zip(body_lines)
+                .all(|((_, line), wanted)| line == wanted)
     })?;
     let (from, _) = window[0];
     let (last_at, last_line) = window[window.len() - 1];
     Some(from..last_at + last_line.len())
+}
+
+/// Whether byte offset `at` sits inside an unclosed `/* ... */` block comment.
+fn starts_in_block_comment(text: &str, at: usize) -> bool {
+    let bytes = &text.as_bytes()[..at.min(text.len())];
+    let mut i = 0;
+    let mut in_block = false;
+    let mut in_line = false;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_line {
+            if b == b'\n' {
+                in_line = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_block {
+            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_block = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q || (q != b'`' && b == b'\n') {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            in_block = true;
+            i += 2;
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            in_line = true;
+            i += 2;
+        } else if matches!(b, b'\'' | b'"' | b'`') {
+            quote = Some(b);
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    in_block
 }
 
 /// `text` with each character outside `block` as spaces of the same byte
@@ -2442,6 +2588,8 @@ mod tests {
         let left = Rc::new(Cell::new(false));
         let script: Script = Rc::default();
         let published: Published = Rc::default();
+        let mut server = crate::prefs::default_collab_server();
+        server.dialect = subset;
         app.attach_collab(
             Box::new(ScriptedRoom {
                 left: Rc::clone(&left),
@@ -2454,7 +2602,7 @@ mod tests {
                 pending: Vec::new(),
             }),
             crate::collab::protocol("relay"),
-            &crate::prefs::default_collab_server(),
+            &server,
             hosting,
         );
         Room {
@@ -3459,5 +3607,102 @@ mod tests {
             panel.confirm(&reference),
             PanelAction::Copy("mykick".into())
         );
+    }
+
+    #[test]
+    fn open_pane_in_collab_adds_a_session_pane_instead_of_an_orphaned_local_scene() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut app = app_over(dir.path());
+        let _room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", "s('bd')")],
+        );
+        app.open_pane();
+        app.pump_collab();
+        assert_eq!(scene_names(&app), vec!["pane 1", "pane 2"]);
+        let view = app.collab.as_ref().expect("still in collab");
+        assert_eq!(view.panes.len(), 2);
+    }
+
+    #[test]
+    fn strudel_server_entry_cannot_be_widened_to_rustel_on_join() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut app = app_over(dir.path());
+        app.prefs.sets_directory = Some(dir.path().join("sets").display().to_string());
+        let left = Rc::new(Cell::new(false));
+        let script: Script = Rc::default();
+        let published: Published = Rc::default();
+        let mut server = crate::prefs::default_collab_server();
+        server.dialect = CollabDialect::Strudel;
+        app.attach_collab(
+            Box::new(ScriptedRoom {
+                left: Rc::clone(&left),
+                status: CollabStatus::Connected,
+                subset: CollabDialect::Rustel,
+                peers: vec![],
+                script: Rc::clone(&script),
+                published: Rc::clone(&published),
+                panes: Vec::new(),
+                pending: Vec::new(),
+            }),
+            crate::collab::protocol("relay"),
+            &server,
+            false,
+        );
+        script
+            .borrow_mut()
+            .push_back(ScriptedStep::event(CollabEvent::Joined { focus: None }));
+        script.borrow_mut().push_back(ScriptedStep::event(pane(
+            "1",
+            Some(Language::Strudel),
+            "s('bd')",
+        )));
+        app.pump_collab();
+        let id = app.scenes.current().id;
+        assert!(app.scene_capabilities(id).web_strudel_subset);
+    }
+
+    #[test]
+    fn retargeting_to_non_playable_clears_heard_and_removing_last_pane_leaves_cleanly() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut app = app_over(dir.path());
+        let room = joined(
+            &mut app,
+            dir.path(),
+            CollabDialect::Strudel,
+            vec![],
+            &[("1", "s('bd')")],
+        );
+        room.push(CollabEvent::Evaluated {
+            pane: "1".into(),
+            user: "alex".into(),
+            body: "s('hh')".into(),
+        });
+        room.push(CollabEvent::PaneRetargeted {
+            pane: "1".into(),
+            kind: "hydra".into(),
+            language: None,
+        });
+        app.pump_collab();
+        let view = app.collab.as_ref().expect("still in collab");
+        assert!(view.panes[0].heard.is_none());
+        assert!(view.panes[0].language.is_none());
+        room.push(CollabEvent::PaneRemoved { pane: "1".into() });
+        app.pump_collab();
+        assert!(
+            app.collab.is_none(),
+            "removing the last pane leaves cleanly"
+        );
+        assert!(room.left.get());
+    }
+
+    #[test]
+    fn whole_line_slice_refuses_lines_inside_a_block_comment() {
+        let text = "/*\ns('bd')\n*/\ns('hh')\n";
+        assert_eq!(super::whole_line_slice(text, "s('bd')"), None);
+        assert!(super::whole_line_slice(text, "s('hh')").is_some());
     }
 }
