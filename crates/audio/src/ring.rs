@@ -75,6 +75,8 @@ pub struct AudioEvent<K = KabelControls> {
     pub cut: Option<f32>,
 }
 
+const _: () = assert!(!std::mem::needs_drop::<AudioEvent<CompactKabelControls>>());
+
 impl<K> AudioEvent<K> {
     /// A conservative frame after which this onset cannot read its bank
     /// sample. `decoded` must be the body selected by this event. Queued
@@ -620,11 +622,6 @@ mod tests {
             assert_eq!(ring.pop().unwrap().onset_id, 3);
             assert_eq!(ring.drain_queued_before(end).count(), 0);
         }
-    }
-
-    #[test]
-    fn payload_has_no_drop_glue() {
-        assert!(!std::mem::needs_drop::<AudioEvent<CompactKabelControls>>());
     }
 
     #[test]

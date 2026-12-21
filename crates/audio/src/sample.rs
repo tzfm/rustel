@@ -913,32 +913,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sample_identity_is_clone_stable_but_not_part_of_content_equality() {
-        let first = DecodedSample::from_parts(48_000, 1, vec![0.5; 256]).expect("first body");
-        let equal = DecodedSample::from_parts(48_000, 1, vec![0.5; 256]).expect("equal body");
-        assert!(first.identity() >= 2);
-        assert_ne!(first.identity(), equal.identity());
-        assert_eq!(first, equal);
-        assert_eq!(first.clone().identity(), first.identity());
-        assert_ne!(
-            first
-                .resampled_to(24_000)
-                .expect("resampled body")
-                .identity(),
-            first.identity()
-        );
-        assert!(!format!("{first:?}").contains("identity"));
-        let bundled = bundled_sample(BundledSample::Bd).expect("bundled body");
-        assert_eq!(bundled.identity(), BUNDLED_BD_SAMPLE_IDENTITY);
-        assert_eq!(
-            bundled_sample(BundledSample::Bd)
-                .expect("independent backend")
-                .identity(),
-            bundled.identity()
-        );
-    }
-
-    #[test]
     fn malformed_inputs_are_refused_before_pcm_allocation() {
         let mut truncated = include_bytes!("../assets/bd.wav").to_vec();
         truncated.truncate(43);

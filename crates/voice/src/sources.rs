@@ -1419,8 +1419,9 @@ pub(super) fn oscillator_waveform(
     }
 }
 
-pub(super) fn synth_envelope(
+pub(super) fn resolve_envelope(
     object: &serde_json::Map<String, serde_json::Value>,
+    is_sample: bool,
 ) -> Result<rustel_audio::Envelope, String> {
     let attack = optional_f64(object.get("attack"), "attack")?;
     let decay = optional_f64(object.get("decay"), "decay")?;
@@ -1428,53 +1429,19 @@ pub(super) fn synth_envelope(
     let release = optional_f64(object.get("release"), "release")?;
     let (attack, decay, sustain, release) =
         if attack.is_none() && decay.is_none() && sustain.is_none() && release.is_none() {
-            let sustain = if object.get("s").and_then(serde_json::Value::as_str) == Some("bus") {
-                1.0
+            if is_sample {
+                (0.001, 0.001, 1.0, 0.01)
             } else {
-                0.6
-            };
-            (0.001, 0.05, sustain, 0.01)
-        } else {
-            let resolved_sustain = sustain.unwrap_or(
-                if (attack.is_some() && decay.is_none()) || (attack.is_none() && decay.is_none()) {
+                let sustain = if object.get("s").and_then(serde_json::Value::as_str) == Some("bus")
+                {
                     1.0
                 } else {
-                    0.001
-                },
-            );
-            (
-                attack.unwrap_or(0.0).max(0.001),
-                decay.unwrap_or(0.0).max(0.001),
-                resolved_sustain.min(1.0),
-                release.unwrap_or(0.0).max(0.01),
-            )
-        };
-    Ok(rustel_audio::Envelope {
-        attack_secs: checked_f32(attack, "attack")?,
-        decay_secs: checked_f32(decay, "decay")?,
-        sustain: checked_f32(sustain, "sustain")?,
-        release_secs: checked_f32(release, "release")?,
-    })
-}
-
-pub(super) fn sample_envelope(
-    object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<rustel_audio::Envelope, String> {
-    let attack = optional_f64(object.get("attack"), "attack")?;
-    let decay = optional_f64(object.get("decay"), "decay")?;
-    let sustain = optional_f64(object.get("sustain"), "sustain")?;
-    let release = optional_f64(object.get("release"), "release")?;
-    let (attack, decay, sustain, release) =
-        if attack.is_none() && decay.is_none() && sustain.is_none() && release.is_none() {
-            (0.001, 0.001, 1.0, 0.01)
+                    0.6
+                };
+                (0.001, 0.05, sustain, 0.01)
+            }
         } else {
-            let resolved_sustain = sustain.unwrap_or(
-                if (attack.is_some() && decay.is_none()) || (attack.is_none() && decay.is_none()) {
-                    1.0
-                } else {
-                    0.001
-                },
-            );
+            let resolved_sustain = sustain.unwrap_or(if decay.is_none() { 1.0 } else { 0.001 });
             (
                 attack.unwrap_or(0.0).max(0.001),
                 decay.unwrap_or(0.0).max(0.001),

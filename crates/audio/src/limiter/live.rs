@@ -85,6 +85,25 @@ impl Path {
             ([sanitize_sample(left), sanitize_sample(right)], 1.0)
         }
     }
+
+    fn process_stereo(&mut self, block: &mut [f32]) -> f32 {
+        if self.settings.limiter.is_some() {
+            self.limiter.process_stereo(block);
+            let reduction = self.limiter.take_reduction();
+            if self.makeup_gain != 1.0 {
+                let makeup_gain = self.makeup_gain;
+                for sample in block.iter_mut() {
+                    *sample = (*sample * makeup_gain).clamp(-1.0, 1.0);
+                }
+            }
+            reduction
+        } else {
+            for sample in block.iter_mut() {
+                *sample = sanitize_sample(*sample);
+            }
+            1.0
+        }
+    }
 }
 
 struct Transition {
@@ -122,44 +141,54 @@ impl LiveLimiter {
         makeup: bool,
     ) -> f32 {
         let target = Settings::new(limiter, makeup);
+        let stereo_len = block.len() & !1;
+        let (stereo, remainder) = block.split_at_mut(stereo_len);
         let mut reduction = 1.0_f32;
-        let (frames, remainder) = block.as_chunks_mut::<2>();
-        for frame in frames {
+        if !stereo.is_empty() {
             if !self.initialized {
                 self.paths[self.active].configure(target);
                 self.initialized = true;
             }
-            let incoming = 1 - self.active;
-            if self.transition.is_none() && self.paths[self.active].settings != target {
-                self.paths[incoming].configure(target);
-                self.transition = Some(Transition {
-                    warm_remaining: self.paths[incoming].latency_frames(),
-                    fade_progress: 0,
-                });
-            }
-            let (mut output, mut gain) = self.paths[self.active].process_frame(frame[0], frame[1]);
-            if let Some(transition) = &mut self.transition {
-                let (next, next_gain) = self.paths[incoming].process_frame(frame[0], frame[1]);
-                if transition.warm_remaining > 0 {
-                    transition.warm_remaining -= 1;
-                } else {
-                    transition.fade_progress += 1;
-                    let weight = transition.fade_progress as f32 / self.fade_frames as f32;
-                    // A convex blend preserves full-scale safety through mode and bypass changes.
-                    for channel in 0..2 {
-                        output[channel] = (output[channel] * (1.0 - weight)
-                            + next[channel] * weight)
-                            .clamp(-1.0, 1.0);
+            if self.transition.is_none() && self.paths[self.active].settings == target {
+                reduction = self.paths[self.active].process_stereo(stereo);
+            } else {
+                let (frames, _) = stereo.as_chunks_mut::<2>();
+                for frame in frames {
+                    let incoming = 1 - self.active;
+                    if self.transition.is_none() && self.paths[self.active].settings != target {
+                        self.paths[incoming].configure(target);
+                        self.transition = Some(Transition {
+                            warm_remaining: self.paths[incoming].latency_frames(),
+                            fade_progress: 0,
+                        });
                     }
-                    gain = gain.min(next_gain);
-                    if transition.fade_progress == self.fade_frames {
-                        self.active = incoming;
-                        self.transition = None;
+                    let (mut output, mut gain) =
+                        self.paths[self.active].process_frame(frame[0], frame[1]);
+                    if let Some(transition) = &mut self.transition {
+                        let (next, next_gain) =
+                            self.paths[incoming].process_frame(frame[0], frame[1]);
+                        if transition.warm_remaining > 0 {
+                            transition.warm_remaining -= 1;
+                        } else {
+                            transition.fade_progress += 1;
+                            let weight = transition.fade_progress as f32 / self.fade_frames as f32;
+                            // A convex blend preserves full-scale safety through mode and bypass changes.
+                            for channel in 0..2 {
+                                output[channel] = (output[channel] * (1.0 - weight)
+                                    + next[channel] * weight)
+                                    .clamp(-1.0, 1.0);
+                            }
+                            gain = gain.min(next_gain);
+                            if transition.fade_progress == self.fade_frames {
+                                self.active = incoming;
+                                self.transition = None;
+                            }
+                        }
                     }
+                    frame.copy_from_slice(&output);
+                    reduction = reduction.min(gain);
                 }
             }
-            frame.copy_from_slice(&output);
-            reduction = reduction.min(gain);
         }
         for sample in remainder {
             *sample = sanitize_sample(*sample);

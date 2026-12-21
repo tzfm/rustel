@@ -35,8 +35,8 @@ pub use sources::{
     talkit_refusal,
 };
 use sources::{
-    fm_controls, oscillator_waveform, partials_controls, pulse_width_lfo_controls, sample_controls,
-    sample_envelope, speech_controls, synth_envelope, synth_source, wavetable_controls,
+    fm_controls, oscillator_waveform, partials_controls, pulse_width_lfo_controls,
+    resolve_envelope, sample_controls, speech_controls, synth_source, wavetable_controls,
 };
 #[cfg(test)]
 mod classification_tests {
@@ -3072,11 +3072,7 @@ fn resolve_voice_at(
                 // Oscillator defaults are [0.001, 0.05, 0.6, 0.01].
                 // Bus receivers keep full sustain: [0.001, 0.05, 1, 0.01].
                 // Samples and wavetables use [0.001, 0.001, 1, 0.01].
-                let envelope = if sample.is_some() || wavetable.is_some() {
-                    sample_envelope(object)?
-                } else {
-                    synth_envelope(object)?
-                };
+                let envelope = resolve_envelope(object, sample.is_some() || wavetable.is_some())?;
                 // Resolved BEFORE the modulators: an `fmh` modulator rides an
                 // operator frequency, which is a multiple of this.
                 let frequency = if plays_csound {

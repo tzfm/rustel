@@ -1,23 +1,89 @@
 //! x86 wavetable interpolation kernels.
 //!
-//! Table reads are gathered for eight independent lanes. Stereo summation,
+//! Table reads use scalar lane loads assembled with `_mm256_setr_ps` instead
+//! of `vgatherdps` to avoid gather-mitigation stalls. Stereo summation,
 //! detuning, phase advancement, and phase warping remain scalar and retain
 //! their existing order. FMA is deliberately not used.
 
 #[cfg(target_arch = "x86")]
 use std::arch::x86::{
-    _mm256_add_epi32, _mm256_add_ps, _mm256_blendv_epi8, _mm256_cmpgt_epi32, _mm256_cvtepi32_ps,
-    _mm256_cvttps_epi32, _mm256_i32gather_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_epi32,
-    _mm256_set1_ps, _mm256_setzero_si256, _mm256_storeu_ps, _mm256_sub_ps,
+    __m256, __m256i, _mm_cvtsi128_si32, _mm_extract_epi32, _mm256_add_epi32, _mm256_add_ps,
+    _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_cmpgt_epi32, _mm256_cvtepi32_ps,
+    _mm256_cvttps_epi32, _mm256_extracti128_si256, _mm256_loadu_ps, _mm256_mul_ps,
+    _mm256_set1_epi32, _mm256_set1_ps, _mm256_setr_ps, _mm256_setzero_si256, _mm256_storeu_ps,
+    _mm256_sub_ps,
 };
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{
-    _mm256_add_epi32, _mm256_add_ps, _mm256_blendv_epi8, _mm256_cmpgt_epi32, _mm256_cvtepi32_ps,
-    _mm256_cvttps_epi32, _mm256_i32gather_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_epi32,
-    _mm256_set1_ps, _mm256_setzero_si256, _mm256_storeu_ps, _mm256_sub_ps,
+    __m256, __m256i, _mm_cvtsi128_si64, _mm_extract_epi64, _mm256_add_epi32, _mm256_add_ps,
+    _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_cmpgt_epi32, _mm256_cvtepi32_ps,
+    _mm256_cvttps_epi32, _mm256_extracti128_si256, _mm256_loadu_ps, _mm256_mul_ps,
+    _mm256_set1_epi32, _mm256_set1_ps, _mm256_setr_ps, _mm256_setzero_si256, _mm256_storeu_ps,
+    _mm256_sub_ps,
 };
 
 const LANES_PER_VECTOR: usize = 8;
+
+/// Unpack eight non-negative `u32` lane indices from an AVX2 register.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn unpack_idx8(v: __m256i) -> [usize; 8] {
+    let lo = _mm256_castsi256_si128(v);
+    let hi = _mm256_extracti128_si256::<1>(v);
+    #[cfg(target_arch = "x86_64")]
+    {
+        let q0 = _mm_cvtsi128_si64(lo) as u64;
+        let q1 = _mm_extract_epi64::<1>(lo) as u64;
+        let q2 = _mm_cvtsi128_si64(hi) as u64;
+        let q3 = _mm_extract_epi64::<1>(hi) as u64;
+        [
+            (q0 as u32) as usize,
+            (q0 >> 32) as usize,
+            (q1 as u32) as usize,
+            (q1 >> 32) as usize,
+            (q2 as u32) as usize,
+            (q2 >> 32) as usize,
+            (q3 as u32) as usize,
+            (q3 >> 32) as usize,
+        ]
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        [
+            _mm_cvtsi128_si32(lo) as u32 as usize,
+            _mm_extract_epi32::<1>(lo) as u32 as usize,
+            _mm_extract_epi32::<2>(lo) as u32 as usize,
+            _mm_extract_epi32::<3>(lo) as u32 as usize,
+            _mm_cvtsi128_si32(hi) as u32 as usize,
+            _mm_extract_epi32::<1>(hi) as u32 as usize,
+            _mm_extract_epi32::<2>(hi) as u32 as usize,
+            _mm_extract_epi32::<3>(hi) as u32 as usize,
+        ]
+    }
+}
+
+/// Load eight independent samples from `base` using scalar loads.
+///
+/// # Safety
+///
+/// Caller must establish AVX2 and every `idx[k]` must lie in bounds of `base`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn load_lanes_8(base: *const f32, idx: [usize; 8]) -> __m256 {
+    // SAFETY: caller validated every index against the frame slice.
+    unsafe {
+        _mm256_setr_ps(
+            *base.add(idx[0]),
+            *base.add(idx[1]),
+            *base.add(idx[2]),
+            *base.add(idx[3]),
+            *base.add(idx[4]),
+            *base.add(idx[5]),
+            *base.add(idx[6]),
+            *base.add(idx[7]),
+        )
+    }
+}
 
 /// # Safety
 ///
@@ -39,15 +105,15 @@ pub(super) unsafe fn avx2_interpolate_lanes(
     let mut lane = 0;
 
     // SAFETY: this function's target feature supplies every intrinsic below.
-    // The caller validates both complete frames, absolute i32 gather indices,
+    // The caller validates both complete frames, absolute i32 indices,
     // phases, and all slice lengths. Each vector starts below `vectorized`.
     unsafe {
         let frame_len_f32 = _mm256_set1_ps(frame_len as f32);
         let last_index = _mm256_set1_epi32(frame_len as i32 - 1);
         let one_index = _mm256_set1_epi32(1);
         let zero_index = _mm256_setzero_si256();
-        let frame_a_base = _mm256_set1_epi32((frame_a * frame_len) as i32);
-        let frame_b_base = _mm256_set1_epi32((frame_b * frame_len) as i32);
+        let frame_a_ptr = pcm.as_ptr().add(frame_a * frame_len);
+        let frame_b_ptr = pcm.as_ptr().add(frame_b * frame_len);
         let frame_interp = _mm256_set1_ps(interp);
 
         while lane < vectorized {
@@ -62,10 +128,12 @@ pub(super) unsafe fn avx2_interpolate_lanes(
             let next_wrapped = _mm256_cmpgt_epi32(raw_next, last_index);
             let next = _mm256_blendv_epi8(raw_next, zero_index, next_wrapped);
 
-            let a0 = _mm256_i32gather_ps::<4>(pcm.as_ptr(), _mm256_add_epi32(frame_a_base, index));
-            let a1 = _mm256_i32gather_ps::<4>(pcm.as_ptr(), _mm256_add_epi32(frame_a_base, next));
-            let b0 = _mm256_i32gather_ps::<4>(pcm.as_ptr(), _mm256_add_epi32(frame_b_base, index));
-            let b1 = _mm256_i32gather_ps::<4>(pcm.as_ptr(), _mm256_add_epi32(frame_b_base, next));
+            let idx = unpack_idx8(index);
+            let nxt = unpack_idx8(next);
+            let a0 = load_lanes_8(frame_a_ptr, idx);
+            let a1 = load_lanes_8(frame_a_ptr, nxt);
+            let b0 = load_lanes_8(frame_b_ptr, idx);
+            let b1 = load_lanes_8(frame_b_ptr, nxt);
 
             let sample_a = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_sub_ps(a1, a0), fraction));
             let sample_b = _mm256_add_ps(b0, _mm256_mul_ps(_mm256_sub_ps(b1, b0), fraction));

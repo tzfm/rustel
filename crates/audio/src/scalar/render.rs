@@ -45,30 +45,61 @@ use crate::pool::{JobKind, JoinGuard, PoolHandle};
 use crate::sample::{SampleBank, SampleResamplingMode};
 use crate::supersaw_kernel::StaticSupersawKernel;
 
-/// On x86_64, flush subnormal inputs and results to zero so quiet filter and
-/// reverb tails avoid denormal arithmetic costs. These flags are per-thread;
-/// set them at every `process_block` because init may run on another thread.
-/// A plugin worker sets them at each job.
-/// Miri has no inline assembly, so a Miri run keeps the default flags.
-pub(crate) fn enable_denormal_flush() {
+/// On x86_64, flush subnormal inputs and results to zero for the duration of a
+/// render block or worker job so quiet filter and reverb tails avoid denormal
+/// arithmetic costs, restoring the caller's MXCSR bits on drop.
+/// Miri has no inline assembly, so Miri and non-x86_64 targets are no-ops.
+pub(crate) struct DenormalFlushGuard {
     #[cfg(all(target_arch = "x86_64", not(miri)))]
-    {
-        const FTZ: u32 = 1 << 15;
-        const DAZ: u32 = 1 << 6;
-        let mut csr = 0u32;
-        // SAFETY: `stmxcsr`/`ldmxcsr` only read and write this thread's MXCSR.
-        unsafe {
-            std::arch::asm!(
-                "stmxcsr [{csr}]",
-                csr = in(reg) &mut csr,
-                options(nostack, preserves_flags)
-            );
-            let flushed = csr | FTZ | DAZ;
-            if csr != flushed {
-                csr = flushed;
+    saved: Option<u32>,
+}
+
+impl DenormalFlushGuard {
+    #[inline]
+    pub(crate) fn enter() -> Self {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            const FTZ: u32 = 1 << 15;
+            const DAZ: u32 = 1 << 6;
+            let mut csr = 0u32;
+            // SAFETY: `stmxcsr`/`ldmxcsr` only read and write this thread's MXCSR.
+            unsafe {
+                std::arch::asm!(
+                    "stmxcsr [{csr}]",
+                    csr = in(reg) &mut csr,
+                    options(nostack, preserves_flags)
+                );
+                let flushed = csr | FTZ | DAZ;
+                if csr != flushed {
+                    let saved = csr;
+                    csr = flushed;
+                    std::arch::asm!(
+                        "ldmxcsr [{csr}]",
+                        csr = in(reg) &csr,
+                        options(nostack, preserves_flags)
+                    );
+                    return Self { saved: Some(saved) };
+                }
+            }
+            Self { saved: None }
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for DenormalFlushGuard {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        if let Some(saved) = self.saved {
+            // SAFETY: restores the thread's MXCSR captured on entry.
+            unsafe {
                 std::arch::asm!(
                     "ldmxcsr [{csr}]",
-                    csr = in(reg) &csr,
+                    csr = in(reg) &saved,
                     options(nostack, preserves_flags)
                 );
             }
@@ -402,10 +433,8 @@ fn mix_orbits_to_output(
             let block = &mut blocks[orbit];
             let djf = &mut djfs[orbit];
             if djf.active {
-                for i in 0..sub_len {
-                    block[0][i] = djf.process(0, block[0][i], sr);
-                    block[1][i] = djf.process(1, block[1][i], sr);
-                }
+                let (left, right) = block.split_at_mut(1);
+                djf.process_stereo_block(&mut left[0][..sub_len], &mut right[0][..sub_len], sr);
             }
             let bl_slice = &block[0][..sub_len];
             let br_slice = &block[1][..sub_len];
@@ -472,10 +501,8 @@ fn mix_orbits_to_output(
         if djf.active {
             // The filter keeps processing zeros, so its state rings out - run
             // it even on silent frames.
-            for i in 0..sub_len {
-                block[0][i] = djf.process(0, block[0][i], sr);
-                block[1][i] = djf.process(1, block[1][i], sr);
-            }
+            let (left, right) = block.split_at_mut(1);
+            djf.process_stereo_block(&mut left[0][..sub_len], &mut right[0][..sub_len], sr);
         }
         let bl_slice = &block[0][..sub_len];
         let br_slice = &block[1][..sub_len];
@@ -596,7 +623,7 @@ fn route_voice_frame(
 ) {
     let raw = (entering(raw.0), entering(raw.1));
     let send_sig = (entering(send_sig.0), entering(send_sig.1));
-    let delay_wet = (v.delay_wet + mod_adds.delay_send).max(0.0);
+    let delay_wet = entering(v.delay_wet + mod_adds.delay_send).max(0.0);
     if delay_wet > 0.0 && v.delay_wet > 0.0 {
         // The room of the chain takes the send in front of the effects, with no
         // post gain: the chain applies it after them.
@@ -619,7 +646,7 @@ fn route_voice_frame(
             }
         }
     }
-    let reverb_wet = (v.reverb_wet + mod_adds.room_send).max(0.0);
+    let reverb_wet = entering(v.reverb_wet + mod_adds.room_send).max(0.0);
     if reverb_wet > 0.0 && v.reverb_wet > 0.0 {
         if let Some(room) = chain_reverb_of(chain_rooms, v) {
             room[0][i] += raw.0 * reverb_wet;
@@ -645,7 +672,7 @@ fn route_voice_frame(
         slot[0] += entering(send_sig.0 * send);
         slot[1] += entering(send_sig.1 * send);
     }
-    let dry = v.dry_gain + mod_adds.dry;
+    let dry = entering(v.dry_gain + mod_adds.dry);
     let (left, right) = (raw.0 * dry, raw.1 * dry);
     let mix = if v.piano {
         piano_mix
@@ -850,9 +877,9 @@ fn render_plain_voice(
     };
     let scale = v.amplitude_scale * env;
     let post_gain = v.controls.postgain;
-    let delay_wet = (v.delay_wet + 0.0).max(0.0);
-    let reverb_wet = (v.reverb_wet + 0.0).max(0.0);
-    let dry = v.dry_gain + 0.0;
+    let delay_wet = entering(v.delay_wet + 0.0).max(0.0);
+    let reverb_wet = entering(v.reverb_wet + 0.0).max(0.0);
+    let dry = entering(v.dry_gain + 0.0);
     let mix = if v.piano {
         piano_mix
     } else {
@@ -1306,11 +1333,11 @@ fn mix_plain_voice_output(
 
     // Pan, postgain, sends, and dry mix into the target buffers.
     let post_gain = v.controls.postgain;
-    let delay_wet = (v.delay_wet + 0.0).max(0.0);
+    let delay_wet = entering(v.delay_wet + 0.0).max(0.0);
     let has_delay = delay_wet > 0.0 && v.delay_wet > 0.0 && orbit_delays[v.orbit].active;
-    let reverb_wet = (v.reverb_wet + 0.0).max(0.0);
+    let reverb_wet = entering(v.reverb_wet + 0.0).max(0.0);
     let has_reverb = reverb_wet > 0.0 && v.reverb_wet > 0.0;
-    let dry = v.dry_gain + 0.0;
+    let dry = entering(v.dry_gain + 0.0);
     let mix = if v.piano {
         piano_mix.expect("piano voice requires piano mix")
     } else {
@@ -1734,27 +1761,29 @@ fn try_mix_plain_mono_batch<const N: usize>(
 ) -> bool {
     let orbit = voices[0].orbit;
     let delay_active = orbit_delays[orbit].active;
-    let has_delay = delay_active && voices[0].delay_wet > 0.0;
-    let has_reverb = voices[0].reverb_wet > 0.0;
+    let has_delay = delay_active && entering(voices[0].delay_wet).max(0.0) > 0.0;
+    let has_reverb = entering(voices[0].reverb_wet).max(0.0) > 0.0;
     let mut gains = [0.0f32; N];
     let mut rev_wets = [0.0f32; N];
     let mut del_wets = [0.0f32; N];
     for i in 0..N {
         let v = &voices[i];
+        let del_wet = entering(v.delay_wet).max(0.0);
+        let rev_wet = entering(v.reverb_wet).max(0.0);
         if v.orbit != orbit
             || v.piano
             || v.distort_curve.is_some()
             || v.controls.postgain != 1.0
             || v.dry_gain != 1.0
             || v.left_gain.to_bits() != v.right_gain.to_bits()
-            || (delay_active && v.delay_wet > 0.0) != has_delay
-            || (v.reverb_wet > 0.0) != has_reverb
+            || (delay_active && del_wet > 0.0) != has_delay
+            || (rev_wet > 0.0) != has_reverb
         {
             return false;
         }
         gains[i] = v.left_gain;
-        rev_wets[i] = v.reverb_wet;
-        del_wets[i] = v.delay_wet;
+        rev_wets[i] = rev_wet;
+        del_wets[i] = del_wet;
     }
     let [mix_l, mix_r] = &mut blocks[orbit];
     match (has_delay, has_reverb) {
@@ -1902,20 +1931,21 @@ fn render_plain_fm_x4_batch(
     if all_steady {
         let orbit = voices[0].orbit;
         let delay_active = orbit_delays[orbit].active;
-        let has_reverb = voices[0].reverb_wet > 0.0;
+        let has_reverb = entering(voices[0].reverb_wet).max(0.0) > 0.0;
         let mut pan_gains = [1.0f32; 4];
         let mut rev_wets = [0.0f32; 4];
         let mut can_fuse = true;
         for i in 0..4 {
             let v = &voices[i];
+            let rev_wet = entering(v.reverb_wet).max(0.0);
             if v.orbit != orbit
                 || v.piano
                 || v.distort_curve.is_some()
                 || v.controls.postgain != 1.0
                 || v.dry_gain != 1.0
                 || v.left_gain.to_bits() != v.right_gain.to_bits()
-                || (delay_active && v.delay_wet > 0.0)
-                || (v.reverb_wet > 0.0) != has_reverb
+                || (delay_active && entering(v.delay_wet).max(0.0) > 0.0)
+                || (rev_wet > 0.0) != has_reverb
                 || env_scales[i].is_nan()
                 || env_scales[i].abs() > VOICE_ENTRY_LIMIT
             {
@@ -1923,7 +1953,7 @@ fn render_plain_fm_x4_batch(
                 break;
             }
             pan_gains[i] = v.left_gain;
-            rev_wets[i] = v.reverb_wet;
+            rev_wets[i] = rev_wet;
         }
         if can_fuse {
             let [mix_l, mix_r] = &mut blocks[orbit];
@@ -3231,7 +3261,7 @@ impl ScalarBackend {
         block_offset: usize,
         input_base: Option<(f64, f64)>,
     ) {
-        enable_denormal_flush();
+        let _denormal_flush = DenormalFlushGuard::enter();
         // A takeover cut expires once its block has passed the cut frame:
         // the block that contains it is the last one whose activation pass
         // can see an outgoing-generation onset, and a later flip re-arms or
@@ -3761,6 +3791,7 @@ impl ScalarBackend {
                         }
                         (
                             VoiceSource::Wavetable {
+                                plan: PreparedWavetable::new(&wavetable),
                                 controls: wavetable,
                                 phases,
                                 lfo_phase: None,
@@ -4411,6 +4442,7 @@ impl ScalarBackend {
                             }
                             FxStageState {
                             kabel: stage.kabel.map(|controls| lease_kabel(&mut self.kabel_pool, &self.kabel_programs, controls, f64::from(self.sample_rate))),
+                            distort_curve: stage.distort.map(|d| d.curve(d.shape())),
                             controls: stage,
                             filters: {
                                 let mut chain = FilterChain::new(stage.filters, sample_rate);
@@ -6532,12 +6564,14 @@ impl ScalarBackend {
                                     }
                                     VoiceSource::Wavetable {
                                         controls,
+                                        plan,
                                         phases,
                                         lfo_phase,
                                         warp_lfo_phase,
                                     } => Self::wavetable_sample(
                                         bank,
                                         controls,
+                                        plan,
                                         phases,
                                         lfo_phase,
                                         warp_lfo_phase,

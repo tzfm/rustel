@@ -43,6 +43,59 @@ fn split_disjoint_delay(
     }
 }
 
+/// Split a delay-line buffer into non-overlapping `(write_slice, fb_pair_slice)`
+/// where `fb_pair_slice` covers `fb_older..fb_older + chunk + 1` for adjacent
+/// fractional interpolation.
+#[inline]
+fn split_disjoint_delay_pair(
+    line: &mut [f32],
+    write: usize,
+    fb_older: usize,
+    chunk: usize,
+) -> (&mut [f32], &[f32]) {
+    if write < fb_older {
+        let (first, second) = line.split_at_mut(fb_older);
+        (&mut first[write..write + chunk], &second[..chunk + 1])
+    } else {
+        let (first, second) = line.split_at_mut(write);
+        (&mut second[..chunk], &first[fb_older..fb_older + chunk + 1])
+    }
+}
+
+/// Flush subnormals to zero on targets without hardware FTZ+DAZ.
+#[inline(always)]
+fn flush_denormal_f64(value: f64) -> f64 {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        value
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        if (value.to_bits() & 0x7ff0_0000_0000_0000) == 0 {
+            0.0
+        } else {
+            value
+        }
+    }
+}
+
+/// Flush subnormals to zero on targets without hardware FTZ+DAZ.
+#[inline(always)]
+fn flush_denormal_f32(value: f32) -> f32 {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        value
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        if (value.to_bits() & 0x7f80_0000) == 0 {
+            0.0
+        } else {
+            value
+        }
+    }
+}
+
 /// What a feedback line is allowed to remember.
 ///
 /// A delay line is the one place in the graph where a single bad sample is
@@ -139,78 +192,121 @@ impl OrbitDelay {
         if frames == 0 || len == 0 {
             return;
         }
-        let unmodulated = !self.block.modulated
-            || (self.block.time_mod[..frames].iter().all(|&m| m == 0.0)
-                && self.block.feedback_mod[..frames].iter().all(|&m| m == 0.0));
-        if unmodulated {
+        let (const_time_mod, const_fb_mod) = if !self.block.modulated {
+            (Some(0.0f32), Some(0.0f32))
+        } else {
+            let tm0 = self.block.time_mod[0];
+            let fm0 = self.block.feedback_mod[0];
+            let same_tm = self.block.time_mod[..frames]
+                .iter()
+                .all(|&m| m.to_bits() == tm0.to_bits());
+            let same_fm = self.block.feedback_mod[..frames]
+                .iter()
+                .all(|&m| m.to_bits() == fm0.to_bits());
+            (same_tm.then_some(tm0), same_fm.then_some(fm0))
+        };
+        if let (Some(tm0), Some(fm0)) = (const_time_mod, const_fb_mod) {
             let ceiling = (len - 1) as f32;
             let floor = 128.0_f32.min(ceiling);
-            let d_out = (self.time_frames as f32).clamp(floor, ceiling);
-            let d_fb = (self.time_frames as f32 + FEEDBACK_QUANTUM as f32).clamp(floor, ceiling);
-            if d_out.fract() == 0.0 && d_fb.fract() == 0.0 {
-                let out_whole = d_out as usize;
-                let fb_whole = d_fb as usize;
-                let feedback = self.feedback.clamp(-1.0, 1.0);
-                let mut write = self.write;
-                let mut out_idx = (write + len - out_whole) % len;
-                let mut fb_idx = (write + len - fb_whole) % len;
-                let mut energized = self.energized;
-                let line_l = &mut self.left;
-                let line_r = &mut self.right;
-                let in_l = &self.block.input[0];
-                let in_r = &self.block.input[1];
-                if frames <= crate::reverb::REVERB_BLOCK
-                    && len >= 2 * frames
-                    && out_whole >= frames
-                    && out_whole <= len - frames
-                    && fb_whole >= frames
-                    && fb_whole <= len - frames
-                {
-                    let mut done = 0usize;
-                    while done < frames {
-                        let rem = frames - done;
-                        let chunk = rem.min(len - write).min(len - out_idx).min(len - fb_idx);
-                        for ((dst, &src), (dst_r, &src_r)) in left[done..done + chunk]
-                            .iter_mut()
-                            .zip(&line_l[out_idx..out_idx + chunk])
-                            .zip(
-                                right[done..done + chunk]
-                                    .iter_mut()
-                                    .zip(&line_r[out_idx..out_idx + chunk]),
-                            )
-                        {
-                            *dst += src;
-                            *dst_r += src_r;
+            let delay_frames = self.time_frames as f32 + tm0 * sample_rate as f32;
+            let d_out = delay_frames.clamp(floor, ceiling);
+            let d_fb = (delay_frames + FEEDBACK_QUANTUM as f32).clamp(floor, ceiling);
+            if d_out.is_finite() && d_fb.is_finite() {
+                let feedback = (self.feedback + fm0).clamp(-1.0, 1.0);
+                if d_out.fract() == 0.0 && d_fb.fract() == 0.0 {
+                    let out_whole = d_out as usize;
+                    let fb_whole = d_fb as usize;
+                    let mut write = self.write;
+                    let mut out_idx = (write + len - out_whole) % len;
+                    let mut fb_idx = (write + len - fb_whole) % len;
+                    let mut energized = self.energized;
+                    let line_l = &mut self.left;
+                    let line_r = &mut self.right;
+                    let in_l = &self.block.input[0];
+                    let in_r = &self.block.input[1];
+                    if frames <= crate::reverb::REVERB_BLOCK
+                        && len >= 2 * frames
+                        && out_whole >= frames
+                        && out_whole <= len - frames
+                        && fb_whole >= frames
+                        && fb_whole <= len - frames
+                    {
+                        let mut done = 0usize;
+                        while done < frames {
+                            let rem = frames - done;
+                            let chunk = rem.min(len - write).min(len - out_idx).min(len - fb_idx);
+                            for ((dst, &src), (dst_r, &src_r)) in left[done..done + chunk]
+                                .iter_mut()
+                                .zip(&line_l[out_idx..out_idx + chunk])
+                                .zip(
+                                    right[done..done + chunk]
+                                        .iter_mut()
+                                        .zip(&line_r[out_idx..out_idx + chunk]),
+                                )
+                            {
+                                *dst += src;
+                                *dst_r += src_r;
+                            }
+                            let (wr_l, fb_l) = split_disjoint_delay(line_l, write, fb_idx, chunk);
+                            let (wr_r, fb_r) = split_disjoint_delay(line_r, write, fb_idx, chunk);
+                            let in_l_slice = &in_l[done..done + chunk];
+                            let in_r_slice = &in_r[done..done + chunk];
+                            let mut old_e = 0usize;
+                            let mut new_e = 0usize;
+                            for k in 0..chunk {
+                                let ol = wr_l[k];
+                                let or = wr_r[k];
+                                let nl = storable(in_l_slice[k] + feedback * fb_l[k]);
+                                let nr = storable(in_r_slice[k] + feedback * fb_r[k]);
+                                wr_l[k] = nl;
+                                wr_r[k] = nr;
+                                old_e += usize::from(ol.abs() > Self::SILENCE_FLOOR)
+                                    + usize::from(or.abs() > Self::SILENCE_FLOOR);
+                                new_e += usize::from(nl.abs() > Self::SILENCE_FLOOR)
+                                    + usize::from(nr.abs() > Self::SILENCE_FLOOR);
+                            }
+                            energized = energized.saturating_sub(old_e).saturating_add(new_e);
+                            done += chunk;
+                            write += chunk;
+                            if write == len {
+                                write = 0;
+                            }
+                            out_idx += chunk;
+                            if out_idx == len {
+                                out_idx = 0;
+                            }
+                            fb_idx += chunk;
+                            if fb_idx == len {
+                                fb_idx = 0;
+                            }
                         }
-                        let (wr_l, fb_l) = split_disjoint_delay(line_l, write, fb_idx, chunk);
-                        let (wr_r, fb_r) = split_disjoint_delay(line_r, write, fb_idx, chunk);
-                        let in_l_slice = &in_l[done..done + chunk];
-                        let in_r_slice = &in_r[done..done + chunk];
-                        let mut old_e = 0usize;
-                        let mut new_e = 0usize;
-                        for k in 0..chunk {
-                            let ol = wr_l[k];
-                            let or = wr_r[k];
-                            let nl = storable(in_l_slice[k] + feedback * fb_l[k]);
-                            let nr = storable(in_r_slice[k] + feedback * fb_r[k]);
-                            wr_l[k] = nl;
-                            wr_r[k] = nr;
-                            old_e += usize::from(ol.abs() > Self::SILENCE_FLOOR)
-                                + usize::from(or.abs() > Self::SILENCE_FLOOR);
-                            new_e += usize::from(nl.abs() > Self::SILENCE_FLOOR)
-                                + usize::from(nr.abs() > Self::SILENCE_FLOOR);
-                        }
-                        energized = energized.saturating_sub(old_e).saturating_add(new_e);
-                        done += chunk;
-                        write += chunk;
+                        self.write = write;
+                        self.energized = energized;
+                        return;
+                    }
+                    for i in 0..frames {
+                        left[i] += line_l[out_idx];
+                        right[i] += line_r[out_idx];
+                        let new_l = storable(in_l[i] + feedback * line_l[fb_idx]);
+                        let new_r = storable(in_r[i] + feedback * line_r[fb_idx]);
+                        let old_l = line_l[write];
+                        let old_r = line_r[write];
+                        energized = energized
+                            .saturating_sub(usize::from(old_l.abs() > Self::SILENCE_FLOOR))
+                            .saturating_add(usize::from(new_l.abs() > Self::SILENCE_FLOOR))
+                            .saturating_sub(usize::from(old_r.abs() > Self::SILENCE_FLOOR))
+                            .saturating_add(usize::from(new_r.abs() > Self::SILENCE_FLOOR));
+                        line_l[write] = new_l;
+                        line_r[write] = new_r;
+                        write += 1;
                         if write == len {
                             write = 0;
                         }
-                        out_idx += chunk;
+                        out_idx += 1;
                         if out_idx == len {
                             out_idx = 0;
                         }
-                        fb_idx += chunk;
+                        fb_idx += 1;
                         if fb_idx == len {
                             fb_idx = 0;
                         }
@@ -219,31 +315,115 @@ impl OrbitDelay {
                     self.energized = energized;
                     return;
                 }
-                for i in 0..frames {
-                    left[i] += line_l[out_idx];
-                    right[i] += line_r[out_idx];
-                    let new_l = storable(in_l[i] + feedback * line_l[fb_idx]);
-                    let new_r = storable(in_r[i] + feedback * line_r[fb_idx]);
-                    let old_l = line_l[write];
-                    let old_r = line_r[write];
-                    energized = energized
-                        .saturating_sub(usize::from(old_l.abs() > Self::SILENCE_FLOOR))
-                        .saturating_add(usize::from(new_l.abs() > Self::SILENCE_FLOOR))
-                        .saturating_sub(usize::from(old_r.abs() > Self::SILENCE_FLOOR))
-                        .saturating_add(usize::from(new_r.abs() > Self::SILENCE_FLOOR));
-                    line_l[write] = new_l;
-                    line_r[write] = new_r;
-                    write += 1;
+                let out_whole = d_out.floor() as usize;
+                let out_frac = d_out - out_whole as f32;
+                let out_inv_frac = 1.0 - out_frac;
+                let fb_whole = d_fb.floor() as usize;
+                let fb_frac = d_fb - fb_whole as f32;
+                let fb_inv_frac = 1.0 - fb_frac;
+                let mut write = self.write;
+                let mut out_newer = (write + len - out_whole) % len;
+                let mut out_older = (out_newer + len - 1) % len;
+                let mut fb_newer = (write + len - fb_whole) % len;
+                let mut fb_older = (fb_newer + len - 1) % len;
+                let mut energized = self.energized;
+                let line_l = &mut self.left;
+                let line_r = &mut self.right;
+                let in_l = &self.block.input[0];
+                let in_r = &self.block.input[1];
+                let disjoint = frames <= crate::reverb::REVERB_BLOCK
+                    && len > 2 * frames
+                    && out_whole >= frames
+                    && out_whole < len - frames
+                    && fb_whole >= frames
+                    && fb_whole < len - frames;
+                let mut done = 0usize;
+                while done < frames {
+                    let rem = frames - done;
+                    let chunk = rem
+                        .min(len - write)
+                        .min(len - out_newer)
+                        .min(len - out_older)
+                        .min(len - fb_newer)
+                        .min(len - fb_older);
+                    if disjoint && fb_older + 1 == fb_newer {
+                        let dst_l = &mut left[done..done + chunk];
+                        let dst_r = &mut right[done..done + chunk];
+                        let out_l_old = &line_l[out_older..out_older + chunk];
+                        let out_l_new = &line_l[out_newer..out_newer + chunk];
+                        let out_r_old = &line_r[out_older..out_older + chunk];
+                        let out_r_new = &line_r[out_newer..out_newer + chunk];
+                        for k in 0..chunk {
+                            dst_l[k] += out_l_old[k] * out_frac + out_l_new[k] * out_inv_frac;
+                            dst_r[k] += out_r_old[k] * out_frac + out_r_new[k] * out_inv_frac;
+                        }
+                        let (wr_l, fb_l_pair) =
+                            split_disjoint_delay_pair(line_l, write, fb_older, chunk);
+                        let (wr_r, fb_r_pair) =
+                            split_disjoint_delay_pair(line_r, write, fb_older, chunk);
+                        let in_l_slice = &in_l[done..done + chunk];
+                        let in_r_slice = &in_r[done..done + chunk];
+                        let mut old_e = 0usize;
+                        let mut new_e = 0usize;
+                        for k in 0..chunk {
+                            let ol = wr_l[k];
+                            let or = wr_r[k];
+                            let fb_l = fb_l_pair[k] * fb_frac + fb_l_pair[k + 1] * fb_inv_frac;
+                            let fb_r = fb_r_pair[k] * fb_frac + fb_r_pair[k + 1] * fb_inv_frac;
+                            let nl = storable(in_l_slice[k] + feedback * fb_l);
+                            let nr = storable(in_r_slice[k] + feedback * fb_r);
+                            wr_l[k] = nl;
+                            wr_r[k] = nr;
+                            old_e += usize::from(ol.abs() > Self::SILENCE_FLOOR)
+                                + usize::from(or.abs() > Self::SILENCE_FLOOR);
+                            new_e += usize::from(nl.abs() > Self::SILENCE_FLOOR)
+                                + usize::from(nr.abs() > Self::SILENCE_FLOOR);
+                        }
+                        energized = energized.saturating_sub(old_e).saturating_add(new_e);
+                    } else {
+                        for k in 0..chunk {
+                            let i = done + k;
+                            left[i] += line_l[out_older + k] * out_frac
+                                + line_l[out_newer + k] * out_inv_frac;
+                            right[i] += line_r[out_older + k] * out_frac
+                                + line_r[out_newer + k] * out_inv_frac;
+                            let fb_l =
+                                line_l[fb_older + k] * fb_frac + line_l[fb_newer + k] * fb_inv_frac;
+                            let fb_r =
+                                line_r[fb_older + k] * fb_frac + line_r[fb_newer + k] * fb_inv_frac;
+                            let new_l = storable(in_l[i] + feedback * fb_l);
+                            let new_r = storable(in_r[i] + feedback * fb_r);
+                            let old_l = line_l[write + k];
+                            let old_r = line_r[write + k];
+                            energized = energized
+                                .saturating_sub(usize::from(old_l.abs() > Self::SILENCE_FLOOR))
+                                .saturating_add(usize::from(new_l.abs() > Self::SILENCE_FLOOR))
+                                .saturating_sub(usize::from(old_r.abs() > Self::SILENCE_FLOOR))
+                                .saturating_add(usize::from(new_r.abs() > Self::SILENCE_FLOOR));
+                            line_l[write + k] = new_l;
+                            line_r[write + k] = new_r;
+                        }
+                    }
+                    done += chunk;
+                    write += chunk;
                     if write == len {
                         write = 0;
                     }
-                    out_idx += 1;
-                    if out_idx == len {
-                        out_idx = 0;
+                    out_newer += chunk;
+                    if out_newer == len {
+                        out_newer = 0;
                     }
-                    fb_idx += 1;
-                    if fb_idx == len {
-                        fb_idx = 0;
+                    out_older += chunk;
+                    if out_older == len {
+                        out_older = 0;
+                    }
+                    fb_newer += chunk;
+                    if fb_newer == len {
+                        fb_newer = 0;
+                    }
+                    fb_older += chunk;
+                    if fb_older == len {
+                        fb_older = 0;
                     }
                 }
                 self.write = write;
@@ -400,6 +580,7 @@ impl NotchState {
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
+        let y = flush_denormal_f32(y);
         self.y1 = y;
         y
     }
@@ -549,8 +730,7 @@ pub(super) fn apply_fx_stage(
         );
     }
 
-    if let Some(distort) = stage.distort {
-        let curve = distort.curve(distort.shape());
+    if let Some(curve) = state.distort_curve {
         left = curve.apply(left);
         if stereo {
             right = curve.apply(right);
@@ -717,14 +897,22 @@ pub(super) fn voice_fx_pre_distort(
     }
     if let Some(crush) = controls.crush {
         let crush = f64::from(crush + fx_mod.crush).max(1.0);
-        let x = crush_levels(crush);
-        // Round half-up (floor(x + 0.5)), which differs from f64::round on
-        // negative halves.
-        sample = ((f64::from(sample) * x + 0.5).floor() / x) as f32;
+        if crush < 54.0 {
+            let x = crush_levels(crush);
+            // Round half-up (floor(x + 0.5)), which differs from f64::round on
+            // negative halves.
+            sample = ((f64::from(sample) * x + 0.5).floor() / x) as f32;
+        }
     }
     if let Some(sh) = controls.shape {
         let s0 = f64::from(sh.shape + fx_mod.shape);
-        let s0 = if s0 < 1.0 { s0 } else { 1.0 - 4e-10 };
+        let s0 = if s0.is_finite() {
+            s0.clamp(0.0, 1.0 - 4e-10)
+        } else if s0 > 0.0 {
+            1.0 - 4e-10
+        } else {
+            0.0
+        };
         let k = (2.0 * s0) / (1.0 - s0);
         let post = f64::from(sh.postgain + fx_mod.shape_vol).clamp(0.001, 1.0);
         let x = f64::from(sample);
@@ -765,8 +953,16 @@ impl TransientState {
         let peakiness = js_clamp(self.scaling * (att - sus) / (sus + 1e-6), -1.5, 1.5);
         let att_scale = peakiness.max(0.0);
         let sus_scale = (-peakiness).max(0.0);
-        let attack_gain = db_to_lin(self.attack_amt * att_scale * 18.0);
-        let sustain_gain = db_to_lin(self.sustain_amt * sus_scale * 36.0);
+        let attack_gain = if att_scale != 0.0 && self.attack_amt != 0.0 {
+            db_to_lin(self.attack_amt * att_scale * 18.0)
+        } else {
+            1.0
+        };
+        let sustain_gain = if sus_scale != 0.0 && self.sustain_amt != 0.0 {
+            db_to_lin(self.sustain_amt * sus_scale * 36.0)
+        } else {
+            1.0
+        };
         let gain = js_clamp(attack_gain * sustain_gain, 0.0, 8.0);
         *avg_gain = lerp(*avg_gain, gain, self.gain_coeff);
         let makeup = if *avg_gain > 1e-3 {
@@ -808,33 +1004,59 @@ fn db_to_lin(db: f32) -> f32 {
     10.0f32.powf(db / 20.0)
 }
 
+/// Fixed resonance factor `0.5^(8 * 0.1 + 1) = 0.5^1.8` for the per-orbit DJF.
+const DJF_RESONANCE: f64 = 0.287_174_588_749_258_7;
+
 impl DjfState {
     #[inline]
-    pub(super) fn process(&mut self, ch: usize, input: f32, sample_rate: f64) -> f32 {
+    pub(super) fn process_stereo_block(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sample_rate: f64,
+    ) {
         let value = (self.value + self.modulation).clamp(0.0, 1.0);
         let (hipass, v) = if value > 0.51 {
             (true, (value - 0.5) * 2.0)
         } else if value < 0.49 {
             (false, value * 2.0)
         } else {
-            return input;
+            return;
         };
         let cutoff = f64::from(v * 11.0)
             .powi(4)
             .clamp(0.0, sample_rate * 0.5 - 1.0);
         let c = (2.0 * (cutoff * std::f64::consts::PI / sample_rate).sin()).clamp(0.0, 1.14);
-        // resonance fixed at 0.1: r = 0.5^(8·0.1 + 1)
-        let r = 0.5f64.powf(1.8);
-        let mrc = 1.0 - r * c;
-        let state = &mut self.s[ch];
-        let x = f64::from(input);
-        state[0] = mrc * state[0] - c * state[1] + c * x;
-        state[1] = mrc * state[1] + c * state[0];
+        let mrc = 1.0 - DJF_RESONANCE * c;
+        let (mut s0_l, mut s1_l) = (self.s[0][0], self.s[0][1]);
+        let (mut s0_r, mut s1_r) = (self.s[1][0], self.s[1][1]);
         if hipass {
-            (x - state[1]) as f32
+            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                let xl = f64::from(*l);
+                s0_l = flush_denormal_f64(mrc * s0_l - c * s1_l + c * xl);
+                s1_l = flush_denormal_f64(mrc * s1_l + c * s0_l);
+                *l = (xl - s1_l) as f32;
+
+                let xr = f64::from(*r);
+                s0_r = flush_denormal_f64(mrc * s0_r - c * s1_r + c * xr);
+                s1_r = flush_denormal_f64(mrc * s1_r + c * s0_r);
+                *r = (xr - s1_r) as f32;
+            }
         } else {
-            state[1] as f32
+            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                let xl = f64::from(*l);
+                s0_l = flush_denormal_f64(mrc * s0_l - c * s1_l + c * xl);
+                s1_l = flush_denormal_f64(mrc * s1_l + c * s0_l);
+                *l = s1_l as f32;
+
+                let xr = f64::from(*r);
+                s0_r = flush_denormal_f64(mrc * s0_r - c * s1_r + c * xr);
+                s1_r = flush_denormal_f64(mrc * s1_r + c * s0_r);
+                *r = s1_r as f32;
+            }
         }
+        self.s[0] = [s0_l, s1_l];
+        self.s[1] = [s0_r, s1_r];
     }
 }
 
@@ -982,20 +1204,13 @@ impl CompressorState {
             // `release_frames` at x = 0..3, x spanning -12 -> 0 dB.
             let x = (diff.clamp(-12.0, 0.0) + 12.0) * 0.25;
             let release_frames = sample_rate * c.release_secs;
-            let mut coeffs = [0.0f32; 5];
-            for (slot, row) in coeffs.iter_mut().zip(COMPRESSOR_POLY) {
-                let mut sum = 0.0f64;
-                for (weight, zone) in row.iter().zip(COMPRESSOR_RELEASE_ZONES) {
-                    sum += weight * f64::from(zone);
-                }
-                *slot = release_frames * sum as f32;
-            }
+            let c0 = release_frames * COMPRESSOR_RELEASE_COEFFS[0];
+            let c1 = release_frames * COMPRESSOR_RELEASE_COEFFS[1];
+            let c2 = release_frames * COMPRESSOR_RELEASE_COEFFS[2];
+            let c3 = release_frames * COMPRESSOR_RELEASE_COEFFS[3];
+            let c4 = release_frames * COMPRESSOR_RELEASE_COEFFS[4];
             let x2 = x * x;
-            let calc_release_frames = coeffs[0]
-                + coeffs[1] * x
-                + coeffs[2] * x2
-                + coeffs[3] * x2 * x
-                + coeffs[4] * x2 * x2;
+            let calc_release_frames = c0 + c1 * x + c2 * x2 + c3 * x2 * x + c4 * x2 * x2;
             const DB_SPACING: f32 = 5.0;
             self.envelope_rate = compressor_db_to_lin(DB_SPACING / calc_release_frames);
         } else {
@@ -1506,6 +1721,59 @@ mod tests {
         for crush in whole.chain([1.5, 4.25, 12.75, 2000.0, f64::INFINITY]) {
             let want = (crush - 1.0).exp2();
             assert_eq!(crush_levels(crush).to_bits(), want.to_bits(), "{crush}");
+        }
+    }
+
+    #[test]
+    fn extreme_crush_and_negative_shape_stay_finite() {
+        let vowel_coefs = [NotchCoefs::default(); 5];
+        let mut vowel_filters = [[NotchState::default(); 5]; 2];
+        let mut coarse_hold = [0.0_f32; 2];
+        let hold = FxParamHold::default();
+        for crush in [1025.0_f32, f32::INFINITY] {
+            let controls = FxWorkletControls {
+                vowel: None,
+                coarse: None,
+                crush: Some(crush),
+                shape: None,
+            };
+            for sample in [0.0_f32, 0.5, -0.75, 1.0] {
+                let out = voice_fx_pre_distort(
+                    sample,
+                    0,
+                    controls,
+                    &vowel_coefs,
+                    &mut vowel_filters,
+                    &mut coarse_hold,
+                    0.0,
+                    &hold,
+                );
+                assert_eq!(out.to_bits(), sample.to_bits());
+            }
+        }
+        for shape in [-1.0_f32, -2.0, f32::NAN] {
+            let controls = FxWorkletControls {
+                vowel: None,
+                coarse: None,
+                crush: None,
+                shape: Some(crate::backend::ShapeControls {
+                    shape,
+                    postgain: 1.0,
+                }),
+            };
+            for sample in [0.0_f32, 0.5, 0.75, 1.0, -1.0] {
+                let out = voice_fx_pre_distort(
+                    sample,
+                    0,
+                    controls,
+                    &vowel_coefs,
+                    &mut vowel_filters,
+                    &mut coarse_hold,
+                    0.0,
+                    &hold,
+                );
+                assert!(out.is_finite(), "shape={shape} sample={sample} gave {out}");
+            }
         }
     }
 }

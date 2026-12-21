@@ -60,7 +60,7 @@ use modulation::nan_param_default;
 use modulation::postgain_moves;
 use modulation::wrap_phase;
 use orbit::{stereo_pan, stereo_pan_gains};
-pub(crate) use render::enable_denormal_flush;
+pub(crate) use render::DenormalFlushGuard;
 use std::sync::Arc;
 use voice::VoiceEnd;
 use voice::begin_frame;
@@ -673,6 +673,8 @@ struct FxStageState {
     /// Immutable stage configuration is cold unless `.FX()` is active, so it
     /// lives with this already-pooled state instead of inflating every voice.
     controls: FxStage<CompactKabelControls>,
+    /// Precomputed distortion curve for `controls.distort`, built once at stage start.
+    distort_curve: Option<crate::distortion::DistortCurve>,
     kabel: Option<KabelState>,
     filters: FilterChain,
     /// Present only for a stereo path, matching the main chain's split.
@@ -767,42 +769,56 @@ const COMPRESSOR_MAX_PREDELAY_FRAMES: usize = 1024;
 /// The ring is exactly the max pre-delay; indices are masked by 1023.
 const COMPRESSOR_RING_FRAMES: usize = COMPRESSOR_MAX_PREDELAY_FRAMES;
 
-/// Release zone values 0 -> 1, and the 4th-order polynomial fitted through
-/// them (y1: x == 0 … y4: x == 3). The constants are load-bearing; do not
-/// refit.
-const COMPRESSOR_RELEASE_ZONES: [f32; 4] = [0.09, 0.16, 0.42, 0.98];
-const COMPRESSOR_POLY: [[f64; 4]; 5] = [
-    [
-        0.999_999_999_999_999_8,
-        1.843_221_968_432_392_3e-16,
-        -1.937_339_435_167_642_3e-16,
-        8.824_516_011_816_245e-18,
-    ],
-    [
-        -1.578_832_035_284_588_8,
-        2.330_583_703_207_428_6,
-        -0.914_119_420_484_042_9,
-        0.162_367_752_561_203_2,
-    ],
-    [
-        0.533_414_286_910_642_4,
-        -1.272_736_789_213_631,
-        0.925_885_604_220_751_2,
-        -0.186_563_101_917_762_26,
-    ],
-    [
-        0.087_834_631_382_072_34,
-        -0.169_416_296_792_562_2,
-        0.085_880_579_515_952_72,
-        -0.004_298_914_105_462_83,
-    ],
-    [
-        -0.042_416_883_008_123_074,
-        0.111_569_382_798_760_2,
-        -0.097_646_763_252_658_72,
-        0.028_494_263_462_021_576,
-    ],
-];
+/// Precomputed 4th-order adaptive-release polynomial weights, evaluated in
+/// `f64` then cast to `f32`.
+const COMPRESSOR_RELEASE_COEFFS: [f32; 5] = {
+    const ZONES: [f32; 4] = [0.09, 0.16, 0.42, 0.98];
+    const POLY: [[f64; 4]; 5] = [
+        [
+            0.999_999_999_999_999_8,
+            1.843_221_968_432_392_3e-16,
+            -1.937_339_435_167_642_3e-16,
+            8.824_516_011_816_245e-18,
+        ],
+        [
+            -1.578_832_035_284_588_8,
+            2.330_583_703_207_428_6,
+            -0.914_119_420_484_042_9,
+            0.162_367_752_561_203_2,
+        ],
+        [
+            0.533_414_286_910_642_4,
+            -1.272_736_789_213_631,
+            0.925_885_604_220_751_2,
+            -0.186_563_101_917_762_26,
+        ],
+        [
+            0.087_834_631_382_072_34,
+            -0.169_416_296_792_562_2,
+            0.085_880_579_515_952_72,
+            -0.004_298_914_105_462_83,
+        ],
+        [
+            -0.042_416_883_008_123_074,
+            0.111_569_382_798_760_2,
+            -0.097_646_763_252_658_72,
+            0.028_494_263_462_021_576,
+        ],
+    ];
+    let mut out = [0.0f32; 5];
+    let mut i = 0;
+    while i < 5 {
+        let mut sum = 0.0f64;
+        let mut j = 0;
+        while j < 4 {
+            sum += POLY[i][j] * (ZONES[j] as f64);
+            j += 1;
+        }
+        out[i] = sum as f32;
+        i += 1;
+    }
+    out
+};
 /// Detector release time.
 const COMPRESSOR_SAT_RELEASE_SECS: f32 = 0.0025;
 
@@ -1137,6 +1153,7 @@ enum VoiceSource {
     /// trigger time on the audio thread).
     Wavetable {
         controls: crate::backend::WavetableControls,
+        plan: PreparedWavetable,
         /// f64 on purpose. f32 is close enough for every warp mode that
         /// reads the table smoothly, and not for the ones that quantise:
         /// BINARY bit-reverses a 128-step staircase, so a phase landing one
@@ -1204,6 +1221,16 @@ struct PreparedSupersaw {
     panspread: f32,
     detune_ratios: [f32; MAX_UNISON],
     pan_gains: (f32, f32),
+}
+
+/// Immutable wavetable unison parameters prepared once at voice start.
+#[derive(Clone, Debug)]
+struct PreparedWavetable {
+    voices_raw: f32,
+    voices: usize,
+    normalizer: f32,
+    pan_gains: (f32, f32),
+    detune_ratios: [f64; MAX_UNISON],
 }
 
 #[derive(Debug, Default)]
