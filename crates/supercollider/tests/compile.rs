@@ -29,6 +29,28 @@ fn notes(src: &str, cycles: i128) -> Vec<f64> {
         .collect()
 }
 
+/// The beats at which the gate of a mono synth opens and closes in the first `cycles` cycles.
+fn gates(src: &str, cycles: i128) -> Vec<(f64, f64)> {
+    let compiled = compile(src).unwrap_or_else(|e| panic!("{src}: {}", e.message));
+    let end = Fraction::new(cycles, 1);
+    let mut haps = compiled.pattern.query_arc(Fraction::new(0, 1), end);
+    haps.sort_by_key(|hap| hap.whole_or_part().begin);
+    let mut gates: Vec<(f64, f64)> = Vec::new();
+    for hap in haps {
+        let number = |key: &str| hap.value.get(key).and_then(Value::as_f64);
+        let span = hap.whole_or_part();
+        let beat = span.begin.to_f64() * 4.0;
+        let beats = (span.end - span.begin).to_f64() * 4.0;
+        let closes = beat + beats * number("legato").unwrap_or(0.8);
+        match gates.last_mut() {
+            Some(gate) if number("_sc_retrig") == Some(0.0) && gate.1 >= beat => gate.1 = closes,
+            _ => gates.push((beat, closes)),
+        }
+    }
+    let round = |beat: f64| (beat * 100.0).round() / 100.0;
+    gates.iter().map(|g| (round(g.0), round(g.1))).collect()
+}
+
 #[test]
 fn compiles_rich_ugens_and_renders_native_audio() {
     let src = r#"
@@ -408,6 +430,34 @@ fn a_changed_pattern_keeps_its_length_and_paddp_repeats_it() {
     assert_eq!(notes(&set, 1), [72.0, 72.0]);
     let add = format!(r"Paddp(\midinote, Pseq([0, 12], 1), {two}).play;");
     assert_eq!(notes(&add, 1), [60.0, 64.0, 72.0, 76.0]);
+}
+
+#[test]
+fn a_pmono_keeps_its_gate_open_and_a_pmonoartic_closes_it() {
+    for (src, expected) in [
+        (
+            r"Pmono(\default, \degree, Pseq([0, 2, Rest(1), 4], inf), \dur, 1).play;",
+            vec![(0.0, 32.0)],
+        ),
+        (
+            r"Pmono(\default, \degree, Pseq([Rest(1), 0, 2, 4], inf), \dur, 1).play;",
+            vec![(1.0, 33.0)],
+        ),
+        (
+            r"PmonoArtic(\default, \dur, 8, \legato, Pseq([1, 0.5], inf)).play;",
+            vec![(0.0, 12.0), (16.0, 28.0)],
+        ),
+        (
+            r"PmonoArtic(\default, \dur, 16).play;",
+            vec![(0.0, 12.8), (16.0, 28.8)],
+        ),
+        (
+            r"Pn(Pmono(\default, \degree, Pseq([0, 2], 1), \dur, 8), 2).play;",
+            vec![(0.0, 16.0), (16.0, 32.0)],
+        ),
+    ] {
+        assert_eq!(gates(src, 8), expected, "{src}");
+    }
 }
 
 #[test]

@@ -4,13 +4,14 @@
 //! directly, from a variable, from a `Pdef` and inside another pattern.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::jitlib::JitState;
 use crate::pattern::{
-    EventPatternSpec, MAX_CURSOR_STEPS, MAX_PATTERN_EVENTS, MAX_PATTERN_STREAM_NODES,
-    MaterializedEvent, PatRng, PatVal, StreamBinOp, StreamCursor, ValueStream, change_event_key,
-    event_dur, push_event_notes,
+    DEFAULT_LEGATO, EventPatternSpec, MAX_CURSOR_STEPS, MAX_PATTERN_EVENTS,
+    MAX_PATTERN_STREAM_NODES, MaterializedEvent, PatRng, PatVal, StreamBinOp, StreamCursor,
+    ValueStream, change_event_key, event_dur, push_event_notes,
 };
 
 /// Beats after which a pattern without an end starts over.
@@ -246,6 +247,24 @@ impl Lane {
         self.loops = true;
     }
 
+    /// Close the loop of a pattern that goes on, so a `Pmono` holds its last note until the
+    /// first one.
+    fn close_held(&mut self, at: f64) {
+        self.close(at);
+        let sounds = |note: &MaterializedEvent| !note.is_rest;
+        let first = self.notes.iter().position(sounds);
+        let last = self.notes.iter().rposition(sounds);
+        if let (Some(first), Some(last)) = (first, last)
+            && let (true, Some(legato)) = (self.notes[last].mono, self.notes[last].legato)
+            && legato > 1.0
+        {
+            self.notes[first].retrigger = false;
+            let wait = self.notes[first].start_beat;
+            let last = &mut self.notes[last];
+            last.legato = Some(legato + wait / last.dur_beats);
+        }
+    }
+
     /// Fit the notes and the length of the lane to each other.
     fn finish(&mut self) {
         let ends = self.notes.iter().map(|n| n.start_beat + n.dur_beats);
@@ -297,8 +316,8 @@ fn loop_beats(quant: f64) -> f64 {
 /// One `Pmono` or `PmonoArtic` that plays.
 struct Voice {
     articulate: bool,
-    /// The note before it has ended, so the next one starts the envelope again.
-    released: bool,
+    /// The lane and the notes that sound until the next event changes them.
+    held: Option<(usize, Range<usize>)>,
 }
 
 struct Run<'a> {
@@ -392,16 +411,50 @@ impl Run<'_> {
         let cost = EVENT_COST * (lane.notes.len() - first);
         self.fuel = self.fuel.saturating_sub(cost);
         if let Some(voice) = event.voice
-            && let Some(note) = lane.notes.get(first)
+            && lane.notes.len() > first
         {
-            let voice = &mut self.voices[voice];
-            let retrigger = voice.released;
-            voice.released =
-                voice.articulate && (note.is_rest || note.legato.is_some_and(|l| l < 1.0));
-            for note in &mut lane.notes[first..] {
-                note.mono = true;
-                note.retrigger = retrigger;
+            self.hold(voice, event.lane, first);
+        }
+    }
+
+    /// Let the voice of a `Pmono` play the notes from `first` on. Its gate stays open until the
+    /// pattern ends. The gate of a `PmonoArtic` closes when `\legato` is less than 1.
+    fn hold(&mut self, voice: usize, lane_index: usize, first: usize) {
+        let voice = &mut self.voices[voice];
+        let lane = &mut self.lanes[lane_index];
+        let event = &lane.notes[first];
+        let start = lane.start_beat + event.start_beat;
+        let end = start + event.dur_beats;
+        let legato = event.legato.unwrap_or(DEFAULT_LEGATO);
+        let closes = voice.articulate && legato < 1.0;
+        let gate_end = if closes {
+            start + event.dur_beats * legato
+        } else {
+            // The gate must still be open when the next note starts.
+            end + TOLERANCE
+        };
+        let is_rest = event.is_rest;
+        for note in &mut lane.notes[first..] {
+            note.mono = true;
+            note.retrigger = false;
+        }
+        if !is_rest {
+            lane.notes[first].retrigger = voice.held.is_none();
+            voice.held = Some((lane_index, first..lane.notes.len()));
+        } else if voice.held.is_some() {
+            // A rest changes nothing, so the note before it goes on.
+            lane.notes.truncate(first);
+        }
+        if let Some((held_lane, notes)) = &voice.held {
+            let lane = &mut self.lanes[*held_lane];
+            for note in &mut lane.notes[notes.clone()] {
+                let start = lane.start_beat + note.start_beat;
+                note.dur_beats = note.dur_beats.max(end - start);
+                note.legato = Some((gate_end - start) / note.dur_beats);
             }
+        }
+        if closes {
+            voice.held = None;
         }
     }
 
@@ -488,7 +541,7 @@ impl Run<'_> {
                 let voice = spec.mono.then(|| {
                     self.voices.push(Voice {
                         articulate: spec.articulate,
-                        released: true,
+                        held: None,
                     });
                     self.voices.len() - 1
                 });
@@ -695,7 +748,7 @@ impl Player {
                 let lane = &mut run.lanes[self.lane];
                 let at = now - lane.start_beat;
                 if *loops && (at >= lane.loop_at - EPSILON || *count >= MAX_PATTERN_EVENTS) {
-                    lane.close(at.min(lane.loop_at));
+                    lane.close_held(at.min(lane.loop_at));
                     return None;
                 }
                 if !*loops && lane.is_full(at) {

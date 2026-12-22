@@ -2443,7 +2443,7 @@ pub fn resolve_event_pitches(event: &HashMap<String, PatVal>) -> Vec<(f64, f64)>
 
 /// `\amp` and `\legato` of an event that does not set them.
 const DEFAULT_AMP: f64 = 0.1;
-const DEFAULT_LEGATO: f64 = 0.8;
+pub(crate) const DEFAULT_LEGATO: f64 = 0.8;
 /// The level of a note relative to an event without `\amp`, which plays at the level of its
 /// SynthDef.
 const LEVEL_KEY: &str = "__level";
