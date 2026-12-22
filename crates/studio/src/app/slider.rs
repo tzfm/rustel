@@ -405,20 +405,22 @@ impl App {
                 if call.start >= value.start || value.end > call.end {
                     return None;
                 }
-                let text = editor
-                    .document()
+                let document = editor.document();
+                let text = document
                     .slice(ByteOffset(call.start)..ByteOffset(call.end))
                     .ok()?;
-                let number = value.start - call.start..value.end - call.start;
-                let after = text.get(number.end..)?.trim_start();
-                let intact = text
-                    .strip_prefix("slider")
-                    .is_some_and(|rest| rest.trim_start().starts_with('('))
-                    && text.ends_with(')')
-                    && after.starts_with([',', ')']);
+                let rope = document.rope();
+                let before = rope
+                    .byte_to_char(call.start)
+                    .checked_sub(1)
+                    .map(|at| rope.char(at));
                 // A number typed since the evaluation is what a move starts from.
-                let written = text.get(number)?.trim().parse::<f64>();
-                intact.then_some(LiveChip {
+                let written = slider_number(
+                    before,
+                    &text,
+                    value.start - call.start..value.end - call.start,
+                )?;
+                Some(LiveChip {
                     travel: Travel::frequency(
                         live.frequency && self.ui_settings.frequency_slider_log,
                         live.slider.min,
@@ -433,10 +435,7 @@ impl App {
                         min: live.slider.min,
                         max: live.slider.max,
                         step: live.slider.step,
-                        value: written
-                            .ok()
-                            .filter(|value| value.is_finite())
-                            .unwrap_or(live.slider.value),
+                        value: written,
                     },
                     label: live.label.clone(),
                 })
@@ -1462,6 +1461,18 @@ fn claim_sliders(
     matched
 }
 
+/// The number of a slider call: the literal at `number` in `call`, which
+/// follows `before` in the score. None when the text no longer reads as
+/// `slider(` one number: a longer name, a method, or an expression.
+fn slider_number(before: Option<char>, call: &str, number: Range<usize>) -> Option<f64> {
+    let own_name = before.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')));
+    let open = call.get(..number.start)?.strip_prefix("slider")?.trim();
+    let rest = call.get(number.end..)?.trim_start();
+    let value = call.get(number)?.trim().parse::<f64>().ok()?;
+    let one_number = open == "(" && rest.starts_with([',', ')']) && rest.ends_with(')');
+    (own_name && one_number && value.is_finite()).then_some(value)
+}
+
 impl LiveChip {
     /// Where the pill's cover ends: after the `slider` name, so the
     /// opening bracket shows beside the closing one.
@@ -1944,9 +1955,25 @@ mod tests {
                 "a digit after the number is not in its range"
             );
 
-            let (mut app, scene, call) = slider_app_with_source(directory.path(), source);
-            insert(&mut app, call + "slider".len(), "s");
-            assert!(app.live_chip_at(scene, call).is_none(), "no slider call");
+            // Text that makes the argument more than one number, or the
+            // call another function's, leaves no control to write into.
+            for (at, text) in [
+                (call + "slider".len(), "s"),
+                (call, "x"),
+                (call, "synth."),
+                (number, "base + "),
+                (number, "-"),
+                (number, "1"),
+                (number + 1, " + "),
+            ] {
+                let (mut app, scene, _) = slider_app_with_source(directory.path(), source);
+                insert(&mut app, at, text);
+                assert!(
+                    app.live_chips(scene).is_empty(),
+                    "still a control: {}",
+                    app.editor().source()
+                );
+            }
         }
 
         /// A copy of a slider's line put above it stands where the slider
