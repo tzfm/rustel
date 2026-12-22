@@ -29,6 +29,17 @@ fn piped<'a, 'js>(
     }
 }
 
+/// As `piped`, for a call whose own arguments can be patterns: the pattern a
+/// pipe adds holds controls, and an argument of the call does not.
+pub(super) fn piped_controls<'a, 'js>(
+    args: &'a [rquickjs::Value<'js>],
+) -> rquickjs::Result<(Option<(Pattern, Sidecar<'js>)>, &'a [rquickjs::Value<'js>])> {
+    match args.last() {
+        Some(last) if super::notation::holds_controls(last)? => Ok(piped(args)),
+        _ => Ok((None, args)),
+    }
+}
+
 pub(super) fn install<'js>(
     ctx: &Ctx<'js>,
     proto: &rquickjs::Object<'js>,

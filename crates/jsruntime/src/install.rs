@@ -24,6 +24,7 @@ pub(crate) mod worklet;
 pub use hydra::HYDRA_SCOPE_POLICY;
 mod mondo;
 pub(crate) mod native_surface;
+mod notation;
 mod repl;
 mod slider;
 mod surface;

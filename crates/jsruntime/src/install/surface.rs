@@ -73,7 +73,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Applies a function to all the running patterns.",
         description: "Applies a function to all the running patterns. Note that the patterns are grouped together into a single `stack` before the function is applied. This is probably what you want, but see `each` for\na version that applies the function to each pattern separately.\n\nNote: Patterns must be labeled (e.g. with `$:`) to be picked up by `all`. An unlabeled\npattern such as `note(\"c4\")` is not registered and will produce no audio when `all` is present.\nUse `$: note(\"c4\")` instead.\n```\n$: sound(\"bd - cp sd\")\n$: sound(\"hh*8\")\nall(fast(\"<2 3>\"))\n```\n```\n$: sound(\"bd - cp sd\")\n$: sound(\"hh*8\")\nall(x => x.pianoroll())\n```",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "transform",
+            r#type: "function",
+            description: "takes a pattern and returns the one that plays",
+        }],
         examples: &[],
         tags: &["combiners"],
         no_autocomplete: false,
@@ -186,17 +190,17 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         params: &[
             ReferenceParam {
                 name: "n",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "number to convert (can be a pattern or array)",
             },
             ReferenceParam {
                 name: "b",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "base to convert to (defaults to 10) (can be a pattern)",
             },
             ReferenceParam {
                 name: "d",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "max number of digits to produce for each n (defaults to 0 for all) (can be a pattern)",
             },
         ],
@@ -229,7 +233,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "Creates a binary pattern from a number.",
         params: &[ReferenceParam {
             name: "n",
-            r#type: "number",
+            r#type: "number | Pattern",
             description: "input number to convert to binary",
         }],
         examples: &["\"hh\".s().struct(binary(5))\n// \"hh\".s().struct(\"1 0 1\")"],
@@ -245,7 +249,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "Creates a binary list pattern from a number.",
         params: &[ReferenceParam {
             name: "n",
-            r#type: "number",
+            r#type: "number | Pattern",
             description: "input number to convert to binary",
         }],
         examples: &[],
@@ -262,12 +266,12 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         params: &[
             ReferenceParam {
                 name: "n",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "input number to convert to binary",
             },
             ReferenceParam {
                 name: "nBits",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "pattern length, defaults to 16",
             },
         ],
@@ -287,12 +291,12 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         params: &[
             ReferenceParam {
                 name: "n",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "input number to convert to binary",
             },
             ReferenceParam {
                 name: "nBits",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "pattern length, defaults to 16",
             },
         ],
@@ -310,12 +314,12 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         params: &[
             ReferenceParam {
                 name: "number",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "of slices",
             },
             ReferenceParam {
                 name: "slices",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "to play",
             },
         ],
@@ -407,7 +411,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "A continuous pattern of 0 or 1 (binary random), with a probability for the value being 1",
         params: &[ReferenceParam {
             name: "probability",
-            r#type: "number",
+            r#type: "number | Pattern",
             description: "a number between 0 and 1",
         }],
         examples: &["s(\"hh*10\").pan(brandBy(0.2))"],
@@ -697,7 +701,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Applies a function to each of the running patterns separately.",
         description: "Applies a function to each of the running patterns separately. This is intended for future use with upcoming 'stepwise' features. See `all` for a version that applies the function to all the patterns stacked together into a single pattern.\n\nNote: Patterns must be labeled (e.g. with `$:`) to be picked up by `each`. An unlabeled\npattern such as `note(\"c4\")` is not registered and will produce no audio when `each` is present.\nUse `$: note(\"c4\")` instead.\n```\n$: sound(\"bd - cp sd\")\n$: sound(\"hh*8\")\neach(fast(\"<2 3>\"))\n```",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "transform",
+            r#type: "function",
+            description: "takes a pattern and returns the one that plays",
+        }],
         examples: &[],
         tags: &["combiners"],
         no_autocomplete: false,
@@ -1040,7 +1048,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "A continuous pattern of random integers, between 0 and n-1.",
         params: &[ReferenceParam {
             name: "n",
-            r#type: "number",
+            r#type: "number | Pattern",
             description: "max value (exclusive)",
         }],
         examples: &[
@@ -1971,7 +1979,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "A discrete value that repeats once per cycle.",
         description: "A discrete value that repeats once per cycle.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "value",
+            r#type: "string | number | boolean | Object",
+            description: "The value that repeats",
+        }],
         examples: &["pure('e4').note()"],
         tags: &["generators"],
         no_autocomplete: true,
@@ -2046,7 +2058,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "Creates a list of random numbers between 0 and 1. Use seed to select the sequence. The same time and seed give the same list.",
         params: &[ReferenceParam {
             name: "n",
-            r#type: "number",
+            r#type: "number | Pattern",
             description: "Number of random numbers to sample",
         }],
         examples: &["s(\"saw\").seg(16).n(irand(12)).scale(\"F1:minor\")\n  .partials(randL(8))"],
@@ -2310,6 +2322,22 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         origin: "rustel",
     },
     ReferenceEntry {
+        name: "setDefaultVoicings",
+        synonyms: &[],
+        summary: "Sets the voicing dictionary for patterns that name none.",
+        description: "Sets the dictionary that `voicing` reads when the pattern has no `dict`. Without this call it is `ireal`.",
+        params: &[ReferenceParam {
+            name: "dictionary",
+            r#type: "string | Object",
+            description: "Name of a dictionary, such as 'lefthand', or a dictionary object",
+        }],
+        examples: &["setDefaultVoicings('lefthand')\nchord(\"<C^7 A7 Dm7 G7>\").voicing()"],
+        tags: &["tonal"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
+    ReferenceEntry {
         name: "setGainCurve",
         synonyms: &[],
         summary: "Apply a function to all gains provided in patterns.",
@@ -2416,7 +2444,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         params: &[
             ReferenceParam {
                 name: "pieces",
-                r#type: "number | number[]",
+                r#type: "number | number[] | Pattern",
                 description: "How many equal pieces to cut the sound into, or the positions to cut it at, each from 0 (the start) to 1 (the end).",
             },
             ReferenceParam {

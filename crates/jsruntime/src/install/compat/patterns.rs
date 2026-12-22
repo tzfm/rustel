@@ -61,7 +61,7 @@ const PLY_WITH: rustel_core::reference::ReferenceEntry = rustel_core::reference:
     params: &[
         rustel_core::reference::ReferenceParam {
             name: "factor",
-            r#type: "number",
+            r#type: "number | Pattern",
             description: "how many times to repeat",
         },
         rustel_core::reference::ReferenceParam {
@@ -86,7 +86,7 @@ const PLY_FOR_EACH: rustel_core::reference::ReferenceEntry =
         params: &[
             rustel_core::reference::ReferenceParam {
                 name: "factor",
-                r#type: "number",
+                r#type: "number | Pattern",
                 description: "how many times to repeat",
             },
             rustel_core::reference::ReferenceParam {

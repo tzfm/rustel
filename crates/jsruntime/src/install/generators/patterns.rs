@@ -92,6 +92,24 @@ impl GeneratorOps {
 
 use crate::js_util::argument;
 
+/// A shuffle of `0..n` in each cycle, for each `n` of `count`.
+fn randrun(count: &Pattern) -> Pattern {
+    let shuffled = |count: &Value| {
+        // Core allocates and sorts `count` entries per sample, so the count
+        // is charged against the stepwise pool. The saturating cast makes an
+        // infinite count a refusal, and a negative or NaN one empty.
+        let count = count.as_f64().unwrap_or(0.0) as u64;
+        match rustel_core::charge_stepwise_entries("randrun", count) {
+            Ok(()) => rustel_core::signal::randrun(count as usize),
+            Err(limit) => rustel_core::query_limit_pattern(limit),
+        }
+    };
+    match count.as_pure() {
+        Some(count) => shuffled(&count),
+        None => count.fmap_to_pattern(shuffled).inner_join(),
+    }
+}
+
 fn argument_with_default<'js>(
     ctx: &Ctx<'js>,
     args: &[rquickjs::Value<'js>],
@@ -340,26 +358,17 @@ pub(super) fn install<'js>(
         .set("randL", rand_list)
         .map_err(|error| error.to_string())?;
 
-    let randrun = Function::new(
+    let shuffled = Function::new(
         ctx.clone(),
         hr_rest(move |ctx, args| {
-            // Core allocates and sorts `count` entries per sample, so the count
-            // is charged against the stepwise pool; the saturating cast makes
-            // an infinite count a refusal and a negative or NaN one empty.
-            let count = args
-                .0
-                .first()
-                .and_then(rquickjs::Value::as_number)
-                .unwrap_or(0.0) as u64;
-            if let Err(limit) = rustel_core::charge_stepwise_entries("randrun", count) {
-                return derive_wrapper(ctx, rustel_core::query_limit_pattern(limit), &[]);
-            }
-            derive_wrapper(ctx, rustel_core::signal::randrun(count as usize), &[])
+            let count = argument(&ctx, &args.0, 0);
+            let (count, sidecar) = reify_bridged(&ctx, &count)?;
+            derive_wrapper(ctx, randrun(&count), &[sidecar])
         }),
     )
     .map_err(|error| error.to_string())?;
     globals
-        .set("randrun", randrun)
+        .set("randrun", shuffled)
         .map_err(|error| error.to_string())?;
 
     let app_left = Function::new(

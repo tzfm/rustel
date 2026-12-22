@@ -121,7 +121,7 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
 /// single value, so a literal string reaches the hap unparsed. A
 /// double-quoted string is already a pattern when it arrives (the transpiler
 /// rewrote it), so this sees only the single-quoted form the docs use.
-const LITERAL_STRING_CONTROLS: &[&str] = &["byteBeatExpression", "bbexpr", "bb"];
+pub(super) const LITERAL_STRING_CONTROLS: &[&str] = &["byteBeatExpression", "bbexpr", "bb"];
 
 fn hr_value_opt_pat<F>(f: F) -> F
 where

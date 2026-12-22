@@ -21,7 +21,7 @@ pub(super) const SET_REFERENCE: ReferenceEntry = simple_reference!(
     "Replaces the realm-local scale pattern used by sc and nsc, and returns silence. The scale starts life as 'e:minor'. Single-quote a 'root:mode' string to store it verbatim - double quotes are parsed as mini-notation.",
     params: [ReferenceParam {
         name: "scale",
-        r#type: "scale",
+        r#type: "scale | Pattern",
         description: "the scale to store, usually a 'root:mode' string such as 'c:minor'.",
     }],
     examples: ["setScale('c:minor')"],

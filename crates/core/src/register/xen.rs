@@ -122,7 +122,7 @@ const EDO_SCALE: crate::reference::ReferenceEntry = crate::reference::ReferenceE
     description: "The definition is an array of [root, sequence, large, small]; each event's n becomes a degree the scale resolves into a frequency, written to the hap along with the degree trace the studio's tuning display reads. Arrays only - a string definition is refused with flat()'s own parse error. A scale name instead of a definition is scale()'s territory; edoScale is for the raw [root, sequence, large, small] form.",
     params: &[crate::reference::ReferenceParam {
         name: "definition",
-        r#type: "array",
+        r#type: "(string | number)[]",
         description: "[root, sequence, large, small] - arrays only",
     }],
     examples: &["n(\"0 1 2 3 4 5 6 7\").edoScale(['C3', 'LLsLLLs', 2, 1]).s(\"triangle\")"],

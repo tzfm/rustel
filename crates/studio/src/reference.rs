@@ -1237,7 +1237,6 @@ mod tests {
             "splitAt",
             // The voicing registry underneath voicings()/addVoicings().
             "registerVoicings",
-            "setDefaultVoicings",
             "resetVoicings",
             "setVoicingRange",
             "voicingAlias",

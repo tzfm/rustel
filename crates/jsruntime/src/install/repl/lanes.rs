@@ -157,6 +157,14 @@ fn hush<'js>(
     state(&ctx)?.get(SILENCE)
 }
 
+/// The lanes collected since the evaluation began, or since the last `hush()`.
+/// A `hush()` starts a new object, so a different one tells that it ran.
+pub(in crate::install) fn collected_lanes<'js>(
+    ctx: &Ctx<'js>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    state(ctx)?.get(PATTERNS)
+}
+
 /// A lane with its tag on each plugin note. Only a plugin note carries the
 /// tag. Each note keeps its slider bindings.
 fn tagged<'js>(
