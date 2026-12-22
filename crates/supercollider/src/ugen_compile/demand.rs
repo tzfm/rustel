@@ -274,6 +274,7 @@ impl<'r> GraphBuilder<'r> {
                 DemandSpec::Switch {
                     index: Box::new(index),
                     choices,
+                    embed: class == "Dswitch",
                 }
             }
             "Dpoll" => match find_arg(args, 0, "in") {
@@ -615,10 +616,8 @@ pub(super) fn unroll_demand_spec(
                 out.push(mid);
             }
         }
-        DemandSpec::Switch { choices, .. } => {
-            if let Some(first) = choices.first() {
-                unroll_demand_spec(first, out, limit, depth + 1);
-            }
+        DemandSpec::Switch { .. } => {
+            out.extend(demand_values(spec, 256 - out.len()));
         }
     }
 }

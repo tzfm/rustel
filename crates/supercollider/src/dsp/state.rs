@@ -173,7 +173,14 @@ impl Default for ResonatorState {
 pub(super) struct DemandSlot {
     pub(super) val: f64,
     pub(super) last_idx: usize,
+    /// Number of values that a switch has taken from this stream.
+    pub(super) taken: usize,
     pub(super) exhausted: bool,
+}
+
+impl DemandSlot {
+    /// Size in the delay budget, which counts samples.
+    const COST: usize = size_of::<Self>() / size_of::<f64>();
 }
 
 impl Default for DemandSlot {
@@ -181,6 +188,7 @@ impl Default for DemandSlot {
         Self {
             val: 0.0,
             last_idx: usize::MAX,
+            taken: 0,
             exhausted: false,
         }
     }
@@ -389,10 +397,9 @@ impl NodeState {
                 }
             }
             UgenOp::Demand { spec, .. } => {
-                const COST_PER_SLOT: usize = 3;
                 let wanted = spec.state_slot_count();
-                let granted = wanted.min(*delay_budget / COST_PER_SLOT);
-                *delay_budget -= granted * COST_PER_SLOT;
+                let granted = wanted.min(*delay_budget / DemandSlot::COST);
+                *delay_budget -= granted * DemandSlot::COST;
                 s.demand_slots = vec![DemandSlot::default(); granted];
             }
             UgenOp::Duty {
@@ -400,12 +407,11 @@ impl NodeState {
                 level_spec,
                 ..
             } => {
-                const COST_PER_SLOT: usize = 3;
                 let wanted = dur_spec
                     .state_slot_count()
                     .saturating_add(level_spec.state_slot_count());
-                let granted = wanted.min(*delay_budget / COST_PER_SLOT);
-                *delay_budget -= granted * COST_PER_SLOT;
+                let granted = wanted.min(*delay_budget / DemandSlot::COST);
+                *delay_budget -= granted * DemandSlot::COST;
                 s.demand_slots = vec![DemandSlot::default(); granted];
             }
             UgenOp::Crackle { .. } => {

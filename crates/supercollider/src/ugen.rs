@@ -243,6 +243,8 @@ pub enum DemandSpec {
     Switch {
         index: Box<DemandSpec>,
         choices: Vec<DemandSpec>,
+        /// `Dswitch` plays a choice to its end, `Dswitch1` takes one value from it.
+        embed: bool,
     },
     Series {
         start: f64,
@@ -303,7 +305,7 @@ impl DemandSpec {
             | Self::MidiRatio(inner)
             | Self::DbAmp(inner)
             | Self::Table { index: inner, .. } => inner.depth_capped(sub),
-            Self::Switch { index, choices } => {
+            Self::Switch { index, choices, .. } => {
                 let mut m = index.depth_capped(sub);
                 for c in choices {
                     m = m.max(c.depth_capped(sub));
@@ -335,7 +337,7 @@ impl DemandSpec {
             | Self::MidiRatio(inner)
             | Self::DbAmp(inner)
             | Self::Table { index: inner, .. } => add(&mut total, inner),
-            Self::Switch { index, choices } => {
+            Self::Switch { index, choices, .. } => {
                 add(&mut total, index);
                 for c in choices {
                     add(&mut total, c);

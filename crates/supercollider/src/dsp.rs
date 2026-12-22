@@ -145,6 +145,7 @@ mod state;
 use biquad::{BiquadMode, biquad_tick, biquad_update_coeffs};
 pub use buffer::ScBuffer;
 pub use bus::BusMatrix;
+pub(crate) use demand::demand_values;
 use demand::{eval_demand_at, step_demand};
 pub use engine::{PersistentNodeSpec, ScProgramSpec, ScVoiceEngine};
 use env::{env_start_level, eval_env_step};

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ast::{Arg, AssignTarget, BinOp, CompClause, Expr, ExprKind, Param, Stmt, UnaryOp};
+use crate::dsp::demand_values;
 use crate::lexer::{Diagnostic, Span};
 use crate::server::{BufferRequest, BusHandle, ServerState};
 use crate::ugen::{

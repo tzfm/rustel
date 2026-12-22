@@ -1784,3 +1784,54 @@ fn a_name_with_ar_or_kr_reads_the_proxy_the_bus_or_the_value_behind_it() {
         "a filter reads one too"
     );
 }
+
+#[test]
+fn a_demand_switch_keeps_the_place_in_each_of_its_streams() {
+    for (switch, values) in [
+        // `Dswitch1` takes one value of the stream that the index names.
+        (
+            "Dswitch1([Dseq([1, 2], inf), Dseq([3, 4], inf)], Dseq([0, 1], inf))",
+            "[1, 3, 2, 4]",
+        ),
+        (
+            "Dswitch1([1, 2, 3], Dseq([0, 1, 5, -2], inf))",
+            "[1, 2, 3, 2]",
+        ),
+        // `Dswitch` plays a stream to its end before it reads the index again.
+        (
+            "Dswitch([Dseq([1, 2], 1), Dseq([3, 4], 1)], Dseq([0, 1], inf))",
+            "[1, 2, 3, 4]",
+        ),
+        // A stream that follows itself has one demand without a value first.
+        (
+            "Dswitch([Dseq([1, 2], 1), Dseq([3], 1)], Dseq([0, 0, 1], inf))",
+            "[1, 2, 2, 1, 2, 3]",
+        ),
+        // Inside another stream both start again when that stream comes back to them.
+        (
+            "Dseq([Dswitch1([Dseq([1, 2], 2), Dseq([3, 4], 2)], Dseq([1, 0], 2)), 5], inf)",
+            "[3, 1, 4, 2, 5]",
+        ),
+        (
+            "Dswitch([Dswitch1([Dseq([1, 2], 1), 5], Dseq([0, 1], 2)), Dseq([7], 1)], Dseq([0, 1], inf))",
+            "[1, 5, 2, 5, 7]",
+        ),
+    ] {
+        let play = |stream: &str| {
+            render(
+                &format!("{{ Demand.ar(Impulse.ar(100), 0, {stream}) }}.play;"),
+                9600,
+            )
+        };
+        assert!(
+            play(switch) == play(&format!("Dseq({values}, inf)")),
+            "{switch}"
+        );
+    }
+    // A choice that has ended gives no value, but the others still have some.
+    let duty = |level: &str| render(&format!("{{ Duty.ar(0.01, 0, {level}) }}.play;"), 9600);
+    assert!(
+        duty("Dswitch1([Dseq([1], 1), Dseq([2, 3], inf)], Dseq([0, 1], inf))")
+            == duty("Dseq([1, Dseq([2, 2, 3, 3], inf)], 1)")
+    );
+}
