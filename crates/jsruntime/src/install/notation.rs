@@ -212,6 +212,21 @@ pub(super) fn constant<'js>(value: rquickjs::Value<'js>) -> rquickjs::Result<rqu
     Ok(held.unwrap_or(value))
 }
 
+/// Whether a condition holds. A number, a text and a flag count by their
+/// value, also as a pattern that never changes. Any other pattern holds when
+/// it has events: the score reads a condition once, when it is built.
+pub(super) fn holds<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquickjs::Result<bool> {
+    let value = constant(value)?;
+    if unwrap_pattern(&value).is_some() {
+        return Ok(first_value(&value)?.is_some());
+    }
+    // Mondo and mini-notation have no flags, so `false` is a text there.
+    if text_of(&value).as_deref() == Some("false") {
+        return Ok(false);
+    }
+    Ok(rquickjs::Coerced::<bool>::from_js(ctx, value)?.0)
+}
+
 /// Calls of score functions that may be in progress at once.
 const MAX_CALL_DEPTH: usize = 128;
 

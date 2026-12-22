@@ -331,6 +331,19 @@ fn a_call_on_the_whole_score_runs_while_it_is_read() {
 }
 
 #[test]
+fn a_condition_on_a_constant_reads_its_value() {
+    let branch = |condition: &str| notes(&format!("mondo`note (if {condition} c3 g3)`"));
+    let [holds, fails] = [r#"note("c3")"#, r#"note("g3")"#].map(notes);
+    for condition in ["1", "0.5", "true", "bd", "[1 1]", "<~ 1>"] {
+        assert_eq!(branch(condition), holds, "{condition}");
+    }
+    for condition in ["0", "false", "''", "~"] {
+        assert_eq!(branch(condition), fails, "{condition}");
+    }
+    assert_eq!(notes("mondo`note (match (0 c3) (else g3))`"), fails);
+}
+
+#[test]
 fn mondo_renders_audio_and_supports_mondolang_and_patterned_functions() {
     let mut session = Session::with_config(SessionConfig::default()).expect("session");
     session

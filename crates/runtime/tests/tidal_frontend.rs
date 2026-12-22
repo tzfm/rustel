@@ -766,3 +766,33 @@ fn a_call_takes_texts_and_values_where_its_entry_declares_them() {
         ),
     ]);
 }
+
+/// A condition compares numbers and texts. Between two patterns `<` and `>`
+/// take the values of one side.
+#[test]
+fn a_condition_compares_the_values_of_both_sides() {
+    for (condition, holds) in [
+        (r#""a" == "a""#, true),
+        (r#""a" /= "a""#, false),
+        (r#""a" == "b""#, false),
+        (r#""a" < "b""#, true),
+        (r#""b" > "a" && not (2 < 1)"#, true),
+        (r#""2" < "10""#, true),
+        (r#""2" <= 1 || "a" >= "b""#, false),
+        (r#""0""#, false),
+        (r#""~""#, false),
+        (r#""1 2""#, true),
+    ] {
+        let source = format!("d1 $ n (if {condition} then 1 else 0)");
+        let expected = if holds { "n(1)" } else { "n(0)" };
+        assert_eq!(
+            events(&source, Language::Tidal),
+            events(expected, Language::Strudel),
+            "{source}"
+        );
+    }
+    assert_plays_as(&[(
+        r#"d1 $ s "sine" # note "c3 e3" < gain "0.2 0.8""#,
+        r#"s("sine").note("c3 e3").keep(gain("0.2 0.8"))"#,
+    )]);
+}

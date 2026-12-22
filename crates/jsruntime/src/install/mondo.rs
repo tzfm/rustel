@@ -20,7 +20,8 @@ use rustel_transpiler::{MAX_MONDO_SOURCE_BYTES, MondoExpr, parse_mondo};
 
 use super::native_surface::plugin_from_words;
 use super::notation::{
-    Reading, ScoreCall, clone_scope, constant, first_value, holds_controls, new_scope, reading,
+    Reading, ScoreCall, clone_scope, constant, first_value, holds, holds_controls, new_scope,
+    reading,
 };
 use super::*;
 
@@ -682,10 +683,6 @@ fn eval_body<'js>(
     Ok(last)
 }
 
-fn is_truthy<'js>(ctx: &Ctx<'js>, value: &rquickjs::Value<'js>) -> rquickjs::Result<bool> {
-    Ok(rquickjs::Coerced::<bool>::from_js(ctx, value.clone())?.0)
-}
-
 fn eval_expr<'js>(
     ctx: &Ctx<'js>,
     expr: &MondoExpr,
@@ -735,7 +732,7 @@ fn eval_expr<'js>(
                 match pred {
                     None => return eval_expr(ctx, branch, scope, next),
                     Some(cond) => {
-                        if is_truthy(ctx, &eval_expr(ctx, cond, scope, next)?)? {
+                        if holds(ctx, eval_expr(ctx, cond, scope, next)?)? {
                             return eval_expr(ctx, branch, scope, next);
                         }
                     }
@@ -748,7 +745,7 @@ fn eval_expr<'js>(
             then_branch,
             else_branch,
         } => {
-            if is_truthy(ctx, &eval_expr(ctx, cond, scope, next)?)? {
+            if holds(ctx, eval_expr(ctx, cond, scope, next)?)? {
                 eval_expr(ctx, then_branch, scope, next)
             } else {
                 eval_expr(ctx, else_branch, scope, next)

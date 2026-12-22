@@ -19,7 +19,7 @@ use rustel_transpiler::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalSt
 
 use super::native_surface::plugin_from_words;
 use super::notation::{
-    Reading, ScoreCall, clone_scope, constant, declared_arguments, new_scope, reading,
+    Reading, ScoreCall, clone_scope, constant, declared_arguments, holds, new_scope, reading,
 };
 use super::*;
 
@@ -436,27 +436,41 @@ fn base_op_method(core: &str) -> Option<&'static str> {
     }
 }
 
-fn strict_eq<'js>(left: &rquickjs::Value<'js>, right: &rquickjs::Value<'js>) -> bool {
-    if left.type_of() != right.type_of() {
-        return false;
+/// `left op right` for two values: equal, or in order. Texts are in the order
+/// of their letters, and anything else counts as a number.
+fn compare<'js>(
+    ctx: &Ctx<'js>,
+    op: &str,
+    left: rquickjs::Value<'js>,
+    right: rquickjs::Value<'js>,
+) -> rquickjs::Result<bool> {
+    let [left, right] = [constant(left)?, constant(right)?];
+    if [&left, &right]
+        .iter()
+        .any(|side| unwrap_pattern(side).is_some())
+    {
+        return Err(throw_type_error(
+            ctx,
+            &format!("tidal: {op} compares two values, and a pattern can change"),
+        ));
     }
-    if left.is_undefined() || left.is_null() {
-        return true;
+    if matches!(op, "==" | "/=") {
+        return Ok(js_util::strict_equal(ctx, &left, &right) == (op == "=="));
     }
-    if let (Some(a), Some(b)) = (left.as_bool(), right.as_bool()) {
-        return a == b;
-    }
-    if let (Some(a), Some(b)) = (left.as_number(), right.as_number()) {
-        return a == b;
-    }
-    if let (Some(a), Some(b)) = (left.as_string(), right.as_string()) {
-        return a.to_string().ok() == b.to_string().ok();
-    }
-    left == right
-}
-
-fn is_truthy<'js>(ctx: &Ctx<'js>, value: &rquickjs::Value<'js>) -> rquickjs::Result<bool> {
-    Ok(rquickjs::Coerced::<bool>::from_js(ctx, value.clone())?.0)
+    let order = match (text_of(&left), text_of(&right)) {
+        (Some(left), Some(right)) => left.partial_cmp(&right),
+        _ => {
+            let [left, right] =
+                [left, right].map(|side| rquickjs::Coerced::<f64>::from_js(ctx, side));
+            left?.0.partial_cmp(&right?.0)
+        }
+    };
+    Ok(order.is_some_and(|order| match op {
+        "<" => order.is_lt(),
+        "<=" => order.is_le(),
+        ">" => order.is_gt(),
+        _ => order.is_ge(),
+    }))
 }
 
 /// An operator without its bars, and the alignment that they name. A bar
@@ -542,34 +556,28 @@ fn eval_op<'js>(
             let outer_join: Function = mapped.get("outerJoin")?;
             return outer_join.call((This(mapped),));
         }
-        "==" => {
-            return Ok(rquickjs::Value::new_bool(
-                ctx.clone(),
-                strict_eq(&left, &right),
-            ));
+        "==" | "/=" | "<=" | ">=" => {
+            let holds = compare(ctx, sym, left, right)?;
+            return Ok(rquickjs::Value::new_bool(ctx.clone(), holds));
         }
-        "/=" => {
-            return Ok(rquickjs::Value::new_bool(
-                ctx.clone(),
-                !strict_eq(&left, &right),
-            ));
-        }
-        "<" | "<=" | ">=" => {
-            let a = rquickjs::Coerced::<f64>::from_js(ctx, left)?.0;
-            let b = rquickjs::Coerced::<f64>::from_js(ctx, right)?.0;
-            let cmp = match sym {
-                "<" => a < b,
-                "<=" => a <= b,
-                ">=" => a >= b,
-                _ => unreachable!(),
-            };
-            return Ok(rquickjs::Value::new_bool(ctx.clone(), cmp));
+        // On patterns these two take the values of one side.
+        "<" | ">" if left.is_number() && right.is_number() => {
+            let holds = compare(ctx, sym, left, right)?;
+            return Ok(rquickjs::Value::new_bool(ctx.clone(), holds));
         }
         "&&" => {
-            return Ok(if is_truthy(ctx, &left)? { right } else { left });
+            return Ok(if holds(ctx, left.clone())? {
+                right
+            } else {
+                left
+            });
         }
         "||" => {
-            return Ok(if is_truthy(ctx, &left)? { left } else { right });
+            return Ok(if holds(ctx, left.clone())? {
+                left
+            } else {
+                right
+            });
         }
         ":" => {
             let out = rquickjs::Array::new(ctx.clone())?;
@@ -629,7 +637,6 @@ fn eval_op<'js>(
         && let (Some(a), Some(b)) = (left.as_number(), right.as_number())
     {
         let res = match core {
-            ">" => return Ok(rquickjs::Value::new_bool(ctx.clone(), a > b)),
             "+" => Some(a + b),
             "-" => Some(a - b),
             "*" => Some(a * b),
@@ -669,7 +676,7 @@ fn eval_tidal_builtin<'js>(
             let f = Function::new(
                 ctx.clone(),
                 |ctx: Ctx<'js>, v: rquickjs::Value<'js>| -> rquickjs::Result<bool> {
-                    Ok(!is_truthy(&ctx, &v)?)
+                    Ok(!holds(&ctx, v)?)
                 },
             )?;
             return Ok(Some(f.into_value()));
@@ -1030,8 +1037,7 @@ fn eval_expr<'js>(
             then_branch,
             else_branch,
         } => {
-            let c = eval_expr(ctx, cond, env, base_offset, next)?;
-            if is_truthy(ctx, &c)? {
+            if eval_condition(ctx, cond, env, base_offset, next)? {
                 eval_expr(ctx, then_branch, env, base_offset, next)
             } else {
                 eval_expr(ctx, else_branch, env, base_offset, next)
@@ -1212,6 +1218,47 @@ fn tuple_numbers<'js>(
         }
     }
     tuple.iter().collect::<rquickjs::Result<_>>().map(Some)
+}
+
+/// Whether the condition of an `if` holds. `<` and `>` compare here, while
+/// between two patterns elsewhere they take the values of one side.
+fn eval_condition<'js>(
+    ctx: &Ctx<'js>,
+    cond: &TidalExpr,
+    env: &rquickjs::Object<'js>,
+    base_offset: Option<usize>,
+    depth: usize,
+) -> rquickjs::Result<bool> {
+    let next = depth + 1;
+    if depth < MAX_TIDAL_EVAL_DEPTH {
+        if let TidalExpr::Infix { op, left, right } = cond {
+            match op.as_str() {
+                "<" | ">" => {
+                    let left = eval_expr(ctx, left, env, base_offset, next)?;
+                    let right = eval_expr(ctx, right, env, base_offset, next)?;
+                    return compare(ctx, op, left, right);
+                }
+                "&&" => {
+                    return Ok(eval_condition(ctx, left, env, base_offset, next)?
+                        && eval_condition(ctx, right, env, base_offset, next)?);
+                }
+                "||" => {
+                    return Ok(eval_condition(ctx, left, env, base_offset, next)?
+                        || eval_condition(ctx, right, env, base_offset, next)?);
+                }
+                _ => {}
+            }
+        }
+        let call = call_parts(cond);
+        if let (TidalExpr::Var(name), [cond]) = (call.head, call.words.as_slice())
+            && name == "not"
+            && !env.contains_key("not")?
+        {
+            return Ok(!eval_condition(ctx, cond, env, base_offset, next)?);
+        }
+    }
+    let value = eval_expr(ctx, cond, env, base_offset, depth)?;
+    holds(ctx, value)
 }
 
 /// The call and the number of its words when `expr` is a plugin call:
