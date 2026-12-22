@@ -84,6 +84,8 @@ pub struct ScProgramSpec {
     pub persistent_nodes: Vec<PersistentNodeSpec>,
     /// Shared preloaded sample and wavetable buffers (`Buffer.read` / `Buffer.alloc` / `LocalBuf`).
     pub buffers: Arc<[ScBuffer]>,
+    /// Control buses that hold a value from the start, by index (`aBus.set(0.5)`).
+    pub control_values: Vec<(usize, f64)>,
     /// True when this instrument runs monophonically (`Pmono` / `PmonoArtic`).
     pub mono: bool,
     /// True when `Pbind` supplies `\amp` externally (overrides SynthDef default `\amp` to 1.0).
@@ -98,9 +100,23 @@ impl Default for ScProgramSpec {
             param_names: Vec::new(),
             persistent_nodes: Vec::new(),
             buffers: Arc::from([]),
+            control_values: Vec::new(),
             mono: false,
             external_amp: false,
         }
+    }
+}
+
+impl ScProgramSpec {
+    /// Whether one of the graphs reads a control bus.
+    pub(crate) fn reads_control_bus(&self) -> bool {
+        self.persistent_nodes
+            .iter()
+            .flat_map(|node| node.filters.iter().chain([&node.graph]))
+            .chain(self.synth_def.iter().map(|def| &def.graph))
+            .chain(&self.post_filters)
+            .flat_map(|graph| graph.bus_reads(&[]))
+            .any(|(is_control, _)| is_control)
     }
 }
 
@@ -113,6 +129,8 @@ pub struct ScVoiceEngine {
     post_filter_params: Vec<(usize, usize, usize)>,
     persistent: Vec<PersistentNode>,
     buses: BusMatrix,
+    /// What the control buses hold after a reset.
+    control_values: Vec<(usize, f64)>,
     buffers: Vec<ScBuffer>,
     /// Indices where `self.buffers[i]` is uniquely owned by this engine instance.
     writable_mask: Vec<bool>,
@@ -173,6 +191,7 @@ impl Clone for ScVoiceEngine {
             post_filter_params: self.post_filter_params.clone(),
             persistent: self.persistent.clone(),
             buses: self.buses.clone(),
+            control_values: self.control_values.clone(),
             buffers: clone_buffer_table(&self.buffers, &self.writable_mask),
             writable_mask: self.writable_mask.clone(),
             per_voice_writable_mask: self.per_voice_writable_mask.clone(),
@@ -486,12 +505,13 @@ impl ScVoiceEngine {
             }
         }
 
-        Self {
+        let mut engine = Self {
             voices,
             post_filters,
             post_filter_params,
             persistent,
             buses: BusMatrix::default(),
+            control_values: spec.control_values.clone(),
             buffers,
             writable_mask,
             per_voice_writable_mask,
@@ -508,6 +528,15 @@ impl ScVoiceEngine {
             },
             engine_block_eligible,
             kr_sample_counter: 0,
+        };
+        engine.reset_buses();
+        engine
+    }
+
+    fn reset_buses(&mut self) {
+        self.buses.reset();
+        for &(bus, value) in &self.control_values {
+            self.buses.control[bus % MAX_CONTROL_BUSES] = value;
         }
     }
 
@@ -635,7 +664,7 @@ impl ScVoiceEngine {
             p.active = false;
             p.fading_out_active = false;
         }
-        self.buses.reset();
+        self.reset_buses();
     }
 
     /// Re-activate persistent nodes for playback, arming any pending `Ndef.fadeTime` crossfade.
@@ -652,7 +681,7 @@ impl ScVoiceEngine {
 
     /// Reset all voices, persistent nodes, and bus states.
     pub fn reset(&mut self) {
-        self.buses.reset();
+        self.reset_buses();
         self.pending_param_count = 0;
         self.kr_sample_counter = 0;
         restore_writable_buffers(

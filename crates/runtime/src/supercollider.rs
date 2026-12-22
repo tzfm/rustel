@@ -1455,6 +1455,7 @@ fn specs_equivalent(a: &ScProgramSpec, b: &ScProgramSpec) -> bool {
         || a.synth_def != b.synth_def
         || a.post_filters != b.post_filters
         || a.param_names != b.param_names
+        || a.control_values != b.control_values
         || a.persistent_nodes.len() != b.persistent_nodes.len()
         || a.buffers.len() != b.buffers.len()
     {

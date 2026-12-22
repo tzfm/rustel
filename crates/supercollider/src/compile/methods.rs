@@ -910,6 +910,19 @@ impl ProgramCompiler {
                 }))
             }
             (TopVal::Bus(b), "index") => Ok(TopVal::Num(b.index as f64)),
+            (TopVal::Bus(b), "set" | "setn") => {
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    match self.eval_top_value(&arg.value)? {
+                        TopVal::Array(items) => {
+                            values.extend(items.iter().filter_map(TopVal::as_num))
+                        }
+                        value => values.extend(value.as_num()),
+                    }
+                }
+                self.server.set_bus(b, values);
+                Ok(TopVal::Bus(b))
+            }
             (TopVal::Buffer(id), "bufnum") => Ok(TopVal::Num(id as f64)),
             (TopVal::Buffer(id), "sine1" | "sine2" | "sine3" | "cheby" | "zero") => {
                 let frames = self.server.buffer_frames(id);

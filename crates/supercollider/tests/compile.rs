@@ -1879,3 +1879,33 @@ fn a_routed_proxy_feeds_each_channel_of_the_input_control() {
     assert_eq!(routed("DC.ar(0.5)", "\\in.ar([0, 0])"), (0.5, 0.5));
     assert_eq!(routed("DC.ar([0.5, 0.25])", "\\in.ar(0)"), (0.5, 0.5));
 }
+
+#[test]
+fn a_control_bus_holds_the_value_of_set_until_a_synth_writes_to_it() {
+    for (bus, read, level) in [
+        ("~b = Bus.control(s, 1); ~b.set(0.5);", "~b.kr", 0.5),
+        ("~b = Bus.control(s, 1).set(0.5);", "In.kr(~b)", 0.5),
+        ("b = Bus.control(s, 2); b.value = 0.5;", "b.kr(1, 1)", 0.5),
+        (
+            "b = Bus.control(s, 2); b.setn([0.5, 0.25]);",
+            "b.kr(1, 1)",
+            0.25,
+        ),
+        (
+            "~b = Bus.control(s, 1); ~b.set(0.5); { Out.kr(~b, DC.kr(0.1)) }.play;",
+            "~b.kr",
+            0.1,
+        ),
+    ] {
+        let score = format!("{bus} x = {{ DC.ar(1) * {read} }}.play(addAction: \\addToTail);");
+        let compiled = compile(&score).unwrap();
+        let mut engine = ScVoiceEngine::new(&compiled.programs[0], 48_000.0);
+        let mut play = || {
+            let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
+            engine.process_block(&mut l, &mut r);
+            engine.reset();
+            l[127]
+        };
+        assert_eq!([play(), play()], [level; 2], "{score}");
+    }
+}

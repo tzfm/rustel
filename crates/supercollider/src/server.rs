@@ -1,7 +1,7 @@
 //! SuperCollider server node tree (`Group`, `Synth`), audio/control
 //! `Bus` allocation, `Buffer` descriptors, and `sclang` collection helpers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::TAU;
 
 use crate::dsp::{MAX_AUDIO_BUSES, MAX_CONTROL_BUSES, PersistentNodeSpec, ScBuffer};
@@ -279,6 +279,8 @@ pub struct ServerState {
     pub synths: HashMap<usize, SynthNodeHandle>,
     /// Each proxy that has a source, by name.
     pub(crate) proxies: HashMap<String, Proxy>,
+    /// What `aBus.set(...)` gave the control buses, by index.
+    pub(crate) control_values: BTreeMap<usize, f64>,
     pub buffer_requests: Vec<BufferRequest>,
     pub scheduled_events: Vec<MaterializedEvent>,
     pub tempo_bps: Option<f64>,
@@ -307,6 +309,7 @@ impl Default for ServerState {
             parent_of: HashMap::new(),
             synths: HashMap::new(),
             proxies: HashMap::new(),
+            control_values: BTreeMap::new(),
             buffer_requests: Vec::new(),
             scheduled_events: Vec::new(),
             tempo_bps: None,
@@ -334,6 +337,15 @@ impl ServerState {
             index: idx,
             channels: ch,
             is_control: true,
+        }
+    }
+
+    /// `aBus.set(...)`. A control bus holds the value until a synth writes to it.
+    pub(crate) fn set_bus(&mut self, bus: BusHandle, values: impl IntoIterator<Item = f64>) {
+        if bus.is_control {
+            let channels = bus.index..bus.index + bus.channels;
+            let values = channels.zip(values).filter(|(_, value)| value.is_finite());
+            self.control_values.extend(values);
         }
     }
 

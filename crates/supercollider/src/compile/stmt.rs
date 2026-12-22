@@ -275,7 +275,8 @@ impl ProgramCompiler {
                 }
                 Ok(())
             }
-            // `Ndef(\x).fadeTime = 2`, `~x.fadeTime = 2`, `Pdef(\x).quant = 4`, `TempoClock.default.tempo = 2`
+            // `Ndef(\x).fadeTime = 2`, `~x.fadeTime = 2`, `Pdef(\x).quant = 4`, `TempoClock.default.tempo = 2`,
+            // `aBus.value = 0.5`
             AssignTarget::Prop { receiver, prop } => {
                 let val = self.eval_top_value(value)?;
                 if prop == "fadeTime"
@@ -303,6 +304,13 @@ impl ProgramCompiler {
                     ExprKind::EnvVar(name) => self.env_vars.get_mut(name),
                     _ => None,
                 };
+                if prop == "value"
+                    && let Some(TopVal::Bus(bus)) = slot
+                    && let Some(v) = val.as_num()
+                {
+                    self.server.set_bus(*bus, std::iter::repeat(v));
+                    return Ok(());
+                }
                 if let Some(TopVal::Event(map)) = slot {
                     Self::ensure_depth(top_val_depth(&val).saturating_add(1), span)?;
                     let mut total = 1usize
@@ -659,8 +667,16 @@ impl ProgramCompiler {
                 Ok(())
             }
             // Imperative `~synth.set(\freq, 330)` / `Ndef(\x).set(\freq, 330)` / `.xset`
+            // or `aBus.set(0.5)`
             "set" | "setn" | "xset" => {
-                if let Some(id) = self.extract_node_id(receiver) {
+                let var = match &receiver.kind {
+                    ExprKind::Ident(name) => self.vars.get(name),
+                    ExprKind::EnvVar(name) => self.env_vars.get(name),
+                    _ => None,
+                };
+                if matches!(var, Some(TopVal::Bus(_))) {
+                    self.eval_top_method_value(receiver, method, args, orig)?;
+                } else if let Some(id) = self.extract_node_id(receiver) {
                     let updates = self.parse_param_pairs(args)?;
                     self.server.set_synth_params(id, &updates);
                 } else if let Some(ndef_name) = self.extract_ndef_name(receiver) {

@@ -665,6 +665,7 @@ impl ProgramCompiler {
             param_names: param_names.clone(),
             persistent_nodes: Vec::new(),
             buffers: Arc::from([]),
+            control_values: Vec::new(),
             mono,
             external_amp,
         });
@@ -936,6 +937,7 @@ impl ProgramCompiler {
                 param_names: Vec::new(),
                 persistent_nodes: remaining_persistent,
                 buffers: shared_buffers,
+                control_values: Vec::new(),
                 mono: false,
                 external_amp: false,
             });
@@ -950,8 +952,13 @@ impl ProgramCompiler {
         }
 
         // Number the nodes of each program on their own, so that a live edit of the tree does
-        // not restart a program that keeps its nodes.
+        // not restart a program that keeps its nodes. For the same reason only a program that
+        // reads a control bus gets the values of the control buses.
         for prog in &mut self.programs {
+            if prog.reads_control_bus() {
+                let values = self.server.control_values.iter();
+                prog.control_values = values.map(|(&bus, &value)| (bus, value)).collect();
+            }
             let mut orders: Vec<i32> = prog.persistent_nodes.iter().map(|n| n.order).collect();
             orders.sort_unstable();
             for node in &mut prog.persistent_nodes {
