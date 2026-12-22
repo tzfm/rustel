@@ -302,8 +302,9 @@ random name in the temporary folder of the system, and the host reads and
 removes the file. The audio of a plugin runs in the process of the host, as
 in most DAWs: a plugin fault during a set then ends the host. Studio and
 `rustel vst` load each bundle in the plugin folders one time for the scan: a
-plugin in the folders runs also when no score names the plugin. `query`,
-`check` and `validate` load no plugin.
+plugin in the folders runs also when no score names the plugin. `check` loads
+each plugin that a lane names, as an export does. `query` and `validate` load
+no plugin.
 
 ## Remote sample cache
 

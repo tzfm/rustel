@@ -1291,7 +1291,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
             "Pattern | string | number",
             "Pattern producing numeric values for the graph."
         )],
-        "sine(S(\"220 330 440\")).mul(.15).out();"
+        "sine(S(\"<220 330 440>\")).mul(.15).out();"
     ),
     global_entry!(
         "m",
@@ -1311,7 +1311,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
                 "Required source offset; -1 disables source locations."
             )
         ],
-        "sine(m('220 330 440', -1)).mul(.15).out();"
+        "sine(m('<220 330 440>', -1)).mul(.15).out();"
     ),
     global_value!(
         "sFreq",
@@ -1332,7 +1332,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         "inputs",
         "Numeric inputs lifted from patterns in this K() callback.",
         "An array of event numbers in the order extracted by the score transpiler. S(pattern) and m('mini', -1) references are replaced with pat[index]. Values are numbers, so wrap them with n() before using graph methods.",
-        "const pitch = S(\"220 330\"); sine(pat[0]).mul(.15).out();"
+        "const pitch = S(\"<220 330>\"); sine(pat[0]).mul(.15).out();"
     ),
     global_value!(
         "PI",

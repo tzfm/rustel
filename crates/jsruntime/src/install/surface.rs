@@ -701,7 +701,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "edo",
         synonyms: &[],
         summary: "The ratios of an equal division of the octave.",
-        description: "Returns the ratios of an equal division of the octave as an array, so a tuning can be handed to `tune` or `tuning` or read on its own. The name is a division count followed by `edo`, lowercase and without a leading zero: `12edo`, `31edo`. Anything else is refused rather than guessed at.\n\nThis is the raw table. To play numbers through a tuning, `xen` takes the same names and does the lookup for you.",
+        description: "Returns the ratios of an equal division of the octave as an array, so a tuning can be handed to `tuning` or read on its own. `tune` wants the octave at the end of its list: `tune([...edo('12edo'), 2])`. The name is a division count followed by `edo`, lowercase and without a leading zero: `12edo`, `31edo`. Anything else is refused rather than guessed at.\n\nThis is the raw table. To play numbers through a tuning, `xen` takes the same names and does the lookup for you.",
         params: &[ReferenceParam {
             name: "name",
             r#type: "edo",
@@ -1283,7 +1283,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         summary: "Pattern method: `log`, but the line shows the event's controls instead of its span.",
         description: "`pattern.logValues()` is `log` with the span left out: the line is the event's\n\"values\" (its configurable parameters) only. Also a pattern method - call it on the\npattern, not on a value.\n\n    s(\"bd sd\").gain(\"0.25 0.5\").n(\"2 1\").logValues()",
         params: &[],
-        examples: &["s(\"bd sd\").gain(\"0.25 0.5 1\").n(\"2 1 0\").logValues()"],
+        examples: &["s(\"bd sd hh\").gain(\"0.25 0.5 1\").n(\"2 1 0\").logValues()"],
         tags: &["visualization"],
         no_autocomplete: false,
         deprecated: false,
@@ -1531,7 +1531,9 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
                 description: "broker URL; defaults to `'ws://192.168.8.248:9001/mqtt'`",
             },
         ],
-        examples: &["motor(1).move(\"forward stop\").robot('bot1', 'ws://127.0.0.1:9001/mqtt')"],
+        examples: &[
+            "motor(\"1*2\").move(\"forward stop\").robot('bot1', 'ws://127.0.0.1:9001/mqtt')",
+        ],
         tags: &["external_io", "mqtt"],
         no_autocomplete: false,
         deprecated: false,

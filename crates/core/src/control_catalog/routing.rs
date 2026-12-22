@@ -491,7 +491,7 @@ pub(super) const IRSPEED: ControlRow = ControlRow {
         params: &[
             ReferenceParam {
                 name: "speed",
-                r#type: "string | Pattern",
+                r#type: "number | Pattern",
                 description: "",
             },
         ],
@@ -510,13 +510,13 @@ pub(super) const IRBEGIN: ControlRow = ControlRow {
     aliases: &[],
     reference: ReferenceEntry {
         name: "irbegin",
-        synonyms: &["ir"],
+        synonyms: &[],
         summary: "Starting position in a custom reverb sample, from 0 to 1.",
         description: "Defaults to 0 and is clamped to 0..1 while preparing the response. Requires a positive room send and a loaded ir sample. Generated responses do not use this position.\n\nCustom responses are supported by offline rendering. Live device audio currently uses generated responses and ignores this custom-IR setting.",
         params: &[
             ReferenceParam {
                 name: "begin",
-                r#type: "string | Pattern",
+                r#type: "number | Pattern",
                 description: "between 0 and 1",
             },
         ],

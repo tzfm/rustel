@@ -484,9 +484,17 @@ pub(super) const OCTAVES: ControlRow = ControlRow {
         name: "octaves",
         synonyms: &[],
         summary: "How many octaves are voicing steps spread apart, defaults to 1",
-        description: "How many octaves are voicing steps spread apart, defaults to 1\n\n @name octaves\n @tags tonal\n @param {number | Pattern} count the number of octaves\n @example\n chord(\"<Am C D F Am E Am E>\").octaves(\"<2 4>\").voicing()",
-        params: &[],
-        examples: &[],
+        description: "How many octaves are voicing steps spread apart, defaults to 1",
+        params: &[
+            ReferenceParam {
+                name: "count",
+                r#type: "number | Pattern",
+                description: "the number of octaves",
+            },
+        ],
+        examples: &[
+            "chord(\"<Am C D F Am E Am E>\").octaves(\"<2 4>\").voicing()",
+        ],
         tags: &["tonal"],
         no_autocomplete: false,
         deprecated: false,

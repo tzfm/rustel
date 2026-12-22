@@ -91,10 +91,13 @@ const cc = await midin('MiniLab')
 $: note("c2 c3").s("sawtooth").lpf(cc(74).range(200, 8000))
 ```
 
-Use `cc(74, 2)` to read channel 2; channels are 1-16. A missing input leaves
-controls at their low/default value. Scores can read CC values and note hits.
-Pitch bend, aftertouch, program changes, and clock appear in the monitor but
-cannot be read by a score. `midikeys` uses its length argument, not note release.
+Use `cc(74, 2)` to read channel 2; channels are 1-16. An input that is not
+plugged in stops `rustel play` and refuses the update in Studio. The message
+lists the inputs that are plugged in. `rustel export` and `rustel query` open
+no input, so each control stays at its low value there. Scores can read CC
+values and note hits. Pitch bend, aftertouch, program changes, and clock appear
+in the monitor but cannot be read by a score. `midikeys` uses its length
+argument, not note release.
 
 Studio can use learned pads to launch scenes. A MIDI knob or fader can move
 a [slider](studio.md#sliders). The sliders page of Settings has 12 slots.
@@ -473,12 +476,12 @@ out latency one rung and listen: cleaner at 2048 than at 256 says the machine
 needs the room, and the sections above say why.
 
 Speed last, and only now blame the score. `rustel doctor --json` reports the
-DSP kernels the machine selected and the deadline misses of the last stream.
-The studio log names its own trouble: "the producer fell behind the audio
-clock" says scheduling could not keep the ring fed, and "replacement prefill
-finished after its takeover" says an edit outran its window. A score that
-needs more than the machine has slows at the same place every time, rather
-than at random.
+DSP kernels the machine selected. It opens a silent stream of its own, so its
+deadline misses are not the misses of your set. The studio log names its own
+trouble: "the producer fell behind the audio clock" says scheduling could not
+keep the ring fed, and "replacement prefill finished after its takeover" says
+an edit outran its window. A score that needs more than the machine has slows
+at the same place every time, rather than at random.
 
 ## Trust boundary
 

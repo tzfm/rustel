@@ -315,18 +315,6 @@ Each origin reads `on` or `off`: Space flips a row in place, so you can take
 a trust back without the origin leaving the page. Studio keeps the trusted
 origins in `studio.json`. Press `d` on an origin to remove the origin.
 
-### Native orchestras
-
-The Permissions page also holds the `native orchestras` switch, which starts
-on each run. Csound playback requires the library. Space turns the switch
-off for the run, and a score that loads an orchestra while it is off stops
-with `Csound is not permitted`. Press Enter on the switch and the refused
-update runs again by itself. Studio does not save this switch. See
-[Csound](csound.md) for what an orchestra can do.
-
-Turning the switch off blocks later orchestra use. A playing orchestra
-continues until you stop playback or accept another score.
-
 The first update after you trust an origin fetches the script. The update
 waits for the fetch, 8 seconds at most. Studio fetches each script one time
 per launch, so an import needs the network. For a set you play offline, paste
@@ -345,6 +333,18 @@ check a score with an import, or a score in a set where another scene has
 one, for unknown function names: the script defines names Studio does not read
 before the script runs. See
 [Script imports](../SECURITY.md#script-imports) for the security rules.
+
+### Native orchestras
+
+The Permissions page also holds the `native orchestras` switch, which starts
+on each run. Csound playback requires the library. Space turns the switch
+off for the run, and a score that loads an orchestra while it is off stops
+with `Csound is not permitted`. Press Enter on the switch and the refused
+update runs again by itself. Studio does not save this switch. See
+[Csound](csound.md) for what an orchestra can do.
+
+Turning the switch off blocks later orchestra use. A playing orchestra
+continues until you stop playback or accept another score.
 
 ### Samples and media
 
