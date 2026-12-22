@@ -140,12 +140,20 @@ paint order, back to front, is:
 ### 2.1 Zen mode
 
 `^K` or `F11` turns zen on for the current session. Zen removes the menu
-bar, the header, the strip, the footer, the minimap, the set panel column,
-the knobs column and the outline column. The panes take the whole frame.
+bar, the header, the strip, the footer and the minimap. The panes take the
+whole frame. An open panel stays over the score or leaves the screen, and the
+keyboard goes with it:
 
-- The reference lies over the right side of the score.
-- The mixer opens as a band over the score.
-- The set panel opens as a sheet.
+| Panel | When zen starts | Its keyboard |
+| --- | --- | --- |
+| reference | lies over the right side of the score | stays |
+| mixer, memory breakdown | a band over the score | stays |
+| set panel, docked log | a sheet over the score | stays |
+| every sheet | does not change | stays |
+| knobs, outline and collab columns | off the screen until zen ends | goes to the score |
+| visuals docks | close | goes to the score |
+
+- Zen refuses to open a panel that it takes off the screen.
 - Piano mode uses the last row of the frame.
 - `Esc` closes a band or a sheet that zen lays over the score.
 
@@ -1073,7 +1081,8 @@ Enter · 1-9 open · / filter · n new   │
 ```
 
 - Docked as a column on the left or the right, on `background`. In zen, or
-  when the frame is narrow, it opens as a sheet at the bottom right.
+  when the frame is narrow, it opens as a sheet at the bottom right. When the
+  frame is too short for the sheet, the keyboard goes to the score.
 - Rows: `{n} {name}{ ●}`. The current file is `accent` BOLD. An open file is
   `foreground`. A file not on the strip is `muted` with `·`. The selected row
   is `selection_text` on `selection`, BOLD, also without the keyboard.

@@ -548,7 +548,15 @@ impl App {
         self.frame = terminal_area;
         self.regions = regions;
         let hidden_focus = match self.focus {
-            Focus::Panel(PanelKind::Set) => regions.sidebar_hidden && self.set_prompt.is_none(),
+            // The column, or the sheet that zen and a narrow terminal draw
+            // in its place. A short terminal has no room for the sheet.
+            Focus::Panel(PanelKind::Set) => {
+                let drawn = self
+                    .set_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.list_area(regions.sidebar, terminal_area).is_some());
+                self.set_prompt.is_none() && (regions.sidebar_hidden || !drawn)
+            }
             Focus::Panel(PanelKind::Viz) => regions.viz[self.viz_focus].is_empty(),
             Focus::Panel(PanelKind::Log) => self.log_is_docked() && regions.log.is_empty(),
             // A terminal too narrow for the column leaves its region empty:

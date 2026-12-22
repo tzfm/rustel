@@ -120,6 +120,12 @@ for the others. Closed scene tabs stay muted. Click a tab or press F10 to move
 the caret to another open pane. Outside a shared session, a split view does not
 create a second player.
 
+Press Ctrl+K or F11 for Zen mode, where the panes fill the terminal. The
+reference, the set panel, the mixer, the log and any open window lie over the
+score. The one you work in keeps the keyboard, and Esc closes it. The visuals
+docks close. The knobs, the outline and the collab panel leave the screen until
+you end Zen mode.
+
 F1 opens keyboard help when the menu bar is hidden. Menus show available
 actions and shortcuts. Press Esc to return to the editor. To cancel the first
 Quit key, press another key. File ▸ Quit exits directly. Normal quit saves edits.
