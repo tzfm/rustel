@@ -1984,6 +1984,14 @@ mod tests {
             Some("warning: nosuch is not loaded - that layer stays silent, the rest plays")
         );
         assert_eq!(
+            line(
+                rustel_runtime::SAMPLE_HIDDEN_DIAGNOSTIC,
+                "clap plays the bundled sound, not clap.wav - flat:0 plays your file"
+            )
+            .as_deref(),
+            Some("warning: clap plays the bundled sound, not clap.wav - flat:0 plays your file")
+        );
+        assert_eq!(
             line("sample-failed", "bd.wav: 404").as_deref(),
             Some("warning: bd.wav: 404 - skipped, the set plays on")
         );

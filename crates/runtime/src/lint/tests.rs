@@ -1,3 +1,32 @@
+/// A bundled sound comes before a file of the same name. The note names what
+/// plays the file. A room has no note: its players hear the bundled sound.
+#[test]
+fn a_bundled_sound_that_hides_a_file_is_a_note() {
+    let set = tempfile::tempdir().expect("set folder");
+    std::fs::create_dir(set.path().join("flat")).expect("folder");
+    std::fs::write(set.path().join("flat/bd.wav"), b"bd").expect("file");
+    let library = SampleLibrary::load_default().expect("default library");
+    library.adopt_set_folder(set.path()).expect("set folder");
+    let library = Some(&library);
+    for word in ["bd", "bd:0"] {
+        let source = format!("s(\"flat {word}\")");
+        let diagnostics = lint(&source, Language::Strudel, library);
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+        let note = &diagnostics[0];
+        assert_eq!(note.level, Level::Note);
+        assert_eq!(&source[note.from..note.to], word);
+        assert_eq!(
+            note.message,
+            "bd plays the bundled sound, not bd.wav - flat:0 plays your file"
+        );
+    }
+    let room = LintContext {
+        room: true,
+        ..LintContext::default()
+    };
+    assert!(lint_with("s(\"bd\")", Language::Strudel, library, &room).is_empty());
+}
+
 /// `latencyMs` on `.midi()` is a note at the option, not a refusal:
 /// the score plays, the number does nothing here.
 #[test]

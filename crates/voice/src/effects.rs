@@ -358,7 +358,7 @@ pub(super) fn tremolo_controls(
 fn plugin_skipped(call: &str, reason: &str) {
     let message = format!("{call} skipped: {reason}");
     let record = serde_json::json!({ "vst_skipped": { "message": reason } });
-    report_plugin_notice(message, record);
+    report_repeated_notice(message, record);
 }
 
 /// Tells the user why a note plays with one plugin value less. A host calls
@@ -368,19 +368,7 @@ pub fn plugin_value_skipped(request: &PluginRequest<'_>, reason: &str) {
     let call = if request.instrument { "vsti" } else { "vst" };
     let message = format!("{call} value skipped: {reason}");
     let record = serde_json::json!({ "vst_skipped": { "message": &message } });
-    report_plugin_notice(message, record);
-}
-
-/// Gives a plugin notice to the enclosing [`with_diagnostic_policy`] scope.
-/// The scope keeps the notice with direct logging on too, and its host says
-/// the notice one time. Outside every scope, [`report_notice`] prints or
-/// drops the notice.
-fn report_plugin_notice(message: String, record: serde_json::Value) {
-    if COLLECTED_NOTICES.with(|collected| collected.borrow().is_some()) {
-        keep_notice(message, record);
-    } else {
-        report_notice(message, record);
-    }
+    report_repeated_notice(message, record);
 }
 
 /// The effects a note asks for, in chain order. The hap carries a list

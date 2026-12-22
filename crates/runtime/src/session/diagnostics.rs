@@ -52,11 +52,16 @@ impl Session {
     /// Queue the notices one [`rustel_voice::with_diagnostic_policy`] scope
     /// collected, as [`VOICE_NOTICE_DIAGNOSTIC`]s. A notice already pending
     /// is not queued again, so one raised every window holds one place. A
-    /// plugin notice is a plugin line: see [`Self::report_plugin_line`].
+    /// plugin notice is a plugin line: see [`Self::report_plugin_line`]. A
+    /// hidden file is a line of its own: see [`Self::report_hidden_sample`].
     pub(super) fn report_voice_notices(&mut self, notices: Vec<rustel_voice::VoiceNotice>) {
         for notice in notices {
             if notice.record.get("vst_skipped").is_some() {
                 self.report_plugin_line(notice.message, notice.record);
+                continue;
+            }
+            if notice.record.get("sample_hidden").is_some() {
+                self.report_hidden_sample(notice.message, notice.record);
                 continue;
             }
             let pending = self.pending_diagnostics.iter().any(|diagnostic| {
@@ -89,6 +94,19 @@ impl Session {
         for message in self.csound_take_errors() {
             let record = serde_json::json!({ "csound_failed": { "message": &message } });
             self.report_plugin_line(message, record);
+        }
+    }
+
+    /// Queue the line of a file that a bundled sound hides, one time for each
+    /// evaluation, as a [`SAMPLE_HIDDEN_DIAGNOSTIC`]. A shared score gets no
+    /// line: the bundled sound is the one that all its players hear.
+    fn report_hidden_sample(&mut self, message: String, record: serde_json::Value) {
+        if self.score_origin() == ScoreOrigin::Own
+            && self
+                .refusals_reported
+                .insert((SAMPLE_HIDDEN_DIAGNOSTIC, message.clone()))
+        {
+            self.report_diagnostic(SAMPLE_HIDDEN_DIAGNOSTIC, message, record);
         }
     }
 
@@ -307,6 +325,39 @@ all(pattern => pattern.add("x"))"#,
                 .any(|diagnostic| diagnostic.kind == "voice-refused"),
             "expected a voice-refused diagnostic: {diagnostics:?}"
         );
+    }
+
+    /// A name that plays a bundled sound and not the performer's file is said
+    /// one time for each evaluation. A shared score says nothing.
+    #[test]
+    fn a_hidden_file_is_said_once_for_each_evaluation() {
+        let root = tempfile::tempdir().expect("set folder");
+        std::fs::create_dir(root.path().join("flat")).expect("folder");
+        std::fs::write(root.path().join("flat/bd.wav"), b"bd").expect("file");
+        let mut session = Session::new().expect("session");
+        session.set_direct_diagnostic_logging(false);
+        session
+            .enable_default_samples()
+            .expect("default sample library");
+        let library = session.sample_library().expect("library");
+        library.adopt_set_folder(root.path()).expect("set folder");
+        let mut said = |origin, source: &str| {
+            session.set_next_origin(origin);
+            session.evaluate(source).expect("evaluate");
+            for _ in 0..2 {
+                session.render_pcm(1.0).expect("render");
+            }
+            let lines = session.take_diagnostics().into_iter();
+            lines
+                .filter(|line| line.kind == SAMPLE_HIDDEN_DIAGNOSTIC)
+                .map(|line| line.message)
+                .collect::<Vec<_>>()
+        };
+        let line = "bd plays the bundled sound, not bd.wav - flat:0 plays your file";
+        assert_eq!(said(ScoreOrigin::Own, r#"s("bd*4")"#), [line]);
+        assert_eq!(said(ScoreOrigin::Own, r#"s("bd*2")"#), [line]);
+        assert!(said(ScoreOrigin::Own, r#"s("bd:1*2")"#).is_empty());
+        assert!(said(ScoreOrigin::Shared, r#"s("bd*4")"#).is_empty());
     }
 
     #[test]

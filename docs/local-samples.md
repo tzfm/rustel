@@ -38,6 +38,8 @@ of the set folder. A file also plays by its filename without the extension
 when that name has only letters, digits, `_`, and `-`. A filename does not
 replace a bank name or a built-in synth name such as `sine`. If two files
 have the same name, that name does not play. Use the bank name and an index.
+A bundled sound also comes first: see
+[A file with the name of a bundled sound](#a-file-with-the-name-of-a-bundled-sound).
 
 Studio skips `sessions/` and `exports/`. Press **Ctrl+S** to find added or
 removed files. Set samples override imported banks with the same name.
@@ -134,6 +136,27 @@ The parent folder names the bank. Files sort by filename, so `kick:1` is
 `k1.wav`. Scans use `.wav`, `.mp3`, `.ogg`, `.oga`, and the sound of `.mp4`,
 `.m4v`, `.mov`, `.mkv` and `.webm` video files. Hidden folders are skipped.
 Local files stay on disk and are not copied to the remote cache.
+
+A file also plays by its filename: `s("k1")` is `kick/k1.wav`.
+
+## A file with the name of a bundled sound
+
+```text
+my-samples/
+  hits/   boom.wav  clap.wav
+```
+
+rustel has a bundled `clap`, and it comes before the file. `s("clap")` plays
+the bundled sound, and rustel tells you which name plays your file:
+
+```text
+clap plays the bundled sound, not clap.wav - hits:1 plays your file
+```
+
+You see this line in `rustel check`, in an export, in live play, and as a note
+on the word in Studio. To play your file, use `s("hits:1")`. To give your file
+the short name, put it in a folder with that name. A folder comes before a
+bundled sound, so `clap/clap.wav` plays as `s("clap")`.
 
 ## A score that uses a local sample server
 
