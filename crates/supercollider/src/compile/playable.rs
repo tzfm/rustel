@@ -38,38 +38,6 @@ impl ProgramCompiler {
             return Ok(());
         }
 
-        // `Pdef(\name).play` or `Pdef(\name, pat).play` -> evaluate definition if provided,
-        // and defer materialization to `finalize()` so later `Pdef(\name, ...)` / `Pbindef`
-        // live redefinitions override what plays!
-        if let ExprKind::Call { callee, .. } = &receiver.kind
-            && matches!(ident_name(callee), Some("Pdef") | Some("Pbindef"))
-            && let EventPattern::Named(pdef_name) = &*self.compile_event_pattern(receiver, 0)?
-        {
-            let pdef_name = pdef_name.clone();
-            if let Some(existing) = self
-                .deferred_pdef_plays
-                .iter_mut()
-                .find(|entry| entry.name == pdef_name)
-            {
-                existing.span = span;
-                existing.tempo_bps = tempo_bps;
-            } else {
-                if self.deferred_pdef_plays.len() >= MAX_JIT_ENTRIES {
-                    return Err(Diagnostic {
-                        message: format!("supercollider: exceeds {MAX_JIT_ENTRIES} Pdef limit"),
-                        offset: Some(span.start),
-                    });
-                }
-                self.deferred_pdef_plays.push(DeferredPdefPlay {
-                    name: pdef_name.clone(),
-                    span,
-                    tempo_bps,
-                });
-            }
-            self.post(format!("-> Pdef('{pdef_name}')"));
-            return Ok(());
-        }
-
         // `Ndef(\name, { ... }).play` or `Ndef(\name).play` or `~proxy.play` in ProxySpace
         if let Some(ndef_name) = self.extract_ndef_name(receiver) {
             if let ExprKind::Call { args, .. } = &receiver.kind
@@ -151,16 +119,54 @@ impl ProgramCompiler {
             ExprKind::EnvVar(name) => self.env_vars.get(name),
             _ => None,
         };
-        let lane = if let Some(TopVal::RoutineEvents(events)) = held {
+        if let Some(TopVal::RoutineEvents(events)) = held {
             let events = events.clone();
-            self.routine_lane(events, tempo_bps)
-        } else {
-            let pattern = self.compile_event_pattern(receiver, 0)?;
-            self.pattern_lane(&pattern, tempo_bps, span)?
+            let lane = self.routine_lane(events, tempo_bps);
+            self.push_lane(lane, span)?;
+            self.post("-> an EventStreamPlayer");
+            self.push_span(span);
+            return Ok(());
+        }
+        let pattern = self.compile_event_pattern(receiver, 0)?;
+        self.play_pattern(pattern, tempo_bps, span)
+    }
+
+    fn play_pattern(
+        &mut self,
+        pattern: Arc<EventPattern>,
+        tempo_bps: Option<f64>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let name = match &*pattern {
+            EventPattern::Named(name) => Some(name.clone()),
+            _ => None,
         };
-        self.push_lane(lane, span)?;
-        self.post("-> an EventStreamPlayer");
-        self.push_span(span);
+        if pattern.uses_names() {
+            let play = DeferredPlay {
+                pattern,
+                span,
+                tempo_bps,
+            };
+            // A `Pdef` has one player, however often it is played.
+            let old = name
+                .as_ref()
+                .and_then(|name| self.deferred_plays.iter_mut().find(|p| p.is_pdef(name)));
+            if let Some(old) = old {
+                *old = play;
+            } else if self.deferred_plays.len() < MAX_LANES {
+                self.deferred_plays.push(play);
+            } else {
+                return Err(lane_limit_err(span));
+            }
+        } else {
+            let lane = self.pattern_lane(&pattern, tempo_bps, span)?;
+            self.push_lane(lane, span)?;
+            self.push_span(span);
+        }
+        self.post(match name {
+            Some(name) => format!("-> Pdef('{name}')"),
+            None => "-> an EventStreamPlayer".to_owned(),
+        });
         Ok(())
     }
 

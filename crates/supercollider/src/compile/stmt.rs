@@ -633,7 +633,7 @@ impl ProgramCompiler {
                     return Ok(());
                 }
                 if let Some(pdef_name) = self.extract_pdef_name(receiver) {
-                    self.deferred_pdef_plays.retain(|e| e.name != pdef_name);
+                    self.deferred_plays.retain(|play| !play.is_pdef(&pdef_name));
                     if method == "clear" {
                         self.jit.pdefs.remove(&pdef_name);
                     }

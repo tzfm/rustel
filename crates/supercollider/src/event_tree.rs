@@ -121,6 +121,15 @@ impl EventPattern {
         1 + below.max().unwrap_or(0)
     }
 
+    /// True when a part of the pattern is looked up by its name.
+    pub(crate) fn uses_names(&self) -> bool {
+        match self {
+            Self::Named(_) => true,
+            Self::List { items, .. } if items.is_empty() => true,
+            _ => self.children().iter().any(|child| child.uses_names()),
+        }
+    }
+
     /// The same pattern with `source` for every `Pdef(\name)` in it.
     pub(crate) fn with_source(self: &Arc<Self>, name: &str, source: &Arc<Self>) -> Arc<Self> {
         let sub = |pattern: &Arc<Self>| pattern.with_source(name, source);

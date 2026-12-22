@@ -65,11 +65,19 @@ const MAX_ROUTINE_STEPS: usize = 256;
 /// Cap on lines emitted into the SuperCollider Post Window per compilation.
 const MAX_POST_LINES: usize = 256;
 
-/// Deferred `Pdef(\name).play` invocation resolved at finalization.
-struct DeferredPdefPlay {
-    name: String,
+/// A played pattern that names a `Pdef`. A later line can still change the `Pdef`, so the
+/// pattern unrolls at finalization.
+struct DeferredPlay {
+    pattern: Arc<EventPattern>,
     span: Span,
     tempo_bps: Option<f64>,
+}
+
+impl DeferredPlay {
+    /// True for `Pdef(\name).play`. Other patterns with the name in them play on their own.
+    fn is_pdef(&self, name: &str) -> bool {
+        matches!(&*self.pattern, EventPattern::Named(n) if n == name)
+    }
 }
 
 /// Complete output of compiling a `.scd` source document.
@@ -188,6 +196,13 @@ use value::{
     top_val_weight, value_limit_err,
 };
 
+fn lane_limit_err(span: Span) -> Diagnostic {
+    Diagnostic {
+        message: format!("supercollider: exceeds {MAX_LANES} playable lane limit"),
+        offset: Some(span.start),
+    }
+}
+
 struct ProgramCompiler {
     synth_defs: HashMap<String, SynthDef>,
     synth_def_list: Vec<SynthDef>,
@@ -197,8 +212,7 @@ struct ProgramCompiler {
     jit: JitState,
     /// Persistent inline `{ ... }.play` graphs.
     inline_persistent: Vec<PersistentNodeSpec>,
-    /// `Pdef(\name).play` calls made before `Pdef(\name, ...)` was defined.
-    deferred_pdef_plays: Vec<DeferredPdefPlay>,
+    deferred_plays: Vec<DeferredPlay>,
     /// Named value pattern proxies (`Pdefn(\key, stream)`).
     pdefns: HashMap<String, ValueStream>,
     /// Compiled `ScProgramSpec`s (indexed by `sc_synth` preset ID).
@@ -232,7 +246,7 @@ impl ProgramCompiler {
             server: ServerState::default(),
             jit: JitState::default(),
             inline_persistent: Vec::new(),
-            deferred_pdef_plays: Vec::new(),
+            deferred_plays: Vec::new(),
             pdefns: HashMap::new(),
             programs: Vec::new(),
             program_names: Vec::new(),
@@ -432,10 +446,7 @@ impl ProgramCompiler {
 
     fn push_lane(&mut self, lane: Pattern, span: Span) -> Result<(), Diagnostic> {
         if self.lanes.len() >= MAX_LANES {
-            return Err(Diagnostic {
-                message: format!("supercollider: exceeds {MAX_LANES} playable lane limit"),
-                offset: Some(span.start),
-            });
+            return Err(lane_limit_err(span));
         }
         self.lanes.push(lane);
         Ok(())
@@ -661,20 +672,19 @@ impl ProgramCompiler {
     }
 
     fn finalize(mut self) -> Result<CompiledProgram, Diagnostic> {
-        // Resolve any `Pdef(\name).play` calls that appeared before `Pdef(\name, ...)`.
-        let deferred = std::mem::take(&mut self.deferred_pdef_plays);
-        for DeferredPdefPlay {
-            name,
+        for DeferredPlay {
+            pattern,
             span,
             tempo_bps,
-        } in deferred
+        } in std::mem::take(&mut self.deferred_plays)
         {
-            if self.jit.pdefs.contains_key(&name) && self.lanes.len() < MAX_LANES {
-                let pattern = Arc::new(EventPattern::Named(name));
-                let lane = self.pattern_lane(&pattern, tempo_bps, span)?;
-                self.lanes.push(lane);
-                self.push_span(span);
+            if matches!(&*pattern, EventPattern::Named(name) if !self.jit.pdefs.contains_key(name))
+            {
+                continue;
             }
+            let lane = self.pattern_lane(&pattern, tempo_bps, span)?;
+            self.push_lane(lane, span)?;
+            self.push_span(span);
         }
 
         // Apply Ndef `<>>` routing before collecting persistent nodes.

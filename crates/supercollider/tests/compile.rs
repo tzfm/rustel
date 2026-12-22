@@ -379,6 +379,23 @@ fn a_pattern_plays_all_of_its_parts_inside_another_pattern() {
 }
 
 #[test]
+fn a_played_pattern_follows_later_changes_of_its_pdefs() {
+    for play in [
+        r"Pdef(\x)",
+        r"Ppar([Pdef(\x)])",
+        r"Pbindf(Pdef(\x), \amp, 0.3)",
+        r"Psym(Pseq([\x], inf))",
+    ] {
+        let src = format!(
+            r"Pdef(\x, Pbind(\midinote, Pseq([60, 64], inf), \dur, 1));
+            {play}.play;
+            Pbindef(\x, \midinote, Pseq([72, 76], inf));"
+        );
+        assert_eq!(notes(&src, 1), [72.0, 76.0, 72.0, 76.0], "{play}");
+    }
+}
+
+#[test]
 fn a_pattern_without_a_length_plays_nothing() {
     for src in [
         r"Pfindur(0, Pbind(\midinote, 60, \dur, 0.25)).play;",
