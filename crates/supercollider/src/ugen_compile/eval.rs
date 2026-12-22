@@ -683,37 +683,14 @@ impl<'r> GraphBuilder<'r> {
                     }
                     return self.eval_val(&branch_arg.value);
                 }
-                "Rand" | "rrand" => {
-                    let lo = args
-                        .first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.0);
-                    let hi = args
-                        .get(1)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(1.0);
-                    let val = self.rng.range(lo, hi);
-                    return Ok(GraphVal::Sig(Signal::Mono(self.push_const(val, span)?)));
-                }
-                "ExpRand" | "exprand" => {
-                    let lo = args
-                        .first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.01);
-                    let hi = args
-                        .get(1)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(1.0);
-                    let val = self.rng.exprange(lo, hi);
-                    return Ok(GraphVal::Sig(Signal::Mono(self.push_const(val, span)?)));
-                }
-                "Mix" | "sum" => {
-                    return Ok(GraphVal::Sig(self.eval_ugen_ctor(
-                        "Mix",
-                        Rate::Audio,
-                        args,
-                        span,
-                    )?));
+                "Rand" | "rrand" | "ExpRand" | "exprand" | "IRand" | "LocalBuf" | "Mix" | "sum" => {
+                    let (class, rate) = match name {
+                        "rrand" => ("Rand", Rate::Scalar),
+                        "exprand" => ("ExpRand", Rate::Scalar),
+                        "Mix" | "sum" => ("Mix", Rate::Audio),
+                        other => (other, Rate::Scalar),
+                    };
+                    return Ok(GraphVal::Sig(self.eval_ugen_ctor(class, rate, args, span)?));
                 }
                 "mean" | "product" => {
                     if let Some(arg) = args.first() {
@@ -764,18 +741,6 @@ impl<'r> GraphBuilder<'r> {
                     };
                     let spec = self.extract_demand_spec(&d_expr, 0)?;
                     return Ok(GraphVal::Demand(checked_demand(spec, span)?));
-                }
-                "IRand" => {
-                    let lo = args
-                        .first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(0.0);
-                    let hi = args
-                        .get(1)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(10.0);
-                    let val = self.rng.range(lo, hi + 0.999).floor();
-                    return Ok(GraphVal::Sig(Signal::Mono(self.push_const(val, span)?)));
                 }
                 "linrand" => {
                     let hi = args
@@ -869,32 +834,6 @@ impl<'r> GraphBuilder<'r> {
                     let chain = self.arg_or_const(args, 0, "buffer", 0.0, span)?;
                     return Ok(GraphVal::Sig(chain));
                 }
-                "LocalBuf" => {
-                    let frames = clamp_count(
-                        args.first()
-                            .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                            .unwrap_or(2048.0),
-                        16,
-                        480_000,
-                        2048,
-                    );
-                    let channels = clamp_count(
-                        args.get(1)
-                            .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                            .unwrap_or(1.0),
-                        1,
-                        2,
-                        1,
-                    );
-                    let bufnum = self.server.alloc_buffer(|id| BufferRequest::Alloc {
-                        bufnum: id,
-                        frames,
-                        channels,
-                    });
-                    return Ok(GraphVal::Sig(Signal::Mono(
-                        self.push_const(bufnum as f64, span)?,
-                    )));
-                }
                 _ => {}
             }
         }
@@ -904,10 +843,12 @@ impl<'r> GraphBuilder<'r> {
         })
     }
 
+    /// Calls a function with one value for each of its parameters. A parameter
+    /// without a value takes its default.
     pub(super) fn call_graph_val(
         &mut self,
         func: GraphVal,
-        arg_vals: Vec<GraphVal>,
+        arg_vals: Vec<Option<GraphVal>>,
         span: Span,
     ) -> Result<GraphVal, Diagnostic> {
         match func {
@@ -929,7 +870,7 @@ impl<'r> GraphBuilder<'r> {
                 let saved = std::mem::replace(&mut self.locals, env.as_ref().clone());
                 let result = (|| {
                     for (i, p) in params.iter().enumerate() {
-                        let val = if let Some(v) = arg_vals.get(i) {
+                        let val = if let Some(Some(v)) = arg_vals.get(i) {
                             v.clone()
                         } else if let Some(def) = &p.default {
                             self.eval_val(def)?
@@ -946,7 +887,7 @@ impl<'r> GraphBuilder<'r> {
             }
             GraphVal::Composed(outer, inner) => {
                 if self.compose_depth >= MAX_COMPOSE_DEPTH {
-                    return match arg_vals.into_iter().next() {
+                    return match arg_vals.into_iter().next().flatten() {
                         Some(v) => Ok(v),
                         None => Ok(GraphVal::Sig(Signal::Mono(self.push_const(0.0, span)?))),
                     };
@@ -954,7 +895,7 @@ impl<'r> GraphBuilder<'r> {
                 self.compose_depth += 1;
                 let res = self
                     .call_graph_val(*inner, arg_vals, span)
-                    .and_then(|mid| self.call_graph_val(*outer, vec![mid], span));
+                    .and_then(|mid| self.call_graph_val(*outer, vec![Some(mid)], span));
                 self.compose_depth -= 1;
                 res
             }

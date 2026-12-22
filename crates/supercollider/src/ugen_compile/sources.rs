@@ -653,8 +653,13 @@ impl<'r> GraphBuilder<'r> {
 
             // --- Oscillators & Synthesis ---
             "SinOsc" | "FSinOsc" => {
+                let phase_name = if class == "FSinOsc" {
+                    "iphase"
+                } else {
+                    "phase"
+                };
                 let freq = self.arg_or_const(args, 0, "freq", 440.0, span)?;
-                let phase = self.arg_or_const(args, 1, "phase", 0.0, span)?;
+                let phase = self.arg_or_const(args, 1, phase_name, 0.0, span)?;
                 self.with_mul_add(args, 2, span, |b| {
                     b.map_binary_at(&freq, &phase, rate, span, |f, p| UgenOp::SinOsc {
                         freq: f,
@@ -1076,9 +1081,8 @@ impl<'r> GraphBuilder<'r> {
             }
             "Klang" | "DynKlang" => {
                 // `Klang.ar(`[[freqs], [amps], [phases]], freqscale, freqoffset)`
-                let (freqs, amps, phases) = args
-                    .first()
-                    .map(|a| self.extract_dynamic_bank_spec(&a.value, span))
+                let (freqs, amps, phases) = find_arg(args, 0, "specificationsArrayRef")
+                    .map(|e| self.extract_dynamic_bank_spec(e, span))
                     .transpose()?
                     .unwrap_or_default();
                 let freq_scale = self.arg_or_const(args, 1, "freqscale", 1.0, span)?;

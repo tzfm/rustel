@@ -1255,3 +1255,84 @@ fn ndef_count_cap_returns_diagnostic_instead_of_overwriting() {
         err.message
     );
 }
+
+/// Left and right output of the first program of a score that plays without notes.
+fn render(src: &str, frames: usize) -> (Vec<f32>, Vec<f32>) {
+    let compiled = compile(src).unwrap_or_else(|e| panic!("{}: {src}", e.message));
+    let mut engine = ScVoiceEngine::new(&compiled.programs[0], 48_000.0);
+    let mut l = vec![0.0f32; frames];
+    let mut r = vec![0.0f32; frames];
+    for (l, r) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        engine.process_block(l, r);
+    }
+    (l, r)
+}
+
+#[test]
+fn named_arguments_give_the_same_result_as_positional_ones() {
+    let voice = "{ |i| SinOsc.ar(220 * (i + 1)) * 0.1 }";
+    for (named, positional) in [
+        (
+            format!("Mix.fill(function: {voice}, n: 3)"),
+            format!("Mix.fill(3, {voice})"),
+        ),
+        (
+            format!("Array.fill(function: {voice}, size: 2)"),
+            format!("Array.fill(2, {voice})"),
+        ),
+        (
+            "SinOsc.ar(Array.series(step: 110, start: 220, size: 2)) * 0.1".to_owned(),
+            "SinOsc.ar(Array.series(2, 220, 110)) * 0.1".to_owned(),
+        ),
+        (
+            "RunningSum.ar(numsamp: 8, in: SinOsc.ar(10) * 0.01)".to_owned(),
+            "RunningSum.ar(SinOsc.ar(10) * 0.01, 8)".to_owned(),
+        ),
+        (
+            "Duty.ar(level: Dseq(repeats: inf, list: [0.1, 0.3]), dur: 0.001)".to_owned(),
+            "Duty.ar(0.001, 0, Dseq([0.1, 0.3], inf))".to_owned(),
+        ),
+        (
+            "Klank.ar(input: Impulse.ar(20), specificationsArrayRef: `[[400, 900]]) * 0.1"
+                .to_owned(),
+            "Klank.ar(`[[400, 900]], Impulse.ar(20)) * 0.1".to_owned(),
+        ),
+        (
+            "{ |freq, amp| SinOsc.ar(freq) * amp }.value(amp: 0.2, freq: 330)".to_owned(),
+            "{ |freq, amp| SinOsc.ar(freq) * amp }.value(330, 0.2)".to_owned(),
+        ),
+    ] {
+        let play = |body: &str| render(&format!("{{ {body} }}.play;"), 2048);
+        let audio = play(&named);
+        assert!(audio.0.iter().any(|s| s.abs() > 1e-3), "silent: {named}");
+        assert_eq!(audio, play(&positional), "{named}");
+    }
+
+    let def = "SynthDef(\\t, { |freq = 220| Out.ar(0, SinOsc.ar(freq) * 0.1) }).add;";
+    assert_eq!(
+        render(
+            &format!("{def} Synth(args: [\\freq, 330], defName: \\t);"),
+            512
+        ),
+        render(&format!("{def} Synth(\\t, [\\freq, 330]);"), 512)
+    );
+
+    for (named, positional) in [
+        (
+            "Array.series(step: 110, start: 220, size: 3)",
+            "Array.series(3, 220, 110)",
+        ),
+        ("Array.fib(b: 3, a: 2, size: 4)", "Array.fib(4, 2, 3)"),
+        (
+            "Array.fill(function: { |i| i * 2 }, size: 3)",
+            "Array.fill(3, { |i| i * 2 })",
+        ),
+        (
+            "5.linlin(outMax: 100, outMin: 50, inMax: 10, inMin: 0)",
+            "5.linlin(0, 10, 50, 100)",
+        ),
+    ] {
+        let post = |expr: &str| compile(&format!("{expr}.postln;")).unwrap().post_lines;
+        assert_eq!(post(named), post(positional), "{named}");
+    }
+}

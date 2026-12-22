@@ -1,47 +1,55 @@
 use super::*;
+use crate::ugen_compile::find_arg;
 
 impl ProgramCompiler {
+    /// The node next to which a constructor puts its new node, and on which side.
+    /// `X.head(aGroup)`, `.tail`, `.before(aNode)` and `.after` take the node first.
+    /// `X.new` takes `target` and `addAction` at the two given places.
+    fn node_place(
+        &self,
+        method: &str,
+        args: &[Arg],
+        target_pos: usize,
+        action_pos: usize,
+    ) -> (Option<usize>, AddAction) {
+        let (target, action) = match method {
+            "head" => (find_arg(args, 0, "aGroup"), AddAction::AddToHead),
+            "tail" => (find_arg(args, 0, "aGroup"), AddAction::AddToTail),
+            "before" => (find_arg(args, 0, "aNode"), AddAction::AddBefore),
+            "after" => (find_arg(args, 0, "aNode"), AddAction::AddAfter),
+            _ => {
+                let action = match find_arg(args, action_pos, "addAction").map(|e| &e.kind) {
+                    Some(ExprKind::Symbol(s)) => AddAction::from_symbol(s),
+                    _ => AddAction::AddToHead,
+                };
+                (find_arg(args, target_pos, "target"), action)
+            }
+        };
+        (target.and_then(|e| self.extract_node_id(e)), action)
+    }
+
+    /// `Group(target, addAction)`, `Group.new`, `.head`, `.tail`, `.before` and `.after`.
+    pub(super) fn eval_group_ctor(&mut self, method: &str, args: &[Arg]) -> TopVal {
+        let (target_id, action) = self.node_place(method, args, 0, 1);
+        TopVal::Group(self.server.create_group(target_id, action))
+    }
+
+    /// `Synth(defName, args, target, addAction)` and `Synth.new`, or
+    /// `Synth.head(aGroup, defName, args)`, `.tail`, `.before` and `.after`.
     pub(super) fn eval_synth_ctor(
         &mut self,
+        method: &str,
         args: &[Arg],
-        default_action: AddAction,
-        target_first: bool,
         span: Span,
     ) -> Result<TopVal, Diagnostic> {
-        // In SuperCollider:
-        //   `Synth(\defName, args, target, addAction)` and `Synth.new(...)`
-        //   `Synth.head(target, \defName, args)` / `.tail` / `.before` / `.after`
-        let (synth_name, mut params, target_id, action) = if target_first {
-            let target_id = args.first().and_then(|a| self.extract_node_id(&a.value));
-            let synth_name = args
-                .get(1)
-                .and_then(|a| self.eval_sym_or_str(&a.value))
-                .unwrap_or_else(|| "default".to_owned());
-            let params = if let Some(arr_arg) = args.get(2) {
-                self.parse_param_array(&arr_arg.value)?
-            } else {
-                Vec::new()
-            };
-            (synth_name, params, target_id, default_action)
-        } else {
-            let synth_name = args
-                .first()
-                .and_then(|a| self.eval_sym_or_str(&a.value))
-                .unwrap_or_else(|| "default".to_owned());
-            let params = if let Some(arr_arg) = args.get(1) {
-                self.parse_param_array(&arr_arg.value)?
-            } else {
-                Vec::new()
-            };
-            let target_id = args.get(2).and_then(|a| self.extract_node_id(&a.value));
-            let action = args
-                .get(3)
-                .and_then(|a| match &a.value.kind {
-                    ExprKind::Symbol(s) => Some(AddAction::from_symbol(s)),
-                    _ => None,
-                })
-                .unwrap_or(default_action);
-            (synth_name, params, target_id, action)
+        let (target_id, action) = self.node_place(method, args, 2, 3);
+        let name_pos = usize::from(method != "new");
+        let synth_name = find_arg(args, name_pos, "defName")
+            .and_then(|e| self.eval_sym_or_str(e))
+            .unwrap_or_else(|| "default".to_owned());
+        let mut params = match find_arg(args, name_pos + 1, "args") {
+            Some(e) => self.parse_param_array(e)?,
+            None => Vec::new(),
         };
         let def = self
             .synth_defs
@@ -194,15 +202,15 @@ impl ProgramCompiler {
         args: &[Arg],
         span: Span,
     ) -> Result<Option<SynthDef>, Diagnostic> {
-        let Some(name_arg) = args.first() else {
+        let Some(name_arg) = find_arg(args, 0, "name") else {
             return Err(Diagnostic {
                 message: "supercollider: SynthDef requires a symbol name".to_owned(),
                 offset: Some(span.start),
             });
         };
         let name = self
-            .eval_sym_or_str(&name_arg.value)
-            .or_else(|| match self.eval_top_value(&name_arg.value).ok()? {
+            .eval_sym_or_str(name_arg)
+            .or_else(|| match self.eval_top_value(name_arg).ok()? {
                 TopVal::Sym(s) | TopVal::Str(s) => Some(s),
                 _ => None,
             })
@@ -210,13 +218,13 @@ impl ProgramCompiler {
                 message: "supercollider: SynthDef name must be a symbol or string".to_owned(),
                 offset: Some(name_arg.span.start),
             })?;
-        let Some(func_arg) = args.get(1) else {
+        let Some(func_arg) = find_arg(args, 1, "ugenGraphFunc") else {
             return Err(Diagnostic {
                 message: "supercollider: SynthDef requires a UGen function block".to_owned(),
                 offset: Some(span.start),
             });
         };
-        let ExprKind::Block { params, body } = &func_arg.value.kind else {
+        let ExprKind::Block { params, body } = &func_arg.kind else {
             return Err(Diagnostic {
                 message: "supercollider: SynthDef body must be a `{ ... }` function block"
                     .to_owned(),

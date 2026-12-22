@@ -1,4 +1,5 @@
 use super::*;
+use crate::ugen_compile::find_arg;
 
 impl ProgramCompiler {
     pub(super) fn eval_top_stmt(&mut self, stmt: &Stmt) -> Result<(), Diagnostic> {
@@ -336,19 +337,19 @@ impl ProgramCompiler {
     }
 
     pub(super) fn eval_scale_new(&mut self, args: &[Arg]) -> Result<TopVal, Diagnostic> {
-        let degrees = args
-            .first()
-            .and_then(|a| self.eval_top_value(&a.value).ok())
+        let degrees = find_arg(args, 0, "degrees")
+            .and_then(|e| self.eval_top_value(e).ok())
             .map(|v| match v {
                 TopVal::Array(items) => items.into_iter().filter_map(|x| x.as_num()).collect(),
                 TopVal::Scale(sc) => sc.degrees,
                 _ => Vec::new(),
             })
             .unwrap_or_default();
-        let ppo = self.eval_arg_num(args, 1).unwrap_or(12.0);
-        let tuning = args
-            .get(2)
-            .and_then(|a| self.eval_top_value(&a.value).ok())
+        let ppo = self
+            .named_arg_num(args, 1, "pitchesPerOctave")
+            .unwrap_or(12.0);
+        let tuning = find_arg(args, 2, "tuning")
+            .and_then(|e| self.eval_top_value(e).ok())
             .and_then(|v| match v {
                 TopVal::Tuning(t) => Some(t),
                 TopVal::Sym(name) | TopVal::Str(name) => Some(ScTuning::from_name(&name)),
@@ -358,18 +359,16 @@ impl ProgramCompiler {
     }
 
     pub(super) fn eval_tuning_new(&mut self, args: &[Arg]) -> Result<TopVal, Diagnostic> {
-        let semitones = args
-            .first()
-            .and_then(|a| self.eval_top_value(&a.value).ok())
+        let semitones = find_arg(args, 0, "tuning")
+            .and_then(|e| self.eval_top_value(e).ok())
             .map(|v| match v {
                 TopVal::Array(items) => items.into_iter().filter_map(|x| x.as_num()).collect(),
                 _ => Vec::new(),
             })
             .unwrap_or_default();
-        let oct_ratio = self.eval_arg_num(args, 1).unwrap_or(2.0);
-        let name = args
-            .get(2)
-            .and_then(|a| self.eval_top_value(&a.value).ok())
+        let oct_ratio = self.named_arg_num(args, 1, "octaveRatio").unwrap_or(2.0);
+        let name = find_arg(args, 2, "name")
+            .and_then(|e| self.eval_top_value(e).ok())
             .and_then(|v| v.as_str_or_sym().map(str::to_owned))
             .unwrap_or_else(|| "custom".to_owned());
         Ok(TopVal::Tuning(ScTuning::new(semitones, oct_ratio, name)))

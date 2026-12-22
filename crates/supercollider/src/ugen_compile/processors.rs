@@ -22,9 +22,8 @@ impl<'r> GraphBuilder<'r> {
                 let ds = decay_scale.first();
                 // Evaluate the spec once; compile statically to `UgenOp::Klank` only when all
                 // mode entries are literal constants (not `Param`s) and `freqoffset` is constant 0.
-                let (freqs, amps, decays) = args
-                    .first()
-                    .map(|a| self.extract_dynamic_bank_spec(&a.value, span))
+                let (freqs, amps, decays) = find_arg(args, 0, "specificationsArrayRef")
+                    .map(|e| self.extract_dynamic_bank_spec(e, span))
                     .transpose()?
                     .unwrap_or_default();
                 let all_const = freqs.len() <= MAX_KLANK_MODES
@@ -600,8 +599,9 @@ impl<'r> GraphBuilder<'r> {
                 })
             }
             "MoogLadder" | "MoogVCF" | "RLPFD" => {
+                let freq_name = if class == "MoogVCF" { "fco" } else { "ffreq" };
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let freq = self.arg_or_const(args, 1, "ffreq", 440.0, span)?;
+                let freq = self.arg_or_const(args, 1, freq_name, 440.0, span)?;
                 let res = self.arg_or_const(args, 2, "res", 0.0, span)?;
                 let mul_pos = if class == "RLPFD" { 4 } else { 3 };
                 self.with_mul_add(args, mul_pos, span, |b| {

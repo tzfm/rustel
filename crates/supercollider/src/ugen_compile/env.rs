@@ -506,8 +506,8 @@ impl<'r> GraphBuilder<'r> {
                     EnvCurve::Linear
                 };
                 let mut points: Vec<(f64, f64, EnvCurve)> = Vec::new();
-                if let Some(arr_expr) = args.first().map(|a| &a.value)
-                    && let ExprKind::Array(items) = &arr_expr.kind
+                if let Some(points_arg) = find_arg(args, 0, method)
+                    && let ExprKind::Array(items) = &points_arg.kind
                 {
                     for item in items.iter().take(MAX_ENV_SEGMENTS + 1) {
                         if let ExprKind::Array(tup) = &item.kind {

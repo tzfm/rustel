@@ -373,14 +373,8 @@ impl<'r> GraphBuilder<'r> {
             }
             "RunningSum" => {
                 let input = self.arg_or_const(args, 0, "in", 0.0, span)?;
-                let numsamp = clamp_count(
-                    args.get(1)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(40.0),
-                    1,
-                    65_536,
-                    40,
-                );
+                let numsamp =
+                    clamp_count(self.const_arg_num(args, 1, "numsamp", 40.0), 1, 65_536, 40);
                 self.map_unary_at(&input, rate, span, |i| UgenOp::RunningSum {
                     input: i,
                     num_samples: numsamp,
@@ -553,23 +547,23 @@ impl<'r> GraphBuilder<'r> {
                 }
             }
             "EnvGen" => {
-                let ev = if let Some(env_arg) = args.first() {
-                    if let Some(name) = ident_name(&env_arg.value)
+                let ev = if let Some(env_arg) = find_arg(args, 0, "envelope") {
+                    if let Some(name) = ident_name(env_arg)
                         && let Some(GraphVal::Env(s)) = self.lookup_var(name, env_arg.span)?
                     {
                         *s
-                    } else if let ExprKind::EnvVar(name) = &env_arg.value.kind
+                    } else if let ExprKind::EnvVar(name) = &env_arg.kind
                         && let Some(GraphVal::Env(s)) = self
                             .lookup_var(&format!("~{name}"), env_arg.span)?
                             .or(self.lookup_var(name, env_arg.span)?)
                     {
                         *s
-                    } else if is_env_expr(&env_arg.value) {
-                        *EnvVal::new(self.parse_env_shape_in_graph(&env_arg.value)?)
-                    } else if let Ok(GraphVal::Env(s)) = self.eval_val(&env_arg.value) {
+                    } else if is_env_expr(env_arg) {
+                        *EnvVal::new(self.parse_env_shape_in_graph(env_arg)?)
+                    } else if let Ok(GraphVal::Env(s)) = self.eval_val(env_arg) {
                         *s
                     } else {
-                        *EnvVal::new(self.parse_env_shape_in_graph(&env_arg.value)?)
+                        *EnvVal::new(self.parse_env_shape_in_graph(env_arg)?)
                     }
                 } else {
                     *EnvVal::new(EnvShape::Perc {
@@ -697,8 +691,9 @@ impl<'r> GraphBuilder<'r> {
             "Demand" => {
                 let trig = self.arg_or_const(args, 0, "trig", 0.0, span)?;
                 let reset = self.arg_or_const(args, 1, "reset", 0.0, span)?;
-                if let Some(a) = args.get(2)
-                    && let ExprKind::Array(items) = &a.value.kind
+                let demand = find_arg(args, 2, "demandUGens");
+                if let Some(e) = demand
+                    && let ExprKind::Array(items) = &e.kind
                 {
                     let mut chs = Vec::with_capacity(items.len().min(MAX_DUP_VOICES));
                     for item in items.iter().take(MAX_DUP_VOICES) {
@@ -718,8 +713,8 @@ impl<'r> GraphBuilder<'r> {
                         None => Signal::Mono(self.push_const(0.0, span)?),
                     });
                 }
-                let spec = match args.get(2) {
-                    Some(a) => checked_demand(self.extract_demand_spec(&a.value, 0)?, span)?,
+                let spec = match demand {
+                    Some(e) => checked_demand(self.extract_demand_spec(e, 0)?, span)?,
                     None => Arc::new(DemandSpec::Seq {
                         values: vec![0.0],
                         repeats: usize::MAX,
@@ -737,16 +732,16 @@ impl<'r> GraphBuilder<'r> {
                 Ok(Signal::Mono(id))
             }
             "Duty" | "TDuty" => {
-                let dur_spec = match args.first() {
-                    Some(a) => checked_demand(self.extract_demand_spec(&a.value, 0)?, span)?,
+                let dur_spec = match find_arg(args, 0, "dur") {
+                    Some(e) => checked_demand(self.extract_demand_spec(e, 0)?, span)?,
                     None => Arc::new(DemandSpec::Seq {
                         values: vec![1.0],
                         repeats: usize::MAX,
                     }),
                 };
                 let reset = self.arg_or_const(args, 1, "reset", 0.0, span)?;
-                let level_spec = match args.get(2) {
-                    Some(a) => checked_demand(self.extract_demand_spec(&a.value, 0)?, span)?,
+                let level_spec = match find_arg(args, 2, "level") {
+                    Some(e) => checked_demand(self.extract_demand_spec(e, 0)?, span)?,
                     None => Arc::new(DemandSpec::Seq {
                         values: vec![1.0],
                         repeats: usize::MAX,
@@ -778,21 +773,14 @@ impl<'r> GraphBuilder<'r> {
             }
             "BlockSize" => Ok(Signal::Mono(self.push_const(64.0, span)?)),
             "MouseX" | "MouseY" => {
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(1.0);
-                let exp_warp = args
-                    .get(2)
-                    .and_then(|a| match &a.value.kind {
+                let lo = self.const_arg_num(args, 0, "minval", 0.0);
+                let hi = self.const_arg_num(args, 1, "maxval", 1.0);
+                let exp_warp = find_arg(args, 2, "warp")
+                    .and_then(|e| match &e.kind {
                         ExprKind::Symbol(s) | ExprKind::String(s) => Some(
                             s.eq_ignore_ascii_case("exponential") || s.eq_ignore_ascii_case("exp"),
                         ),
-                        _ => self.eval_const_num_in_graph(&a.value).map(|n| n >= 0.5),
+                        _ => self.eval_const_num_in_graph(e).map(|n| n >= 0.5),
                     })
                     .unwrap_or(false);
                 let mid = if exp_warp && lo > 0.0 && hi > 0.0 {
@@ -803,10 +791,7 @@ impl<'r> GraphBuilder<'r> {
                 Ok(Signal::Mono(self.push_const(mid, span)?))
             }
             "MouseButton" => {
-                let min_v = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(0.0);
+                let min_v = self.const_arg_num(args, 0, "minval", 0.0);
                 Ok(Signal::Mono(self.push_const(min_v, span)?))
             }
 
@@ -999,21 +984,13 @@ impl<'r> GraphBuilder<'r> {
             }
             "LocalBuf" => {
                 let frames = clamp_count(
-                    args.first()
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(2048.0),
+                    self.const_arg_num(args, 0, "numFrames", 2048.0),
                     16,
                     480_000,
                     2048,
                 );
-                let channels = clamp_count(
-                    args.get(1)
-                        .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                        .unwrap_or(1.0),
-                    1,
-                    2,
-                    1,
-                );
+                let channels =
+                    clamp_count(self.const_arg_num(args, 1, "numChannels", 1.0), 1, 2, 1);
                 let bufnum = self.server.alloc_buffer(|id| BufferRequest::Alloc {
                     bufnum: id,
                     frames,
@@ -1029,14 +1006,8 @@ impl<'r> GraphBuilder<'r> {
                     "IRand" => (0.0, 10.0),
                     _ => (0.0, 1.0),
                 };
-                let lo = args
-                    .first()
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(def_lo);
-                let hi = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                    .unwrap_or(def_hi);
+                let lo = self.const_arg_num(args, 0, "lo", def_lo);
+                let hi = self.const_arg_num(args, 1, "hi", def_hi);
                 let val = match class {
                     "ExpRand" => self.rng.exprange(lo, hi),
                     "IRand" => self.rng.range(lo, hi + 0.999).floor(),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ugen_compile::find_arg;
 
 impl ProgramCompiler {
     pub(super) fn eval_top_call(
@@ -18,31 +19,22 @@ impl ProgramCompiler {
                 }
                 Ok(TopVal::Nil)
             }
-            "Synth" => self.eval_synth_ctor(args, AddAction::AddToHead, false, span),
+            "Synth" => self.eval_synth_ctor("new", args, span),
             "Scale" => self.eval_scale_new(args),
             "Tuning" => self.eval_tuning_new(args),
-            "Group" => {
-                let target_id = args.first().and_then(|a| self.extract_node_id(&a.value));
-                let action = args
-                    .get(1)
-                    .and_then(|a| match &a.value.kind {
-                        ExprKind::Symbol(s) => Some(AddAction::from_symbol(s)),
-                        _ => None,
-                    })
-                    .unwrap_or(AddAction::AddToHead);
-                let grp = self.server.create_group(target_id, action);
-                Ok(TopVal::Group(grp))
-            }
+            "Group" => Ok(self.eval_group_ctor("new", args)),
             "Ndef" => {
-                if let Some(ndef_name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value)) {
-                    if let Some(block_arg) = args.get(1)
-                        && let ExprKind::Block { params, body } = &block_arg.value.kind
+                if let Some(ndef_name) =
+                    find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
+                {
+                    if let Some(object) = find_arg(args, 1, "object")
+                        && let ExprKind::Block { params, body } = &object.kind
                     {
                         let imported = self.export_imported_vars();
                         let graph = compile_ugen_block(
                             params,
                             body,
-                            block_arg.value.span,
+                            object.span,
                             &imported,
                             &mut self.server,
                             &mut self.rng,
@@ -54,23 +46,24 @@ impl ProgramCompiler {
                 Ok(TopVal::Nil)
             }
             "Pdef" => {
-                if let Some(pdef_name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value)) {
-                    if let Some(pat_arg) = args.get(1) {
+                if let Some(pdef_name) =
+                    find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
+                {
+                    if let Some(item) = find_arg(args, 1, "item") {
                         if matches!(
-                            &pat_arg.value.kind,
+                            &item.kind,
                             ExprKind::Call { callee, .. }
                                 if matches!(
                                     ident_name(callee),
                                     Some("Ppar" | "Ptpar" | "Pspawner" | "Pseq" | "Pn")
                                 )
                         ) {
-                            let (lane, weight) =
-                                self.compile_playable_pattern_weighted(&pat_arg.value, 0)?;
+                            let (lane, weight) = self.compile_playable_pattern_weighted(item, 0)?;
                             self.jit.pdefs.remove(&pdef_name);
                             self.insert_pdef_composite(pdef_name, lane, weight, span)?;
                             return Ok(TopVal::Nil);
                         }
-                        let mut spec = self.compile_event_pattern(&pat_arg.value, 0)?;
+                        let mut spec = self.compile_event_pattern(item, 0)?;
                         if let Some(&q) = self.jit.pdef_quants.get(&pdef_name) {
                             spec.quant = Some(q);
                         }
@@ -86,10 +79,10 @@ impl ProgramCompiler {
                 Ok(TopVal::Nil)
             }
             "Pdefn" => {
-                if let Some(name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value))
-                    && let Some(val_arg) = args.get(1)
+                if let Some(name) = find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
+                    && let Some(item) = find_arg(args, 1, "item")
                 {
-                    let stream = self.compile_value_stream(&val_arg.value, 0)?;
+                    let stream = self.compile_value_stream(item, 0)?;
                     self.insert_pdefn(name.clone(), stream, span)?;
                     self.post(format!("-> Pdefn('{name}')"));
                 }
@@ -109,9 +102,11 @@ impl ProgramCompiler {
                 Ok(TopVal::Nil)
             }
             "Tdef" => {
-                if let Some(tdef_name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value)) {
-                    if let Some(block_arg) = args.get(1)
-                        && let ExprKind::Block { body, .. } = &block_arg.value.kind
+                if let Some(tdef_name) =
+                    find_arg(args, 0, "key").and_then(|e| self.eval_sym_or_str(e))
+                {
+                    if let Some(item) = find_arg(args, 1, "item")
+                        && let ExprKind::Block { body, .. } = &item.kind
                     {
                         let events = self.unroll_routine_block(body, span)?;
                         self.insert_tdef(tdef_name.clone(), events.clone(), span)?;
@@ -157,32 +152,31 @@ impl ProgramCompiler {
                 Ok(TopVal::Nil)
             }
             "NetAddr" => {
-                let host = args
-                    .first()
-                    .and_then(|a| self.eval_sym_or_str(&a.value))
+                let host = find_arg(args, 0, "hostname")
+                    .and_then(|e| self.eval_sym_or_str(e))
                     .unwrap_or_else(|| "127.0.0.1".to_owned());
                 let port = self
-                    .eval_arg_num(args, 1)
+                    .named_arg_num(args, 1, "port")
                     .unwrap_or(57120.0)
                     .clamp(1.0, 65535.0) as u16;
                 Ok(TopVal::NetAddr(NetAddrHandle { host, port }))
             }
             "MIDIOut" => {
-                let port = self.eval_arg_num(args, 0).unwrap_or(0.0).clamp(0.0, 255.0) as u8;
+                let port = self
+                    .named_arg_num(args, 0, "port")
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 255.0) as u8;
                 Ok(TopVal::MidiOut(MidiOutHandle { port, channel: 0 }))
             }
             "OSCdef" => {
-                let def_name = args
-                    .first()
-                    .and_then(|a| self.eval_sym_or_str(&a.value))
+                let def_name = find_arg(args, 0, "key")
+                    .and_then(|e| self.eval_sym_or_str(e))
                     .unwrap_or_else(|| "osc".to_owned());
-                let path = args
-                    .get(2)
-                    .and_then(|a| self.eval_sym_or_str(&a.value))
+                let path = find_arg(args, 2, "path")
+                    .and_then(|e| self.eval_sym_or_str(e))
                     .unwrap_or_else(|| "/rustel".to_owned());
-                let (target_synth, target_param) = args
-                    .get(1)
-                    .map(|a| infer_callback_target(&a.value))
+                let (target_synth, target_param) = find_arg(args, 1, "func")
+                    .map(infer_callback_target)
                     .unwrap_or((None, None));
                 if let Some(existing) = self.jit.osc_defs.iter_mut().find(|d| d.name == def_name) {
                     *existing = OscDefSpec {
@@ -205,13 +199,11 @@ impl ProgramCompiler {
                 Ok(TopVal::Nil)
             }
             "OSCFunc" => {
-                let (target_synth, target_param) = args
-                    .first()
-                    .map(|a| infer_callback_target(&a.value))
+                let (target_synth, target_param) = find_arg(args, 0, "func")
+                    .map(infer_callback_target)
                     .unwrap_or((None, None));
-                let path = args
-                    .get(1)
-                    .and_then(|a| self.eval_sym_or_str(&a.value))
+                let path = find_arg(args, 1, "path")
+                    .and_then(|e| self.eval_sym_or_str(e))
                     .unwrap_or_else(|| "/rustel".to_owned());
                 if self.jit.osc_defs.len() < MAX_BRIDGE_DEFS {
                     self.jit.osc_defs.push(OscDefSpec {
