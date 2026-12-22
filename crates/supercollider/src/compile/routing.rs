@@ -2,6 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 
+/// Name prefix of the synth that a `\set` slot of a proxy plays. With the `::` it cannot be the
+/// name of a `SynthDef(\ident, ...)`.
+pub(super) const NDEF_SYNTH: &str = "::ndef::";
+
 /// The rate, channel and proxy name of a control that stands for `Ndef(\name).ar` or `.kr`
 /// until the proxies have their buses.
 fn parse_ndef_marker(param_name: &str) -> Option<(bool, usize, String)> {
@@ -86,6 +90,21 @@ impl ProgramCompiler {
                 AddAction::AddAfter,
             ),
             None => (None, AddAction::AddToHead),
+        }
+    }
+
+    /// Starts the program of each `\set` slot from the values that its proxy holds.
+    pub(super) fn apply_ndef_params(&mut self) {
+        for program in &mut self.programs {
+            if let Some(def) = &mut program.synth_def
+                && let Some(name) = def.name.strip_prefix(NDEF_SYNTH)
+                && let Some(entry) = self.jit.ndefs.get(name)
+            {
+                def.graph.set_defaults(&entry.params);
+                for filter in &mut program.post_filters {
+                    filter.set_defaults(&entry.params);
+                }
+            }
         }
     }
 

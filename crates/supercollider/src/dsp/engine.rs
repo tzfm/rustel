@@ -324,7 +324,11 @@ impl ScVoiceEngine {
             let filters = node_spec
                 .filters
                 .iter()
-                .map(|fg| DspGraph::new_with_budget(fg.clone(), sr, &mut delay_budget))
+                .map(|fg| {
+                    let mut filter = DspGraph::new_with_budget(fg.clone(), sr, &mut delay_budget);
+                    apply_persistent_defaults_and_params(&mut filter, &node_spec.params);
+                    filter
+                })
                 .collect();
             let fade_secs = finite_or(node_spec.fade_time_secs, 0.0).max(0.0);
             let fade_total = (fade_secs * sr) as u32;
@@ -358,7 +362,11 @@ impl ScVoiceEngine {
         let post_filters: Vec<DspGraph> = spec
             .post_filters
             .iter()
-            .map(|fg| DspGraph::new_with_budget(fg.clone(), sr, &mut delay_budget))
+            .map(|fg| {
+                let mut filter = DspGraph::new_with_budget(fg.clone(), sr, &mut delay_budget);
+                apply_persistent_defaults_and_params(&mut filter, &[]);
+                filter
+            })
             .collect();
 
         let max_nodes = voices.first().map_or(0, |v| v.dsp.graph.nodes.len()).max(

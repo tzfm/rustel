@@ -1651,3 +1651,33 @@ fn a_trigger_control_reads_zero_after_one_control_block() {
         "a new start fires again"
     );
 }
+
+#[test]
+fn a_proxy_sets_the_controls_of_its_filter_slots() {
+    let play = |filter: &str, after: &str| {
+        let score = format!(
+            "Ndef(\\a, {{ Saw.ar(220) * 0.2 }}).play;
+            Ndef(\\a)[1] = \\filter -> {{ {filter} }}; {after}"
+        );
+        let compiled = compile(&score).unwrap();
+        let mut engine = ScVoiceEngine::new(&compiled.programs[0], 48_000.0);
+        engine.trigger_note(69.0, 1.0, 48_000, true);
+        let (mut l, mut r) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+        engine.process_block(&mut l, &mut r);
+        l
+    };
+    let dark = "|in, cutoff = 300| LPF.ar(in, cutoff)";
+    let bright = "|in, cutoff = 4000| LPF.ar(in, cutoff)";
+    let named = "|in| LPF.ar(in, \\cutoff.kr(300))";
+    let set = "Ndef(\\a).set(\\cutoff, 4000);";
+    assert!(play(dark, "") != play(bright, ""));
+    assert!(play(dark, set) == play(bright, ""));
+    assert!(play(named, set) == play(bright, ""));
+    assert!(play("|in, freq = 4000| LPF.ar(in, freq)", "") == play(bright, ""));
+
+    // A pattern in another slot plays the proxy as the voice of a program.
+    let pattern = "Ndef(\\a)[2] = \\set -> Pbind(\\dur, 1);";
+    assert!(play(dark, pattern) != play(bright, pattern));
+    assert!(play(dark, &format!("{set} {pattern}")) == play(bright, pattern));
+    assert!(play(dark, &format!("{pattern} {set}")) == play(bright, pattern));
+}

@@ -184,9 +184,7 @@ impl ProgramCompiler {
                                     })
                                 })
                             {
-                                // Prefix with `::` so internal proxy synth names cannot collide
-                                // with user `SynthDef(\ident, ...)` declarations.
-                                let synth_name = format!("::ndef::{ndef_name}");
+                                let synth_name = format!("{NDEF_SYNTH}{ndef_name}");
                                 self.program_cache
                                     .retain(|(name, _, _), _| name != &synth_name);
                                 self.synth_defs.insert(

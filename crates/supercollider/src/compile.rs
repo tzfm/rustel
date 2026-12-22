@@ -184,6 +184,7 @@ mod value;
 mod value_stream;
 
 use routine::infer_callback_target;
+use routing::NDEF_SYNTH;
 use synth::push_control_values;
 use value::{
     TopVal, checked_array_index, collect_free_vars, const_pat_fn, eval_top_binary, is_prime_u64,
@@ -708,6 +709,7 @@ impl ProgramCompiler {
 
         // Apply Ndef `<>>` routing before collecting persistent nodes.
         self.apply_ndef_routing();
+        self.apply_ndef_params();
 
         // Materialize local buffers (Alloc/Collection/SineTable/fallback Read) once and share via Arc.
         let shared_buffers: Arc<[crate::dsp::ScBuffer]> = Arc::from(

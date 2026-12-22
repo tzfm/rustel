@@ -1316,6 +1316,25 @@ impl SynthGraph {
         writes
     }
 
+    /// Makes `params` the defaults of the controls with these names.
+    pub(crate) fn set_defaults(&mut self, params: &[(String, f64)]) {
+        for (name, value) in params {
+            match name.as_str() {
+                "freq" => self.default_freq = Some(*value),
+                "gate" => self.default_gate = Some(*value),
+                _ => {}
+            }
+            for node in &mut self.nodes {
+                if let UgenOp::Param { name: own, default }
+                | UgenOp::TrigParam { name: own, default } = &mut node.op
+                    && own == name
+                {
+                    *default = *value;
+                }
+            }
+        }
+    }
+
     /// Collect all distinct named control parameters referenced in this graph.
     pub fn param_names(&self) -> Vec<(String, f64)> {
         let mut out: Vec<(String, f64)> = Vec::new();
