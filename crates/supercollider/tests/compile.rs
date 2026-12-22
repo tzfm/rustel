@@ -311,9 +311,18 @@ fn an_index_past_an_end_of_a_list_wraps_around() {
             "Pwalk([60, 64, 67], Pseq([1], 4), Pseq([1, -1], inf))",
             vec![60.0, 64.0, 67.0, 64.0],
         ),
+        (
+            "Pwalk([60, 64, 67], Pseq([-1], 4))",
+            vec![60.0, 67.0, 64.0, 60.0],
+        ),
     ] {
         let src = format!(r"Pbind(\midinote, {list}, \dur, 0.5).play;");
         assert_eq!(notes(&src, 2), want, "{list}");
+    }
+    // Without a step the walk goes up or down by chance.
+    let walk = notes(r"Pbind(\midinote, Pwalk([60, 62, 64, 65, 67]), \dur, 0.25).play;", 2);
+    for step in [[60.0, 62.0], [62.0, 60.0]] {
+        assert!(walk.windows(2).any(|pair| pair == step), "{step:?} {walk:?}");
     }
 }
 

@@ -629,7 +629,18 @@ impl ProgramCompiler {
             }
             "Pwalk" => {
                 let items = parse_list(self, 0)?;
-                let step = self.compile_arg_stream_or_num(args, 1, depth + 1, 1.0)?;
+                let step = match args.get(1).map(|a| &a.value) {
+                    Some(step) if !matches!(step.kind, ExprKind::Nil) => {
+                        self.compile_value_stream(step, depth + 1)?
+                    }
+                    _ => ValueStream::Rand {
+                        items: vec![
+                            ValueStream::Const(PatVal::Num(-1.0)),
+                            ValueStream::Const(PatVal::Num(1.0)),
+                        ],
+                        repeats: usize::MAX,
+                    },
+                };
                 let direction = self.compile_arg_stream_or_num(args, 2, depth + 1, 1.0)?;
                 let start = parse_position(self, 3);
                 Ok(ValueStream::Walk {
