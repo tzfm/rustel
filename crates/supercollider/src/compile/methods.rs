@@ -433,7 +433,7 @@ impl ProgramCompiler {
         Ok(TopVal::Scale(scale))
     }
 
-    fn eval_instance_method(
+    pub(super) fn eval_instance_method(
         &mut self,
         receiver: &Expr,
         recv: TopVal,

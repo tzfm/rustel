@@ -417,6 +417,45 @@ pub enum UnaryStreamOp {
 }
 
 impl ValueStream {
+    /// The items of a pattern that plays its list one item after the other.
+    fn list_items(&self) -> &[Self] {
+        match self {
+            Self::Seq { items, .. }
+            | Self::Ser { items, .. }
+            | Self::Rand { items, .. }
+            | Self::Xrand { items, .. }
+            | Self::Wrand { items, .. }
+            | Self::Shuf { items, .. }
+            | Self::Slide { items, .. }
+            | Self::Walk { items, .. }
+            | Self::Switch { items, .. } => items,
+            _ => &[],
+        }
+    }
+
+    /// Turn an operator or a method of values into the value it makes. In sclang
+    /// it is a value before a pattern sees it, and as a stream it would never end.
+    pub(crate) fn folded(self) -> Self {
+        let constant = match &self {
+            Self::UnaryTransform { inner, .. } | Self::LinMap { inner, .. } => {
+                matches!(**inner, Self::Const(_))
+            }
+            Self::Binary { left, right, .. } => {
+                matches!((&**left, &**right), (Self::Const(_), Self::Const(_)))
+            }
+            _ => false,
+        };
+        if !constant {
+            return self;
+        }
+        let mut rng = PatRng::new(1);
+        let mut cursor = StreamCursor::new(self, &mut rng);
+        match cursor.next(&HashMap::new(), 0.0, &mut rng) {
+            Some(value) => Self::Const(value),
+            None => cursor.stream,
+        }
+    }
+
     pub(crate) fn node_count_capped(&self, limit: usize) -> usize {
         self.node_count_inner(limit, 0)
     }
@@ -671,7 +710,7 @@ pub struct StreamCursor {
     cached: Option<PatVal>,
     stutter_left: usize,
     start_beat: Option<f64>,
-    /// Active embedded child stream for `Pseq`/`Pser`/`Prand`/`Pxrand`/`Pwrand`/`Pshuf`/`Pswitch`.
+    /// The pattern item that a list pattern plays now.
     active_child: Option<Box<StreamCursor>>,
     children: Vec<StreamCursor>,
     which_cursor: Option<Box<StreamCursor>>,
@@ -963,6 +1002,173 @@ impl StreamCursor {
         Some(Self::new_at_depth(stream.clone(), rng, 0))
     }
 
+    /// Play the items of a list pattern as `embedInStream` does. A value plays once,
+    /// and a pattern plays to its end before the list chooses the next item.
+    fn next_embedded(
+        &mut self,
+        event: &HashMap<String, PatVal>,
+        beat_time: f64,
+        rng: &mut PatRng,
+        budget: &mut usize,
+    ) -> Option<PatVal> {
+        // An item can be an empty pattern, so a list of only such items has to end.
+        for _ in 0..self.stream.list_items().len() + 4 {
+            if let Some(child) = &mut self.active_child {
+                if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
+                    return Some(v);
+                }
+                self.active_child = None;
+            }
+            let slot = self.next_slot(event, beat_time, rng, budget)?;
+            let item = self.stream.list_items().get(slot)?;
+            if matches!(item, ValueStream::Const(_) | ValueStream::Key(_)) {
+                return self
+                    .children
+                    .get_mut(slot)?
+                    .next_budgeted(event, beat_time, rng, budget);
+            }
+            self.active_child = Some(Box::new(Self::rebuild_cursor(item, rng, budget)?));
+        }
+        None
+    }
+
+    /// Choose the list item that plays next. `None` ends the pattern.
+    fn next_slot(
+        &mut self,
+        event: &HashMap<String, PatVal>,
+        beat_time: f64,
+        rng: &mut PatRng,
+        budget: &mut usize,
+    ) -> Option<usize> {
+        let len = self.stream.list_items().len();
+        if len == 0 {
+            return None;
+        }
+        let slot = match &self.stream {
+            ValueStream::Seq {
+                repeats, offset, ..
+            } => {
+                if self.index >= repeats.saturating_mul(len) {
+                    return None;
+                }
+                self.index.wrapping_add(*offset) % len
+            }
+            ValueStream::Ser { length, offset, .. } => {
+                if self.index >= *length {
+                    return None;
+                }
+                self.index.wrapping_add(*offset) % len
+            }
+            ValueStream::Rand { repeats, .. } => {
+                if self.index >= *repeats {
+                    return None;
+                }
+                rng.index(len)
+            }
+            ValueStream::Xrand { repeats, .. } => {
+                if self.index >= *repeats {
+                    return None;
+                }
+                let pick = match self.last_pick {
+                    _ if len == 1 => 0,
+                    Some(last) => {
+                        let p = rng.index(len - 1);
+                        p + usize::from(p >= last)
+                    }
+                    None => rng.index(len),
+                };
+                self.last_pick = Some(pick);
+                pick
+            }
+            ValueStream::Wrand {
+                weights, repeats, ..
+            } => {
+                if self.index >= *repeats {
+                    return None;
+                }
+                let total: f64 = weights.iter().copied().filter(|w| *w > 0.0).sum();
+                let mut target = rng.unit() * total.max(1e-9);
+                let mut pick = len - 1;
+                for (i, w) in weights.iter().enumerate() {
+                    let w = w.max(0.0);
+                    if target <= w {
+                        pick = i.min(len - 1);
+                        break;
+                    }
+                    target -= w;
+                }
+                pick
+            }
+            ValueStream::Shuf { repeats, .. } => {
+                if self.index >= repeats.saturating_mul(len) {
+                    return None;
+                }
+                self.shuffled[self.index % len]
+            }
+            ValueStream::Slide {
+                repeats,
+                len: window,
+                step,
+                start,
+                wrap_at_end,
+                ..
+            } => {
+                if *window == 0 || self.index >= repeats.saturating_mul(*window) {
+                    return None;
+                }
+                let at = ((*start).min(i64::MAX as usize) as i128)
+                    .saturating_add(((self.index / window) as i128).saturating_mul(*step as i128))
+                    .saturating_add((self.index % window) as i128);
+                if *wrap_at_end {
+                    at.rem_euclid(len as i128) as usize
+                } else {
+                    usize::try_from(at).ok().filter(|slot| *slot < len)?
+                }
+            }
+            ValueStream::Walk { .. } => {
+                let n = len as i64;
+                if self.index > 0 {
+                    let step_v = self
+                        .input_cursor
+                        .as_mut()?
+                        .next_budgeted(event, beat_time, rng, budget)?
+                        .as_f64()?;
+                    let step_i = step_v.round().clamp(-1e15, 1e15) as i64;
+                    let next_pos = self
+                        .walk_pos
+                        .saturating_add(step_i.saturating_mul(self.walk_dir));
+                    if next_pos < 0 || next_pos >= n {
+                        let dir_v = self
+                            .right_cursor
+                            .as_mut()
+                            .and_then(|c| c.next_budgeted(event, beat_time, rng, budget))
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(-self.walk_dir as f64);
+                        self.walk_dir = if dir_v < 0.0 { -1 } else { 1 };
+                        self.walk_pos = self
+                            .walk_pos
+                            .saturating_add(step_i.saturating_mul(self.walk_dir))
+                            .clamp(0, n - 1);
+                    } else {
+                        self.walk_pos = next_pos;
+                    }
+                }
+                self.walk_pos.clamp(0, n - 1) as usize
+            }
+            ValueStream::Switch { .. } => {
+                let which = self
+                    .which_cursor
+                    .as_mut()?
+                    .next_budgeted(event, beat_time, rng, budget)?
+                    .as_f64()?;
+                (which.max(0.0).floor() as usize) % len
+            }
+            _ => return None,
+        };
+        self.index += 1;
+        Some(slot)
+    }
+
     fn next_budgeted(
         &mut self,
         event: &HashMap<String, PatVal>,
@@ -974,8 +1180,6 @@ impl StreamCursor {
             return None;
         }
         *budget -= 1;
-        let is_const_item =
-            |s: &ValueStream| matches!(s, ValueStream::Const(_) | ValueStream::Key(_));
         match &self.stream {
             ValueStream::Const(v) => {
                 if !charge_pat_val(v, budget) {
@@ -990,248 +1194,22 @@ impl StreamCursor {
                 }
                 Some(v.clone())
             }
-            ValueStream::Seq {
-                items,
-                repeats,
-                offset,
-            } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let len = items.len();
-                let limit = repeats.saturating_mul(len);
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *repeats != usize::MAX && self.index >= limit {
-                        return None;
-                    }
-                    let slot = (self.index.wrapping_add(*offset)) % len;
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > len.saturating_add(2) {
-                        return None;
-                    }
-                    if is_const_item(&items[slot]) {
-                        return self
-                            .children
-                            .get_mut(slot)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[slot], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
-            ValueStream::Ser {
-                items,
-                length,
-                offset,
-            } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let len = items.len();
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *length != usize::MAX && self.index >= *length {
-                        return None;
-                    }
-                    let slot = (self.index.wrapping_add(*offset)) % len;
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > len.saturating_add(2) {
-                        return None;
-                    }
-                    if is_const_item(&items[slot]) {
-                        return self
-                            .children
-                            .get_mut(slot)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[slot], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
-            ValueStream::Rand { items, repeats } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *repeats != usize::MAX && self.index >= *repeats {
-                        return None;
-                    }
-                    let pick = rng.index(items.len());
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > items.len().saturating_add(4) {
-                        return None;
-                    }
-                    if is_const_item(&items[pick]) {
-                        return self
-                            .children
-                            .get_mut(pick)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[pick], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
-            ValueStream::Xrand { items, repeats } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let n = items.len();
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *repeats != usize::MAX && self.index >= *repeats {
-                        return None;
-                    }
-                    let pick = if n == 1 {
-                        0
-                    } else if let Some(last) = self.last_pick {
-                        let mut p = rng.index(n - 1);
-                        if p >= last {
-                            p += 1;
-                        }
-                        p
-                    } else {
-                        rng.index(n)
-                    };
-                    self.last_pick = Some(pick);
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > n.saturating_add(4) {
-                        return None;
-                    }
-                    if is_const_item(&items[pick]) {
-                        return self
-                            .children
-                            .get_mut(pick)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[pick], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
-            ValueStream::Wrand {
-                items,
-                weights,
-                repeats,
-            } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *repeats != usize::MAX && self.index >= *repeats {
-                        return None;
-                    }
-                    let total: f64 = weights.iter().copied().filter(|w| *w > 0.0).sum();
-                    let mut target = rng.unit() * total.max(1e-9);
-                    let mut pick = items.len() - 1;
-                    for (i, w) in weights.iter().enumerate() {
-                        let w = w.max(0.0);
-                        if target <= w {
-                            pick = i.min(items.len() - 1);
-                            break;
-                        }
-                        target -= w;
-                    }
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > items.len().saturating_add(4) {
-                        return None;
-                    }
-                    if is_const_item(&items[pick]) {
-                        return self
-                            .children
-                            .get_mut(pick)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[pick], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
-            ValueStream::Shuf { items, repeats } => {
-                if self.shuffled.is_empty() || items.is_empty() {
-                    return None;
-                }
-                let len = self.shuffled.len();
-                let limit = repeats.saturating_mul(len);
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    if *repeats != usize::MAX && self.index >= limit {
-                        return None;
-                    }
-                    let slot = self.shuffled[self.index % len];
-                    self.index += 1;
-                    attempts += 1;
-                    if attempts > len.saturating_add(2) {
-                        return None;
-                    }
-                    if is_const_item(&items[slot]) {
-                        return self
-                            .children
-                            .get_mut(slot)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[slot], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
+            ValueStream::Seq { .. }
+            | ValueStream::Ser { .. }
+            | ValueStream::Rand { .. }
+            | ValueStream::Xrand { .. }
+            | ValueStream::Wrand { .. }
+            | ValueStream::Shuf { .. }
+            | ValueStream::Slide { .. }
+            | ValueStream::Walk { .. }
+            | ValueStream::Switch {
+                single_step: false, ..
+            } => self.next_embedded(event, beat_time, rng, budget),
+            ValueStream::Switch { .. } => {
+                let slot = self.next_slot(event, beat_time, rng, budget)?;
+                self.children
+                    .get_mut(slot)?
+                    .next_budgeted(event, beat_time, rng, budget)
             }
             ValueStream::White { length, .. } => {
                 if *length != usize::MAX && self.index >= *length {
@@ -1389,42 +1367,6 @@ impl StreamCursor {
                 }
                 Some(PatVal::Num(k.saturating_sub(1) as f64))
             }
-            ValueStream::Slide {
-                items,
-                repeats,
-                len,
-                step,
-                start,
-                wrap_at_end,
-            } => {
-                if items.is_empty() || *len == 0 {
-                    return None;
-                }
-                let n = items.len();
-                let win_len = *len;
-                let max_total = if *repeats == usize::MAX {
-                    usize::MAX
-                } else {
-                    repeats.saturating_mul(win_len)
-                };
-                if self.index >= max_total {
-                    return None;
-                }
-                let win_idx = self.index / win_len;
-                let pos_in_win = self.index % win_len;
-                let base = ((*start).min(i64::MAX as usize) as i128)
-                    .saturating_add((win_idx as i128).saturating_mul(*step as i128))
-                    .saturating_add(pos_in_win as i128);
-                let slot = if *wrap_at_end {
-                    base.rem_euclid(n as i128) as usize
-                } else if base < 0 || base >= n as i128 {
-                    return None;
-                } else {
-                    base as usize
-                };
-                self.index += 1;
-                self.children[slot].next_budgeted(event, beat_time, rng, budget)
-            }
             ValueStream::Patlace {
                 items,
                 repeats,
@@ -1452,41 +1394,6 @@ impl StreamCursor {
                     }
                 }
                 None
-            }
-            ValueStream::Walk { items, .. } => {
-                if items.is_empty() {
-                    return None;
-                }
-                let n = items.len() as i64;
-                if self.index > 0 {
-                    let step_v = self
-                        .input_cursor
-                        .as_mut()?
-                        .next_budgeted(event, beat_time, rng, budget)?
-                        .as_f64()?;
-                    let step_i = step_v.round().clamp(-1e15, 1e15) as i64;
-                    let next_pos = self
-                        .walk_pos
-                        .saturating_add(step_i.saturating_mul(self.walk_dir));
-                    if next_pos < 0 || next_pos >= n {
-                        let dir_v = self
-                            .right_cursor
-                            .as_mut()
-                            .and_then(|c| c.next_budgeted(event, beat_time, rng, budget))
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(-self.walk_dir as f64);
-                        self.walk_dir = if dir_v < 0.0 { -1 } else { 1 };
-                        self.walk_pos = self
-                            .walk_pos
-                            .saturating_add(step_i.saturating_mul(self.walk_dir))
-                            .clamp(0, n - 1);
-                    } else {
-                        self.walk_pos = next_pos;
-                    }
-                }
-                self.index += 1;
-                let slot = self.walk_pos.clamp(0, n - 1) as usize;
-                self.children[slot].next_budgeted(event, beat_time, rng, budget)
             }
             ValueStream::Clutch { .. } => {
                 let conn = self
@@ -1917,54 +1824,8 @@ impl StreamCursor {
                     };
                 }
             }
-            ValueStream::Switch {
-                items, single_step, ..
-            } => {
-                if items.is_empty() {
-                    return None;
-                }
-                if *single_step {
-                    let which_val = self
-                        .which_cursor
-                        .as_mut()?
-                        .next_budgeted(event, beat_time, rng, budget)?
-                        .as_f64()?;
-                    let idx = (which_val.max(0.0).floor() as usize) % self.children.len();
-                    return self.children[idx].next_budgeted(event, beat_time, rng, budget);
-                }
-                let mut attempts = 0usize;
-                loop {
-                    if let Some(child) = &mut self.active_child {
-                        if let Some(v) = child.next_budgeted(event, beat_time, rng, budget) {
-                            return Some(v);
-                        }
-                        self.active_child = None;
-                    }
-                    let which_val = self
-                        .which_cursor
-                        .as_mut()?
-                        .next_budgeted(event, beat_time, rng, budget)?
-                        .as_f64()?;
-                    let idx = (which_val.max(0.0).floor() as usize) % items.len();
-                    attempts += 1;
-                    if attempts > items.len().saturating_add(4) {
-                        return None;
-                    }
-                    if is_const_item(&items[idx]) {
-                        return self
-                            .children
-                            .get_mut(idx)?
-                            .next_budgeted(event, beat_time, rng, budget);
-                    }
-                    let mut embedded = Self::rebuild_cursor(&items[idx], rng, budget)?;
-                    if let Some(v) = embedded.next_budgeted(event, beat_time, rng, budget) {
-                        self.active_child = Some(Box::new(embedded));
-                        return Some(v);
-                    }
-                }
-            }
             ValueStream::Repeat { inner, repeats } => {
-                if *repeats == 0 {
+                if self.sub_count >= *repeats {
                     return None;
                 }
                 if let Some(v) = self
@@ -1972,10 +1833,14 @@ impl StreamCursor {
                     .as_mut()
                     .and_then(|c| c.next_budgeted(event, beat_time, rng, budget))
                 {
+                    // A value is a whole pass. A pattern has more to give.
+                    if matches!(**inner, ValueStream::Const(_)) {
+                        self.sub_count += 1;
+                    }
                     return Some(v);
                 }
                 self.sub_count += 1;
-                if *repeats != usize::MAX && self.sub_count >= *repeats {
+                if self.sub_count >= *repeats {
                     return None;
                 }
                 // Guard against empty inner streams (e.g. `Pn(Pseq([], 1))`): if a fresh

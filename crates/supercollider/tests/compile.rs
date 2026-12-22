@@ -3,6 +3,31 @@ use rustel_fraction::Fraction;
 use rustel_supercollider::compile;
 use rustel_supercollider::dsp::ScVoiceEngine;
 
+/// The MIDI notes of the first `cycles` cycles as (beat, note), in the order they sound.
+fn timed_notes(src: &str, cycles: i128) -> Vec<(f64, f64)> {
+    let compiled = compile(src).unwrap_or_else(|e| panic!("{src}: {}", e.message));
+    let mut notes: Vec<(f64, f64)> = compiled
+        .pattern
+        .query_arc(Fraction::new(0, 1), Fraction::new(cycles, 1))
+        .iter()
+        .filter(|hap| hap.has_onset())
+        .filter_map(|hap| {
+            let note = hap.value.get("note").and_then(Value::as_f64)?;
+            Some((hap.part().begin.to_f64() * 4.0, note))
+        })
+        .collect();
+    notes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    notes
+}
+
+/// The MIDI notes of the first `cycles` cycles, in the order they sound.
+fn notes(src: &str, cycles: i128) -> Vec<f64> {
+    timed_notes(src, cycles)
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect()
+}
+
 #[test]
 fn compiles_rich_ugens_and_renders_native_audio() {
     let src = r#"
@@ -198,6 +223,35 @@ fn nested_pseq_and_pbindf_pkey_preserve_sc_semantics() {
         .collect();
     // Scale.major degrees [0,2,4,7] + 12 degrees -> 4 distinct ascending MIDI notes: [81, 84, 88, 93]
     assert_eq!(notes, vec![81.0, 84.0, 88.0, 93.0]);
+}
+
+#[test]
+fn a_value_in_a_list_plays_once_and_a_pattern_plays_to_its_end() {
+    for (list, want) in [
+        (
+            "Pseq([69.midicps.cpsmidi, 30 * 2, 61 + 1], 1)",
+            vec![69.0, 60.0, 62.0],
+        ),
+        ("Pser([59 + 1, 62], 3)", vec![60.0, 62.0, 60.0]),
+        ("Prand([59 + 1], 2)", vec![60.0, 60.0]),
+        ("Pn(59 + 1, 2)", vec![60.0, 60.0]),
+        (
+            "Pseq([[0, 4].collect({ |x| x + 60 }), 72], 1)",
+            vec![60.0, 64.0, 72.0],
+        ),
+        ("Pseq([72, 74] - 12, 1)", vec![60.0, 62.0]),
+        (
+            "Pseq([60 ! 2, [62] ++ [64], 65], 1)",
+            vec![60.0, 60.0, 62.0, 64.0, 65.0],
+        ),
+        (
+            "Pslide([Pseq([60, 61], 1), 64], 2, 1)",
+            vec![60.0, 61.0, 64.0],
+        ),
+    ] {
+        let src = format!("Pbind(\\midinote, {list}, \\dur, 0.5).play;");
+        assert_eq!(notes(&src, 2), want, "{list}");
+    }
 }
 
 #[test]

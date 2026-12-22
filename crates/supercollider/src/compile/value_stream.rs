@@ -6,7 +6,15 @@ impl ProgramCompiler {
         expr: &Expr,
         depth: usize,
     ) -> Result<ValueStream, Diagnostic> {
-        let stream = self.compile_value_stream_inner(expr, depth)?;
+        let mut stream = self.compile_value_stream_inner(expr, depth)?;
+        let is_operation = match &expr.kind {
+            ExprKind::Unary { .. } | ExprKind::Binary { .. } => true,
+            ExprKind::MethodCall { method, .. } => method != "new",
+            _ => false,
+        };
+        if is_operation {
+            stream = stream.folded();
+        }
         Self::ensure_stream(&stream, expr.span)?;
         Ok(stream)
     }
@@ -112,6 +120,14 @@ impl ProgramCompiler {
                 }
                 let l = self.compile_value_stream(left, depth + 1)?;
                 let r = self.compile_value_stream(right, depth + 1)?;
+                // `60 ! 3` and `[60, 64] ++ [67]` have no stream form, only a value.
+                if matches!(op, BinOp::Dup | BinOp::Concat | BinOp::Range | BinOp::At)
+                    && let (ValueStream::Const(a), ValueStream::Const(b)) = (&l, &r)
+                {
+                    let [a, b] = [a, b].map(|v| pat_val_to_top_val(v.clone()));
+                    let val = eval_top_binary(*op, a, b, expr)?;
+                    return Ok(ValueStream::Const(top_val_to_pat_val(val)));
+                }
                 let pat_op = match op {
                     BinOp::Add => StreamBinOp::Add,
                     BinOp::Sub => StreamBinOp::Sub,
@@ -200,6 +216,24 @@ impl ProgramCompiler {
                 }
                 // `Pwhite(0, 1).linexp(0, 1, 200, 4000)` / `.linlin(...)` / `.explin(...)` / `.expexp(...)` / `.collect(...)` / `.trace`
                 let inner = self.compile_value_stream(receiver, depth + 1)?;
+                // An array answers at once, so `[0, 4].collect(...)` is an array and not a stream.
+                if let ValueStream::Const(items @ PatVal::Array(_)) = &inner
+                    && matches!(
+                        method.as_str(),
+                        "stutter"
+                            | "dup"
+                            | "clump"
+                            | "keep"
+                            | "drop"
+                            | "collect"
+                            | "select"
+                            | "reject"
+                    )
+                {
+                    let items = pat_val_to_top_val(items.clone());
+                    let val = self.eval_instance_method(receiver, items, method, args, expr)?;
+                    return Ok(ValueStream::Const(top_val_to_pat_val(val)));
+                }
                 match method.as_str() {
                     "linlin" | "linexp" | "explin" | "expexp" => {
                         let src_exp = method == "explin" || method == "expexp";
@@ -416,7 +450,12 @@ impl ProgramCompiler {
                     .map(|v| ValueStream::Const(top_val_to_pat_val(v)))
                     .collect());
             }
-            Ok(vec![this.compile_value_stream(&arg.value, depth + 1)?])
+            Ok(match this.compile_value_stream(&arg.value, depth + 1)? {
+                ValueStream::Const(PatVal::Array(items)) => {
+                    items.into_iter().map(ValueStream::Const).collect()
+                }
+                stream => vec![stream],
+            })
         };
 
         match class {

@@ -186,8 +186,8 @@ mod value_stream;
 use routine::infer_callback_target;
 use value::{
     TopVal, checked_array_index, collect_free_vars, const_pat_fn, eval_top_binary, is_prime_u64,
-    parse_repeat_count, top_val_depth, top_val_eq, top_val_to_pat_val, top_val_weight,
-    value_limit_err, wrap_index_f64,
+    parse_repeat_count, pat_val_to_top_val, top_val_depth, top_val_eq, top_val_to_pat_val,
+    top_val_weight, value_limit_err, wrap_index_f64,
 };
 
 struct ProgramCompiler {

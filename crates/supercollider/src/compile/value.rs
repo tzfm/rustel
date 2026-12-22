@@ -740,6 +740,18 @@ fn top_val_to_pat_val_bounded(val: TopVal, depth: usize, remaining: &mut usize) 
     }
 }
 
+/// The value that a constant pattern item has outside a pattern.
+pub(super) fn pat_val_to_top_val(val: PatVal) -> TopVal {
+    match val {
+        PatVal::Num(n) => TopVal::Num(n),
+        PatVal::Sym(s) => TopVal::Sym(s),
+        PatVal::Rest(_) => TopVal::Nil,
+        PatVal::Array(items) => TopVal::Array(items.into_iter().map(pat_val_to_top_val).collect()),
+        PatVal::Scale(sc) => TopVal::Scale(*sc),
+        PatVal::Tuning(t) => TopVal::Tuning(*t),
+    }
+}
+
 pub(super) fn eval_top_binary(
     op: BinOp,
     left: TopVal,
@@ -813,6 +825,19 @@ pub(super) fn eval_top_binary(
             }
             a.push(b);
             Ok(TopVal::Array(a))
+        }
+        // A function would have to run for each copy.
+        (BinOp::Dup, value, TopVal::Num(n))
+            if !matches!(value, TopVal::Expr(_) | TopVal::Closure { .. }) =>
+        {
+            let copies = n.clamp(0.0, 256.0) as usize;
+            if top_val_weight(&value).saturating_mul(copies) > MAX_EVAL_VALUES {
+                return Err(value_limit_err(orig.span));
+            }
+            if top_val_depth(&value) >= MAX_VALUE_DEPTH {
+                return Err(depth_limit_err(orig.span));
+            }
+            Ok(TopVal::Array(vec![value; copies]))
         }
         (BinOp::Range, TopVal::Num(a), TopVal::Num(b)) if a.is_finite() && b.is_finite() => {
             let start = a.round() as i64;
