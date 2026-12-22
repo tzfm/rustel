@@ -843,7 +843,6 @@ fn lint_with_scan(
                         {
                             return Some(finding);
                         }
-                        let index = word.split(':').nth(1)?;
                         // `bus:drums` names a bus, as `.bus("drums")` does.
                         if head == "bus" {
                             return None;
@@ -851,28 +850,40 @@ fn lint_with_scan(
                         // `bd:1ssd` is not a sample number, and the engine would
                         // drop every one of its onsets while the rest played on -
                         // a score that has quietly lost a track.
-                        let Some(n) = crate::sounds::leading_number(index)
-                            .filter(|(_, used)| *used == index.len())
-                            .map(|(n, _)| n)
-                        else {
-                            return refusal(format!(
-                                "\"{index}\" is not a sample number - {head}:0, {head}:1 …"
-                            ));
+                        let n = match word.split(':').nth(1) {
+                            None => 0.0,
+                            Some(index) => match crate::sounds::leading_number(index) {
+                                Some((n, used)) if used == index.len() => n,
+                                _ => {
+                                    return refusal(format!(
+                                        "\"{index}\" is not a sample number - {head}:0, {head}:1 …"
+                                    ));
+                                }
+                            },
                         };
                         // Under `.bank(...)` the sound is the machine's own -
-                        // `RolandTR909_bd` - and so is the count. A machine the
-                        // library cannot count is not judged.
-                        let counted = if banks.is_empty() {
-                            vec![(head.to_owned(), library.variants_of(head)?)]
+                        // `RolandTR909_bd` - and so is the count.
+                        let names = if banks.is_empty() {
+                            vec![head.to_owned()]
                         } else {
-                            banks
-                                .iter()
-                                .map(|bank| {
-                                    let name = format!("{bank}_{head}");
-                                    library.variants_of(&name).map(|variants| (name, variants))
-                                })
-                                .collect::<Option<Vec<_>>>()?
+                            banks.iter().map(|bank| format!("{bank}_{head}")).collect()
                         };
+                        // A file of the performer's own can have the name too.
+                        // A room plays the bundled sound for each player.
+                        if n == 0.0 {
+                            let hidden = names.iter().find_map(|name| library.hidden_file(name));
+                            return hidden
+                                .filter(|_| !context.room)
+                                .map(|message| (Level::Note, message));
+                        }
+                        // A machine the library cannot count is not judged.
+                        let counted = names
+                            .into_iter()
+                            .map(|name| {
+                                let variants = library.variants_of(&name)?;
+                                Some((name, variants))
+                            })
+                            .collect::<Option<Vec<_>>>()?;
                         // A number the sound does not have still plays: the
                         // engine wraps it, as strudel.cc does. So it is a
                         // hint that says which sample sounds, not a refusal.

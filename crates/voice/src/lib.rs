@@ -2201,9 +2201,9 @@ impl Drop for DiagnosticPolicyGuard {
 /// raised, at most sixteen. A nested scope keeps its own notices; discarding
 /// them is the caller's choice.
 ///
-/// A plugin notice is never written here. A note gives the notice again in
-/// each window. The scope returns it with direct logging on too, and the
-/// host says it one time.
+/// The notice of a plugin or of [`sample_hidden`] is never written here. A
+/// note gives the notice again in each window. The scope returns it with
+/// direct logging on too, and the host says it one time.
 pub fn with_diagnostic_policy<T>(
     direct_logging: bool,
     resolve: impl FnOnce() -> T,
@@ -2436,6 +2436,25 @@ fn keep_notice(message: String, record: serde_json::Value) {
             notices.push(notice);
         }
     });
+}
+
+/// Gives a notice that a note repeats in each window to the enclosing
+/// [`with_diagnostic_policy`] scope. The scope keeps the notice with direct
+/// logging on too, and its host says the notice one time. Outside every
+/// scope, [`report_notice`] prints or drops the notice.
+fn report_repeated_notice(message: String, record: serde_json::Value) {
+    if COLLECTED_NOTICES.with(|collected| collected.borrow().is_some()) {
+        keep_notice(message, record);
+    } else {
+        report_notice(message, record);
+    }
+}
+
+/// Tells the user that a note plays a bundled sound, and not their own file
+/// of the same name. A host calls this in [`SampleLookup::resolve`].
+pub fn sample_hidden(message: String) {
+    let record = serde_json::json!({ "sample_hidden": { "message": &message } });
+    report_repeated_notice(message, record);
 }
 
 /// Resolve one scheduled onset. `value` is the hap's value as plain JSON

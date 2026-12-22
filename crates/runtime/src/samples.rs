@@ -2693,6 +2693,12 @@ impl SampleLibrary {
 
 impl SampleLookup for SampleLibrary {
     fn resolve(&self, s: &str, n: f64, midi: f64) -> SampleResolution {
+        // Any other `n` picks from the bundled bank on purpose.
+        if n == 0.0
+            && let Some(message) = self.hidden_file(s)
+        {
+            rustel_voice::sample_hidden(message);
+        }
         // A sound the engine asks for is one about to play.
         self.resolve_with_priority(s, n, midi, LoadPriority::Now)
     }

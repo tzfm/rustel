@@ -228,6 +228,10 @@ impl StudioEngine {
                 // information, so the studio's log panel keeps it in its
                 // quiet floor and nothing paints it as a failure.
                 StudioDiagnosticLevel::Info
+            } else if diagnostic.kind == rustel_runtime::SAMPLE_HIDDEN_DIAGNOSTIC {
+                // The editor marks the name too, and the bundled sound can
+                // be the one that the score wants.
+                StudioDiagnosticLevel::Note
             } else {
                 StudioDiagnosticLevel::Warning
             };

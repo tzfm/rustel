@@ -1,12 +1,23 @@
 //! Local filename addresses and file edits made through Studio.
 
 use super::*;
+use std::collections::hash_map::Entry;
 use std::io::Read;
 
 const ORDER_FILE: &str = ".rustel-sample-order.json";
 const MAX_ORDER_BYTES: u64 = 64 * 1024;
 type Order = BTreeMap<String, String>;
-pub(super) type Names = HashMap<String, Option<Bank>>;
+/// The file that each filename plays. `None` for a name that two files have.
+pub(super) type Names = HashMap<String, Option<LocalFile>>;
+
+/// A file that plays by its filename.
+pub(super) struct LocalFile {
+    /// The file as a bank of one.
+    bank: Bank,
+    /// The bank and the index that play the file too. A pitched bank gives
+    /// none, because the note picks its file.
+    place: Option<(Arc<str>, usize)>,
+}
 
 fn playable_stem(stem: &str) -> bool {
     !stem.is_empty()
@@ -21,10 +32,12 @@ fn reserved(stem: &str) -> bool {
 
 /// Built on publication, never by walking files on the playback path. A
 /// duplicate filename is deliberately ambiguous; its bank/index still works.
-pub(super) fn index<'a>(banks: impl Iterator<Item = &'a Bank>) -> Names {
+pub(super) fn index(banks: &HashMap<String, Bank>) -> Names {
     let mut names: Names = HashMap::new();
-    for bank in banks {
-        for url in bank_file_urls(bank) {
+    for (name, bank) in banks {
+        let name: Arc<str> = Arc::from(name.as_str());
+        let indexed = matches!(bank, Bank::Array(_));
+        for (at, url) in bank_file_urls(bank).into_iter().enumerate() {
             let Some(stem) = local_sample_file_stem(url) else {
                 continue;
             };
@@ -32,22 +45,31 @@ pub(super) fn index<'a>(banks: impl Iterator<Item = &'a Bank>) -> Names {
             if !playable_stem(&stem) || reserved(&stem) {
                 continue;
             }
-            let single = Bank::Array(vec![Arc::clone(url)]);
-            names
-                .entry(stem)
-                .and_modify(|found| {
-                    if found.as_ref().is_some_and(|old| !same_file(old, &single)) {
-                        *found = None;
+            let file = LocalFile {
+                bank: Bank::Array(vec![Arc::clone(url)]),
+                place: indexed.then(|| (Arc::clone(&name), at)),
+            };
+            match names.entry(stem) {
+                Entry::Vacant(slot) => {
+                    slot.insert(Some(file));
+                }
+                Entry::Occupied(mut slot) => match slot.get_mut() {
+                    // The banks come in no fixed order. The first name of
+                    // them is the place of a file that two of them hold.
+                    Some(found) if same_file(found, &file) => {
+                        let places = found.place.take().into_iter().chain(file.place);
+                        found.place = places.min();
                     }
-                })
-                .or_insert(Some(single));
+                    found => *found = None,
+                },
+            }
         }
     }
     names
 }
 
-fn same_file(a: &Bank, b: &Bank) -> bool {
-    matches!((a, b), (Bank::Array(a), Bank::Array(b)) if a == b)
+fn same_file(a: &LocalFile, b: &LocalFile) -> bool {
+    matches!((&a.bank, &b.bank), (Bank::Array(a), Bank::Array(b)) if a == b)
 }
 
 pub(super) fn lookup<T>(
@@ -63,16 +85,39 @@ pub(super) fn lookup_layered<T>(
     name: &str,
     take: impl FnOnce(LookupLayer<'_>, Named<'_>) -> T,
 ) -> Option<T> {
-    let name = name.to_lowercase();
+    find_file(shared, name, |layer, file| {
+        take(layer, Named::Bank(&file.bank))
+    })
+}
+
+/// The one file whose filename is `name`.
+fn find_file<T>(
+    shared: &Shared,
+    name: &str,
+    take: impl FnOnce(LookupLayer<'_>, &LocalFile) -> T,
+) -> Option<T> {
     let custom = shared.custom_file_names.read().expect("custom filenames");
     let global = shared.global_file_names.read().expect("global filenames");
-    let (layer, bank) = match (custom.get(&name), global.get(&name)) {
+    if custom.is_empty() && global.is_empty() {
+        return None;
+    }
+    let name = name.to_lowercase();
+    let (layer, file) = match (custom.get(&name), global.get(&name)) {
         (Some(Some(a)), Some(Some(b))) if same_file(a, b) => (LookupLayer::LocalSet, a),
         (Some(Some(a)), None) => (LookupLayer::LocalSet, a),
         (None, Some(Some(a))) => (LookupLayer::LocalGlobal, a),
         _ => return None,
     };
-    Some(take(layer, Named::Bank(bank)))
+    Some(take(layer, file))
+}
+
+/// Whether mini-notation gives `name` back as it is written. It reads `01`
+/// as the number 1.
+fn keeps_its_spelling(name: &str) -> bool {
+    playable_stem(name)
+        && !name
+            .parse::<f64>()
+            .is_ok_and(|number| number.to_string() != name)
 }
 
 /// Visit every unambiguous local filename stem [`lookup`] can resolve.
@@ -204,6 +249,38 @@ fn write_order(folder: &Path, order: &Order) -> Result<(), String> {
 }
 
 impl SampleLibrary {
+    /// What to tell the user when `name` plays a bundled sound and is also
+    /// the filename of one of their files: that file, and what plays it.
+    pub fn hidden_file(&self, name: &str) -> Option<String> {
+        // Copied out: a bank lock is never taken under a filename lock.
+        let (url, place) = find_file(&self.shared, name, |_, file| {
+            let url = bank_file_urls(&file.bank)
+                .first()
+                .map(|&url| Arc::clone(url));
+            url.map(|url| (url, file.place.clone()))
+        })??;
+        if !matches!(
+            self.provenance_of(name)?.origin,
+            SoundOrigin::Default | SoundOrigin::Font
+        ) {
+            return None;
+        }
+        let path = Path::new(url.strip_prefix("file://")?);
+        let file = path.file_name()?.to_str()?;
+        // Another source can have a bank of the same name, which plays first.
+        let place = place.filter(|(bank, at)| {
+            keeps_its_spelling(bank)
+                && self.file_location(bank, Some(*at)).as_deref() == Some(&*url)
+        });
+        let remedy = match place {
+            Some((bank, at)) => format!("{bank}:{at} plays your file"),
+            None => "rename your file to play it".to_owned(),
+        };
+        Some(format!(
+            "{name} plays the bundled sound, not {file} - {remedy}"
+        ))
+    }
+
     /// The file behind one variant of a host-owned local array bank, the
     /// only files Studio renames or deletes. Callers keep this path so a
     /// refresh while a prompt is open cannot change its target.
@@ -336,7 +413,7 @@ impl SampleLibrary {
                 .shared
                 .custom_file_names
                 .write()
-                .expect("custom filenames") = index(custom.values());
+                .expect("custom filenames") = index(&custom);
         }
         self.shared
             .global_rows
@@ -446,7 +523,7 @@ impl SampleLibrary {
                 .shared
                 .custom_file_names
                 .write()
-                .expect("custom filenames") = index(custom.values());
+                .expect("custom filenames") = index(&custom);
         }
         {
             let mut rows = self.shared.global_rows.lock().expect("global source rows");
@@ -1023,6 +1100,47 @@ mod tests {
             library
                 .rename_local_sample("takes", 0, &old.with_file_name("two.wav"), "vox1")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_file_that_a_bundled_sound_hides_is_named_with_what_plays_it() {
+        let root = tempfile::tempdir().unwrap();
+        files(root.path(), "takes", &["a.wav", "clap.wav", "solo.wav"]);
+        files(root.path(), "01", &["snare.wav"]);
+        files(root.path(), "hat", &["hat.wav"]);
+        let library = SampleLibrary::empty_without_loading();
+        for name in ["clap", "snare", "hat", "tom"] {
+            let bundled = Bank::Array(vec![Arc::from("https://example.com/bundled.wav")]);
+            library.banks.write().unwrap().insert(name.into(), bundled);
+        }
+        library.adopt_set_folder(root.path()).unwrap();
+        assert_eq!(
+            library.hidden_file("clap").as_deref(),
+            Some("clap plays the bundled sound, not clap.wav - takes:1 plays your file")
+        );
+        let place = library.file_location("takes", Some(1)).unwrap();
+        assert!(place.ends_with("clap.wav"), "{place}");
+        // A pattern reads the name of this folder as the number 1.
+        assert_eq!(
+            library.hidden_file("snare").as_deref(),
+            Some("snare plays the bundled sound, not snare.wav - rename your file to play it")
+        );
+        // These play the files.
+        assert_eq!(library.hidden_file("solo"), None);
+        assert_eq!(library.hidden_file("hat"), None);
+
+        // The set has a bank of this name, and `takes:0` is in that bank.
+        let other = tempfile::tempdir().unwrap();
+        library.adopt_global_sources_settled(&[GlobalSource {
+            spec: files(other.path(), "takes", &["tom.wav"])
+                .display()
+                .to_string(),
+            enabled: true,
+        }]);
+        assert_eq!(
+            library.hidden_file("tom").as_deref(),
+            Some("tom plays the bundled sound, not tom.wav - rename your file to play it")
         );
     }
 

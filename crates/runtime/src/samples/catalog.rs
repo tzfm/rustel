@@ -651,8 +651,7 @@ pub(super) fn rebuild_global(shared: &Shared, global: &RwLock<HashMap<String, Ba
     // One write each, so the browser never sees a moment with the old
     // sources gone and the new ones not yet in.
     let mut global = global.write().expect("global banks");
-    *shared.global_file_names.write().expect("global filenames") =
-        local_names::index(flat.values());
+    *shared.global_file_names.write().expect("global filenames") = local_names::index(&flat);
     *global = flat;
     drop(global);
     *shared.global_source_of.write().expect("global sources") = source_of;
@@ -819,7 +818,7 @@ impl SampleLibrary {
             .shared
             .custom_file_names
             .write()
-            .expect("custom filenames") = local_names::index(custom.values());
+            .expect("custom filenames") = local_names::index(&custom);
         // The folder belongs to the open set even when its samples do not
         // fit, so its images and videos stay readable.
         *self.shared.set_folder.write().expect("set folder") = root.ok();
@@ -840,7 +839,7 @@ impl SampleLibrary {
             .shared
             .custom_file_names
             .write()
-            .expect("custom filenames") = local_names::index(custom.values());
+            .expect("custom filenames") = local_names::index(&custom);
         Ok(owners.values().filter(|owner| owner.is_set()).count())
     }
 
@@ -1243,7 +1242,7 @@ impl SampleLibrary {
             .shared
             .custom_file_names
             .write()
-            .expect("custom filenames") = local_names::index(custom.values());
+            .expect("custom filenames") = local_names::index(&custom);
         drop((owners, custom, grants));
         // A map that was in when its source went keeps its standing while
         // the source is off: its names were the score's. Its banks are gone,

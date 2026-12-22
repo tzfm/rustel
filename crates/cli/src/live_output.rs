@@ -171,7 +171,8 @@ pub(crate) fn human_live_event(event: &serde_json::Value, verbosity: u8) -> Opti
         // serial writes refused, dropped late or rejected: the set plays on.
         // A plugin line is a warning too: the note plays with no plugin or
         // with one value less. So is a live output that fell behind and
-        // resumed at the present: the run plays on.
+        // resumed at the present: the run plays on. So is a bundled sound
+        // that plays in place of a file with the same name.
         if matches!(
             string(error, "kind"),
             Some(
@@ -181,6 +182,7 @@ pub(crate) fn human_live_event(event: &serde_json::Value, verbosity: u8) -> Opti
                     | "live-recovered"
                     | "audition"
                     | rustel_runtime::PLUGIN_DIAGNOSTIC
+                    | rustel_runtime::SAMPLE_HIDDEN_DIAGNOSTIC
             )
         ) {
             return Some(format!("warning: {message}"));
