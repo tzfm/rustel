@@ -227,13 +227,14 @@ pub struct OutlineView<'a> {
 }
 
 /// The rows of the top-level statement that holds `caret`: the statement's
-/// row and the rows under it.
+/// row and the rows under it. The later links of a chain are written with
+/// their dot, and are rows of the statement that the chain starts.
 pub fn statement_rows(nodes: &[OutlineNode], caret: usize) -> std::ops::Range<usize> {
     let tops = || {
         nodes
             .iter()
             .enumerate()
-            .filter(|(_, node)| node.depth == 0)
+            .filter(|(_, node)| node.depth == 0 && !node.label.starts_with('.'))
             .map(|(index, _)| index)
     };
     let Some(first) = tops()
@@ -376,7 +377,7 @@ mod tests {
 
     #[test]
     fn a_known_call_is_native_and_an_operator_is_not() {
-        let panel = panel("$: s(\"bd\").fast(2).nosuchmethod()\nconst a = x + 2");
+        let panel = panel("$: s(\"bd\").fast(2).nosuchmethod()\nconst a = x % 2");
         let nodes = panel.nodes.as_ref().expect("nodes");
         let said: Vec<_> = nodes
             .iter()
@@ -390,7 +391,7 @@ mod tests {
                 (".fast 2", true),
                 (".nosuchmethod", false),
                 ("const a", true),
-                ("x + 2", false),
+                ("x % 2", false),
             ]
         );
     }
@@ -438,10 +439,12 @@ mod tests {
 
     #[test]
     fn the_statement_at_the_caret_is_lit() {
-        let panel = panel("setcpm(30)\n$: s(\"bd\").fast(2)\n$: n(\"0\")");
+        let panel = panel("setcpm(30)\n$: s(\"bd\").fast(2)\ns(\"hh\").fast(2)");
         let nodes = panel.nodes.as_ref().expect("nodes");
         assert_eq!(statement_rows(nodes, 0), 0..1);
         assert_eq!(statement_rows(nodes, 15), 1..4);
+        // A chain with no label is one statement from its first link on.
+        assert_eq!(statement_rows(nodes, 32), 4..6);
         assert_eq!(statement_rows(nodes, 999), 4..6);
     }
 

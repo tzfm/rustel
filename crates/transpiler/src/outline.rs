@@ -3,12 +3,15 @@
 //! can take and which only the script engine runs.
 //!
 //! The outline reads the text of the score as written. It does not run
-//! the transpiler's rewrites, so its places are those of the text.
+//! the transpiler's rewrites, so its places are those of the text. Which
+//! forms the native tier can take is the word of [`score_program`].
 
+use crate::score_program;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrayExpressionElement, ArrowFunctionBody, BinaryOperator, BindingPattern,
-    Expression, ObjectPropertyKind, Program, PropertyKey, Statement, UnaryOperator,
+    Argument, ArrayExpressionElement, ArrowFunctionBody, BindingPattern, Expression,
+    FormalParameters, FunctionBody, ObjectPropertyKind, Program, PropertyKey, Statement,
+    UnaryOperator,
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
@@ -23,15 +26,21 @@ const LABEL_CHARS: usize = 72;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutlineForm {
     /// A form the native reader takes: a binding, a lane, a literal, a
-    /// name, an array, an object or an arrow.
+    /// name, arithmetic, an array, an object or a function.
     Read,
     /// A call of a name. `bound` when the score binds the name itself.
     Call { name: String, bound: bool },
     /// A method call of a name on what the node above it gives.
     Method { name: String },
-    /// A form only the script engine runs: an operator, a loop, a
-    /// template, and every other form the reader does not take.
+    /// A form only the script engine runs: a loop, an assignment, a
+    /// comparison, and every other form the reader does not take.
     Script,
+}
+
+impl OutlineForm {
+    fn of(read: bool) -> Self {
+        if read { Self::Read } else { Self::Script }
+    }
 }
 
 /// One node of the outline, in the order of the text.
@@ -41,7 +50,8 @@ pub struct OutlineNode {
     pub depth: u16,
     /// What the node shows: its name and its short arguments.
     pub label: String,
-    /// The line of the score where it starts, counted from 1.
+    /// The line of the score where it starts, counted from 1. A link of a
+    /// chain starts at its own name.
     pub line: u32,
     /// The byte of the score where it starts.
     pub start: u32,
@@ -153,13 +163,14 @@ impl<'s> Outline<'s> {
                 self.statement(&labeled.body, depth + 1);
             }
             Statement::VariableDeclaration(declaration) => {
+                let read = score_program::binding_parts(declaration).is_some();
                 for declarator in &declaration.declarations {
                     let name = match &declarator.id {
                         BindingPattern::BindingIdentifier(name) => name.name.to_string(),
                         other => self.text(other.span()),
                     };
                     let label = format!("{} {name}", declaration.kind.as_str());
-                    self.push(depth, declarator.span, label, OutlineForm::Read);
+                    self.push(depth, declarator.span, label, OutlineForm::of(read));
                     if let Some(init) = &declarator.init {
                         self.expression(init, depth + 1);
                     }
@@ -167,14 +178,29 @@ impl<'s> Outline<'s> {
             }
             Statement::FunctionDeclaration(function) => {
                 let name = function.id.as_ref().map_or("", |name| name.name.as_str());
-                let form = if function.r#async || function.generator {
-                    OutlineForm::Script
-                } else {
-                    OutlineForm::Read
-                };
-                self.push(depth, function.span, format!("function {name}"), form);
+                let read = !function.r#async
+                    && !function.generator
+                    && plain_parameters(&function.params)
+                    && function.body.as_deref().is_some_and(plain_block);
+                let label = format!("function {name}");
+                self.push(depth, function.span, label, OutlineForm::of(read));
+                for statement in function.body.iter().flat_map(|body| &body.statements) {
+                    self.statement(statement, depth + 1);
+                }
             }
-            Statement::EmptyStatement(_) => {}
+            Statement::ReturnStatement(returned) => {
+                let value = returned.argument.as_ref();
+                let mut label = "return".to_owned();
+                if let Some(value) = value.filter(|value| simple(value)) {
+                    label.push(' ');
+                    label.push_str(&self.text(value.span()));
+                }
+                let form = OutlineForm::of(value.is_some());
+                self.push(depth, returned.span, short(&label), form);
+                if let Some(value) = value.filter(|value| !simple(value)) {
+                    self.expression(value, depth + 1);
+                }
+            }
             other => {
                 let span = other.span();
                 self.push(depth, span, self.text(span), OutlineForm::Script);
@@ -193,7 +219,12 @@ impl<'s> Outline<'s> {
                 self.chain(expression.get_inner_expression(), depth);
             }
             Expression::ArrayExpression(array) => {
-                self.push(depth, array.span, "[ ]".to_owned(), OutlineForm::Read);
+                let read = !array
+                    .elements
+                    .iter()
+                    .any(ArrayExpressionElement::is_elision);
+                let form = OutlineForm::of(read);
+                self.push(depth, array.span, "[ ]".to_owned(), form);
                 for element in &array.elements {
                     match element {
                         ArrayExpressionElement::SpreadElement(spread) => {
@@ -216,15 +247,11 @@ impl<'s> Outline<'s> {
             Expression::ObjectExpression(object) => {
                 let read = object.properties.iter().all(|property| match property {
                     ObjectPropertyKind::ObjectProperty(property) => {
-                        !property.computed && !property.method
+                        score_program::property_key(property).is_some()
                     }
                     ObjectPropertyKind::SpreadProperty(_) => true,
                 });
-                let form = if read {
-                    OutlineForm::Read
-                } else {
-                    OutlineForm::Script
-                };
+                let form = OutlineForm::of(read);
                 self.push(depth, object.span, self.text(object.span), form);
                 for property in &object.properties {
                     if let ObjectPropertyKind::ObjectProperty(property) = property
@@ -246,11 +273,13 @@ impl<'s> Outline<'s> {
             }
             Expression::ArrowFunctionExpression(arrow) => {
                 let params = self.text(arrow.params.span);
-                let form = if arrow.r#async {
-                    OutlineForm::Script
-                } else {
-                    OutlineForm::Read
-                };
+                let read = !arrow.r#async
+                    && plain_parameters(&arrow.params)
+                    && match &arrow.body {
+                        ArrowFunctionBody::FunctionBody(body) => plain_block(body),
+                        _ => true,
+                    };
+                let form = OutlineForm::of(read);
                 self.push(depth, arrow.span, format!("{params} =>"), form);
                 match &arrow.body {
                     ArrowFunctionBody::FunctionBody(body) => {
@@ -265,20 +294,14 @@ impl<'s> Outline<'s> {
                     }
                 }
             }
-            Expression::UnaryExpression(unary)
-                if unary.operator == UnaryOperator::UnaryNegation
-                    && matches!(unary.argument, Expression::NumericLiteral(_)) =>
-            {
-                self.push(depth, unary.span, self.text(unary.span), OutlineForm::Read);
-            }
             other => {
-                let form = if simple(other) {
-                    OutlineForm::Read
-                } else {
-                    OutlineForm::Script
-                };
+                let mut operands = operands(other).peekable();
+                let form = OutlineForm::of(simple(other) || operands.peek().is_some());
                 let span = other.span();
                 self.push(depth, span, self.text(span), form);
+                for operand in operands.filter(|operand| !simple(operand)) {
+                    self.expression(operand, depth + 1);
+                }
             }
         }
     }
@@ -296,7 +319,7 @@ impl<'s> Outline<'s> {
                         links.push(Link::Method {
                             name: member.property.name.as_str(),
                             arguments: Some(&call.arguments),
-                            span: call.span,
+                            span: member.property.span,
                         });
                         at = member.object.get_inner_expression();
                     }
@@ -319,7 +342,7 @@ impl<'s> Outline<'s> {
                     links.push(Link::Method {
                         name: member.property.name.as_str(),
                         arguments: None,
-                        span: member.span,
+                        span: member.property.span,
                     });
                     at = member.object.get_inner_expression();
                 }
@@ -416,7 +439,8 @@ enum Link<'a, 's> {
         arguments: &'a oxc_allocator::Vec<'s, Argument<'s>>,
         span: Span,
     },
-    /// A method call, or a member read with no call.
+    /// A method call, or a member read with no call. `span` is that of the
+    /// name: the expression starts where its whole chain does.
     Method {
         name: &'s str,
         arguments: Option<&'a oxc_allocator::Vec<'s, Argument<'s>>>,
@@ -428,44 +452,46 @@ enum Link<'a, 's> {
     Script(Span),
 }
 
-/// A literal or a name: shown on its call's line, with no node of its own.
-fn simple(expression: &Expression<'_>) -> bool {
-    if number(expression) {
-        return true;
-    }
-    match expression.get_inner_expression() {
-        Expression::NumericLiteral(_)
-        | Expression::StringLiteral(_)
-        | Expression::BooleanLiteral(_)
-        | Expression::NullLiteral(_)
-        | Expression::Identifier(_) => true,
-        Expression::UnaryExpression(unary) => {
-            unary.operator == UnaryOperator::UnaryNegation
-                && matches!(unary.argument, Expression::NumericLiteral(_))
-        }
-        _ => false,
-    }
+/// Whether the reader takes `parameters`.
+fn plain_parameters(parameters: &FormalParameters<'_>) -> bool {
+    score_program::parameter_names(parameters)
+        .is_some_and(|mut names| names.all(|name| name.is_some()))
 }
 
-/// A number, or arithmetic of numbers, which the reader works out as it
-/// reads.
-fn number(expression: &Expression<'_>) -> bool {
+/// Whether the reader takes the statements of `body`, apart from what each
+/// one declares, which has a node of its own.
+fn plain_block(body: &FunctionBody<'_>) -> bool {
+    score_program::block_parts(body)
+        .is_some_and(|(mut declarations, _)| declarations.all(|declared| declared.is_some()))
+}
+
+/// The operands of arithmetic the reader takes. Any other form has none.
+fn operands<'a, 's>(expression: &'a Expression<'s>) -> impl Iterator<Item = &'a Expression<'s>> {
+    let (first, second) = match expression {
+        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::UnaryNegation => {
+            (Some(&unary.argument), None)
+        }
+        Expression::BinaryExpression(binary)
+            if score_program::arithmetic(binary.operator).is_some() =>
+        {
+            (Some(&binary.left), Some(&binary.right))
+        }
+        _ => (None, None),
+    };
+    first.into_iter().chain(second)
+}
+
+/// A literal, a name, or arithmetic of these: shown on its call's line, with
+/// no node of its own.
+fn simple(expression: &Expression<'_>) -> bool {
     match expression.get_inner_expression() {
-        Expression::NumericLiteral(_) => true,
-        Expression::UnaryExpression(unary) => {
-            unary.operator == UnaryOperator::UnaryNegation && number(&unary.argument)
+        Expression::NumericLiteral(_) | Expression::Identifier(_) => true,
+        Expression::StringLiteral(string) => !string.lone_surrogates,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        other => {
+            let mut operands = operands(other).peekable();
+            operands.peek().is_some() && operands.all(simple)
         }
-        Expression::BinaryExpression(binary) => {
-            matches!(
-                binary.operator,
-                BinaryOperator::Addition
-                    | BinaryOperator::Subtraction
-                    | BinaryOperator::Multiplication
-                    | BinaryOperator::Division
-            ) && number(&binary.left)
-                && number(&binary.right)
-        }
-        _ => false,
     }
 }
 
@@ -521,9 +547,20 @@ mod tests {
                 "$: @1 (read)",
                 "  s \"bd sd\" @1 (call s false)",
                 "  .fast 2 @1 (method fast)",
-                "  .room .3 @1 (method room)",
+                "  .room .3 @2 (method room)",
             ]
         );
+    }
+
+    #[test]
+    fn a_link_of_a_chain_starts_at_its_name() {
+        let source = "s(\"bd\")\n  .fast(2)\n  .a.b";
+        let starts: Vec<_> = outline(source)
+            .expect("an outline")
+            .iter()
+            .map(|node| &source[node.start as usize..])
+            .collect();
+        assert_eq!(starts, [source, "fast(2)\n  .a.b", "a.b", "b"]);
     }
 
     #[test]
@@ -544,12 +581,29 @@ mod tests {
     #[test]
     fn script_forms_and_bound_names_are_said() {
         assert_eq!(
-            lines("function f(x) { return x }\nfor (const a of b) {}\nf(x + 1)"),
+            lines("function f(x) { return x }\nfor (const a of b) {}\nf(x % 1)"),
             [
                 "function f @1 (read)",
+                "  return x @1 (read)",
                 "for (const a of b) {} @2 (script)",
                 "f @3 (call f true)",
-                "  x + 1 @3 (script)",
+                "  x % 1 @3 (script)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_function_shows_its_body() {
+        assert_eq!(
+            lines("function f(x) {\n  const y = x\n  while (y) {}\n  return y.rev()\n}"),
+            [
+                "function f @1 (script)",
+                "  const y @2 (read)",
+                "    x @2 (read)",
+                "  while (y) {} @3 (script)",
+                "  return @4 (read)",
+                "    y @4 (read)",
+                "    .rev @4 (method rev)",
             ]
         );
     }
@@ -569,12 +623,17 @@ mod tests {
     }
 
     #[test]
-    fn arithmetic_of_numbers_is_read() {
+    fn arithmetic_is_read_and_shows_the_parts_that_are_not() {
         assert_eq!(
-            lines("s(\"hh\").gain(1 + 0.2 * -2)"),
+            lines("s(`hh`).gain(x + 0.2 * -2).pan(1 - f(-x) * (2 % x))"),
             [
-                "s \"hh\" @1 (call s false)",
-                ".gain 1 + 0.2 * -2 @1 (method gain)",
+                "s `hh` @1 (call s false)",
+                ".gain x + 0.2 * -2 @1 (method gain)",
+                ".pan @1 (method pan)",
+                "  1 - f(-x) * (2 % x) @1 (read)",
+                "    f(-x) * (2 % x) @1 (read)",
+                "      f -x @1 (call f false)",
+                "      2 % x @1 (script)",
             ]
         );
     }
