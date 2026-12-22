@@ -506,6 +506,52 @@ fn bounded_score_execution_child() {
         "an interrupted score replaced the private active wrapper or its callback"
     );
 
+    // An array method walks four billion holes without calling any score code.
+    for call in [
+        "a.sort()",
+        "a.join('')",
+        "a.slice()",
+        "a.reverse()",
+        "JSON.stringify(a)",
+        "a.values().drop(Infinity).next()",
+    ] {
+        let walk = runtime
+            .evaluate_score_cancellable(
+                &format!("(() => {{ const a = []; a.length = 4294967295; {call}; }})(); s('sd')"),
+                &options,
+                deadline_budget,
+                &cancellation,
+            )
+            .expect_err("a walk over a sparse array must hit the same deadline");
+        assert!(
+            matches!(
+                walk,
+                QueryError::Limit(rustel_core::QueryLimit::JsCpuDeadline { millis: 40 })
+            ),
+            "{call} escaped the typed deadline: {walk:?}"
+        );
+    }
+
+    // `find` holds one element at a time. A stop must not free it twice.
+    runtime
+        .eval("globalThis.items = Array.from({ length: 20000 }, (_, i) => ({ i }));")
+        .expect("items");
+    for _ in 0..8 {
+        runtime
+            .evaluate_score_cancellable(
+                "while (true) items.find(item => false); s('sd')",
+                &options,
+                deadline_budget,
+                &cancellation,
+            )
+            .expect_err("a runaway search must hit the same deadline");
+    }
+    runtime.run_gc();
+    runtime
+        .eval("globalThis.itemsKept = items.filter((item, i) => item.i === i).length;")
+        .expect("the items outlive an interrupted search");
+    assert_eq!(runtime.get_number("itemsKept"), Some(20000.0));
+
     // The deadline encloses post-eval wrapper validation as well as ctx.eval.
     // A query getter runs only after the score expression has returned its
     // Pattern; placing the runaway there catches a scope that covers eval but
