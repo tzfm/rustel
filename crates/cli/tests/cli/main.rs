@@ -3272,6 +3272,37 @@ fn export_preserves_structured_failure_exit_classes() {
     assert_eq!(limit.status.code(), Some(3));
     assert_error_kind(&limit.stderr, "resource-limit");
 
+    // The length fits no WAV file.
+    let long = run(&[
+        "export",
+        score_text,
+        "--json",
+        "-o",
+        unused_output_text,
+        "--duration",
+        "2",
+        "--sample-rate",
+        "4000000000",
+    ]);
+    assert_eq!(long.status.code(), Some(1));
+    assert_error_kind(&long.stderr, "invalid-argument");
+
+    // More KabelSalat notes sound at one time than the store has graphs for.
+    let graphs = "stack(...Array.from({ length: 140 }, \
+                  () => note(60).K(sine(sFreq).out()).sustain(2)))";
+    std::fs::write(&score, graphs).expect("write a score of many graphs");
+    let graphs = run(&[
+        "export",
+        score_text,
+        "--json",
+        "-o",
+        unused_output_text,
+        "--cycles",
+        "1",
+    ]);
+    assert_eq!(graphs.status.code(), Some(3));
+    assert_error_kind(&graphs.stderr, "resource-limit");
+
     let _ = std::fs::remove_file(score);
     let _ = std::fs::remove_file(unused_output);
 }

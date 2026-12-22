@@ -1238,7 +1238,8 @@ impl Session {
                     session.config.sample_rate,
                     session.config.channels,
                     duration_secs,
-                )?;
+                )
+                .map_err(render_error)?;
                 Ok(((None, Vec::new()), Vec::new()))
             }
             // The unwatched mp3 shortcut renders the whole length blind; a
@@ -1341,7 +1342,7 @@ impl Session {
                 .map_err(render_error)
             }
             RenderFormat::OnsetJson => {
-                write_onset_dump_until(out_path, &play.onsets, &stop)?;
+                write_onset_dump_until(out_path, &play.onsets, &stop).map_err(render_error)?;
                 Ok(((None, Vec::new()), Vec::new()))
             }
             RenderFormat::Midi => {
