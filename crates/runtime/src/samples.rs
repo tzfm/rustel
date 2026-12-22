@@ -13,6 +13,7 @@
 //! - a sound that is not ready at onset time is skipped and can play on a
 //!   later trigger once loaded.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 use rustel_audio::{
     BUNDLED_BD_SAMPLE_ID, BUNDLED_BD_SAMPLE_IDENTITY, DecodedSample, SAMPLE_BANK_CAPACITY, SampleId,
 };
-use rustel_voice::{SampleLookup, SampleResolution, SpeechRequest};
+use rustel_voice::{SampleLookup, SampleResolution, SpeechRequest, is_wavetable_name};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -354,18 +355,6 @@ struct Displaced {
 pub(crate) enum DecodeRate {
     Context,
     Native,
-}
-
-impl DecodeRate {
-    /// `registerSampleSource` sends every `wt_`-named bank to the wavetable
-    /// loader; everything else goes through the sampler.
-    fn for_sound(name: &str) -> Self {
-        if name.starts_with("wt_") {
-            Self::Native
-        } else {
-            Self::Context
-        }
-    }
 }
 
 enum UrlState {
@@ -1831,6 +1820,75 @@ fn look_up_named_direct<T>(
     None
 }
 
+/// The sounds `name` can stand for by the `aliasBank` calls: `my_909_bd` is
+/// `rolandtr909_bd` when `my_909` is an alias of that bank. The longest alias
+/// comes first, and its newest bank before its older ones.
+fn unaliased_names(shared: &Shared, name: &str) -> Vec<String> {
+    let aliases = shared
+        .score_bank_aliases
+        .read()
+        .expect("score bank aliases");
+    if aliases.is_empty() {
+        return Vec::new();
+    }
+    let folded = name.to_lowercase();
+    folded
+        .rmatch_indices('_')
+        .filter_map(|(at, _)| Some((aliases.get(&folded[..at])?, &folded[at + 1..])))
+        .flat_map(|(banks, sound)| {
+            banks
+                .iter()
+                .rev()
+                .map(move |bank| format!("{bank}_{sound}"))
+        })
+        .collect()
+}
+
+/// The wavetable that `name` plays, by the name of its own bank: `name` when
+/// it is one, or the wavetable that a bank alias in it stands for.
+fn wavetable_named<'a>(
+    custom: &RwLock<HashMap<String, Bank>>,
+    global: &RwLock<HashMap<String, Bank>>,
+    gm: &HashMap<String, Vec<Arc<str>>>,
+    banks: &RwLock<HashMap<String, Bank>>,
+    shared: &Shared,
+    name: &'a str,
+) -> Option<Cow<'a, str>> {
+    if is_wavetable_name(name) {
+        return Some(Cow::Borrowed(name));
+    }
+    let aliased = unaliased_names(shared, name);
+    if !aliased.iter().any(|name| is_wavetable_name(name)) {
+        return None;
+    }
+    // A sound of that very name plays before each sound of the alias.
+    let is_sound = |name: &str| {
+        let mut take = Some(|_: LookupLayer<'_>, _: Named<'_>| ());
+        look_up_named_direct(custom, global, gm, banks, name, &mut take).is_some()
+    };
+    if is_sound(name) {
+        return None;
+    }
+    let played = aliased.into_iter().find(|name| is_sound(name))?;
+    is_wavetable_name(&played).then_some(Cow::Owned(played))
+}
+
+/// The rate that the files of `name` decode at. Each load of a file asks this,
+/// because the first rate asked for is the one that the decode keeps.
+fn decode_rate(
+    custom: &RwLock<HashMap<String, Bank>>,
+    global: &RwLock<HashMap<String, Bank>>,
+    gm: &HashMap<String, Vec<Arc<str>>>,
+    banks: &RwLock<HashMap<String, Bank>>,
+    shared: &Shared,
+    name: &str,
+) -> DecodeRate {
+    match wavetable_named(custom, global, gm, banks, shared, name) {
+        Some(_) => DecodeRate::Native,
+        None => DecodeRate::Context,
+    }
+}
+
 fn look_up_named_layered<T>(
     custom: &RwLock<HashMap<String, Bank>>,
     global: &RwLock<HashMap<String, Bank>>,
@@ -1857,24 +1915,10 @@ fn look_up_named_layered<T>(
     if let Some(found) = look_up_named_direct(custom, global, gm, banks, name, &mut take) {
         return Some(found);
     }
-    let folded = name.to_lowercase();
-    if let Some((prefix, suffix)) = folded.split_once('_') {
-        let targets = {
-            let aliases = shared
-                .score_bank_aliases
-                .read()
-                .expect("score bank aliases");
-            aliases.get(prefix).cloned()
-        };
-        if let Some(targets) = targets {
-            for canonical in targets {
-                let candidate = format!("{canonical}_{suffix}");
-                if let Some(found) =
-                    look_up_named_direct(custom, global, gm, banks, &candidate, &mut take)
-                {
-                    return Some(found);
-                }
-            }
+    for candidate in unaliased_names(shared, name) {
+        if let Some(found) = look_up_named_direct(custom, global, gm, banks, &candidate, &mut take)
+        {
+            return Some(found);
         }
     }
     local_names::lookup_layered(shared, name, take.expect("take unused"))
@@ -2675,7 +2719,7 @@ impl SampleLibrary {
                 };
             }
         };
-        match ensure_loading_shared(&self.shared, &url, DecodeRate::for_sound(s), priority) {
+        match ensure_loading_shared(&self.shared, &url, self.decode_rate(s), priority) {
             SampleResolution::Found {
                 id, duration_secs, ..
             } => SampleResolution::Found {
@@ -2723,6 +2767,17 @@ impl SampleLookup for SampleLibrary {
             },
         })
         .unwrap_or(SampleResolution::Unknown)
+    }
+
+    fn wavetable_name<'a>(&self, name: &'a str) -> Option<Cow<'a, str>> {
+        wavetable_named(
+            &self.custom,
+            &self.global,
+            &self.gm,
+            &self.banks,
+            &self.shared,
+            name,
+        )
     }
 
     fn bus_names(&self) -> Option<&rustel_voice::BusNames> {

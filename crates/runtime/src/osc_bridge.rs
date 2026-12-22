@@ -385,8 +385,11 @@ pub fn osc_onset(onset: &OnsetEventJson, cps: f64) -> Option<OscOnset> {
     // The note may be a name. `rustel-voice` resolves names where the audio
     // path needs a frequency, so the scheduler leaves the value as the score
     // wrote it and `pitch` resolves it here. Mirrors strudel.cc's
-    // isNote/noteToMidi branch.
-    if let Some(note) = pitch(map, "note").and_then(finite_f32) {
+    // isNote/noteToMidi branch. A note on a control bus holds the name of
+    // that bus, such as `c0`, and no pitch.
+    if !map.contains_key("^note")
+        && let Some(note) = pitch(map, "note").and_then(finite_f32)
+    {
         args.push(OscValue::Str("midinote".into()));
         args.push(OscValue::Float(note));
     }

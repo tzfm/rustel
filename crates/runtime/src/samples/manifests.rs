@@ -689,6 +689,17 @@ impl ManifestContext {
         )
     }
 
+    fn decode_rate(&self, name: &str) -> DecodeRate {
+        decode_rate(
+            &self.custom,
+            &self.global,
+            &self.gm,
+            &self.banks,
+            &self.shared,
+            name,
+        )
+    }
+
     /// Whether some bank holds this name, i.e. whether `{bank}_{name}` exists.
     fn name_belongs_to_a_bank(&self, name: &str) -> bool {
         let suffix = format!("_{name}");
@@ -824,7 +835,7 @@ impl ManifestContext {
         if let Some(chosen) = chosen {
             urls = picked(&urls, &chosen).cloned().collect();
         }
-        let decode_rate = DecodeRate::for_sound(name);
+        let decode_rate = self.decode_rate(name);
         for url in in_queue_order(&urls, priority) {
             if intent == PrefetchIntent::CacheDisk {
                 ensure_cached_shared(&self.shared, url);
@@ -1670,12 +1681,13 @@ impl SampleLibrary {
                         "aliasBank() exceeds the {MAX_SCORE_BANK_ALIASES} bank alias limit"
                     ));
                 }
-                let entry = table.entry(alias).or_default();
-                if entry.len() < MAX_ALIAS_TARGETS
-                    && !entry.iter().any(|existing| existing == &canonical)
-                {
-                    entry.push(canonical);
+                // The newest bank is the last one. It plays before the others.
+                let banks = table.entry(alias).or_default();
+                banks.retain(|bank| *bank != canonical);
+                if banks.len() == MAX_ALIAS_TARGETS {
+                    banks.remove(0);
                 }
+                banks.push(canonical);
             }
         }
         Ok(())

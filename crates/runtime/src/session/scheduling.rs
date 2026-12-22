@@ -267,6 +267,8 @@ impl Session {
                         // An update makes no sound of its own.
                         rendered |= event.controls.group_update.is_none();
                     }
+                    // The group plays on as it is.
+                    Err(_) if onset.is_group_update() => {}
                     Err(error @ rustel_voice::VoiceError::SampleLoading(_)) => {
                         loading = Some(error.to_string());
                     }
@@ -1408,6 +1410,9 @@ impl Session {
         };
         let mut sample_identities = Vec::new();
         let mut invalid_control = None;
+        // The last refusal of a note. A group plays on as it is without an
+        // update that is refused, so that one says nothing about the score.
+        let mut refused = None;
         let mut last_refusal_loading = false;
         let mut input_warnings: Vec<String> = Vec::new();
         // The takeover frame for this window's latency-compensated events
@@ -1455,12 +1460,13 @@ impl Session {
                             } else {
                                 dispositions.refused += 1;
                                 last_refusal_loading = false;
-                                if crate::midi_onset::midi_route(onset).is_some()
-                                    && refusals.last().is_none_or(|(_, seen): &(bool, String)| {
+                                if crate::midi_onset::midi_route(onset).is_some() {
+                                    refused = Some(NO_MIDI_MESSAGE.to_string());
+                                    if refusals.last().is_none_or(|(_, seen): &(bool, String)| {
                                         seen != NO_MIDI_MESSAGE
-                                    })
-                                {
-                                    refusals.push((false, NO_MIDI_MESSAGE.to_string()));
+                                    }) {
+                                        refusals.push((false, NO_MIDI_MESSAGE.to_string()));
+                                    }
                                 }
                             }
                             return None;
@@ -1501,19 +1507,25 @@ impl Session {
                             }
                             Err(error) => {
                                 let message = error.to_string();
-                                last_refusal_loading =
+                                let loading =
                                     matches!(error, rustel_voice::VoiceError::SampleLoading(_));
+                                let is_note = !onset.is_group_update();
+                                if is_note {
+                                    last_refusal_loading = loading;
+                                    refused = Some(message.clone());
+                                }
                                 if external_keys
                                     .binary_search(&(onset.generation, onset.onset_id))
                                     .is_ok()
                                 {
                                     dispositions.external += 1;
-                                } else if last_refusal_loading {
+                                } else if loading {
                                     dispositions.skipped_loading += 1;
                                 } else {
                                     dispositions.refused += 1;
                                     if invalid_control.is_none()
                                         && replaces_score
+                                        && is_note
                                         && matches!(
                                             error,
                                             rustel_voice::VoiceError::InvalidControl(_)
@@ -1534,7 +1546,7 @@ impl Session {
                                 // can tell waiting from wrong without reading
                                 // the prose back.
                                 if refusals.last().map(|(_, seen)| seen) != Some(&message) {
-                                    refusals.push((last_refusal_loading, message));
+                                    refusals.push((loading, message));
                                 }
                                 None
                             }
@@ -1654,7 +1666,6 @@ impl Session {
         record.refused_voices = u64::try_from(onsets.len() - left_out_events.len())
             .unwrap_or(u64::MAX)
             .saturating_sub(record.converted_audio_events);
-        let refused = refusals.last().map(|(_, message)| message.clone());
         // A rewind whose whole first window waits for its samples is
         // reopened and heard whole once they are in, so its loading
         // refusals are notes awaited, not skipped.
@@ -2617,6 +2628,18 @@ mod tests {
                 &gain.fast(Fraction::int(64)),
             );
             assert_refused_candidate(&mut session, &mut producer, &output, candidate);
+        }
+
+        #[test]
+        fn a_refused_group_update_refuses_no_score() {
+            let (mut session, mut producer, output) = confirmed_score();
+            let cutoff = pure(Value::object([("cutoff".into(), Value::F64(1e300))]));
+            let candidate = rustel_core::combinators::group_mod(
+                &voice("sine", 1.0).fast(Fraction::int(8)),
+                &cutoff.fast(Fraction::int(64)),
+            );
+            let events = publish_candidate(&mut session, &mut producer, &output, candidate);
+            assert!(!events.is_empty(), "the notes play");
         }
 
         #[test]

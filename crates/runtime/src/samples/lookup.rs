@@ -185,6 +185,23 @@ impl SampleLibrary {
         )
     }
 
+    /// A new score begins: a bus number that it does not use is free for a
+    /// bus name.
+    pub(crate) fn begin_score(&self) {
+        self.bus_names.begin_score();
+    }
+
+    pub(super) fn decode_rate(&self, name: &str) -> DecodeRate {
+        decode_rate(
+            &self.custom,
+            &self.global,
+            &self.gm,
+            &self.banks,
+            &self.shared,
+            name,
+        )
+    }
+
     /// Sample ids already decoded for `name`, without starting a fetch.
     ///
     /// Idle eviction uses this to keep what the sounding score can still
@@ -760,6 +777,52 @@ pub(super) mod tests {
 
         fn only(values: &[i64]) -> Variants {
             Variants::Only(values.iter().copied().collect())
+        }
+
+        /// An alias can hold `_`. Its newest bank plays first, and an older one
+        /// plays the sounds that the newest does not have.
+        #[test]
+        fn a_bank_alias_names_the_sounds_of_its_banks() {
+            let (library, _jobs) = library();
+            for name in ["old_bd", "old_rim", "new_bd", "wt_soft_saw"] {
+                let files = Bank::Array(vec![format!("{name}.wav").into()]);
+                library
+                    .custom
+                    .write()
+                    .unwrap()
+                    .insert(name.to_owned(), files);
+            }
+            for aliases in [
+                r#"{"Old":["my_kit","kit"],"wt_soft":"tables"}"#,
+                r#"{"New":"my_kit"}"#,
+            ] {
+                library
+                    .register_score_bank_aliases(
+                        &[aliases.to_owned()],
+                        &crate::ScoreSampleAccess::denied(),
+                    )
+                    .expect("inline aliases");
+            }
+            let file = |name: &str| {
+                library.look_up(name, |named| match named {
+                    Named::Bank(Bank::Array(urls)) => urls[0].to_string(),
+                    _ => String::new(),
+                })
+            };
+            for (name, plays) in [
+                ("my_kit_bd", Some("new_bd.wav")),
+                ("My_Kit_rim", Some("old_rim.wav")),
+                ("kit_bd", Some("old_bd.wav")),
+                ("my_bd", None),
+            ] {
+                assert_eq!(file(name).as_deref(), plays, "{name}");
+            }
+            let wavetable = |name| SampleLookup::wavetable_name(&library, name);
+            assert_eq!(wavetable("tables_saw").as_deref(), Some("wt_soft_saw"));
+            assert_eq!(wavetable("WT_Soft_Saw").as_deref(), Some("WT_Soft_Saw"));
+            assert_eq!(wavetable("kit_bd"), None);
+            assert_eq!(library.decode_rate("tables_saw"), DecodeRate::Native);
+            assert_eq!(library.decode_rate("kit_bd"), DecodeRate::Context);
         }
 
         /// Every file of both banks decoded, `takes` at ids 10-13 and `keys` at

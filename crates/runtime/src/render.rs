@@ -605,6 +605,7 @@ impl rustel_voice::SampleLookup for ConvertedLookup<'_> {
         resolve,
         time_stretch,
         note_range,
+        wavetable_name,
         bus_names,
         insert_param,
         insert_speech,
@@ -656,6 +657,7 @@ impl rustel_voice::SampleLookup for PlannedLookup<'_> {
         resolve,
         time_stretch,
         note_range,
+        wavetable_name,
         bus_names,
         insert_speech,
         csound,
@@ -1531,6 +1533,7 @@ impl<'a> ProbeLookup<'a> {
 impl rustel_voice::SampleLookup for ProbeLookup<'_> {
     crate::delegate_sample_lookup_methods!(
         inner;
+        wavetable_name,
         bus_names,
         insert,
         insert_param,

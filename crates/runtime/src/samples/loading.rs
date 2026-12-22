@@ -1177,7 +1177,7 @@ impl SampleLibrary {
                     }
                     Named::Font(fonts) => Warm::Fonts(picked(fonts, &variants).cloned().collect()),
                 })?;
-                Some((DecodeRate::for_sound(name), found))
+                Some((self.decode_rate(name), found))
             })
             .collect();
         let mut asked = 0usize;
@@ -2529,16 +2529,6 @@ pub(super) mod tests {
                 "the whole sample starts at {} Hz",
                 pitch(&from_whole, 1_000, 23_000)
             );
-        }
-
-        #[test]
-        fn only_wt_named_banks_decode_at_the_files_rate() {
-            assert_eq!(DecodeRate::for_sound("wt_digital"), DecodeRate::Native);
-            assert_eq!(DecodeRate::for_sound("wt_vgame"), DecodeRate::Native);
-            assert_eq!(DecodeRate::for_sound("bd"), DecodeRate::Context);
-            assert_eq!(DecodeRate::for_sound("piano"), DecodeRate::Context);
-            // Not a prefix match on "wt" alone.
-            assert_eq!(DecodeRate::for_sound("wtf"), DecodeRate::Context);
         }
 
         #[test]

@@ -31,6 +31,14 @@ macro_rules! delegate_sample_lookup_methods {
             self.$field.note_range(s, n)
         }
     };
+    (@one $field:tt, wavetable_name) => {
+        fn wavetable_name<'a>(
+            &self,
+            name: &'a str,
+        ) -> Option<std::borrow::Cow<'a, str>> {
+            self.$field.wavetable_name(name)
+        }
+    };
     (@one $field:tt, bus_names) => {
         fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
             self.$field.bus_names()

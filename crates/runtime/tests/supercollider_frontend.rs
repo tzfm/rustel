@@ -329,6 +329,11 @@ fn inline_supercollider_in_strudel_renders_audio_recovers_on_error_and_cleans_up
             `
             note("c4 e4 g4 b4").scsynth("bell").fm(3.0)
         "#;
+        // The index of `.fm()` reaches the `modIndex` of the SynthDef.
+        session
+            .evaluate(&acid_via_sc.replace(".fm(3.0)", ""))
+            .expect("evaluate the score with the index of the SynthDef");
+        let own_index = session.render_pcm(0.25).expect("render the own index");
         session
             .evaluate(acid_via_sc)
             .expect("evaluate Strudel score with inline supercollider via .scsynth()");
@@ -337,6 +342,7 @@ fn inline_supercollider_in_strudel_renders_audio_recovers_on_error_and_cleans_up
             .render_pcm(0.25)
             .expect("render inline SC via .scsynth()");
         assert!(pcm_sc.iter().any(|s| s.abs() > 0.001));
+        assert_ne!(pcm_sc, own_index);
 
         // Compile error in inline supercollider must reject cleanly and leave the previous score playing.
         let broken = r#"

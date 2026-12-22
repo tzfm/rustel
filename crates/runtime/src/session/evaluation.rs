@@ -744,6 +744,9 @@ impl Session {
         // the reset below leaves no policy for the next one.
         self.js.set_shared_score(shared);
         self.claim_core_settings();
+        if let Some(samples) = &self.samples {
+            samples.begin_score();
+        }
         self.ensure_sample_library_for_durations(source);
         if !shared && self.samples.is_none() && source.contains("loadSoundfont") {
             self.ensure_sample_library_for_soundfont();

@@ -880,7 +880,7 @@ impl ScRegistry {
                 ("decay", &["decay", "dec"][..]),
                 ("sustain", &["sustain", "sus"][..]),
                 ("release", &["release", "rel"][..]),
-                ("fm", &["fm", "modIndex", "index"][..]),
+                ("fmi", &["fm", "modIndex", "index"][..]),
                 ("fmh", &["fmh", "modRatio", "ratio"][..]),
                 ("distort", &["distort", "drive"][..]),
                 ("detune", &["detune"][..]),
