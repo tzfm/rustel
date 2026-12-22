@@ -90,10 +90,13 @@ pub enum BufferRequest {
         samples: Vec<f32>,
     },
     /// Synthesize a classic sine/harmonic wavetable (`Buffer.sine1` / `sine2` / `sine3`).
+    /// The three lists have one entry for each partial. A phase is in radians.
     SineTable {
         bufnum: usize,
         frames: usize,
+        freqs: Vec<f64>,
         amps: Vec<f64>,
+        phases: Vec<f64>,
     },
     /// Synthesize a Chebyshev polynomial waveshaper transfer table (`Buffer.cheby`).
     ChebyTable {
@@ -133,17 +136,26 @@ impl BufferRequest {
             Self::Collection {
                 channels, samples, ..
             } => ScBuffer::from_interleaved(sr, (*channels).clamp(1, 2), samples.clone()),
-            Self::SineTable { frames, amps, .. } => {
+            Self::SineTable {
+                frames,
+                freqs,
+                amps,
+                phases,
+                ..
+            } => {
                 let len = (*frames).clamp(64, 16_384);
                 let mut data = vec![0.0f32; len];
                 let mut peak = 0.0f64;
                 for (i, out) in data.iter_mut().enumerate() {
                     let phase = TAU * (i as f64) / (len as f64);
                     let mut v = 0.0;
-                    for (h, &a) in amps.iter().take(MAX_WAVETABLE_HARMONICS).enumerate() {
-                        if a.is_finite() {
-                            v += a * libm::sin(phase * (h + 1) as f64);
-                        }
+                    for ((&f, &a), &p) in freqs
+                        .iter()
+                        .zip(amps)
+                        .zip(phases)
+                        .take(MAX_WAVETABLE_HARMONICS)
+                    {
+                        v += a * libm::sin(phase * f + p);
                     }
                     if !v.is_finite() {
                         v = 0.0;
@@ -315,6 +327,15 @@ impl ServerState {
         }
     }
 
+    fn clamp_partials(list: &mut Vec<f64>) {
+        list.truncate(MAX_WAVETABLE_HARMONICS);
+        for v in list {
+            if !v.is_finite() {
+                *v = 0.0;
+            }
+        }
+    }
+
     fn clamp_buffer_request(req: &mut BufferRequest, budget: usize) {
         match req {
             BufferRequest::Alloc {
@@ -325,15 +346,21 @@ impl ServerState {
                 let max_frames = (budget / ch).max(16);
                 *frames = (*frames).min(max_frames);
             }
-            BufferRequest::SineTable { frames, amps, .. }
-            | BufferRequest::ChebyTable { frames, amps, .. } => {
+            BufferRequest::SineTable {
+                frames,
+                freqs,
+                amps,
+                phases,
+                ..
+            } => {
                 *frames = (*frames).min(budget.max(64));
-                amps.truncate(MAX_WAVETABLE_HARMONICS);
-                for a in amps.iter_mut() {
-                    if !a.is_finite() {
-                        *a = 0.0;
-                    }
+                for list in [freqs, amps, phases] {
+                    Self::clamp_partials(list);
                 }
+            }
+            BufferRequest::ChebyTable { frames, amps, .. } => {
+                *frames = (*frames).min(budget.max(64));
+                Self::clamp_partials(amps);
             }
             BufferRequest::Collection { samples, .. } => {
                 if samples.len() > budget.max(64) {

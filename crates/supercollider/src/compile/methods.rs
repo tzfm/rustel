@@ -237,49 +237,9 @@ impl ProgramCompiler {
                     });
                 Ok(TopVal::Buffer(id))
             }
-            ("Buffer", "sine1" | "sine2" | "sine3") => {
-                let amps: Vec<f64> = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .map(|v| match v {
-                        TopVal::Array(items) => items
-                            .iter()
-                            .take(MAX_WAVETABLE_HARMONICS)
-                            .filter_map(TopVal::as_num)
-                            .map(|a| if a.is_finite() { a } else { 0.0 })
-                            .collect(),
-                        _ => vec![1.0],
-                    })
-                    .unwrap_or_else(|| vec![1.0]);
-                let id = self.server.alloc_buffer(|bufnum| BufferRequest::SineTable {
-                    bufnum,
-                    frames: 2048,
-                    amps,
-                });
-                Ok(TopVal::Buffer(id))
-            }
-            ("Buffer", "cheby") => {
-                let amps: Vec<f64> = args
-                    .get(1)
-                    .and_then(|a| self.eval_top_value(&a.value).ok())
-                    .map(|v| match v {
-                        TopVal::Array(items) => items
-                            .iter()
-                            .take(MAX_WAVETABLE_HARMONICS)
-                            .filter_map(TopVal::as_num)
-                            .map(|a| if a.is_finite() { a } else { 0.0 })
-                            .collect(),
-                        _ => vec![1.0],
-                    })
-                    .unwrap_or_else(|| vec![1.0]);
-                let id = self
-                    .server
-                    .alloc_buffer(|bufnum| BufferRequest::ChebyTable {
-                        bufnum,
-                        frames: 2048,
-                        amps,
-                    });
-                Ok(TopVal::Buffer(id))
+            ("Buffer", "sine1" | "sine2" | "sine3" | "cheby") => {
+                let table = self.table_request(method, args, 1, 2048);
+                Ok(TopVal::Buffer(self.server.alloc_buffer(table)))
             }
             ("Buffer", "allocConsecutive") => {
                 let count = self
@@ -413,6 +373,69 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(out))
             }
             _ => Ok(TopVal::Expr(orig.clone())),
+        }
+    }
+
+    /// The table that `sine1(amps)`, `sine2(freqs, amps)`, `sine3(freqs, amps, phases)` or
+    /// `cheby(amplitudes)` writes into a buffer. The lists start at argument `pos`.
+    fn table_request(
+        &mut self,
+        method: &str,
+        args: &[Arg],
+        pos: usize,
+        frames: usize,
+    ) -> impl FnOnce(usize) -> BufferRequest + use<> {
+        let mut list =
+            |offset: usize, name: &str, default: f64| match find_arg(args, pos + offset, name)
+                .and_then(|e| self.eval_top_value(e).ok())
+            {
+                Some(TopVal::Array(items)) => items
+                    .iter()
+                    .take(MAX_WAVETABLE_HARMONICS)
+                    .map(|v| v.as_num().unwrap_or(0.0))
+                    .collect(),
+                Some(TopVal::Num(n)) => vec![n],
+                _ => vec![default],
+            };
+        let is_cheby = method == "cheby";
+        let (freqs, amps, phases) = match method {
+            "cheby" => (None, list(0, "amplitudes", 1.0), Vec::new()),
+            "sine1" => (None, list(0, "amps", 1.0), Vec::new()),
+            _ => (
+                Some(list(0, "freqs", 1.0)),
+                list(1, "amps", 1.0),
+                if method == "sine3" {
+                    list(2, "phases", 0.0)
+                } else {
+                    Vec::new()
+                },
+            ),
+        };
+        move |bufnum| {
+            if is_cheby {
+                return BufferRequest::ChebyTable {
+                    bufnum,
+                    frames,
+                    amps,
+                };
+            }
+            // `sine1` has the harmonic series, one amplitude for each harmonic.
+            let freqs: Vec<f64> =
+                freqs.unwrap_or_else(|| (1..=amps.len()).map(|h| h as f64).collect());
+            // A short list of amplitudes or phases starts again for the partials after it.
+            let wrap = |list: &[f64]| -> Vec<f64> {
+                (0..freqs.len())
+                    .map(|i| list.get(i % list.len().max(1)).copied().unwrap_or(0.0))
+                    .collect()
+            };
+            let (amps, phases) = (wrap(&amps), wrap(&phases));
+            BufferRequest::SineTable {
+                bufnum,
+                frames,
+                freqs,
+                amps,
+                phases,
+            }
         }
     }
 
@@ -895,33 +918,8 @@ impl ProgramCompiler {
                         },
                     );
                 } else {
-                    let amps: Vec<f64> = args
-                        .first()
-                        .and_then(|a| self.eval_top_value(&a.value).ok())
-                        .map(|v| match v {
-                            TopVal::Array(items) => items
-                                .iter()
-                                .take(MAX_WAVETABLE_HARMONICS)
-                                .filter_map(TopVal::as_num)
-                                .map(|a| if a.is_finite() { a } else { 0.0 })
-                                .collect(),
-                            _ => vec![1.0],
-                        })
-                        .unwrap_or_else(|| vec![1.0]);
-                    let req = if method == "cheby" {
-                        BufferRequest::ChebyTable {
-                            bufnum: id,
-                            frames,
-                            amps,
-                        }
-                    } else {
-                        BufferRequest::SineTable {
-                            bufnum: id,
-                            frames,
-                            amps,
-                        }
-                    };
-                    self.server.replace_buffer(id, req);
+                    let table = self.table_request(method, args, 0, frames);
+                    self.server.replace_buffer(id, table(id));
                 }
                 Ok(TopVal::Buffer(id))
             }

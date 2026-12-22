@@ -1393,3 +1393,32 @@ fn splay_follows_spread_and_center_while_it_plays() {
         r[511]
     );
 }
+
+#[test]
+fn sine_tables_use_their_frequencies_amplitudes_and_phases() {
+    let table = |fill: &str| {
+        render(
+            &format!("b = {fill}; {{ PlayBuf.ar(1, b, 1, loop: 1) * 0.25 ! 2 }}.play;"),
+            2048,
+        )
+        .0
+    };
+    let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+
+    let fourth = table("Buffer.sine1(s, [0, 0, 0, 1])");
+    assert!(close(&table("Buffer.sine2(s, [4], [1])"), &fourth));
+    assert!(close(
+        &table("Buffer.alloc(s, 2048).sine2([4], [1])"),
+        &fourth
+    ));
+
+    // A quarter turn of phase moves the fourth partial by a quarter of its period.
+    let turned = table("Buffer.sine3(s, [4], [1], [0.5pi])");
+    assert!(close(&turned[..1900], &fourth[128..2028]));
+
+    // One amplitude serves every partial.
+    assert!(close(
+        &table("Buffer.sine2(s, freqs: [1, 3], amps: [0.5])"),
+        &table("Buffer.sine1(s, [1, 0, 1])"),
+    ));
+}
