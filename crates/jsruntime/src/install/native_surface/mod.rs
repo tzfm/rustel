@@ -14,12 +14,13 @@ mod values;
 
 pub(in crate::install) use plugin::plugin_from_words;
 
-/// The pattern a free call acts on, and the arguments before it. A Mondo
-/// pipe passes that pattern last, as upstream's free form takes it:
-/// `fold(2, s("bd"))`. A call with nothing piped starts its own pattern.
-fn piped<'a, 'js>(
-    args: &'a [rquickjs::Value<'js>],
-) -> (Option<(Pattern, Sidecar<'js>)>, &'a [rquickjs::Value<'js>]) {
+/// The pattern a free call acts on, and the arguments before it.
+type Piped<'a, 'js> = (Option<(Pattern, Sidecar<'js>)>, &'a [rquickjs::Value<'js>]);
+
+/// A Mondo pipe passes the pattern that a call acts on last, as upstream's
+/// free form takes it: `fold(2, s("bd"))`. A call with nothing piped starts
+/// its own pattern.
+fn piped<'a, 'js>(args: &'a [rquickjs::Value<'js>]) -> Piped<'a, 'js> {
     match args.split_last() {
         Some((last, before)) if !before.is_empty() => match unwrap_pattern(last) {
             Some(pattern) => (Some(pattern), before),
@@ -33,7 +34,7 @@ fn piped<'a, 'js>(
 /// pipe adds holds controls, and an argument of the call does not.
 pub(super) fn piped_controls<'a, 'js>(
     args: &'a [rquickjs::Value<'js>],
-) -> rquickjs::Result<(Option<(Pattern, Sidecar<'js>)>, &'a [rquickjs::Value<'js>])> {
+) -> rquickjs::Result<Piped<'a, 'js>> {
     match args.last() {
         Some(last) if super::notation::holds_controls(last)? => Ok(piped(args)),
         _ => Ok((None, args)),
