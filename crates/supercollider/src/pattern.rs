@@ -2710,12 +2710,12 @@ pub(crate) fn push_event_notes(
     let explicit_amp = !is_rest && explicit_amp_val.is_some();
     let amp = explicit_amp_val.unwrap_or(0.5);
     let pan = ev_map.get("pan").and_then(PatVal::as_f64);
-    let legato = ev_map.get("legato").and_then(PatVal::as_f64).or_else(|| {
-        ev_map
-            .get("sustain")
-            .and_then(PatVal::as_f64)
-            .map(|sus| (sus / dur).clamp(0.005, 16.0))
-    });
+    // `\legato` only gives the default of `\sustain`.
+    let legato_of = |value: &dyn Fn(&str) -> Option<f64>| {
+        let sustain = value("sustain").map(|sustain| (sustain / dur).clamp(0.005, 16.0));
+        sustain.or_else(|| value("legato"))
+    };
+    let legato = legato_of(&|key| ev_map.get(key).and_then(PatVal::as_f64));
     let lpf = ev_map
         .get("cutoff")
         .or_else(|| ev_map.get("lpf"))
@@ -2842,15 +2842,7 @@ pub(crate) fn push_event_notes(
                     amp * level.and_then(|v| val_f64_at(v, chord_idx)).unwrap_or(1.0)
                 });
             let pan_i = ev_map.get("pan").and_then(|v| val_f64_at(v, chord_idx));
-            let legato_i = ev_map
-                .get("legato")
-                .and_then(|v| val_f64_at(v, chord_idx))
-                .or_else(|| {
-                    ev_map
-                        .get("sustain")
-                        .and_then(|v| val_f64_at(v, chord_idx))
-                        .map(|sus| (sus / dur).clamp(0.005, 16.0))
-                });
+            let legato_i = legato_of(&|key| val_f64_at(ev_map.get(key)?, chord_idx));
             let lpf_i = ev_map
                 .get("cutoff")
                 .or_else(|| ev_map.get("lpf"))

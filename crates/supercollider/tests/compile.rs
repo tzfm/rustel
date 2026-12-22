@@ -493,6 +493,8 @@ fn a_key_that_an_event_does_not_set_starts_from_its_default() {
     let level = |src: &str| timed(src, 1, "gain")[0].1;
     let half = level(r"Pmul(\amp, 0.5, Pbind(\dur, 4)).play;");
     assert_eq!(half * 2.0, level(r"Pbind(\dur, 4).play;"));
+    let longer = r"Pmul(\sustain, 3, Pbind(\legato, 0.5, \dur, 4)).play;";
+    assert_eq!(timed(longer, 1, "legato"), [(0.0, 1.5)]);
 }
 
 #[test]
