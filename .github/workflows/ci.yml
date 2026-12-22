@@ -405,11 +405,16 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - name: Fail when a required job failed
+      # A job that never got a runner is `abandoned`, a result GitHub does not
+      # document. So name the results that pass, not the ones that fail.
+      - name: Fail unless each required job passed or was skipped
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "$RESULTS"
-          case " $RESULTS " in
-            *" failure "* | *" cancelled "*) exit 1 ;;
-          esac
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
