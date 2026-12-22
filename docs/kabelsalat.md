@@ -44,6 +44,8 @@ entries hold the input values in order:
 $: note("c3 e3").worklet('sine(sFreq).mul(pat[0]).out()', "0.1 0.2")
 ```
 
+A later `K` or `worklet` on the same pattern replaces the graph and its inputs.
+
 Graph code runs when the final event is queried. Pattern values and pitch
 are resolved before the graph is compiled. Node names such as `saw`, `adsr`
 and `audioin` are local to this graph. They do not replace score functions.
