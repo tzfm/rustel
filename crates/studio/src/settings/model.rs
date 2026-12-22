@@ -230,19 +230,16 @@ impl SettingsSheetView<'_> {
     /// height for all of them.
     pub(super) fn explain_rows(available: Rect) -> u16 {
         let controls = || ROWS.iter().chain(APPEARANCE_ROWS).chain(REFERENCE_ROWS);
-        let label = controls()
-            .map(|row| row.label().chars().count())
-            .max()
-            .unwrap_or(14)
-            .max(14);
+        let label = label_column(controls());
         let longest = controls()
-            .map(|row| row.explain().chars().count())
+            .map(|row| UnicodeWidthStr::width(row.explain()))
             .max()
             .unwrap_or(0);
         // What `render` leaves for the explanation on the row itself: the
         // list's width less the marker, the label column, the value column
         // and the single spaces between them.
-        let inline = usize::from(available.width).saturating_sub(6 + 2 + label + 1 + 22 + 1 + 2);
+        let inline =
+            usize::from(available.width).saturating_sub(6 + 2 + label + 1 + VALUE_COLUMN + 1 + 2);
         if inline >= longest {
             return 0;
         }
@@ -256,6 +253,18 @@ impl SettingsSheetView<'_> {
             .unwrap_or(1);
         u16::try_from(wrapped.clamp(1, 4)).unwrap_or(4) + 1
     }
+}
+
+/// Cells of the value column on a page of controls.
+pub(super) const VALUE_COLUMN: usize = 22;
+
+/// Cells the labels of `rows` take, so that their values stand in a column.
+pub(super) fn label_column<'a>(rows: impl IntoIterator<Item = &'a Row>) -> usize {
+    rows.into_iter()
+        .map(|row| UnicodeWidthStr::width(row.label()))
+        .max()
+        .unwrap_or(0)
+        .max(14)
 }
 
 /// What one rule row does: open the first group, close one group and open

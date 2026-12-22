@@ -116,8 +116,8 @@ pub(super) fn output_latency_readout(
         // What was asked for and what the host actually gave, in the
         // fewest words that still say both. It used to read "2048
         // frames \u{b7} asked \u{b7} host gave 1024 \u{b7} 21.3 ms", which is a
-        // sentence, and a sentence in a value column pushes the
-        // explanation off the right-hand edge of every row on the page.
+        // sentence, and a sentence in the value column leaves no room for
+        // the explanation on its row.
         (chosen, Some(granted)) if granted != chosen => {
             with_millis(format!("{chosen} asked, {granted} given"), granted)
         }

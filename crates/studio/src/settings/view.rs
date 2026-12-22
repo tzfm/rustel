@@ -79,15 +79,10 @@ impl Widget for SettingsSheetView<'_> {
             render_vst(&self, panel, rows, buffer);
             return;
         }
-        let width = usize::from(rows.width);
         let shown = usize::from(rows.height).max(1);
         let list = self.sheet.rows();
-        let label_width = list
-            .iter()
-            .map(|row| row.label().len())
-            .max()
-            .unwrap_or(14)
-            .max(14);
+        let label_width = label_column(list);
+        let value_room = value_room(rows.width, label_width);
         let display = grouped_rows(list);
         let first = self.sheet.first_line(shown, &display);
         for (offset, display_row) in display.iter().skip(first).take(shown).enumerate() {
@@ -113,11 +108,6 @@ impl Widget for SettingsSheetView<'_> {
                 DisplayRow::Control(index) => *index,
             };
             let row = &list[index];
-            let border = Style::default().fg(theme.muted);
-            buffer.set_stringn(rows.x, y, "│", 1, border);
-            buffer.set_stringn(rows.right() - 1, y, "│", 1, border);
-            let content_x = rows.x + 1;
-            let content_width = width.saturating_sub(2);
             let selected = index == self.sheet.selected;
             let value = match row {
                 Row::ShowFullPaths => on_off(self.settings.show_full_paths),
@@ -229,8 +219,9 @@ impl Widget for SettingsSheetView<'_> {
                         "bottom".to_owned()
                     }
                 }
-                Row::SetsFolder => self.sets_folder.clone(),
-                Row::RecordingsFolder => self.recordings_folder.clone(),
+                // The end of a path is what tells one folder from another.
+                Row::SetsFolder => ellipsize_front(&self.sets_folder, value_room),
+                Row::RecordingsFolder => ellipsize_front(&self.recordings_folder, value_room),
                 Row::GlobalPrebake => self.prebakes[PrebakeScope::Global.index()].value(),
                 Row::LocalPrebake => self.prebakes[PrebakeScope::Local.index()].value(),
                 Row::SampleCeiling => format!(
@@ -257,11 +248,6 @@ impl Widget for SettingsSheetView<'_> {
                 Row::SampleCache => self.sample_cache.clone(),
                 Row::ReferenceCategory(category) => on_off(self.settings.shows_category(*category)),
             };
-            let marker = if selected {
-                format!("{} ", super::super::terminal::symbol("▸"))
-            } else {
-                "  ".to_owned()
-            };
             let default_explain = row.explain();
             #[cfg(feature = "hydra")]
             let explain = if *row == Row::HydraWebcam {
@@ -274,40 +260,14 @@ impl Widget for SettingsSheetView<'_> {
             };
             #[cfg(not(feature = "hydra"))]
             let explain = default_explain;
-            // The value column is a column: a long value is trimmed to it,
-            // never allowed to shove the explanation off its x and overlap
-            // the copy drawn there.
-            let value = super::super::view::ellipsize(&value, 22);
-            let line = format!(
-                "{marker}{:<label_width$} {:<22} {}",
-                row.label(),
-                value,
-                explain
+            draw_control(
+                buffer,
+                Rect::new(rows.x, y, rows.width, 1),
+                label_width,
+                (row.label(), &value, explain),
+                selected,
+                theme,
             );
-            let style = if selected {
-                Style::default()
-                    .fg(theme.foreground)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.foreground)
-            };
-            buffer.set_stringn(content_x, y, &line, content_width, style);
-            if !selected {
-                // The explanation reads quieter than the switch, exactly over
-                // the copy the line above carries: the column arithmetic must
-                // mirror the format! - the marker's two cells, the shared
-                // label width, and the 22-cell value column - or the overlay
-                // lands early and the tail of the first copy pokes out past
-                // it in the louder colour.
-                let explain_x = content_x + (2 + label_width + 1 + 22 + 1) as u16;
-                buffer.set_stringn(
-                    explain_x,
-                    y,
-                    explain,
-                    content_width.saturating_sub(usize::from(explain_x - content_x)),
-                    Style::default().fg(theme.muted),
-                );
-            }
         }
         #[cfg(feature = "hydra")]
         if self.sheet.webcam_preview_open()
@@ -320,21 +280,13 @@ impl Widget for SettingsSheetView<'_> {
         #[cfg(not(feature = "hydra"))]
         let webcam_preview = false;
         if !webcam_preview && let Some(row) = list.get(self.sheet.selected) {
-            let top = rows.bottom().saturating_add(1);
-            let height = panel.bottom().saturating_sub(2).saturating_sub(top);
-            for (offset, line) in wrap_text(row.explain(), width)
-                .into_iter()
-                .take(usize::from(height))
-                .enumerate()
-            {
-                buffer.set_stringn(
-                    rows.x,
-                    top + offset as u16,
-                    line,
-                    width,
-                    Style::default().fg(theme.muted),
-                );
-            }
+            draw_explanation(
+                buffer,
+                rows,
+                panel.bottom().saturating_sub(2),
+                row.explain(),
+                theme,
+            );
         }
         // What the terminal is and can do is on the About tab only.
         //
@@ -368,6 +320,67 @@ impl Widget for SettingsSheetView<'_> {
             footer.split(super::super::view::HINT_GAP),
             theme,
         );
+    }
+}
+
+/// Cells a value has on a control's row, `width` cells with its side bars.
+fn value_room(width: u16, label_width: usize) -> u16 {
+    width.saturating_sub(2 + 2 + label_width as u16 + 1)
+}
+
+/// One control on the row `area`, between the side bars of its group: the
+/// marker, the label, the value, then the explanation in what is left.
+///
+/// A value wider than its column takes room from the explanation of its own
+/// row. The value stands nowhere else on the sheet, and the explanation of
+/// the selected row does. The other rows keep their columns.
+fn draw_control(
+    buffer: &mut Buffer,
+    area: Rect,
+    label_width: usize,
+    (label, value, explain): (&str, &str, &str),
+    selected: bool,
+    theme: &Theme,
+) {
+    let muted = Style::default().fg(theme.muted);
+    let right = area.right() - 1;
+    buffer.set_stringn(area.x, area.y, "│", 1, muted);
+    buffer.set_stringn(right, area.y, "│", 1, muted);
+    let mut style = Style::default().fg(theme.foreground);
+    if selected {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    let mut draw = |x: u16, text: &str, style: Style| {
+        let room = usize::from(right.saturating_sub(x));
+        buffer.set_stringn(x, area.y, text, room, style).0
+    };
+    let label_x = area.x + 3;
+    if selected {
+        draw(area.x + 1, super::super::terminal::symbol("▸"), style);
+    }
+    draw(label_x, label, style);
+    let value_x = label_x + label_width as u16 + 1;
+    let value = ellipsize(value, value_room(area.width, label_width));
+    let value_end = draw(value_x, &value, style);
+    let column_end = value_x + VALUE_COLUMN as u16;
+    let explain_x = if value_end > column_end {
+        value_end + 2
+    } else {
+        column_end + 1
+    };
+    let explain = ellipsize(explain, right.saturating_sub(explain_x));
+    draw(explain_x, &explain, if selected { style } else { muted });
+}
+
+/// The whole explanation of the selected control, in the rows between the
+/// list `rows` and the row `floor`. A wide terminal keeps no rows there,
+/// because the explanation fits beside the control.
+fn draw_explanation(buffer: &mut Buffer, rows: Rect, floor: u16, explain: &str, theme: &Theme) {
+    let muted = Style::default().fg(theme.muted);
+    let width = usize::from(rows.width);
+    let lines = wrap_text(explain, width);
+    for (y, line) in (rows.bottom().saturating_add(1)..floor).zip(lines) {
+        buffer.set_stringn(rows.x, y, line, width, muted);
     }
 }
 
@@ -1246,12 +1259,7 @@ fn render_sources(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer:
     let lines = source_lines(imported, shipped);
     let shown = usize::from(rows.height).max(1);
     let first = view.sheet.first_sources(shown, imported, shipped);
-    let label_width = SOURCES_CONTROLS
-        .iter()
-        .map(|row| row.label().len())
-        .max()
-        .unwrap_or(14)
-        .max(14);
+    let label_width = label_column(SOURCES_CONTROLS);
     let border = Style::default().fg(theme.muted);
     for (offset, line) in lines.iter().skip(first).take(shown).enumerate() {
         let y = rows.y + offset as u16;
@@ -1286,42 +1294,18 @@ fn render_sources(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer:
             SourceLine::Control(index) => {
                 let row = SOURCES_CONTROLS[*index];
                 let selected = *index == view.sheet.selected;
-                let marker = if selected {
-                    format!("{} ", super::super::terminal::symbol("▸"))
-                } else {
-                    "  ".to_owned()
-                };
-                let value = source_control_value(view, row);
-                let value = super::super::view::ellipsize(&value, 22);
-                let explain = source_control_explain(view, row);
-                buffer.set_stringn(rows.x, y, "│", 1, border);
-                buffer.set_stringn(rows.right() - 1, y, "│", 1, border);
-                let content_x = rows.x + 1;
-                let content_width = width.saturating_sub(2);
-                let text = format!(
-                    "{marker}{:<label_width$} {:<22} {explain}",
-                    row.label(),
-                    value,
-                    explain = explain.as_str(),
+                draw_control(
+                    buffer,
+                    Rect::new(rows.x, y, rows.width, 1),
+                    label_width,
+                    (
+                        row.label(),
+                        &source_control_value(view, row),
+                        &source_control_explain(view, row),
+                    ),
+                    selected,
+                    theme,
                 );
-                let style = if selected {
-                    Style::default()
-                        .fg(theme.foreground)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.foreground)
-                };
-                buffer.set_stringn(content_x, y, &text, content_width, style);
-                if !selected {
-                    let explain_x = content_x + (2 + label_width + 1 + 22 + 1) as u16;
-                    buffer.set_stringn(
-                        explain_x,
-                        y,
-                        explain.as_str(),
-                        content_width.saturating_sub(usize::from(explain_x - content_x)),
-                        Style::default().fg(theme.muted),
-                    );
-                }
             }
             SourceLine::NoImports => {
                 buffer.set_stringn(rows.x, y, "│", 1, border);
@@ -1436,9 +1420,14 @@ fn render_sources(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer:
             .split(super::super::view::HINT_GAP),
         theme,
     );
+    let drop_y = panel.bottom().saturating_sub(3);
+    if let Some(row) = SOURCES_CONTROLS.get(view.sheet.selected) {
+        let explain = source_control_explain(view, *row);
+        draw_explanation(buffer, rows, drop_y, &explain, theme);
+    }
     buffer.set_stringn(
         rows.x,
-        panel.bottom().saturating_sub(3),
+        drop_y,
         "Drag a sample folder onto this window to import it.",
         width,
         Style::default().fg(theme.muted),

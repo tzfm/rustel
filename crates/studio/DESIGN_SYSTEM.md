@@ -792,12 +792,12 @@ in `App.settings_sheet`, keys in `app/settings_sheet.rs`.
 ```text
 ╭─general─appearance─sliders─keybinds─samples─vst─reference─permissions─about╮
 │ ┌─ Playback ─────────────────────────────────────────────────────────────┐ │
-│ │▸ launch on                off · immediate        every play waits for t│ │
-│ │  master limiter           ○ off                  a brickwall on new set│ │
+│ │▸ launch on                off · immediate        every play waits for …│ │
+│ │  master limiter           ○ off                  a brickwall on new se…│ │
 │                                                                            │
-│ ├─ Live coding ──────────────────────────────────────────────────────────┤ │
-│ │  auto evaluate            ○ off                  a paused edit applies │ │
-│ │  typing pause             500 ms                 how long typing rests │ │
+│ ├─ Audio out ────────────────────────────────────────────────────────────┤ │
+│ │  audio out latency        automatic · 128 frames · 2.7 ms  raise it if…│ │
+│ │  max polyphony            128 (default)          default; scores may o…│ │
 │                                                                            │
 │ every play waits for this line · off plays now                             │
 │                                                                            │
@@ -809,10 +809,12 @@ in `App.settings_sheet`, keys in `app/settings_sheet.rs`.
   are `muted`. A tab that does not fit is dropped.
 - Group box: `draw_group_border` with `┌┐`, `├┤`, `└┘` in `muted` and the
   group title in `accent`.
-- Setting row: marker, label, value in a 22-cell column cut with
-  `ellipsize`, then the explanation in `muted`. When the row has no room for
-  the whole explanation, the explanation of the selected row shows above the
-  hint line.
+- Setting row: marker, label, value in a 22-cell column, then the explanation
+  in `muted`, cut with `ellipsize`. When the row has no room for the whole
+  explanation, the explanation of the selected row shows above the hint line.
+- A value wider than its column takes room from the explanation of its own
+  row. The other rows keep their columns. A value wider than the row is cut,
+  a folder with `ellipsize_front`.
 - A blank row with no side bars separates two groups.
 - Pages with their own layout:
 
@@ -1581,7 +1583,7 @@ code. Do not add another copy.
 | Ellipsis at the front | `export.rs` `tail`, `file_picker.rs` heading (`char` count) | `view::ellipsize_front` | Done |
 | Wrap to a width | `collab_panel.rs` `wrap_text` and `wrap_url`, `settings/model.rs` `wrap_words` (`char` count), `reference/text.rs` `wrap`, `viz_panel/events.rs` `wrap_display_width` | `view::wrap_text`, `view::wrap_cells` | Done |
 | Hard cuts with no ellipsis | pane title, menu rows, mixer labels, set panel names, file picker rows, events widget, mapping slots, header right block | `view::ellipsize` | Open |
-| Widths in `char` or byte counts | `file_picker.rs` row room uses `marker.len()` in bytes, so the selected row's detail moves 2 cells, Settings label width, `meter.rs`, `knobs_panel.rs`, `reference/audition.rs`, `reference/panel.rs` `search_cursor` | `unicode_width` | Open |
+| Widths in `char` or byte counts | `file_picker.rs` row room uses `marker.len()` in bytes, so the selected row's detail moves 2 cells, `meter.rs`, `knobs_panel.rs`, `reference/audition.rs`, `reference/panel.rs` `search_cursor` | `unicode_width` | Open |
 | Selected row style | `selection_text` on `selection` BOLD (set panel, file picker, mixer, visuals), the same without BOLD (knobs add list), `fill_text()` on `accent` (reference names and banks), `selection` ground only (snippets, outline), `accent` BOLD (jobs, Settings rows), BOLD only (knobs) | 4.1 Selected row | Open |
 | Selection marker | `▸ ` 2 cells (jobs, visuals, file picker, Settings), `▸` 1 cell (set panel, visuals mixer), none (reference, knobs, outline, mixer). `▸` means the active device in the devices sheet. `app/remote_panel.rs` and `menu.rs` write `▸` without `terminal::symbol` | 4.1 Selected row | Open |
 | Scrollbars | `view/source.rs` `Scrollbar`, `minimap.rs` large-file column (`accent` handle), `view/source.rs` `HorizontalScrollbar`, `replay.rs` bar, `reference/view.rs` code scrollbar. The vertical click map is not the inverse of the handle | one scrollbar in `view/source.rs` | Open |
