@@ -600,6 +600,14 @@ impl ProgramCompiler {
                     self.post(format!("-> Pdef('{pdef_name}') {method}"));
                     return Ok(());
                 }
+                if let Some(tdef_name) = self.tdef_name(receiver) {
+                    self.playing_tdefs.remove(&tdef_name);
+                    if method == "clear" {
+                        self.jit.tdefs.remove(&tdef_name);
+                    }
+                    self.post(format!("-> Tdef('{tdef_name}') {method}"));
+                    return Ok(());
+                }
                 if let Some(id) = self.extract_node_id(receiver) {
                     self.server.free_synth(id);
                     return Ok(());

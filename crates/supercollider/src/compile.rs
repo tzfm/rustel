@@ -213,6 +213,8 @@ struct ProgramCompiler {
     /// Persistent inline `{ ... }.play` graphs.
     inline_persistent: Vec<PersistentNodeSpec>,
     deferred_plays: Vec<DeferredPlay>,
+    /// The span and the tempo of the `play` of each `Tdef` that plays.
+    playing_tdefs: BTreeMap<String, (Span, Option<f64>)>,
     /// Named value pattern proxies (`Pdefn(\key, stream)`).
     pdefns: HashMap<String, ValueStream>,
     /// Compiled `ScProgramSpec`s (indexed by `sc_synth` preset ID).
@@ -247,6 +249,7 @@ impl ProgramCompiler {
             jit: JitState::default(),
             inline_persistent: Vec::new(),
             deferred_plays: Vec::new(),
+            playing_tdefs: BTreeMap::new(),
             pdefns: HashMap::new(),
             programs: Vec::new(),
             program_names: Vec::new(),
@@ -686,6 +689,16 @@ impl ProgramCompiler {
             let lane = self.pattern_lane(&pattern, tempo_bps, span)?;
             self.push_lane(lane, span)?;
             self.push_span(span);
+        }
+
+        for (name, (span, tempo_bps)) in std::mem::take(&mut self.playing_tdefs) {
+            if let Some(events) = self.jit.tdefs.remove(&name)
+                && !events.is_empty()
+            {
+                let lane = self.routine_lane(events, tempo_bps);
+                self.push_lane(lane, span)?;
+                self.push_span(span);
+            }
         }
 
         // Apply Ndef `<>>` routing before collecting persistent nodes.

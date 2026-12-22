@@ -103,6 +103,13 @@ impl ProgramCompiler {
             )
         {
             let val = self.eval_top_call(callee, args, receiver.span)?;
+            if let Some(name) = self.tdef_name(receiver)
+                && (args.len() == 1 || matches!(val, TopVal::RoutineEvents(_)))
+            {
+                self.post(format!("-> Tdef('{name}')"));
+                self.playing_tdefs.insert(name, (span, tempo_bps));
+                return Ok(());
+            }
             if let TopVal::RoutineEvents(evs) = val {
                 if !evs.is_empty() {
                     let lane = self.routine_lane(evs, tempo_bps);
@@ -129,6 +136,15 @@ impl ProgramCompiler {
         }
         let pattern = self.compile_event_pattern(receiver, 0)?;
         self.play_pattern(pattern, tempo_bps, span)
+    }
+
+    pub(super) fn tdef_name(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Call { callee, args } if ident_name(callee) == Some("Tdef") => {
+                self.eval_sym_or_str(&args.first()?.value)
+            }
+            _ => None,
+        }
     }
 
     fn play_pattern(
@@ -281,7 +297,11 @@ impl ProgramCompiler {
         Ok(self.at_tempo(stack_parts(parts), tempo_bps))
     }
 
-    fn routine_lane(&mut self, events: Vec<MaterializedEvent>, tempo_bps: Option<f64>) -> Pattern {
+    pub(super) fn routine_lane(
+        &mut self,
+        events: Vec<MaterializedEvent>,
+        tempo_bps: Option<f64>,
+    ) -> Pattern {
         let ends = events.iter().map(|e| e.start_beat + e.dur_beats);
         let loop_beats = ends.fold(4.0_f64, f64::max);
         let lane = self.materialized_events_to_pattern(events, loop_beats, 0.0, false);

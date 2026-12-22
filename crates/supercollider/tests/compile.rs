@@ -538,6 +538,24 @@ fn a_proxy_plays_its_last_source_until_it_stops() {
 }
 
 #[test]
+fn a_tdef_plays_its_last_task_until_it_stops() {
+    let task = |note: u8| format!("Tdef(\\a, {{ loop {{ (midinote: {note}).play; 1.wait }} }})");
+    let (a, b) = (task(60), task(72));
+    for (src, expected) in [
+        (format!("{a}.play;"), vec![60.0; 4]),
+        (format!("{a}.play; Tdef(\\a).stop;"), vec![]),
+        (
+            format!("{a}.play; Tdef(\\a).clear; Tdef(\\a).play;"),
+            vec![],
+        ),
+        (format!("{a}.play; {b};"), vec![72.0; 4]),
+        (format!("{a}.play; {b}.play;"), vec![72.0; 4]),
+    ] {
+        assert_eq!(notes(&src, 1), expected, "{src}");
+    }
+}
+
+#[test]
 fn a_pattern_without_a_length_plays_nothing() {
     for src in [
         r"Pfindur(0, Pbind(\midinote, 60, \dur, 0.25)).play;",
