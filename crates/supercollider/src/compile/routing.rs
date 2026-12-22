@@ -93,14 +93,15 @@ impl ProgramCompiler {
         }
     }
 
-    /// Starts the program of each `\set` slot from the values that its proxy holds.
-    pub(super) fn apply_ndef_params(&mut self) {
+    /// Gives the program of each `\set` slot the filters and the values of its proxy.
+    pub(super) fn finish_ndef_programs(&mut self) {
         for program in &mut self.programs {
             if let Some(def) = &mut program.synth_def
                 && let Some(name) = def.name.strip_prefix(NDEF_SYNTH)
                 && let Some(entry) = self.jit.ndefs.get(name)
             {
                 def.graph.set_defaults(&entry.params);
+                program.post_filters = entry.filters.iter().map(|(_, g)| g.clone()).collect();
                 for filter in &mut program.post_filters {
                     filter.set_defaults(&entry.params);
                 }

@@ -175,14 +175,8 @@ impl ProgramCompiler {
                         if role == "set" || role == "xset" {
                             // `Ndef(\x)[1] = \set -> Pbind(...)`: schedule a mono pattern
                             // controlling this Ndef's DSP graph, preserving any `\filter` slots.
-                            if let Some((graph, ndef_filters)) =
-                                self.jit.ndefs.get(&ndef_name).and_then(|e| {
-                                    e.graph.clone().map(|g| {
-                                        let flts: Vec<SynthGraph> =
-                                            e.filters.iter().map(|(_, fg)| fg.clone()).collect();
-                                        (g, flts)
-                                    })
-                                })
+                            if let Some(graph) =
+                                self.jit.ndefs.get(&ndef_name).and_then(|e| e.graph.clone())
                             {
                                 let synth_name = format!("{NDEF_SYNTH}{ndef_name}");
                                 self.program_cache
@@ -205,11 +199,6 @@ impl ProgramCompiler {
                                     ),
                                 );
                                 let lane = self.materialize_spec_to_pattern(&spec);
-                                for p in &mut self.programs {
-                                    if p.synth_def.as_ref().is_some_and(|d| d.name == synth_name) {
-                                        p.post_filters = ndef_filters.clone();
-                                    }
-                                }
                                 self.push_lane(lane, span)?;
                                 self.jit.ensure_ndef(&ndef_name, span)?.playing = false;
                                 self.push_span(span);

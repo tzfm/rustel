@@ -635,12 +635,7 @@ impl ProgramCompiler {
         };
         let key = (resolved_name.to_owned(), mono, external_amp);
         if let Some(&preset_id) = self.program_cache.get(&key) {
-            let params = self.programs[preset_id]
-                .synth_def
-                .as_ref()
-                .map(|d| d.graph.param_names().into_iter().map(|(k, _)| k).collect())
-                .unwrap_or_default();
-            return Some((preset_id, params));
+            return Some((preset_id, self.programs[preset_id].param_names.clone()));
         }
         if self.programs.len() >= MAX_PROGRAMS {
             return None;
@@ -650,17 +645,24 @@ impl ProgramCompiler {
             .get(resolved_name)
             .cloned()
             .unwrap_or_else(|| self.default_synth_def());
-        let param_names: Vec<String> = def
-            .graph
-            .param_names()
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect();
+        let proxy = resolved_name
+            .strip_prefix(NDEF_SYNTH)
+            .and_then(|name| self.jit.ndefs.get(name));
+        let filters = proxy.iter().flat_map(|entry| &entry.filters);
+        let mut param_names: Vec<String> = Vec::new();
+        for graph in std::iter::once(&def.graph).chain(filters.map(|(_, graph)| graph)) {
+            for (name, _) in graph.param_names() {
+                if !param_names.contains(&name) {
+                    param_names.push(name);
+                }
+            }
+        }
         let preset_id = self.programs.len();
         self.program_names.push(resolved_name.to_owned());
         self.programs.push(ScProgramSpec {
             synth_def: Some(def),
             post_filters: Vec::new(),
+            param_names: param_names.clone(),
             persistent_nodes: Vec::new(),
             buffers: Arc::from([]),
             mono,
@@ -709,7 +711,7 @@ impl ProgramCompiler {
 
         // Apply Ndef `<>>` routing before collecting persistent nodes.
         self.apply_ndef_routing();
-        self.apply_ndef_params();
+        self.finish_ndef_programs();
 
         // Materialize local buffers (Alloc/Collection/SineTable/fallback Read) once and share via Arc.
         let shared_buffers: Arc<[crate::dsp::ScBuffer]> = Arc::from(
@@ -931,6 +933,7 @@ impl ProgramCompiler {
             self.programs.push(ScProgramSpec {
                 synth_def: None,
                 post_filters: Vec::new(),
+                param_names: Vec::new(),
                 persistent_nodes: remaining_persistent,
                 buffers: shared_buffers,
                 mono: false,

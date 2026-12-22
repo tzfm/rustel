@@ -77,6 +77,9 @@ pub struct ScProgramSpec {
     pub synth_def: Option<SynthDef>,
     /// Post-filter graphs applied after voice summing (`Ndef(\x)[1] = \filter -> ...` + `\set`).
     pub post_filters: Vec<SynthGraph>,
+    /// Names of the controls that an event sets, in the order of their ids: those of the
+    /// `SynthDef`, then those that only a filter has.
+    pub param_names: Vec<String>,
     /// Persistent nodes sorted in Server Node Tree / Group execution order.
     pub persistent_nodes: Vec<PersistentNodeSpec>,
     /// Shared preloaded sample and wavetable buffers (`Buffer.read` / `Buffer.alloc` / `LocalBuf`).
@@ -92,6 +95,7 @@ impl Default for ScProgramSpec {
         Self {
             synth_def: None,
             post_filters: Vec::new(),
+            param_names: Vec::new(),
             persistent_nodes: Vec::new(),
             buffers: Arc::from([]),
             mono: false,
@@ -105,6 +109,8 @@ impl Default for ScProgramSpec {
 pub struct ScVoiceEngine {
     voices: Vec<VoiceSlot>,
     post_filters: Vec<DspGraph>,
+    /// For each control of a filter the id in an event, the filter and the slot there.
+    post_filter_params: Vec<(usize, usize, usize)>,
     persistent: Vec<PersistentNode>,
     buses: BusMatrix,
     buffers: Vec<ScBuffer>,
@@ -164,6 +170,7 @@ impl Clone for ScVoiceEngine {
         Self {
             voices,
             post_filters: self.post_filters.clone(),
+            post_filter_params: self.post_filter_params.clone(),
             persistent: self.persistent.clone(),
             buses: self.buses.clone(),
             buffers: clone_buffer_table(&self.buffers, &self.writable_mask),
@@ -369,6 +376,15 @@ impl ScVoiceEngine {
             })
             .collect();
 
+        let mut post_filter_params = Vec::new();
+        for (id, name) in spec.param_names.iter().enumerate() {
+            for (filter, graph) in post_filters.iter().enumerate() {
+                if let Some(slot) = graph.param_index(name) {
+                    post_filter_params.push((id, filter, slot));
+                }
+            }
+        }
+
         let max_nodes = voices.first().map_or(0, |v| v.dsp.graph.nodes.len()).max(
             persistent
                 .iter()
@@ -473,6 +489,7 @@ impl ScVoiceEngine {
         Self {
             voices,
             post_filters,
+            post_filter_params,
             persistent,
             buses: BusMatrix::default(),
             buffers,
@@ -507,6 +524,15 @@ impl ScVoiceEngine {
             && voice.is_active()
         {
             voice.dsp.set_param_by_index(param_index, value);
+            self.set_post_filter_param(param_index, value);
+        }
+    }
+
+    fn set_post_filter_param(&mut self, param_index: usize, value: f64) {
+        for &(id, filter, slot) in &self.post_filter_params {
+            if id == param_index {
+                self.post_filters[filter].set_param_by_index(slot, value);
+            }
         }
     }
 
@@ -573,13 +599,25 @@ impl ScVoiceEngine {
                 .dsp
                 .set_param_by_index(p_id as usize, f64::from(p_val));
         }
-        self.pending_param_count = 0;
         voice.freq_hz = freq_hz;
         voice.gain = gain;
         voice.stage = VoiceStage::Gated {
             frames_left: gate_frames.max(1),
         };
         voice.age = age;
+
+        // The filters of a proxy are in its group, so an event reaches them as well.
+        for i in 0..self.pending_param_count {
+            let (id, value) = self.pending_params[i];
+            self.set_post_filter_param(id, value);
+        }
+        for &(id, value) in note_params {
+            self.set_post_filter_param(id as usize, f64::from(value));
+        }
+        for filter in &mut self.post_filters {
+            filter.freq_override = Some(freq_hz);
+        }
+        self.pending_param_count = 0;
     }
 
     /// Release all currently sounding voices.
@@ -635,6 +673,8 @@ impl ScVoiceEngine {
         }
         for f in &mut self.post_filters {
             f.reset();
+            f.restore_default_params();
+            f.freq_override = f.graph.default_freq;
         }
         for p in &mut self.persistent {
             p.dsp.reset();

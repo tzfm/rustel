@@ -1681,3 +1681,53 @@ fn a_proxy_sets_the_controls_of_its_filter_slots() {
     assert!(play(dark, &format!("{set} {pattern}")) == play(bright, pattern));
     assert!(play(dark, &format!("{pattern} {set}")) == play(bright, pattern));
 }
+
+#[test]
+fn a_set_slot_plays_the_controls_of_the_filter_slots() {
+    // Each event of the first program for 1024 frames.
+    let play = |slots: &str| {
+        let compiled =
+            compile(&format!("Ndef(\\a, {{ Saw.ar(220) * 0.2 }}).play; {slots}")).unwrap();
+        let mut engine = ScVoiceEngine::new(&compiled.programs[0], 48_000.0);
+        let mut haps = compiled
+            .pattern
+            .query_arc(Fraction::new(0, 1), Fraction::new(1, 1));
+        haps.sort_by_key(|hap| hap.part().begin);
+        let mut out = Vec::new();
+        for hap in haps {
+            let num = |key: &str| hap.value.get(key).and_then(Value::as_f64);
+            let params: Vec<(u32, f32)> = (0..4)
+                .filter_map(|id| Some((id, num(&format!("_sc_p_{id}"))? as f32)))
+                .collect();
+            let retrigger = num("_sc_retrig") != Some(0.0);
+            engine.trigger_note_with_params(num("note").unwrap(), 1.0, 1024, retrigger, &params);
+            let (mut l, mut r) = ([0.0f32; 1024], [0.0f32; 1024]);
+            engine.process_block(&mut l, &mut r);
+            out.extend(l);
+        }
+        out
+    };
+    let filter = |cutoff: &str| {
+        format!("Ndef(\\a)[1] = \\filter -> {{ |in, {cutoff}| LPF.ar(in, cutoff) }};")
+    };
+    let set = |keys: &str| format!("Ndef(\\a)[2] = \\set -> Pbind({keys} \\dur, 2);");
+    let bright = play(&format!("{} {}", filter("cutoff = 4000"), set("")));
+    assert!(bright.iter().any(|s| s.abs() > 0.01));
+    let stepped = play(&format!(
+        "{} {}",
+        filter("cutoff = 300"),
+        set("\\cutoff, Pseq([4000, 300]),")
+    ));
+    assert!(
+        stepped[..1024] == bright[..1024],
+        "the pattern sets the filter"
+    );
+    assert!(
+        stepped[1024..] != bright[1024..],
+        "each event sets it again"
+    );
+    assert!(
+        play(&format!("{} {}", set(""), filter("cutoff = 4000"))) == bright,
+        "a later filter slot plays too"
+    );
+}
