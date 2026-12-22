@@ -566,7 +566,7 @@ impl ProgramCompiler {
             "Pslide" => {
                 let items = parse_list(self, 0)?;
                 let repeats = parse_repeats(self, 1, 1);
-                let len = self.eval_arg_num(args, 2).unwrap_or(3.0).clamp(1.0, 256.0) as usize;
+                let len = self.eval_arg_num(args, 2).unwrap_or(3.0).clamp(0.0, 256.0) as usize;
                 let step = self
                     .eval_arg_num(args, 3)
                     .filter(|n| n.is_finite())
@@ -643,7 +643,7 @@ impl ProgramCompiler {
                 })
             }
             "Pconst" => {
-                let sum = self.eval_arg_num(args, 0).unwrap_or(4.0).max(0.01);
+                let sum = self.eval_arg_num(args, 0).unwrap_or(4.0);
                 let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 1.0)?;
                 let tolerance = self.eval_arg_num(args, 2).unwrap_or(0.001).max(0.0);
                 Ok(ValueStream::ConstSum {

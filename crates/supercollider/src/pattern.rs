@@ -1467,11 +1467,13 @@ impl StreamCursor {
                     .next_budgeted(event, beat_time, rng, budget)?;
                 let x = next_v.as_f64().unwrap_or(0.0).max(0.0);
                 let rem = *sum - self.const_accum;
+                if rem <= 0.0 {
+                    return None;
+                }
                 if x + *tolerance >= rem {
                     self.const_done = true;
-                    let final_val = rem.max(1e-4);
                     self.const_accum = *sum;
-                    Some(PatVal::Num(final_val))
+                    Some(PatVal::Num(rem))
                 } else {
                     self.const_accum += x;
                     Some(PatVal::Num(x))
@@ -2490,11 +2492,10 @@ pub fn materialize_event_pattern_ex(
     } else {
         16.0
     };
-    let max_beats = spec
-        .max_dur
-        .filter(|d| d.is_finite())
-        .unwrap_or(fallback_beats)
-        .clamp(0.25, 1024.0);
+    let max_beats = match spec.max_dur.filter(|d| d.is_finite()) {
+        Some(limit) => limit.clamp(0.0, 1024.0),
+        None => fallback_beats.clamp(0.25, 1024.0),
+    };
     let mut events = Vec::new();
     let mut beat = 0.0;
     let mut prev_legato: Option<f64> = None;

@@ -102,7 +102,7 @@ impl ProgramCompiler {
                         Ok(acc)
                     }
                     "Pfindur" => {
-                        let dur = self.eval_arg_num(args, 0).unwrap_or(4.0).max(0.125);
+                        let dur = self.eval_arg_num(args, 0).unwrap_or(4.0);
                         let mut spec = if let Some(inner) = args.get(1) {
                             self.compile_event_pattern(&inner.value, depth + 1)?
                         } else {
@@ -399,7 +399,7 @@ impl ProgramCompiler {
                         spec.max_events = Some(count);
                     }
                     "finDur" => {
-                        let dur = self.eval_arg_num(args, 0).unwrap_or(4.0).max(0.125);
+                        let dur = self.eval_arg_num(args, 0).unwrap_or(4.0);
                         spec.max_dur = Some(dur);
                     }
                     "trace" => {}

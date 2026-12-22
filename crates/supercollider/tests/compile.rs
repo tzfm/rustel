@@ -293,6 +293,18 @@ fn sclang_midi_channels_count_from_zero() {
 }
 
 #[test]
+fn a_pattern_without_a_length_plays_nothing() {
+    for src in [
+        r"Pfindur(0, Pbind(\midinote, 60, \dur, 0.25)).play;",
+        r"Pfindur(-1, Pbind(\midinote, 60, \dur, 0.25)).play;",
+        r"Pbind(\midinote, 60, \dur, Pconst(0, 0.25)).play;",
+        r"Pbind(\midinote, Pslide([60, 62, 64], 4, 0, 1, 0), \dur, 0.25).play;",
+    ] {
+        assert!(notes(src, 2).is_empty(), "{src}");
+    }
+}
+
+#[test]
 fn out_kr_is_silent_on_speakers_and_control_bus_preserves_hz() {
     let src = r#"
         ~cb = Bus.control(s, 1);
