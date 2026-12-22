@@ -298,6 +298,12 @@ impl LiveScalarBackend {
         self.scalar.install_fx_reverb(reverb)
     }
 
+    /// Takes the stage reverbs that no voice holds: see
+    /// [`ScalarBackend::take_idle_fx_reverbs`].
+    pub fn take_idle_fx_reverbs(&mut self) -> Vec<Box<crate::reverb::OrbitReverb>> {
+        self.scalar.take_idle_fx_reverbs()
+    }
+
     pub const fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
