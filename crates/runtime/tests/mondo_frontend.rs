@@ -208,7 +208,7 @@ fn a_free_function_acts_on_the_pattern_piped_to_it() {
 }
 
 /// A call that takes a value gets the value, whether it is called on its own
-/// or piped.
+/// or piped, and with its defaults when it has any.
 #[test]
 fn a_call_reads_its_arguments_as_its_method_does() {
     for (strudel, mondo) in [
@@ -228,6 +228,14 @@ fn a_call_reads_its_arguments_as_its_method_does() {
         (
             r#"note("c4").topic("lead").mqtt('', '', '', 'mqtt://127.0.0.1:1883', 0.1, false)"#,
             "note c4 # topic lead # mqtt '' '' '' 'mqtt://127.0.0.1:1883' 0.1 false",
+        ),
+        (r#"note("c4").osc()"#, "note c4 # osc"),
+        (r#"note("c4").csound()"#, "note c4 # csound"),
+        (r#"note("c4").scsynth()"#, "note c4 # scsynth"),
+        (r#"note("c4").superdirt()"#, "note c4 # superdirt"),
+        (
+            r#"note("c4").superdirt(57125)"#,
+            "note c4 # superdirt 57125",
         ),
         (
             r#"note("c4").worklet('sine(sFreq).mul(sGate).out()')"#,

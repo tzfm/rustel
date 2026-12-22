@@ -132,6 +132,10 @@ pub(crate) const SPECIAL_REGISTERED_METHODS: &[&str] = &[
     "stutwith",
 ];
 
+/// Outputs with a default for each argument: `.osc()` is `.osc(57120)`. An
+/// argument left out is an answer here, not a sequence of nothing.
+const DEFAULTED_OUTPUTS: &[&str] = &["midi", "serial", "osc", "superdirt", "csound", "scsynth"];
+
 /// Whether a registered method with `expected` inputs takes its `given`
 /// arguments as one sequence: `.fast(2, 4)` is `.fast(sequence(2, 4))`.
 pub(crate) fn sequences_registered_arguments(expected: usize, given: usize) -> bool {
@@ -348,11 +352,12 @@ impl<'js> InstallHelpers<'js> {
         };
         Ok(Self {
             curry: compile(
-                r#"(function (raw, arity, name) {
+                r#"(function (raw, arity, name, holdsControls) {
                  const make = (collected) => {
                    const f = (...more) => {
                      const args = collected.concat(more);
-                     return args.length >= arity ? raw(...args) : make(args);
+                     const complete = args.length >= arity || holdsControls?.(args[args.length - 1]);
+                     return complete ? raw(...args) : make(args);
                    };
                    f.__rustel_combinator = { name, args: collected };
                    return f;
@@ -419,6 +424,7 @@ pub(super) fn install_combinator<'js>(
     let arity = registration.arity;
     let indexed_transformer = matches!(name, "echoWith" | "echowith" | "stutWith" | "stutwith");
     let method_name: std::sync::Arc<str> = std::sync::Arc::from(name);
+    let defaulted = DEFAULTED_OUTPUTS.contains(&name);
     let compilable = !SPECIAL_REGISTERED_METHODS.contains(&name)
         && matches!(
             registration.func,
@@ -443,12 +449,7 @@ pub(super) fn install_combinator<'js>(
             let expected = registration.arity.saturating_sub(1);
             let midi = method_name.as_ref() == "midi";
             let serial = method_name.as_ref() == "serial";
-            // A bare `.osc()` means the default port, as its entry promises
-            // ("with no argument the port is 57120"): nothing said is an
-            // answer here, not a sequence of nothing.
-            let bare_osc = method_name.as_ref() == "osc" && args.0.is_empty();
             let superdirt = method_name.as_ref() == "superdirt";
-            let bare_csound = method_name.as_ref() == "csound" && args.0.is_empty();
             if superdirt && args.0.len() > 2 {
                 return Err(throw_type_error(
                     &ctx,
@@ -518,11 +519,9 @@ pub(super) fn install_combinator<'js>(
                 publish_owner_cells(&sidecars)?;
                 return derive_wrapper(ctx, pattern, &sidecars);
             }
-            let (arg_pats, arg_sidecars) = if midi || serial || bare_osc || superdirt || bare_csound
-            {
-                // Bare routes stay argument-free so the native body
-                // selects its default. Sequencing zero arguments creates silence,
-                // then silently filter it out.
+            let bare = defaulted && args.0.is_empty();
+            let (arg_pats, arg_sidecars) = if midi || serial || superdirt || bare {
+                // The native body selects the default of an argument left out.
                 reify_registered_args(&ctx, &args.0, method_indexed_transformer)?
             } else if sequences_registered_arguments(expected, args.0.len()) {
                 // Several arguments to a one-input method are a sequence:
@@ -605,6 +604,17 @@ pub(super) fn install_combinator<'js>(
     // pattern, not a call with the factor mistaken for one. The curry wrapper
     // is built in JavaScript because it must produce a real callable that also
     // carries properties; the body it calls is still the native one.
+    //
+    // An output with a default for each argument has all it needs as soon as
+    // it gets its pattern: `superdirt(57120, pat)`, or `# superdirt 57120`.
+    let holds_controls = defaulted
+        .then(|| {
+            Function::new(ctx.clone(), |value: rquickjs::Value<'js>| {
+                crate::install::holds_controls(&value)
+            })
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let raw_name = format!("__rustel_raw_{name}");
     globals
         .set(raw_name.as_str(), free)
@@ -612,7 +622,7 @@ pub(super) fn install_combinator<'js>(
     let raw: rquickjs::Value = globals.get(raw_name.as_str()).map_err(|e| e.to_string())?;
     let curried: rquickjs::Value = helpers
         .curry
-        .call((raw, arity, name))
+        .call((raw, arity, name, holds_controls))
         .map_err(|e: rquickjs::Error| e.to_string())?;
     globals
         .set(name, curried.clone())

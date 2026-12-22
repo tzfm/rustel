@@ -47,6 +47,7 @@ pub(crate) use hydra::run_hooks as run_hydra_hooks;
 #[cfg(feature = "hydra")]
 pub(crate) use hydra::{HydraChains, restore_surface as restore_hydra_surface};
 
+pub(crate) use notation::holds_controls;
 pub(crate) use repl::{lane_tagged, visual_slot};
 
 /// Extract a notation source string and optional byte offset from either a
