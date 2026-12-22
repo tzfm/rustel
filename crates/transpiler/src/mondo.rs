@@ -926,7 +926,9 @@ pub fn parse_mondo(
     }
     let owned;
     let effective = if wrap_square {
-        owned = format!("[{source}]");
+        // On its own line, so that a comment at the end of the snippet does
+        // not take the bracket with it.
+        owned = format!("[{source}\n]");
         owned.as_str()
     } else {
         source
@@ -934,8 +936,8 @@ pub fn parse_mondo(
     let root = tokenize(effective)
         .and_then(|tokens| Parser::new(tokens, effective.len()).parse_program())
         .map_err(|error| MondoError {
-            // Back from the wrapped text to the caller's. The added brackets
-            // are not in the caller's text, so an error on one has no place.
+            // Back from the wrapped text to the caller's. The added text is
+            // not in the caller's, so an error on it has no place.
             offset: error.offset.and_then(|offset| match wrap_square {
                 false => Some(offset),
                 true => (1..=source.len()).contains(&offset).then(|| offset - 1),

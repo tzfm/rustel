@@ -4148,10 +4148,11 @@ fn extract_pattern_placeholders(expression: &str) -> (String, Vec<String>) {
 
 fn normalize_kabel_expression(expression: &str) -> String {
     let trimmed = expression.trim();
-    let should_call =
-        (trimmed.starts_with("() =>") || trimmed.starts_with("()=>")) && trimmed.contains('{');
+    // A comment beside a function must not hide it, or take its call along.
+    let code = &trimmed[skip_trivia(trimmed.as_bytes(), 0)..];
+    let should_call = (code.starts_with("() =>") || code.starts_with("()=>")) && code.contains('{');
     let candidate = if should_call {
-        format!("({trimmed})()")
+        format!("({code}\n)()")
     } else {
         trimmed.to_string()
     };
@@ -7198,6 +7199,21 @@ mod tests {
             transpile("foo.K(osc(2), .5)", &simple).output,
             "foo.worklet('osc(2)', 0.5);"
         );
+    }
+
+    #[test]
+    fn a_comment_beside_a_snippet_keeps_the_brackets_around_it() {
+        assert_eq!(
+            mondo::mondo_locations("bd sd // groove", 0, true),
+            [(0, 2), (3, 5)]
+        );
+        let output = |source| transpile(source, &TranspileOptions::default()).output;
+        for commented in [
+            "K(() => { sine(2).out() } // groove\n)",
+            "K(// groove\n() => { sine(2).out() })",
+        ] {
+            assert_eq!(output(commented), output("K(() => { sine(2).out() })"));
+        }
     }
 
     #[test]
