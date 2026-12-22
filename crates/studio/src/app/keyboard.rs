@@ -1020,11 +1020,16 @@ impl App {
         // Copy key in the log must copy the log, never the hidden score.
         if let Some(action) = self.keybinds.override_action_for(key)
             && !Self::contextual_editor_binding(action)
-            // An action with nothing to do here leaves the key alone, but
-            // the panel that the key once closed stays open.
-            && (self.dispatch_bind_action(action, alt)? || self.was_panel_toggle(key))
         {
-            return Ok(true);
+            if self.dispatch_bind_action(action, alt)? {
+                return Ok(true);
+            }
+            // An action with nothing to do here leaves the key to the score.
+            // A panel would read the chord as its own old command instead.
+            if !alt && let Focus::Panel(kind) = self.focus {
+                self.keep_from_score(kind);
+                return Ok(true);
+            }
         }
         let context_primary = contextual
             .modifiers
@@ -1121,12 +1126,18 @@ impl App {
         {
             return false;
         }
+        self.keep_from_score(kind);
+        true
+    }
+
+    /// Say why a key did nothing: the panel holds the keyboard and has no
+    /// use for it.
+    fn keep_from_score(&mut self, kind: PanelKind) {
         self.status = format!(
             "the {} has the keyboard - Esc gives it back to the score",
             kind.label()
         );
         self.dirty_frame = true;
-        true
     }
 
     /// Update and stop, and ^⇧S's rewinding update, in every spelling:
@@ -1288,11 +1299,7 @@ impl App {
                 && !matches!(key.code, KeyCode::F(_))
                 && (indents || !passes)
             {
-                self.status = format!(
-                    "the {} has the keyboard - Esc gives it back to the score",
-                    kind.label()
-                );
-                self.dirty_frame = true;
+                self.keep_from_score(kind);
                 return Ok(true);
             }
         }

@@ -1466,6 +1466,8 @@ Every feature works with Vim editor keys on. Follow these rules:
   follows a rebinding and returns an empty string for an unbound action.
 - Use `App::shortcut_or_menu(action, menu)` when an action can be unbound.
   It names the menu path instead.
+- A learnt chord belongs to its action everywhere. A focused panel never
+  reads it as a key of its own, also when the action has nothing to do there.
 - Spell modifiers as `^` for Ctrl and `⇧` for Shift. `keybinds::shortcut_label`
   converts `Ctrl+`, `Shift+` and `Alt+`.
 - Spell arrows as `↑ ↓ ← →`, and pairs as `↑/↓` or `↑↓`.

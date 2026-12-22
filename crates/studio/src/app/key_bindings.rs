@@ -513,11 +513,6 @@ impl App {
     /// A panel's close alias is the same configurable action as opening it.
     /// Contextual commands such as deleting a set row keep their own keys.
     pub(super) fn retired_panel_toggle(&self, key: &KeyEvent) -> bool {
-        self.keybinds.action_for(key).is_none() && self.was_panel_toggle(key)
-    }
-
-    /// Whether `key` closed the focused panel before it was bound anew.
-    pub(super) fn was_panel_toggle(&self, key: &KeyEvent) -> bool {
         let action = match self.focus {
             Focus::Panel(PanelKind::Log) => BindAction::Log,
             Focus::Panel(PanelKind::Devices) => BindAction::Devices,
@@ -525,7 +520,7 @@ impl App {
             Focus::Panel(PanelKind::Theme) => BindAction::ThemePicker,
             _ => return false,
         };
-        self.keybinds.action_for(key) != Some(action)
+        self.keybinds.action_for(key).is_none()
             && self.keybinds.overrules(key)
             && std::iter::once(action.default_binding())
                 .chain(action.fallback_bindings())
@@ -664,6 +659,49 @@ mod tests {
                 "$: s(\"bd\")\n",
                 "the moved-off key is freed, not still undo"
             );
+        }
+
+        /// A learnt chord is never a panel's own key, also when its action has
+        /// nothing to do there: the panel that the chord once closed or
+        /// worked stays as it is.
+        #[test]
+        fn a_learnt_chord_does_not_work_a_focused_panel() {
+            let directory = tempfile::tempdir().unwrap();
+            let panels: [(PanelKind, fn(&mut App), &[&str]); 4] = [
+                (PanelKind::Devices, App::toggle_device_panel, &["ctrl+p"]),
+                (
+                    PanelKind::Export,
+                    App::toggle_export_sheet,
+                    &["ctrl+shift+x"],
+                ),
+                (PanelKind::Log, App::toggle_log_panel, &["ctrl+shift+d"]),
+                (
+                    PanelKind::Theme,
+                    App::toggle_theme_picker,
+                    &["ctrl+t", "ctrl+n", "ctrl+e"],
+                ),
+            ];
+            for (kind, open, chords) in panels {
+                for chord in chords {
+                    let mut app = cascade_app(directory.path());
+                    open(&mut app);
+                    let learnt = KeyCombo::parse(chord).expect("a chord");
+                    app.learn_keybind(BindAction::ArmSlider, Some(learnt));
+                    let key = learnt.event();
+                    press(&mut app, key.code, key.modifiers);
+                    assert_eq!(app.focus, Focus::Panel(kind), "{chord}");
+                }
+            }
+
+            let mut app = cascade_app(directory.path());
+            app.learn_keybind(BindAction::ArmSlider, KeyCombo::parse("ctrl+a"));
+            app.dispatch_menu_action(crate::menu::MenuAction::RenameSet)
+                .expect("the prompt");
+            typed(&mut app, "xy");
+            press(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+            typed(&mut app, "z");
+            let (_, field) = app.set_prompt.as_ref().expect("the prompt stays open");
+            assert_eq!(field.path, "xyz", "Ctrl+A no longer selects all");
         }
 
         /// Put the caret in an empty argument that takes one of a list of values.
