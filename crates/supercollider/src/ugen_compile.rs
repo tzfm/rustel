@@ -85,6 +85,8 @@ pub(crate) enum ImportedVal {
     Str(String),
     Bus(BusHandle),
     Buffer(usize),
+    /// An `Env`, which the graph that plays it builds.
+    Env(Expr),
     Array(Vec<ImportedVal>),
     Closure {
         params: Arc<[Param]>,
@@ -603,12 +605,15 @@ impl<'r> GraphBuilder<'r> {
             self.charge_budget(w, span)?;
             return Ok(Some(cloned));
         }
-        if let Some(outer) = self.outer_vars.get(name)
-            && let Some(gv) = self.import_val(outer, 0)?
-        {
-            self.charge_budget(graph_val_weight(&gv), span)?;
-            self.locals.insert(name.to_owned(), gv.clone());
-            return Ok(Some(gv));
+        if let Some(outer) = self.outer_vars.get(name) {
+            // An `Env` can name the variable that holds it.
+            self.locals.insert(name.to_owned(), GraphVal::Nil);
+            if let Some(gv) = self.import_val(outer, 0)? {
+                self.charge_budget(graph_val_weight(&gv), span)?;
+                self.locals.insert(name.to_owned(), gv.clone());
+                return Ok(Some(gv));
+            }
+            self.locals.remove(name);
         }
         Ok(None)
     }
@@ -635,6 +640,7 @@ impl<'r> GraphBuilder<'r> {
             ImportedVal::Buffer(bufnum) => Some(GraphVal::Sig(Signal::Mono(
                 self.push_const(*bufnum as f64, span)?,
             ))),
+            ImportedVal::Env(expr) => Some(self.eval_val(expr)?),
             ImportedVal::Array(items) => {
                 let mut out = Vec::with_capacity(items.len().min(MAX_EVAL_VALUES));
                 for item in items.iter().take(MAX_EVAL_VALUES) {
@@ -759,7 +765,7 @@ pub(crate) fn ident_name(expr: &Expr) -> Option<&str> {
     }
 }
 
-fn is_env_expr(expr: &Expr) -> bool {
+pub(crate) fn is_env_expr(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Call { callee, .. } => ident_name(callee) == Some("Env"),
         ExprKind::MethodCall { receiver, .. } => ident_name(receiver) == Some("Env"),

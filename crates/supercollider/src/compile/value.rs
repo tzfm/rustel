@@ -185,6 +185,7 @@ impl TopVal {
             Self::Str(s) => Some(ImportedVal::Str(s.clone())),
             Self::Bus(b) => Some(ImportedVal::Bus(*b)),
             Self::Buffer(id) => Some(ImportedVal::Buffer(*id)),
+            Self::Expr(expr) if is_env_expr(expr) => Some(ImportedVal::Env(expr.clone())),
             Self::Array(items) => {
                 let out = items
                     .iter()

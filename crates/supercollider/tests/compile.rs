@@ -1731,3 +1731,16 @@ fn a_set_slot_plays_the_controls_of_the_filter_slots() {
         "a later filter slot plays too"
     );
 }
+
+#[test]
+fn an_env_in_a_variable_shapes_a_synth_as_a_literal_one_does() {
+    let literal = render(
+        "{ SinOsc.ar(440) * EnvGen.kr(Env.perc(0.05, 0.02)) * 0.2 }.play;",
+        4800,
+    );
+    let global = render(
+        "e = Env.perc(0.05, 0.02); { SinOsc.ar(440) * EnvGen.kr(e) * 0.2 }.play;",
+        4800,
+    );
+    assert!(global == literal);
+}

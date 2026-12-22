@@ -30,7 +30,7 @@ use crate::server::{
 use crate::ugen::{BusOutMode, Rate, SynthDef, SynthGraph, UgenOp};
 use crate::ugen_compile::{
     DetRng, ImportedVal, compile_filter_block, compile_synthdef_block, compile_ugen_block,
-    ident_name,
+    ident_name, is_env_expr,
 };
 
 /// Cap on recursive playable-expression resolution (`a = a; a.play`, `Pdef` chains).
