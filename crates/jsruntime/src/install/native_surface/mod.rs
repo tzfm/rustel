@@ -31,12 +31,15 @@ fn piped<'a, 'js>(args: &'a [rquickjs::Value<'js>]) -> Piped<'a, 'js> {
 }
 
 /// As `piped`, for a call whose own arguments can be patterns: the pattern a
-/// pipe adds holds controls, and an argument of the call does not.
+/// pipe adds holds controls, and an argument of the call does not. So it can
+/// be the only one, as in `s bd # soft`.
 pub(super) fn piped_controls<'a, 'js>(
     args: &'a [rquickjs::Value<'js>],
 ) -> rquickjs::Result<Piped<'a, 'js>> {
-    match args.last() {
-        Some(last) if super::notation::holds_controls(last)? => Ok(piped(args)),
+    match args.split_last() {
+        Some((last, before)) if super::notation::holds_controls(last)? => {
+            Ok((unwrap_pattern(last), before))
+        }
         _ => Ok((None, args)),
     }
 }

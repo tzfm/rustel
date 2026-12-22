@@ -243,6 +243,8 @@ fn a_call_reads_its_arguments_as_its_method_does() {
             r#"note("c4").worklet('sine(sFreq).mul(sGate).out()')"#,
             "note c4 # worklet 'sine(sFreq).mul(sGate).out()'",
         ),
+        (r#"s("bd").noisehat()"#, "s bd # noisehat"),
+        (r#"s("bd").zap(0.5)"#, "s bd # zap 0.5"),
         ("randrun(4).note()", "randrun 4 # note"),
         ("pure(60).note()", "pure 60 # note"),
         (
