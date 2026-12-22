@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::ugen::BUS_CHANNELS;
 
 /// Name prefix of the synth that a `\set` slot of a proxy plays. With the `::` it cannot be the
 /// name of a `SynthDef(\ident, ...)`.
@@ -121,11 +122,9 @@ impl ProgramCompiler {
                 && let Some(graph) = &mut entry.graph
                 && !graph.writes_explicit_bus
                 && !graph.outputs.is_empty()
+                && graph.push_outputs(bus, BUS_CHANNELS, false, BusOutMode::Replace)
             {
-                let channels = graph.outputs.len().min(2);
-                if graph.push_outputs(bus, channels, false, BusOutMode::Replace) {
-                    graph.writes_explicit_bus = true;
-                }
+                graph.writes_explicit_bus = true;
             }
         }
         let mut routed_dests: Vec<(String, usize)> = self
@@ -241,13 +240,12 @@ impl ProgramCompiler {
                     entry.playing = true;
                 }
                 if graph.push_outputs(bus.index, bus.channels, is_ctrl, BusOutMode::Replace) {
-                    let channels = graph.outputs.len().min(2);
                     // Source was also `.play`ed to speakers. Emit explicit bus 0 output too
                     // so `OutBus` to private bus does not mute speaker output.
                     if !was_playing
                         || !graph.writes_explicit_bus
                             && !is_ctrl
-                            && graph.push_outputs(0, channels, false, BusOutMode::Add)
+                            && graph.push_outputs(0, BUS_CHANNELS, false, BusOutMode::Add)
                     {
                         graph.writes_explicit_bus = true;
                     }

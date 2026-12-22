@@ -1550,9 +1550,13 @@ fn play_starts_a_synth_def_or_a_function_with_its_arguments() {
             "{ |freq = 440| SinOsc.ar(freq) * 0.1 }.play(args: [\\freq, 330]);".to_owned(),
             quiet,
         ),
+        (
+            "{ SinOsc.ar(330) * 0.1 }.play(outbus: 0);".to_owned(),
+            quiet,
+        ),
     ] {
         assert!(
-            render(&played, 512).0 == synth(started).0,
+            render(&played, 512) == synth(started),
             "{played} is not {started}"
         );
     }
@@ -1841,4 +1845,20 @@ fn a_demand_switch_keeps_the_place_in_each_of_its_streams() {
         duty("Dswitch1([Dseq([1], 1), Dseq([2, 3], inf)], Dseq([0, 1], inf))")
             == duty("Dseq([1, Dseq([2, 2, 3, 3], inf)], 1)")
     );
+}
+
+#[test]
+fn a_proxy_plays_on_both_speakers_when_another_node_reads_it() {
+    let sine = "Ndef(\\a, { SinOsc.ar(220) * 0.1 }); Ndef(\\a).play;";
+    let alone = render(sine, 512);
+    assert!(alone.0 == alone.1 && alone.0.iter().any(|s| s.abs() > 0.05));
+    for reader in [
+        "Ndef(\\b, { Ndef.ar(\\a) * 0 }); Ndef(\\b).play;",
+        "SynthDef(\\r, { Out.ar(0, Ndef(\\a).ar * 0) }).add; Synth(\\r);",
+    ] {
+        assert!(
+            render(&format!("{sine} {reader}"), 512) == alone,
+            "{reader}"
+        );
+    }
 }

@@ -20,6 +20,8 @@ pub(crate) const MAX_ENV_SEGMENTS: usize = 128;
 pub(crate) const MAX_SELECT_INPUTS: usize = 64;
 /// Maximum resonator modes inside a single `Klank` node.
 pub(crate) const MAX_KLANK_MODES: usize = 16;
+/// Channels of an audio bus. A mono signal goes to both, so it plays on both speakers.
+pub(crate) const BUS_CHANNELS: usize = 2;
 
 /// Execution rate of a UGen node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1246,11 +1248,11 @@ impl SynthGraph {
         } else {
             Rate::Audio
         };
-        for channel in 0..channels {
+        for (channel, &input) in outputs.iter().cycle().take(channels).enumerate() {
             let op = UgenOp::OutBus {
                 bus,
                 channel,
-                input: outputs[channel % outputs.len()],
+                input,
                 mode,
                 xfade: None,
                 is_control,

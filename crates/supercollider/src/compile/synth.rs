@@ -1,5 +1,5 @@
 use super::*;
-use crate::ugen::control_channel;
+use crate::ugen::{BUS_CHANNELS, control_channel};
 use crate::ugen_compile::{find_arg, implicit_param_default};
 
 /// Adds `value` for the control `name`. The values of an array go to the channels of the control.
@@ -143,9 +143,9 @@ impl ProgramCompiler {
                 && bus.is_finite()
                 && bus >= 0.0
             {
-                let channels = graph.outputs.len().min(2);
+                let bus = bus.round() as usize;
                 graph.writes_explicit_bus =
-                    graph.push_outputs(bus.round() as usize, channels, false, BusOutMode::Add);
+                    graph.push_outputs(bus, BUS_CHANNELS, false, BusOutMode::Add);
             }
             let params = self.param_array_arg(args, 4)?;
             let (target, action) = match self.node_place("new", args, 0, 3) {
