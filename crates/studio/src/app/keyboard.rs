@@ -1828,9 +1828,6 @@ impl App {
                     self.sync_settings_webcam_preview();
                     self.disarm_slider();
                     self.drop_pane_selection();
-                } else if matches!(command, Command::Move { .. } | Command::SelectAll) {
-                    // The caret left the slider, so the arrows are its again.
-                    self.disarm_slider();
                 }
                 if self.delete_slider_call(&command)? {
                     return Ok(());

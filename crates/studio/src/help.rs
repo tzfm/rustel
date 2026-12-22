@@ -108,7 +108,7 @@ impl HelpContext {
             Self::SceneRename => "The scene name is being edited; the score stays untouched.",
             Self::SceneLearn => "The current scene is waiting for a MIDI pad press.",
             Self::Slider => {
-                "An armed slider owns the arrows, and in Vim's Normal every plain key, until Esc."
+                "An armed slider owns the arrows, and in Vim's Normal the letters, until Esc."
             }
             Self::Timeline => {
                 "{timeline} focuses the tape timeline; its arrows choose the block shown in the editor."

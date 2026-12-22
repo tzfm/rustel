@@ -575,9 +575,10 @@ impl App {
     }
 
     /// Whether an armed slider takes this key, whatever else is open: the
-    /// arrows held or pressed, Enter and Esc. In Vim's Normal it takes
-    /// every plain key, so no motion runs under it: h/l step it, j/k move
-    /// to the slider above or below, and the rest wait for Esc.
+    /// arrows held or pressed, Enter and Esc. In Vim's Normal the letters
+    /// are its too, so no command runs under it: h/l step it, j/k move to
+    /// the slider above or below, and the rest wait for Esc. The keys that
+    /// only move the caret let it go, in Vim as outside it.
     /// A Vim command in progress keeps them: its Esc cancels it, and an
     /// operator waits for its motion.
     pub(super) fn armed_slider_takes(&self, key: &crossterm::event::KeyEvent) -> bool {
@@ -597,6 +598,7 @@ impl App {
                 KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
                     key.kind != KeyEventKind::Release
                 }
+                KeyCode::Home | KeyCode::End | KeyCode::PageUp | KeyCode::PageDown => false,
                 KeyCode::F(_) | KeyCode::Modifier(_) => false,
                 _ => self.editor().vim_is_normal() && key.kind != KeyEventKind::Release,
             }
@@ -4226,6 +4228,61 @@ mod tests {
             assert_eq!(app.armed_slider, None);
             let footer = app.footer_status();
             assert!(!footer.contains(KEYS), "{footer}");
+        }
+
+        /// A key or a menu action that moves the caret lets a clicked slider
+        /// go, in Vim as outside it. The arrows once still moved a slider
+        /// that the caret had scrolled off screen.
+        #[test]
+        fn moving_the_caret_lets_an_armed_slider_go() {
+            use crate::editor::EditorKeybindings;
+            use crate::keybinds::BindAction;
+
+            const NONE: KeyModifiers = KeyModifiers::NONE;
+            const CONTROL: KeyModifiers = KeyModifiers::CONTROL;
+            let directory = tempfile::tempdir().expect("temp dir");
+            for (bindings, insert) in [
+                (EditorKeybindings::Default, false),
+                (EditorKeybindings::Vim, false),
+                (EditorKeybindings::Vim, true),
+            ] {
+                for key in [
+                    Some((KeyCode::Home, NONE)),
+                    Some((KeyCode::End, NONE)),
+                    Some((KeyCode::PageUp, NONE)),
+                    Some((KeyCode::PageDown, NONE)),
+                    Some((KeyCode::Home, CONTROL)),
+                    Some((KeyCode::End, CONTROL)),
+                    None,
+                ] {
+                    let (mut app, scene, call) = slider_app(directory.path());
+                    app.ui_settings.editor_keybindings = bindings;
+                    app.sync_editor_keybindings();
+                    if insert {
+                        press(&mut app, KeyCode::Char('i'), NONE);
+                    }
+                    let (x, _, row) = lay_out(&mut app, scene, call);
+                    mouse(
+                        &mut app,
+                        MouseEventKind::Down(MouseButton::Left),
+                        x + 1,
+                        row,
+                    );
+                    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 1, row);
+                    assert_eq!(app.armed_slider, Some((scene, call)), "the click armed it");
+                    let clicked = value(&app, scene, call);
+                    if let Some((code, modifiers)) = key {
+                        press(&mut app, code, modifiers);
+                    } else {
+                        app.dispatch_bind_action(BindAction::SelectAll, false)
+                            .expect("select all");
+                    }
+                    let case = format!("{bindings:?}, insert {insert}, {key:?}");
+                    assert_eq!(app.armed_slider, None, "{case}");
+                    press(&mut app, KeyCode::Right, NONE);
+                    assert_eq!(value(&app, scene, call), clicked, "{case}");
+                }
+            }
         }
 
         #[test]

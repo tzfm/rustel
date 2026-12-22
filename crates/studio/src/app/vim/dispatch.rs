@@ -203,7 +203,11 @@ fn dispatch_builtin(app: &mut App, key: KeyEvent) -> Result<bool, RuntimeError> 
             app.sync_settings_webcam_preview();
             app.disarm_slider();
             app.drop_pane_selection();
-        } else if app.editor().primary_selection().head.0 != previous_caret {
+        } else if app.editor().primary_selection().head.0 != previous_caret
+            || !app.editor().vim_key_in_progress()
+        {
+            // The key was Vim's, so the arrows are the caret's again, also
+            // where the caret had nowhere to go.
             app.disarm_slider();
         }
         app.after_document_change(before, true);

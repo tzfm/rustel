@@ -645,7 +645,9 @@ $: s("bd").lpf(─────█──────────────(800,
   precision popup (`h` and `l` step there too, and `T` switches Hz travel
   between linear and log), `Esc` lets go. A held key's step doubles every
   three repeats, up to eight times. In Vim's Normal an armed slider takes
-  every plain key, so no motion runs under it.
+  the letters, so no command runs under it. A caret move lets go in each key
+  mode: `Home`, `End`, `PageUp`, `PageDown`, `Select all` and every chord
+  that moves the caret.
 - Status: with the caret on a slider, the footer names `Alt+Up/Down` and the
   arm key. Armed, it shows the value and the keys, spelt for the mode: `0.5
   · h/l adjust · H/L 0.01 · k/j other sliders · Enter opens popup · Esc lets

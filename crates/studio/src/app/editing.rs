@@ -109,6 +109,11 @@ impl App {
     }
 
     pub(super) fn dispatch_editor(&mut self, command: Command) -> Result<(), RuntimeError> {
+        // The caret leaves an armed slider, so the arrows are its again.
+        // Keys, menus and mappings all send their caret commands here.
+        if matches!(command, Command::Move { .. } | Command::SelectAll) {
+            self.disarm_slider();
+        }
         let may_restore_savepoint = matches!(command, Command::Undo | Command::Redo);
         let before = self.editor().revision();
         let previous_caret = self.editor().primary_selection().head.0;
