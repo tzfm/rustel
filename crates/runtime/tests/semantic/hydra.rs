@@ -47,6 +47,22 @@ fn h_refuses_a_pattern_the_window_could_not_query_on_its_own() {
     );
 }
 
+#[test]
+fn h_takes_random_signals_and_cut_up_patterns() {
+    for pattern in [
+        "irand(8)",
+        "randL(4)",
+        "brandBy(0.5)",
+        r#"n("0 1 2 3").bite(2, "1 0")"#,
+        r#"n("0 1 2 3").isobite("1 1")"#,
+        r#"n("0 1 2 3").slice(2, "1 0")"#,
+        r#"n("0 1 2 3").scrub("0 0.5")"#,
+    ] {
+        let update = program(&format!("await initHydra()\nosc(H({pattern})).out()"));
+        assert_eq!(update.signals.len(), 1, "{pattern}");
+    }
+}
+
 /// A compiled method chain is native while it stands, but a later edit of the
 /// score can replace what it stands for. The window samples signals long
 /// after that, with no host to route through, so it must not keep one.

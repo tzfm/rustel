@@ -13,6 +13,7 @@ later version.
 */
 
 use crate::host_value::{HostValue, Pointer};
+use crate::purity::PurePattern;
 use crate::rng::{RngMode, rand_at_time, rand_at_time_with_mode};
 use crate::{NumberSignal, OrderedMap, Pattern, Value, signal, signal_static};
 use rustel_fraction::Fraction;
@@ -616,7 +617,7 @@ pub fn irand_value(i: Value) -> Pattern {
 
 /// `irand` with a patterned bound.
 pub fn irand(ipat: &Pattern) -> Pattern {
-    ipat.fmap_to_pattern(|i| irand_value(i.clone()))
+    ipat.fmap_to_pure_pattern_static(|i| PurePattern::assert_pure(irand_value(i.clone())))
         .inner_join()
 }
 
@@ -688,7 +689,7 @@ pub fn rand_list_value(count: Value) -> Pattern {
 
 /// `randL(nPat)` for a patterned length.
 pub fn rand_list(npat: &Pattern) -> Pattern {
-    npat.fmap_to_pattern(|n| rand_list_value(n.clone()))
+    npat.fmap_to_pure_pattern_static(|n| PurePattern::assert_pure(rand_list_value(n.clone())))
         .inner_join()
 }
 
@@ -699,7 +700,7 @@ pub fn brand_by_value(p: Value) -> Pattern {
 
 /// `brandBy` with a patterned probability.
 pub fn brand_by(ppat: &Pattern) -> Pattern {
-    ppat.fmap_to_pattern(|p| brand_by_value(p.clone()))
+    ppat.fmap_to_pure_pattern_static(|p| PurePattern::assert_pure(brand_by_value(p.clone())))
         .inner_join()
 }
 

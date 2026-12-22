@@ -266,6 +266,19 @@ fn sliced_value(slices: &Value, index: &Value, value: &Value) -> Value {
 /// Cuts each `pattern` event into `slices` parts, or at the listed bounds, and
 /// plays the part each `indices` event names; steps are those of `indices`.
 pub fn slice<P: PatOps>(pattern: &P, slices: &P, indices: &P) -> P {
+    match (
+        pattern.as_pure_view(),
+        slices.as_pure_view(),
+        indices.as_pure_view(),
+    ) {
+        (Some(pattern), Some(slices), Some(indices)) => {
+            P::from_pure_view(slice_inner(&pattern, &slices, &indices))
+        }
+        _ => slice_inner(pattern, slices, indices),
+    }
+}
+
+fn slice_inner<P: PatOps>(pattern: &P, slices: &P, indices: &P) -> P {
     let pattern = pattern.clone();
     let indices = indices.clone();
     let steps = indices.pat_steps();
@@ -310,6 +323,13 @@ pub fn group_mod<P: PatOps>(pat: &P, modulator: &P) -> P {
 }
 
 pub fn scrub<P: PatOps>(pattern: &P, begins: &P) -> P {
+    match (pattern.as_pure_view(), begins.as_pure_view()) {
+        (Some(pattern), Some(begins)) => P::from_pure_view(scrub_inner(&pattern, &begins)),
+        _ => scrub_inner(pattern, begins),
+    }
+}
+
+fn scrub_inner<P: PatOps>(pattern: &P, begins: &P) -> P {
     let pattern = pattern.clone();
     begins.outer_bind(move |value| {
         let (begin, multiplier) = match value {
@@ -512,6 +532,13 @@ pub fn ribbon<P: PatOps>(pat: &P, offset: Fraction, cycles: Fraction) -> P {
 /// A window outside the native fraction range refuses as
 /// `NativeFraction { operation: "bite" }`.
 pub fn bite<P: PatOps>(pat: &P, npat: &P, ipat: &P) -> P {
+    match (pat.as_pure_view(), npat.as_pure_view(), ipat.as_pure_view()) {
+        (Some(pat), Some(npat), Some(ipat)) => P::from_pure_view(bite_inner(&pat, &npat, &ipat)),
+        _ => bite_inner(pat, npat, ipat),
+    }
+}
+
+fn bite_inner<P: PatOps>(pat: &P, npat: &P, ipat: &P) -> P {
     let pairs = ipat.app_left_with(npat.clone(), |i, n| Value::list(vec![i.clone(), n.clone()]));
     let pat = pat.clone();
     pairs.squeeze_bind(move |v| {
@@ -545,6 +572,13 @@ pub fn bite<P: PatOps>(pat: &P, npat: &P, ipat: &P) -> P {
 /// cycles of `pat` in order, each squeezed into one onset. An onset is a hap
 /// with a value not loosely equal to 0.
 pub fn isobite<P: PatOps>(pat: &P, structure: &P) -> P {
+    match (pat.as_pure_view(), structure.as_pure_view()) {
+        (Some(pat), Some(structure)) => P::from_pure_view(isobite_inner(&pat, &structure)),
+        _ => isobite_inner(pat, structure),
+    }
+}
+
+fn isobite_inner<P: PatOps>(pat: &P, structure: &P) -> P {
     let count = structure.cycle_onset_count();
     let pat = pat.clone();
     let sped = count.inner_bind(move |n| match crate::register::value_to_fraction(n) {

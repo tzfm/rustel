@@ -1,3 +1,4 @@
+use rustel_core::purity::PurePattern;
 use rustel_core::reference::{ReferenceEntry, ReferenceParam};
 use rustel_core::{Pattern, Value};
 
@@ -20,7 +21,9 @@ pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
 
 fn apply(args: &[Pattern], _receiver: Option<&Pattern>) -> Pattern {
     pattern_argument(args, 0, Value::Undefined)
-        .fmap_to_pattern(|bound| rustel_core::signal::irand_value(bound.clone()))
+        .fmap_to_pure_pattern_static(|bound| {
+            PurePattern::assert_pure(rustel_core::signal::irand_value(bound.clone()))
+        })
         .outer_join()
 }
 
