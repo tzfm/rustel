@@ -2807,15 +2807,6 @@ pub(crate) fn query_segment_signal_onto(
         thread.note_materialised(1);
         return;
     }
-    if !span
-        .cycle_count()
-        .is_some_and(|cycles| cycles <= MAX_QUERY_SPAN_CYCLES)
-    {
-        refuse(QueryLimit::QuerySpan {
-            cycles: MAX_QUERY_SPAN_CYCLES,
-        });
-        return;
-    }
     let (Some(scaled_b), Some(scaled_e)) =
         (span.begin.checked_mul(n_frac), span.end.checked_mul(n_frac))
     else {
@@ -2829,9 +2820,12 @@ pub(crate) fn query_segment_signal_onto(
     if first_k >= last_k {
         return;
     }
+    // Each step is a cycle of the pulse that the node stands for, so the
+    // limit on the cycles of a query is a limit on the steps here.
     let Some(total) = last_k
         .checked_sub(first_k)
-        .and_then(|v| usize::try_from(v).ok())
+        .filter(|steps| *steps <= MAX_QUERY_SPAN_CYCLES)
+        .and_then(|steps| usize::try_from(steps).ok())
     else {
         refuse(QueryLimit::QuerySpan {
             cycles: MAX_QUERY_SPAN_CYCLES,

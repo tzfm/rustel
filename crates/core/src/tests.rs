@@ -1138,6 +1138,25 @@ mod value_signal_tests {
         }
     }
 
+    /// A step of a segment is a cycle of the pulse in its graph, so the limit
+    /// on the cycles of a query refuses the same segments in both.
+    #[test]
+    fn a_segment_refuses_the_steps_that_the_graph_refuses() {
+        for steps in [MAX_QUERY_SPAN_CYCLES, MAX_QUERY_SPAN_CYCLES + 1] {
+            let refusal = |signal: Pattern| {
+                combinators::segment(&signal, whole(steps))
+                    .try_query_arc_sorted_with_budget(whole(0), whole(1), 1)
+                    .expect_err("more haps than the budget")
+            };
+            let graph = refusal(sine().mark_volatile());
+            assert_eq!(
+                matches!(graph, QueryLimit::QuerySpan { .. }),
+                steps > MAX_QUERY_SPAN_CYCLES
+            );
+            assert_eq!(refusal(sine()), graph, "in {steps} steps");
+        }
+    }
+
     /// A segment stops at a requested stop as the graph does, for a span
     /// that holds no multiple of sixteen steps.
     #[test]
