@@ -1715,7 +1715,8 @@ mod tests {
         }
 
         /// In Vim the Esc that leaves Insert calls a pending theme delete
-        /// off, as any other key does. The next Ctrl+D asks again.
+        /// off, as any other key does. The next Ctrl+D asks again. A held
+        /// Ctrl+D is one press, so it answers nothing.
         #[test]
         fn the_esc_that_leaves_vim_insert_calls_a_theme_delete_off() {
             let _theme_dir = THEME_DIR_LOCK
@@ -1742,6 +1743,16 @@ mod tests {
 
             press(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
             assert!(app.status.contains("again"), "asks first: {}", app.status);
+            app.handle_terminal_event(Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Char('d'),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Repeat,
+            )))
+            .expect("a held key");
+            assert!(
+                themes.join("a-yours.json").is_file(),
+                "the file stays while Ctrl+D is held"
+            );
             press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
             let picker = app.theme_picker.as_ref().expect("picker open");
             assert!(!picker.vim_insert(), "Esc left Insert");

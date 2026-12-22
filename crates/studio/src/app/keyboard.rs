@@ -1744,9 +1744,11 @@ impl App {
             {
                 return Ok(true);
             }
+            // A chord acted on its press. Ctrl with Alt is AltGr, which types.
+            let chord = primary && !alt && matches!(key.code, KeyCode::Char(_));
             if self.generator_control_repeats(kind, key.code)
                 || panel_repeat_is_safe(kind, key.code)
-                || (text_key(key.code) && self.panel_is_typing(kind))
+                || (text_key(key.code) && !chord && self.panel_is_typing(kind))
             {
                 self.dispatch_panel_key(kind, key.code, primary, shift, alt)?;
             } else if super::vim::panel_takes_list_navigation(self, kind)
