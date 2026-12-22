@@ -895,7 +895,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Establishes an FX chain.",
         description: "Establishes an FX chain. Can be called by chaining .FX(fx1).FX(fx2)..\ncalls and/or in a single .FX(fx1, fx2, ..) call. The fx1, .. are _patterns_ which\nestablish the controls of the given effect. See examples.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "...effects",
+            r#type: "Pattern",
+            description: "the controls of each effect, in the order they apply",
+        }],
         examples: &[
             "$: s(\"[sbd <hh [bd | lt | oh]>]*4\").dec(.4)\n  .FX(\n    phaser(0.5).gain(2),\n    bpf(800),\n    distort(1.3),\n    room(0.2),\n    delay(0.5).gain(1.25),\n    distort(0.3),\n  ).fxr(1.7) // sets release time of effects (like delay)",
             "$: s(\"saw\").fm(0.5)\n  .delay(0.3) // outer effects are applied *last*\n  .FX(coarse(4)) // first coarse\n  .FX(lpf(500).lpe(4).lpa(1).lpd(2)) // then lpf\n  .FX(distort(1)) // then distort",
@@ -1034,7 +1038,18 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Breaks a pattern into pieces according to the structure of a given pattern.",
         description: "Breaks a pattern into pieces according to the structure of a given pattern.\nTrue values in the given pattern cause the corresponding subcycle of the\nsource pattern to be looped, and for an (optional) given function to be\napplied. False values result in the corresponding part of the source pattern\nto be played unchanged.",
-        params: &[],
+        params: &[
+            ReferenceParam {
+                name: "pieces",
+                r#type: "Pattern",
+                description: "the structure: a true value loops its subcycle, a false one plays it unchanged",
+            },
+            ReferenceParam {
+                name: "func",
+                r#type: "function",
+                description: "optional function to apply to each looped piece",
+            },
+        ],
         examples: &["sound(\"bd sd ht lt\").into(\"1 0\", hurry(2))"],
         tags: &["temporal"],
         no_autocomplete: false,
@@ -1281,7 +1296,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Pattern method: writes one line for each event, when the event sounds, to the console (the studio's log panel).",
         description: "`pattern.log()` is a method on a pattern, not a global function. `log(x)` inside a\ncallback, or calling it on a plain value, will throw. Call it on the pattern whose events\nyou want to watch, and it writes one `[hap]` line per event at the moment the event\nsounds - so a re-queried span cannot print twice.\n\n    s(\"bd sd\").log()\n\nAn optional formatter receives the hap and decides the text:\n\n    s(\"bd sd\").log(h => 'sounds: ' + h.value.s)\n\nSee `logValues` for the controls-only spelling.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "format",
+            r#type: "function",
+            description: "optional function that turns the event into the text of the line",
+        }],
         examples: &[
             "s(\"bd sd\").log()",
             "s(\"bd sd\").log(h => 'sounds: ' + h.value.s)",
@@ -2126,7 +2145,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Resets the pattern to the start of the cycle for each onset of the reset pattern.",
         description: "Resets the pattern to the start of the cycle for each onset of the reset pattern.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pattern",
+            r#type: "Pattern",
+            description: "each onset resets the source pattern to the start of its cycle",
+        }],
         examples: &["s(\"[<bd lt> sd]*2, hh*8\").reset(\"<x@3 x(5,8)>\")"],
         tags: &["temporal"],
         no_autocomplete: false,
@@ -2138,7 +2161,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Restarts the pattern for each onset of the restart pattern.",
         description: "Restarts the pattern for each onset of the restart pattern.\nWhile reset will only reset the current cycle, restart will start from cycle 0.",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "pattern",
+            r#type: "Pattern",
+            description: "each onset restarts the source pattern from cycle 0",
+        }],
         examples: &["s(\"[<bd lt> sd]*2, hh*8\").restart(\"<x@3 x(5,8)>\")"],
         tags: &["temporal"],
         no_autocomplete: false,
