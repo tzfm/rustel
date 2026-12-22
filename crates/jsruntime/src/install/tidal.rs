@@ -132,6 +132,11 @@ impl_callable_js_class!(TidalLambda<'js>, "TidalLambda", |this, params| {
             collected.push(arg);
         }
     }
+    // A call in a score always gives an argument. The host gives none to a
+    // function that it only runs, as `ref` does.
+    if params.is_empty() {
+        collected.resize(param_names.len(), js_util::undefined(ctx));
+    }
     if collected.len() < param_names.len() {
         return Ok(rquickjs::Class::instance(
             ctx.clone(),

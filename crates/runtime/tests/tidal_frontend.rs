@@ -811,3 +811,12 @@ fn a_mapped_function_gives_a_value_or_a_pattern() {
         ),
     ]);
 }
+
+/// The host calls the function of a `ref` with no argument.
+#[test]
+fn a_ref_runs_its_function() {
+    assert_plays_as(&[(
+        r#"d1 $ note "c4 e4" # gain (ref (\x -> 0.5))"#,
+        r#"note("c4 e4").gain(0.5)"#,
+    )]);
+}
