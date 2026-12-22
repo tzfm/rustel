@@ -2159,7 +2159,7 @@ fn apply_stream_unary_op(kind: UnaryStreamOp, x: f64) -> f64 {
 
 fn map_pat_val_unary(val: &PatVal, f: impl Fn(f64) -> f64 + Copy) -> PatVal {
     match val {
-        PatVal::Rest(d) => PatVal::Rest(*d),
+        PatVal::Rest(d) => PatVal::Rest(f(*d)),
         PatVal::Nil => PatVal::Nil,
         PatVal::Sym(s) => PatVal::Sym(s.clone()),
         PatVal::Num(x) => PatVal::Num(f(*x)),
@@ -2185,12 +2185,12 @@ fn map_pat_val_binary(
     }
     *budget -= 1;
     *weight += 1;
-    for v in [lv, rv] {
-        if v.is_rest() || *v == PatVal::Nil {
-            return Some(v.clone());
-        }
-    }
     match (lv, rv) {
+        // `Rest(1) * 2` is a rest of two beats.
+        (PatVal::Rest(a), PatVal::Rest(b) | PatVal::Num(b)) | (PatVal::Num(a), PatVal::Rest(b)) => {
+            Some(PatVal::Rest(f(*a, *b)))
+        }
+        (v, _) | (_, v) if v.is_rest() || *v == PatVal::Nil => Some(v.clone()),
         (PatVal::Array(la), PatVal::Array(ra)) => {
             if la.is_empty() || ra.is_empty() {
                 return Some(PatVal::Array(Vec::new()));

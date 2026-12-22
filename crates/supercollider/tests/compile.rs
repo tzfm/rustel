@@ -257,15 +257,21 @@ fn a_value_in_a_list_plays_once_and_a_pattern_plays_to_its_end() {
 
 #[test]
 fn a_rest_in_any_key_silences_its_event() {
+    let beats = |src: &str| -> Vec<f64> { timed(src, 2, "note").iter().map(|(b, _)| *b).collect() };
     for key in [
         r"\type, Pseq([\note, \rest], inf)",
         r"\amp, Pseq([0.1, \rest], inf)",
         r"\instrument, Pseq([\default, \r], inf)",
         r"\pan, Pseq([0, Rest(1)], inf)",
     ] {
-        let src = format!(r"Pbind(\midinote, 60, \dur, 0.5, {key}).play;");
-        let beats: Vec<f64> = timed(&src, 1, "note").iter().map(|(b, _)| *b).collect();
-        assert_eq!(beats, [0.0, 1.0, 2.0, 3.0], "{key}");
+        let src = format!(r"Pbind(\midinote, 60, \dur, 1, {key}).play;");
+        assert_eq!(beats(&src), [0.0, 2.0, 4.0, 6.0], "{key}");
+    }
+    for src in [
+        r"Pstretch(2, Pbind(\midinote, 60, \dur, Pseq([1, Rest(1), 1], 1))).play;",
+        r"Pbind(\midinote, 60, \dur, Pseq([1, Rest(1), 1], 1) * 2).play;",
+    ] {
+        assert_eq!(beats(src), [0.0, 4.0], "{src}");
     }
     assert!(notes(r"(midinote: 60, type: \rest).play;", 1).is_empty());
     assert_eq!(
