@@ -701,6 +701,9 @@ impl Reference {
     pub fn resolve(&self, name: &str) -> Option<usize> {
         self.by_name
             .get(name)
+            .or_else(|| self.by_kabel_name.get(name))
+            // `H` is the Hydra call. `lookup` would give the chord `h`.
+            .or_else(|| self.by_hydra_name.get(name))
             .copied()
             .or_else(|| self.lookup(name))
     }

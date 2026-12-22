@@ -4480,6 +4480,12 @@ mod tests {
             assert_eq!(reference.resolve("LPF"), Some(lpf));
             assert_eq!(reference.resolve("cutoff"), Some(lpf), "a synonym resolves");
             assert_eq!(reference.resolve("definitely_not_a_function"), None);
+            #[cfg(feature = "hydra")]
+            assert_eq!(
+                reference.resolve("H"),
+                reference.lookup_in("H", ReferenceScope::Hydra),
+                "an exact Hydra name goes before the chord `h`"
+            );
         }
 
         /// The name of the entry a search ranks first.
