@@ -76,6 +76,12 @@ pub(super) fn browser_imports(
     imports
 }
 
+/// Whether the text right after a name opens a call of it: with a bracket,
+/// or with the template of a tag, as in ``mondo`bd sd` ``.
+fn opens_call(after: &str) -> bool {
+    after.starts_with(['(', '`'])
+}
+
 /// What a key on the reference column comes to.
 enum ReferenceKey {
     /// Taken, with nothing left to do.
@@ -383,8 +389,8 @@ impl App {
                 let next = source.as_bytes().get(at.end).copied();
                 let following = &source[at.end..];
                 let trimmed = following.trim_start_matches([' ', '\t']);
-                if trimmed.starts_with('(') {
-                    // The call already has its brackets: its name is being
+                if opens_call(trimmed) {
+                    // The call already has its argument: its name is being
                     // put right, not a new link going in.
                     let inside = name.len() + following.len() - trimmed.len() + 1;
                     (name, Some(inside))
@@ -490,12 +496,12 @@ impl App {
         let source = self.editor().source();
         // A name still being written after a dot asks which function to
         // use, even when it is also an alias (`lp` names `lpf`). Once the
-        // call has its opening bracket, its documentation is the answer.
+        // call is open, its documentation is the answer.
         let unfinished_link = self.chain_position_at_caret().is_some_and(|range| {
             (enclosing.is_none()
                 || source[..range.start.0].ends_with('.')
                 || source[range.start.0..range.end.0].contains('.'))
-                && !source[range.end.0..].trim_start().starts_with('(')
+                && !opens_call(source[range.end.0..].trim_start())
         });
         if unfinished_link && let Some(panel) = self.chain_completion_panel() {
             self.set_reference_panel(Some(panel));
@@ -515,7 +521,10 @@ impl App {
             range.start < caret
                 && caret <= range.end
                 && code.get(range.start.0..range.end.0) == Some(name.as_str())
-                && (code[range.end.0..].trim_start().starts_with('(')
+                // A comment before the bracket is blank in `code`, and so is
+                // the template of a tag.
+                && (opens_call(code[range.end.0..].trim_start())
+                    || opens_call(source[range.end.0..].trim_start())
                     || self.graph_value_at(name, range.start))
         });
         let Some((word, range)) = named_entry.cloned().or(enclosing).or(word) else {
@@ -2488,6 +2497,10 @@ mod tests {
                 ("$: distort(amount /* gain|( */)", "distort"),
                 ("$: distort(/gain|(/)", "distort"),
                 ("$: distort(`0.1:\n0.3:|`)", "distort"),
+                ("$: s(mon|di`bd sd hh*2`)", "mondi"),
+                ("$: s(mondi| `bd sd hh*2`)", "mondi"),
+                ("$: stack(ti|dal`d1 $ s \"bd\"`)", "tidal"),
+                ("$: stack(mondo`bd sd`, gain|)", "stack"),
             ] {
                 let mut app = app_over(directory.path());
                 let caret = ByteOffset(marked.find('|').unwrap());
@@ -2519,6 +2532,22 @@ mod tests {
                 assert_eq!(app.editor().source(), source, "{marked}");
                 assert_eq!(app.editor().primary_selection(), Selection::caret(caret));
             }
+        }
+
+        /// A tag takes a template, not brackets. A name chosen in front of
+        /// one replaces the misspelt name and nothing more.
+        #[test]
+        fn a_misspelt_tag_put_right_keeps_its_template() {
+            let directory = tempfile::tempdir().unwrap();
+            let mut app = app_over(directory.path());
+            app.scenes.current_mut().editor = Editor::new("$: stack(monddo`bd sd`)").unwrap();
+            app.editor_mut()
+                .set_selection(Selection::caret(ByteOffset(12)))
+                .unwrap();
+            press(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
+            assert!(app.status.starts_with("no entry for \"monddo\""));
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(app.editor().source(), "$: stack(mondo`bd sd`)");
         }
 
         #[test]
