@@ -666,8 +666,9 @@ mod tests {
         /// worked stays as it is.
         #[test]
         fn a_learnt_chord_does_not_work_a_focused_panel() {
+            type Open = fn(&mut App);
             let directory = tempfile::tempdir().unwrap();
-            let panels: [(PanelKind, fn(&mut App), &[&str]); 4] = [
+            let panels: [(PanelKind, Open, &[&str]); 4] = [
                 (PanelKind::Devices, App::toggle_device_panel, &["ctrl+p"]),
                 (
                     PanelKind::Export,
