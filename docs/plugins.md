@@ -176,6 +176,13 @@ preset in a DAW, then copy the file to the folder.
 note("c2 eb2").vsti("serum 2", { preset: "Dark Bass" })
 ```
 
+A preset in double quotes is one name, not mini-notation. To change the preset
+each cycle, use `cat()`:
+
+```js
+note("c2 eb2").vsti("serum 2", { preset: cat('Dark Bass', 'Soft Keys') })
+```
+
 The scan makes a folder for each plugin it finds, so the folder names show
 the exact plugin names. The preset name, as the plugin name, ignores upper
 case, spaces and punctuation.
@@ -356,7 +363,7 @@ variable or a function, or comes with a pattern from a prebake or an import.
 The 10 minutes count the play of the scene of the chain.
 
 An edit that removes an arm of a `stack()`, an effect in `every()` or a
-preset of `"<a b>"` can leave a chain over: its lane has more chains of a
+preset of `cat()` can leave a chain over: its lane has more chains of a
 plugin than calls of it. Such a chain with no note since the edit ends after
 10 minutes of play with no note. A chain with a note since the edit stays, so
 a lane that alternates presets keeps its chains.

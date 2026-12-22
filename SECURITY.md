@@ -48,7 +48,7 @@ rustel play song.strudel --allow-import-origin https://glossing.dev
 ```
 
 Repeat `--allow-import-origin` once per origin. Studio keeps a list of its own
-on the Trust page of Settings and adds the list to the flags. Applications
+on the Permissions page of Settings and adds the list to the flags. Applications
 embedding `Session` use `SessionConfig::score_import_access`.
 
 The host loads the script. The realm does not:

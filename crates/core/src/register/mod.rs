@@ -863,7 +863,8 @@ pub fn registration(
 /// https://strudel.cc.
 const FAST: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "fast",
-    synonyms: &["density"],
+    // Not `density`: the control of that name shadows this registration.
+    synonyms: &[],
     summary: "Speed up a pattern by the given factor.",
     description: "Speed up a pattern by the given factor. Used by \"*\" in mini notation.",
     params: &[crate::reference::ReferenceParam {
