@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 use crate::dsp::{MAX_AUDIO_BUSES, MAX_CONTROL_BUSES, PersistentNodeSpec, ScBuffer};
 use crate::pattern::{MaterializedEvent, PatRng};
 pub use crate::tuning::{ScScale, ScTuning};
-use crate::ugen::SynthGraph;
+use crate::ugen::{SynthDef, SynthGraph};
 
 /// Node insertion action matching SuperCollider's `addAction` symbols.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,11 +55,22 @@ pub enum NodeState {
     Freed,
 }
 
+/// What a synth node plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SynthSource {
+    /// `Synth(\name)`, a `SynthDef`.
+    Def,
+    /// `{ ... }.play`. A function without an `Out` ends on a release, because SuperCollider
+    /// puts an envelope with a gate around it.
+    Function { has_out: bool },
+}
+
 /// Live server synth node (`Synth(\name, [...], target, \addToTail)`).
 #[derive(Clone, Debug)]
 pub struct SynthNodeHandle {
     pub id: usize,
     pub synth_name: String,
+    pub source: SynthSource,
     pub graph: SynthGraph,
     pub params: Vec<(String, f64)>,
     pub order: i32,
@@ -232,7 +243,7 @@ pub const MAX_WAVETABLE_HARMONICS: usize = 256;
 /// Hard cap on cumulative local buffer samples allocated per `.scd` program.
 const MAX_TOTAL_BUFFER_SAMPLES: usize = 2_000_000;
 /// Hard cap on persistent server nodes per `.scd` program.
-pub const MAX_PERSISTENT_NODES: usize = 64;
+pub const MAX_PERSISTENT_NODES: usize = 128;
 /// Hard cap on server groups tracked per `.scd` program.
 const MAX_GROUPS: usize = 128;
 /// Hard cap on stored parameters per persistent synth node.
@@ -476,18 +487,12 @@ impl ServerState {
         self.recompute_tree_orders();
     }
 
-    /// Puts a node into the tree that is not one of `synths`: a function or a proxy.
-    pub(crate) fn place_node(&mut self, target_id: Option<usize>, action: AddAction) -> usize {
-        let id = self.next_node_id;
-        self.next_node_id += 1;
-        self.insert_into_tree(id, target_id, action);
-        id
-    }
-
     /// Puts the proxy `name` at the tail of the default group, where it starts to play.
     pub(crate) fn place_proxy(&mut self, name: &str) {
-        let node = self.place_node(None, AddAction::AddToTail);
-        self.proxies.insert(name.to_owned(), node);
+        let id = self.next_node_id;
+        self.next_node_id += 1;
+        self.insert_into_tree(id, None, AddAction::AddToTail);
+        self.proxies.insert(name.to_owned(), id);
     }
 
     /// The child of the default group that is `node` or holds it.
@@ -583,6 +588,56 @@ impl ServerState {
         &mut self,
         synth_name: String,
         graph: SynthGraph,
+        params: Vec<(String, f64)>,
+        target_id: Option<usize>,
+        action: AddAction,
+    ) -> usize {
+        self.insert_synth(
+            synth_name,
+            SynthSource::Def,
+            graph,
+            params,
+            target_id,
+            action,
+        )
+    }
+
+    /// Name of the definition that the next `{ ... }.play` makes.
+    pub(crate) fn next_function_name(&self) -> String {
+        let functions = self
+            .synths
+            .values()
+            .filter(|s| s.source != SynthSource::Def);
+        format!("temp__{}", functions.count())
+    }
+
+    /// `{ ... }.play`.
+    pub(crate) fn create_function_synth(
+        &mut self,
+        def: SynthDef,
+        has_out: bool,
+        params: Vec<(String, f64)>,
+        target_id: Option<usize>,
+        action: AddAction,
+    ) -> usize {
+        let source = SynthSource::Function { has_out };
+        self.insert_synth(def.name, source, def.graph, params, target_id, action)
+    }
+
+    /// The synth of a `SynthDef` that started last.
+    pub(crate) fn newest_def_synth(&self) -> Option<usize> {
+        self.synths
+            .values()
+            .filter(|s| s.source == SynthSource::Def)
+            .map(|s| s.id)
+            .max()
+    }
+
+    fn insert_synth(
+        &mut self,
+        synth_name: String,
+        source: SynthSource,
+        graph: SynthGraph,
         mut params: Vec<(String, f64)>,
         target_id: Option<usize>,
         action: AddAction,
@@ -611,6 +666,7 @@ impl ServerState {
         let handle = SynthNodeHandle {
             id,
             synth_name,
+            source,
             graph,
             params,
             order: 0,
@@ -643,6 +699,10 @@ impl ServerState {
 
     pub fn release_synth(&mut self, id: usize) {
         for node in self.synths_at(id) {
+            if node.source == (SynthSource::Function { has_out: false }) {
+                node.state = NodeState::Freed;
+                continue;
+            }
             if node.state == NodeState::Running {
                 node.state = NodeState::Released;
             }

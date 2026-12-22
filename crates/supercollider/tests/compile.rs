@@ -1518,3 +1518,59 @@ fn a_node_runs_behind_what_it_reads_and_a_tail_synth_runs_last() {
         order("{ DC.ar(0.1) }.play;")
     );
 }
+
+#[test]
+fn play_starts_a_synth_def_or_a_function_with_its_arguments() {
+    let def = "\\t, { |out = 0, freq = 440, amp = 0.25| Out.ar(out, SinOsc.ar(freq) * amp) }";
+    let synth = |call: &str| render(&format!("SynthDef({def}).add; {call}"), 512);
+    let quiet = "Synth(\\t, [\\freq, 330, \\amp, 0.1]);";
+    for (played, started) in [
+        (format!("SynthDef.new({def}).play;"), "Synth(\\t);"),
+        (
+            format!("SynthDef({def}).play(s, [\\freq, 330, \\amp, 0.1]);"),
+            quiet,
+        ),
+        (
+            format!("x = SynthDef({def}).play(args: [\\freq, 330]); x.set(\\amp, 0.1);"),
+            quiet,
+        ),
+        (
+            "{ |freq = 440| SinOsc.ar(freq) * 0.1 }.play(args: [\\freq, 330]);".to_owned(),
+            quiet,
+        ),
+    ] {
+        assert!(
+            render(&played, 512).0 == synth(started).0,
+            "{played} is not {started}"
+        );
+    }
+
+    let fx = "b = Bus.audio(s, 2); g = Group.new; h = Group.after(g);
+        SynthDef(\\fx, { |in = 0| ReplaceOut.ar(0, In.ar(in, 1) * 0.25) }).add;";
+    for (score, level) in [
+        (
+            "{ DC.ar(0.4) }.play(s, b); Synth.tail(nil, \\fx, [\\in, b]);",
+            0.1,
+        ),
+        (
+            "Synth.tail(nil, \\fx); { DC.ar(0.4) }.play(addAction: \\addToTail);",
+            0.4,
+        ),
+        ("{ DC.ar(0.4) }.play(h); Synth(\\fx, target: g);", 0.4),
+        (
+            "{ DC.ar(0.4) }.play(g); { DC.ar(0.1) }.play(h); g.free;",
+            0.1,
+        ),
+        (
+            "{ DC.ar(0.4) }.play(g); { DC.ar(0.1) }.play(h); g.release;",
+            0.1,
+        ),
+    ] {
+        let (l, _) = render(&format!("{fx} {score}"), 256);
+        assert!(
+            (l[255] - level).abs() < 1e-6,
+            "{} is not {level}: {score}",
+            l[255]
+        );
+    }
+}

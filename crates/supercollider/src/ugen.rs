@@ -1221,6 +1221,38 @@ impl SynthGraph {
         Ok(idx)
     }
 
+    /// Adds nodes that write the outputs to `channels` channels of a bus. More channels than
+    /// outputs start again at the first output. Gives `false` when the graph is full.
+    pub(crate) fn push_outputs(
+        &mut self,
+        bus: usize,
+        channels: usize,
+        is_control: bool,
+        mode: BusOutMode,
+    ) -> bool {
+        let outputs = self.outputs.clone();
+        let Ok(bus) = self.push(Rate::Scalar, UgenOp::Const(bus as f64)) else {
+            return false;
+        };
+        let rate = if is_control {
+            Rate::Control
+        } else {
+            Rate::Audio
+        };
+        for channel in 0..channels {
+            let op = UgenOp::OutBus {
+                bus,
+                channel,
+                input: outputs[channel % outputs.len()],
+                mode,
+                xfade: None,
+                is_control,
+            };
+            let _ = self.push(rate, op);
+        }
+        true
+    }
+
     /// The bus index at node `id`, if it is known before the synth plays.
     pub(crate) fn bus_index(&self, id: usize, params: &[(String, f64)]) -> Option<usize> {
         let index = match &self.nodes.get(id)?.op {

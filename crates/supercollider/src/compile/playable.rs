@@ -7,22 +7,8 @@ impl ProgramCompiler {
         span: Span,
         tempo_bps: Option<f64>,
     ) -> Result<(), Diagnostic> {
-        // `{ ... }.play` -> native persistent DspGraph node!
-        if let ExprKind::Block { params, body } = &receiver.kind {
-            if self.inline_persistent.len() >= MAX_PERSISTENT_NODES {
-                return Ok(());
-            }
-            let imported = self.export_imported_vars();
-            let graph = compile_ugen_block(
-                params,
-                body,
-                receiver.span,
-                &imported,
-                &mut self.server,
-                &mut self.rng,
-            )?;
-            self.add_function(graph);
-            self.push_span(span);
+        // `{ ... }.play` or `SynthDef(\name, { ... }).play` -> native persistent DspGraph node!
+        if self.play_synth(receiver, &[], span)?.is_some() {
             return Ok(());
         }
 
@@ -95,25 +81,6 @@ impl ProgramCompiler {
             let lane = self.materialized_events_to_pattern(evs, loop_beats, 0.0, false);
             self.push_lane(lane, span)?;
             self.push_span(span);
-            return Ok(());
-        }
-
-        // `SynthDef(\name, { ... }).play` shorthand
-        if let ExprKind::Call { callee, args } = &receiver.kind
-            && ident_name(callee) == Some("SynthDef")
-        {
-            if let Some(def) = self.compile_synthdef_args(args, receiver.span)? {
-                self.post(format!("-> a SynthDef('{}')", def.name));
-                self.register_synth_def(def.clone(), receiver.span)?;
-                self.server.create_synth(
-                    def.name,
-                    def.graph,
-                    Vec::new(),
-                    None,
-                    AddAction::AddToHead,
-                );
-                self.push_span(span);
-            }
             return Ok(());
         }
 
@@ -625,7 +592,7 @@ impl ProgramCompiler {
                         None
                     }
                 } else {
-                    self.server.synths.keys().max().copied()
+                    self.server.newest_def_synth()
                 };
                 if let Some(node_id) = target_id
                     && let Some(synth) = self.server.synths.get_mut(&node_id)

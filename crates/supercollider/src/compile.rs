@@ -23,7 +23,7 @@ use crate::pattern::{
     events_to_rustel_pattern_with_finite, fraction_from_f64, materialize_event_pattern_ex,
 };
 use crate::server::{
-    AddAction, BufferRequest, BusHandle, GroupHandle, MAX_PERSISTENT_NODES, MAX_SCHEDULED_EVENTS,
+    AddAction, BufferRequest, BusHandle, GroupHandle, MAX_SCHEDULED_EVENTS,
     MAX_WAVETABLE_HARMONICS, NodeState, ScScale, ScTuning, ServerState, clump, flop, lace, mirror,
     pyramid, scramble,
 };
@@ -197,9 +197,6 @@ struct ProgramCompiler {
     env_vars: HashMap<String, TopVal>,
     server: ServerState,
     jit: JitState,
-    /// Persistent inline `{ ... }.play` graphs.
-    /// Functions that play, each with its node in the server tree.
-    inline_persistent: Vec<(usize, PersistentNodeSpec)>,
     /// `Pdef(\name).play` calls made before `Pdef(\name, ...)` was defined.
     deferred_pdef_plays: Vec<DeferredPdefPlay>,
     /// Composite `Pdef` bodies (`Ppar`, `Ptpar`, `Pspawner`) compiled directly to `Pattern`.
@@ -238,7 +235,6 @@ impl ProgramCompiler {
             env_vars: HashMap::new(),
             server: ServerState::default(),
             jit: JitState::default(),
-            inline_persistent: Vec::new(),
             deferred_pdef_plays: Vec::new(),
             pdef_composites: HashMap::new(),
             pdef_composite_weights: HashMap::new(),
@@ -721,11 +717,8 @@ impl ProgramCompiler {
                 .collect::<Vec<_>>(),
         );
 
-        // Collect all persistent nodes: inline `{ ... }.play`, imperative `Synth(...)`, and playing `Ndef`s.
-        let mut persistent_nodes = Vec::new();
-        let functions = std::mem::take(&mut self.inline_persistent);
-        persistent_nodes.extend(functions.into_iter().map(|(_, spec)| spec));
-        persistent_nodes.extend(self.server.active_persistent_nodes());
+        // Collect all persistent nodes: `{ ... }.play`, imperative `Synth(...)`, and playing `Ndef`s.
+        let mut persistent_nodes = self.server.active_persistent_nodes();
         persistent_nodes.extend(self.jit.playing_ndef_nodes());
 
         // Route persistent FX nodes (`In.ar` / `InFeedback.ar`) only to polyphonic programs that

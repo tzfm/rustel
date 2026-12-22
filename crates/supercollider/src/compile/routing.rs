@@ -34,10 +34,15 @@ impl ProgramCompiler {
         Ok(())
     }
 
-    /// `{ ... }.play`, a synth at the head of the default group. When it reads a bus or a proxy
-    /// that already plays, it goes behind the last one, so that a score can name a source first.
-    pub(super) fn add_function(&mut self, graph: SynthGraph) {
-        let reads = graph.bus_reads(&[]);
+    /// The place of a function when `play` names none: the head of the default group, or behind
+    /// the last node that writes a bus or a proxy that the function reads. So a score can start
+    /// the source first.
+    pub(super) fn function_place(
+        &self,
+        graph: &SynthGraph,
+        params: &[(String, f64)],
+    ) -> (Option<usize>, AddAction) {
+        let reads = graph.bus_reads(params);
         let writes_one = |graph: &SynthGraph, params: &[(String, f64)]| {
             graph.bus_writes(params).iter().any(|&(is_control, bus)| {
                 reads.iter().any(|&(read_control, read)| {
@@ -53,11 +58,6 @@ impl ProgramCompiler {
                 _ => None,
             })
             .collect();
-        let functions = self
-            .inline_persistent
-            .iter()
-            .filter(|(_, spec)| writes_one(&spec.graph, &spec.params))
-            .map(|(node, _)| *node);
         let synths = self
             .server
             .synths
@@ -77,32 +77,16 @@ impl ProgramCompiler {
             })
             .filter_map(|entry| self.server.proxies.get(&entry.name).copied());
         let orders = self.server.node_orders();
-        let last = functions
-            .chain(synths)
+        let last = synths
             .chain(proxies)
             .max_by_key(|node| orders.get(node).copied());
-        let node = match last {
-            Some(source) => {
-                let branch = self.server.default_group_branch(source);
-                self.server.place_node(Some(branch), AddAction::AddAfter)
-            }
-            None => self.server.place_node(None, AddAction::AddToHead),
-        };
-        let name = format!("temp__{}", self.inline_persistent.len());
-        self.post(format!("-> Synth('{name}')"));
-        self.inline_persistent.push((
-            node,
-            PersistentNodeSpec {
-                name: Some(name),
-                graph,
-                previous_graph: None,
-                filters: Vec::new(),
-                params: Vec::new(),
-                gain: 1.0,
-                fade_time_secs: 0.0,
-                order: 0,
-            },
-        ));
+        match last {
+            Some(source) => (
+                Some(self.server.default_group_branch(source)),
+                AddAction::AddAfter,
+            ),
+            None => (None, AddAction::AddToHead),
+        }
     }
 
     pub(super) fn apply_ndef_routing(&mut self) {
@@ -119,21 +103,8 @@ impl ProgramCompiler {
                 && !graph.writes_explicit_bus
                 && !graph.outputs.is_empty()
             {
-                let outs = graph.outputs.clone();
-                if let Ok(b_node) = graph.push(Rate::Scalar, UgenOp::Const(bus as f64)) {
-                    for (ch, out_id) in outs.into_iter().take(2).enumerate() {
-                        let _ = graph.push(
-                            Rate::Audio,
-                            UgenOp::OutBus {
-                                bus: b_node,
-                                channel: ch,
-                                input: out_id,
-                                mode: BusOutMode::Replace,
-                                xfade: None,
-                                is_control: false,
-                            },
-                        );
-                    }
+                let channels = graph.outputs.len().min(2);
+                if graph.push_outputs(bus, channels, false, BusOutMode::Replace) {
                     graph.writes_explicit_bus = true;
                 }
             }
@@ -170,12 +141,12 @@ impl ProgramCompiler {
         }
 
         // Resolve cross-proxy `Ndef.kr(\src, ch)` / `Ndef.ar(\src, ch)` references across all
-        // Ndef graphs and inline `{ ... }.play` graphs, allocating private control/audio buses
-        // and ordering each source before its consumers.
+        // Ndef graphs and the graphs of synths, allocating private control/audio buses and
+        // ordering each source before its consumers.
         let mut allocated_buses: HashMap<(String, bool), (usize, usize)> = HashMap::new();
         let mut bus_channels_needed: BTreeMap<(String, bool), usize> = BTreeMap::new();
         let mut consumer_deps: Vec<(String, String)> = Vec::new();
-        let mut inline_deps: Vec<(usize, String)> = Vec::new();
+        let mut synth_deps: Vec<(usize, String)> = Vec::new();
         let mut active_ndefs: BTreeSet<String> = self
             .jit
             .ndefs
@@ -208,8 +179,11 @@ impl ProgramCompiler {
                 }
             }
         }
-        for (node_id, spec) in &self.inline_persistent {
-            for node in &spec.graph.nodes {
+        for synth in self.server.synths.values() {
+            if synth.state == NodeState::Freed {
+                continue;
+            }
+            for node in &synth.graph.nodes {
                 if let UgenOp::Param { name, .. } = &node.op
                     && let Some((is_ctrl, ch, src_name)) = parse_ndef_marker(name)
                 {
@@ -218,7 +192,7 @@ impl ProgramCompiler {
                         .or_insert(1);
                     *entry = (*entry).max(ch.saturating_add(1));
                     active_ndefs.insert(src_name.clone());
-                    inline_deps.push((*node_id, src_name));
+                    synth_deps.push((synth.id, src_name));
                 }
             }
         }
@@ -250,44 +224,16 @@ impl ProgramCompiler {
                 if active_ndefs.contains(&src_name) {
                     entry.playing = true;
                 }
-                let outs = graph.outputs.clone();
-                if let Ok(b_node) = graph.push(Rate::Scalar, UgenOp::Const(bus.index as f64)) {
-                    let rate = if is_ctrl { Rate::Control } else { Rate::Audio };
-                    for ch in 0..bus.channels {
-                        let out_id = outs[ch % outs.len()];
-                        let _ = graph.push(
-                            rate,
-                            UgenOp::OutBus {
-                                bus: b_node,
-                                channel: ch,
-                                input: out_id,
-                                mode: BusOutMode::Replace,
-                                xfade: None,
-                                is_control: is_ctrl,
-                            },
-                        );
-                    }
-                    if !was_playing {
+                if graph.push_outputs(bus.index, bus.channels, is_ctrl, BusOutMode::Replace) {
+                    let channels = graph.outputs.len().min(2);
+                    // Source was also `.play`ed to speakers. Emit explicit bus 0 output too
+                    // so `OutBus` to private bus does not mute speaker output.
+                    if !was_playing
+                        || !graph.writes_explicit_bus
+                            && !is_ctrl
+                            && graph.push_outputs(0, channels, false, BusOutMode::Add)
+                    {
                         graph.writes_explicit_bus = true;
-                    } else if !graph.writes_explicit_bus && !is_ctrl {
-                        // Source was also `.play`ed to speakers. Emit explicit bus 0 output too
-                        // so `OutBus` to private bus does not mute speaker output.
-                        if let Ok(b0) = graph.push(Rate::Scalar, UgenOp::Const(0.0)) {
-                            for (ch, out_id) in outs.iter().copied().take(2).enumerate() {
-                                let _ = graph.push(
-                                    Rate::Audio,
-                                    UgenOp::OutBus {
-                                        bus: b0,
-                                        channel: ch,
-                                        input: out_id,
-                                        mode: BusOutMode::Add,
-                                        xfade: None,
-                                        is_control: false,
-                                    },
-                                );
-                            }
-                            graph.writes_explicit_bus = true;
-                        }
                     }
                 }
             }
@@ -299,8 +245,10 @@ impl ProgramCompiler {
         for (consumer_name, src_name) in &consumer_deps {
             reads.push((node_of(consumer_name), node_of(src_name)));
         }
-        for (node, src_name) in &inline_deps {
-            reads.push((Some(*node), node_of(src_name)));
+        // The branch of the default group moves as a whole, so a group keeps its own order.
+        for (id, src_name) in &synth_deps {
+            let branch = self.server.default_group_branch(*id);
+            reads.push((Some(branch), node_of(src_name)));
         }
         for src in self.jit.ndefs.values() {
             for dst in self.jit.ndefs.values() {
@@ -317,9 +265,6 @@ impl ProgramCompiler {
         }
         self.server.run_behind_sources(&sources);
         let orders = self.server.node_orders();
-        for (node, spec) in &mut self.inline_persistent {
-            spec.order = orders.get(node).copied().unwrap_or(spec.order);
-        }
         for (name, node) in &self.server.proxies {
             if let (Some(entry), Some(order)) = (self.jit.ndefs.get_mut(name), orders.get(node)) {
                 entry.order = *order;
@@ -353,8 +298,8 @@ impl ProgramCompiler {
                 rewrite_graph(graph);
             }
         }
-        for (_, spec) in &mut self.inline_persistent {
-            rewrite_graph(&mut spec.graph);
+        for synth in self.server.synths.values_mut() {
+            rewrite_graph(&mut synth.graph);
         }
     }
 }

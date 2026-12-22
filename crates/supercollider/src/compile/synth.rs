@@ -44,11 +44,20 @@ impl ProgramCompiler {
         let name = find_arg(args, name_pos, "defName")
             .and_then(|e| self.eval_sym_or_str(e))
             .unwrap_or_else(|| "default".to_owned());
-        let params = match find_arg(args, name_pos + 1, "args") {
-            Some(e) => self.parse_param_array(e)?,
-            None => Vec::new(),
-        };
+        let params = self.param_array_arg(args, name_pos + 1)?;
         Ok((name, params))
+    }
+
+    /// The `args` argument, an array of names and values.
+    fn param_array_arg(
+        &mut self,
+        args: &[Arg],
+        pos: usize,
+    ) -> Result<Vec<(String, f64)>, Diagnostic> {
+        match find_arg(args, pos, "args") {
+            Some(e) => self.parse_param_array(e),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// `Synth(defName, args, target, addAction)` and `Synth.new`, or
@@ -59,13 +68,24 @@ impl ProgramCompiler {
         args: &[Arg],
         span: Span,
     ) -> Result<TopVal, Diagnostic> {
-        let (target_id, action) = self.node_place(method, args, 2, 3);
-        let (synth_name, mut params) = self.synth_name_and_params(method, args)?;
+        let place = self.node_place(method, args, 2, 3);
+        let (synth_name, params) = self.synth_name_and_params(method, args)?;
         let def = self
             .synth_defs
             .get(&synth_name)
             .cloned()
             .unwrap_or_else(|| self.default_synth_def());
+        Ok(self.start_synth(synth_name, def, params, place, span))
+    }
+
+    fn start_synth(
+        &mut self,
+        name: String,
+        def: SynthDef,
+        mut params: Vec<(String, f64)>,
+        (target_id, action): (Option<usize>, AddAction),
+        span: Span,
+    ) -> TopVal {
         // Preserve SynthDef default `|freq = 300|` on persistent Synths when `freq` is not passed.
         if !params.iter().any(|(k, _)| k == "freq")
             && let Some((_, default_freq)) = def.controls.iter().find(|(k, _)| k == "freq")
@@ -74,13 +94,79 @@ impl ProgramCompiler {
         }
         let id = self
             .server
-            .create_synth(synth_name.clone(), def.graph, params, target_id, action);
-        self.post(format!("-> Synth('{synth_name}' : {id})"));
+            .create_synth(name.clone(), def.graph, params, target_id, action);
+        self.synth_started(id, name, span)
+    }
+
+    fn synth_started(&mut self, id: usize, name: String, span: Span) -> TopVal {
+        self.post(format!("-> Synth('{name}' : {id})"));
         self.push_span(span);
-        Ok(TopVal::Synth {
-            id,
-            name: synth_name,
-        })
+        TopVal::Synth { id, name }
+    }
+
+    /// Starts a function or a `SynthDef` as a synth, or gives `None` for another receiver.
+    /// `aFunction.play(target, outbus, fadeTime, addAction, args)`
+    /// `aSynthDef.play(target, args, addAction)`
+    pub(super) fn play_synth(
+        &mut self,
+        receiver: &Expr,
+        args: &[Arg],
+        span: Span,
+    ) -> Result<Option<TopVal>, Diagnostic> {
+        if let ExprKind::Block { params, body } = &receiver.kind {
+            let imported = self.export_imported_vars();
+            let mut graph = compile_ugen_block(
+                params,
+                body,
+                receiver.span,
+                &imported,
+                &mut self.server,
+                &mut self.rng,
+            )?;
+            let has_out = graph.writes_explicit_bus;
+            if !has_out
+                && let Some(bus) = self.named_arg_num(args, 1, "outbus")
+                && bus.is_finite()
+                && bus >= 0.0
+            {
+                let channels = graph.outputs.len().min(2);
+                graph.writes_explicit_bus =
+                    graph.push_outputs(bus.round() as usize, channels, false, BusOutMode::Add);
+            }
+            let params = self.param_array_arg(args, 4)?;
+            let (target, action) = match self.node_place("new", args, 0, 3) {
+                (None, _) if find_arg(args, 3, "addAction").is_none() => {
+                    self.function_place(&graph, &params)
+                }
+                place => place,
+            };
+            let def = SynthDef {
+                name: self.server.next_function_name(),
+                controls: graph.param_names(),
+                graph,
+            };
+            let name = def.name.clone();
+            // As in SuperCollider the function has a definition, which `\set` events look up.
+            self.synth_defs.insert(name.clone(), def.clone());
+            let id = self
+                .server
+                .create_function_synth(def, has_out, params, target, action);
+            return Ok(Some(self.synth_started(id, name, span)));
+        }
+        let Some(def) = self.try_compile_synthdef(receiver)? else {
+            return Ok(None);
+        };
+        self.post(format!("-> a SynthDef('{}')", def.name));
+        self.register_synth_def(def.clone(), receiver.span)?;
+        let params = self.param_array_arg(args, 1)?;
+        let place = self.node_place("new", args, 0, 2);
+        Ok(Some(self.start_synth(
+            def.name.clone(),
+            def,
+            params,
+            place,
+            span,
+        )))
     }
 
     pub(super) fn parse_param_array(

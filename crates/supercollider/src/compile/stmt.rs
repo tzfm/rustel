@@ -612,6 +612,9 @@ impl ProgramCompiler {
                     }
                     return Ok(());
                 }
+                if self.play_synth(receiver, args, orig.span)?.is_some() {
+                    return Ok(());
+                }
                 let tempo_bps = args
                     .first()
                     .and_then(|a| self.extract_tempo_clock_bps(&a.value));

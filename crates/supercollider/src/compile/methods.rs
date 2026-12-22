@@ -33,6 +33,11 @@ impl ProgramCompiler {
         if let Some(val) = self.eval_class_method_opt(receiver, method, args, orig)? {
             return Ok((val, false));
         }
+        if method == "play"
+            && let Some(synth) = self.play_synth(receiver, args, orig.span)?
+        {
+            return Ok((synth, false));
+        }
         let recv = self.eval_top_value(receiver)?;
         let recv_is_value = matches!(
             recv,

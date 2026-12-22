@@ -291,9 +291,11 @@ impl ProgramCompiler {
                             *beat += dt;
                         }
                         "play" => {
-                            if matches!(receiver.kind, ExprKind::Block { .. }) {
-                                let _ = self.emit_playable(receiver, span, None);
-                            } else if let TopVal::Event(map) = self.eval_top_value(receiver)? {
+                            let starts_synth =
+                                matches!(self.play_synth(receiver, args, span), Ok(Some(_)));
+                            if !starts_synth
+                                && let TopVal::Event(map) = self.eval_top_value(receiver)?
+                            {
                                 for mut ev in self.event_map_to_materialized_list(&map) {
                                     if events.len() >= MAX_ROUTINE_STEPS {
                                         break;
