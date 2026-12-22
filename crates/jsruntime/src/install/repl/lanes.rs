@@ -168,14 +168,14 @@ fn reset<'js>(ctx: Ctx<'js>) -> rquickjs::Result<()> {
 
 /// The REPL's `hush()`: drops every lane collected so far, muted lanes too,
 /// and the `all` and `each` transforms, and returns silence. Lanes collected
-/// after the call still play. With a pattern, as in `hush(p)` or
-/// `every(2, hush)`, it returns silence in place of that pattern and drops
+/// after the call still play. With a pattern, as in `every(2, hush)` or
+/// `s bd # hush`, it returns silence in place of that pattern and drops
 /// nothing.
 fn hush<'js>(
     ctx: Ctx<'js>,
-    replaced: Rest<rquickjs::Value<'js>>,
+    args: Rest<rquickjs::Value<'js>>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    if replaced.0.is_empty() {
+    if !args.0.iter().any(|arg| unwrap_pattern(arg).is_some()) {
         reset(ctx.clone())?;
     }
     state(&ctx)?.get(SILENCE)

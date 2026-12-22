@@ -271,6 +271,17 @@ pub(in crate::install) fn install_standins<'js>(
     let make_global: Function = ctx
         .eval("(warn, index, silence) => function () { warn(index); return silence; }")
         .map_err(|error| error.to_string())?;
+    // The free form of a method keeps the pattern that comes last, as the
+    // method keeps its own.
+    let make_free: Function = ctx
+        .eval(
+            "(warn, index, silence) => function (...args) {\
+                warn(index);\
+                const last = args.at(-1);\
+                return last?._Pattern ? last : silence;\
+            }",
+        )
+        .map_err(|error| error.to_string())?;
     let make_setter: Function = ctx
         .eval(
             "((defineProperty, target) => (name) => function (value) {\
@@ -341,6 +352,7 @@ pub(in crate::install) fn install_standins<'js>(
             list.push(name);
             index
         };
+        let is_method = has_own(&has_own_fn, proto, name)?;
         if MOTION_SIGNALS.binary_search(&name).is_ok() {
             install_signal_standin(
                 ctx,
@@ -354,7 +366,8 @@ pub(in crate::install) fn install_standins<'js>(
                 name,
             )?;
         } else {
-            let function: Function = make_global
+            let make = if is_method { &make_free } else { &make_global };
+            let function: Function = make
                 .call((warn_fn.clone(), index, silence.clone()))
                 .map_err(|error| error.to_string())?;
             configure_function(&function, name, 0, true).map_err(|error| error.to_string())?;

@@ -245,6 +245,10 @@ fn a_call_reads_its_arguments_as_its_method_does() {
         ),
         (r#"s("bd").noisehat()"#, "s bd # noisehat"),
         (r#"s("bd").zap(0.5)"#, "s bd # zap 0.5"),
+        (
+            r#"s("bd").markcss('color:red')"#,
+            "s bd # markcss 'color:red'",
+        ),
         ("randrun(4).note()", "randrun 4 # note"),
         ("pure(60).note()", "pure 60 # note"),
         (
@@ -259,6 +263,7 @@ fn a_call_reads_its_arguments_as_its_method_does() {
             r#"s("bd sd").superimpose(rev)"#,
             "s [bd sd] # superimpose rev",
         ),
+        (r#"s("bd").cps(1)"#, "s bd # cps 1"),
     ] {
         let expected = notes(strudel);
         assert!(!expected.is_empty(), "{strudel}");
@@ -311,10 +316,17 @@ fn a_call_on_the_whole_score_runs_while_it_is_read() {
         let mondo = format!("mondo`{parts}\n$ ({call})`");
         assert_eq!(notes(&mondo), doubled, "{call}");
     }
-    assert_eq!(
-        notes("mondo`$ (note [c3 e3])\n$ (hush)\n$ (note [g4 b4])`"),
-        notes(r#"note("g4 b4")"#)
-    );
+    for score in [
+        "$ (note [c3 e3])\n$ (hush)\n$ (note [g4 b4])",
+        // Piped, it silences that pattern and no other part.
+        "$ (note [g4 b4])\n$ (note [c3 e3] # hush)",
+    ] {
+        assert_eq!(
+            notes(&format!("mondo`{score}`")),
+            notes(r#"note("g4 b4")"#),
+            "{score}"
+        );
+    }
     assert_eq!(
         notes("mondo`$ (setDefaultVoicings lefthand)\n$ (chord Cm7 # voicing)`"),
         notes("setDefaultVoicings('lefthand')\nchord(\"Cm7\").voicing()")
