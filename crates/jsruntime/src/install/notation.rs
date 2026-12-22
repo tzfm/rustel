@@ -155,7 +155,8 @@ fn documented_reading(name: &str, index: usize) -> Reading {
     };
     let declared = Reading::declared(parameter.r#type);
     Reading {
-        value: declared.value && !patterned,
+        // A combinator makes a pattern of data, and takes a function as it is.
+        value: declared.value && !(patterned && declared.data),
         text: declared.text && !patterned,
         ..declared
     }
@@ -390,9 +391,9 @@ mod tests {
         }
     }
 
-    /// A combinator and a control make a pattern of each argument, whatever
-    /// their entries say, except where the registration or the control says
-    /// that the argument is configuration or code.
+    /// A combinator and a control make a pattern of each number and text,
+    /// whatever their entries say, except where the registration or the
+    /// control says that the argument is configuration or code.
     #[test]
     fn a_combinator_or_a_control_reads_patterns() {
         for name in ["fast", "transpose", "every", "gain", "color", "cps"] {
@@ -402,6 +403,7 @@ mod tests {
         for name in ["midi", "osc", "superdirt", "serial", "samples", "pure"] {
             assert!(documented_reading(name, 0).value, "{name}");
         }
+        assert!(documented_reading("every", 1).value);
         assert!(documented_reading("bbexpr", 0).text);
         // The arguments after the source of a worklet are its inputs.
         assert!(documented_reading("worklet", 0).text);

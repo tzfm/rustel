@@ -263,6 +263,10 @@ fn a_call_reads_its_arguments_as_its_method_does() {
             r#"s("bd sd").superimpose(rev)"#,
             "s [bd sd] # superimpose rev",
         ),
+        (
+            r#"s("bd sd").echoWith(2, 0.125, rev)"#,
+            "s [bd sd] # echoWith 2 0.125 rev",
+        ),
         (r#"s("bd").cps(1)"#, "s bd # cps 1"),
     ] {
         let expected = notes(strudel);
