@@ -1,5 +1,6 @@
 use super::*;
 use crate::compile::value::num_eq;
+use std::borrow::Cow;
 
 type PfuncEvalFn = Arc<
     dyn Fn(&HashMap<String, PatVal>, Option<&PatVal>, &[PatVal], &mut PatRng, &mut usize) -> PatVal
@@ -304,13 +305,13 @@ impl ProgramCompiler {
                     .eval_sym_or_str(index)
                     .unwrap_or_else(|| "degree".to_owned());
                 Ok(Arc::new(move |ev, _, _, _, budget| {
-                    let Some(val) = ev.get(&key) else {
+                    let Some(val) = event_value(ev, &key) else {
                         return PatVal::Num(0.0);
                     };
-                    if !charge_pat_val(val, budget) {
+                    if !charge_pat_val(&val, budget) {
                         return PatVal::Num(0.0);
                     }
-                    val.clone()
+                    val.into_owned()
                 }))
             }
             ExprKind::Index { .. } => {
@@ -368,13 +369,17 @@ impl ProgramCompiler {
                         method.clone()
                     };
                     return Ok(Arc::new(move |ev, input, _, _, budget| {
-                        let Some(val) = ev.get(&key).or(input) else {
+                        let val = match input {
+                            Some(input) if !ev.contains_key(&key) => Some(Cow::Borrowed(input)),
+                            _ => event_value(ev, &key),
+                        };
+                        let Some(val) = val else {
                             return PatVal::Num(0.0);
                         };
-                        if !charge_pat_val(val, budget) {
+                        if !charge_pat_val(&val, budget) {
                             return PatVal::Num(0.0);
                         }
-                        val.clone()
+                        val.into_owned()
                     }));
                 }
                 if method == "if" {

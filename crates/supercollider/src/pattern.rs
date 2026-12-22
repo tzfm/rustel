@@ -7,6 +7,7 @@
 //! `Plazy`, `Pchain`, `Pbindef`, `Pmono`, `PmonoArtic`) into deterministic
 //! event sequences and lowers them directly into `rustel_core::Pattern`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -1324,11 +1325,8 @@ impl StreamCursor {
                 Some(v.clone())
             }
             ValueStream::Key(k) => {
-                let v = event.get(k)?;
-                if !charge_pat_val(v, budget) {
-                    return None;
-                }
-                Some(v.clone())
+                let v = event_value(event, k)?;
+                charge_pat_val(&v, budget).then(|| v.into_owned())
             }
             ValueStream::Seq { .. }
             | ValueStream::Ser { .. }
@@ -2159,13 +2157,6 @@ fn apply_stream_unary_op(kind: UnaryStreamOp, x: f64) -> f64 {
     if out.is_finite() { out } else { 0.0 }
 }
 
-/// `left op right` for two values of an event.
-pub(crate) fn combine_pat_vals(op: StreamBinOp, left: &PatVal, right: &PatVal) -> PatVal {
-    let mut budget = MAX_PAT_VAL_WEIGHT;
-    let apply = |a, b| apply_stream_bin_op(op, a, b);
-    map_pat_val_binary(left, right, apply, &mut budget, &mut 0, 0).unwrap_or(PatVal::Nil)
-}
-
 fn map_pat_val_unary(val: &PatVal, f: impl Fn(f64) -> f64 + Copy) -> PatVal {
     match val {
         PatVal::Rest(d) => PatVal::Rest(*d),
@@ -2411,50 +2402,142 @@ pub fn resolve_event_pitches(event: &HashMap<String, PatVal>) -> Vec<(f64, f64)>
     }
 
     // 4. `\degree` through `\scale` (+ optional `\tuning` / `\stepsPerOctave`) + `\mtranspose`
-    if let Some(dv) = event.get("degree") {
-        let degrees = dv.as_num_list();
-        if !degrees.is_empty() {
-            let mtranspose = event
-                .get("mtranspose")
-                .and_then(PatVal::as_f64)
-                .unwrap_or(0.0);
-            let mut scale = match event.get("scale") {
-                Some(PatVal::Scale(sc)) => (**sc).clone(),
-                Some(PatVal::Array(arr)) => {
-                    let degs: Vec<f64> = arr.iter().filter_map(PatVal::as_f64).collect();
-                    ScScale::new(degs, steps_per_octave.unwrap_or(12.0), None)
-                }
-                Some(PatVal::Sym(name)) => ScScale::from_name(name),
-                _ => ScScale::from_name("major"),
-            };
-            if let Some(t) = tuning_override {
-                scale.pitches_per_octave = t.semitones.len().max(1) as f64;
-                scale.tuning = t;
-            } else if let Some(spo) = steps_per_octave
-                && !matches!(event.get("scale"), Some(PatVal::Scale(_)))
-            {
-                scale.pitches_per_octave = spo;
-                scale.tuning = ScTuning::et(spo.round().clamp(1.0, 120.0) as usize);
-            }
-            let oct_semi = scale.tuning.octave_semitones();
-            let root_semi = (root + gtranspose) * (oct_semi / scale.pitches_per_octave.max(1.0));
-            return degrees
-                .into_iter()
-                .map(|deg| {
-                    let total_deg = deg + mtranspose;
-                    let semi = scale.degree_to_semitone(total_deg);
-                    let midi = 60.0 + (octave - 5.0) * oct_semi + semi + root_semi + ctranspose;
-                    let hz = (crate::units::midi_cps(midi) * harmonic + detune).max(1.0);
-                    sanitize_pair(hz, midi)
-                })
-                .collect();
-        }
+    let mut degrees = event.get("degree").map_or(Vec::new(), PatVal::as_num_list);
+    if degrees.is_empty() {
+        degrees.push(0.0);
     }
+    let mtranspose = event
+        .get("mtranspose")
+        .and_then(PatVal::as_f64)
+        .unwrap_or(0.0);
+    let mut scale = match event.get("scale") {
+        Some(PatVal::Scale(sc)) => (**sc).clone(),
+        Some(PatVal::Array(arr)) => {
+            let degs: Vec<f64> = arr.iter().filter_map(PatVal::as_f64).collect();
+            ScScale::new(degs, steps_per_octave.unwrap_or(12.0), None)
+        }
+        Some(PatVal::Sym(name)) => ScScale::from_name(name),
+        _ => ScScale::from_name("major"),
+    };
+    if let Some(t) = tuning_override {
+        scale.pitches_per_octave = t.semitones.len().max(1) as f64;
+        scale.tuning = t;
+    } else if let Some(spo) = steps_per_octave
+        && !matches!(event.get("scale"), Some(PatVal::Scale(_)))
+    {
+        scale.pitches_per_octave = spo;
+        scale.tuning = ScTuning::et(spo.round().clamp(1.0, 120.0) as usize);
+    }
+    let oct_semi = scale.tuning.octave_semitones();
+    let root_semi = (root + gtranspose) * (oct_semi / scale.pitches_per_octave.max(1.0));
+    degrees
+        .into_iter()
+        .map(|deg| {
+            let semi = scale.degree_to_semitone(deg + mtranspose);
+            let midi = 60.0 + (octave - 5.0) * oct_semi + semi + root_semi + ctranspose;
+            let hz = (crate::units::midi_cps(midi) * harmonic + detune).max(1.0);
+            sanitize_pair(hz, midi)
+        })
+        .collect()
+}
 
-    // Default C4 (MIDI 60)
-    let midi = octave * 12.0 + root + ctranspose;
-    let hz = (crate::units::midi_cps(midi) * harmonic + detune).max(1.0);
-    vec![sanitize_pair(hz, midi)]
+/// `\amp` and `\legato` of an event that does not set them.
+const DEFAULT_AMP: f64 = 0.1;
+const DEFAULT_LEGATO: f64 = 0.8;
+/// The level of a note relative to an event without `\amp`, which plays at the level of its
+/// SynthDef.
+const LEVEL_KEY: &str = "__level";
+
+fn db_level(db: f64) -> f64 {
+    crate::units::db_amp(db.clamp(-160.0, 24.0))
+}
+
+/// The value of a key of an event. A key that the event does not set has its default.
+pub(crate) fn event_value<'a>(
+    event: &'a HashMap<String, PatVal>,
+    key: &str,
+) -> Option<Cow<'a, PatVal>> {
+    match event.get(key) {
+        Some(value) => Some(Cow::Borrowed(value)),
+        None => event_default(event, key).map(Cow::Owned),
+    }
+}
+
+fn event_default(event: &HashMap<String, PatVal>, key: &str) -> Option<PatVal> {
+    let num = |key: &str| event.get(key).and_then(PatVal::as_f64);
+    // The pitch without the keys that act on it after `key`, because they act when it plays.
+    let pitch = |later: &[&str], from_pair: &dyn Fn((f64, f64)) -> f64| {
+        let mut event = event.clone();
+        event.retain(|key, _| !later.contains(&key.as_str()));
+        let pairs = resolve_event_pitches(&event).into_iter();
+        let mut values: Vec<PatVal> = pairs.map(|p| PatVal::Num(from_pair(p))).collect();
+        match values.len() {
+            1 => values.remove(0),
+            _ => PatVal::Array(values),
+        }
+    };
+    let level = |level: f64| level * DEFAULT_AMP;
+    Some(match key {
+        "degree" | "mtranspose" | "gtranspose" | "ctranspose" | "root" | "detune" | "pan"
+        | "strum" | "lag" | "timingOffset" | "out" | "chan" => PatVal::Num(0.0),
+        "dur" | "stretch" | "harmonic" => PatVal::Num(1.0),
+        "octave" => PatVal::Num(5.0),
+        "stepsPerOctave" => PatVal::Num(12.0),
+        "legato" => PatVal::Num(DEFAULT_LEGATO),
+        "sustain" => PatVal::Num(event_dur(event) * num("legato").unwrap_or(DEFAULT_LEGATO)),
+        "amp" => match (event.get("db"), event.get(LEVEL_KEY)) {
+            (Some(db), _) => map_pat_val_unary(db, db_level),
+            (None, Some(own)) => map_pat_val_unary(own, level),
+            (None, None) => PatVal::Num(DEFAULT_AMP),
+        },
+        "db" => map_pat_val_unary(event.get(LEVEL_KEY).unwrap_or(&PatVal::Num(1.0)), |own| {
+            crate::units::amp_db(level(own))
+        }),
+        "freq" => pitch(&["harmonic", "detune"], &|(hz, _)| hz),
+        "midinote" => pitch(&["freq", "ctranspose"], &|(_, midi)| midi),
+        "note" => {
+            let steps = num("stepsPerOctave").filter(|n| *n > 0.0).unwrap_or(12.0);
+            let later = [
+                "freq",
+                "midinote",
+                "octave",
+                "root",
+                "gtranspose",
+                "ctranspose",
+                "tuning",
+            ];
+            pitch(&later, &|(_, midi)| (midi - 60.0) * steps / 12.0)
+        }
+        _ => return None,
+    })
+}
+
+/// Change a key of an event as `Padd` and `Pmul` do.
+pub(crate) fn change_event_key(
+    event: &mut HashMap<String, PatVal>,
+    key: &str,
+    op: StreamBinOp,
+    by: &PatVal,
+) {
+    let Some(old) = event_value(event, key) else {
+        event.insert(key.to_owned(), by.clone());
+        return;
+    };
+    let mut budget = MAX_PAT_VAL_WEIGHT;
+    let apply = |a, b| apply_stream_bin_op(op, a, b);
+    let new = map_pat_val_binary(&old, by, apply, &mut budget, &mut 0, 0).unwrap_or(PatVal::Nil);
+    let relative = |amp: f64| amp / DEFAULT_AMP;
+    let (key, new) = match key {
+        "amp" if !event.contains_key("amp") && !event.contains_key("db") => {
+            (LEVEL_KEY, map_pat_val_unary(&new, relative))
+        }
+        "db" if !event.contains_key("amp") && !event.contains_key("db") => (
+            LEVEL_KEY,
+            map_pat_val_unary(&new, |db| relative(db_level(db))),
+        ),
+        _ => (key, new),
+    };
+    event.insert(key.to_owned(), new);
 }
 
 /// Ordered key/stream pairs of a `Pbind`, `Pmono`, `PmonoArtic`, or `Pbindef`.
@@ -2621,12 +2704,7 @@ pub(crate) fn push_event_notes(
     let explicit_amp_val = ev_map
         .get("amp")
         .and_then(PatVal::as_f64)
-        .or_else(|| {
-            ev_map
-                .get("db")
-                .and_then(PatVal::as_f64)
-                .map(|db| libm::pow(10.0, db.clamp(-160.0, 24.0) / 20.0))
-        })
+        .or_else(|| ev_map.get("db").and_then(PatVal::as_f64).map(db_level))
         .filter(|a| a.is_finite());
     let explicit_pitch = PITCH_KEYS.iter().any(|k| ev_map.contains_key(*k));
     let explicit_amp = !is_rest && explicit_amp_val.is_some();
@@ -2730,7 +2808,7 @@ pub(crate) fn push_event_notes(
         let pitches = resolve_event_pitches(ev_map);
         let mut voice_count = pitches.len();
         for k in [
-            "pan", "amp", "db", "legato", "sustain", "cutoff", "lpf", "ffreq", "rq",
+            "pan", "amp", "db", LEVEL_KEY, "legato", "sustain", "cutoff", "lpf", "ffreq", "rq",
         ] {
             if let Some(v) = ev_map.get(k) {
                 voice_count = voice_count.max(val_len(v));
@@ -2756,10 +2834,13 @@ pub(crate) fn push_event_notes(
                     ev_map
                         .get("db")
                         .and_then(|v| val_f64_at(v, chord_idx))
-                        .map(|db| libm::pow(10.0, db.clamp(-160.0, 24.0) / 20.0))
+                        .map(db_level)
                 })
                 .filter(|a| a.is_finite())
-                .unwrap_or(amp);
+                .unwrap_or_else(|| {
+                    let level = ev_map.get(LEVEL_KEY).filter(|_| !explicit_amp);
+                    amp * level.and_then(|v| val_f64_at(v, chord_idx)).unwrap_or(1.0)
+                });
             let pan_i = ev_map.get("pan").and_then(|v| val_f64_at(v, chord_idx));
             let legato_i = ev_map
                 .get("legato")

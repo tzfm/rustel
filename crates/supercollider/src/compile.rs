@@ -20,7 +20,7 @@ use crate::lexer::{Diagnostic, Span};
 use crate::pattern::{
     EventPatternSpec, MAX_PAT_VAL_DEPTH, MAX_PAT_VAL_WEIGHT, MAX_PATTERN_PAIRS,
     MAX_PATTERN_STREAM_NODES, MAX_STREAM_DEPTH, MAX_STREAM_NODES, MaterializedEvent, PatFn, PatRng,
-    PatVal, StreamBinOp, UnaryStreamOp, ValueStream, charge_pat_val,
+    PatVal, StreamBinOp, UnaryStreamOp, ValueStream, charge_pat_val, event_value,
     events_to_rustel_pattern_with_finite, fraction_from_f64, wrap_index_f64,
 };
 use crate::server::{

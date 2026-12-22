@@ -405,6 +405,21 @@ fn a_changed_pattern_keeps_its_length_and_paddp_repeats_it() {
 }
 
 #[test]
+fn a_key_that_an_event_does_not_set_starts_from_its_default() {
+    for src in [
+        r"Padd(\octave, 1, Pbind(\degree, 0, \dur, 4)).play;",
+        r"Padd(\midinote, 12, Pbind(\degree, 0, \dur, 4)).play;",
+        r"Pbind(\octave, Pkey(\octave) + 1, \dur, 4).play;",
+        r"Pbind(\octave, Pfunc({ |e| e[\octave] + 1 }), \dur, 4).play;",
+    ] {
+        assert_eq!(notes(src, 1), [72.0], "{src}");
+    }
+    let level = |src: &str| timed(src, 1, "gain")[0].1;
+    let half = level(r"Pmul(\amp, 0.5, Pbind(\dur, 4)).play;");
+    assert_eq!(half * 2.0, level(r"Pbind(\dur, 4).play;"));
+}
+
+#[test]
 fn a_pattern_without_a_length_plays_nothing() {
     for src in [
         r"Pfindur(0, Pbind(\midinote, 60, \dur, 0.25)).play;",

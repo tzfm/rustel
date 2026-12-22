@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::jitlib::JitState;
 use crate::pattern::{
     EventPatternSpec, MAX_CURSOR_STEPS, MAX_PATTERN_EVENTS, MAX_PATTERN_STREAM_NODES,
-    MaterializedEvent, PatRng, PatVal, StreamBinOp, StreamCursor, ValueStream, combine_pat_vals,
+    MaterializedEvent, PatRng, PatVal, StreamBinOp, StreamCursor, ValueStream, change_event_key,
     event_dur, push_event_notes,
 };
 
@@ -618,15 +618,14 @@ impl Event {
 
     fn change(&mut self, key: &str, op: KeyOp, value: PatVal) {
         let op = match op {
-            KeyOp::Set => None,
-            KeyOp::Add => Some(StreamBinOp::Add),
-            KeyOp::Mul | KeyOp::Stretch => Some(StreamBinOp::Mul),
+            KeyOp::Set => {
+                self.keys.insert(key.to_owned(), value);
+                return;
+            }
+            KeyOp::Add => StreamBinOp::Add,
+            KeyOp::Mul | KeyOp::Stretch => StreamBinOp::Mul,
         };
-        let changed = match (op, self.keys.get(key)) {
-            (Some(op), Some(old)) => combine_pat_vals(op, old, &value),
-            _ => value,
-        };
-        self.keys.insert(key.to_owned(), changed);
+        change_event_key(&mut self.keys, key, op, &value);
     }
 }
 
