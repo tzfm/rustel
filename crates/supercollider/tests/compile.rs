@@ -293,7 +293,7 @@ fn sclang_midi_channels_count_from_zero() {
 }
 
 #[test]
-fn an_index_before_a_list_wraps_to_its_end() {
+fn an_index_past_an_end_of_a_list_wraps_around() {
     for (list, want) in [
         ("Pseq([60, 64, 67], 1, -1)", vec![67.0, 60.0, 64.0]),
         ("Pser([60, 64, 67], 3, -1)", vec![67.0, 60.0, 64.0]),
@@ -303,6 +303,14 @@ fn an_index_before_a_list_wraps_to_its_end() {
         ),
         ("Pslide([60, 64, 67], 1, 2, 1, -1)", vec![67.0, 60.0]),
         ("Pswitch([60, 64, 67], Pseq([-1, 0], 1))", vec![67.0, 60.0]),
+        (
+            "Pwalk([60, 64, 67], Pseq([1], 4))",
+            vec![60.0, 64.0, 67.0, 60.0],
+        ),
+        (
+            "Pwalk([60, 64, 67], Pseq([1], 4), Pseq([1, -1], inf))",
+            vec![60.0, 64.0, 67.0, 64.0],
+        ),
     ] {
         let src = format!(r"Pbind(\midinote, {list}, \dur, 0.5).play;");
         assert_eq!(notes(&src, 2), want, "{list}");

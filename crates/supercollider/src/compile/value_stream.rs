@@ -454,6 +454,12 @@ impl ProgramCompiler {
             })
         };
 
+        let parse_position = |this: &mut Self, idx: usize| -> isize {
+            this.eval_arg_num(args, idx)
+                .unwrap_or(0.0)
+                .clamp(-1_000_000.0, 1_000_000.0) as isize
+        };
+
         // An offset past either end of the list wraps around.
         let parse_offset = |this: &mut Self, idx: usize, len: usize| -> usize {
             wrap_index_f64(this.eval_arg_num(args, idx).unwrap_or(0.0), len)
@@ -584,10 +590,7 @@ impl ProgramCompiler {
                     .unwrap_or(1.0)
                     .clamp(-1_000_000.0, 1_000_000.0)
                     .round() as isize;
-                let start = self
-                    .eval_arg_num(args, 4)
-                    .unwrap_or(0.0)
-                    .clamp(-1_000_000.0, 1_000_000.0) as isize;
+                let start = parse_position(self, 4);
                 let wrap_at_end = args
                     .get(5)
                     .and_then(|a| self.eval_top_value(&a.value).ok())
@@ -628,7 +631,7 @@ impl ProgramCompiler {
                 let items = parse_list(self, 0)?;
                 let step = self.compile_arg_stream_or_num(args, 1, depth + 1, 1.0)?;
                 let direction = self.compile_arg_stream_or_num(args, 2, depth + 1, 1.0)?;
-                let start = self.eval_arg_num(args, 3).unwrap_or(0.0).max(0.0) as usize;
+                let start = parse_position(self, 3);
                 Ok(ValueStream::Walk {
                     items,
                     step: Box::new(step),

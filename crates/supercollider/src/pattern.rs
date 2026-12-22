@@ -306,7 +306,7 @@ pub enum ValueStream {
         items: Vec<ValueStream>,
         step: Box<ValueStream>,
         direction: Box<ValueStream>,
-        start: usize,
+        start: isize,
     },
     Clutch {
         inner: Box<ValueStream>,
@@ -805,7 +805,7 @@ impl StreamCursor {
                     rng,
                     child_depth,
                 )));
-                walk_pos = (*start).min(i64::MAX as usize) as i64;
+                walk_pos = *start as i64;
             }
             ValueStream::Clutch { inner, connected } => {
                 input_cursor = Some(Box::new(StreamCursor::new_at_depth(
@@ -1138,34 +1138,23 @@ impl StreamCursor {
                 }
             }
             ValueStream::Walk { .. } => {
-                let n = len as i64;
-                if self.index > 0 {
-                    let step_v = self
-                        .input_cursor
-                        .as_mut()?
-                        .next_budgeted(event, beat_time, rng, budget)?
-                        .as_f64()?;
-                    let step_i = step_v.round().clamp(-1e15, 1e15) as i64;
-                    let next_pos = self
-                        .walk_pos
-                        .saturating_add(step_i.saturating_mul(self.walk_dir));
-                    if next_pos < 0 || next_pos >= n {
-                        let dir_v = self
-                            .right_cursor
-                            .as_mut()
-                            .and_then(|c| c.next_budgeted(event, beat_time, rng, budget))
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(-self.walk_dir as f64);
-                        self.walk_dir = if dir_v < 0.0 { -1 } else { 1 };
-                        self.walk_pos = self
-                            .walk_pos
-                            .saturating_add(step_i.saturating_mul(self.walk_dir))
-                            .clamp(0, n - 1);
-                    } else {
-                        self.walk_pos = next_pos;
-                    }
+                if self.index == 0 {
+                    self.walk_dir = self.next_direction(event, beat_time, rng, budget);
                 }
-                self.walk_pos.clamp(0, n - 1) as usize
+                let step = self
+                    .input_cursor
+                    .as_mut()?
+                    .next_budgeted(event, beat_time, rng, budget)?
+                    .as_f64()?
+                    .round() as i64;
+                let at = self.walk_pos;
+                let mut next = at.saturating_add(step.saturating_mul(self.walk_dir));
+                if usize::try_from(next).map_or(true, |next| next >= len) {
+                    self.walk_dir = self.next_direction(event, beat_time, rng, budget);
+                    next = at.saturating_add(step.saturating_mul(self.walk_dir));
+                }
+                self.walk_pos = next.rem_euclid(len as i64);
+                usize::try_from(at).ok()?
             }
             ValueStream::Switch { .. } => {
                 let which = self
@@ -1179,6 +1168,21 @@ impl StreamCursor {
         };
         self.index += 1;
         Some(slot)
+    }
+
+    /// The way `Pwalk` goes next. It goes forward unless its pattern says otherwise.
+    fn next_direction(
+        &mut self,
+        event: &HashMap<String, PatVal>,
+        beat_time: f64,
+        rng: &mut PatRng,
+        budget: &mut usize,
+    ) -> i64 {
+        self.right_cursor
+            .as_mut()
+            .and_then(|c| c.next_budgeted(event, beat_time, rng, budget))
+            .and_then(|v| v.as_f64())
+            .map_or(1, |direction| direction.round() as i64)
     }
 
     fn next_budgeted(
