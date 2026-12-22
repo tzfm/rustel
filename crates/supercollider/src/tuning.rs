@@ -111,6 +111,17 @@ impl ScScale {
         }
     }
 
+    /// Takes a tuning that has as many steps as the scale counts in an octave. Any other tuning
+    /// would move the degrees to other pitches, so the scale keeps the one that it has.
+    /// Returns whether the tuning fits.
+    pub(crate) fn set_tuning(&mut self, tuning: ScTuning) -> bool {
+        let fits = tuning.semitones.len() as f64 == self.pitches_per_octave;
+        if fits {
+            self.tuning = tuning;
+        }
+        fits
+    }
+
     /// Convert a scale degree to semitone offset using the scale's tuning.
     pub fn degree_to_semitone(&self, degree: f64) -> f64 {
         if self.degrees.is_empty() || !degree.is_finite() {

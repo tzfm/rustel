@@ -1361,10 +1361,13 @@ fn sclang_stdlib_methods_slicing_case_for_and_closure_value_work() {
 
 #[test]
 fn scale_tuning_and_microtonal_pbind_preserve_exact_pitches() {
-    for scale in [
-        r"Scale.bhairav.tuning_(Tuning.just)",
-        r"Scale.bhairav(Tuning.just)",
-        r"Scale.bhairav(\just)",
+    let just = [130.8128, 163.516, 196.219];
+    for (scale, wanted) in [
+        (r"Scale.bhairav.tuning_(Tuning.just)", just),
+        (r"Scale.bhairav(Tuning.just)", just),
+        (r"Scale.bhairav(\just)", just),
+        // A tuning with 19 steps does not fit a scale that counts 12.
+        (r"Scale.bhairav(\et19)", [130.8128, 164.8138, 195.9977]),
     ] {
         let src = format!(
             r#"
@@ -1387,9 +1390,9 @@ fn scale_tuning_and_microtonal_pbind_preserve_exact_pitches() {
         assert_eq!(
             freqs.len(),
             3,
-            "expected 3 just-intonation notes from {scale}, got {freqs:?}"
+            "expected 3 notes from {scale}, got {freqs:?}"
         );
-        for (freq, want) in freqs.iter().zip([130.8128, 163.516, 196.219]) {
+        for (freq, want) in freqs.iter().zip(wanted) {
             assert!((freq - want).abs() < 0.05, "{scale}: {freq}, want {want}");
         }
     }

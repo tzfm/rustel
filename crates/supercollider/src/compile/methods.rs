@@ -428,7 +428,13 @@ impl ProgramCompiler {
         if let Some(arg) = args.first()
             && let Some(tuning) = self.eval_top_value(&arg.value)?.into_tuning()
         {
-            scale.tuning = tuning;
+            let steps = tuning.semitones.len();
+            if !scale.set_tuning(tuning) {
+                self.post(format!(
+                    "WARNING: a tuning of {steps} steps does not fit {} steps per octave",
+                    scale.pitches_per_octave
+                ));
+            }
         }
         Ok(TopVal::Scale(scale))
     }
