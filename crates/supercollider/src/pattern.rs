@@ -294,7 +294,7 @@ pub enum ValueStream {
         repeats: usize,
         len: usize,
         step: isize,
-        start: usize,
+        start: isize,
         wrap_at_end: bool,
     },
     Patlace {
@@ -1128,7 +1128,7 @@ impl StreamCursor {
                 if *window == 0 || self.index >= repeats.saturating_mul(*window) {
                     return None;
                 }
-                let at = ((*start).min(i64::MAX as usize) as i128)
+                let at = (*start as i128)
                     .saturating_add(((self.index / window) as i128).saturating_mul(*step as i128))
                     .saturating_add((self.index % window) as i128);
                 if *wrap_at_end {
@@ -1173,7 +1173,7 @@ impl StreamCursor {
                     .as_mut()?
                     .next_budgeted(event, beat_time, rng, budget)?
                     .as_f64()?;
-                (which.max(0.0).floor() as usize) % len
+                wrap_index_f64(which, len)
             }
             _ => return None,
         };
@@ -1800,10 +1800,7 @@ impl StreamCursor {
                     return match list_val {
                         PatVal::Array(xs) if xs.is_empty() => None,
                         PatVal::Array(xs) => {
-                            let i = (i_f.floor().clamp(-1e15, 1e15) as i64)
-                                .rem_euclid(xs.len() as i64)
-                                as usize;
-                            let elem = &xs[i];
+                            let elem = &xs[wrap_index_f64(i_f, xs.len())];
                             if !charge_pat_val(elem, budget) {
                                 return None;
                             }
@@ -2144,6 +2141,14 @@ pub(crate) fn event_is_rest(event: &HashMap<String, PatVal>) -> bool {
             .iter()
             .chain(&["dur"])
             .any(|k| event.get(*k) == Some(&PatVal::Nil))
+}
+
+/// The list index that `raw` stands for when an index past either end wraps around.
+pub(crate) fn wrap_index_f64(raw: f64, len: usize) -> usize {
+    if len == 0 || !raw.is_finite() {
+        return 0;
+    }
+    (raw.clamp(-1e15, 1e15) as i64).rem_euclid(len as i64) as usize
 }
 
 /// The beat inside the current pass of `Pseg` or `Pstep`. `None` after the last pass,

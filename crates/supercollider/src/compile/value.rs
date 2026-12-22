@@ -472,13 +472,6 @@ pub(super) fn checked_array_index(val: &TopVal, len: usize) -> Option<usize> {
     (idx < len).then_some(idx)
 }
 
-pub(super) fn wrap_index_f64(raw: f64, len: usize) -> usize {
-    if len == 0 || !raw.is_finite() {
-        return 0;
-    }
-    (raw.clamp(-1e15, 1e15) as i64).rem_euclid(len as i64) as usize
-}
-
 pub(super) fn parse_repeat_count(val: f64, default: usize, max: usize) -> usize {
     if val.is_infinite() && val.is_sign_positive() {
         usize::MAX

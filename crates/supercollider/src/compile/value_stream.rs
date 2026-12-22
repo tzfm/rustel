@@ -454,21 +454,32 @@ impl ProgramCompiler {
             })
         };
 
+        // An offset past either end of the list wraps around.
+        let parse_offset = |this: &mut Self, idx: usize, len: usize| -> usize {
+            wrap_index_f64(this.eval_arg_num(args, idx).unwrap_or(0.0), len)
+        };
+
         match class {
             "Rest" => {
                 let d = self.eval_arg_num(args, 0).unwrap_or(0.25);
                 Ok(ValueStream::Const(PatVal::Rest(d)))
             }
-            "Pseq" => Ok(ValueStream::Seq {
-                items: parse_list(self, 0)?,
-                repeats: parse_repeats(self, 1, 1),
-                offset: self.eval_arg_num(args, 2).unwrap_or(0.0).max(0.0) as usize,
-            }),
-            "Pser" => Ok(ValueStream::Ser {
-                items: parse_list(self, 0)?,
-                length: parse_repeats(self, 1, 4),
-                offset: self.eval_arg_num(args, 2).unwrap_or(0.0).max(0.0) as usize,
-            }),
+            "Pseq" => {
+                let items = parse_list(self, 0)?;
+                Ok(ValueStream::Seq {
+                    repeats: parse_repeats(self, 1, 1),
+                    offset: parse_offset(self, 2, items.len()),
+                    items,
+                })
+            }
+            "Pser" => {
+                let items = parse_list(self, 0)?;
+                Ok(ValueStream::Ser {
+                    length: parse_repeats(self, 1, 4),
+                    offset: parse_offset(self, 2, items.len()),
+                    items,
+                })
+            }
             "Prand" => Ok(ValueStream::Rand {
                 items: parse_list(self, 0)?,
                 repeats: parse_repeats(self, 1, 1),
@@ -573,7 +584,10 @@ impl ProgramCompiler {
                     .unwrap_or(1.0)
                     .clamp(-1_000_000.0, 1_000_000.0)
                     .round() as isize;
-                let start = self.eval_arg_num(args, 4).unwrap_or(0.0).max(0.0) as usize;
+                let start = self
+                    .eval_arg_num(args, 4)
+                    .unwrap_or(0.0)
+                    .clamp(-1_000_000.0, 1_000_000.0) as isize;
                 let wrap_at_end = args
                     .get(5)
                     .and_then(|a| self.eval_top_value(&a.value).ok())
@@ -605,9 +619,9 @@ impl ProgramCompiler {
                     raw_items
                 };
                 Ok(ValueStream::Patlace {
-                    items,
                     repeats: parse_repeats(self, 1, 1),
-                    offset: self.eval_arg_num(args, 2).unwrap_or(0.0).max(0.0) as usize,
+                    offset: parse_offset(self, 2, items.len()),
+                    items,
                 })
             }
             "Pwalk" => {

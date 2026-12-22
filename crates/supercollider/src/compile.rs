@@ -21,6 +21,7 @@ use crate::pattern::{
     MAX_PATTERN_STREAM_NODES, MAX_STREAM_DEPTH, MAX_STREAM_NODES, MaterializedEvent, PatFn, PatRng,
     PatVal, StreamBinOp, UnaryStreamOp, ValueStream, charge_pat_val,
     events_to_rustel_pattern_with_finite, fraction_from_f64, materialize_event_pattern_ex,
+    wrap_index_f64,
 };
 use crate::server::{
     AddAction, BufferRequest, BusHandle, GroupHandle, MAX_PERSISTENT_NODES, MAX_SCHEDULED_EVENTS,
@@ -187,7 +188,7 @@ use routine::infer_callback_target;
 use value::{
     TopVal, checked_array_index, collect_free_vars, const_pat_fn, eval_top_binary, is_prime_u64,
     parse_repeat_count, pat_val_to_top_val, top_val_depth, top_val_eq, top_val_to_pat_val,
-    top_val_weight, value_limit_err, wrap_index_f64,
+    top_val_weight, value_limit_err,
 };
 
 struct ProgramCompiler {

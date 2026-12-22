@@ -293,6 +293,23 @@ fn sclang_midi_channels_count_from_zero() {
 }
 
 #[test]
+fn an_index_before_a_list_wraps_to_its_end() {
+    for (list, want) in [
+        ("Pseq([60, 64, 67], 1, -1)", vec![67.0, 60.0, 64.0]),
+        ("Pser([60, 64, 67], 3, -1)", vec![67.0, 60.0, 64.0]),
+        (
+            "Ppatlace([Pseq([60], inf), Pseq([64], inf)], 1, -1)",
+            vec![64.0, 60.0],
+        ),
+        ("Pslide([60, 64, 67], 1, 2, 1, -1)", vec![67.0, 60.0]),
+        ("Pswitch([60, 64, 67], Pseq([-1, 0], 1))", vec![67.0, 60.0]),
+    ] {
+        let src = format!(r"Pbind(\midinote, {list}, \dur, 0.5).play;");
+        assert_eq!(notes(&src, 2), want, "{list}");
+    }
+}
+
+#[test]
 fn a_pattern_without_a_length_plays_nothing() {
     for src in [
         r"Pfindur(0, Pbind(\midinote, 60, \dur, 0.25)).play;",
