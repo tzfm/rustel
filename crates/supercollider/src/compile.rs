@@ -672,6 +672,7 @@ impl ProgramCompiler {
     }
 
     fn finalize(mut self) -> Result<CompiledProgram, Diagnostic> {
+        self.play_proxies()?;
         for DeferredPlay {
             pattern,
             span,

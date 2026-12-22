@@ -223,7 +223,7 @@ impl ProgramCompiler {
     }
 
     /// The event pattern that a variable or an array holds.
-    fn event_pattern_of(
+    pub(super) fn event_pattern_of(
         &mut self,
         value: Option<TopVal>,
         depth: usize,

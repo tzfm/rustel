@@ -496,6 +496,40 @@ fn a_key_that_an_event_does_not_set_starts_from_its_default() {
 }
 
 #[test]
+fn a_proxy_plays_its_last_source_until_it_stops() {
+    for (src, expected) in [
+        (r"~out = Pbind(\midinote, 60);", vec![60.0; 4]),
+        (r"~out = Pbind(\midinote, 60); ~out.stop;", vec![]),
+        (
+            r"~out = Pbind(\midinote, 60); ~out.clear; ~out.play;",
+            vec![],
+        ),
+        (r"~out = Pbind(\midinote, 60); ~out = nil;", vec![]),
+        (
+            r"~out = Pbind(\midinote, 60); ~out = Pbind(\midinote, 72);",
+            vec![72.0; 4],
+        ),
+        (
+            r"~out = Pbind(\midinote, 60); ~out = { SinOsc.ar(220) };",
+            vec![],
+        ),
+    ] {
+        let src = format!("ProxySpace.push(s); ~out.play; {src}");
+        assert_eq!(notes(&src, 1), expected, "{src}");
+    }
+    for (src, sounds) in [
+        ("~out = { SinOsc.ar(220) };", true),
+        ("~out = { SinOsc.ar(220) }; ~out = nil;", false),
+        ("~out = { SinOsc.ar(220) }; ~out[0] = nil;", false),
+        ("~pad = { SinOsc.ar(220) }; ~out = ~pad;", true),
+        ("~pad = { SinOsc.ar(220) }; ~out = ~pad; ~out.stop;", false),
+    ] {
+        let src = format!("ProxySpace.push(s); ~out.play; {src}");
+        assert_eq!(compile(&src).expect(&src).has_pattern, sounds, "{src}");
+    }
+}
+
+#[test]
 fn a_pattern_without_a_length_plays_nothing() {
     for src in [
         r"Pfindur(0, Pbind(\midinote, 60, \dur, 0.25)).play;",

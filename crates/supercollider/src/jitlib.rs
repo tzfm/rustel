@@ -42,10 +42,12 @@ pub struct NdefEntry {
     /// Optional explicit input audio bus assigned when another proxy routes into this one.
     pub routed_in_bus: Option<usize>,
     pub order: i32,
+    /// The first statement that names the proxy.
+    pub span: Span,
 }
 
 impl NdefEntry {
-    pub fn new(name: String, order: i32) -> Self {
+    pub fn new(name: String, order: i32, span: Span) -> Self {
         Self {
             name,
             graph: None,
@@ -57,6 +59,7 @@ impl NdefEntry {
             routed_out_bus: None,
             routed_in_bus: None,
             order,
+            span,
         }
     }
 
@@ -172,8 +175,10 @@ impl JitState {
             }
             let order = self.next_order;
             self.next_order = self.next_order.saturating_add(20);
-            self.ndefs
-                .insert(name.to_owned(), NdefEntry::new(name.to_owned(), order));
+            self.ndefs.insert(
+                name.to_owned(),
+                NdefEntry::new(name.to_owned(), order, span),
+            );
         }
         Ok(self
             .ndefs

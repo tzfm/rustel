@@ -113,23 +113,15 @@ impl ProgramCompiler {
                         &mut self.rng,
                     )?;
                     self.jit.ensure_ndef(name, span)?.graph = Some(graph);
+                    self.env_vars.remove(name);
                     return Ok(());
                 }
                 let val = self.eval_top_value(value)?;
+                // Any other source replaces the function. `play_proxies` plays it.
                 if self.jit.proxy_space_active
-                    && self.jit.ndefs.get(name).is_some_and(|e| e.playing)
+                    && let Some(proxy) = self.jit.ndefs.get_mut(name)
                 {
-                    match &val {
-                        TopVal::EventPattern(pattern) => {
-                            let lane = self.pattern_lane(pattern, None, value.span)?;
-                            self.push_lane(lane, value.span)?;
-                            self.push_span(value.span);
-                        }
-                        TopVal::Expr(pe) => {
-                            let _ = self.emit_playable(pe, value.span, None);
-                        }
-                        _ => {}
-                    }
+                    proxy.graph = None;
                 }
                 self.env_vars.insert(name.clone(), val);
                 Ok(())
@@ -144,7 +136,11 @@ impl ProgramCompiler {
                         .filter(|n| n.is_finite() && *n >= 0.0)
                         .map_or(1usize, |n| n as usize);
                     if matches!(value.kind, ExprKind::Nil) {
-                        self.jit.ensure_ndef(&ndef_name, span)?.clear_filter(slot);
+                        let proxy = self.jit.ensure_ndef(&ndef_name, span)?;
+                        proxy.clear_filter(slot);
+                        if slot == 0 {
+                            proxy.graph = None;
+                        }
                         return Ok(());
                     }
                     if let ExprKind::Binary {
@@ -628,6 +624,11 @@ impl ProgramCompiler {
                             entry.routed_in_bus = None;
                             entry.params.clear();
                         }
+                    }
+                    if method == "clear"
+                        && let ExprKind::EnvVar(name) = &receiver.kind
+                    {
+                        self.env_vars.remove(name);
                     }
                     self.post(format!("-> Ndef('{ndef_name}') {method}"));
                     return Ok(());

@@ -170,6 +170,35 @@ impl ProgramCompiler {
         Ok(())
     }
 
+    /// Play the proxies of a `ProxySpace` whose variable holds a pattern or another proxy.
+    /// Each one plays the last source that the score gave it.
+    pub(super) fn play_proxies(&mut self) -> Result<(), Diagnostic> {
+        if !self.jit.proxy_space_active {
+            return Ok(());
+        }
+        let proxies = self.jit.ndefs.values();
+        let mut playing: Vec<_> = proxies
+            .filter(|proxy| proxy.playing && proxy.graph.is_none())
+            .map(|proxy| (proxy.order, proxy.name.clone(), proxy.span))
+            .collect();
+        playing.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        for (_, name, span) in playing {
+            let source = self.env_vars.get(&name).cloned();
+            if let Ok(Some(pattern)) = self.event_pattern_of(source.clone(), 0) {
+                self.deferred_plays.push(DeferredPlay {
+                    pattern,
+                    span,
+                    tempo_bps: None,
+                });
+            } else if let Some(TopVal::Expr(other)) = source
+                && let Some(other) = self.extract_ndef_name(&other)
+            {
+                self.jit.ensure_ndef(&other, span)?.playing = true;
+            }
+        }
+        Ok(())
+    }
+
     /// The lane that plays an event pattern. Its names play what their `Pdef` holds now.
     pub(super) fn pattern_lane(
         &mut self,
