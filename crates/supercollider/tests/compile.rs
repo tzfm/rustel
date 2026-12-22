@@ -1340,8 +1340,8 @@ fn named_arguments_give_the_same_result_as_positional_ones() {
         assert_eq!(post(named), post(positional), "{named}");
     }
 
-    let events = |synth: &str| {
-        compile(&format!("fork {{ {synth}; 1.wait; }};"))
+    let events = |score: &str| {
+        compile(score)
             .unwrap()
             .pattern
             .query_arc(Fraction::new(0, 1), Fraction::new(1, 1))
@@ -1349,10 +1349,17 @@ fn named_arguments_give_the_same_result_as_positional_ones() {
             .map(|hap| format!("{:?}", hap.value))
             .collect::<Vec<_>>()
     };
+    let routine = |synth: &str| events(&format!("fork {{ {synth}; 1.wait; }};"));
     assert_eq!(
-        events("Synth(args: [\\pan, 0.5], defName: \\t)"),
-        events("Synth(\\t, [\\pan, 0.5])")
+        routine("Synth(args: [\\pan, 0.5], defName: \\t)"),
+        routine("Synth(\\t, [\\pan, 0.5])")
     );
+    let note = |args: &str| events(&format!("~out = MIDIOut(0); ~out.noteOn({args});"));
+    assert_eq!(note("veloc: 64, chan: 0"), note("0, 60, 64"));
+
+    let channel = |def: &str| compile(&format!("MIDIdef.{def};")).unwrap().midi_defs[0].channel;
+    assert_eq!(channel("cc(\\k, { }, chan: 2)"), Some(2));
+    assert_eq!(channel("bend(\\k, { }, 2)"), Some(2));
 }
 
 #[test]

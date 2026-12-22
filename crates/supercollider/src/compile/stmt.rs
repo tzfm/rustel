@@ -475,26 +475,29 @@ impl ProgramCompiler {
                 _ => return Ok(()),
             };
             let (name, func_idx) = if is_def {
-                let n = args
-                    .first()
-                    .and_then(|a| self.eval_sym_or_str(&a.value))
+                let n = find_arg(args, 0, "key")
+                    .and_then(|e| self.eval_sym_or_str(e))
                     .unwrap_or_else(|| format!("midi_{}", self.jit.midi_defs.len()));
                 (n, 1usize)
             } else {
                 (format!("midifunc_{}", self.jit.midi_defs.len()), 0usize)
             };
-            let (target_synth, target_param) = args
-                .get(func_idx)
-                .map(|a| infer_callback_target(&a.value))
+            let (target_synth, target_param) = find_arg(args, func_idx, "func")
+                .map(infer_callback_target)
                 .unwrap_or((None, None));
             let cc_num = if kind == MidiDefKind::ControlChange {
-                self.eval_arg_num(args, func_idx + 1)
+                self.named_arg_num(args, func_idx + 1, "ccNum")
                     .map(|n| n.clamp(0.0, 127.0) as u8)
             } else {
                 None
             };
+            let chan_idx = match kind {
+                // These messages have no number between the function and the channel.
+                MidiDefKind::Bend | MidiDefKind::Program => func_idx + 1,
+                _ => func_idx + 2,
+            };
             let chan = self
-                .eval_arg_num(args, func_idx + 2)
+                .named_arg_num(args, chan_idx, "chan")
                 .map(|n| n.clamp(0.0, 15.0) as u8);
             let spec = MidiDefSpec {
                 name: name.clone(),
@@ -892,21 +895,21 @@ impl ProgramCompiler {
                 }
                 Ok(())
             }
-            // `~midiOut.noteOn(chan, note, vel)`
+            // `~midiOut.noteOn(chan, note, veloc)`
             "noteOn" => {
                 let recv = self.eval_top_value(receiver)?;
                 if let TopVal::MidiOut(mout) = recv {
                     let ch = self
-                        .eval_arg_num(args, 0)
+                        .named_arg_num(args, 0, "chan")
                         .unwrap_or(mout.channel as f64)
                         .clamp(0.0, 15.0) as u8;
                     let note = self
-                        .eval_arg_num(args, 1)
+                        .named_arg_num(args, 1, "note")
                         .filter(|n| n.is_finite())
                         .unwrap_or(60.0)
                         .clamp(-128.0, 256.0);
                     let vel = self
-                        .eval_arg_num(args, 2)
+                        .named_arg_num(args, 2, "veloc")
                         .filter(|n| n.is_finite())
                         .unwrap_or(100.0)
                         / 127.0;
