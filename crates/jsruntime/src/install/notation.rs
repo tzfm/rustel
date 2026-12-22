@@ -190,7 +190,7 @@ pub(super) fn first_value<'js>(
 }
 
 /// Whether `value` is a set of controls, as `{ s: 'bd' }`.
-fn is_controls(value: &rquickjs::Value<'_>) -> bool {
+pub(super) fn is_controls(value: &rquickjs::Value<'_>) -> bool {
     value.is_object() && !value.is_array() && !value.is_function() && !value.is_string()
 }
 

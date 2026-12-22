@@ -17,9 +17,12 @@ use std::sync::Arc;
 use rquickjs::function::{Args, Rest, This};
 use rustel_transpiler::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
 
+use crate::surface::{BuiltinGlobal, prove_builtin_global};
+
 use super::native_surface::plugin_from_words;
 use super::notation::{
-    Reading, ScoreCall, clone_scope, constant, declared_arguments, holds, new_scope, reading,
+    Reading, ScoreCall, clone_scope, constant, declared_arguments, first_value, holds,
+    holds_controls, is_controls, new_scope, reading,
 };
 use super::*;
 
@@ -254,25 +257,85 @@ impl_callable_js_class!(TidalListAdapter<'js>, "TidalListAdapter", |this, params
     }
 });
 
-/// Tidal lane helper (`d1`..`d16`) tagging a pattern via `.p("dN")`.
+/// A lane, `d1`..`d16` or `p "name"`: it plays the pattern it is given.
 #[derive(Trace, JsLifetime)]
 struct TidalLane {
     #[qjs(skip_trace)]
-    name: &'static str,
+    name: Arc<str>,
 }
 
 impl_callable_js_class!(TidalLane, "TidalLane", |this, params| {
     let ctx = params.ctx();
-    let name = this.borrow().name;
-    let pat = params
-        .arg(0)
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-    let obj = pat
+    let name = Arc::clone(&this.borrow().name);
+    let pattern = params.arg(0).unwrap_or_else(|| js_util::undefined(ctx));
+    if pattern.is_function() {
+        return Err(throw_type_error(
+            ctx,
+            &format!("tidal: lane {name} expects a pattern, not a function"),
+        ));
+    }
+    let pattern = pattern
         .into_object()
-        .ok_or_else(|| throw_type_error(ctx, &format!("tidal: {name} expects a pattern")))?;
-    let p_method: Function = obj.get("p")?;
-    p_method.call((This(obj), name))
+        .filter(|pattern| unwrap_pattern(pattern).is_some())
+        .ok_or_else(|| throw_type_error(ctx, &format!("tidal: lane {name} expects a pattern")))?;
+    let method: Function = pattern.get("p")?;
+    method.call((This(pattern), &*name))
 });
+
+/// A name that only a pattern has, as `midi` or `sc`, with the arguments it
+/// has so far. The pattern comes after them, as in `midi 0 $ s "bd"`, or on
+/// the left of `#`.
+#[derive(Trace, JsLifetime)]
+struct TidalMethod<'js> {
+    #[qjs(skip_trace)]
+    name: Arc<str>,
+    /// How many arguments its entry declares. Each can be left out.
+    #[qjs(skip_trace)]
+    declared: usize,
+    collected: Vec<rquickjs::Value<'js>>,
+}
+
+impl_callable_js_class!(TidalMethod<'js>, "TidalMethod", |this, params| {
+    let ctx = params.ctx();
+    let (name, declared, mut collected) = {
+        let current = this.borrow();
+        (
+            Arc::clone(&current.name),
+            current.declared,
+            current.collected.clone(),
+        )
+    };
+    for idx in 0..params.len() {
+        let Some(arg) = params.arg(idx) else { break };
+        let wanted = reading(ctx, &name, collected.len())?;
+        // Controls are no value and no number, so an argument was left out.
+        let left_out = (wanted.value || wanted.number) && holds_controls(&arg)?;
+        if collected.len() >= declared || left_out {
+            return call_method(ctx, &name, arg, collected);
+        }
+        collected.push(arg);
+    }
+    let method = TidalMethod {
+        name,
+        declared,
+        collected,
+    };
+    Ok(rquickjs::Class::instance(ctx.clone(), method)?.into_value())
+});
+
+fn call_method<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    pattern: rquickjs::Value<'js>,
+    args: Vec<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let pattern = reify_value(ctx, pattern)?;
+    let method: Function = pattern.get(name)?;
+    let mut call = Args::new(ctx.clone(), args.len());
+    call.this(pattern)?;
+    call.push_args(args)?;
+    call.apply(&method)
+}
 
 /// Maps a function over the values of a pattern. The function can give a
 /// value, as `(+ 12) <$> "48 52"`, or a pattern.
@@ -521,27 +584,25 @@ fn takes_right(core: &str) -> bool {
     matches!(core, "#" | ">")
 }
 
-/// `left` with `right` applied by a composition method such as `set`, in the
-/// structure that `align` names.
+/// The pattern `left` with the pattern `right` applied by a composition
+/// method such as `set`, in the structure that `align` names.
 fn compose_with<'js>(
     ctx: &Ctx<'js>,
     method: &str,
     align: Option<&str>,
-    left: rquickjs::Value<'js>,
-    right: rquickjs::Value<'js>,
+    left: rquickjs::Object<'js>,
+    right: rquickjs::Object<'js>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    let lhs = reify_value(ctx, left)?;
-    let rhs = reify_value(ctx, right)?;
-    let target: rquickjs::Object = lhs.get(method)?;
+    let target: rquickjs::Object = left.get(method)?;
     if let Some(align_name) = align {
         let aligned: Function = target.get(align_name)?;
-        aligned.call((This(target), rhs))
+        aligned.call((This(target), right))
     } else {
         let func: Function = target
             .into_value()
             .into_function()
             .ok_or_else(|| throw_type_error(ctx, &format!("tidal: {method} is not callable")))?;
-        func.call((This(lhs), rhs))
+        func.call((This(left), right))
     }
 }
 
@@ -678,19 +739,94 @@ fn eval_op<'js>(
         }
     }
 
-    if takes_right(core)
-        && let Some((themes, _)) = tidal_theme(&right)
-    {
-        return apply_tidal_theme(ctx, left, themes);
-    }
-
     if let Some(method) = base_op_method(core) {
+        let left = operand(ctx, sym, "left", left)?;
+        if method == "set" && right.is_function() {
+            return apply_right(ctx, sym, left, right);
+        }
+        let right = operand(ctx, sym, "right", right)?;
+        if matches!(method, "set" | "keep") {
+            refuse_value_on_controls(ctx, sym, &left, &right)?;
+        }
         return compose_with(ctx, method, align, left, right);
     }
 
     Err(rquickjs::Exception::throw_message(
         ctx,
         &format!("tidal: unsupported operator {sym}"),
+    ))
+}
+
+/// One side of an operator as a pattern.
+fn operand<'js>(
+    ctx: &Ctx<'js>,
+    op: &str,
+    side: &str,
+    value: rquickjs::Value<'js>,
+) -> rquickjs::Result<rquickjs::Object<'js>> {
+    if value.is_function() {
+        return Err(throw_type_error(
+            ctx,
+            &format!("tidal: {op} expects a pattern on its {side}, not a function"),
+        ));
+    }
+    reify_value(ctx, value)
+}
+
+/// `s "bd" # csound "triangle"`: the right side is a function that waits for
+/// the pattern, as each output, `theme` and `fast 2` are.
+fn apply_right<'js>(
+    ctx: &Ctx<'js>,
+    op: &str,
+    left: rquickjs::Object<'js>,
+    right: rquickjs::Value<'js>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if rquickjs::Class::<TidalLane>::from_value(&right).is_ok() {
+        return Err(throw_type_error(
+            ctx,
+            &format!("tidal: a lane goes before its pattern, not on the right of {op}"),
+        ));
+    }
+    // A method can have arguments left out, which the pattern is not.
+    let method = rquickjs::Class::<TidalMethod>::from_value(&right).ok();
+    let applied = if let Some(method) = method {
+        let (name, args) = {
+            let method = method.borrow();
+            (Arc::clone(&method.name), method.collected.clone())
+        };
+        call_method(ctx, &name, left.into_value(), args)?
+    } else {
+        eval_app(ctx, right, left.into_value())?
+    };
+    if applied.is_function() {
+        return Err(throw_type_error(
+            ctx,
+            &format!("tidal: the function on the right of {op} still needs an argument"),
+        ));
+    }
+    Ok(applied)
+}
+
+/// Controls take no bare number or text: `s "bd" # 0.5` names no control for
+/// the number, so it would change nothing.
+fn refuse_value_on_controls<'js>(
+    ctx: &Ctx<'js>,
+    op: &str,
+    left: &rquickjs::Object<'js>,
+    right: &rquickjs::Object<'js>,
+) -> rquickjs::Result<()> {
+    let Some(value) = first_value(right)?.filter(|value| !is_controls(value)) else {
+        return Ok(());
+    };
+    if !first_value(left)?.is_some_and(|value| is_controls(&value)) {
+        return Ok(());
+    }
+    let text = rquickjs::Coerced::<String>::from_js(ctx, value)?.0;
+    Err(throw_type_error(
+        ctx,
+        &format!(
+            "tidal: {op} expects controls on its right, as gain 0.5, or a function, got {text}"
+        ),
     ))
 }
 
@@ -788,19 +924,13 @@ fn eval_tidal_builtin<'js>(
             let f = Function::new(
                 ctx.clone(),
                 |ctx: Ctx<'js>,
-                 id: rquickjs::Value<'js>,
-                 pat: rquickjs::Value<'js>|
-                 -> rquickjs::Result<rquickjs::Value<'js>> {
-                    let lane = canonical_lane_id(&ctx, id)?;
-                    let obj = pat.into_object().ok_or_else(|| {
-                        throw_type_error(&ctx, &format!("tidal: p \"{lane}\" expects a pattern"))
-                    })?;
-                    let p_method: Function = obj.get("p")?;
-                    p_method.call((This(obj), lane))
+                 id: rquickjs::Value<'js>|
+                 -> rquickjs::Result<rquickjs::Class<'js, TidalLane>> {
+                    let name = Arc::from(canonical_lane_id(&ctx, id)?);
+                    rquickjs::Class::instance(ctx, TidalLane { name })
                 },
             )?;
-            let curried = native_curry(ctx, f, 2, Vec::new())?;
-            return Ok(Some(curried.into_value()));
+            return Ok(Some(f.into_value()));
         }
         "theme" => {
             let f = Function::new(
@@ -840,15 +970,28 @@ fn eval_get<'js>(
         return env.get(name);
     }
     if let Some(&lane) = LANE_NAMES.iter().find(|&&lane| lane == name) {
-        return Ok(rquickjs::Class::instance(ctx.clone(), TidalLane { name: lane })?.into_value());
+        let name = Arc::from(lane);
+        return Ok(rquickjs::Class::instance(ctx.clone(), TidalLane { name })?.into_value());
     }
     if let Some(builtin) = eval_tidal_builtin(ctx, name)? {
         return Ok(builtin);
     }
-    let value: rquickjs::Value = ctx
-        .globals()
-        .get(rustel_transpiler::tidal_library_name(name))?;
+    let library_name = rustel_transpiler::tidal_library_name(name);
+    let value: rquickjs::Value = ctx.globals().get(library_name)?;
     if value.is_undefined() {
+        let pattern: rquickjs::Object = ctx.globals().get("silence")?;
+        if let Some(declared) = declared_arguments(library_name)
+            && pattern
+                .get::<_, rquickjs::Value>(library_name)?
+                .is_function()
+        {
+            let method = TidalMethod {
+                name: Arc::from(library_name),
+                declared,
+                collected: Vec::new(),
+            };
+            return Ok(rquickjs::Class::instance(ctx.clone(), method)?.into_value());
+        }
         return Err(rquickjs::Exception::throw_reference(
             ctx,
             &format!("tidal: unknown identifier {name}"),
@@ -985,13 +1128,14 @@ fn eval_expr<'js>(
                 // structure that `>|` and `|>|` take from the right.
                 let onto = if matches!(align, Some("out" | "mix")) {
                     let cycle = rquickjs::Value::new_bool(ctx.clone(), true);
+                    let (l, cycle) = (reify_value(ctx, l)?, reify_value(ctx, cycle)?);
                     compose_with(ctx, "keepif", align, l, cycle)?
                 } else {
                     l
                 };
                 return eval_plugin(ctx, call, right, env, base_offset, next, Some(&onto));
             }
-            let r = eval_expr(ctx, right, env, base_offset, next)?;
+            let r = eval_right(ctx, op, right, env, base_offset, next)?;
             eval_op(ctx, op, l, r)
         }
         TidalExpr::OpFn(op) => Ok(rquickjs::Class::instance(
@@ -1036,7 +1180,7 @@ fn eval_expr<'js>(
                 };
                 return Ok(rquickjs::Class::instance(ctx.clone(), lambda)?.into_value());
             }
-            let r = eval_expr(ctx, right, env, base_offset, next)?;
+            let r = eval_right(ctx, op, right, env, base_offset, next)?;
             Ok(rquickjs::Class::instance(
                 ctx.clone(),
                 TidalOpFn {
@@ -1088,6 +1232,30 @@ fn eval_expr<'js>(
         }
         TidalExpr::Unit => Ok(rquickjs::Value::new_undefined(ctx.clone())),
     }
+}
+
+/// The right side of an operator. `# gain` names a control and no value for
+/// it, and the pattern on the left is not that value.
+fn eval_right<'js>(
+    ctx: &Ctx<'js>,
+    op: &str,
+    right: &TidalExpr,
+    env: &rquickjs::Object<'js>,
+    base_offset: Option<usize>,
+    depth: usize,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    if let TidalExpr::Var(name) = right
+        && takes_right(split_bars(op).0)
+        && !env.contains_key(name.as_str())?
+        && let library_name = rustel_transpiler::tidal_library_name(name)
+        && let Some(BuiltinGlobal::Control(_)) = prove_builtin_global(ctx, library_name)
+    {
+        return Err(throw_type_error(
+            ctx,
+            &format!("tidal: {name} on the right of {op} needs a value"),
+        ));
+    }
+    eval_expr(ctx, right, env, base_offset, depth)
 }
 
 /// The parts of a call: `every 2 rev $ p` is `every` and three words, and two
@@ -1478,8 +1646,10 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, globals: &rquickjs::Object<'js>) -> R
         |ctx: Ctx<'js>| -> rquickjs::Result<rquickjs::Value<'js>> {
             let globals = ctx.globals();
             for name in LANE_NAMES {
-                let lane = rquickjs::Class::instance(ctx.clone(), TidalLane { name })?.into_value();
-                globals.set(name, lane)?;
+                let lane = TidalLane {
+                    name: Arc::from(name),
+                };
+                globals.set(name, rquickjs::Class::instance(ctx.clone(), lane)?)?;
             }
             crate::js_util::resolved_undefined(&ctx)
         },

@@ -820,3 +820,78 @@ fn a_ref_runs_its_function() {
         r#"note("c4 e4").gain(0.5)"#,
     )]);
 }
+
+/// An output, an effect of the library and a method each wait for a pattern.
+#[test]
+fn a_function_on_the_right_of_hash_gets_the_pattern() {
+    for (call, method) in [
+        (r#"csound "triangle""#, "csound('triangle')"),
+        ("csoundm 1.5", "csoundm(1.5)"),
+        (r#"scsynth "default""#, "scsynth('default')"),
+        ("osc 57125", "osc(57125)"),
+        ("osc", "osc()"),
+        ("superdirt 57120 57110", "superdirt(57120, 57110)"),
+        (r#"sdbus 0 "lpf" 500"#, "sdbus(0, 'lpf', 500)"),
+        (r#"midi "IAC Bus 1""#, "midi('IAC Bus 1')"),
+        ("midi", "midi()"),
+        ("serial 9600", "serial(9600)"),
+        (r#"over (n "0 3")"#, r#"over(n("0 3"))"#),
+        ("fast 2", "fast(2)"),
+    ] {
+        let strudel = events(&format!(r#"note("c3 e3").{method}"#), Language::Strudel);
+        for tidal in [
+            format!(r#"d1 $ note "c3 e3" # {call}"#),
+            format!(r#"d1 $ note "c3 e3" |> {call}"#),
+            format!(r#"d1 $ (# {call}) $ note "c3 e3""#),
+            format!(r#"d1 $ {call} $ note "c3 e3""#),
+        ] {
+            assert_eq!(events(&tidal, Language::Tidal), strudel, "{tidal}");
+        }
+    }
+}
+
+#[test]
+fn a_right_side_that_changes_nothing_is_an_error() {
+    let mut session = Session::new().expect("session");
+    for (source, message) in [
+        (
+            r#"d1 $ note "c3 e3" # 5"#,
+            "# expects controls on its right",
+        ),
+        (
+            r#"d1 $ note "c3 e3" # "x y""#,
+            "# expects controls on its right",
+        ),
+        (
+            r#"d1 $ note "c3 e3" # gain"#,
+            "gain on the right of # needs a value",
+        ),
+        (r#"d1 $ note "c3 e3" # sdbus 0"#, "still needs an argument"),
+        (
+            r#"d1 $ fast 2 # note "c3""#,
+            "# expects a pattern on its left",
+        ),
+        (
+            r#"d1 $ n ("0 1" + fast 2)"#,
+            "+ expects a pattern on its right",
+        ),
+        (
+            r#"d1 $ note "c3 e3" # p "lead""#,
+            "a lane goes before its pattern",
+        ),
+        ("d1 $ fast 2", "d1 expects a pattern, not a function"),
+        ("d1 $ [1, 2]", "d1 expects a pattern"),
+        (r#"d1 $ 12 <$> "48 52""#, "<$> expects a function"),
+        (
+            r#"d1 $ if "1 2" < "3" then n 1 else n 2"#,
+            "< compares two values",
+        ),
+    ] {
+        let error = session
+            .evaluate_as(source, Language::Tidal)
+            .expect_err(source);
+        assert!(error.to_string().contains(message), "{source}: {error}");
+    }
+    // Two patterns of numbers are no controls, so `#` takes the right ones.
+    assert_plays_as(&[(r#"d1 $ n ("0 1" # "5")"#, "n(\"5 5\")")]);
+}
