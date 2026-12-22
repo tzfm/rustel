@@ -3,6 +3,7 @@ use super::*;
 pub(crate) mod bindings;
 mod callbacks;
 mod composition;
+mod console;
 mod controls;
 mod modulation;
 mod patterns;

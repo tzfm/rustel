@@ -1,32 +1,4 @@
-use super::{
-    values::{coerced_number, coerced_string},
-    *,
-};
-
-pub(super) fn console_call<'js>(
-    ctx: Ctx<'js>,
-    args: rquickjs::function::Rest<rquickjs::Value<'js>>,
-    level: Option<&'static str>,
-) {
-    let mut parts = Vec::with_capacity(args.0.len());
-    for value in args.0 {
-        let Ok(value) = coerced_string(&ctx, value) else {
-            return;
-        };
-        parts.push(value);
-    }
-    let Ok(logger) = ctx.globals().get::<_, Function>("logger") else {
-        return;
-    };
-    match level {
-        Some(level) => {
-            let _ = logger.call::<_, ()>((parts.join(" "), level));
-        }
-        None => {
-            let _ = logger.call::<_, ()>((parts.join(" "),));
-        }
-    }
-}
+use super::{values::coerced_number, *};
 
 pub(super) fn filter_callback<'js>(
     ctx: Ctx<'js>,

@@ -357,14 +357,14 @@ pub(super) fn install<'js>(
         console
             .set(
                 "log",
-                Function::new(ctx.clone(), |ctx, args| console_call(ctx, args, None)),
+                Function::new(ctx.clone(), |ctx, args| console::call(ctx, args, None)),
             )
             .map_err(|error| error.to_string())?;
         console
             .set(
                 "warn",
                 Function::new(ctx.clone(), |ctx, args| {
-                    console_call(ctx, args, Some("warn"))
+                    console::call(ctx, args, Some("warn"))
                 }),
             )
             .map_err(|error| error.to_string())?;
@@ -372,7 +372,7 @@ pub(super) fn install<'js>(
             .set(
                 "error",
                 Function::new(ctx.clone(), |ctx, args| {
-                    console_call(ctx, args, Some("error"))
+                    console::call(ctx, args, Some("error"))
                 }),
             )
             .map_err(|error| error.to_string())?;

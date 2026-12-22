@@ -64,3 +64,32 @@ fn edo_and_voicing_setup_are_native_and_keep_their_public_behavior() {
         .expect_err("oversized edo accepted");
     assert!(oversized.contains("past the 65536"), "{oversized}");
 }
+
+#[test]
+fn the_console_writes_out_events_and_objects() {
+    let runtime = runtime();
+    runtime
+        .eval(
+            r#"
+              const pattern = sequence('a', ['b', 'c']);
+              const loop = { name: 'l' };
+              loop.self = loop;
+              console.log(pattern.queryArc(0, 1)[1], 'text', 3);
+              console.log({ a: [1, 'x'], b: null, pattern, end: (x) => x });
+              console.log(loop);
+              console.log(new Array(1e9));
+            "#,
+        )
+        .expect("console calls");
+    let logs = runtime.take_logs();
+    assert_eq!(logs[0], "[ 1/2 → 3/4 | b ] text 3");
+    assert_eq!(
+        logs[1],
+        "{a: [1, 'x'], b: null, pattern: Pattern, end: (x) => x}"
+    );
+    assert_eq!(
+        logs[2],
+        "{name: 'l', self: {name: 'l', self: {name: 'l', self: {…}}}}"
+    );
+    assert!(logs[3].len() < 3_000, "{}", logs[3].len());
+}
