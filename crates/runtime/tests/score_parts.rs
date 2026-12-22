@@ -105,6 +105,25 @@ fn a_part_that_fails_leaves_the_stack_and_its_last_good_text_playing() {
     assert_eq!(sounds(&session), ["cp", "hh"]);
 }
 
+/// A display draws the text that changed last, since a stack has no one text.
+#[test]
+fn the_part_that_changed_last_is_the_text_to_show() {
+    let mut session = Session::new().expect("session");
+    part(&mut session, A, "s('bd')");
+    part(&mut session, B, "s('hh')");
+    assert_eq!(session.changed_part(), Some(B));
+    assert_eq!(session.active_score(), Some(("s('hh')", Language::Strudel)));
+    assert_eq!(session.active_source(), None, "a stack has no replay text");
+    assert!(session.remove_part_at(B, 0.0).expect("removed"));
+    assert_eq!(session.active_score().map(|(text, _)| text), Some(""));
+    assert!(session.plays_part(A) && !session.plays_part(B));
+    session
+        .evaluate_as("s('cp')", Language::Strudel)
+        .expect("whole score");
+    assert_eq!(session.changed_part(), None);
+    assert_eq!(session.active_source(), Some("s('cp')"));
+}
+
 #[test]
 fn a_part_callback_answers_while_other_parts_change() {
     let mut session = Session::new().expect("session");

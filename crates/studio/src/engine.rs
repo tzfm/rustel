@@ -605,7 +605,7 @@ impl StudioDiagnostic {
 pub enum StudioUpdate {
     // Boxed so the channel and nonblocking send errors stay small across
     // frequent trace and audio updates.
-    Layout(Box<UiLayoutEnvelope>, rustel_runtime::ScoreOrigin),
+    Layout(Box<UiLayoutEnvelope>, LayoutOwner),
     Traces(UiTraceBatchRequest),
     Audio {
         metadata: UiAudioMetadata,
@@ -1062,6 +1062,23 @@ struct PendingLaunch {
     /// past it can leave the fire too little room before the line.
     #[cfg(feature = "vst")]
     lead: f64,
+}
+
+/// Whose text a layout describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutOwner {
+    pub origin: rustel_runtime::ScoreOrigin,
+    pub text: LayoutText,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutText {
+    /// A whole score.
+    Score,
+    /// A part of a stack.
+    Part(rustel_runtime::PartId),
+    /// None: this part left the stack, and the other parts play on.
+    Left(rustel_runtime::PartId),
 }
 
 /// What the worker says of the score it hands over next, for its install.

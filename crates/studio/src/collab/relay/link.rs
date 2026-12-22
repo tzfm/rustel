@@ -492,11 +492,8 @@ mod tests {
         let mut host =
             CollabSession::with_link(target, start, CollabDialect::Strudel, "host".into(), link);
         let mut peer = Room::new("guest".into(), None, CollabDialect::Rustel);
-        let empty = peer
-            .receive(&peer.opening()[0])
-            .replies
-            .pop()
-            .expect("sync2");
+        let opening = peer.opening();
+        let empty = peer.receive(&opening[0]).replies.pop().expect("sync2");
         peer.receive(&empty);
         inbox.send(Down::Doc(empty)).expect("deliver sync2");
         host.poll();

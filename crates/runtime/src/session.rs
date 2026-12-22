@@ -1010,6 +1010,8 @@ pub struct Session {
     /// The text of the score in play and the language it was read in. A
     /// replay of that text reads it so.
     last_source: Option<(Arc<str>, Language)>,
+    /// The texts of a stack of parts, which has no `last_source`.
+    part_texts: parts::PartTexts,
     /// The score of this session plays through the plugins of a live
     /// output: see [`Self::attach_plugins`].
     #[cfg(feature = "vst")]
@@ -1419,6 +1421,7 @@ impl Session {
             config,
             live_numbers: live_numbers::LiveNumbers::default(),
             last_source: None,
+            part_texts: parts::PartTexts::default(),
             #[cfg(feature = "vst")]
             plugins_live: AtomicBool::new(false),
             #[cfg(feature = "vst")]
@@ -1962,10 +1965,13 @@ impl Session {
         self.last_text()
     }
 
-    /// [`Self::active_source`] with the language it was evaluated in.
+    /// [`Self::active_source`] with the language it was evaluated in. For a
+    /// stack of parts, the text of the part that changed last.
     pub fn active_score(&self) -> Option<(&str, Language)> {
+        let part = self.part_texts.changed.as_ref().map(|(_, text)| text);
         self.last_source
             .as_ref()
+            .or(part)
             .map(|(source, language)| (source.as_ref(), *language))
     }
 

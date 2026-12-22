@@ -416,10 +416,14 @@ impl App {
                 Some(index) => {
                     self.select_scene(index);
                     self.status = format!(
-                        "no room for another pane - {} shows here; {} closes this pane",
-                        self.scenes.current().name(),
-                        self.shortcut_or_menu(BindAction::Split, "View > Close this pane")
+                        "no room for another pane - {} shows here",
+                        self.scenes.current().name()
                     );
+                    if self.panes.len() > 1 {
+                        let close =
+                            self.shortcut_or_menu(BindAction::Split, "View > Close this pane");
+                        self.status.push_str(&format!("; {close} closes this pane"));
+                    }
                 }
                 None => {
                     self.status = "no room for another pane, and every scene is on screen".into()
@@ -468,13 +472,13 @@ impl App {
     }
 
     /// Whether a pane opened now would be on screen: the grid is below its
-    /// cap, and the room the last frame gave the panes holds one more. A
+    /// cap, and the last frame laid out with one more pane shows them all. A
     /// grid that has not been drawn yet has room.
     fn grid_has_room(&self) -> bool {
-        let body = self.regions.pane_body;
+        let grid = view::PaneGrid::even(self.panes.len() + 1);
         self.panes.len() < self.panes.cap
-            && (body.is_empty()
-                || view::pane_areas(body, view::PaneGrid::even(self.panes.len() + 1)).hidden == 0)
+            && (self.regions.pane_body.is_empty()
+                || self.regions_for(self.frame, grid).hidden_panes == 0)
     }
 
     /// Close the focused pane. Its scene stays in the set and keeps
@@ -1785,6 +1789,28 @@ mod tests {
             press(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
             assert_eq!(app.panes.len(), 1, "^E closed it");
             assert_eq!(app.status, "single pane");
+        }
+
+        /// A docked panel gives the grid the room that one more pane needs.
+        #[test]
+        fn a_pane_opens_beside_a_docked_set_panel() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.new_scene(false);
+            app.toggle_set_panel();
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 40))
+                .expect("test terminal");
+            let mut paint = |app: &mut App| {
+                terminal
+                    .draw(|frame| app.paint_into(frame, Instant::now()).expect("frame paints"))
+                    .expect("draw");
+            };
+            paint(&mut app);
+            assert!(!app.regions.sidebar.is_empty(), "the panel is docked");
+            app.open_pane();
+            paint(&mut app);
+            assert_eq!(app.panes.len(), 2, "{}", app.status);
+            assert_eq!(app.regions.hidden_panes, 0);
         }
 
         /// Panes open while the screen has room for them. Then the next

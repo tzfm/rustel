@@ -3847,10 +3847,11 @@ all(pianoroll)"
 
         let mut invalid_audio = audio();
         invalid_audio.ui_audio.device_time = f64::NAN;
-        assert_eq!(
-            sink.try_send_audio(invalid_audio),
-            UiEventSendStatus::Queued
-        );
+        // The writer polls the audio slot, and a send at that instant drops
+        // its frame.
+        while sink.try_send_audio(invalid_audio.clone()) == UiEventSendStatus::DroppedFull {
+            thread::yield_now();
+        }
 
         sink.finish().expect("writer thread");
         assert!(captured.lock().expect("captured output").is_empty());

@@ -2910,6 +2910,19 @@ mod tests {
             Self { session, producer }
         }
 
+        /// A stack of two parts, `PartId(1)` and `PartId(2)`.
+        fn with_parts(texts: [&str; 2]) -> Self {
+            let mut session = Session::new().expect("session");
+            session.set_continuity_margin(0.0);
+            for (part, text) in (1..).zip(texts) {
+                session
+                    .evaluate_part(crate::PartId(part), text, Language::Strudel)
+                    .expect("part");
+            }
+            let producer = LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
+            Self { session, producer }
+        }
+
         fn prefill(&mut self) -> LiveProducerStep {
             self.producer
                 .step_unwatched_with_clock_and_cutover(
@@ -2953,6 +2966,67 @@ mod tests {
                 .expect("reload candidate");
             self.producer.arm_replacement(before, after);
             after
+        }
+
+        /// Give part 1 of a stack the text `text`, or take it out.
+        fn arm_first_part(&mut self, text: Option<&str>, clock: f64) -> u64 {
+            let part = crate::PartId(1);
+            let before = self.session.generation();
+            let transport = self.session.transport();
+            match text {
+                Some(text) => {
+                    self.session
+                        .reload_part_with_clock_cancellable(
+                            part,
+                            text,
+                            Language::Strudel,
+                            transport.stopped_flag(),
+                            || clock,
+                        )
+                        .expect("part candidate");
+                }
+                None => assert!(
+                    self.session
+                        .remove_part_with_clock(part, || clock)
+                        .expect("part leaves")
+                ),
+            }
+            let after = self.session.generation();
+            self.producer.arm_replacement(before, after);
+            after
+        }
+
+        /// One turn that queries at `query` and finishes at `done`.
+        fn turn(
+            &mut self,
+            query: f64,
+            done: f64,
+            published: &mut Vec<(u64, u64)>,
+        ) -> Result<LiveProducerStep, RuntimeError> {
+            let mut first = Some(query);
+            self.producer
+                .step_unwatched_with_clock_and_cutover_and_preparation(
+                    &mut self.session,
+                    || first.take().unwrap_or(done),
+                    48_000,
+                    |_| Ok(rustel_audio::KabelPublication::default()),
+                    |_| {},
+                    |generation, frame, _cut| published.push((generation, frame)),
+                    |_| true,
+                )
+        }
+
+        /// The sounds at the start of the first cycle, in order of name.
+        fn first_sounds(&self) -> Vec<String> {
+            use rustel_fraction::Fraction;
+            let haps = self.session.query(Fraction::ZERO, Fraction::new(1, 16));
+            let mut sounds: Vec<String> = haps
+                .expect("query")
+                .iter()
+                .filter_map(|hap| Some(hap.value.as_object()?.get("s")?.as_str()?.to_owned()))
+                .collect();
+            sounds.sort();
+            sounds
         }
 
         fn step_collect(
@@ -3791,6 +3865,42 @@ mod tests {
         );
     }
 
+    /// A stack has no one text to replay. A part refused at its first window
+    /// gets its last text back, and the other part plays on.
+    #[test]
+    fn a_refused_part_gets_its_last_text_back() {
+        let candidate = r#"
+      (() => {
+        let calls = 0
+        return note('d4').fmap(value => {
+          calls += 1
+          if (calls > 1) while (true) {}
+          return value
+        })
+      })()
+    "#;
+        let mut rig = UnwatchedRig::with_parts([
+            "setCps(0.5); s('bd').fast(16).fmap(value => value)",
+            "s('hh').fast(16)",
+        ]);
+        rig.prefill();
+        rig.shield(0.0);
+
+        let refused = rig.arm_first_part(Some(candidate), 0.0);
+        rig.producer
+            .step_unwatched_with_clock_and_cutover(
+                &mut rig.session,
+                || 0.0,
+                48_000,
+                |_, _, _| panic!("failed candidate reached device cutover"),
+                |_| true,
+            )
+            .expect_err("the candidate's second query must hit its deadline");
+        assert_eq!(rig.session.generation(), refused + 1, "one rollback");
+        assert_eq!(rig.producer.pending_generation, Some(refused + 1));
+        assert_eq!(rig.first_sounds(), ["bd", "hh"]);
+    }
+
     #[test]
     fn a_candidate_that_slows_after_its_probe_rolls_back_before_cutover() {
         let old = "setCps(0.5); note('c4').fast(16).fmap(value => value)";
@@ -3953,37 +4063,21 @@ mod tests {
             .expect("injected replay-policy target");
         let edit = rig.arm_reload("setcps(1); note('d4')", [1.0, 1.0]);
 
-        // Each turn queries at its first clock and finishes at the second.
-        let clock = std::cell::Cell::new((0.0, 0.0));
         let mut published = Vec::new();
-        let mut turn = |rig: &mut UnwatchedRig, query: f64, done: f64| {
-            clock.set((query, done));
-            rig.producer
-                .step_unwatched_with_clock_and_cutover_and_preparation(
-                    &mut rig.session,
-                    || {
-                        let (now, later) = clock.get();
-                        clock.set((later, later));
-                        now
-                    },
-                    48_000,
-                    |_| Ok(rustel_audio::KabelPublication::default()),
-                    |_| {},
-                    |generation, frame, _cut| published.push((generation, frame)),
-                    |_| true,
-                )
-        };
-
-        turn(&mut rig, 1.6, 1.7).expect_err("the edit is late");
+        rig.turn(1.6, 1.7, &mut published)
+            .expect_err("the edit is late");
         assert_eq!(rig.session.generation(), edit + 1, "the old score is back");
-        let error = turn(&mut rig, 1.7, 2.5).expect_err("the rollback is late too");
+        let error = rig
+            .turn(1.7, 2.5, &mut published)
+            .expect_err("the rollback is late too");
         assert!(error.to_string().contains("trying again"), "{error}");
         assert_eq!(
             rig.session.generation(),
             edit + 2,
             "the old score goes back again"
         );
-        turn(&mut rig, 2.6, 2.6).expect("a calm turn plays it");
+        rig.turn(2.6, 2.6, &mut published)
+            .expect("a calm turn plays it");
 
         let needed = 2.5 - 1.7;
         assert!(
@@ -3993,6 +4087,37 @@ mod tests {
             "the retry waits as long as the late try needed: {published:?}"
         );
         assert_eq!(rig.session.active_source(), Some(OLD));
+    }
+
+    /// A stack goes back again too. The part that changed has its last text,
+    /// and a part that left stays out.
+    #[test]
+    fn a_stack_that_lands_late_tries_again_with_more_time() {
+        for (change, sounds) in [
+            (Some("s('square')"), &["sine", "triangle"][..]),
+            (None, &["triangle"][..]),
+        ] {
+            let mut rig = UnwatchedRig::with_parts(["setcps(1); s('sine')", "s('triangle')"]);
+            rig.session.set_direct_diagnostic_logging(false);
+            rig.prefill();
+            let refused = rig.arm_first_part(change, 1.0);
+            let mut published = Vec::new();
+            rig.turn(1.6, 1.7, &mut published)
+                .expect_err("the change is late");
+            assert_eq!(rig.first_sounds(), sounds);
+            rig.turn(1.7, 2.5, &mut published)
+                .expect_err("the rollback is late too");
+            rig.turn(2.6, 2.6, &mut published)
+                .expect("a calm turn plays it");
+            let needed = 2.5 - 1.7;
+            assert!(
+                matches!(published[..], [(generation, frame)]
+                    if generation == refused + 2
+                        && frame >= ((2.5 + needed) * 48_000.0) as u64),
+                "{change:?}: {published:?}"
+            );
+            assert_eq!(rig.first_sounds(), sounds);
+        }
     }
 
     /// With no audible score to go back to, the refused candidate still

@@ -70,7 +70,11 @@ pub(super) fn speak(
         }
         _ => {}
     }
-    let pcm = rustel_talkit::render::render(request.text, &request.params);
+    // Some words and numbers panic in the synthesizer. The boundary keeps the
+    // score and the speech table alive, as the decoders do.
+    let render = || rustel_talkit::render::render(request.text, &request.params);
+    let pcm = std::panic::catch_unwind(std::panic::AssertUnwindSafe(render))
+        .map_err(|_| format!("talkit cannot speak \"{}\"", request.text))?;
     if pcm.is_empty() {
         return Err(format!(
             "talkit has nothing to speak in \"{}\"",
@@ -223,6 +227,18 @@ mod tests {
             assert!(error.contains("nothing to speak"), "{error}");
         }
         assert!(library.take_ready().is_empty());
+    }
+
+    #[test]
+    fn text_the_synthesizer_cannot_take_is_refused_and_later_words_still_speak() {
+        let library = library();
+        for text in ["caf\u{e9}", "1.2.3", "1234,567", "1000:30"] {
+            let Err(error) = speak(&library.shared, &request(text)) else {
+                panic!("{text:?} is refused");
+            };
+            assert!(error.contains("cannot speak"), "{error}");
+        }
+        seated(speak(&library.shared, &request("hello")).expect("spoken"));
     }
 
     #[test]

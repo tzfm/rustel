@@ -197,6 +197,7 @@ impl App {
             return;
         }
         let undid_external = scene.editor.take_undid_external();
+        let history_step = scene.editor.take_history_step();
         // `visual_revision` deliberately survives: it names the revision
         // the installed layout was evaluated at, and every decoration is
         // followed forward from there rather than discarded.
@@ -214,7 +215,7 @@ impl App {
         self.marks_muted = Some(scene_id);
         self.invalidate_maps();
         self.disarm_slider_for_scene(scene_id);
-        if may_restore_savepoint && self.live_sliders.contains_key(&scene_id) {
+        if history_step && self.live_sliders.contains_key(&scene_id) {
             self.refresh_sliders_after_history(scene_id);
         }
         // A widget whose call was just deleted or commented out gives
@@ -285,7 +286,7 @@ impl App {
                 if self.piano.open {
                     self.silence_piano();
                 }
-                self.pending_evaluation = None;
+                self.discard_pending_evaluation();
                 self.deferred_score_update = None;
                 self.stop_replays();
                 // A stop is a stop: the engine cancels the armed launch, and

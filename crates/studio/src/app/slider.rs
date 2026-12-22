@@ -146,7 +146,8 @@ impl App {
         };
         let mut spans = Vec::with_capacity(layout.sliders.len());
         for slider in &layout.sliders {
-            let Some(range) = slider_span_range(editor, revision, slider, &previous) else {
+            let Some(range) = slider_span_range(editor, revision, slider, &slider.id, &previous)
+            else {
                 continue;
             };
             spans.push(SliderSpan {
@@ -181,11 +182,12 @@ impl App {
         };
         let mut spans = Vec::with_capacity(layout.sliders.len());
         for slider in &layout.sliders {
-            let Some(range) = slider_span_range(editor, revision, slider, previous) else {
+            let id = format!("part:{}:{}", scene.0, slider.id);
+            let Some(range) = slider_span_range(editor, revision, slider, &id, previous) else {
                 continue;
             };
             spans.push(SliderSpan {
-                id: format!("part:{}:{}", scene.0, slider.id),
+                id,
                 from: range.start,
                 to: range.end,
                 min: slider.min,
@@ -382,7 +384,8 @@ impl App {
     ///
     /// A range an edit has eaten stops resolving and its control is simply
     /// not in the list - which is the backspace behaviour: the widget is
-    /// gone the same frame, not when the next lint pass notices.
+    /// gone the same frame, not when the next lint pass notices. So is one
+    /// whose call no longer reads as a slider of one number.
     pub(super) fn live_chips(&self, scene_id: SceneId) -> Vec<LiveChip> {
         let Some(set) = self.live_sliders.get(&scene_id) else {
             return Vec::new();
@@ -399,7 +402,23 @@ impl App {
                     editor.map_range_since(set.revision, live.slider.from..live.slider.to)?;
                 // A drag needs the call to still be one call: the value must
                 // not have escaped it.
-                (call.start < value.start && value.end <= call.end).then_some(LiveChip {
+                if call.start >= value.start || value.end > call.end {
+                    return None;
+                }
+                let text = editor
+                    .document()
+                    .slice(ByteOffset(call.start)..ByteOffset(call.end))
+                    .ok()?;
+                let number = value.start - call.start..value.end - call.start;
+                let after = text.get(number.end..)?.trim_start();
+                let intact = text
+                    .strip_prefix("slider")
+                    .is_some_and(|rest| rest.trim_start().starts_with('('))
+                    && text.ends_with(')')
+                    && after.starts_with([',', ')']);
+                // A number typed since the evaluation is what a move starts from.
+                let written = text.get(number)?.trim().parse::<f64>();
+                intact.then_some(LiveChip {
                     travel: Travel::frequency(
                         live.frequency && self.ui_settings.frequency_slider_log,
                         live.slider.min,
@@ -414,7 +433,10 @@ impl App {
                         min: live.slider.min,
                         max: live.slider.max,
                         step: live.slider.step,
-                        value: live.slider.value,
+                        value: written
+                            .ok()
+                            .filter(|value| value.is_finite())
+                            .unwrap_or(live.slider.value),
                     },
                     label: live.label.clone(),
                 })
@@ -647,12 +669,16 @@ impl App {
     /// Arm a slider from the keyboard, as a click on it does, and bring the
     /// caret to it, so the view scrolls to a slider off screen.
     fn arm_slider(&mut self, scene: SceneId, chip: &LiveChip) {
+        // The end first, so an unwrapped line scrolls to the whole call and
+        // then only back to its start.
         let editor = self.editor_mut();
-        if editor
-            .set_selection(crate::editor::Selection::caret(ByteOffset(chip.call.start)))
-            .is_ok()
-        {
-            editor.reveal_selection();
+        for at in [chip.call.end, chip.call.start] {
+            if editor
+                .set_selection(crate::editor::Selection::caret(ByteOffset(at)))
+                .is_ok()
+            {
+                editor.reveal_selection();
+            }
         }
         self.armed_slider = Some((scene, chip.call.start));
         self.status = self.slider_hint(chip.span.value, chip.span.step, chip.travel);
@@ -768,6 +794,10 @@ impl App {
             && let Some((track_x, width)) = self.slider_pill_track(scene, &chip)
         {
             let track = SliderTrack { x: track_x, width };
+            // Each press is a step of its own to undo.
+            if let Some(scene) = self.scenes.get_mut(scene) {
+                scene.editor.close_history_group();
+            }
             // Capture before rewriting the literal: the edit
             // invalidates the map, including during this batch.
             self.pointer = Some(Pointer::Slider {
@@ -859,7 +889,13 @@ impl App {
         value: f64,
         smooth: bool,
     ) {
-        let value = chip.span.clamp(value);
+        // The number as written can stand off the step grid. Asked for again,
+        // it is no move, and the text keeps it.
+        let value = if value == chip.span.value {
+            value
+        } else {
+            chip.span.clamp(value)
+        };
         if chip.span.value == value {
             // An exact entry at the current target also finishes an audio
             // ramp that has not reached it yet, without another score edit.
@@ -1150,6 +1186,12 @@ impl App {
             self.pending_sliders.clear();
             return;
         }
+        // A score on its way names its sliders by their new places, and the
+        // engine refuses the old names. The move waits for the layout, which
+        // renames it: see [`Self::rename_owed_sliders`].
+        if self.whole_score_is_landing() {
+            return;
+        }
         let worker = &self.worker;
         self.pending_sliders.retain(|(id, value, smooth)| {
             let sent = if *smooth {
@@ -1159,6 +1201,59 @@ impl App {
             };
             !sent
         });
+    }
+
+    /// Whether the engine takes a new whole score now, or took one whose
+    /// layout is not here yet. A launch that waits for its line, or an update
+    /// that waits for its sounds, leaves the score in play as it is.
+    fn whole_score_is_landing(&self) -> bool {
+        self.playing_parts.is_empty()
+            && (self.layout_due.is_some()
+                || (!self.inflight.is_empty()
+                    && self.pending_evaluation.is_none()
+                    && self.is_evaluating()))
+    }
+
+    /// Where each owed move of a whole score stands in the text, before its
+    /// layout replaces the names.
+    pub(super) fn take_owed_sliders(&mut self) -> Vec<(usize, f64, bool)> {
+        if self.pending_sliders.is_empty() {
+            return Vec::new();
+        }
+        self.follow_slider_spans();
+        let mut owed = Vec::new();
+        let spans = &self.sliders;
+        self.pending_sliders.retain(|(id, value, smooth)| {
+            let Some(span) = spans.iter().find(|span| span.id == *id) else {
+                return true;
+            };
+            owed.push((span.from, *value, *smooth));
+            false
+        });
+        owed
+    }
+
+    /// Owe the moves of [`Self::take_owed_sliders`] under the names of the
+    /// layout that is here now. A layout of another scene than `scene`, whose
+    /// sliders moved, has no place for them.
+    pub(super) fn rename_owed_sliders(
+        &mut self,
+        scene: Option<SceneId>,
+        owed: Vec<(usize, f64, bool)>,
+    ) {
+        if self.audible_scene != scene {
+            return;
+        }
+        for (at, value, smooth) in owed {
+            let moved = self
+                .sliders
+                .iter()
+                .find(|span| span.from == at)
+                .map(|span| (span.id.clone(), span.clamp(value)));
+            if let Some((id, value)) = moved {
+                self.owe_slider(id, value, smooth);
+            }
+        }
     }
 
     /// Re-populate live slider pills immediately on Undo/Redo and keep the
@@ -1228,42 +1323,13 @@ impl App {
                 }
             }
         }
-        let mut claimed = vec![false; candidates.len()];
         let mut next_spans = Vec::with_capacity(candidates.len());
         let mut to_push: Vec<(String, f64)> = Vec::new();
-        for live in restored {
-            let matched = candidates
-                .iter()
-                .enumerate()
-                .find(|(idx, (base_rev, span))| {
-                    !claimed[*idx]
-                        && editor.map_range_since(*base_rev, span.from..span.to)
-                            == Some(live.slider.from..live.slider.to)
-                })
-                .or_else(|| {
-                    candidates
-                        .iter()
-                        .enumerate()
-                        .find(|(idx, (base_rev, span))| {
-                            !claimed[*idx]
-                                && editor.map_offset_since(*base_rev, span.from)
-                                    == Some(live.slider.from)
-                        })
-                })
-                .or_else(|| {
-                    candidates
-                        .iter()
-                        .enumerate()
-                        .find(|(idx, (base_rev, span))| {
-                            !claimed[*idx]
-                                && (span.id == live.slider.id
-                                    || editor
-                                        .map_offset_since(*base_rev, span.from)
-                                        .is_some_and(|at| at >= live.call.0 && at <= live.call.1))
-                        })
-                });
-            if let Some((idx, (_, span))) = matched {
-                claimed[idx] = true;
+        for (live, matched) in restored
+            .iter()
+            .zip(claim_sliders(editor, &candidates, restored))
+        {
+            if let Some((_, span)) = matched.map(|idx| &candidates[idx]) {
                 let engine_value = span.clamp(live.slider.value);
                 let changed = (span.value - engine_value).abs() > f64::EPSILON
                     || self
@@ -1353,6 +1419,47 @@ pub(super) struct LiveChip {
     /// The call this slider is the first argument of - `lpf` for
     /// `.lpf(slider(800, 100, 4000))`. What the mixer's fader is called.
     pub(super) label: Option<String>,
+}
+
+/// The slider of the engine, by its place in `candidates`, that each slider
+/// of the text is. Every slider claims by the closest rule before any claims
+/// by the next: a copy at the old place of a slider names the same id, and
+/// the slider that moved is the one the engine plays.
+fn claim_sliders(
+    editor: &Editor,
+    candidates: &[(Revision, SliderSpan)],
+    sliders: &[rustel_runtime::ui_events::LiveSlider],
+) -> Vec<Option<usize>> {
+    type Live = rustel_runtime::ui_events::LiveSlider;
+    type Claim = (Revision, SliderSpan);
+    type Rule<'a> = &'a dyn Fn(&Claim, &Live) -> bool;
+    let start = |(base, span): &Claim| editor.map_offset_since(*base, span.from);
+    let same_range = |claim: &Claim, live: &Live| {
+        let (base, span) = claim;
+        editor.map_range_since(*base, span.from..span.to) == Some(live.slider.from..live.slider.to)
+    };
+    let same_start = |claim: &Claim, live: &Live| start(claim) == Some(live.slider.from);
+    let same_call = |claim: &Claim, live: &Live| {
+        claim.1.id == live.slider.id
+            || start(claim).is_some_and(|at| at >= live.call.0 && at <= live.call.1)
+    };
+    let rules: [Rule<'_>; 3] = [&same_range, &same_start, &same_call];
+    let mut claimed = vec![false; candidates.len()];
+    let mut matched = vec![None; sliders.len()];
+    for rule in rules {
+        for (live, matched) in sliders.iter().zip(&mut matched) {
+            if matched.is_none()
+                && let Some(at) = candidates
+                    .iter()
+                    .enumerate()
+                    .position(|(at, candidate)| !claimed[at] && rule(candidate, live))
+            {
+                claimed[at] = true;
+                *matched = Some(at);
+            }
+        }
+    }
+    matched
 }
 
 impl LiveChip {
@@ -1532,10 +1639,12 @@ pub(super) fn pointer_value(
 /// has already placed keeps the span `set_slider` maintains by hand, rather
 /// than dying on the very move that proved it works. Nothing to map and
 /// nothing remembered is a slider the score no longer has, and stays a drop.
+/// `id` is the id of its span, which names the part of a stack.
 pub(super) fn slider_span_range(
     editor: &Editor,
     revision: Revision,
     slider: &rustel_runtime::ui_events::UiSlider,
+    id: &str,
     previous: &[SliderSpan],
 ) -> Option<std::ops::Range<usize>> {
     if let Some(range) = editor.map_range_since(revision, slider.from..slider.to) {
@@ -1543,7 +1652,7 @@ pub(super) fn slider_span_range(
     }
     previous
         .iter()
-        .find(|span| span.id == slider.id)
+        .find(|span| span.id == id)
         .map(|span| span.from..span.to)
 }
 
@@ -1576,7 +1685,7 @@ mod tests {
             // Untouched, the layout's own range maps through and no memory is
             // consulted.
             assert_eq!(
-                slider_span_range(&editor, revision, slider, &[]),
+                slider_span_range(&editor, revision, slider, &slider.id, &[]),
                 Some(slider.from..slider.to)
             );
 
@@ -1614,6 +1723,7 @@ mod tests {
                 &editor,
                 revision,
                 slider,
+                &slider.id,
                 std::slice::from_ref(&hand_placed),
             )
             .expect("the slider is not dropped");
@@ -1622,7 +1732,10 @@ mod tests {
 
             // A slider nobody has placed stays a drop: an unknown id is not
             // invented a position.
-            assert_eq!(slider_span_range(&editor, revision, slider, &[]), None);
+            assert_eq!(
+                slider_span_range(&editor, revision, slider, &slider.id, &[]),
+                None
+            );
         }
 
         #[test]
@@ -1803,6 +1916,83 @@ mod tests {
                 assert_eq!(app.slider_at_caret().unwrap().span.value, limit);
                 assert_eq!(app.editor().primary_selection().head.0, call);
             }
+        }
+
+        /// A move starts from the number in the text, and a call that no longer
+        /// reads as a slider of one number is no control.
+        #[test]
+        fn a_typed_number_is_what_a_slider_moves_from() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let source = "$: s(\"bd\").lpf(slider(800, 100, 9000, 50))\n";
+            let (mut app, scene, call) = slider_app_with_source(directory.path(), source);
+            let number = source.find("800").expect("number");
+            let insert = |app: &mut App, at: usize, text: &str| {
+                app.editor_mut()
+                    .apply_transaction(
+                        Transaction::new(EditOrigin::Typing)
+                            .replace(Edit::new(ByteOffset(at)..ByteOffset(at), text)),
+                        HistoryMoment(1),
+                    )
+                    .expect("edit");
+            };
+            insert(&mut app, number + 1, "5");
+            let chip = app.live_chip_at(scene, call).expect("8500 is one number");
+            assert_eq!(chip.span.value, 8500.0);
+            insert(&mut app, number + 4, "0");
+            assert!(
+                app.live_chip_at(scene, call).is_none(),
+                "a digit after the number is not in its range"
+            );
+
+            let (mut app, scene, call) = slider_app_with_source(directory.path(), source);
+            insert(&mut app, call + "slider".len(), "s");
+            assert!(app.live_chip_at(scene, call).is_none(), "no slider call");
+        }
+
+        /// A copy of a slider's line put above it stands where the slider
+        /// stood, and the engine plays the one that moved down.
+        #[test]
+        fn a_copy_at_the_old_place_does_not_claim_the_control() {
+            let line = "slider(0.5, 0, 1)\n";
+            let mut editor = Editor::new(line).expect("editor");
+            let evaluated = rustel_runtime::ui_events::literal_sliders(line);
+            let slider = &evaluated[0].slider;
+            let candidates = [(
+                editor.revision(),
+                SliderSpan {
+                    id: slider.id.clone(),
+                    from: slider.from,
+                    to: slider.to,
+                    min: slider.min,
+                    max: slider.max,
+                    step: slider.step,
+                    value: slider.value,
+                },
+            )];
+            editor
+                .apply_transaction(
+                    Transaction::new(EditOrigin::Typing)
+                        .replace(Edit::new(ByteOffset(0)..ByteOffset(0), line)),
+                    HistoryMoment(1),
+                )
+                .expect("copy above");
+            let sliders = rustel_runtime::ui_events::literal_sliders(&editor.source());
+            assert_eq!(
+                claim_sliders(&editor, &candidates, &sliders),
+                [None, Some(0)]
+            );
+        }
+
+        /// Asked for the value it has, a slider off its step grid keeps its text.
+        #[test]
+        fn the_value_a_slider_has_is_no_move() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let source = "$: s(\"bd\").gain(slider(0.55, 0, 1, 0.1))\n";
+            let (mut app, scene, call) = slider_app_with_source(directory.path(), source);
+            let chip = app.live_chip_at(scene, call).expect("slider");
+            let before = app.editor().source();
+            app.set_slider(scene, &chip, chip.span.value);
+            assert_eq!(app.editor().source(), before);
         }
 
         /// A slider is text until the score is evaluated. A chip drawn over a

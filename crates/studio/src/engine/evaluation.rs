@@ -67,12 +67,16 @@ impl StudioEngine {
     /// Take one part out of a live multi-part stack and schedule the cutover.
     /// Returns `false` when no such part is playing.
     pub fn remove_part(&mut self, part: rustel_runtime::PartId) -> Result<bool, RuntimeError> {
-        let Some(now) = self.live.as_ref().map(|live| live.device.clock_seconds()) else {
+        if self.live.is_none() {
             return self.session.remove_part_at(part, 0.0);
-        };
+        }
+        self.match_replacement_headroom_to_producer();
         self.shield_evaluation()?;
+        let live = self.live.as_ref().expect("checked live playback");
         let generation_before = self.session.generation();
-        let removed = self.session.remove_part_at(part, now)?;
+        let removed = self
+            .session
+            .remove_part_with_clock(part, || live.device.clock_seconds())?;
         self.sync_recovered_session();
         if !removed {
             return Ok(false);
@@ -158,8 +162,12 @@ impl StudioEngine {
             return self.replace_held_start(source, language);
         }
         // An edit played now supersedes a launch still waiting, and one
-        // fired but not yet heard.
-        self.supersede_launch();
+        // fired but not yet heard. A launch of another part waits on.
+        if self.another_part_waits(self.next_install.part) {
+            self.abandon_landing(false, false);
+        } else {
+            self.supersede_launch();
+        }
         match self.reload_live(source, language)? {
             Some(install) => Ok(install),
             None => Ok(self.hold_for_plugins(source, language)),

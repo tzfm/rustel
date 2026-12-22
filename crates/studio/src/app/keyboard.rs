@@ -1020,7 +1020,9 @@ impl App {
         // Copy key in the log must copy the log, never the hidden score.
         if let Some(action) = self.keybinds.override_action_for(key)
             && !Self::contextual_editor_binding(action)
-            && self.dispatch_bind_action(action, alt)?
+            // An action with nothing to do here leaves the key alone, but
+            // the panel that the key once closed stays open.
+            && (self.dispatch_bind_action(action, alt)? || self.was_panel_toggle(key))
         {
             return Ok(true);
         }
@@ -1752,7 +1754,10 @@ impl App {
         }
         // A repeat keeps the same modified-arrow meaning as its press;
         // otherwise held Option+arrows fall through to caret navigation.
-        Ok(self.nudge_slider_key(key))
+        // The Alt shortcuts ran on their press, and their repeats are no text.
+        let shortcut =
+            alt && !primary && matches!(key.code, KeyCode::Enter | KeyCode::Char('.' | '0'..='9'));
+        Ok(self.nudge_slider_key(key) || shortcut)
     }
 
     /// A paste: to the text field that owns it, to the drop its path
@@ -1810,10 +1815,7 @@ impl App {
             &|key| self.keybinds.overrules(key),
         ) {
             Some(EditorInput::Command(command)) => {
-                if self.focus == Focus::Editor
-                    && matches!(command, Command::InsertText(_))
-                    && !self.editor_takes_typed_text()
-                {
+                if matches!(command, Command::InsertText(_)) && !self.editor_takes_typed_text() {
                     return Ok(());
                 }
                 // Typing into the score is a claim on it: after an edit the
@@ -1826,6 +1828,9 @@ impl App {
                     self.sync_settings_webcam_preview();
                     self.disarm_slider();
                     self.drop_pane_selection();
+                } else if matches!(command, Command::Move { .. } | Command::SelectAll) {
+                    // The caret left the slider, so the arrows are its again.
+                    self.disarm_slider();
                 }
                 if self.delete_slider_call(&command)? {
                     return Ok(());
@@ -2461,6 +2466,24 @@ mod tests {
                 6,
                 "h opens Help when Vim list keys are off"
             );
+        }
+
+        /// An Alt shortcut runs on its press, and its repeats type nothing.
+        #[test]
+        fn a_held_alt_shortcut_types_nothing() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, _scene) = plain_app(directory.path(), "// one\n");
+            app.focus = Focus::Editor;
+            let before = app.editor().source();
+            for code in [KeyCode::Enter, KeyCode::Char('.'), KeyCode::Char('2')] {
+                app.handle_terminal_event(Event::Key(crossterm::event::KeyEvent::new_with_kind(
+                    code,
+                    KeyModifiers::ALT,
+                    crossterm::event::KeyEventKind::Repeat,
+                )))
+                .expect("repeat handled");
+            }
+            assert_eq!(app.editor().source(), before);
         }
 
         #[test]

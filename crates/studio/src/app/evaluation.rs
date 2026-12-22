@@ -7,6 +7,7 @@
 //! engine refusals into the short error line shown in the footer.
 
 use super::*;
+use crate::engine::LayoutText;
 use rustel_transpiler::Language;
 
 pub(super) const MAX_EVALUATION_REVISIONS: usize = 16;
@@ -938,15 +939,14 @@ impl App {
             })
         });
         let part = self.part_for(scene);
-        self.evaluation_revisions.remember(
+        self.evaluation_revisions.remember_as(
+            part,
             revision_hash.clone(),
             revision,
             Arc::clone(&source),
             scene,
             replay_block,
         );
-        self.evaluation_revisions
-            .remember_part(&revision_hash, part);
         let live_numbers = if request.live_reinstall {
             request.live_numbers
         } else {
@@ -1095,15 +1095,22 @@ impl App {
         source: Arc<str>,
     ) {
         let hash = source_revision(&source);
+        let part = self.part_for(scene);
         // An identical-source launch can already be queued for another
         // scene or replay. Its next layout must retain that ownership.
         if self
             .evaluation_revisions
-            .get(&hash)
+            .get_as(part, &hash)
             .is_none_or(|entry| entry.scene == scene && entry.replay_block.is_none())
         {
-            self.evaluation_revisions
-                .remember(hash, revision, Arc::clone(&source), scene, None);
+            self.evaluation_revisions.remember_as(
+                part,
+                hash,
+                revision,
+                Arc::clone(&source),
+                scene,
+                None,
+            );
         }
         self.bind_live_sliders(scene, revision, &source);
         if self.audible_scene == Some(scene)
@@ -1120,48 +1127,64 @@ impl App {
     }
 
     pub(super) fn discard_pending_evaluation(&mut self) {
+        self.discard_unsent(|_| true);
+    }
+
+    /// Drop the unsent evaluations of `scene`. The other panes keep theirs.
+    pub(super) fn discard_unsent_of(&mut self, scene: SceneId) {
+        self.discard_unsent(|pending| pending.scene == scene);
+    }
+
+    fn discard_unsent(&mut self, dropped: impl Fn(&PendingEvaluation) -> bool) {
+        let first = self.pending_evaluation.take_if(|pending| dropped(pending));
+        let (queued, kept): (VecDeque<_>, _) = std::mem::take(&mut self.queued_part_evaluations)
+            .into_iter()
+            .partition(dropped);
+        self.queued_part_evaluations = kept;
         // An unsent request receives no worker reply to clear its arming or feedback.
-        if let Some(pending) = self.pending_evaluation.take() {
+        for pending in first.into_iter().chain(queued) {
             self.launch_arming.dropped_unsent(pending.request_id);
             self.finish_evaluation_request(pending.request_id, None);
         }
-        while let Some(pending) = self.queued_part_evaluations.pop_front() {
-            self.launch_arming.dropped_unsent(pending.request_id);
-            self.finish_evaluation_request(pending.request_id, None);
+    }
+
+    /// The next evaluation to send. The engine holds one update for its line
+    /// at a time, so a pane that launches on a line stays here until the
+    /// update of another pane is answered. The panes behind it go first.
+    fn next_unsent_evaluation(&mut self) -> Option<PendingEvaluation> {
+        let inflight = &self.inflight;
+        let ready = |pending: &PendingEvaluation| {
+            pending.part.is_none()
+                || matches!(pending.launch, Launch::Now)
+                || inflight
+                    .values()
+                    .all(|sent| sent.part.is_none() || sent.part == pending.part)
+        };
+        if let Some(pending) = self.pending_evaluation.take_if(|pending| ready(pending)) {
+            return Some(pending);
         }
+        let at = self.queued_part_evaluations.iter().position(ready)?;
+        self.queued_part_evaluations.remove(at)
     }
 
     /// Take a collab scene's part out of the playing stack without starting
     /// playback or replacing other parts.
     pub(super) fn queue_remove_part(&mut self, scene: SceneId) {
         let part = rustel_runtime::PartId(scene.0);
-        self.playing_parts.remove(&scene);
-        if let Some(entry) = self.scenes.get_mut(scene) {
-            entry.editor.clear_virtual_rows();
-        }
-        if self
-            .pending_evaluation
-            .as_ref()
-            .is_some_and(|pending| pending.scene == scene)
-            && let Some(dropped) = self.pending_evaluation.take()
-        {
-            self.launch_arming.dropped_unsent(dropped.request_id);
-            self.finish_evaluation_request(dropped.request_id, None);
-        }
-        let mut kept = VecDeque::with_capacity(self.queued_part_evaluations.len());
-        while let Some(pending) = self.queued_part_evaluations.pop_front() {
-            if pending.scene == scene {
-                self.launch_arming.dropped_unsent(pending.request_id);
-                self.finish_evaluation_request(pending.request_id, None);
-            } else {
-                kept.push_back(pending);
-            }
-        }
-        self.queued_part_evaluations = kept;
+        self.forget_playing_part(scene);
+        self.discard_unsent_of(scene);
         if self.is_playing() && !self.pending_part_removals.contains(&part) {
             self.pending_part_removals.push_back(part);
         }
         self.flush_pending_evaluation();
+    }
+
+    /// Show the part of `scene` as silent. The other parts play on.
+    fn forget_playing_part(&mut self, scene: SceneId) {
+        self.playing_parts.remove(&scene);
+        if let Some(entry) = self.scenes.get_mut(scene) {
+            entry.editor.clear_virtual_rows();
+        }
     }
 
     pub(super) fn flush_pending_evaluation(&mut self) {
@@ -1188,11 +1211,7 @@ impl App {
             return;
         }
         loop {
-            let Some(pending) = self
-                .pending_evaluation
-                .take()
-                .or_else(|| self.queued_part_evaluations.pop_front())
-            else {
+            let Some(pending) = self.next_unsent_evaluation() else {
                 return;
             };
             let (preview, document) = self.install_mark(&pending);
@@ -1236,7 +1255,11 @@ impl App {
                     self.inflight.insert(pending.request_id, pending);
                 }
                 Err(EvaluationSendError::Full(source)) => {
-                    self.pending_evaluation = Some(PendingEvaluation { source, ..pending });
+                    let unsent = PendingEvaluation { source, ..pending };
+                    match &self.pending_evaluation {
+                        None => self.pending_evaluation = Some(unsent),
+                        Some(_) => self.queued_part_evaluations.push_front(unsent),
+                    }
                     return;
                 }
                 Err(EvaluationSendError::Disconnected(_)) => {
@@ -1308,7 +1331,8 @@ impl App {
             StudioControlEvent::Prebake(outcome) => self.handle_prebake(outcome),
             StudioControlEvent::Recording(outcome) => self.handle_recording(outcome),
             StudioControlEvent::SampleRecording(outcome) => self.handle_sample_recording(outcome),
-            StudioControlEvent::Layout(layout, origin) => {
+            StudioControlEvent::Layout(layout, owner) => {
+                let origin = owner.origin;
                 let hash = layout.ui_layout.source_revision.clone();
                 // What the engine has taken as the running score: a layout
                 // arrives once the source is evaluated and observed, which can
@@ -1321,12 +1345,23 @@ impl App {
                 // evaluation time.
                 self.installed_revision = Some(hash.clone());
                 let generation = layout.ui_layout.generation;
+                let (owed_by, owed_sliders) = (self.audible_scene, self.take_owed_sliders());
                 self.layout_generation = Some(generation);
                 if self.layout_due.is_some_and(|due| due <= generation) {
                     self.layout_due = None;
                     self.layout_due_is_live_reinstall = false;
                 }
-                let evaluated = self.evaluation_revisions.get(&hash);
+                let evaluated = match owner.text {
+                    LayoutText::Score => self.evaluation_revisions.get(&hash),
+                    LayoutText::Part(part) => self.evaluation_revisions.get_as(Some(part), &hash),
+                    LayoutText::Left(part) => {
+                        self.forget_playing_part(SceneId(part.0));
+                        None
+                    }
+                };
+                // The other parts keep their visuals and sliders.
+                let part_left =
+                    matches!(owner.text, LayoutText::Left(_)) && !self.playing_parts.is_empty();
                 match &evaluated {
                     Some(entry) => self
                         .visual
@@ -1334,7 +1369,6 @@ impl App {
                     None => self.visual.install_layout(layout),
                 }
                 let mut is_part_layout = false;
-                let mut part_removed_layout = false;
                 match evaluated {
                     Some(entry) if entry.part.is_some() => {
                         is_part_layout = true;
@@ -1409,27 +1443,22 @@ impl App {
                         }
                         self.accept_live_numbers_layout(entry.scene, &hash, entry.revision);
                     }
+                    None if part_left => {}
                     None => {
-                        if !self.playing_parts.is_empty() && hash == source_revision("") {
-                            // `remove_part_at` installs a new generation for the
-                            // remaining stack using an empty dummy source; keep
-                            // the remaining parts' visuals and sliders intact.
-                            part_removed_layout = true;
-                        } else {
-                            self.playing_parts.clear();
-                            self.visual_revision = None;
-                            self.visual_replay_block = None;
-                            self.evaluated_source = None;
-                            self.evaluated_origin = rustel_runtime::ScoreOrigin::Shared;
-                            self.audible_scene = None;
-                        }
+                        self.playing_parts.clear();
+                        self.visual_revision = None;
+                        self.visual_replay_block = None;
+                        self.evaluated_source = None;
+                        self.evaluated_origin = rustel_runtime::ScoreOrigin::Shared;
+                        self.audible_scene = None;
                     }
                 }
-                if !is_part_layout && !part_removed_layout {
+                if !is_part_layout && !part_left {
                     self.moved_slider_values.clear();
                 }
-                if !part_removed_layout {
+                if !part_left {
                     self.rebuild_slider_spans();
+                    self.rename_owed_sliders(owed_by, owed_sliders);
                     self.sync_live_numbers();
                 }
                 self.invalidate_maps();
@@ -2004,6 +2033,14 @@ pub(super) struct RevisionCache {
 }
 
 impl RevisionCache {
+    /// The key of a text evaluated as `part`: two parts can hold one text.
+    fn key(part: Option<rustel_runtime::PartId>, hash: String) -> String {
+        match part {
+            Some(part) => format!("{}:{hash}", part.0),
+            None => hash,
+        }
+    }
+
     pub(super) fn remember(
         &mut self,
         hash: String,
@@ -2012,6 +2049,19 @@ impl RevisionCache {
         scene: SceneId,
         replay_block: Option<ReplayBlock>,
     ) {
+        self.remember_as(None, hash, revision, source, scene, replay_block);
+    }
+
+    pub(super) fn remember_as(
+        &mut self,
+        part: Option<rustel_runtime::PartId>,
+        hash: String,
+        revision: Revision,
+        source: Arc<str>,
+        scene: SceneId,
+        replay_block: Option<ReplayBlock>,
+    ) {
+        let hash = Self::key(part, hash);
         if self.entries.contains_key(&hash) {
             self.order.retain(|candidate| candidate != &hash);
         }
@@ -2022,7 +2072,7 @@ impl RevisionCache {
                 source,
                 scene,
                 replay_block,
-                part: None,
+                part,
             },
         );
         self.order.push_back(hash);
@@ -2033,14 +2083,16 @@ impl RevisionCache {
         }
     }
 
-    pub(super) fn remember_part(&mut self, hash: &str, part: Option<rustel_runtime::PartId>) {
-        if let Some(entry) = self.entries.get_mut(hash) {
-            entry.part = part;
-        }
-    }
-
     pub(super) fn get(&self, hash: &str) -> Option<EvaluatedRevision> {
         self.entries.get(hash).cloned()
+    }
+
+    pub(super) fn get_as(
+        &self,
+        part: Option<rustel_runtime::PartId>,
+        hash: &str,
+    ) -> Option<EvaluatedRevision> {
+        self.get(&Self::key(part, hash.to_owned()))
     }
 }
 
@@ -2881,6 +2933,47 @@ mod tests {
                 "the answer does not restart the visuals"
             );
             assert!(!app.is_evaluating(), "both requests were answered");
+        }
+
+        /// The engine takes back a pane that joined the stack and could not
+        /// play. That pane then shows as silent, and the others play on.
+        #[test]
+        fn a_pane_that_left_the_stack_shows_as_silent() {
+            use crate::engine::{LayoutOwner, LayoutText};
+            use rustel_runtime::ui_events::{UiLayout, UiLayoutEnvelope, source_revision};
+            use rustel_runtime::{PartId, ScoreOrigin};
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            let revision = app.editor_mut().revision();
+            let layout = |app: &mut App, generation, text, source: &str| {
+                let layout = UiLayout::new(
+                    generation,
+                    source_revision(source),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                );
+                let origin = ScoreOrigin::Shared;
+                app.handle_control(StudioControlEvent::Layout(
+                    UiLayoutEnvelope::new(layout.expect("a layout")),
+                    LayoutOwner { origin, text },
+                ));
+            };
+            for pane in [1, 2] {
+                app.evaluation_revisions.remember_as(
+                    Some(PartId(pane)),
+                    source_revision("s(\"bd\")"),
+                    revision,
+                    "s(\"bd\")".into(),
+                    SceneId(pane),
+                    None,
+                );
+                let text = LayoutText::Part(PartId(pane));
+                layout(&mut app, pane, text, "s(\"bd\")");
+            }
+            assert_eq!(app.playing_parts.len(), 2);
+            layout(&mut app, 3, LayoutText::Left(PartId(2)), "");
+            assert!(app.playing_parts.keys().eq([&SceneId(1)]));
         }
 
         /// A reinstall of the same text owes its own layout: until that

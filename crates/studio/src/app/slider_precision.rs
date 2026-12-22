@@ -373,6 +373,11 @@ impl App {
         } else {
             match key.code {
                 KeyCode::Esc => {
+                    // The arrows still move the slider, and the footer says so.
+                    if self.armed_slider == Some((state.scene, state.call_from)) {
+                        self.status =
+                            self.slider_hint(chip.span.value, chip.span.step, chip.travel);
+                    }
                     self.dirty_frame = true;
                     return true;
                 }
