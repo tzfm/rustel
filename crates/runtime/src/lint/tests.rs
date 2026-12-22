@@ -1568,7 +1568,9 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
     assert_eq!(checked("s(\"abcde\") // .osc()").len(), 1);
     // A helper may route what it is handed, past what this text shows.
     assert!(checked("const ghost = p => p.osc()\n$: ghost(s(\"abcde\"))").is_empty());
+    assert!(checked("register('ghost', p => p.osc())\n$: s(\"abcde\").ghost()").is_empty());
     assert_eq!(checked("$: stack(s(\"abcde\"))").len(), 1);
+    assert_eq!(checked("$: s(\"abcde\").lpf(300)").len(), 1);
     // Csound and a plugin instrument read `s` their own way, or not at all.
     assert!(checked("note(\"c3\").csound(\"Meta\").s(\"pad\")").is_empty());
     assert!(checked("note(\"c3\").s(\"abcde\").vsti(\"dexed\")").is_empty());

@@ -717,7 +717,9 @@ fn lint_with_scan(
         let (banks, banked_opaquely, elsewhere) = if matches!(callee, "s" | "sound") {
             let links = literal_applied_links(&code, &parens, literal);
             let (banks, banked_opaquely) = banks_from_links(source, &code, &links);
-            let elsewhere = links_play_elsewhere(&code, &links) || in_helper(literal.content.start);
+            let elsewhere = links_play_elsewhere(&code, &links)
+                || links_reach_a_helper(&code, &links, known_names())
+                || in_helper(literal.content.start);
             (banks, banked_opaquely, elsewhere)
         } else {
             (Vec::new(), false, false)
@@ -2037,8 +2039,9 @@ use catalog::{
 };
 use extract::{
     banks_from_links, character_at, clamp_boundary, helper_arguments, ignored_midi_options,
-    is_plain_atom, links_play_elsewhere, literal_applied_links, literal_bank_aliases, literal_role,
-    mini_string_offsets, next_boundary, plays_instead, push_word_diagnostics, template_tag_before,
+    is_plain_atom, links_play_elsewhere, links_reach_a_helper, literal_applied_links,
+    literal_bank_aliases, literal_role, mini_string_offsets, next_boundary, plays_instead,
+    push_word_diagnostics, template_tag_before,
 };
 #[cfg(feature = "vst")]
 use extract::{plugin_key_problems, plugin_preset_problems};
