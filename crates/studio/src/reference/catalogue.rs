@@ -54,12 +54,18 @@ impl From<&rustel_core::reference::ReferenceEntry> for Entry {
 }
 
 impl Entry {
+    /// Whether this entry names a sound, a scale or a chord. A score writes
+    /// such a name in a string, so a call can have the same name.
+    pub fn is_string_word(&self) -> bool {
+        self.tags
+            .iter()
+            .any(|tag| matches!(tag.as_str(), "sound" | "scale" | "chord"))
+    }
+
     /// Whether this entry names a vocabulary word or non-callable value
     /// (sound, scale, chord, or global value) rather than a callable function.
     fn is_vocabulary(&self) -> bool {
-        self.tags
-            .iter()
-            .any(|tag| matches!(tag.as_str(), "sound" | "value" | "scale" | "chord"))
+        self.is_string_word() || self.tags.iter().any(|tag| tag == "value")
     }
 
     /// Whether insertion should add call parentheses. Non-callable globals,
@@ -426,7 +432,11 @@ impl Reference {
         if promote {
             promote_spelling(&mut entry);
         }
-        if let Some(&shadowing) = self.by_name.get(&entry.name) {
+        // A string word stands beside a call of its name, which keeps the
+        // lookup. Two entries of one kind are one name documented twice.
+        if let Some(&shadowing) = self.by_name.get(&entry.name)
+            && self.entries[shadowing].is_string_word() == entry.is_string_word()
+        {
             for name in &entry.synonyms {
                 self.by_name.entry(name.clone()).or_insert(shadowing);
             }

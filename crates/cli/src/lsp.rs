@@ -525,11 +525,7 @@ impl LspServer {
             if self.reference.is_kabel_entry(index) && !include_kabel {
                 continue;
             }
-            if entry
-                .tags
-                .iter()
-                .any(|tag| matches!(tag.as_str(), "sound" | "scale" | "chord"))
-            {
+            if entry.is_string_word() {
                 continue;
             }
             if member_only

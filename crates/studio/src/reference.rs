@@ -1617,6 +1617,22 @@ mod tests {
                     "sound {sound} is missing from the panel"
                 );
             }
+            // `sine` is a signal too, and `sus` and `o` are controls.
+            for word in rustel_voice::SOUND_REFERENCE
+                .iter()
+                .chain(rustel_core::voicings::CHORD_REFERENCE)
+                .chain(rustel_core::tonaljs_scales::SCALE_REFERENCE)
+            {
+                assert!(
+                    reference
+                        .entries()
+                        .iter()
+                        .any(|entry| entry.name == word.name && entry.tags == word.tags),
+                    "{} {} has no entry",
+                    word.tags[0],
+                    word.name
+                );
+            }
         }
 
         /// The aliases shown are the other NAMES a thing answers to, not the
