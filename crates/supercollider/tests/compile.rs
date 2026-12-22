@@ -1335,6 +1335,10 @@ fn named_arguments_give_the_same_result_as_positional_ones() {
             "5.linlin(outMax: 100, outMin: 50, inMax: 10, inMin: 0)",
             "5.linlin(0, 10, 50, 100)",
         ),
+        (
+            "{ |a = 1, b = 2| a - b }.value(b: 5)",
+            "{ |a = 1, b = 2| a - b }.value(1, 5)",
+        ),
     ] {
         let post = |expr: &str| compile(&format!("{expr}.postln;")).unwrap().post_lines;
         assert_eq!(post(named), post(positional), "{named}");
