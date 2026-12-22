@@ -32,6 +32,7 @@ use super::prebake::{PrebakeRow, PrebakeScope};
 use super::reference::Category;
 use super::terminal::TerminalFeatures;
 use super::theme::Theme;
+use super::view::wrap_text;
 
 #[cfg(feature = "vst")]
 pub(super) use model::plugins_found;
@@ -44,7 +45,7 @@ pub use model::{
 };
 use model::{
     GroupRule, SLOT_HEIGHT, SourceLine, SourceSection, about_content_height, about_report,
-    collab_lines, keybinds_footer_hint, source_lines, terminal_checklist, wrap_words,
+    collab_lines, keybinds_footer_hint, source_lines, terminal_checklist,
 };
 #[cfg(feature = "vst")]
 pub use model::{VstFilter, VstFilterState, VstFolder, VstPage, VstScanned};

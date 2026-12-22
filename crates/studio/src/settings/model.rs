@@ -251,7 +251,7 @@ impl SettingsSheetView<'_> {
         // width, which on most terminals meant three blank ones.
         let list_width = usize::from(available.width).saturating_sub(6);
         let wrapped = controls()
-            .map(|row| wrap_words(row.explain(), list_width).len())
+            .map(|row| wrap_text(row.explain(), list_width).len())
             .max()
             .unwrap_or(1);
         u16::try_from(wrapped.clamp(1, 4)).unwrap_or(4) + 1
@@ -274,28 +274,6 @@ impl<'a> GroupRule<'a> {
             Self::Closes => None,
         }
     }
-}
-
-pub(super) fn wrap_words(text: &str, width: usize) -> Vec<String> {
-    if width == 0 {
-        return Vec::new();
-    }
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let extra = usize::from(!line.is_empty()) + word.chars().count();
-        if !line.is_empty() && line.chars().count() + extra > width {
-            lines.push(std::mem::take(&mut line));
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
 }
 
 pub(super) fn about_report(view: &SettingsSheetView<'_>) -> CapabilityReportV1 {

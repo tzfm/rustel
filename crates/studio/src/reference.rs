@@ -73,7 +73,7 @@ pub use text::entry_body;
 use text::render_code_span;
 use text::{elide, render_code_line, render_inline_line, strip_inline_ticks};
 #[cfg(feature = "hydra")]
-use text::{paint_mark, wrap, wrap_code_spans};
+use text::{paint_mark, wrap_code_spans};
 #[cfg(test)]
 use text::{parse_inline, wrap_code, wrap_inline};
 #[cfg(feature = "hydra")]

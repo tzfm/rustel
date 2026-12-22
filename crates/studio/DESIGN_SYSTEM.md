@@ -322,8 +322,11 @@ wide character takes two cells.
 | Keep the first and last path segments | `app/sets.rs` `elided_path` | paths in the status line |
 | Keep whole segments | `view::draw_hint_line` | hint lines |
 | Keep graphemes, end with `…`, pad to the column | `set_panel.rs` `fit_tape_label` | tape names in the set panel |
+| Go on in the next row, break at a space | `view::wrap_text` | explanations, summaries and key lists in a sheet |
+| Go on in the next row, break at any character | `view::wrap_cells` | links, lines of another program |
 
-`ellipsize` and `ellipsize_front` return an empty string for zero cells.
+`ellipsize` and `ellipsize_front` return an empty string for zero cells. Wrap
+a text that the user can read nowhere else.
 
 ### 3.7 Motion
 
@@ -1567,6 +1570,7 @@ code. Do not add another copy.
 | Hint row position | most sheets `bottom - 2`, jobs and memory band on the bottom border, visuals add sheet at the top | 3.4 | Open |
 | Ellipsis at the end | `settings/view.rs` (two copies, `char` count), `app/remote_panel.rs` `token_label`, `view/header.rs` `launch_chip` | `view::ellipsize` | Done |
 | Ellipsis at the front | `export.rs` `tail`, `file_picker.rs` heading (`char` count) | `view::ellipsize_front` | Done |
+| Wrap to a width | `collab_panel.rs` `wrap_text` and `wrap_url`, `settings/model.rs` `wrap_words` (`char` count), `reference/text.rs` `wrap`, `viz_panel/events.rs` `wrap_display_width` | `view::wrap_text`, `view::wrap_cells` | Done |
 | Hard cuts with no ellipsis | pane title, menu rows, mixer labels, set panel names, file picker rows, events widget, mapping slots, header right block | `view::ellipsize` | Open |
 | Widths in `char` or byte counts | `file_picker.rs` row room uses `marker.len()` in bytes, so the selected row's detail moves 2 cells, Settings label width, `meter.rs`, `knobs_panel.rs`, `reference/audition.rs`, `reference/panel.rs` `search_cursor` | `unicode_width` | Open |
 | Selected row style | `selection_text` on `selection` BOLD (set panel, file picker, mixer, visuals), the same without BOLD (knobs add list), `fill_text()` on `accent` (reference names and banks), `selection` ground only (snippets, outline), `accent` BOLD (jobs, Settings rows), BOLD only (knobs) | 4.1 Selected row | Open |

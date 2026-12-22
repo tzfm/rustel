@@ -166,33 +166,6 @@ fn prefix_body(prefix: &str, text: String, code: Vec<(usize, usize)>, kind: Body
     }
 }
 
-/// Greedy word wrap for the shelf's preview caption.
-#[cfg(feature = "hydra")]
-pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(8);
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    for word in text.split_whitespace() {
-        let candidate_width = UnicodeWidthStr::width(current.as_str())
-            + usize::from(!current.is_empty())
-            + UnicodeWidthStr::width(word);
-        if !current.is_empty() && candidate_width > width {
-            lines.push(std::mem::take(&mut current));
-        }
-        if !current.is_empty() {
-            current.push(' ');
-        }
-        current.push_str(word);
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
-}
-
 /// Prose with inline `code` spans: the ticks are gone; the span is italic,
 /// same colour as the sentence - markdown without a box.
 pub(super) fn render_inline_line(

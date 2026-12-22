@@ -9,9 +9,9 @@ use ratatui::{
     style::{Modifier, Style},
     widgets::Widget,
 };
-use unicode_width::UnicodeWidthChar;
 
 use super::super::theme::{Theme, wash};
+use super::super::view::wrap_cells;
 use super::super::visuals::VisualState;
 
 /// Active SuperCollider Post Window state passed when the current scene is `.scd`.
@@ -308,29 +308,6 @@ fn format_sc_event(
     }
 }
 
-fn wrap_display_width(line: &str, width: usize) -> Vec<String> {
-    let width = width.max(8);
-    if line.is_empty() {
-        return vec![String::new()];
-    }
-    let mut rows = Vec::new();
-    let mut current = String::new();
-    let mut col = 0usize;
-    for ch in line.chars() {
-        let ch_width = ch.width().unwrap_or(0);
-        if col > 0 && col + ch_width > width {
-            rows.push(std::mem::take(&mut current));
-            col = 0;
-        }
-        current.push(ch);
-        col += ch_width;
-    }
-    if !current.is_empty() || rows.is_empty() {
-        rows.push(current);
-    }
-    rows
-}
-
 fn post_line_style(line: &str, theme: &Theme) -> Style {
     if line.starts_with("ERROR:") {
         Style::default()
@@ -362,7 +339,7 @@ fn render_supercollider_post(
     // rows are filled, keeping trailing `ERROR:` lines pinned at the bottom.
     let mut bottom_up: Vec<(String, Style)> = Vec::with_capacity(max_rows);
     let push_wrapped_bottom_up = |line: &str, style: Style, out: &mut Vec<(String, Style)>| {
-        for wrapped in wrap_display_width(line, width).into_iter().rev() {
+        for wrapped in wrap_cells(line, width.max(8)).into_iter().rev() {
             if out.len() >= max_rows {
                 break;
             }

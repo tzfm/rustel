@@ -322,7 +322,7 @@ impl Widget for SettingsSheetView<'_> {
         if !webcam_preview && let Some(row) = list.get(self.sheet.selected) {
             let top = rows.bottom().saturating_add(1);
             let height = panel.bottom().saturating_sub(2).saturating_sub(top);
-            for (offset, line) in wrap_words(row.explain(), width)
+            for (offset, line) in wrap_text(row.explain(), width)
                 .into_iter()
                 .take(usize::from(height))
                 .enumerate()
@@ -421,7 +421,7 @@ fn render_webcam_status(
     }
     let preview_x = rows.right().saturating_sub(columns);
     let text_width = usize::from(preview_x.saturating_sub(rows.x + 2));
-    for (offset, line) in wrap_words(&status.detail, text_width)
+    for (offset, line) in wrap_text(&status.detail, text_width)
         .into_iter()
         .take(usize::from(height))
         .enumerate()
@@ -701,7 +701,7 @@ pub(super) fn render_keybinds(
     } else {
         format!("{hint}{more}")
     };
-    let lines = wrap_words(&text, width);
+    let lines = wrap_text(&text, width);
     let height = usize::from(
         panel
             .bottom()
@@ -858,7 +858,7 @@ pub(super) fn render_permissions(
         }
     };
     let text = format!("{keys} · {says}");
-    let lines = wrap_words(&text, width);
+    let lines = wrap_text(&text, width);
     let height = usize::from(
         panel
             .bottom()
@@ -980,7 +980,7 @@ fn render_collab(view: &SettingsSheetView<'_>, panel: Rect, rows: Rect, buffer: 
     } else {
         "a adds · r resets · Tab pages · Esc closes"
     };
-    let footer_lines = wrap_words(hint, width);
+    let footer_lines = wrap_text(hint, width);
     let height = usize::from(
         panel
             .bottom()
