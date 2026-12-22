@@ -902,8 +902,9 @@ fn with_pan(value: &Value, delta: f64) -> Value {
 /// the numeric cast into an `i64::MAX` host loop.
 pub const MAX_ECHO_COPIES: u64 = 16_384;
 
-/// How many rotated copies `iter`/`chunk` may materialise. Same reasoning
-/// and value as [`MAX_ECHO_COPIES`]. strudel.cc refuses this ground too
+/// How many parts one combinator may make: the rotated copies of `iter` and
+/// `chunk`, the repeats of `ply`, the layers of a stack. Same reasoning and
+/// value as [`MAX_ECHO_COPIES`]. strudel.cc refuses this ground too
 /// (`RangeError: Invalid array length`), so refusing is compatible behaviour,
 /// not a native-only restriction.
 pub const MAX_ITER_PARTS: u64 = 16_384;
@@ -913,10 +914,10 @@ fn count_below_one<P: PatOps>(operation: &str) -> P {
     P::pat_query_error(format!("{operation} needs a count of 1 or more").into())
 }
 
-/// Guard for combinators that materialise one pattern per part from a
-/// caller-supplied count. Returns the refusal when `parts` is above
-/// [`MAX_ITER_PARTS`], and `None` otherwise.
-fn refuse_oversized_parts<P: PatOps>(operation: &'static str, parts: u64) -> Option<P> {
+/// Guard for combinators that materialise one pattern per part, or repeat
+/// each event once per part, from a caller-supplied count. Returns the refusal
+/// when `parts` is above [`MAX_ITER_PARTS`], and `None` otherwise.
+pub(crate) fn refuse_oversized_parts<P: PatOps>(operation: &'static str, parts: u64) -> Option<P> {
     (parts > MAX_ITER_PARTS).then(|| {
         P::pat_query_limit(crate::QueryLimit::IterParts {
             operation,
@@ -3069,7 +3070,7 @@ mod degrade_tests {
 #[cfg(test)]
 mod iter_chunk_limit_tests {
     use super::{MAX_ITER_PARTS, apply_n, chunk, first_of, iter, last_of};
-    use crate::{QueryLimit, Value, pure};
+    use crate::{QueryLimit, Value, pure, stack};
     use rustel_fraction::Fraction;
 
     /// The CLI covers the refusal; this covers the BOUNDARY, which the CLI
@@ -3092,6 +3093,7 @@ mod iter_chunk_limit_tests {
                 (first_of(&pat, n, None), "firstOf"),
                 (last_of(&pat, n, None), "lastOf"),
                 (apply_n(&pat, n, None), "applyN"),
+                (stack(vec![pat.clone(); parts as usize]), "stack"),
             ] {
                 let got = built
                     .try_query_arc_sorted(Fraction::ZERO, Fraction::ONE)
