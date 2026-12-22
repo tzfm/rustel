@@ -114,6 +114,7 @@ impl ProgramCompiler {
                         &mut self.rng,
                     )?;
                     self.set_ndef_graph(name, graph, span)?;
+                    self.env_vars.remove(name);
                     return Ok(());
                 }
                 let val = self.eval_top_value(value)?;

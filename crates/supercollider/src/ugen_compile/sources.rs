@@ -71,26 +71,17 @@ impl<'r> GraphBuilder<'r> {
                 let is_control = rate == Rate::Control;
                 let bus = self.arg_or_const(args, 0, "bus", 0.0, span)?;
                 let num_ch = clamp_count(self.const_arg_num(args, 1, "numChannels", 1.0), 1, 16, 1);
-                let b_id = bus.first();
-                let mut chs = Vec::with_capacity(num_ch);
-                for ch in 0..num_ch {
-                    let op = if class == "InFeedback" {
-                        UgenOp::InFeedback {
-                            bus: b_id,
-                            channel: ch,
-                        }
+                let bus = bus.first();
+                self.push_channels(num_ch, rate, span, |channel| {
+                    if class == "InFeedback" {
+                        UgenOp::InFeedback { bus, channel }
                     } else {
                         UgenOp::In {
-                            bus: b_id,
-                            channel: ch,
+                            bus,
+                            channel,
                             is_control,
                         }
-                    };
-                    chs.push(self.push(rate, op, span)?);
-                }
-                Ok(match Signal::from_ids(chs) {
-                    Some(s) => s,
-                    None => Signal::Mono(self.push_const(0.0, span)?),
+                    }
                 })
             }
             "LocalIn" => {
@@ -102,24 +93,12 @@ impl<'r> GraphBuilder<'r> {
                     },
                     None => Vec::new(),
                 };
-                let mut chs = Vec::with_capacity(num_ch);
-                for ch in 0..num_ch {
-                    let default = match defaults.len() {
+                self.push_channels(num_ch, rate, span, |channel| UgenOp::LocalIn {
+                    channel,
+                    default: match defaults.len() {
                         0 => 0.0,
-                        len => defaults[ch % len],
-                    };
-                    chs.push(self.push(
-                        rate,
-                        UgenOp::LocalIn {
-                            channel: ch,
-                            default,
-                        },
-                        span,
-                    )?);
-                }
-                Ok(match Signal::from_ids(chs) {
-                    Some(s) => s,
-                    None => Signal::Mono(self.push_const(0.0, span)?),
+                        len => defaults[channel % len],
+                    },
                 })
             }
             "LocalOut" => {

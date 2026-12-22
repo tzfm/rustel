@@ -257,6 +257,15 @@ struct GroupChildren {
     children: Vec<usize>,
 }
 
+/// The server side of an `Ndef` that has a source.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Proxy {
+    /// Its node in the tree.
+    pub(crate) node: usize,
+    /// Number of channels of its source.
+    pub(crate) channels: usize,
+}
+
 /// Server execution state tracked during compilation of a `.scd` document.
 #[derive(Clone, Debug)]
 pub struct ServerState {
@@ -268,8 +277,8 @@ pub struct ServerState {
     group_children: HashMap<usize, GroupChildren>,
     parent_of: HashMap<usize, usize>,
     pub synths: HashMap<usize, SynthNodeHandle>,
-    /// Tree node of each proxy that has a source, by name.
-    pub(crate) proxies: HashMap<String, usize>,
+    /// Each proxy that has a source, by name.
+    pub(crate) proxies: HashMap<String, Proxy>,
     pub buffer_requests: Vec<BufferRequest>,
     pub scheduled_events: Vec<MaterializedEvent>,
     pub tempo_bps: Option<f64>,
@@ -487,12 +496,18 @@ impl ServerState {
         self.recompute_tree_orders();
     }
 
-    /// Puts the proxy `name` at the tail of the default group, where it starts to play.
-    pub(crate) fn place_proxy(&mut self, name: &str) {
-        let id = self.next_node_id;
+    /// Notes the source of the proxy `name`. With its first source a proxy starts to play, at
+    /// the tail of the default group.
+    pub(crate) fn place_proxy(&mut self, name: &str, channels: usize) {
+        if let Some(proxy) = self.proxies.get_mut(name) {
+            proxy.channels = channels;
+            return;
+        }
+        let node = self.next_node_id;
         self.next_node_id += 1;
-        self.insert_into_tree(id, None, AddAction::AddToTail);
-        self.proxies.insert(name.to_owned(), id);
+        self.insert_into_tree(node, None, AddAction::AddToTail);
+        self.proxies
+            .insert(name.to_owned(), Proxy { node, channels });
     }
 
     /// The child of the default group that is `node` or holds it.

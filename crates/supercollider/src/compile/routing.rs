@@ -32,9 +32,8 @@ impl ProgramCompiler {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let entry = self.jit.ensure_ndef(name, span)?;
-        if entry.graph.replace(graph).is_none() {
-            self.server.place_proxy(name);
-        }
+        self.server.place_proxy(name, graph.outputs.len());
+        entry.graph = Some(graph);
         Ok(())
     }
 
@@ -79,7 +78,7 @@ impl ProgramCompiler {
                             && writes_one(graph, &entry.params)
                     })
             })
-            .filter_map(|entry| self.server.proxies.get(&entry.name).copied());
+            .filter_map(|entry| Some(self.server.proxies.get(&entry.name)?.node));
         let orders = self.server.node_orders();
         let last = synths
             .chain(proxies)
@@ -180,22 +179,19 @@ impl ProgramCompiler {
         let mut ndef_names: Vec<String> = self.jit.ndefs.keys().cloned().collect();
         ndef_names.sort();
         for consumer_name in &ndef_names {
-            if let Some(graph) = self
-                .jit
-                .ndefs
-                .get(consumer_name)
-                .and_then(|e| e.graph.as_ref())
-            {
-                for node in &graph.nodes {
-                    if let UgenOp::Param { name, .. } = &node.op
-                        && let Some((is_ctrl, ch, src_name)) = parse_ndef_marker(name)
-                    {
-                        let entry = bus_channels_needed
-                            .entry((src_name.clone(), is_ctrl))
-                            .or_insert(1);
-                        *entry = (*entry).max(ch.saturating_add(1));
-                        consumer_deps.push((consumer_name.clone(), src_name));
-                    }
+            let Some(entry) = self.jit.ndefs.get(consumer_name) else {
+                continue;
+            };
+            let filters = entry.filters.iter().map(|(_, graph)| graph);
+            for node in entry.graph.iter().chain(filters).flat_map(|g| &g.nodes) {
+                if let UgenOp::Param { name, .. } = &node.op
+                    && let Some((is_ctrl, ch, src_name)) = parse_ndef_marker(name)
+                {
+                    let entry = bus_channels_needed
+                        .entry((src_name.clone(), is_ctrl))
+                        .or_insert(1);
+                    *entry = (*entry).max(ch.saturating_add(1));
+                    consumer_deps.push((consumer_name.clone(), src_name));
                 }
             }
         }
@@ -260,7 +256,7 @@ impl ProgramCompiler {
         }
 
         // A node that reads a proxy runs behind it, through chains of any length.
-        let node_of = |name: &str| self.server.proxies.get(name).copied();
+        let node_of = |name: &str| Some(self.server.proxies.get(name)?.node);
         let mut reads: Vec<(Option<usize>, Option<usize>)> = Vec::new();
         for (consumer_name, src_name) in &consumer_deps {
             reads.push((node_of(consumer_name), node_of(src_name)));
@@ -285,8 +281,10 @@ impl ProgramCompiler {
         }
         self.server.run_behind_sources(&sources);
         let orders = self.server.node_orders();
-        for (name, node) in &self.server.proxies {
-            if let (Some(entry), Some(order)) = (self.jit.ndefs.get_mut(name), orders.get(node)) {
+        for (name, proxy) in &self.server.proxies {
+            if let Some(entry) = self.jit.ndefs.get_mut(name)
+                && let Some(order) = orders.get(&proxy.node)
+            {
                 entry.order = *order;
             }
         }
@@ -301,22 +299,20 @@ impl ProgramCompiler {
                     node.rate = if is_ctrl { Rate::Control } else { Rate::Audio };
                     node.op = UgenOp::InBus {
                         bus: bus_idx,
-                        channel: ch.min(bus_ch.saturating_sub(1)),
+                        channel: ch % bus_ch.max(1),
                         is_control: is_ctrl,
                     };
                 }
             }
         };
 
-        for consumer_name in &ndef_names {
-            if let Some(graph) = self
-                .jit
-                .ndefs
-                .get_mut(consumer_name)
-                .and_then(|e| e.graph.as_mut())
-            {
-                rewrite_graph(graph);
-            }
+        for entry in self.jit.ndefs.values_mut() {
+            let filters = entry.filters.iter_mut().map(|(_, graph)| graph);
+            entry
+                .graph
+                .iter_mut()
+                .chain(filters)
+                .for_each(rewrite_graph);
         }
         for synth in self.server.synths.values_mut() {
             rewrite_graph(&mut synth.graph);

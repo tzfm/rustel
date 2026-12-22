@@ -1744,3 +1744,43 @@ fn an_env_in_a_variable_shapes_a_synth_as_a_literal_one_does() {
     );
     assert!(global == literal);
 }
+
+#[test]
+fn a_name_with_ar_or_kr_reads_the_proxy_the_bus_or_the_value_behind_it() {
+    let sources = "ProxySpace.push(s); \
+        ~bus = Bus.control(s, 2); { Out.kr(~bus, DC.kr([880, 0.5])) }.play; \
+        ~env = Env.perc(0.05, 0.02); \
+        ~num = 880; \
+        ~src = { SinOsc.ar([440, 660]) * 0.2 }; \
+        ~lfo = { DC.kr([880, 0.5]) };";
+    let play = |body: &str, filter: &str| {
+        render(
+            &format!(
+                "{sources} ~out = {{ {body} }}; Ndef(\\out)[1] = \\filter -> {{ |in| {filter} }}; ~out.play;"
+            ),
+            4800,
+        )
+    };
+    for (reader, value) in [
+        ("~src.ar(2)", "SinOsc.ar([440, 660]) * 0.2"),
+        ("~src.ar", "SinOsc.ar([440, 660]) * 0.2"),
+        ("~src.ar(1, 1)", "SinOsc.ar(660) * 0.2"),
+        ("Ndef.ar(\\src)", "SinOsc.ar([440, 660]) * 0.2"),
+        ("SinOsc.ar(~lfo.kr(1)) * 0.2", "SinOsc.ar(880) * 0.2"),
+        ("SinOsc.ar(~bus.kr(1)) * 0.2", "SinOsc.ar(880) * 0.2"),
+        ("SinOsc.ar(~num.kr) * 0.2", "SinOsc.ar(880) * 0.2"),
+        (
+            "SinOsc.ar(440) * ~env.kr(2) * 0.2",
+            "SinOsc.ar(440) * Env.perc(0.05, 0.02).kr(2) * 0.2",
+        ),
+    ] {
+        let expected = play(value, "in");
+        assert!(expected.0.iter().any(|s| s.abs() > 0.1), "{value}");
+        assert!(play(reader, "in") == expected, "{reader}");
+    }
+    let source = "SinOsc.ar(440) * 0.2";
+    assert!(
+        play(source, "in * ~lfo.kr(1, 1)") == play(source, "in * 0.5"),
+        "a filter reads one too"
+    );
+}

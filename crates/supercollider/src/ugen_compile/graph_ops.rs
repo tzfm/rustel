@@ -195,6 +195,24 @@ impl<'r> GraphBuilder<'r> {
             .unwrap_or(default)
     }
 
+    /// Pushes a node for each of `count` channels.
+    pub(super) fn push_channels(
+        &mut self,
+        count: usize,
+        rate: Rate,
+        span: Span,
+        op: impl Fn(usize) -> UgenOp,
+    ) -> Result<Signal, Diagnostic> {
+        let mut channels = Vec::with_capacity(count);
+        for channel in 0..count {
+            channels.push(self.push(rate, op(channel), span)?);
+        }
+        match Signal::from_ids(channels) {
+            Some(sig) => Ok(sig),
+            None => Ok(Signal::Mono(self.push_const(0.0, span)?)),
+        }
+    }
+
     /// Reads an argument without a node for it when it is a number.
     pub(super) fn num_or_node_arg(
         &mut self,

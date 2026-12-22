@@ -1,6 +1,43 @@
 use super::*;
 
+/// The proxy that `Ndef(\name).ar`, `Ndef.ar(\name)` or `~name.ar` reads, and the place of
+/// `numChannels` in the arguments.
+fn proxy_ref<'a>(receiver: &'a Expr, args: &'a [Arg]) -> Option<(&'a str, usize)> {
+    let (key, pos) = match &receiver.kind {
+        ExprKind::EnvVar(name) => return Some((name, 0)),
+        ExprKind::Ident(class) if class == "Ndef" => (find_arg(args, 0, "key")?, 1),
+        ExprKind::Call { callee, args } if ident_name(callee) == Some("Ndef") => {
+            (find_arg(args, 0, "key")?, 0)
+        }
+        _ => return None,
+    };
+    match &key.kind {
+        ExprKind::Symbol(name) | ExprKind::String(name) => Some((name, pos)),
+        _ => None,
+    }
+}
+
 impl<'r> GraphBuilder<'r> {
+    /// The bus that a variable of the score holds.
+    fn outer_bus(&self, expr: &Expr) -> Option<BusHandle> {
+        let value = match &expr.kind {
+            ExprKind::Ident(name) => self.outer_vars.get(name),
+            ExprKind::EnvVar(name) => self.outer_vars.get(&format!("~{name}")),
+            _ => None,
+        };
+        match value {
+            Some(ImportedVal::Bus(bus)) => Some(*bus),
+            _ => None,
+        }
+    }
+
+    /// The `numChannels` and `offset` of a method that reads a bus with `all` channels.
+    fn bus_channels(&mut self, args: &[Arg], pos: usize, all: usize) -> (usize, usize) {
+        let count = self.const_arg_num(args, pos, "numChannels", all as f64);
+        let offset = self.const_arg_num(args, pos + 1, "offset", 0.0);
+        (clamp_count(count, 1, 16, 1), clamp_count(offset, 0, 15, 0))
+    }
+
     pub(super) fn eval_method_call(
         &mut self,
         receiver: &Expr,
@@ -33,67 +70,56 @@ impl<'r> GraphBuilder<'r> {
             return self.compile_named_control(ctrl_name, method, value, lag, span);
         }
 
-        // Cross-proxy Ndef lookup: `Ndef.kr(\lfo, ch)`, `Ndef.ar(\mod, ch)`, `Ndef(\lfo).kr(ch)`, `Ndef(\mod).ar(ch)`
-        if matches!(method, "kr" | "ar") {
-            let (key, ch_pos) = if ident_name(receiver) == Some("Ndef") {
-                (find_arg(args, 0, "key"), 1)
-            } else if let ExprKind::Call {
-                callee,
-                args: c_args,
-            } = &receiver.kind
-                && ident_name(callee) == Some("Ndef")
-            {
-                (find_arg(c_args, 0, "key"), 0)
-            } else {
-                (None, 0)
-            };
-            let ndef_ref: Option<(String, usize)> = key
-                .and_then(|e| match &e.kind {
-                    ExprKind::Symbol(s) | ExprKind::String(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .map(|name| {
-                    let ch = self.const_arg_num(args, ch_pos, "numChannels", 1.0);
-                    (name, clamp_count(ch, 1, 16, 1))
-                });
-            if let Some((proxy_name, ch_count)) = ndef_ref {
-                let rate = if method == "ar" {
-                    Rate::Audio
-                } else {
-                    Rate::Control
-                };
-                let mut ids = Vec::with_capacity(ch_count);
-                for ch in 0..ch_count {
-                    let id = self.push(
-                        rate,
-                        UgenOp::Param {
-                            name: format!("__ndef_{method}_{ch}_{proxy_name}"),
-                            default: 0.0,
-                        },
-                        span,
-                    )?;
-                    ids.push(id);
-                }
-                return Ok(GraphVal::Sig(match Signal::from_ids(ids) {
-                    Some(s) => s,
-                    None => Signal::Mono(self.push_const(0.0, span)?),
-                }));
-            }
-        }
-
-        // `Env.perc(...).ar(doneAction: 2)`, `Env.asr(...).kr(2, gate)`, or `envVar.kr(2, gate)`.
         if matches!(method, "ar" | "kr") {
-            let env_val = if is_env_expr(receiver) {
-                Some(*EnvVal::new(self.parse_env_shape_in_graph(receiver)?))
-            } else if let Some(name) = ident_name(receiver)
-                && let Some(GraphVal::Env(ev)) = self.lookup_var(name, receiver.span)?
-            {
-                Some(*ev)
-            } else {
-                None
+            let value = match &receiver.kind {
+                _ if is_env_expr(receiver) => {
+                    let shape = self.parse_env_shape_in_graph(receiver)?;
+                    Some(GraphVal::Env(EnvVal::new(shape)))
+                }
+                ExprKind::Ident(name) => self.lookup_var(name, receiver.span)?,
+                ExprKind::EnvVar(name) => self.lookup_var(&format!("~{name}"), receiver.span)?,
+                _ => None,
             };
-            if let Some(ev) = env_val {
-                let sig = self.emit_env_method_gen(ev, method, args, span)?;
+            // `Env.perc(...).ar(doneAction: 2)`, `Env.asr(...).kr(2, gate)`, or `envVar.kr(2, gate)`.
+            if let Some(GraphVal::Env(ev)) = value {
+                let sig = self.emit_env_method_gen(*ev, method, args, span)?;
+                return Ok(GraphVal::Sig(sig));
+            }
+            let rate = if method == "ar" {
+                Rate::Audio
+            } else {
+                Rate::Control
+            };
+            // `aBus.kr(numChannels, offset)`
+            if let Some(bus) = self.outer_bus(receiver) {
+                let (channels, offset) = self.bus_channels(args, 0, bus.channels);
+                let index = self.push_const(bus.index as f64, span)?;
+                let sig = self.push_channels(channels, rate, span, |channel| UgenOp::In {
+                    bus: index,
+                    channel: offset + channel,
+                    is_control: bus.is_control,
+                })?;
+                return Ok(GraphVal::Sig(sig));
+            }
+            // In a `ProxySpace` `~freq = 440` makes a proxy that is always 440.
+            if let (ExprKind::EnvVar(_), Some(value)) = (&receiver.kind, value) {
+                return Ok(value);
+            }
+            // `Ndef.kr(\lfo, ch)`, `Ndef(\lfo).kr(ch)` and in a `ProxySpace` `~lfo.kr(ch)`. Named
+            // controls stand for the channels until all proxies have their buses.
+            if let Some((name, pos)) = proxy_ref(receiver, args) {
+                // An audio bus has two channels.
+                let all = match (self.server.proxies.get(name), rate) {
+                    (Some(proxy), Rate::Audio) => proxy.channels.min(2),
+                    (Some(proxy), _) => proxy.channels,
+                    (None, Rate::Audio) => 2,
+                    (None, _) => 1,
+                };
+                let (channels, offset) = self.bus_channels(args, pos, all);
+                let sig = self.push_channels(channels, rate, span, |channel| UgenOp::Param {
+                    name: format!("__ndef_{method}_{}_{name}", (offset + channel) % 16),
+                    default: 0.0,
+                })?;
                 return Ok(GraphVal::Sig(sig));
             }
         }
@@ -676,43 +702,6 @@ impl<'r> GraphBuilder<'r> {
         if method == "asArray" {
             return self.eval_val(receiver);
         }
-        // ProxySpace cross-proxy lookup (`~modulation.kr(2)`, `~source.ar(2)`) inside UGen blocks
-        if matches!(method, "kr" | "ar")
-            && let ExprKind::EnvVar(name) = &receiver.kind
-        {
-            if let Some(existing) = self
-                .locals
-                .get(&format!("~{name}"))
-                .or_else(|| self.locals.get(name))
-                .cloned()
-            {
-                return Ok(existing);
-            }
-            let ch = args
-                .first()
-                .and_then(|a| self.eval_const_num_in_graph(&a.value))
-                .unwrap_or(1.0)
-                .clamp(1.0, 16.0) as usize;
-            let rate = if method == "ar" {
-                Rate::Audio
-            } else {
-                Rate::Control
-            };
-            let id = self.push(
-                rate,
-                UgenOp::Param {
-                    name: name.clone(),
-                    default: 1.0,
-                },
-                span,
-            )?;
-            return Ok(GraphVal::Sig(if ch <= 1 {
-                Signal::Mono(id)
-            } else {
-                Signal::Multi(vec![id; ch])
-            }));
-        }
-
         // `Control.names([\env]).kr(env.asArray)` passes through the default Env or signal.
         if matches!(method, "kr" | "ar" | "ir")
             && matches!(
