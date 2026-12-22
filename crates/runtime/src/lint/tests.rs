@@ -1355,6 +1355,9 @@ fn an_unknown_scale_name_is_reported_with_the_engines_own_message() {
         "{}",
         diagnostics[0].message
     );
+    // A space cuts a name in two.
+    let cut = check("n(\"0 2\").scale(\"C:vietnamese 1\")");
+    assert!(cut[0].message.contains("\"C:vietnamese:1\""), "{cut:?}");
     assert!(check("n(\"0 2\").scale(\"C:major E:minor pentatonic\")").is_empty());
     assert!(check("n(\"0 2\").scale(\"C4:dorian ~ G:lydian*2\")").is_empty());
     // The same words in an unrelated call are not scales.

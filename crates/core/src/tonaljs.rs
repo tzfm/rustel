@@ -902,37 +902,39 @@ fn lookup_scale_colon(scale_name: &str) -> Result<(Option<ParsedNote>, usize), S
     };
     match found {
         Some(ok) => Ok(ok),
-        None => {
-            let spaced = scale_name.replace(':', " ");
-            let (tonic, _) = scale_tokenize(&spaced);
-            if is_score_note(&spaced) || tonic.is_empty() {
-                Err(format!(
-                    "Scale name {spaced} is incomplete. Make sure to use \":\" instead of spaces, example: .scale(\"C:major\")"
-                ))
-            } else {
-                Err(format!("Invalid scale name \"{spaced}\""))
-            }
-        }
+        None => Err(no_scale(&scale_name.replace(':', " "))),
     }
+}
+
+/// Why no scale has the name `spaced`. A name that starts a longer one comes
+/// from a text with a space, which starts the next step: `"C:vietnamese 1"`.
+fn no_scale(spaced: &str) -> String {
+    let (tonic, name) = scale_tokenize(spaced);
+    if is_score_note(spaced) || tonic.is_empty() {
+        return format!(
+            "Scale name {spaced} is incomplete. Make sure to use \":\" instead of spaces, example: .scale(\"C:major\")"
+        );
+    }
+    let longer = SCALE_DICTIONARY
+        .iter()
+        .flat_map(|(known, aliases, _)| std::iter::once(known).chain(*aliases))
+        .find(|known| {
+            known
+                .strip_prefix(name.as_str())
+                .is_some_and(|rest| rest.starts_with(' '))
+        });
+    let hint = longer.map_or_else(String::new, |known| {
+        let known = known.replace(' ', ":");
+        format!(". Write \":\" for each space in a name, as in \"{tonic}:{known}\"")
+    });
+    format!("Invalid scale name \"{spaced}\"{hint}")
 }
 
 /// Resolves a `"C:major"`-style scale name (colons become spaces); a bare
 /// note or a tonic-less query gets the "incomplete" hint instead.
 pub fn get_scale(scale_name: &str) -> Result<ScaleProps, String> {
     let spaced = scale_name.replace(':', " ");
-    match scale_get(&spaced) {
-        Some(scale) => Ok(scale),
-        None => {
-            let (tonic, _) = scale_tokenize(&spaced);
-            if is_score_note(&spaced) || tonic.is_empty() {
-                Err(format!(
-                    "Scale name {spaced} is incomplete. Make sure to use \":\" instead of spaces, example: .scale(\"C:major\")"
-                ))
-            } else {
-                Err(format!("Invalid scale name \"{spaced}\""))
-            }
-        }
-    }
+    scale_get(&spaced).ok_or_else(|| no_scale(&spaced))
 }
 
 /// Note at scale degree `step` (ceil'd); tonic defaults to C, octave to 3.

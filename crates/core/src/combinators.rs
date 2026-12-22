@@ -2665,7 +2665,9 @@ pub fn scale<P: PatOps>(pat: &P, scale_arg: Value) -> P {
             return pat.map_pitch_haps_native(move |_| {
                 let shown = shown.clone();
                 crate::signal_query_error(move || {
-                    format!("scaleName.replaceAll is not a function (scale: {shown})")
+                    format!(
+                        "scale() takes a name such as \"C:minor\", got {shown}. Write \":\" for each space in a name, as in \"C:minor:pentatonic\""
+                    )
                 });
                 None
             });
@@ -2771,7 +2773,9 @@ pub fn scale_owned<P: PatOps>(pat: P, scale_arg: Value) -> P {
             return pat.map_pitch_haps_native(move |_| {
                 let shown = shown.clone();
                 crate::signal_query_error(move || {
-                    format!("scaleName.replaceAll is not a function (scale: {shown})")
+                    format!(
+                        "scale() takes a name such as \"C:minor\", got {shown}. Write \":\" for each space in a name, as in \"C:minor:pentatonic\""
+                    )
                 });
                 None
             });

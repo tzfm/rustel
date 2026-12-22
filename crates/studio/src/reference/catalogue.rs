@@ -372,7 +372,14 @@ impl Reference {
             self.ingest_native(Entry::from(documented), known, false);
         }
         for documented in rustel_core::tonaljs_scales::SCALE_REFERENCE {
-            self.ingest_native(Entry::from(documented), known, false);
+            let mut entry = Entry::from(documented);
+            // A score writes a space of the name as ":". No pattern text can
+            // hold the apostrophe of the modes of Messiaen.
+            if !entry.name.contains('\'') {
+                let name = entry.name.replace(' ', ":");
+                entry.examples = vec![format!("n(\"0 .. 7\").scale(\"C:{name}\")")];
+            }
+            self.ingest_native(entry, known, false);
         }
     }
 
