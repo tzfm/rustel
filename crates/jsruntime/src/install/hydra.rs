@@ -1230,6 +1230,14 @@ fn action_function<'js>(
     Ok(function)
 }
 
+/// Whether `name` already means something in a Hydra sketch.
+fn has_name(name: &str) -> bool {
+    matches!(name, "initHydra" | "clearHydra")
+        || reference::ENTRIES
+            .iter()
+            .any(|entry| entry.name == name || entry.synonyms.contains(&name))
+}
+
 /// `setFunction({ name, type, inputs, glsl })` adds custom GLSL to
 /// hydra-synth. Here it is accepted and ignored: the GLSL never compiles, a
 /// call to the new transform leaves the chain as it is, and a new source
@@ -1273,7 +1281,7 @@ fn set_function<'js>(
             "setFunction needs a plain name of at most 64 letters, digits, _ or $, such as 'chroma'",
         ));
     }
-    if reference::ENTRIES.iter().any(|entry| entry.name == name) {
+    if has_name(&name) {
         return Ok(());
     }
     let source = text("type")?.as_deref() == Some("src");

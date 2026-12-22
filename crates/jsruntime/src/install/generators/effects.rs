@@ -397,8 +397,12 @@ impl PreloadCollector {
             return Ok(());
         }
         let number: rquickjs::Value = object.get("n")?;
-        let sound: rquickjs::Value = object.get("s")?;
+        let bank: rquickjs::Value = object.get("bank")?;
         let mut value = string_value(ctx, sound)?;
+        // A bank holds its sounds as `bank_sound`.
+        if !bank.is_null() && !bank.is_undefined() {
+            value = format!("{}_{value}", string_value(ctx, bank)?);
+        }
         if !number.is_null() && !number.is_undefined() {
             let number: rquickjs::Value = object.get("n")?;
             value.push(':');

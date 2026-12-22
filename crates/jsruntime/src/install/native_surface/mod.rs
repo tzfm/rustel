@@ -5,6 +5,7 @@ mod callbacks;
 mod composition;
 mod console;
 mod controls;
+pub(crate) mod gain_curve;
 mod modulation;
 mod patterns;
 mod plugin;

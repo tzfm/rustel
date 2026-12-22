@@ -22,13 +22,30 @@ pub(crate) fn stepcat_pair_bridged<'js>(
     let pattern: rquickjs::Value = array.get(1)?;
     let weight_was_undefined = weight.is_undefined();
     let pattern_was_undefined = pattern.is_undefined();
-    let weight = weight.as_number().and_then(Fraction::from_f64);
     Ok(Some((
-        weight,
+        step_weight(&weight)?,
         pattern,
         weight_was_undefined,
         pattern_was_undefined,
     )))
+}
+
+/// A step count: a number, a `Fraction` such as `p._steps`, or its text such
+/// as `'3/4'`. `None` for any other value, which counts as a missing weight.
+fn step_weight(weight: &rquickjs::Value<'_>) -> rquickjs::Result<Option<Fraction>> {
+    if let Some(number) = weight.as_number() {
+        return Ok(Fraction::from_f64(number));
+    }
+    if let Some(text) = weight.as_string() {
+        return Ok(text.to_string()?.parse().ok());
+    }
+    let Some(object) = weight.as_object() else {
+        return Ok(None);
+    };
+    Ok(match fraction_limbs(weight.ctx(), object)? {
+        FractionLimbs::Exact(fraction) => Some(fraction),
+        FractionLimbs::TooLarge | FractionLimbs::Absent => None,
+    })
 }
 
 /// Prepare `stepcat`/`timecat` arguments without invoking `reify` for a

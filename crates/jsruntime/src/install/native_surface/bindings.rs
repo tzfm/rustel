@@ -1,4 +1,6 @@
-use super::{callbacks::*, composition::*, controls::*, modulation::*, patterns::*, values::*, *};
+use super::{
+    callbacks::*, composition::*, controls::*, gain_curve, modulation::*, patterns::*, values::*, *,
+};
 use rustel_core::reference::{ReferenceEntry, ReferenceParam};
 
 /// The one parameter of every callback form of a join.
@@ -308,7 +310,7 @@ pub(super) fn install<'js>(
         .set("setMaxPolyphony", set_max_polyphony)
         .map_err(|error| error.to_string())?;
     let set_gain_curve =
-        Function::new(ctx.clone(), set_gain_curve).map_err(|error| error.to_string())?;
+        Function::new(ctx.clone(), gain_curve::set).map_err(|error| error.to_string())?;
     set_function_length(&set_gain_curve, 1)?;
     globals
         .set("setGainCurve", set_gain_curve)
@@ -793,24 +795,6 @@ fn soundfont_method<'js>(
         alignment,
     );
     derive_wrapper(ctx, with_n, &sidecars)
-}
-
-/// Global slot for `setGainCurve(fn)`, retained across score evaluations until
-/// another call replaces it.
-pub const GAIN_CURVE: &str = "__rustel_gain_curve";
-
-/// Store the gain curve used by the value transform installed after lane
-/// composition. The transform shapes gain and any explicit velocity.
-fn set_gain_curve<'js>(
-    ctx: Ctx<'js>,
-    args: rquickjs::function::Rest<rquickjs::Value<'js>>,
-) -> rquickjs::Result<()> {
-    let curve = args
-        .0
-        .first()
-        .cloned()
-        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
-    ctx.globals().set(GAIN_CURVE, curve)
 }
 
 /// Native polyphony is a runtime setting, so a rejected score cannot change

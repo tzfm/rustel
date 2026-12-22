@@ -148,8 +148,11 @@ fn fork_registry<'js>(ctx: Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> 
     shallow_registry_copy(&ctx)
 }
 
+/// Makes `registry` the one that the voicing calls write and that the score
+/// reads as `voicingRegistry`.
 fn select_registry<'js>(ctx: Ctx<'js>, registry: rquickjs::Value<'js>) -> rquickjs::Result<()> {
-    host_voicing_sets(&ctx)?.set(1, registry)
+    host_voicing_sets(&ctx)?.set(1, registry.clone())?;
+    ctx.globals().set("voicingRegistry", registry)
 }
 
 fn add_voicings<'js>(ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>) -> rquickjs::Result<()> {

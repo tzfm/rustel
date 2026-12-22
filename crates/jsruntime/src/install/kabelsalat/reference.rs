@@ -113,7 +113,7 @@ pub(super) const ENTRIES: &[ReferenceEntry] = &[
         [],
         "oscillators",
         "Band-limited rising saw oscillator.",
-        "Produces a rising -1 to 1 ramp with a discontinuity correction to reduce aliasing. Use zaw for the uncorrected ramp. The argument, or chained receiver, is a frequency in Hz.",
+        "Produces a rising -1 to 1 ramp with a discontinuity correction to reduce aliasing. Each saw of a graph starts at a phase of its own, so two of them do not start together. Use zaw for the uncorrected ramp, which starts at -1. The argument, or chained receiver, is a frequency in Hz.",
         [param!("freq", "Frequency in Hz; default 0.")],
         "saw(sFreq).lpf(.45).mul(.15).out();"
     ),

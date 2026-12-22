@@ -115,10 +115,17 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     ReferenceEntry {
         name: "arp",
         synonyms: &[],
-        summary: "Selects indices in in stacked notes.",
-        description: "Selects indices in in stacked notes.",
-        params: &[],
-        examples: &["note(\"<[c,eb,g]!2 [c,f,ab] [d,f,ab]>\")\n.arp(\"0 [0,2] 1 [0,2]\")"],
+        summary: "Plays the voices of a chord one after the other.",
+        description: "Plays the voices of a chord one after the other.\n\nA number selects a voice, from 0. It wraps at the end of the chord. A mode plays all voices and shares the length of the chord between them. The modes are `up`, `down`, `updown`, `downup`, `converge`, `diverge`, `disconverge`, `pinkyup`, `pinkyupdown`, `thumbup` and `thumbupdown`. `up&down` and `down&up` play each turning point twice. Mini notation has no `&`, so write them as `pure('up&down')`.",
+        params: &[ReferenceParam {
+            name: "voices",
+            r#type: "number | string | Pattern",
+            description: "numbers of the voices, or a mode",
+        }],
+        examples: &[
+            "note(\"<[c,eb,g]!2 [c,f,ab] [d,f,ab]>\")\n.arp(\"0 [0,2] 1 [0,2]\")",
+            "note(\"<[c,eb,g] [c,f,ab]>\")\n.arp(\"<up updown>\")",
+        ],
         tags: &["temporal"],
         no_autocomplete: false,
         deprecated: false,
@@ -127,8 +134,8 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
     ReferenceEntry {
         name: "arpWith",
         synonyms: &[],
-        summary: "Selects indices in in stacked notes.",
-        description: "Selects indices in in stacked notes.",
+        summary: "Selects voices of a chord with a function.",
+        description: "Selects voices of a chord with a function. The function takes the list of the voices.",
         params: &[],
         examples: &["note(\"<[c,eb,g]!2 [c,f,ab] [d,f,ab]>\")\n.arpWith(haps => haps[2])"],
         tags: &["temporal"],
@@ -1913,7 +1920,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "groupmod",
         synonyms: &["gmod"],
         summary: "Changes the controls of notes while they play.",
-        description: "The notes take the controls of the modulator when they start. Each later event of the modulator changes the notes of the same `group` that are still playing, at its exact time and with no new note. Each change is a short, smooth glide, so it does not click. Half of it is done after about 3 ms.\n\n`gain`, `lpf`, `lpq` and `fm` change on a playing note. Any other control waits for the next note. The note needs the filter or the FM from its start. An `lpf` with an envelope, such as `lpenv`, keeps its cutoff. A continuous pattern such as `sine` has no events, so give it some with `segment`. A note played by a plugin does not change. A note that goes through a plugin effect with latency changes that much later.",
+        description: "The notes take the controls of the modulator when they start. Each later event of the modulator changes the notes of the same `group` that are still playing, at its exact time and with no new note. Each change is a short, smooth glide, so it does not click. Half of it is done after about 3 ms.\n\n`gain`, `lpf`, `lpq` and `fm` change on a playing note. Any other control waits for the next note. The note needs the filter or the FM from its start. An `lpf` with an envelope, such as `lpenv`, keeps its cutoff. Write the controls of the note before `groupmod`. A control after it, such as `.lpf(3000)`, replaces the values of the modulator. A continuous pattern such as `sine` has no events, so give it some with `segment`. A note played by a plugin does not change. A note that goes through a plugin effect with latency changes that much later.",
         params: &[ReferenceParam {
             name: "modulator",
             r#type: "Pattern",
@@ -2306,7 +2313,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         name: "setGainCurve",
         synonyms: &[],
         summary: "Apply a function to all gains provided in patterns.",
-        description: "Apply a function to all gains provided in patterns. Can be used to rescale gain to be\nquadratic, exponential, etc. rather than linear",
+        description: "Apply a function to all gains provided in patterns. Can be used to rescale gain to be\nquadratic, exponential, etc. rather than linear. The function stays for the scores that you\nevaluate later, until another call. A call with no function removes it.",
         params: &[ReferenceParam {
             name: "function",
             r#type: "Function",

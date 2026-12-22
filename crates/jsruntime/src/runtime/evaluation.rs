@@ -1,4 +1,5 @@
 use super::*;
+use crate::install::native_surface::gain_curve;
 
 mod voicing_surface;
 
@@ -718,6 +719,8 @@ impl JsRuntime {
                 {
                     self.last_good_timeline.borrow_mut().get_or_insert(offsets);
                 }
+                gain_curve::begin_score(&ctx)
+                    .map_err(|error| QueryError::Message(error.to_string()))?;
                 // setDefaultJoin is score-scoped: reset before user code.
                 rustel_core::compose::set_default_alignment(rustel_core::compose::Alignment::In);
                 // Scores containing `await` (the transpiler awaits bare
@@ -1570,6 +1573,7 @@ impl JsRuntime {
             self.discard_slider_candidate();
             self.discard_voicing_candidate();
             self.restore_last_good_timeline();
+            self.restore_last_good_gain_curve();
             return Err(error);
         }
         if let Err(error) = self.commit_score_candidates() {
@@ -1618,12 +1622,14 @@ impl JsRuntime {
                 self.discard_slider_candidate();
                 self.discard_voicing_candidate();
                 self.restore_last_good_timeline();
+                self.restore_last_good_gain_curve();
                 Err(policy)
             }
             (Err(error), None) => {
                 self.discard_slider_candidate();
                 self.discard_voicing_candidate();
                 self.restore_last_good_timeline();
+                self.restore_last_good_gain_curve();
                 Err(error)
             }
             (Ok(()), None) => {
