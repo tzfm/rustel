@@ -35,6 +35,8 @@ use std::sync::Arc;
 const INLINE: usize = 4;
 /// Compact ranges kept in a single-allocation `SharedLocs::Packed`.
 const SHARED_PACKED: usize = 11;
+/// Ranges kept for one hap. A long chain of controls gives it some tens.
+const MAX_RANGES: usize = 1024;
 pub(crate) const SHARED_PACKED_LEN: usize = SHARED_PACKED;
 
 const PACKED_LEN_BITS: u32 = 11;
@@ -1101,7 +1103,14 @@ impl Locations {
                 return;
             }
         }
-        let all: Vec<(usize, usize)> = self.iter().chain(more.iter().copied()).collect();
+        let mut all: Vec<(usize, usize)> = self.iter().chain(more.iter().copied()).collect();
+        if all.len() > MAX_RANGES {
+            // A pattern applied to itself doubles its ranges each time, and a
+            // range that comes again marks nothing new in the score.
+            let mut seen = std::collections::HashSet::with_capacity(all.len());
+            all.retain(|range| seen.insert(*range));
+            all.truncate(MAX_RANGES);
+        }
         self.0 = Repr::shared(SharedLocs::from_ranges(&all));
     }
 
@@ -1664,6 +1673,18 @@ mod tests {
             vec![(7, 8), (5, 6), (3, 4), (1, 2)]
         );
         assert_eq!(format!("{left:?}"), "[(1, 2), (3, 4), (5, 6), (7, 8)]");
+    }
+
+    /// A pattern applied to itself appends the ranges of a hap to themselves.
+    #[test]
+    fn a_list_that_doubles_stays_bounded_and_keeps_its_ranges() {
+        let mut list = Locations::from(vec![(1, 2), (3, 4)]);
+        for _ in 0..12 {
+            let same = list.clone();
+            list.append(&same);
+        }
+        assert!(list.len() <= MAX_RANGES);
+        assert_eq!(list.iter().take(2).collect::<Vec<_>>(), [(1, 2), (3, 4)]);
     }
 
     #[test]
