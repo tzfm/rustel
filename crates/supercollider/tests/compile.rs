@@ -1470,3 +1470,51 @@ fn a_group_passes_set_free_and_release_to_every_synth_below_it() {
         assert!(audio == play(synths), "{group} is not {synths}");
     }
 }
+
+#[test]
+fn a_node_runs_behind_what_it_reads_and_a_tail_synth_runs_last() {
+    let fx = "b = Bus.audio(s, 2); c = Bus.audio(s, 2);
+        SynthDef(\\fx, { |in = 0| ReplaceOut.ar(0, In.ar(in, 1) * 0.25) }).add;";
+    for (score, level) in [
+        (
+            "{ Out.ar(b, DC.ar(0.4)) }.play; Synth.tail(nil, \\fx, [\\in, b]);",
+            0.1,
+        ),
+        ("{ DC.ar(0.4) }.play; Synth.tail(nil, \\fx);", 0.1),
+        ("Synth.tail(nil, \\fx); { DC.ar(0.4) }.play;", 0.1),
+        (
+            "Ndef(\\tone, { DC.ar(0.4) }).play; Synth.tail(nil, \\fx);",
+            0.1,
+        ),
+        (
+            "Ndef(\\a, { Ndef(\\b).ar * 0.5 }).play; Ndef(\\b, { DC.ar(0.4) });
+                Synth.tail(nil, \\fx);",
+            0.05,
+        ),
+        // Functions in the order of the signal, and in the order that SuperCollider needs.
+        (
+            "{ Out.ar(b, DC.ar(0.4)) }.play; { Out.ar(c, In.ar(b) * 0.5) }.play;
+                { In.ar(c) }.play; Synth.tail(nil, \\fx);",
+            0.05,
+        ),
+        (
+            "{ In.ar(c) }.play; { Out.ar(c, In.ar(b) * 0.5) }.play;
+                { Out.ar(b, DC.ar(0.4)) }.play;",
+            0.2,
+        ),
+    ] {
+        let (l, _) = render(&format!("{fx} {score}"), 256);
+        assert!(
+            (l[255] - level).abs() < 1e-6,
+            "{} is not {level}: {score}",
+            l[255]
+        );
+    }
+
+    // A change elsewhere in the tree does not restart a function that plays.
+    let order = |score: &str| compile(score).unwrap().programs[0].persistent_nodes[0].order;
+    assert_eq!(
+        order("Group.new; { DC.ar(0.1) }.play; Group.new;"),
+        order("{ DC.ar(0.1) }.play;")
+    );
+}

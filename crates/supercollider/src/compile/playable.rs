@@ -21,19 +21,7 @@ impl ProgramCompiler {
                 &mut self.server,
                 &mut self.rng,
             )?;
-            let order = 10_000_i32.saturating_add(self.inline_persistent.len() as i32);
-            let temp_name = format!("temp__{}", self.inline_persistent.len());
-            self.post(format!("-> Synth('{temp_name}')"));
-            self.inline_persistent.push(PersistentNodeSpec {
-                name: Some(temp_name),
-                graph,
-                previous_graph: None,
-                filters: Vec::new(),
-                params: Vec::new(),
-                gain: 1.0,
-                fade_time_secs: 0.0,
-                order,
-            });
+            self.add_function(graph);
             self.push_span(span);
             return Ok(());
         }
@@ -87,7 +75,7 @@ impl ProgramCompiler {
                     &mut self.server,
                     &mut self.rng,
                 )?;
-                self.jit.ensure_ndef(&ndef_name, span)?.graph = Some(graph);
+                self.set_ndef_graph(&ndef_name, graph, span)?;
             }
             self.jit.ensure_ndef(&ndef_name, span)?.playing = true;
             self.post(format!("-> Ndef('{ndef_name}')"));

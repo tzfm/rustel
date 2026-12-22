@@ -19,8 +19,6 @@ const MAX_NDEF_PARAMS: usize = 128;
 pub(crate) const MAX_JIT_ENTRIES: usize = 128;
 /// Maximum `MIDIdef` or `OSCdef` registrations tracked per score.
 pub(crate) const MAX_BRIDGE_DEFS: usize = 64;
-/// Base execution order for `Ndef` nodes so they never collide with `ServerState` tree orders.
-pub(crate) const NDEF_ORDER_BASE: i32 = 20_000;
 
 /// One `Ndef(\name)` proxy slot supporting live `fadeTime` crossfading,
 /// indexed `\filter -> { |in| ... }` chains, and `<>>` audio-bus routing.
@@ -91,7 +89,7 @@ impl NdefEntry {
             params: self.params.clone(),
             gain: self.gain,
             fade_time_secs: self.fade_time_secs,
-            order: NDEF_ORDER_BASE.saturating_add(self.order),
+            order: self.order,
         })
     }
 }

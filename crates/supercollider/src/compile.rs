@@ -13,7 +13,7 @@ use crate::ast::{
 use crate::dsp::{PersistentNodeSpec, ScProgramSpec};
 use crate::jitlib::{
     JitState, MAX_BRIDGE_DEFS, MAX_JIT_ENTRIES, MidiDefKind, MidiDefSpec, MidiOutHandle,
-    NDEF_ORDER_BASE, NetAddrHandle, OscDefSpec,
+    NetAddrHandle, OscDefSpec,
 };
 use crate::lexer::{Diagnostic, Span};
 use crate::pattern::{
@@ -198,7 +198,8 @@ struct ProgramCompiler {
     server: ServerState,
     jit: JitState,
     /// Persistent inline `{ ... }.play` graphs.
-    inline_persistent: Vec<PersistentNodeSpec>,
+    /// Functions that play, each with its node in the server tree.
+    inline_persistent: Vec<(usize, PersistentNodeSpec)>,
     /// `Pdef(\name).play` calls made before `Pdef(\name, ...)` was defined.
     deferred_pdef_plays: Vec<DeferredPdefPlay>,
     /// Composite `Pdef` bodies (`Ppar`, `Ptpar`, `Pspawner`) compiled directly to `Pattern`.
@@ -722,32 +723,14 @@ impl ProgramCompiler {
 
         // Collect all persistent nodes: inline `{ ... }.play`, imperative `Synth(...)`, and playing `Ndef`s.
         let mut persistent_nodes = Vec::new();
-        persistent_nodes.extend(std::mem::take(&mut self.inline_persistent));
+        let functions = std::mem::take(&mut self.inline_persistent);
+        persistent_nodes.extend(functions.into_iter().map(|(_, spec)| spec));
         persistent_nodes.extend(self.server.active_persistent_nodes());
         persistent_nodes.extend(self.jit.playing_ndef_nodes());
 
         // Route persistent FX nodes (`In.ar` / `InFeedback.ar`) only to polyphonic programs that
         // write to the same audio bus, keeping standalone `Ndef` chains and bus-0 sources
         // in their own dedicated persistent engine.
-        let resolve_bus_id = |graph: &crate::ugen::SynthGraph,
-                              params: &[(String, f64)],
-                              node_idx: usize|
-         -> Option<usize> {
-            match graph.nodes.get(node_idx).map(|n| &n.op) {
-                Some(UgenOp::Const(v)) if v.is_finite() && *v >= 0.0 => Some(v.round() as usize),
-                Some(UgenOp::Param { name, default }) => {
-                    let val = params
-                        .iter()
-                        .rev()
-                        .find(|(k, _)| k == name)
-                        .map(|(_, v)| *v)
-                        .unwrap_or(*default);
-                    (val.is_finite() && val >= 0.0).then_some(val.round() as usize)
-                }
-                _ => None,
-            }
-        };
-
         let mut node_in_buses: Vec<Option<std::collections::HashSet<usize>>> =
             Vec::with_capacity(persistent_nodes.len());
         let mut node_out_buses: Vec<std::collections::HashSet<usize>> =
@@ -770,7 +753,7 @@ impl ProgramCompiler {
                     }
                     | UgenOp::InFeedback { bus, .. } => {
                         any_in = true;
-                        match resolve_bus_id(&node.graph, &node.params, *bus) {
+                        match node.graph.bus_index(*bus, &node.params) {
                             Some(b) => {
                                 in_set.insert(b);
                             }
@@ -784,7 +767,7 @@ impl ProgramCompiler {
                         is_control: false,
                         ..
                     } => {
-                        if let Some(b) = resolve_bus_id(&node.graph, &node.params, *bus) {
+                        if let Some(b) = node.graph.bus_index(*bus, &node.params) {
                             out_set.insert(b);
                         }
                     }
@@ -853,7 +836,7 @@ impl ProgramCompiler {
                         } = &n.op
                         {
                             saw_out = true;
-                            match resolve_bus_id(&def.graph, &[], *bus) {
+                            match def.graph.bus_index(*bus, &[]) {
                                 Some(b) => {
                                     prog_buses.insert(b);
                                 }
@@ -965,6 +948,16 @@ impl ProgramCompiler {
             // edits crossfade cleanly with zero dropout and `.stop`/`.clear` releases quickly.
             self.lanes
                 .push(rustel_core::pure(Value::Object(map)).fast(fraction_from_f64(32.0)));
+        }
+
+        // Number the nodes of each program on their own, so that a live edit of the tree does
+        // not restart a program that keeps its nodes.
+        for prog in &mut self.programs {
+            let mut orders: Vec<i32> = prog.persistent_nodes.iter().map(|n| n.order).collect();
+            orders.sort_unstable();
+            for node in &mut prog.persistent_nodes {
+                node.order = orders.partition_point(|&order| order < node.order) as i32;
+            }
         }
 
         // Convert any top-level `TempoClock.sched` / `NetAddr.sendMsg` / `MIDIOut` events.

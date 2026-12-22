@@ -1,8 +1,110 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 
+/// The rate, channel and proxy name of a control that stands for `Ndef(\name).ar` or `.kr`
+/// until the proxies have their buses.
+fn parse_ndef_marker(param_name: &str) -> Option<(bool, usize, String)> {
+    let (is_control, rest) = if let Some(r) = param_name.strip_prefix("__ndef_kr_") {
+        (true, r)
+    } else {
+        let r = param_name.strip_prefix("__ndef_ar_")?;
+        (false, r)
+    };
+    let (ch_str, src_name) = rest.split_once('_')?;
+    let ch = ch_str.parse::<usize>().ok()?;
+    if ch >= 16 {
+        return None;
+    }
+    Some((is_control, ch, src_name.to_owned()))
+}
+
 impl ProgramCompiler {
+    /// Gives `Ndef(\name)` its source. A proxy that had none takes its place in the tree.
+    pub(super) fn set_ndef_graph(
+        &mut self,
+        name: &str,
+        graph: SynthGraph,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let entry = self.jit.ensure_ndef(name, span)?;
+        if entry.graph.replace(graph).is_none() {
+            self.server.place_proxy(name);
+        }
+        Ok(())
+    }
+
+    /// `{ ... }.play`, a synth at the head of the default group. When it reads a bus or a proxy
+    /// that already plays, it goes behind the last one, so that a score can name a source first.
+    pub(super) fn add_function(&mut self, graph: SynthGraph) {
+        let reads = graph.bus_reads(&[]);
+        let writes_one = |graph: &SynthGraph, params: &[(String, f64)]| {
+            graph.bus_writes(params).iter().any(|&(is_control, bus)| {
+                reads.iter().any(|&(read_control, read)| {
+                    is_control == read_control && (bus == read || bus.is_none() || read.is_none())
+                })
+            })
+        };
+        let read_proxies: Vec<String> = graph
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.op {
+                UgenOp::Param { name, .. } => parse_ndef_marker(name).map(|(_, _, src)| src),
+                _ => None,
+            })
+            .collect();
+        let functions = self
+            .inline_persistent
+            .iter()
+            .filter(|(_, spec)| writes_one(&spec.graph, &spec.params))
+            .map(|(node, _)| *node);
+        let synths = self
+            .server
+            .synths
+            .values()
+            .filter(|s| s.state != NodeState::Freed && writes_one(&s.graph, &s.params))
+            .map(|s| s.id);
+        let proxies = self
+            .jit
+            .ndefs
+            .values()
+            .filter(|entry| {
+                read_proxies.contains(&entry.name)
+                    || entry.graph.as_ref().is_some_and(|graph| {
+                        (entry.playing || graph.writes_explicit_bus)
+                            && writes_one(graph, &entry.params)
+                    })
+            })
+            .filter_map(|entry| self.server.proxies.get(&entry.name).copied());
+        let orders = self.server.node_orders();
+        let last = functions
+            .chain(synths)
+            .chain(proxies)
+            .max_by_key(|node| orders.get(node).copied());
+        let node = match last {
+            Some(source) => {
+                let branch = self.server.default_group_branch(source);
+                self.server.place_node(Some(branch), AddAction::AddAfter)
+            }
+            None => self.server.place_node(None, AddAction::AddToHead),
+        };
+        let name = format!("temp__{}", self.inline_persistent.len());
+        self.post(format!("-> Synth('{name}')"));
+        self.inline_persistent.push((
+            node,
+            PersistentNodeSpec {
+                name: Some(name),
+                graph,
+                previous_graph: None,
+                filters: Vec::new(),
+                params: Vec::new(),
+                gain: 1.0,
+                fade_time_secs: 0.0,
+                order: 0,
+            },
+        ));
+    }
+
     pub(super) fn apply_ndef_routing(&mut self) {
         let mut routed_sources: Vec<(String, usize)> = self
             .jit
@@ -70,24 +172,9 @@ impl ProgramCompiler {
         // Resolve cross-proxy `Ndef.kr(\src, ch)` / `Ndef.ar(\src, ch)` references across all
         // Ndef graphs and inline `{ ... }.play` graphs, allocating private control/audio buses
         // and ordering each source before its consumers.
-        let parse_ndef_marker = |param_name: &str| -> Option<(bool, usize, String)> {
-            let (is_control, rest) = if let Some(r) = param_name.strip_prefix("__ndef_kr_") {
-                (true, r)
-            } else {
-                let r = param_name.strip_prefix("__ndef_ar_")?;
-                (false, r)
-            };
-            let (ch_str, src_name) = rest.split_once('_')?;
-            let ch = ch_str.parse::<usize>().ok()?;
-            if ch >= 16 {
-                return None;
-            }
-            Some((is_control, ch, src_name.to_owned()))
-        };
-
         let mut allocated_buses: HashMap<(String, bool), (usize, usize)> = HashMap::new();
         let mut bus_channels_needed: BTreeMap<(String, bool), usize> = BTreeMap::new();
-        let mut consumer_deps: Vec<(Option<String>, String)> = Vec::new();
+        let mut consumer_deps: Vec<(String, String)> = Vec::new();
         let mut inline_deps: Vec<(usize, String)> = Vec::new();
         let mut active_ndefs: BTreeSet<String> = self
             .jit
@@ -116,12 +203,12 @@ impl ProgramCompiler {
                             .entry((src_name.clone(), is_ctrl))
                             .or_insert(1);
                         *entry = (*entry).max(ch.saturating_add(1));
-                        consumer_deps.push((Some(consumer_name.clone()), src_name));
+                        consumer_deps.push((consumer_name.clone(), src_name));
                     }
                 }
             }
         }
-        for (idx, spec) in self.inline_persistent.iter().enumerate() {
+        for (node_id, spec) in &self.inline_persistent {
             for node in &spec.graph.nodes {
                 if let UgenOp::Param { name, .. } = &node.op
                     && let Some((is_ctrl, ch, src_name)) = parse_ndef_marker(name)
@@ -131,8 +218,7 @@ impl ProgramCompiler {
                         .or_insert(1);
                     *entry = (*entry).max(ch.saturating_add(1));
                     active_ndefs.insert(src_name.clone());
-                    inline_deps.push((idx, src_name.clone()));
-                    consumer_deps.push((None, src_name));
+                    inline_deps.push((*node_id, src_name));
                 }
             }
         }
@@ -140,11 +226,8 @@ impl ProgramCompiler {
         let mut changed = true;
         while changed {
             changed = false;
-            for (consumer_opt, src_name) in &consumer_deps {
-                if let Some(consumer_name) = consumer_opt
-                    && active_ndefs.contains(consumer_name)
-                    && active_ndefs.insert(src_name.clone())
-                {
+            for (consumer_name, src_name) in &consumer_deps {
+                if active_ndefs.contains(consumer_name) && active_ndefs.insert(src_name.clone()) {
                     changed = true;
                 }
             }
@@ -210,103 +293,36 @@ impl ProgramCompiler {
             }
         }
 
-        // Order dependent `Ndef`s topologically (Kahn) so chains of arbitrary length
-        // run every source before its consumers, deterministically.
-        let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut indegree: BTreeMap<String, usize> = BTreeMap::new();
-        for name in &ndef_names {
-            indegree.insert(name.clone(), 0);
+        // A node that reads a proxy runs behind it, through chains of any length.
+        let node_of = |name: &str| self.server.proxies.get(name).copied();
+        let mut reads: Vec<(Option<usize>, Option<usize>)> = Vec::new();
+        for (consumer_name, src_name) in &consumer_deps {
+            reads.push((node_of(consumer_name), node_of(src_name)));
         }
-        for (consumer_opt, src_name) in &consumer_deps {
-            let Some(consumer_name) = consumer_opt else {
-                continue;
-            };
-            if consumer_name == src_name
-                || !self.jit.ndefs.contains_key(src_name)
-                || !self.jit.ndefs.contains_key(consumer_name)
-            {
-                continue;
-            }
-            if adj
-                .entry(src_name.clone())
-                .or_default()
-                .insert(consumer_name.clone())
-            {
-                *indegree.entry(consumer_name.clone()).or_insert(0) += 1;
-            }
+        for (node, src_name) in &inline_deps {
+            reads.push((Some(*node), node_of(src_name)));
         }
-        // Include `<>>` bus-routing edges so multi-hop and fan-out/fan-in chains order transitively.
-        for src_name in &ndef_names {
-            let Some(out_bus) = self.jit.ndefs.get(src_name).and_then(|e| e.routed_out_bus) else {
-                continue;
-            };
-            for dst_name in &ndef_names {
-                if dst_name == src_name {
-                    continue;
-                }
-                if self
-                    .jit
-                    .ndefs
-                    .get(dst_name)
-                    .is_some_and(|e| e.routed_in_bus == Some(out_bus))
-                    && adj
-                        .entry(src_name.clone())
-                        .or_default()
-                        .insert(dst_name.clone())
-                {
-                    *indegree.entry(dst_name.clone()).or_insert(0) += 1;
+        for src in self.jit.ndefs.values() {
+            for dst in self.jit.ndefs.values() {
+                if src.routed_out_bus.is_some() && dst.routed_in_bus == src.routed_out_bus {
+                    reads.push((node_of(&dst.name), node_of(&src.name)));
                 }
             }
         }
-        if !adj.is_empty() {
-            let mut ready: VecDeque<String> = indegree
-                .iter()
-                .filter(|&(_, &deg)| deg == 0)
-                .map(|(k, _)| k.clone())
-                .collect();
-            let mut topo = Vec::with_capacity(ndef_names.len());
-            while let Some(u) = ready.pop_front() {
-                topo.push(u.clone());
-                if let Some(neighbors) = adj.get(&u) {
-                    for v in neighbors {
-                        if let Some(deg) = indegree.get_mut(v) {
-                            *deg = deg.saturating_sub(1);
-                            if *deg == 0 {
-                                ready.push_back(v.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            // Enforce monotonic order along topological edges while preserving
-            // unrelated Ndef orders.
-            for u in &topo {
-                let u_order = self.jit.ndefs.get(u).map(|e| e.order);
-                if let (Some(uo), Some(neighbors)) = (u_order, adj.get(u)) {
-                    for v in neighbors {
-                        if let Some(dst) = self.jit.ndefs.get_mut(v)
-                            && dst.order <= uo
-                        {
-                            dst.order = uo.saturating_add(10);
-                        }
-                    }
-                }
+        let mut sources: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for (reader, source) in reads {
+            if let (Some(reader), Some(source)) = (reader, source) {
+                sources.entry(reader).or_default().insert(source);
             }
         }
-
-        // Raise inline `{ ... }.play` consumers above every `Ndef` they read so `Ndef.ar/kr`
-        // runs before the inline node in the same audio sample.
-        for (idx, src_name) in inline_deps {
-            if let Some(src) = self.jit.ndefs.get(&src_name) {
-                let min_order = NDEF_ORDER_BASE
-                    .saturating_add(src.order)
-                    .saturating_add(10)
-                    .saturating_add(idx as i32);
-                if let Some(spec) = self.inline_persistent.get_mut(idx)
-                    && spec.order < min_order
-                {
-                    spec.order = min_order;
-                }
+        self.server.run_behind_sources(&sources);
+        let orders = self.server.node_orders();
+        for (node, spec) in &mut self.inline_persistent {
+            spec.order = orders.get(node).copied().unwrap_or(spec.order);
+        }
+        for (name, node) in &self.server.proxies {
+            if let (Some(entry), Some(order)) = (self.jit.ndefs.get_mut(name), orders.get(node)) {
+                entry.order = *order;
             }
         }
 
@@ -337,7 +353,7 @@ impl ProgramCompiler {
                 rewrite_graph(graph);
             }
         }
-        for spec in &mut self.inline_persistent {
+        for (_, spec) in &mut self.inline_persistent {
             rewrite_graph(&mut spec.graph);
         }
     }

@@ -1221,6 +1221,64 @@ impl SynthGraph {
         Ok(idx)
     }
 
+    /// The bus index at node `id`, if it is known before the synth plays.
+    pub(crate) fn bus_index(&self, id: usize, params: &[(String, f64)]) -> Option<usize> {
+        let index = match &self.nodes.get(id)?.op {
+            UgenOp::Const(v) => *v,
+            UgenOp::Param { name, default } => params
+                .iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map_or(*default, |(_, v)| *v),
+            _ => return None,
+        };
+        (index.is_finite() && index >= 0.0).then(|| index.round() as usize)
+    }
+
+    /// The buses that the graph reads, each as `(is_control, index)`.
+    pub(crate) fn bus_reads(&self, params: &[(String, f64)]) -> Vec<(bool, Option<usize>)> {
+        self.nodes
+            .iter()
+            .filter_map(|node| match &node.op {
+                UgenOp::In {
+                    bus,
+                    channel,
+                    is_control: true,
+                } => Some((true, self.bus_index(*bus, params).map(|b| b + channel))),
+                UgenOp::In { bus, .. } | UgenOp::InFeedback { bus, .. } => {
+                    Some((false, self.bus_index(*bus, params)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The buses that the graph writes, each as `(is_control, index)`. Outputs without an
+    /// `Out` go to audio bus 0.
+    pub(crate) fn bus_writes(&self, params: &[(String, f64)]) -> Vec<(bool, Option<usize>)> {
+        let mut writes: Vec<_> = self
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.op {
+                UgenOp::OutBus {
+                    bus,
+                    channel,
+                    is_control,
+                    ..
+                } => {
+                    let offset = if *is_control { *channel } else { 0 };
+                    let index = self.bus_index(*bus, params).map(|b| b + offset);
+                    Some((*is_control, index))
+                }
+                _ => None,
+            })
+            .collect();
+        if !self.writes_explicit_bus && !self.outputs.is_empty() {
+            writes.push((false, Some(0)));
+        }
+        writes
+    }
+
     /// Collect all distinct named control parameters referenced in this graph.
     pub fn param_names(&self) -> Vec<(String, f64)> {
         let mut out: Vec<(String, f64)> = Vec::new();

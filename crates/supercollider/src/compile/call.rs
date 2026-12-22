@@ -39,7 +39,7 @@ impl ProgramCompiler {
                             &mut self.server,
                             &mut self.rng,
                         )?;
-                        self.jit.ensure_ndef(&ndef_name, span)?.graph = Some(graph);
+                        self.set_ndef_graph(&ndef_name, graph, span)?;
                     }
                     return Ok(TopVal::Sym(ndef_name));
                 }

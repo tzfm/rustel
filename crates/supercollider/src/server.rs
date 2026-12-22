@@ -1,7 +1,7 @@
 //! SuperCollider server node tree (`Group`, `Synth`), audio/control
 //! `Bus` allocation, `Buffer` descriptors, and `sclang` collection helpers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 
 use crate::dsp::{MAX_AUDIO_BUSES, MAX_CONTROL_BUSES, PersistentNodeSpec, ScBuffer};
@@ -257,6 +257,8 @@ pub struct ServerState {
     group_children: HashMap<usize, GroupChildren>,
     parent_of: HashMap<usize, usize>,
     pub synths: HashMap<usize, SynthNodeHandle>,
+    /// Tree node of each proxy that has a source, by name.
+    pub(crate) proxies: HashMap<String, usize>,
     pub buffer_requests: Vec<BufferRequest>,
     pub scheduled_events: Vec<MaterializedEvent>,
     pub tempo_bps: Option<f64>,
@@ -284,6 +286,7 @@ impl Default for ServerState {
             group_children,
             parent_of: HashMap::new(),
             synths: HashMap::new(),
+            proxies: HashMap::new(),
             buffer_requests: Vec::new(),
             scheduled_events: Vec::new(),
             tempo_bps: None,
@@ -461,6 +464,8 @@ impl ServerState {
                             AddAction::Replace => grp.children[pos] = node_id,
                             _ => {}
                         }
+                    } else if action == AddAction::AddBefore {
+                        grp.children.insert(0, node_id);
                     } else {
                         grp.children.push(node_id);
                     }
@@ -471,11 +476,62 @@ impl ServerState {
         self.recompute_tree_orders();
     }
 
-    fn recompute_tree_orders(&mut self) {
+    /// Puts a node into the tree that is not one of `synths`: a function or a proxy.
+    pub(crate) fn place_node(&mut self, target_id: Option<usize>, action: AddAction) -> usize {
+        let id = self.next_node_id;
+        self.next_node_id += 1;
+        self.insert_into_tree(id, target_id, action);
+        id
+    }
+
+    /// Puts the proxy `name` at the tail of the default group, where it starts to play.
+    pub(crate) fn place_proxy(&mut self, name: &str) {
+        let node = self.place_node(None, AddAction::AddToTail);
+        self.proxies.insert(name.to_owned(), node);
+    }
+
+    /// The child of the default group that is `node` or holds it.
+    pub(crate) fn default_group_branch(&self, node: usize) -> usize {
+        std::iter::successors(Some(node), |id| {
+            self.parent_of
+                .get(id)
+                .copied()
+                .filter(|&parent| parent != 1)
+        })
+        .last()
+        .unwrap_or(node)
+    }
+
+    /// Moves each child of the default group that runs before one of its `sources` behind
+    /// them. The nodes of a loop keep the order of the tree.
+    pub(crate) fn run_behind_sources(&mut self, sources: &HashMap<usize, HashSet<usize>>) {
+        let Some(root) = self.group_children.get_mut(&1) else {
+            return;
+        };
+        let mut waiting = std::mem::take(&mut root.children);
+        let mut not_placed: HashSet<usize> = waiting.iter().copied().collect();
+        while !waiting.is_empty() {
+            let ready = waiting.iter().position(|node| {
+                sources
+                    .get(node)
+                    .is_none_or(|from| from.iter().all(|s| s == node || !not_placed.contains(s)))
+            });
+            let node = waiting.remove(ready.unwrap_or(0));
+            not_placed.remove(&node);
+            root.children.push(node);
+        }
+    }
+
+    /// The place of each node in the order in which nodes run: depth first through the tree.
+    /// No other rule decides the order of two nodes.
+    pub(crate) fn node_orders(&self) -> HashMap<usize, i32> {
         let mut flat = Vec::new();
         self.flatten_group(1, &mut flat, 0);
-        for (rank, id) in flat.into_iter().enumerate() {
-            let order = (rank as i32) * 10;
+        flat.into_iter().zip(0..).collect()
+    }
+
+    fn recompute_tree_orders(&mut self) {
+        for (id, order) in self.node_orders() {
             if let Some(g) = self.groups.get_mut(&id) {
                 g.order = order;
             }
@@ -607,10 +663,10 @@ impl ServerState {
     /// Convert all live (non-freed) imperative server synths into tree-ordered
     /// `PersistentNodeSpec`s for `ScVoiceEngine`.
     pub fn active_persistent_nodes(&self) -> Vec<PersistentNodeSpec> {
-        let mut flat = Vec::new();
-        self.flatten_group(1, &mut flat, 0);
+        let mut nodes: Vec<(usize, i32)> = self.node_orders().into_iter().collect();
+        nodes.sort_unstable_by_key(|&(_, order)| order);
         let mut out = Vec::new();
-        for (rank, id) in flat.into_iter().enumerate() {
+        for (id, order) in nodes {
             if let Some(s) = self.synths.get(&id)
                 && s.state != NodeState::Freed
             {
@@ -622,7 +678,7 @@ impl ServerState {
                     params: s.params.clone(),
                     gain: 1.0,
                     fade_time_secs: 0.0,
-                    order: (rank as i32) * 10,
+                    order,
                 });
                 if out.len() >= MAX_PERSISTENT_NODES {
                     break;

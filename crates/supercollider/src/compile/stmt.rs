@@ -113,7 +113,7 @@ impl ProgramCompiler {
                         &mut self.server,
                         &mut self.rng,
                     )?;
-                    self.jit.ensure_ndef(name, span)?.graph = Some(graph);
+                    self.set_ndef_graph(name, graph, span)?;
                     return Ok(());
                 }
                 let val = self.eval_top_value(value)?;
@@ -230,7 +230,7 @@ impl ProgramCompiler {
                             &mut self.server,
                             &mut self.rng,
                         )?;
-                        self.jit.ensure_ndef(&ndef_name, span)?.graph = Some(g);
+                        self.set_ndef_graph(&ndef_name, g, span)?;
                         return Ok(());
                     }
                 }
