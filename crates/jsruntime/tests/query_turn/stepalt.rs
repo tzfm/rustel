@@ -169,7 +169,6 @@ fn overflowing_step_scaling_refuses_through_the_typed_channel() {
         (r#"s("bd cp").pace(1e38)"#, cycle(4), "pace"),
         (r#"s("bd cp").pace(1e38)"#, cycle(1000), "pace"),
         (r#"s("bd").extend(1e38)"#, cycle(2), "extend"),
-        (r#"s("bd").ply(1e38)"#, cycle(2), "ply"),
         (
             r#"s("bd").expand(sequence(1e38, 1e38))"#,
             cycle(0),

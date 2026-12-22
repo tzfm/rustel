@@ -133,8 +133,16 @@ fn checked_cycle_map(
     }
 }
 
+/// How many repeats of an event a `ply` by `factor` makes, the cut one too.
+fn repeats(factor: Fraction) -> u64 {
+    factor.to_f64().max(0.0).ceil() as u64
+}
+
 /// Repeats each event `factor` times within its span; steps scale to match.
 pub fn ply<P: PatOps>(pat: &P, factor: Fraction) -> P {
+    if let Some(refused) = refuse_oversized_parts("ply", repeats(factor)) {
+        return refused;
+    }
     // Step metadata can overflow at construction; event-time scaling must
     // also be checked when the pattern is queried.
     let steps = match scaled_steps(pat, factor, "ply") {
@@ -155,7 +163,7 @@ pub fn ply<P: PatOps>(pat: &P, factor: Fraction) -> P {
 /// [`ply`] whose `i`th repeat of each event has `function` applied `i`
 /// times; steps scale by `factor`.
 pub fn ply_with<P: PatOps>(pat: &P, factor: Fraction, function: Option<&FunctionRef>) -> P {
-    let count = factor.to_f64().max(0.0).ceil() as u64;
+    let count = repeats(factor);
     if let Some(refused) = refuse_oversized_parts("plyWith", count) {
         return refused;
     }
@@ -169,6 +177,11 @@ pub fn ply_with<P: PatOps>(pat: &P, factor: Fraction, function: Option<&Function
         for index in 0..count {
             let mut part = P::pat_pure(value.clone());
             for _ in 0..index {
+                // The calls grow with the square of the count, so a stopped
+                // query must not wait for the rest of them.
+                if crate::query_stop_requested() {
+                    return P::pat_silence();
+                }
                 part = call(&part, function.as_ref());
             }
             parts.push(part);
@@ -181,7 +194,7 @@ pub fn ply_with<P: PatOps>(pat: &P, factor: Fraction, function: Option<&Function
 /// [`ply`] whose repeats after the first are `function` called with the
 /// event and the repeat's index; steps scale by `factor`.
 pub fn ply_for_each<P: PatOps>(pat: &P, factor: Fraction, function: Option<&FunctionRef>) -> P {
-    let count = factor.to_f64().max(0.0).ceil() as u64;
+    let count = repeats(factor);
     if let Some(refused) = refuse_oversized_parts("plyForEach", count) {
         return refused;
     }
@@ -3069,9 +3082,12 @@ mod degrade_tests {
 
 #[cfg(test)]
 mod iter_chunk_limit_tests {
-    use super::{MAX_ITER_PARTS, apply_n, chunk, first_of, iter, last_of};
-    use crate::{QueryLimit, Value, pure, stack};
+    use super::{MAX_ITER_PARTS, apply_n, chunk, first_of, iter, last_of, ply, ply_with};
+    use crate::value::FunctionRef;
+    use crate::{QueryLimit, Value, pure, stack, with_cancellation};
     use rustel_fraction::Fraction;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// The CLI covers the refusal; this covers the BOUNDARY, which the CLI
     /// cannot: one cycle of `chunk` at the limit is ~4.9 MB of haps, enough to
@@ -3093,6 +3109,7 @@ mod iter_chunk_limit_tests {
                 (first_of(&pat, n, None), "firstOf"),
                 (last_of(&pat, n, None), "lastOf"),
                 (apply_n(&pat, n, None), "applyN"),
+                (ply(&pat, Fraction::int(i128::from(n))), "ply"),
                 (stack(vec![pat.clone(); parts as usize]), "stack"),
             ] {
                 let got = built
@@ -3105,6 +3122,31 @@ mod iter_chunk_limit_tests {
                 );
             }
         }
+    }
+
+    /// The last repeat of a count at the limit has as many calls as the count,
+    /// so all of them take far longer than a query may.
+    #[test]
+    fn a_stopped_query_ends_the_calls_of_ply_with() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let function = FunctionRef::registered(
+            "stop",
+            Arc::new({
+                let (stop, calls) = (stop.clone(), calls.clone());
+                move |pattern| {
+                    stop.store(true, Ordering::Relaxed);
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    pattern
+                }
+            }),
+            true,
+        );
+        let plied = ply_with(&pure(Value::F64(1.0)), Fraction::int(100), Some(&function));
+        with_cancellation(&stop, || {
+            let _ = plied.try_query_arc_sorted(Fraction::ZERO, Fraction::ONE);
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }
 
@@ -3198,7 +3240,6 @@ mod step_scaling_overflow_tests {
             (expand(&pat, factor), "expand"),
             (extend(&pat, factor), "extend"),
             (replicate(&pat, factor), "replicate"),
-            (ply(&pat, factor), "ply"),
         ] {
             assert_eq!(
                 refusal(&built),
@@ -3354,10 +3395,12 @@ mod step_scaling_overflow_tests {
 
     #[test]
     fn ply_refuses_late_cycles_instead_of_panicking_in_fast() {
-        // The step product fits for a one-step receiver; each event's
-        // `fast(1e38)` overflows once cycle 2 is queried.
-        let plied = ply(&one_step(), overflowing_factor());
-        assert_eq!(plied.steps(), Some(overflowing_factor()));
+        // A legal count, a little below 128, whose product with a one-step
+        // receiver fits. Each event's `fast` overflows once cycle 2 is
+        // queried.
+        let factor = Fraction::new(i128::MAX, (1 << 120) + 1);
+        let plied = ply(&one_step(), factor);
+        assert_eq!(plied.steps(), Some(factor));
         assert_eq!(refusal_in_cycle(&plied, 2), native_fraction("ply"));
     }
 
