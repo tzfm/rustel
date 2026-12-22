@@ -3948,8 +3948,8 @@ fn rewrite_mini_literals(
     }
 }
 
-/// Appends the CR and LF line breaks written in `raw`, the body of a literal
-/// replaced by a call whose single-quoted string escapes them.
+/// Appends the CR and LF line breaks written in `raw`, text that a rewrite
+/// drops or quotes on one line.
 ///
 /// Emitted inside the call's argument list, where no line break ends a
 /// statement, they keep the rewritten text on the score's lines, which
@@ -4050,35 +4050,44 @@ fn kabelsalat_calls<'a>(source: &'a str, regexes: &RegexLiteralRanges) -> Vec<Ka
 /// rest of the graph is reprinted and quoted as the template. A `K(` inside
 /// a graph or a lifted pattern is left as written. KabelSalat calls in the
 /// later arguments are rewritten from the same listing, so the output stays
-/// linear in the source.
+/// linear in the source. Each pattern, and all text after the call, stays on
+/// its line of the source.
+///
+/// A graph that does not parse is left as written: the parser of the score
+/// then reports its error in place.
 fn rewrite_kabelsalat(source: &str, regexes_are_present: bool) -> String {
     let regexes = RegexLiteralRanges::parse_if_present(source, regexes_are_present);
     let mut output = String::with_capacity(source.len() + 32);
     let mut cursor = 0usize;
     for call in kabelsalat_calls(source, &regexes) {
         debug_assert!(cursor <= call.name, "KabelSalat calls out of source order");
-        // Text up to the `K` is kept, including any receiver.
-        output.push_str(&source[cursor..call.name]);
+        let stringified = call.stringified();
         let Some(graph) = call.graph() else {
-            output.push_str("K()");
-            cursor = call.close + 1;
+            output.push_str(&source[cursor..call.name]);
+            output.push_str("K(");
+            restore_line_breaks(&mut output, &source[call.name..call.close]);
+            cursor = call.close;
             continue;
         };
-        let (template, patterns) = extract_pattern_placeholders(graph.trim());
-        let template = if patterns.is_empty() {
-            normalize_kabel_expression(&template)
-        } else {
-            template
+        let Some(graph) = KabelGraph::read(graph) else {
+            continue;
         };
+        // Text up to the `K` is kept, including any receiver.
+        output.push_str(&source[cursor..call.name]);
         output.push_str("worklet(");
-        output.push_str(&quote_single(&template));
-        for pattern in patterns {
+        output.push_str(&quote_single(&graph.template));
+        let mut written = call.name;
+        for pattern in graph.patterns {
+            let pattern = stringified.start + pattern.start..stringified.start + pattern.end;
             output.push_str(", ");
-            output.push_str(&pattern);
+            restore_line_breaks(&mut output, &source[written..pattern.start]);
+            written = pattern.end;
+            output.push_str(&source[pattern]);
         }
+        restore_line_breaks(&mut output, &source[written..stringified.end]);
         // The later arguments and the closing paren are copied as written;
         // a KabelSalat call among them comes next in the list.
-        cursor = call.stringified().end;
+        cursor = stringified.end;
     }
     output.push_str(&source[cursor..]);
     output
@@ -4142,46 +4151,60 @@ impl<'a> Visit<'a> for KabelPatternCalls {
     }
 }
 
-fn extract_pattern_placeholders(expression: &str) -> (String, Vec<String>) {
-    let allocator = Allocator::default();
-    let mut calls = KabelPatternCalls::default();
-    if let Ok(parsed) = Parser::new(&allocator, expression, SourceType::mjs()).parse_expression() {
-        calls.visit_expression(&parsed);
-    }
-    calls.0.sort_unstable_by_key(|(call, _)| call.start);
-    let mut template = String::with_capacity(expression.len());
-    let mut patterns = Vec::with_capacity(calls.0.len());
-    let mut cursor = 0usize;
-    for (call, pattern) in calls.0 {
-        template.push_str(&expression[cursor..call.start]);
-        template.push_str(&format!("pat[{}]", patterns.len()));
-        patterns.push(expression[pattern].to_string());
-        cursor = call.end;
-    }
-    template.push_str(&expression[cursor..]);
-    (normalize_kabel_expression(&template), patterns)
+/// The graph of a KabelSalat call as `worklet()` takes it.
+struct KabelGraph {
+    /// The code that builds the graph, with `pat[0]`, `pat[1]` and so on in
+    /// place of the patterns.
+    template: String,
+    /// The place of each pattern in the text of the graph.
+    patterns: Vec<std::ops::Range<usize>>,
 }
 
-fn normalize_kabel_expression(expression: &str) -> String {
-    let trimmed = expression.trim();
-    // A comment beside a function must not hide it, or take its call along.
-    let code = &trimmed[skip_trivia(trimmed.as_bytes(), 0)..];
-    let should_call = (code.starts_with("() =>") || code.starts_with("()=>")) && code.contains('{');
-    let candidate = if should_call {
-        format!("({code}\n)()")
-    } else {
-        trimmed.to_string()
-    };
-    let parsed = parse_and_print(&candidate);
-    let mut normalized = parsed
-        .code
-        .strip_suffix(';')
-        .unwrap_or(&parsed.code)
-        .to_string();
-    if should_call {
-        normalized = normalized.replace('\t', "    ").replace(";\n}", "\n}");
+impl KabelGraph {
+    /// `None` when `graph` is not one expression.
+    ///
+    /// The worklet runs the template and does not read its value, so a graph
+    /// that is a function becomes a call of that function. Brackets and
+    /// comments around the expression are dropped.
+    fn read(graph: &str) -> Option<Self> {
+        let allocator = Allocator::default();
+        // In parentheses a leading function or string is an expression too.
+        // The closing one is on its own line, past a comment at the end.
+        let text = format!("({graph}\n)");
+        let parsed = Parser::new(&allocator, &text, SourceType::mjs()).parse();
+        if parsed.panicked || !parsed.diagnostics.is_empty() {
+            return None;
+        }
+        let [Statement::ExpressionStatement(statement)] = parsed.program.body.as_slice() else {
+            return None;
+        };
+        let expression = statement.expression.without_parentheses();
+        let mut calls = KabelPatternCalls::default();
+        calls.visit_expression(expression);
+        calls.0.sort_unstable_by_key(|(call, _)| call.start);
+        let mut template = String::with_capacity(text.len());
+        let mut patterns = Vec::with_capacity(calls.0.len());
+        let mut cursor = expression.span().start as usize;
+        for (call, pattern) in calls.0 {
+            template.push_str(&text[cursor..call.start]);
+            template.push_str(&format!("pat[{}]", patterns.len()));
+            // Without the opening parenthesis.
+            patterns.push(pattern.start - 1..pattern.end - 1);
+            cursor = call.end;
+        }
+        template.push_str(&text[cursor..expression.span().end as usize]);
+        if matches!(
+            expression,
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        ) {
+            template = format!("({template})()");
+        }
+        let mut template = parse_and_print(&template).code;
+        if template.ends_with(';') {
+            template.pop();
+        }
+        Some(Self { template, patterns })
     }
-    normalized
 }
 
 fn matching_delimiter(
@@ -7270,8 +7293,12 @@ mod tests {
             "m('b' + 'd')",
             "obj['S'](b)",
         ] {
-            let (_, patterns) = extract_pattern_placeholders(expression);
-            assert!(patterns.is_empty(), "{expression}: {patterns:?}");
+            let graph = KabelGraph::read(expression).expect("one expression");
+            assert!(
+                graph.patterns.is_empty(),
+                "{expression}: {:?}",
+                graph.patterns
+            );
         }
 
         let result = transpile_for_layout(
@@ -7286,6 +7313,28 @@ mod tests {
             "{}",
             result.output
         );
+    }
+
+    #[test]
+    fn an_error_in_a_kabelsalat_graph_or_after_it_is_marked_in_place() {
+        for (source, fault) in [
+            ("note('c3')\n  .K(\n    sine(sFreq) + \n  )", ")"),
+            (
+                "note('c3')\n  .K(\n    sine(S(\n      2\n    ))\n      .out()\n  );\nlet a = ;",
+                ";",
+            ),
+            ("K(\n);\nlet a = ;", ";"),
+        ] {
+            let result = transpile(source, &TranspileOptions::default());
+            let line = |offset: usize| source[..offset].matches('\n').count();
+            let marked = result.diagnostics.first().and_then(|first| first.offset);
+            assert_eq!(
+                marked.map(line),
+                source.rfind(fault).map(line),
+                "{source}: {:?}",
+                result.diagnostics
+            );
+        }
     }
 
     /// A KabelSalat call nested in a graph is stringified as written, so the
