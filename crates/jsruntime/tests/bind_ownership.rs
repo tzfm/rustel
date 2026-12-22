@@ -333,6 +333,44 @@ fn a_known_inner_direct_join_stays_pure() {
     }
 }
 
+/// A pattern of patterns stays one through a concatenation and a join.
+#[test]
+fn a_join_finds_the_patterns_of_a_concatenation_and_of_a_join() {
+    for (joined, plain) in [
+        (
+            r#"cat(pure("c e"), pure("g")).join()"#,
+            r#"cat("c e", "g")"#,
+        ),
+        (
+            r#"fastcat(pure("c"), pure("g")).join()"#,
+            r#"fastcat("c", "g")"#,
+        ),
+        (
+            r#"seq(pure("c"), pure("g")).squeezeJoin()"#,
+            r#"seq("c", "g")"#,
+        ),
+        (r#"pure("c e").every(2, x => x.rev()).join()"#, r#""c e""#),
+        (r#"pure(pure("c e")).join().join()"#, r#""c e""#),
+        (r#"pure(pure("c e")).outerJoin().innerJoin()"#, r#""c e""#),
+        (
+            r#"pure(pure("c e")).squeezeJoin().squeezeJoin()"#,
+            r#""c e""#,
+        ),
+    ] {
+        let notes = |source: &str| {
+            let rt = runtime();
+            eval(&rt, source);
+            rt.query(Slot::Active, 0, Fraction::ZERO, Fraction::int(4))
+                .expect("query")
+                .iter()
+                .map(|hap| (hap.whole(), hap.part(), hap.value.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(notes(joined), notes(plain), "{joined}");
+        assert!(!notes(plain).is_empty(), "{plain}");
+    }
+}
+
 #[test]
 fn a_query_error_pattern_is_pure_and_needs_no_host() {
     // `polyBind(42)` builds a `QueryError` node rather than throwing, because
