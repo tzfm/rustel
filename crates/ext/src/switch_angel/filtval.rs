@@ -33,7 +33,8 @@ pub(super) const REFERENCE: ReferenceEntry = ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "switch angel",
-};
+}
+.linked();
 
 pub(crate) fn strictly_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {

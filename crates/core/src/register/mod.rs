@@ -945,7 +945,8 @@ const FAST: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 /// `fast`/`density` - the first registered combinator; step-preserving.
 pub fn register_fast(reg: &mut Registry) {
@@ -1768,6 +1769,7 @@ mod reference_honesty_tests {
         }
     }
 
+    #[cfg(feature = "reference-text")]
     #[test]
     fn keyboard_calls_are_documented() {
         let registry = default_registry();

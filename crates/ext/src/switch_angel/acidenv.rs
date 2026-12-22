@@ -20,7 +20,8 @@ pub(super) const REFERENCE: ReferenceEntry = ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "switch angel",
-};
+}
+.linked();
 
 /// Merge the extension's acid-filter controls over one hap value.
 pub fn merge(left: &Value, amount: &Value) -> Value {

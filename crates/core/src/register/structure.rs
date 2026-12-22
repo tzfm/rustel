@@ -26,7 +26,8 @@ const TAG: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const WHEN: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "when",
@@ -50,7 +51,8 @@ const WHEN: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry 
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const APPLY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "apply",
@@ -67,7 +69,8 @@ const APPLY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const APPLY_N: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "applyN",
@@ -91,7 +94,8 @@ const APPLY_N: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const FIRST_OF: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "firstOf",
@@ -115,7 +119,8 @@ const FIRST_OF: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const LAST_OF: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "lastOf",
@@ -139,7 +144,8 @@ const LAST_OF: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const JUX: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "jux",
@@ -160,7 +166,8 @@ const JUX: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const JUX_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "juxBy",
@@ -184,7 +191,8 @@ const JUX_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const JUX_FLIP_BY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "juxFlipBy",
@@ -208,7 +216,8 @@ const JUX_FLIP_BY: crate::reference::ReferenceEntry = crate::reference::Referenc
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const JUX_FLIP: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "juxFlip",
@@ -229,7 +238,8 @@ const JUX_FLIP: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const CONTROL: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "control",
@@ -246,7 +256,8 @@ const CONTROL: crate::reference::ReferenceEntry = crate::reference::ReferenceEnt
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const AS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "as",
@@ -266,7 +277,8 @@ const AS: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const WHEN_KEY: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "whenKey",
@@ -290,7 +302,8 @@ const WHEN_KEY: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const FILTER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "filter",
@@ -307,7 +320,8 @@ const FILTER: crate::reference::ReferenceEntry = crate::reference::ReferenceEntr
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const KEY_DOWN: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "keyDown",
@@ -320,7 +334,8 @@ const KEY_DOWN: crate::reference::ReferenceEntry = crate::reference::ReferenceEn
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 const FILTER_WHEN: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry {
     name: "filterWhen",
@@ -337,7 +352,8 @@ const FILTER_WHEN: crate::reference::ReferenceEntry = crate::reference::Referenc
     no_autocomplete: false,
     deprecated: false,
     origin: "rustel",
-};
+}
+.linked();
 
 pub(super) fn register(r: &mut Registry) {
     // `tag` marks haps so a later `filter` can select them by
