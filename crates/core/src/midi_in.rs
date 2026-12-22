@@ -75,19 +75,7 @@ pub const KEY_RING: usize = 512;
 /// burst of notes the player let go of seconds ago.
 pub const KEY_STALE_NANOS: u64 = 2_000_000_000;
 
-/// Nanoseconds since a process-wide epoch.
-///
-/// The driver stamps a note with this clock and the producer measures
-/// staleness against it, so both sides must read the same clock. Two
-/// `Instant`s taken in different modules differ by the time between their
-/// creation, and that offset would make the staleness check wrong.
-pub fn now_nanos() -> u64 {
-    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    EPOCH
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_nanos() as u64
-}
+pub use crate::input_clock::now_nanos;
 
 /// One note-on selected for a query span.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

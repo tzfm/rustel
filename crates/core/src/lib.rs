@@ -24,6 +24,7 @@ pub mod euclid;
 pub mod extension_node;
 pub mod fdlibm;
 pub mod host_value;
+pub mod input_clock;
 pub mod intern;
 pub mod ops;
 mod print;
