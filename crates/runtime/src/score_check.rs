@@ -483,6 +483,30 @@ fn extract_reported_line(message: &str) -> Option<usize> {
 mod tests {
     use super::*;
 
+    fn check_without_samples(source: &str) -> ScoreCheck {
+        let mut session = Session::new().expect("session");
+        let cancellation = AtomicBool::new(false);
+        check_score(source, Language::Strudel, None, &mut session, &cancellation)
+    }
+
+    /// Without samples, a check does not judge what only a library can
+    /// answer: the slot of a named bus, or a stretched sample.
+    #[test]
+    fn a_check_without_samples_takes_a_named_bus_and_a_stretched_sample() {
+        for source in [
+            r#"note("c4").s("sine").bus("drums")"#,
+            r#"s("bus:drums")"#,
+            r#"s("bus").n("drums")"#,
+            r#"note("c4").s("sine").bmod({ b: "drums", control: "lpf" })"#,
+            r#"s("bd").timeStretch(2)"#,
+        ] {
+            let check = check_without_samples(source);
+            assert!(check.is_ok(), "{source}: {check:?}");
+        }
+        let past_the_last = check_without_samples(r#"note("c4").s("sine").bus(99)"#);
+        assert!(!past_the_last.is_ok(), "{past_the_last:?}");
+    }
+
     /// A position inside a character moves back to its start, so a
     /// finding never cuts the score's text in two.
     #[test]

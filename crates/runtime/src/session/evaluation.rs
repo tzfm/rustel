@@ -14,6 +14,35 @@ fn takes_script_budget(language: Language) -> bool {
     language != Language::Mini
 }
 
+/// The sounds of a control check with no sample library. The library that
+/// plays the score gives each bus name a slot and can stretch a sample, so
+/// this check refuses neither.
+#[derive(Default)]
+struct NoLibrary {
+    bus_names: rustel_voice::BusNames,
+}
+
+impl rustel_voice::SampleLookup for NoLibrary {
+    fn resolve(&self, s: &str, n: f64, midi: f64) -> rustel_voice::SampleResolution {
+        rustel_voice::BundledOnly.resolve(s, n, midi)
+    }
+
+    fn time_stretch(
+        &self,
+        _s: &str,
+        _n: f64,
+        _midi: f64,
+        _region: rustel_audio::time_stretch::Region,
+        _ratio: f64,
+    ) -> rustel_voice::SampleResolution {
+        rustel_voice::SampleResolution::Loading
+    }
+
+    fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
+        Some(&self.bus_names)
+    }
+}
+
 impl Session {
     /// Compile mini-notation via the Rust parser and install it.
     pub fn evaluate_mini(&mut self, source: &str) -> Result<(), RuntimeError> {
@@ -2183,9 +2212,14 @@ impl Session {
         cps: f64,
         #[cfg(feature = "supercollider")] staged_sc_synths: &[String],
     ) -> Option<String> {
-        let bundled = rustel_voice::BundledOnly;
-        let base: &dyn rustel_voice::SampleLookup =
-            self.samples.as_deref().map_or(&bundled, |library| library);
+        let no_library;
+        let base: &dyn rustel_voice::SampleLookup = match self.samples.as_deref() {
+            Some(library) => library,
+            None => {
+                no_library = NoLibrary::default();
+                &no_library
+            }
+        };
         let csound_lookup =
             (self.csound_made() && !self.is_shared_js_active() && self.next_origin.reaches_host())
                 .then(|| crate::csound::Lookup {
