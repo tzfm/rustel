@@ -33,14 +33,10 @@ impl ProgramCompiler {
         match &expr.kind {
             ExprKind::Number(n) => Ok(ValueStream::Const(PatVal::Num(*n))),
             ExprKind::Symbol(s) | ExprKind::String(s) => {
-                if s == "rest" {
-                    Ok(ValueStream::Const(PatVal::Rest(0.25)))
-                } else {
-                    Ok(ValueStream::Const(PatVal::Sym(s.clone())))
-                }
+                Ok(ValueStream::Const(PatVal::Sym(s.clone())))
             }
             ExprKind::Bool(b) => Ok(ValueStream::Const(PatVal::Num(if *b { 1.0 } else { 0.0 }))),
-            ExprKind::Nil => Ok(ValueStream::Const(PatVal::Rest(0.25))),
+            ExprKind::Nil => Ok(ValueStream::Const(PatVal::Nil)),
             ExprKind::Inf => Ok(ValueStream::Const(PatVal::Num(f64::INFINITY))),
             ExprKind::Array(items) => {
                 // Static array in a Pbind key (e.g. chord `[60, 64, 67]` or scale array).

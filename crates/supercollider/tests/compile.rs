@@ -255,6 +255,25 @@ fn a_value_in_a_list_plays_once_and_a_pattern_plays_to_its_end() {
 }
 
 #[test]
+fn a_rest_in_any_key_silences_its_event() {
+    for key in [
+        r"\type, Pseq([\note, \rest], inf)",
+        r"\amp, Pseq([0.1, \rest], inf)",
+        r"\instrument, Pseq([\default, \r], inf)",
+        r"\pan, Pseq([0, Rest(1)], inf)",
+    ] {
+        let src = format!(r"Pbind(\midinote, 60, \dur, 0.5, {key}).play;");
+        let beats: Vec<f64> = timed_notes(&src, 1).iter().map(|(beat, _)| *beat).collect();
+        assert_eq!(beats, [0.0, 1.0, 2.0, 3.0], "{key}");
+    }
+    assert!(notes(r"(midinote: 60, type: \rest).play;", 1).is_empty());
+    assert_eq!(
+        notes(r"Pbind(\midinote, Pseq([[60, \rest, 67]], 1)).play;", 1),
+        [60.0, 67.0]
+    );
+}
+
+#[test]
 fn out_kr_is_silent_on_speakers_and_control_bus_preserves_hz() {
     let src = r#"
         ~cb = Bus.control(s, 1);

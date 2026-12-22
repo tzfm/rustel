@@ -72,12 +72,19 @@ impl PatRng {
     }
 }
 
+/// The beats that a rest without a length of its own takes as a `\dur`.
+const REST_BEATS: f64 = 0.25;
+
 /// Runtime value produced by a SuperCollider value stream inside an `Event`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PatVal {
     Num(f64),
+    /// A symbol. `\rest` stays one, because its meaning depends on the key.
     Sym(String),
+    /// `Rest(beats)`.
     Rest(f64),
+    /// `nil`, no value. It is no rest, but a note without a pitch is silent.
+    Nil,
     Array(Vec<PatVal>),
     Scale(Box<ScScale>),
     Tuning(Box<ScTuning>),
@@ -88,6 +95,7 @@ impl PatVal {
         match self {
             Self::Num(n) if n.is_finite() => Some(*n),
             Self::Rest(n) if n.is_finite() => Some(*n),
+            Self::Sym(_) if self.is_rest() => Some(REST_BEATS),
             Self::Array(items) => items.first().and_then(Self::as_f64),
             _ => None,
         }
@@ -96,7 +104,7 @@ impl PatVal {
     pub fn is_rest(&self) -> bool {
         match self {
             Self::Rest(_) => true,
-            Self::Sym(s) => s == "rest" || s.is_empty(),
+            Self::Sym(s) => matches!(s.as_str(), "rest" | "r" | ""),
             _ => false,
         }
     }
@@ -104,7 +112,11 @@ impl PatVal {
     pub fn as_num_list(&self) -> Vec<f64> {
         match self {
             Self::Num(n) if n.is_finite() => vec![*n],
-            Self::Array(items) => items.iter().filter_map(Self::as_f64).collect(),
+            Self::Array(items) => items
+                .iter()
+                .filter(|item| !item.is_rest())
+                .filter_map(Self::as_f64)
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -1420,11 +1432,12 @@ impl StreamCursor {
                     .which_cursor
                     .as_mut()?
                     .next_budgeted(event, beat_time, rng, budget)?;
-                let truthy = match cond_v {
-                    PatVal::Num(n) => n != 0.0,
-                    PatVal::Sym(ref s) => !s.is_empty() && s != "false" && s != "nil",
-                    PatVal::Rest(_) => false,
-                    PatVal::Array(ref a) => !a.is_empty(),
+                let truthy = match &cond_v {
+                    rest if rest.is_rest() => false,
+                    PatVal::Num(n) => *n != 0.0,
+                    PatVal::Sym(s) => s != "false" && s != "nil",
+                    PatVal::Array(a) => !a.is_empty(),
+                    PatVal::Rest(_) | PatVal::Nil => false,
                     PatVal::Scale(_) | PatVal::Tuning(_) => true,
                 };
                 let branch = if truthy {
@@ -2051,6 +2064,7 @@ fn apply_stream_unary_op(kind: UnaryStreamOp, x: f64) -> f64 {
 fn map_pat_val_unary(val: &PatVal, f: impl Fn(f64) -> f64 + Copy) -> PatVal {
     match val {
         PatVal::Rest(d) => PatVal::Rest(*d),
+        PatVal::Nil => PatVal::Nil,
         PatVal::Sym(s) => PatVal::Sym(s.clone()),
         PatVal::Num(x) => PatVal::Num(f(*x)),
         PatVal::Array(items) => {
@@ -2075,11 +2089,10 @@ fn map_pat_val_binary(
     }
     *budget -= 1;
     *weight += 1;
-    if lv.is_rest() {
-        return Some(lv.clone());
-    }
-    if rv.is_rest() {
-        return Some(rv.clone());
+    for v in [lv, rv] {
+        if v.is_rest() || *v == PatVal::Nil {
+            return Some(v.clone());
+        }
     }
     match (lv, rv) {
         (PatVal::Array(la), PatVal::Array(ra)) => {
@@ -2142,6 +2155,19 @@ fn shuffle_indices(indices: &mut [usize], rng: &mut PatRng) {
         let j = (rng.unit() * (i + 1) as f64) as usize % (i + 1);
         indices.swap(i, j);
     }
+}
+
+/// Keys that give an event its pitch, the strongest first.
+pub(crate) const PITCH_KEYS: [&str; 4] = ["freq", "midinote", "note", "degree"];
+
+/// True for an event that plays nothing: any of its values is a rest,
+/// or its pitch or its length is `nil`.
+pub(crate) fn event_is_rest(event: &HashMap<String, PatVal>) -> bool {
+    event.values().any(PatVal::is_rest)
+        || PITCH_KEYS
+            .iter()
+            .chain(&["dur"])
+            .any(|k| event.get(*k) == Some(&PatVal::Nil))
 }
 
 /// Resolve the full SuperCollider `Event` pitch hierarchy into one or more frequencies (Hz)
@@ -2501,17 +2527,17 @@ pub fn materialize_event_pattern_ex(
             break;
         }
 
-        let dur_val = ev_map.get("dur");
-        let dur_is_rest = dur_val.is_some_and(PatVal::is_rest);
         let stretch = ev_map
             .get("stretch")
             .and_then(PatVal::as_f64)
             .filter(|s| *s > 0.0)
             .unwrap_or(1.0);
-        let base_dur = dur_val
-            .and_then(PatVal::as_f64)
-            .filter(|d| *d > 0.0)
-            .unwrap_or(1.0);
+        let base_dur = match ev_map.get("dur") {
+            Some(PatVal::Nil) => Some(REST_BEATS),
+            dur => dur.and_then(PatVal::as_f64),
+        }
+        .filter(|d| *d > 0.0)
+        .unwrap_or(1.0);
         let dur = (base_dur * stretch).max(1e-4);
         let remaining = (max_beats - beat).max(1e-4);
         let clipped_dur = dur.min(remaining);
@@ -2525,10 +2551,7 @@ pub fn materialize_event_pattern_ex(
             _ => "default".to_owned(),
         };
 
-        let pitch_is_rest = ["freq", "midinote", "note", "degree"]
-            .iter()
-            .any(|k| ev_map.get(*k).is_some_and(PatVal::is_rest));
-        let is_rest = dur_is_rest || pitch_is_rest || event_type == "rest";
+        let is_rest = event_is_rest(&ev_map);
 
         let val_f64_at = |v: &PatVal, idx: usize| -> Option<f64> {
             match v {
@@ -2553,9 +2576,7 @@ pub fn materialize_event_pattern_ex(
                     .map(|db| libm::pow(10.0, db.clamp(-160.0, 24.0) / 20.0))
             })
             .filter(|a| a.is_finite());
-        let explicit_pitch = ["freq", "midinote", "note", "degree"]
-            .iter()
-            .any(|k| ev_map.contains_key(*k));
+        let explicit_pitch = PITCH_KEYS.iter().any(|k| ev_map.contains_key(*k));
         let explicit_amp = !is_rest && explicit_amp_val.is_some();
         let amp = explicit_amp_val.unwrap_or(0.5);
         let pan = ev_map.get("pan").and_then(PatVal::as_f64);

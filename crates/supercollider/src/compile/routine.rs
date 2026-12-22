@@ -759,14 +759,8 @@ impl ProgramCompiler {
         {
             ev.dur_beats = d.clamp(0.05, 1_024.0);
         }
-        if ev.event_type == "rest"
-            || ["dur", "freq", "midinote", "note", "degree"]
-                .iter()
-                .any(|k| pat_map.get(*k).is_some_and(PatVal::is_rest))
-        {
-            ev.is_rest = true;
-        }
-        ev.explicit_pitch = ["freq", "midinote", "note", "degree"]
+        ev.is_rest = crate::pattern::event_is_rest(pat_map);
+        ev.explicit_pitch = crate::pattern::PITCH_KEYS
             .iter()
             .any(|k| pat_map.contains_key(*k));
         if let Some(a) = map

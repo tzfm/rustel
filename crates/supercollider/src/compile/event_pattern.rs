@@ -497,14 +497,9 @@ impl ProgramCompiler {
                     let src_key = hidden_key.clone();
                     let proj = ValueStream::Func {
                         func: Arc::new(move |ev, _, _, _| match ev.get(&src_key) {
-                            Some(PatVal::Array(arr)) => arr
-                                .get(k_idx)
-                                .cloned()
-                                .map(|v| match v {
-                                    PatVal::Sym(s) if s.is_empty() => PatVal::Rest(0.0),
-                                    other => other,
-                                })
-                                .unwrap_or(PatVal::Num(0.0)),
+                            Some(PatVal::Array(arr)) => {
+                                arr.get(k_idx).cloned().unwrap_or(PatVal::Num(0.0))
+                            }
                             Some(other) => other.clone(),
                             None => PatVal::Num(0.0),
                         }),

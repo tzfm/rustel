@@ -46,6 +46,7 @@ fn pat_val_eq(a: &PatVal, b: &PatVal, depth: usize) -> bool {
             num_eq(*x, *y, 1e-12)
         }
         (PatVal::Sym(x), PatVal::Sym(y)) => x == y,
+        (PatVal::Nil, PatVal::Nil) => true,
         (PatVal::Array(xs), PatVal::Array(ys)) => {
             xs.len() == ys.len()
                 && xs
@@ -229,14 +230,10 @@ impl ProgramCompiler {
                 Ok(const_eval_fn(val))
             }
             ExprKind::Bool(b) => Ok(const_eval_fn(if *b { 1.0 } else { 0.0 })),
-            ExprKind::Nil => Ok(Arc::new(|_, _, _, _, _| PatVal::Rest(0.25))),
+            ExprKind::Nil => Ok(Arc::new(|_, _, _, _, _| PatVal::Nil)),
             ExprKind::Inf => Ok(const_eval_fn(f64::INFINITY)),
             ExprKind::Symbol(s) | ExprKind::String(s) => {
-                let val = if s == "rest" {
-                    PatVal::Rest(0.25)
-                } else {
-                    PatVal::Sym(s.clone())
-                };
+                let val = PatVal::Sym(s.clone());
                 Ok(Arc::new(move |_, _, _, _, budget| {
                     if !charge_pat_val(&val, budget) {
                         return PatVal::Num(0.0);
@@ -750,7 +747,7 @@ impl ProgramCompiler {
                             return PatVal::Num(0.0);
                         }
                         let lv = l(ev, input, locals, rng, budget);
-                        if matches!(lv, PatVal::Rest(_)) {
+                        if lv == PatVal::Nil {
                             r(ev, input, locals, rng, budget)
                         } else {
                             lv

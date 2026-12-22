@@ -712,13 +712,7 @@ fn top_val_to_pat_val_bounded(val: TopVal, depth: usize, remaining: &mut usize) 
     match val {
         TopVal::Num(n) => PatVal::Num(n),
         TopVal::Bool(b) => PatVal::Num(if b { 1.0 } else { 0.0 }),
-        TopVal::Sym(s) | TopVal::Str(s) => {
-            if s == "rest" {
-                PatVal::Rest(0.25)
-            } else {
-                PatVal::Sym(s)
-            }
-        }
+        TopVal::Sym(s) | TopVal::Str(s) => PatVal::Sym(s),
         TopVal::Scale(sc) => PatVal::Scale(Box::new(sc)),
         TopVal::Tuning(t) => PatVal::Tuning(Box::new(t)),
         TopVal::Bus(b) => PatVal::Num(b.index as f64),
@@ -735,7 +729,7 @@ fn top_val_to_pat_val_bounded(val: TopVal, depth: usize, remaining: &mut usize) 
             }
             PatVal::Array(out)
         }
-        TopVal::Nil => PatVal::Rest(0.25),
+        TopVal::Nil => PatVal::Nil,
         _ => PatVal::Num(0.0),
     }
 }
@@ -745,7 +739,8 @@ pub(super) fn pat_val_to_top_val(val: PatVal) -> TopVal {
     match val {
         PatVal::Num(n) => TopVal::Num(n),
         PatVal::Sym(s) => TopVal::Sym(s),
-        PatVal::Rest(_) => TopVal::Nil,
+        PatVal::Rest(_) => TopVal::Sym("rest".to_owned()),
+        PatVal::Nil => TopVal::Nil,
         PatVal::Array(items) => TopVal::Array(items.into_iter().map(pat_val_to_top_val).collect()),
         PatVal::Scale(sc) => TopVal::Scale(*sc),
         PatVal::Tuning(t) => TopVal::Tuning(*t),
