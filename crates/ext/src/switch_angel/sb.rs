@@ -19,7 +19,7 @@ pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
         ReferenceParam {
             name: "fn",
             r#type: "function",
-            description: "pattern transformer to apply sometimes; a missing or non-function argument leaves the receiver unchanged.",
+            description: "pattern transformer to apply sometimes; a missing argument leaves the receiver unchanged.",
         },
     ],
     examples: ["note(\"c e g a*4\").s(\"sawtooth\").sb(0.5, x=>x.rev())"],

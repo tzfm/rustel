@@ -637,8 +637,8 @@ pub fn range2<P: PatOps>(pat: &P, min: f64, max: f64) -> P {
 
 // -- combinators that take a pattern TRANSFORMER -----------------------------
 //
-// The transformer arrives inside a [`Value`]; a missing or non-function
-// argument is the identity.
+// A missing transformer is the identity. The registration refuses a value
+// that is no function before a body runs.
 
 use crate::value::FunctionRef;
 
@@ -664,9 +664,8 @@ pub fn when<P: PatOps>(pat: &P, on: bool, f: Option<&FunctionRef>) -> P {
     if on { call(pat, f) } else { pat.clone() }
 }
 
-/// Applies `f` to the pattern. A value that is not a function is refused,
-/// named by the `operation` the score called: the pattern unchanged would
-/// hide the wrong argument.
+/// Applies `f` to the pattern. A missing function is refused, named by the
+/// `operation` the score called: the pattern unchanged would hide it.
 pub fn apply<P: PatOps>(pat: &P, f: Option<&FunctionRef>, operation: &str) -> P {
     match f {
         Some(f) => pat.apply_fn(f),

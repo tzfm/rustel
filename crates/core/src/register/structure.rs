@@ -362,9 +362,9 @@ pub(super) fn register(r: &mut Registry) {
 
     // -- combinators taking a pattern transformer ---------------------------
     //
-    // `arg_function(args, i)` reads the transformer out of the reified value.
-    // A missing one is the identity, which is what `undefined` does after
-    // `reify` in the fast path.
+    // A missing transformer is the identity, which is what `undefined` does
+    // after `reify` in the fast path. The registration refuses any other value
+    // that is no function.
     add_fn(
         r,
         &["when"],
