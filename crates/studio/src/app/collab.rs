@@ -2705,11 +2705,13 @@ mod tests {
         app.inflight.clear();
         app.pending_evaluation = None;
         evaluate(app);
-        app.inflight
-            .values()
+        // A busy engine leaves it waiting here.
+        app.pending_evaluation
+            .iter()
+            .chain(app.inflight.values())
             .next()
-            .map(|sent| sent.origin)
-            .expect("sent to the engine")
+            .map(|queued| queued.origin)
+            .expect("an evaluation was queued")
     }
 
     #[test]
