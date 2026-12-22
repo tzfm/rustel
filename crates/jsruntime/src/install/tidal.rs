@@ -18,40 +18,13 @@ use rquickjs::function::{Args, Rest, This};
 use rustel_transpiler::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
 
 use super::native_surface::plugin_from_words;
+use super::notation::{
+    Reading, ScoreCall, clone_scope, constant, declared_arguments, new_scope, reading,
+};
 use super::*;
 
 const MAX_TIDAL_EVAL_DEPTH: usize = 128;
 const MAX_TIDAL_RANGE_ITEMS: usize = 1024;
-
-thread_local! {
-    /// Tidal lambda calls in progress on this thread. A call evaluates its
-    /// body from depth 0, so this count is what bounds recursion through
-    /// calls, as `let f x = f x`.
-    static LAMBDA_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// One Tidal lambda call in progress, counted until it is dropped.
-struct LambdaCall;
-
-impl LambdaCall {
-    fn enter(ctx: &Ctx<'_>) -> rquickjs::Result<Self> {
-        let calls = LAMBDA_CALLS.get();
-        if calls >= MAX_TIDAL_EVAL_DEPTH {
-            return Err(rquickjs::Exception::throw_range(
-                ctx,
-                "tidal: evaluation depth exceeded",
-            ));
-        }
-        LAMBDA_CALLS.set(calls + 1);
-        Ok(Self)
-    }
-}
-
-impl Drop for LambdaCall {
-    fn drop(&mut self) {
-        LAMBDA_CALLS.set(LAMBDA_CALLS.get() - 1);
-    }
-}
 
 const LIST_FNS: &[&str] = &[
     "stack",
@@ -176,7 +149,7 @@ impl_callable_js_class!(TidalLambda<'js>, "TidalLambda", |this, params| {
     for (name, value) in param_names.iter().zip(collected.iter()) {
         child_env.set(name.as_str(), value.clone())?;
     }
-    let call = LambdaCall::enter(ctx)?;
+    let call = ScoreCall::enter(ctx, "tidal")?;
     let mut result = eval_expr(ctx, &body, &child_env, base_offset, 0)?;
     drop(call);
     for extra in collected.into_iter().skip(param_names.len()) {
@@ -343,6 +316,7 @@ fn static_theme_of_value(value: &rquickjs::Value<'_>) -> Option<String> {
     let (pattern, _) = unwrap_pattern(value)?;
     match pattern.as_pure()? {
         Value::Str(text) => plain_theme_name(text.as_str()),
+        number @ Value::F64(_) => plain_theme_name(&number.show()),
         _ => None,
     }
 }
@@ -414,24 +388,6 @@ fn canonical_lane_id<'js>(ctx: &Ctx<'js>, value: rquickjs::Value<'js>) -> rquick
     ))
 }
 
-fn new_scope<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Object<'js>> {
-    let scope = rquickjs::Object::new(ctx.clone())?;
-    scope.set_prototype(None)?;
-    Ok(scope)
-}
-
-fn clone_scope<'js>(
-    ctx: &Ctx<'js>,
-    parent: &rquickjs::Object<'js>,
-) -> rquickjs::Result<rquickjs::Object<'js>> {
-    let child = new_scope(ctx)?;
-    for entry in parent.props::<String, rquickjs::Value>() {
-        let (key, value) = entry?;
-        child.set(key.as_str(), value)?;
-    }
-    Ok(child)
-}
-
 fn reify_value<'js>(
     ctx: &Ctx<'js>,
     value: rquickjs::Value<'js>,
@@ -447,15 +403,23 @@ fn eval_app<'js>(
     callee: rquickjs::Value<'js>,
     arg: rquickjs::Value<'js>,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
+    call_value(ctx, callee, vec![arg])
+}
+
+fn call_value<'js>(
+    ctx: &Ctx<'js>,
+    callee: rquickjs::Value<'js>,
+    args: Vec<rquickjs::Value<'js>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
     let Some(func) = callee.into_function() else {
         return Err(throw_type_error(
             ctx,
             "tidal: attempted to call a non-function value",
         ));
     };
-    let mut args = Args::new(ctx.clone(), 1);
-    args.push_arg(arg)?;
-    args.apply(&func)
+    let mut call = Args::new(ctx.clone(), args.len());
+    call.push_args(args)?;
+    call.apply(&func)
 }
 
 fn base_op_method(core: &str) -> Option<&'static str> {
@@ -816,28 +780,6 @@ fn eval_tidal_builtin<'js>(
             )?;
             return Ok(Some(f.into_value()));
         }
-        "within" => {
-            // Support both Tidal 3-arg tuple form `within (0, 0.5) f pat`
-            // and 4-arg form `within 0 0.5 f pat`, using `native_curry` so all
-            // captured JS arguments are GC-traced.
-            let f = Function::new(
-                ctx.clone(),
-                |ctx: Ctx<'js>,
-                 first: rquickjs::Value<'js>|
-                 -> rquickjs::Result<rquickjs::Value<'js>> {
-                    let within_global: Function = ctx.globals().get("within")?;
-                    if let Some(pair) = first.as_array()
-                        && pair.len() == 2
-                    {
-                        let a: rquickjs::Value = pair.get(0)?;
-                        let b: rquickjs::Value = pair.get(1)?;
-                        return Ok(native_curry(&ctx, within_global, 4, vec![a, b])?.into_value());
-                    }
-                    Ok(native_curry(&ctx, within_global, 4, vec![first])?.into_value())
-                },
-            )?;
-            return Ok(Some(f.into_value()));
-        }
         _ => {}
     }
     Ok(None)
@@ -975,42 +917,15 @@ fn eval_expr<'js>(
             m.call((value.as_str(), offset))
         }
         TidalExpr::Var(name) => eval_get(ctx, name, env),
-        TidalExpr::Apply(func, arg) => {
+        TidalExpr::Apply(..) => {
             if let Some(call) = plugin_call(expr, env)? {
                 return eval_plugin(ctx, call, expr, env, base_offset, next, None);
             }
-            // `p` takes a lane name as raw text so spaces or punctuation are not
-            // parsed as mini-notation.
-            if let (TidalExpr::Var(fname), TidalExpr::MiniString { value, .. }) =
-                (func.as_ref(), arg.as_ref())
-                && fname == "p"
-                && !env.contains_key("p")?
-            {
-                let f = eval_get(ctx, "p", env)?;
-                let s = rquickjs::String::from_str(ctx.clone(), value)?.into_value();
-                return eval_app(ctx, f, s);
-            }
-            // Record whether `theme "..."` is a single plain theme name for standalone
-            // statement use, while still keeping its mini pattern for `# theme` / `theme ... $`.
-            if let (TidalExpr::Var(fname), TidalExpr::MiniString { value, .. }) =
-                (func.as_ref(), arg.as_ref())
-                && fname == "theme"
-                && !env.contains_key("theme")?
-            {
-                let themes = eval_expr(ctx, arg, env, base_offset, next)?;
-                let static_name = plain_theme_name(value);
-                return Ok(rquickjs::Class::instance(
-                    ctx.clone(),
-                    TidalTheme {
-                        themes,
-                        static_name,
-                    },
-                )?
-                .into_value());
-            }
-            let f = eval_expr(ctx, func, env, base_offset, next)?;
-            let a = eval_expr(ctx, arg, env, base_offset, next)?;
-            eval_app(ctx, f, a)
+            eval_call(ctx, expr, env, base_offset, next)
+        }
+        // A plugin takes its words in one call, without the pattern.
+        TidalExpr::Infix { op, left, .. } if op == "$" && plugin_call(left, env)?.is_none() => {
+            eval_call(ctx, expr, env, base_offset, next)
         }
         TidalExpr::Infix { op, left, right } => {
             let l = eval_expr(ctx, left, env, base_offset, next)?;
@@ -1128,6 +1043,175 @@ fn eval_expr<'js>(
         }
         TidalExpr::Unit => Ok(rquickjs::Value::new_undefined(ctx.clone())),
     }
+}
+
+/// The parts of a call: `every 2 rev $ p` is `every` and three words, and two
+/// of them are written next to it.
+struct Call<'e> {
+    head: &'e TidalExpr,
+    words: Vec<&'e TidalExpr>,
+    adjacent: usize,
+}
+
+fn call_parts(expr: &TidalExpr) -> Call<'_> {
+    let mut call = Call {
+        head: expr,
+        words: Vec::new(),
+        adjacent: 0,
+    };
+    loop {
+        call.head = match call.head {
+            TidalExpr::Apply(head, word) => {
+                call.words.push(word);
+                call.adjacent += 1;
+                head
+            }
+            TidalExpr::Infix { op, left, right } if op == "$" => {
+                call.words.push(right);
+                call.adjacent = 0;
+                left
+            }
+            _ => break,
+        };
+    }
+    call.words.reverse();
+    call
+}
+
+/// How `name` reads its argument at `index`. A lane name is one text, so a
+/// space in it makes no second lane.
+fn argument_reading<'js>(ctx: &Ctx<'js>, name: &str, index: usize) -> rquickjs::Result<Reading> {
+    if name == "p" {
+        return Ok(Reading {
+            value: index == 0,
+            text: index == 0,
+            ..Reading::default()
+        });
+    }
+    reading(ctx, rustel_transpiler::tidal_library_name(name), index)
+}
+
+/// How many of the words next to `callee`, which the score names `name`, go to
+/// it in one call. A Tidal function takes one at a time, and so does each
+/// combinator of the library. Its other functions know what they got only when
+/// they get it in one call, as `base 5 2` and `base 5 2 4`.
+fn words_at_once<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    callee: &rquickjs::Value<'js>,
+    adjacent: usize,
+) -> rquickjs::Result<usize> {
+    let name = rustel_transpiler::tidal_library_name(name);
+    let library: rquickjs::Value = ctx.globals().get(name)?;
+    let declared = js_util::strict_equal(ctx, callee, &library)
+        .then(|| declared_arguments(name))
+        .flatten();
+    Ok(declared.map_or(1, |declared| adjacent.min(declared).max(1)))
+}
+
+fn eval_call<'js>(
+    ctx: &Ctx<'js>,
+    expr: &TidalExpr,
+    env: &rquickjs::Object<'js>,
+    base_offset: Option<usize>,
+    depth: usize,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    let Call {
+        head,
+        words,
+        adjacent,
+    } = call_parts(expr);
+    let mut result = eval_expr(ctx, head, env, base_offset, depth)?;
+    // What the score binds takes its words one at a time, as they are.
+    let name = match head {
+        TidalExpr::Var(name) if !env.contains_key(name.as_str())? => name.as_str(),
+        _ => {
+            for word in words {
+                let arg = eval_expr(ctx, word, env, base_offset, depth)?;
+                result = eval_app(ctx, result, arg)?;
+            }
+            return Ok(result);
+        }
+    };
+    let at_once = words_at_once(ctx, name, &result, adjacent)?;
+    let mut args = Vec::with_capacity(words.len());
+    for word in words {
+        let index = args.len();
+        let reading = argument_reading(ctx, name, index)?;
+        let value = eval_argument(ctx, word, reading, env, base_offset, depth)?;
+        match tuple_numbers(ctx, name, index, &value)? {
+            Some(numbers) => args.extend(numbers),
+            None => args.push(value),
+        }
+    }
+    let mut args = args.into_iter();
+    let first: Vec<_> = args.by_ref().take(at_once).collect();
+    result = call_value(ctx, result, first)?;
+    for arg in args {
+        result = eval_app(ctx, result, arg)?;
+    }
+    Ok(result)
+}
+
+/// An argument as its call reads it: a string is mini-notation, unless the
+/// call takes a text there.
+fn eval_argument<'js>(
+    ctx: &Ctx<'js>,
+    arg: &TidalExpr,
+    reading: Reading,
+    env: &rquickjs::Object<'js>,
+    base_offset: Option<usize>,
+    depth: usize,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    match arg {
+        TidalExpr::MiniString { value, .. } if reading.text && reading.value => {
+            return Ok(rquickjs::String::from_str(ctx.clone(), value)?.into_value());
+        }
+        TidalExpr::MiniString { value, byte_start } if reading.text => {
+            return text_at(ctx, value, *byte_start, base_offset);
+        }
+        TidalExpr::List(items) if reading.texts => {
+            let item = Reading {
+                value: true,
+                text: true,
+                ..Reading::default()
+            };
+            let out = rquickjs::Array::new(ctx.clone())?;
+            for (index, arg) in items.iter().enumerate() {
+                out.set(
+                    index,
+                    eval_argument(ctx, arg, item, env, base_offset, depth)?,
+                )?;
+            }
+            return Ok(out.into_value());
+        }
+        _ => {}
+    }
+    let value = eval_expr(ctx, arg, env, base_offset, depth)?;
+    if reading.value {
+        constant(value)
+    } else {
+        Ok(value)
+    }
+}
+
+/// The numbers of a tuple that stands for as many arguments of `name`, from
+/// `index` on, as in `zoom (0.25, 0.75)`.
+fn tuple_numbers<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    index: usize,
+    value: &rquickjs::Value<'js>,
+) -> rquickjs::Result<Option<Vec<rquickjs::Value<'js>>>> {
+    let Some(tuple) = value.as_array().filter(|tuple| tuple.len() > 1) else {
+        return Ok(None);
+    };
+    for index in index..index + tuple.len() {
+        if !argument_reading(ctx, name, index)?.number {
+            return Ok(None);
+        }
+    }
+    tuple.iter().collect::<rquickjs::Result<_>>().map(Some)
 }
 
 /// The call and the number of its words when `expr` is a plugin call:

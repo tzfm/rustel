@@ -714,3 +714,55 @@ fn a_pick_can_get_its_arguments_one_at_a_time() {
         ),
     ]);
 }
+
+/// The reference entry of a call says which arguments are texts and values.
+/// Any other string is mini-notation.
+#[test]
+fn a_call_takes_texts_and_values_where_its_entry_declares_them() {
+    assert_plays_as(&[
+        (
+            r#"d1 $ note "c3" # s "bytebeat" # bbexpr "t*(t>>5|t>>8)""#,
+            "note('c3').s('bytebeat').bbexpr('t*(t>>5|t>>8)')",
+        ),
+        (
+            r#"d1 $ note "c3" # worklet "sine(sFreq).mul(0.2).out()""#,
+            "note('c3').worklet('sine(sFreq).mul(0.2).out()')",
+        ),
+        (
+            r#"d1 $ edoScale ["C4", "LLsLLLs", 2, 1] $ n "0 1 2 3""#,
+            r#"n("0 1 2 3").edoScale(['C4', 'LLsLLLs', 2, 1])"#,
+        ),
+        (
+            "setDefaultJoin \"squeeze\"\nd1 $ note \"c4 e4\" # gain \"0.2 0.3 0.4\"",
+            "setDefaultJoin('squeeze')\nnote(\"c4 e4\").gain(\"0.2 0.3 0.4\")",
+        ),
+        (
+            "setDefaultVoicings \"lefthand\"\nd1 $ voicing $ chord \"Cm7\"",
+            "setDefaultVoicings('lefthand')\nchord('Cm7').voicing()",
+        ),
+        (
+            "useRNG \"precise\"\nd1 $ note \"c4\" # gain rand",
+            "useRNG('precise')\nnote('c4').gain(rand)",
+        ),
+        (
+            r#"d1 $ struct (binaryN 5 4) $ s "bd""#,
+            "s('bd').struct(binaryN(5, 4))",
+        ),
+        ("d1 $ n (base 5 2 4)", "n(base(5, 2, 4))"),
+        ("d1 $ n (base 5 2)", "n(base(5, 2))"),
+        ("d1 $ (binaryNL 5) 4", "binaryNL(5, 4)"),
+        // A tuple gives the numbers of a span.
+        (
+            r#"d1 $ zoom (0.25, 0.75) $ note "c3 d3 e3 f3""#,
+            r#"note("c3 d3 e3 f3").zoom(0.25, 0.75)"#,
+        ),
+        (
+            r#"d1 $ compress (0.25, 0.75) $ note "c3 d3 e3 f3""#,
+            r#"note("c3 d3 e3 f3").compress(0.25, 0.75)"#,
+        ),
+        (
+            "let span = (0.25, 0.75)\nd1 $ focus span $ note \"c3 d3 e3 f3\"",
+            r#"note("c3 d3 e3 f3").focus(0.25, 0.75)"#,
+        ),
+    ]);
+}

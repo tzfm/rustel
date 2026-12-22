@@ -2971,7 +2971,23 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "Cross-fades between left and right from 0 to 1: - 0 = (full left, no right) - .5 = (both equal) - 1 = (no left, full right)",
         description: "Cross-fades between left and right from 0 to 1:\n- 0 = (full left, no right)\n- .5 = (both equal)\n- 1 = (no left, full right)",
-        params: &[],
+        params: &[
+            ReferenceParam {
+                name: "a",
+                r#type: "Pattern",
+                description: "the pattern on the left",
+            },
+            ReferenceParam {
+                name: "pos",
+                r#type: "number | Pattern",
+                description: "the position from 0, only the left, to 1, only the right",
+            },
+            ReferenceParam {
+                name: "b",
+                r#type: "Pattern",
+                description: "the pattern on the right",
+            },
+        ],
         examples: &["xfade(s(\"bd*2\"), \"<0 .25 .5 .75 1>\", s(\"hh*8\"))"],
         tags: &["amplitude"],
         no_autocomplete: false,

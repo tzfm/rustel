@@ -153,6 +153,20 @@ fn documented_reading(name: &str, index: usize) -> Reading {
     }
 }
 
+/// How many arguments the library call `name` declares, without the pattern
+/// it acts on. Nothing when no entry names it.
+pub(super) fn declared_arguments(name: &str) -> Option<usize> {
+    if let Some(registration) = registry().get(name) {
+        return Some(registration.arity.saturating_sub(1));
+    }
+    let parameters = entry(name)?.params;
+    Some(if positional(parameters).any(repeats) {
+        usize::MAX
+    } else {
+        positional(parameters).count()
+    })
+}
+
 /// How many cycles of a pattern to search for its first event.
 const FIRST_CYCLES: u32 = 16;
 
