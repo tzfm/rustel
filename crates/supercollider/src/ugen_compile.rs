@@ -226,6 +226,14 @@ impl Signal {
     }
 }
 
+/// An input that is a number while the graph compiles, or the node that gives it
+/// while the synth plays.
+#[derive(Clone, Copy, Debug)]
+enum NumOrNode {
+    Num(f64),
+    Node(usize),
+}
+
 #[derive(Clone, Debug)]
 struct EnvVal {
     shape: Arc<EnvShape>,

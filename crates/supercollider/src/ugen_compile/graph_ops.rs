@@ -195,6 +195,37 @@ impl<'r> GraphBuilder<'r> {
             .unwrap_or(default)
     }
 
+    /// Reads an argument without a node for it when it is a number.
+    pub(super) fn num_or_node_arg(
+        &mut self,
+        args: &[Arg],
+        pos: usize,
+        name: &str,
+        default: f64,
+    ) -> Result<NumOrNode, Diagnostic> {
+        let Some(expr) = find_arg(args, pos, name) else {
+            return Ok(NumOrNode::Num(default));
+        };
+        if let Some(n) = eval_literal_num(expr) {
+            return Ok(NumOrNode::Num(n));
+        }
+        let val = self.eval_val(expr)?;
+        if let Some(n) = self.try_const_num_val(&val) {
+            return Ok(NumOrNode::Num(n));
+        }
+        Ok(match val.into_signal() {
+            Some(sig) => NumOrNode::Node(sig.first()),
+            None => NumOrNode::Num(default),
+        })
+    }
+
+    pub(super) fn num_node(&mut self, input: NumOrNode, span: Span) -> Result<usize, Diagnostic> {
+        match input {
+            NumOrNode::Num(n) => self.push_const(n, span),
+            NumOrNode::Node(id) => Ok(id),
+        }
+    }
+
     pub(super) fn apply_mul_add(
         &mut self,
         sig: Signal,

@@ -1351,3 +1351,45 @@ fn local_in_starts_each_channel_at_its_own_default() {
     );
     assert_eq!((l[0], r[0]), (0.5, 0.25));
 }
+
+#[test]
+fn splay_follows_spread_and_center_while_it_plays() {
+    let splay = |spread: &str, center: &str, synth: &str| {
+        render(
+            &format!(
+                "SynthDef(\\s, {{ |spread = 0, center = -1|
+                    Out.ar(0, Splay.ar([DC.ar(0.5), DC.ar(0.2)], {spread}, 1, {center}));
+                }}).add; {synth}"
+            ),
+            512,
+        )
+    };
+    let set = splay(
+        "spread",
+        "center",
+        "Synth(\\s, [\\spread, 0.8, \\center, 0.3]);",
+    );
+    let literal = splay("0.8", "0.3", "Synth(\\s);");
+    for (a, b) in [(&set.0, &literal.0), (&set.1, &literal.1)] {
+        assert!(
+            a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4),
+            "{} is not {}",
+            a[511],
+            b[511]
+        );
+    }
+
+    let (l, r) = splay("0", "Line.kr(-1, 1, 0.005)", "Synth(\\s);");
+    assert!(
+        l[0] > 0.4 && r[0].abs() < 0.01,
+        "starts left: {} {}",
+        l[0],
+        r[0]
+    );
+    assert!(
+        l[511].abs() < 0.01 && r[511] > 0.4,
+        "ends right: {} {}",
+        l[511],
+        r[511]
+    );
+}

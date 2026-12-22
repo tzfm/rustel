@@ -271,33 +271,20 @@ impl<'r> GraphBuilder<'r> {
                 let is_az = matches!(class, "SplayAz" | "SplayZ");
                 let off = usize::from(is_az);
                 let input = self.arg_or_const(args, off, "inArray", 0.0, span)?;
-                let spread = self
-                    .const_arg_num(args, off + 1, "spread", 1.0)
-                    .clamp(0.0, 1.0);
+                let spread = self.num_or_node_arg(args, off + 1, "spread", 1.0)?;
                 let level = self.arg_or_const(args, off + 2, "level", 1.0, span)?;
                 let center_idx = if is_az { off + 4 } else { off + 3 };
-                let center = self
-                    .const_arg_num(args, center_idx, "center", 0.0)
-                    .clamp(-1.0, 1.0);
+                let center = self.num_or_node_arg(args, center_idx, "center", 0.0)?;
                 let chs = input.channels();
                 if chs.is_empty() {
                     let z = self.push_const(0.0, span)?;
                     return Ok(Signal::Multi(vec![z, z]));
                 }
                 let lvl = level.first();
-                let norm = 1.0 / (chs.len() as f64).sqrt();
+                let gains = self.splay_gains(chs.len(), spread, center, span)?;
                 let mut left_acc: Option<usize> = None;
                 let mut right_acc: Option<usize> = None;
-                for (idx, &ch) in chs.iter().enumerate() {
-                    let pos = if chs.len() == 1 {
-                        center
-                    } else {
-                        let frac = (idx as f64 / (chs.len() - 1) as f64) * 2.0 - 1.0;
-                        (center + frac * spread).clamp(-1.0, 1.0)
-                    };
-                    let angle = (pos + 1.0) * std::f64::consts::FRAC_PI_4;
-                    let gl = self.push_const(angle.cos() * norm, span)?;
-                    let gr = self.push_const(angle.sin() * norm, span)?;
+                for (&ch, (gl, gr)) in chs.iter().zip(gains) {
                     let l_ch = self.push(rate, UgenOp::Mul(ch, gl), span)?;
                     let r_ch = self.push(rate, UgenOp::Mul(ch, gr), span)?;
                     left_acc = Some(match left_acc {
@@ -1127,5 +1114,56 @@ impl<'r> GraphBuilder<'r> {
             }
             _ => self.eval_ugen_ctor_mid(class, rate, args, span),
         }
+    }
+
+    /// Equal-power gains, left and right, of `count` channels that `Splay` puts at equal
+    /// distances around `center`. The rate of `spread` and `center` is the rate of the gains.
+    fn splay_gains(
+        &mut self,
+        count: usize,
+        spread: NumOrNode,
+        center: NumOrNode,
+        span: Span,
+    ) -> Result<Vec<(usize, usize)>, Diagnostic> {
+        use std::f64::consts::FRAC_PI_4;
+        let norm = 1.0 / (count as f64).sqrt();
+        let places = (0..count).map(move |idx| {
+            if count == 1 {
+                0.0
+            } else {
+                (idx as f64 / (count - 1) as f64) * 2.0 - 1.0
+            }
+        });
+        let mut gains = Vec::with_capacity(count.min(crate::ugen::MAX_GRAPH_NODES));
+        if let (NumOrNode::Num(spread), NumOrNode::Num(center)) = (spread, center) {
+            for place in places {
+                let angle = ((center + place * spread).clamp(-1.0, 1.0) + 1.0) * FRAC_PI_4;
+                let left = self.push_const(angle.cos() * norm, span)?;
+                let right = self.push_const(angle.sin() * norm, span)?;
+                gains.push((left, right));
+            }
+            return Ok(gains);
+        }
+        let spread = self.num_node(spread, span)?;
+        let center = self.num_node(center, span)?;
+        let one = self.push_const(1.0, span)?;
+        let neg_one = self.push_const(-1.0, span)?;
+        let quarter_pi = self.push_const(FRAC_PI_4, span)?;
+        let norm = self.push_const(norm, span)?;
+        for place in places {
+            let place = self.push_const(place, span)?;
+            let offset = self.push_inferred(UgenOp::Mul(place, spread), span)?;
+            let pos = self.push_inferred(UgenOp::Add(center, offset), span)?;
+            let pos = self.push_inferred(UgenOp::Max(pos, neg_one), span)?;
+            let pos = self.push_inferred(UgenOp::Min(pos, one), span)?;
+            let shifted = self.push_inferred(UgenOp::Add(pos, one), span)?;
+            let angle = self.push_inferred(UgenOp::Mul(shifted, quarter_pi), span)?;
+            let left = self.push_inferred(UgenOp::Cos(angle), span)?;
+            let left = self.push_inferred(UgenOp::Mul(left, norm), span)?;
+            let right = self.push_inferred(UgenOp::Sin(angle), span)?;
+            let right = self.push_inferred(UgenOp::Mul(right, norm), span)?;
+            gains.push((left, right));
+        }
+        Ok(gains)
     }
 }
