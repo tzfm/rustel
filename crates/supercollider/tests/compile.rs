@@ -986,30 +986,38 @@ fn sclang_stdlib_methods_slicing_case_for_and_closure_value_work() {
 
 #[test]
 fn scale_tuning_and_microtonal_pbind_preserve_exact_pitches() {
-    let src = r#"
-        SynthDef(\ping, { |out=0, freq=220, amp=0.2|
-            Out.ar(out, SinOsc.ar(freq) * Env.perc(0.002, 0.05).ar(2) * amp ! 2);
-        }).add;
-        ~sc = Scale.bhairav.tuning_(Tuning.just);
-        Pbind(\instrument, \ping, \scale, ~sc, \octave, 4, \degree, Pseq([0, 2, 4], 1), \dur, 0.25).play;
-    "#;
-    let compiled = compile(src).expect("compile just-tuned Scale in Pbind");
-    let events = compiled.pattern.query_arc(
-        rustel_fraction::Fraction::new(0, 1),
-        rustel_fraction::Fraction::new(1, 1),
-    );
-    let freqs: Vec<f64> = events
-        .iter()
-        .filter_map(|h| h.value.get("freq").and_then(rustel_core::Value::as_f64))
-        .collect();
-    assert_eq!(
-        freqs.len(),
-        3,
-        "expected 3 just-intonation notes, got {freqs:?}"
-    );
-    assert!((freqs[0] - 130.8128).abs() < 0.05, "C3 freq={}", freqs[0]);
-    assert!((freqs[1] - 163.516).abs() < 0.05, "JI E3 freq={}", freqs[1]);
-    assert!((freqs[2] - 196.219).abs() < 0.05, "JI G3 freq={}", freqs[2]);
+    for scale in [
+        r"Scale.bhairav.tuning_(Tuning.just)",
+        r"Scale.bhairav(Tuning.just)",
+        r"Scale.bhairav(\just)",
+    ] {
+        let src = format!(
+            r#"
+            SynthDef(\ping, {{ |out=0, freq=220, amp=0.2|
+                Out.ar(out, SinOsc.ar(freq) * Env.perc(0.002, 0.05).ar(2) * amp ! 2);
+            }}).add;
+            ~sc = {scale};
+            Pbind(\instrument, \ping, \scale, ~sc, \octave, 4, \degree, Pseq([0, 2, 4], 1), \dur, 0.25).play;
+            "#
+        );
+        let compiled = compile(&src).expect("compile just-tuned Scale in Pbind");
+        let events = compiled.pattern.query_arc(
+            rustel_fraction::Fraction::new(0, 1),
+            rustel_fraction::Fraction::new(1, 1),
+        );
+        let freqs: Vec<f64> = events
+            .iter()
+            .filter_map(|h| h.value.get("freq").and_then(rustel_core::Value::as_f64))
+            .collect();
+        assert_eq!(
+            freqs.len(),
+            3,
+            "expected 3 just-intonation notes from {scale}, got {freqs:?}"
+        );
+        for (freq, want) in freqs.iter().zip([130.8128, 163.516, 196.219]) {
+            assert!((freq - want).abs() < 0.05, "{scale}: {freq}, want {want}");
+        }
+    }
 
     let src_19 = r#"
         SynthDef(\ping, { |out=0, freq=220, amp=0.2|

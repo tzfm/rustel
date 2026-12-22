@@ -58,6 +58,15 @@ impl TopVal {
         }
     }
 
+    /// The tuning that an argument gives as a `Tuning` or by its name.
+    pub(super) fn into_tuning(self) -> Option<ScTuning> {
+        match self {
+            Self::Tuning(t) => Some(t),
+            Self::Sym(name) | Self::Str(name) => Some(ScTuning::from_name(&name)),
+            _ => None,
+        }
+    }
+
     pub(super) fn format_post(&self) -> String {
         let mut out = String::new();
         self.write_post_bounded(&mut out, MAX_STRING_BYTES, 0);

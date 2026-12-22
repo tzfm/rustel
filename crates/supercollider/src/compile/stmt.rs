@@ -349,11 +349,7 @@ impl ProgramCompiler {
         let tuning = args
             .get(2)
             .and_then(|a| self.eval_top_value(&a.value).ok())
-            .and_then(|v| match v {
-                TopVal::Tuning(t) => Some(t),
-                TopVal::Sym(name) | TopVal::Str(name) => Some(ScTuning::from_name(&name)),
-                _ => None,
-            });
+            .and_then(TopVal::into_tuning);
         Ok(TopVal::Scale(ScScale::new(degrees, ppo, tuning)))
     }
 

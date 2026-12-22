@@ -309,7 +309,7 @@ impl ProgramCompiler {
                 Ok(TopVal::Array(bufs))
             }
             ("Scale", "new") => self.eval_scale_new(args),
-            ("Scale", scale_name) => Ok(TopVal::Scale(ScScale::from_name(scale_name))),
+            ("Scale", scale_name) => self.eval_scale_tuning(ScScale::from_name(scale_name), args),
             ("Tuning", "new") => self.eval_tuning_new(args),
             ("Tuning", "et") => {
                 let n = self
@@ -417,6 +417,20 @@ impl ProgramCompiler {
             }
             _ => Ok(TopVal::Expr(orig.clone())),
         }
+    }
+
+    /// Apply the tuning in the first argument, if there is one, to `scale`.
+    fn eval_scale_tuning(
+        &mut self,
+        mut scale: ScScale,
+        args: &[Arg],
+    ) -> Result<TopVal, Diagnostic> {
+        if let Some(arg) = args.first()
+            && let Some(tuning) = self.eval_top_value(&arg.value)?.into_tuning()
+        {
+            scale.tuning = tuning;
+        }
+        Ok(TopVal::Scale(scale))
     }
 
     fn eval_instance_method(
@@ -906,18 +920,7 @@ impl ProgramCompiler {
                 }
                 Ok(TopVal::Buffer(id))
             }
-            (TopVal::Scale(mut sc), "tuning_") => {
-                if let Some(arg) = args.first() {
-                    match self.eval_top_value(&arg.value)? {
-                        TopVal::Tuning(t) => sc.tuning = t,
-                        TopVal::Sym(name) | TopVal::Str(name) => {
-                            sc.tuning = ScTuning::from_name(&name);
-                        }
-                        _ => {}
-                    }
-                }
-                Ok(TopVal::Scale(sc))
-            }
+            (TopVal::Scale(sc), "tuning_") => self.eval_scale_tuning(sc, args),
             (TopVal::Scale(sc), "tuning") => Ok(TopVal::Tuning(sc.tuning)),
             (TopVal::Scale(sc), "pitchesPerOctave") => Ok(TopVal::Num(sc.pitches_per_octave)),
             (TopVal::Scale(sc), "semitones") => Ok(TopVal::Array(
