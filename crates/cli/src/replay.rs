@@ -94,7 +94,7 @@ pub(super) fn run_replay(
             }
         };
     }
-    let script = SessionScript::load(session_path).map_err(RuntimeError::Message)?;
+    let script = SessionScript::load(session_path)?;
     let plan = ReplayPlan::new(&script, from);
     // An export needs something that installed. Live replay still plays a
     // tape of rejected saves.
@@ -136,18 +136,16 @@ pub(super) fn run_replay(
             (None, path.clone())
         }
         None => {
-            let scratch = private_scratch_dir().map_err(|error| {
-                RuntimeError::Message(format!("cannot create a replay folder: {error}"))
-            })?;
+            let scratch = private_scratch_dir()
+                .map_err(|error| io_failure("cannot create a replay folder", error))?;
             let target = scratch.join(format!("replay.{}", language.extension()));
             (Some(scratch), target)
         }
     };
 
     if export.is_none() {
-        std::fs::write(&target, plan.watched_opening()).map_err(|error| {
-            RuntimeError::Message(format!("cannot write {}: {error}", target.display()))
-        })?;
+        std::fs::write(&target, plan.watched_opening())
+            .map_err(|error| io_failure(format!("cannot write {}", target.display()), error))?;
     }
     let total_saves = script.saves.len();
     // Only a sounding opening is announced.

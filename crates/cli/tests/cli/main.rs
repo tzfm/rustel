@@ -4011,6 +4011,13 @@ fn every_command_reports_failures_in_the_same_structured_shape() {
     // only the command's own JSON, so each stream parses independently.
     let render_output = scratch("structured-error.json");
     let render_output = render_output.to_str().expect("UTF-8 output");
+    let tape = installed_tape("structured-error.rustel-session", &[(0.0, "silence")]);
+    let tape = tape.to_str().expect("UTF-8 tape");
+    let no_folder = scratch("missing-parent").join("replay.strudel");
+    let no_folder = no_folder.to_str().expect("UTF-8 output");
+    let no_tape = scratch("structured-error.txt");
+    std::fs::write(&no_tape, "{}\n").expect("write a file that is no tape");
+    let no_tape = no_tape.to_str().expect("UTF-8 file");
     for (args, kind, code) in [
         (vec!["query", "--json", "-e", "s(\"bd\""], "evaluation", 1),
         (
@@ -4045,6 +4052,15 @@ fn every_command_reports_failures_in_the_same_structured_shape() {
             3,
         ),
         (vec!["query", "--json", "/nonexistent-source.js"], "io", 4),
+        (vec!["replay", "--json", "/nonexistent.session"], "io", 4),
+        (
+            vec![
+                "replay", "--json", tape, "--output", "silent", "--out", no_folder,
+            ],
+            "io",
+            4,
+        ),
+        (vec!["replay", "--json", no_tape], "invalid-argument", 1),
     ] {
         let (json, actual) = error_envelope(&args);
         assert_eq!(
@@ -4063,7 +4079,9 @@ fn every_command_reports_failures_in_the_same_structured_shape() {
             "{args:?} exited {actual:?}, not the {code} its kind maps to"
         );
     }
-    let _ = std::fs::remove_file(render_output);
+    for path in [render_output, tape, no_tape] {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 // -- signalled cancellation -------------------------------------------------

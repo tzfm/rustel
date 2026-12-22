@@ -710,7 +710,7 @@ pub(super) fn run_samples_clear(json: bool, options: &ClearOptions) -> Result<()
     // writes the score namespace's no-legacy marker, and it keeps files that
     // are not cache entries.
     let before = directory_sizes(&dir);
-    rustel_runtime::samples::clear_sample_cache().map_err(RuntimeError::Message)?;
+    rustel_runtime::samples::clear_sample_cache().map_err(std::io::Error::other)?;
     let after = directory_sizes(&dir);
     let removed = before
         .iter()

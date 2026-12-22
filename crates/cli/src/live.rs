@@ -225,12 +225,11 @@ pub(super) fn watch_file(
             .filter(|parent| !parent.as_os_str().is_empty())
         {
             std::fs::create_dir_all(parent).map_err(|error| {
-                RuntimeError::Message(format!("cannot create {}: {error}", parent.display()))
+                io_failure(format!("cannot create {}", parent.display()), error)
             })?;
         }
-        std::fs::write(path, "").map_err(|error| {
-            RuntimeError::Message(format!("cannot create {}: {error}", path.display()))
-        })?;
+        std::fs::write(path, "")
+            .map_err(|error| io_failure(format!("cannot create {}", path.display()), error))?;
     }
     // Every save is read in the language of the file's extension, as the
     // first load was.
@@ -262,6 +261,22 @@ mod watch_file_tests {
             assert!(path.is_file(), "{name} is created to be watched");
             assert_eq!(watched, language, "{name}");
         }
+    }
+
+    /// A file that cannot be made to watch is an I/O failure, as one that
+    /// cannot be read is.
+    #[test]
+    fn a_watched_file_that_cannot_be_made_is_an_io_failure() {
+        let home = tempfile::tempdir().expect("temporary set");
+        let file = home.path().join("song.strudel");
+        std::fs::write(&file, "").expect("write a file");
+        let input = SourceInput {
+            file: Some(file.join("set").join("song.strudel")),
+            eval: None,
+            sample_access: SampleAccessArgs::default(),
+        };
+        let error = watch_file(&input).expect_err("a file holds no folder");
+        assert_eq!(error.kind(), "io", "{error}");
     }
 }
 

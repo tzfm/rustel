@@ -125,6 +125,14 @@ pub(crate) fn load_source(
     Ok(source)
 }
 
+/// The I/O failure `error`, with the work it ended in front of its words.
+pub(crate) fn io_failure(work: impl std::fmt::Display, error: std::io::Error) -> RuntimeError {
+    RuntimeError::Io(std::io::Error::new(
+        error.kind(),
+        format!("{work}: {error}"),
+    ))
+}
+
 /// Setup and score files are untrusted allocation inputs. The live watcher
 /// already enforces the same four-MiB ceiling; initial loading must not leave a
 /// larger hole merely because it happens before the watcher starts.
@@ -136,12 +144,8 @@ pub(crate) fn read_bounded_file(
 ) -> Result<String, RuntimeError> {
     // The error names the file: "No such file or directory" alone sends a
     // person hunting for which of the arguments was the path.
-    let file = std::fs::File::open(path).map_err(|error| {
-        RuntimeError::Io(std::io::Error::new(
-            error.kind(),
-            format!("cannot open the {what} {}: {error}", path.display()),
-        ))
-    })?;
+    let file = std::fs::File::open(path)
+        .map_err(|error| io_failure(format!("cannot open the {what} {}", path.display()), error))?;
     if file.metadata()?.len() > MAX_SOURCE_BYTES {
         return Err(RuntimeError::ResourceLimit(format!(
             "{what} {} exceeds the {MAX_SOURCE_BYTES} byte limit",
