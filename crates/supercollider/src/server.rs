@@ -502,16 +502,13 @@ impl ServerState {
     }
 
     pub fn create_group(&mut self, target_id: Option<usize>, action: AddAction) -> GroupHandle {
-        if self.groups.len() >= MAX_GROUPS {
-            return self
-                .groups
-                .get(&1)
-                .cloned()
-                .unwrap_or(GroupHandle { id: 1, order: 0 });
-        }
         let id = self.next_node_id;
         self.next_node_id += 1;
         let handle = GroupHandle { id, order: 0 };
+        // Over the limit the group stays out of the tree, so its synths go to the root group.
+        if self.groups.len() >= MAX_GROUPS {
+            return handle;
+        }
         self.groups.insert(id, handle);
         self.group_children.insert(
             id,
@@ -568,8 +565,16 @@ impl ServerState {
         id
     }
 
+    /// The synth `id`, or every synth below the group `id`.
+    fn synths_at(&mut self, id: usize) -> impl Iterator<Item = &mut SynthNodeHandle> {
+        let parent_of = &self.parent_of;
+        self.synths.values_mut().filter(move |node| {
+            std::iter::successors(Some(node.id), |id| parent_of.get(id).copied()).any(|n| n == id)
+        })
+    }
+
     pub fn set_synth_params(&mut self, id: usize, updates: &[(String, f64)]) {
-        if let Some(node) = self.synths.get_mut(&id) {
+        for node in self.synths_at(id) {
             for (k, v) in updates {
                 if let Some(existing) = node.params.iter_mut().find(|(name, _)| name == k) {
                     existing.1 = *v;
@@ -581,7 +586,7 @@ impl ServerState {
     }
 
     pub fn release_synth(&mut self, id: usize) {
-        if let Some(node) = self.synths.get_mut(&id) {
+        for node in self.synths_at(id) {
             if node.state == NodeState::Running {
                 node.state = NodeState::Released;
             }
@@ -594,7 +599,7 @@ impl ServerState {
     }
 
     pub fn free_synth(&mut self, id: usize) {
-        if let Some(node) = self.synths.get_mut(&id) {
+        for node in self.synths_at(id) {
             node.state = NodeState::Freed;
         }
     }

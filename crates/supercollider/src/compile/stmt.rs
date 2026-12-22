@@ -713,7 +713,7 @@ impl ProgramCompiler {
                 }
                 Ok(())
             }
-            "free" => {
+            "free" | "freeAll" | "deepFree" => {
                 if let Some(id) = self.extract_node_id(receiver) {
                     self.server.free_synth(id);
                 }

@@ -1435,3 +1435,38 @@ fn sine_tables_use_their_frequencies_amplitudes_and_phases() {
         &table("Buffer.sine1(s, [1, 0, 1])"),
     ));
 }
+
+#[test]
+fn a_group_passes_set_free_and_release_to_every_synth_below_it() {
+    let play = |calls: &str| {
+        render(
+            &format!(
+                "SynthDef(\\t, {{ |freq = 220, gate = 1|
+                    Out.ar(0, SinOsc.ar(freq) * EnvGen.kr(Env.asr(0, 1, 0.001), gate) * 0.25);
+                }}).add;
+                SynthDef(\\other, {{ Out.ar(0, DC.ar(0.01)) }}).add;
+                g = Group.new; h = Group.tail(g); Synth(\\other);
+                x = Synth.head(g, \\t); y = Synth.head(h, \\t, [\\freq, 330]);
+                {calls}"
+            ),
+            1024,
+        )
+        .0
+    };
+    let running = play("");
+    for (group, synths) in [
+        (
+            "g.set(\\freq, 880);",
+            "x.set(\\freq, 880); y.set(\\freq, 880);",
+        ),
+        ("g.free;", "x.free; y.free;"),
+        ("g.stop;", "x.free; y.free;"),
+        ("g.freeAll;", "x.free; y.free;"),
+        ("g.release;", "x.release; y.release;"),
+        ("h.free;", "y.free;"),
+    ] {
+        let audio = play(group);
+        assert!(audio != running, "{group} changes nothing");
+        assert!(audio == play(synths), "{group} is not {synths}");
+    }
+}
