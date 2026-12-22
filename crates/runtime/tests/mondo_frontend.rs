@@ -231,6 +231,8 @@ fn a_call_reads_its_arguments_as_its_method_does() {
         ),
         (r#"note("c4").osc()"#, "note c4 # osc"),
         (r#"note("c4").csound()"#, "note c4 # csound"),
+        (r#"s("hola").speak("es")"#, "s hola # speak es"),
+        (r#"s("hola").speak("es", 1)"#, "s hola # speak es 1"),
         (r#"note("c4").scsynth()"#, "note c4 # scsynth"),
         (r#"note("c4").superdirt()"#, "note c4 # superdirt"),
         (
