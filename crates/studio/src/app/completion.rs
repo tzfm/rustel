@@ -29,9 +29,12 @@ pub(super) struct ReferenceAnchor {
 /// How a name chosen in the reference column is written into the score.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Landing {
-    /// The name itself: a sound inside a string, a misspelt function put
-    /// right.
+    /// The name itself: a misspelt function put right.
     Bare,
+    /// A sound, a scale or another name of a list, over a word of a string
+    /// or of a Mondo argument: the name itself where that place can hold
+    /// it, else a string.
+    Value,
     /// A node property, without call brackets but joined into its chain.
     Member,
     /// In quotes: the caret was in a call that takes a string but no
@@ -186,8 +189,25 @@ impl App {
         let caret = editor.primary_selection().head;
         let source = editor.source();
         let (name, argument) = enclosing_call_argument(&source, caret.0)?;
+        let name = self
+            .supercollider_class_at(&source, name.clone())
+            .unwrap_or(name);
         let range = ByteOffset(name.start)..ByteOffset(name.end);
         Some((source[name].to_owned(), range, argument))
+    }
+
+    /// The class that a name of a SuperCollider scene calls: see
+    /// [`supercollider_class`].
+    pub(super) fn supercollider_class_at(
+        &self,
+        source: &str,
+        name: Range<usize>,
+    ) -> Option<Range<usize>> {
+        #[cfg(feature = "supercollider")]
+        if self.scenes.current().language() == Language::SuperCollider {
+            return supercollider_class(source, name);
+        }
+        None
     }
 
     /// The object key whose value is the string under the caret. This keeps
@@ -253,8 +273,12 @@ impl App {
         let (inside, quote, callee) = match language {
             Language::Mini => return None,
             Language::Mondo => {
-                let (callee, inside) = mondo_argument(&source, caret.0)?;
-                (inside, b'"', callee)
+                let line = source[..caret.0].rfind('\n').map_or(0, |at| at + 1);
+                let open = open_quote(&source.as_bytes()[line..caret.0]);
+                let (callee, inside) =
+                    mondo_argument(&source, open.map_or(caret.0, |(at, _)| line + at))?;
+                // A bare word ends at a quote, as it holds no apostrophe.
+                (inside, open.map_or(b'\'', |(_, quote)| quote), callee)
             }
             Language::Tidal => {
                 let line = source[..caret.0].rfind('\n').map_or(0, |at| at + 1);
@@ -294,7 +318,7 @@ impl App {
         // leave `bd:1 piano:1 hh:4`. So a colon between two word
         // characters belongs to the token, in both directions; a colon at
         // either end does not.
-        let content = &source.as_bytes()[inside..caret.0];
+        let bytes = source.as_bytes();
         // A chord writes its quality in marks no other name uses: `G^9`,
         // `A-7`, `C+`, `F#7b9`. They are part of the chord, so the token
         // has to hold them - or the chosen chord lands inside the old one
@@ -307,12 +331,19 @@ impl App {
         let hyphenated = self
             .string_choice_set(&callee)
             .is_some_and(|set| set.choices.iter().any(|choice| choice.value.contains('-')));
-        let word_byte = move |byte: u8| {
+        let word_at = |at: usize| {
+            let Some(&byte) = bytes.get(at) else {
+                return false;
+            };
             // An apostrophe belongs to a name - `s("bell'")` - but never
             // when it is the string's own delimiter, or the scan walks
             // straight through the closing quote and the replacement eats
             // it. `midin`/`midikeys` need single quotes, so this is every
-            // completion they offer.
+            // completion they offer. Single quotes hold one as `\'`.
+            if quote == b'\'' && (bytes[at..].starts_with(b"\\'") || bytes[..=at].ends_with(b"\\'"))
+            {
+                return true;
+            }
             byte != quote
                 && (byte.is_ascii_alphanumeric()
                     || matches!(byte, b'_' | b'#' | b'\'')
@@ -324,31 +355,23 @@ impl App {
         // chord's colon is not its own (`G:7b9` voices nothing), so that
         // token stops where the word does.
         let sound = matches!(role, Some(StringRole::Sound | StringRole::Scale));
-        let joined = |left: Option<u8>, right: Option<u8>| {
-            sound && left.is_some_and(word_byte) && right.is_some_and(word_byte)
+        // A colon with a word on both sides. The caret after a colon stands
+        // where the word is typed.
+        let joins = |at: usize| {
+            sound
+                && bytes.get(at) == Some(&b':')
+                && at > inside
+                && word_at(at - 1)
+                && (at + 1 == caret.0 || word_at(at + 1))
         };
-        let mut from = content.len();
-        loop {
-            while from > 0 && word_byte(content[from - 1]) {
-                from -= 1;
-            }
-            // Step over a colon that has a word on both sides.
-            if from > 1
-                && content[from - 1] == b':'
-                && joined(
-                    content.get(from - 2).copied(),
-                    content.get(from).copied().or(Some(b'x')),
-                )
-            {
-                from -= 1;
-                continue;
-            }
-            break;
+        let mut from = caret.0;
+        while from > inside && (word_at(from - 1) || joins(from - 1)) {
+            from -= 1;
         }
         // What is typed so far, for the search box. A sound searches by
         // its bank, so the `:3` half of the token is not part of the
         // question.
-        let typed = String::from_utf8_lossy(&content[from..]).into_owned();
+        let typed = source[from..caret.0].replace("\\'", "'");
         let prefix = match role {
             // A sound searches by its bank: the `:3` is not the question.
             Some(StringRole::Sound) => typed
@@ -360,22 +383,9 @@ impl App {
         // The token continues past the caret: what is chosen replaces the
         // WHOLE of it, so `c:mi|nor` becomes `c:major`, not `c:majornor`,
         // and `spa|ce:11` becomes `piano`, not `piano:11`.
-        let rest = source.as_bytes();
         let mut to = caret.0;
-        loop {
-            while to < rest.len() && word_byte(rest[to]) {
-                to += 1;
-            }
-            if rest.get(to) == Some(&b':')
-                && joined(
-                    to.checked_sub(1).and_then(|at| rest.get(at)).copied(),
-                    rest.get(to + 1).copied(),
-                )
-            {
-                to += 1;
-                continue;
-            }
-            break;
+        while word_at(to) || joins(to) {
+            to += 1;
         }
         // A MIDI port is one name, and real ones have spaces in them -
         // "IAC Driver Bus 1", "Bass Station II". The token scan stops at
@@ -388,7 +398,6 @@ impl App {
         // string holds several names and only the one under the caret is
         // the question.
         if role.is_some_and(StringRole::whole_string) {
-            let bytes = source.as_bytes();
             let (start, close, typed) = if language == Language::Mondo {
                 let mut start = inside;
                 while start < bytes.len() && matches!(bytes[start], b' ' | b'\t') {
@@ -446,8 +455,7 @@ impl App {
             // anyone was asking.
             return Some((callee, typed, ByteOffset(start)..ByteOffset(close)));
         }
-        let range = ByteOffset(inside + from)..ByteOffset(to);
-        Some((callee, prefix, range))
+        Some((callee, prefix, ByteOffset(from)..ByteOffset(to)))
     }
 
     /// The list a call's argument is drawn from, when the caret is inside
@@ -602,7 +610,8 @@ impl App {
     /// remain visible; a word that is not a whole scale - `Gb1:min` -
     /// keeps the plain filter on the whole word.
     fn open_scale_in(&self, mut panel: ReferencePanel, prefix: &str) -> ReferencePanel {
-        let Some((tonic, mode)) = prefix.rsplit_once(':') else {
+        // The first colon ends the tonic. The name of a scale has its own.
+        let Some((tonic, mode)) = prefix.split_once(':') else {
             panel.scale_query = prefix.to_owned();
             return panel;
         };
@@ -654,11 +663,11 @@ impl App {
             // A caret at the first character has no left prefix to search.
             // The token already in the score is still the question: using
             // it avoids opening a grouped sound catalogue on a heading.
-            &word
+            word.replace("\\'", "'")
         } else {
-            &prefix
+            prefix
         };
-        let panel = self.list_panel_for(&callee, query)?;
+        let panel = self.list_panel_for(&callee, &query)?;
         self.reference_anchor = None;
         let quote_mondo = self.scenes.current().language() == Language::Mondo
             && self
@@ -670,10 +679,12 @@ impl App {
                     Some(b'"' | b'\'')
                 )
             });
-        self.anchor_reference(&word, range);
-        if quote_mondo && let Some(anchor) = self.reference_anchor.as_mut() {
-            anchor.landing = Landing::Quoted;
-        }
+        let landing = if quote_mondo {
+            Landing::Quoted
+        } else {
+            Landing::Value
+        };
+        self.anchor_reference_as(&word, range, landing);
         // A plugin name or preset written as a bare word takes its quotes
         // with the pick: a name may have a space, and Tidal reads a bare
         // word as a variable.
@@ -1175,16 +1186,25 @@ impl App {
     }
 }
 
-/// The function a Mondo argument at `caret` belongs to, and where the
-/// argument's text starts: the first word of the application the caret
-/// stands in, which begins after a `#`, a `$`, an unclosed `(` or a new line
-/// outside brackets. `None` when the caret is on that first word.
+/// The function a Mondo argument at `caret`, a place outside a string,
+/// belongs to, and where the argument's text starts: the first word of the
+/// application the caret stands in, which begins after a `#`, a `$`, an
+/// unclosed `(` or a new line outside brackets. `None` when the caret is on
+/// that first word.
 fn mondo_argument(source: &str, caret: usize) -> Option<(String, usize)> {
     let bytes = source.as_bytes();
     let mut depth = 0usize;
     let mut from = caret;
     while from > 0 {
         match bytes[from - 1] {
+            // The marks inside a string, which ends on its line, are text.
+            quote @ (b'"' | b'\'') => {
+                let line = source[..from - 1].rfind('\n').map_or(0, |at| at + 1);
+                if let Some(open) = source[line..from - 1].rfind(char::from(quote)) {
+                    from = line + open;
+                    continue;
+                }
+            }
             b']' | b'>' | b'}' | b')' => depth += 1,
             b'[' | b'<' | b'{' | b'(' if depth > 0 => depth -= 1,
             b'(' | b'#' | b'$' | b'\n' if depth == 0 => break,
@@ -1293,6 +1313,79 @@ fn call_argument_index(code: &str, open: usize) -> usize {
         }
     }
     argument
+}
+
+/// `name` as a string. Strudel reads double quotes as mini-notation, which
+/// has no apostrophe. Mondo has no escape.
+pub(super) fn string_literal(name: &str, language: Language) -> String {
+    if language == Language::Strudel && name.contains('\'') {
+        format!("'{}'", name.replace('\'', "\\'"))
+    } else {
+        format!("\"{name}\"")
+    }
+}
+
+/// Whether Mondo reads the bare word `name` as this name. It splits a word at
+/// an operator, a pipe and the end of a number, and a word that names
+/// something in the score's scope, as `sine`, is that value.
+fn mondo_holds_bare(name: &str) -> bool {
+    name.split(':').all(|part| {
+        let word = part.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-~_^#".contains(&byte))
+            && !rustel_runtime::lint::known_names().contains(part);
+        word || (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// How the list name `name` takes the place of the word `at`: the text that
+/// goes and the text that comes. Where that place cannot hold the name, the
+/// name brings its own quotes. `None` when the string around the word cannot
+/// hold the name and has more than the word.
+pub(super) fn name_over_word(
+    source: &str,
+    at: Range<usize>,
+    name: &str,
+    language: Language,
+) -> Option<(Range<usize>, String)> {
+    let line = source[..at.start].rfind('\n').map_or(0, |end| end + 1);
+    let around = open_quote(&source.as_bytes()[line..at.start]);
+    let held = match (language, around) {
+        (Language::Strudel, Some((_, b'\''))) => return Some((at, name.replace('\'', "\\'"))),
+        (Language::Strudel, Some(_)) | (Language::Mondo, Some((_, b'\''))) => !name.contains('\''),
+        (Language::Mondo, None) => mondo_holds_bare(name),
+        _ => true,
+    };
+    if held {
+        return Some((at, name.to_owned()));
+    }
+    let whole = match around {
+        None => at,
+        Some((open, quote)) if line + open + 1 == at.start => {
+            let rest = source[at.end..].lines().next().unwrap_or_default();
+            match rest.find(char::from(quote)) {
+                Some(0) => line + open..at.end + 1,
+                None => line + open..at.end,
+                Some(_) => return None,
+            }
+        }
+        Some(_) => return None,
+    };
+    Some((whole, string_literal(name, language)))
+}
+
+/// The SuperCollider class that the name at `name` calls: the name itself, or
+/// the receiver of a method, as `Dust` for the `ar` of `Dust.ar(10)`. The
+/// reference has entries for classes, and none for their methods.
+pub(super) fn supercollider_class(source: &str, name: Range<usize>) -> Option<Range<usize>> {
+    let receiver = source[..name.start]
+        .strip_suffix('.')
+        .map(|before| scan::name_ending_at(source, before.len()));
+    [Some(name), receiver]
+        .into_iter()
+        .flatten()
+        .find(|name| source[name.clone()].starts_with(|first: char| first.is_ascii_uppercase()))
 }
 
 /// The offset and byte of the `"` or `'` that `before_caret` leaves open.
@@ -1472,7 +1565,7 @@ mod scoped_completion_tests {
     use super::*;
     use crate::editor::{Editor, Selection};
 
-    fn seed(app: &mut App, marked: &str) {
+    pub(super) fn seed(app: &mut App, marked: &str) {
         let caret = marked.find('|').expect("caret marker");
         app.scenes.current_mut().editor = Editor::new(&marked.replace('|', "")).expect("editor");
         app.editor_mut()
@@ -1677,6 +1770,7 @@ mod tests {
     mod completion {
         //! Tests for `app/completion.rs`.
 
+        use super::super::scoped_completion_tests::seed;
         use crate::app::string_roles::StringRole;
         use crate::app::tests::support::*;
         use crate::app::*;
@@ -1983,6 +2077,16 @@ mod tests {
                 "Enter replaced the old scale: {}",
                 app.editor().source()
             );
+
+            // The name of a scale can have colons of its own.
+            seed(&mut app, "$: n(0).scale(\"C4:minor:pent|atonic\")");
+            press(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
+            let panel = app.reference_panel.as_ref().expect("Ctrl+D answered");
+            assert_eq!(panel.scale_query, "");
+            assert_eq!(
+                panel.selected_scale().as_deref(),
+                Some("C:minor:pentatonic")
+            );
         }
 
         /// Ctrl+D asks about the call the caret is in, and no other.
@@ -2288,6 +2392,18 @@ mod tests {
             );
             assert_eq!(at(&mut app, Language::Mondo, "s bd # fa|"), None);
             assert_eq!(
+                at(&mut app, Language::Mondo, "n 0 # s 's|ine' # gain 1"),
+                found("s", "s", "sine")
+            );
+            assert_eq!(
+                at(
+                    &mut app,
+                    Language::Mondo,
+                    "n 0 # scale 'C4:mi|nor:pentatonic'"
+                ),
+                found("scale", "C4:mi", "C4:minor:pentatonic")
+            );
+            assert_eq!(
                 at(&mut app, Language::Tidal, "d1 $ s \"bd\" # n \"0 1|\""),
                 found("n", "1", "1")
             );
@@ -2297,6 +2413,63 @@ mod tests {
             app.insert_reference_name("fast".into())
                 .expect("the name lands");
             assert_eq!(app.editor().source(), "d1 $ s \"bd\" # fast");
+        }
+
+        /// A chosen name lands in quotes that can hold it. Strudel's double
+        /// quotes hold no apostrophe, and a bare word of Mondo holds no
+        /// `:#` and no name of a signal.
+        #[test]
+        fn a_chosen_name_lands_as_a_string_that_reads_it() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            let messiaen = "C:messiaen's:mode:#5";
+            for (language, marked, name, expected) in [
+                (
+                    Language::Strudel,
+                    "$: n(0).scale(|)",
+                    messiaen,
+                    "$: n(0).scale('C:messiaen\\'s:mode:#5')",
+                ),
+                (
+                    Language::Strudel,
+                    "$: n(0).scale(\"C:mi|nor\")",
+                    messiaen,
+                    "$: n(0).scale('C:messiaen\\'s:mode:#5')",
+                ),
+                (
+                    Language::Strudel,
+                    "$: n(0).scale('C:messiaen\\'s:mo|de:#4')",
+                    messiaen,
+                    "$: n(0).scale('C:messiaen\\'s:mode:#5')",
+                ),
+                (
+                    Language::Strudel,
+                    "$: n(0).scale(\"<C:mi|nor D:major>\")",
+                    messiaen,
+                    "$: n(0).scale(\"<C:minor D:major>\")",
+                ),
+                (
+                    Language::Mondo,
+                    "n 0 # scale 'C:mi|nor'",
+                    messiaen,
+                    "n 0 # scale \"C:messiaen's:mode:#5\"",
+                ),
+                (
+                    Language::Mondo,
+                    "n 0 # scale C:mi|nor",
+                    "C:lydian:#9",
+                    "n 0 # scale \"C:lydian:#9\"",
+                ),
+                (Language::Mondo, "s b|", "sine", "s \"sine\""),
+                (Language::Mondo, "s b|", "casio:1", "s casio:1"),
+            ] {
+                app.set_scene_language(language);
+                seed(&mut app, marked);
+                app.toggle_reference_browse();
+                app.insert_reference_name(name.into())
+                    .expect("the name lands");
+                assert_eq!(app.editor().source(), expected, "{name} in {marked}");
+            }
         }
 
         /// In a Tidal scene, Ctrl+D on a name Tidal spells its own way
@@ -3340,7 +3513,7 @@ mod tests {
             assert!(app.open_string_completion());
             assert_eq!(
                 app.reference_anchor.as_ref().map(|anchor| anchor.landing),
-                Some(Landing::Bare)
+                Some(Landing::Value)
             );
             assert_eq!(probe(&mut app, "note c3 # midi \"IAC Driver\" |"), None);
         }
