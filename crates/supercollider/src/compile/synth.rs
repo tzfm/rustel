@@ -34,6 +34,23 @@ impl ProgramCompiler {
         TopVal::Group(self.server.create_group(target_id, action))
     }
 
+    /// `defName` and `args` of a `Synth` constructor. All but `new` take a node before them.
+    pub(super) fn synth_name_and_params(
+        &mut self,
+        method: &str,
+        args: &[Arg],
+    ) -> Result<(String, Vec<(String, f64)>), Diagnostic> {
+        let name_pos = usize::from(method != "new");
+        let name = find_arg(args, name_pos, "defName")
+            .and_then(|e| self.eval_sym_or_str(e))
+            .unwrap_or_else(|| "default".to_owned());
+        let params = match find_arg(args, name_pos + 1, "args") {
+            Some(e) => self.parse_param_array(e)?,
+            None => Vec::new(),
+        };
+        Ok((name, params))
+    }
+
     /// `Synth(defName, args, target, addAction)` and `Synth.new`, or
     /// `Synth.head(aGroup, defName, args)`, `.tail`, `.before` and `.after`.
     pub(super) fn eval_synth_ctor(
@@ -43,14 +60,7 @@ impl ProgramCompiler {
         span: Span,
     ) -> Result<TopVal, Diagnostic> {
         let (target_id, action) = self.node_place(method, args, 2, 3);
-        let name_pos = usize::from(method != "new");
-        let synth_name = find_arg(args, name_pos, "defName")
-            .and_then(|e| self.eval_sym_or_str(e))
-            .unwrap_or_else(|| "default".to_owned());
-        let mut params = match find_arg(args, name_pos + 1, "args") {
-            Some(e) => self.parse_param_array(e)?,
-            None => Vec::new(),
-        };
+        let (synth_name, mut params) = self.synth_name_and_params(method, args)?;
         let def = self
             .synth_defs
             .get(&synth_name)

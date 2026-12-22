@@ -1305,16 +1305,15 @@ fn named_arguments_give_the_same_result_as_positional_ones() {
         let play = |body: &str| render(&format!("{{ {body} }}.play;"), 2048);
         let audio = play(&named);
         assert!(audio.0.iter().any(|s| s.abs() > 1e-3), "silent: {named}");
-        assert_eq!(audio, play(&positional), "{named}");
+        assert!(audio == play(&positional), "{named} is not {positional}");
     }
 
     let def = "SynthDef(\\t, { |freq = 220| Out.ar(0, SinOsc.ar(freq) * 0.1) }).add;";
-    assert_eq!(
+    assert!(
         render(
             &format!("{def} Synth(args: [\\freq, 330], defName: \\t);"),
             512
-        ),
-        render(&format!("{def} Synth(\\t, [\\freq, 330]);"), 512)
+        ) == render(&format!("{def} Synth(\\t, [\\freq, 330]);"), 512)
     );
 
     for (named, positional) in [
@@ -1335,6 +1334,20 @@ fn named_arguments_give_the_same_result_as_positional_ones() {
         let post = |expr: &str| compile(&format!("{expr}.postln;")).unwrap().post_lines;
         assert_eq!(post(named), post(positional), "{named}");
     }
+
+    let events = |synth: &str| {
+        compile(&format!("fork {{ {synth}; 1.wait; }};"))
+            .unwrap()
+            .pattern
+            .query_arc(Fraction::new(0, 1), Fraction::new(1, 1))
+            .into_iter()
+            .map(|hap| format!("{:?}", hap.value))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        events("Synth(args: [\\pan, 0.5], defName: \\t)"),
+        events("Synth(\\t, [\\pan, 0.5])")
+    );
 }
 
 #[test]

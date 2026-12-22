@@ -196,7 +196,7 @@ impl ProgramCompiler {
                     }
                     ExprKind::Call { callee, args } => match ident_name(callee) {
                         Some("Synth") => {
-                            let ev = self.routine_synth_event(args, *beat)?;
+                            let ev = self.routine_synth_event("new", args, *beat)?;
                             events.push(ev);
                         }
                         Some("loop") => {
@@ -584,15 +584,10 @@ impl ProgramCompiler {
                                 }
                             }
                         }
-                        "new" if ident_name(receiver) == Some("Synth") => {
-                            let ev = self.routine_synth_event(args, *beat)?;
-                            events.push(ev);
-                        }
-                        "head" | "tail" | "before" | "after"
+                        "new" | "head" | "tail" | "before" | "after"
                             if ident_name(receiver) == Some("Synth") =>
                         {
-                            let synth_args = if args.len() > 1 { &args[1..] } else { args };
-                            let ev = self.routine_synth_event(synth_args, *beat)?;
+                            let ev = self.routine_synth_event(method, args, *beat)?;
                             events.push(ev);
                         }
                         _ => {
@@ -618,26 +613,26 @@ impl ProgramCompiler {
         beat: f64,
         events: &mut Vec<MaterializedEvent>,
     ) -> Result<Option<usize>, Diagnostic> {
-        let synth_args: Option<&[Arg]> = match &expr.kind {
-            ExprKind::Call { callee, args } if ident_name(callee) == Some("Synth") => Some(args),
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-            } if ident_name(receiver) == Some("Synth") && method == "new" => Some(args),
+        let ctor: Option<(&str, &[Arg])> = match &expr.kind {
+            ExprKind::Call { callee, args } if ident_name(callee) == Some("Synth") => {
+                Some(("new", args))
+            }
             ExprKind::MethodCall {
                 receiver,
                 method,
                 args,
             } if ident_name(receiver) == Some("Synth")
-                && matches!(method.as_str(), "head" | "tail" | "before" | "after") =>
+                && matches!(
+                    method.as_str(),
+                    "new" | "head" | "tail" | "before" | "after"
+                ) =>
             {
-                Some(if args.len() > 1 { &args[1..] } else { args })
+                Some((method, args))
             }
             _ => None,
         };
-        if let Some(args) = synth_args {
-            let ev = self.routine_synth_event(args, beat)?;
+        if let Some((method, args)) = ctor {
+            let ev = self.routine_synth_event(method, args, beat)?;
             let idx = events.len();
             events.push(ev);
             return Ok(Some(idx));
@@ -647,18 +642,11 @@ impl ProgramCompiler {
 
     pub(super) fn routine_synth_event(
         &mut self,
+        method: &str,
         args: &[Arg],
         beat: f64,
     ) -> Result<MaterializedEvent, Diagnostic> {
-        let inst = args
-            .first()
-            .and_then(|a| self.eval_sym_or_str(&a.value))
-            .unwrap_or_else(|| "default".to_owned());
-        let params = if let Some(arr_arg) = args.get(1) {
-            self.parse_param_array(&arr_arg.value)?
-        } else {
-            Vec::new()
-        };
+        let (inst, params) = self.synth_name_and_params(method, args)?;
         let mut ev = MaterializedEvent {
             start_beat: beat,
             dur_beats: 0.5,
