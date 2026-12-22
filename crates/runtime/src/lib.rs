@@ -279,8 +279,8 @@ pub use score_import::{ScoreImportAccess, import_origin};
 pub use session::{
     DEFAULT_CPS, DEFAULT_HORIZON, EvaluateSource, PLUGIN_DIAGNOSTIC, PREVIEW_DOCUMENT,
     PREVIEW_ONSET_ID_FLAG, PartId, RuntimeError, SAMPLE_AWAITED_DIAGNOSTIC,
-    SAMPLE_LOADING_DIAGNOSTIC, ScoreEngine, ScoreOrigin, Session, SessionConfig, SessionDiagnostic,
-    VOICE_NOTICE_DIAGNOSTIC, WindowSound,
+    SAMPLE_HIDDEN_DIAGNOSTIC, SAMPLE_LOADING_DIAGNOSTIC, ScoreEngine, ScoreOrigin, Session,
+    SessionConfig, SessionDiagnostic, VOICE_NOTICE_DIAGNOSTIC, WindowSound,
 };
 
 #[cfg(feature = "device-audio")]

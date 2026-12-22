@@ -296,6 +296,10 @@ pub const PLUGIN_DIAGNOSTIC: &str = "plugin";
 /// that waits for its plugin copies gives one line of this kind too: see
 /// `Session::reload_live`.
 pub const SAMPLE_AWAITED_DIAGNOSTIC: &str = "sample-awaited";
+/// The kind of the line for a note that plays a bundled sound, and not the
+/// performer's own file of the same name. A name goes out one time for each
+/// evaluation.
+pub const SAMPLE_HIDDEN_DIAGNOSTIC: &str = "sample-hidden";
 /// What a watched score evaluation gets when the horizon is already spent.
 ///
 /// The floor below protects a horizon that still exists; once it is gone,
@@ -1091,7 +1095,8 @@ pub struct Session {
     /// every retry - so without this the log fills with the same warning and
     /// a count that climbs while nothing changes. Every install clears it -
     /// a new score's refusal is news again. Awaited and skipped are kept
-    /// apart, so notes skipped after a wait are still said.
+    /// apart, so notes skipped after a wait are still said. The lines of the
+    /// files that a bundled sound hides are here too.
     refusals_reported: std::collections::BTreeSet<(&'static str, String)>,
     /// The plugin lines already said for this score. A note gives its line
     /// again in each window. Every install clears the set.

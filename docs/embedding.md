@@ -193,15 +193,15 @@ cargo doc -p rustel-engine --features session --open
 
 The engine writes nothing to stderr by default. A Session collects score
 diagnostics, including `.log()` lines and the voice resolver's notices (kind
-`voice-notice`, or `plugin` for a `.vst()` or `.vsti()` call the host does
-not serve). Drain them with `take_diagnostics()` and show them in the
-application's UI. `set_direct_diagnostic_logging(true)` prints them as JSON
-lines instead. Without a Session, `voice::with_diagnostic_policy(false, ..)`
-returns the notices raised while it resolves voices, each a sentence and its
-JSON record, and `voice::set_default_direct_diagnostic_logging(true)` prints
-them for the whole process. With `device-audio` on Linux, libasound, which
-the ALSA device host loads, prints its own error lines to stderr; the engine
-leaves them there.
+`voice-notice`, `plugin` for a `.vst()` or `.vsti()` call the host does not
+serve, or `sample-hidden` for a user's file that a bundled sound hides). Drain
+them with `take_diagnostics()` and show them in the application's UI.
+`set_direct_diagnostic_logging(true)` prints them as JSON lines instead.
+Without a Session, `voice::with_diagnostic_policy(false, ..)` returns the
+notices raised while it resolves voices, each a sentence and its JSON record,
+and `voice::set_default_direct_diagnostic_logging(true)` prints them for the
+whole process. With `device-audio` on Linux, libasound, which the ALSA device
+host loads, prints its own error lines to stderr; the engine leaves them there.
 
 A host with a pointer, such as a window's mouse, creates a
 `core::host_value::Pointer` and passes a clone to

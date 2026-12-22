@@ -341,7 +341,7 @@ impl ManifestContext {
             .shared
             .custom_file_names
             .write()
-            .expect("custom filenames") = local_names::index(custom.values());
+            .expect("custom filenames") = local_names::index(&custom);
         drop(custom);
         self.shared
             .failures
@@ -589,7 +589,7 @@ impl ManifestContext {
                     .shared
                     .custom_file_names
                     .write()
-                    .expect("custom filenames") = local_names::index(registered.values());
+                    .expect("custom filenames") = local_names::index(&registered);
                 Ok(())
             }
             other => Err(format!(
@@ -655,7 +655,7 @@ impl ManifestContext {
                 .shared
                 .custom_file_names
                 .write()
-                .expect("custom filenames") = local_names::index(custom.values());
+                .expect("custom filenames") = local_names::index(&custom);
             custom.len()
         };
         if self
