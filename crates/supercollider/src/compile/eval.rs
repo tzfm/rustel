@@ -630,6 +630,7 @@ impl ProgramCompiler {
                                 | "stop"
                                 | "clear"
                                 | "set"
+                                | "setn"
                                 | "xset"
                                 | "free"
                                 | "release"

@@ -668,7 +668,7 @@ impl ProgramCompiler {
                 Ok(())
             }
             // Imperative `~synth.set(\freq, 330)` / `Ndef(\x).set(\freq, 330)` / `.xset`
-            "set" | "xset" => {
+            "set" | "setn" | "xset" => {
                 if let Some(id) = self.extract_node_id(receiver) {
                     let updates = self.parse_param_pairs(args)?;
                     self.server.set_synth_params(id, &updates);
@@ -892,12 +892,9 @@ impl ProgramCompiler {
                     let mut i = 5;
                     while i + 1 < args.len() {
                         if let Some(k) = self.eval_sym_or_str(&args[i].value)
-                            && let Some(v) = self
-                                .eval_top_value(&args[i + 1].value)
-                                .ok()
-                                .and_then(|tv| tv.as_num())
+                            && let Ok(v) = self.eval_top_value(&args[i + 1].value)
                         {
-                            params.push((k, v));
+                            push_control_values(&mut params, &k, &v);
                         }
                         i += 2;
                     }

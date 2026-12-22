@@ -184,6 +184,7 @@ mod value;
 mod value_stream;
 
 use routine::infer_callback_target;
+use synth::push_control_values;
 use value::{
     TopVal, checked_array_index, collect_free_vars, const_pat_fn, eval_top_binary, is_prime_u64,
     parse_repeat_count, top_val_depth, top_val_eq, top_val_to_pat_val, top_val_weight,

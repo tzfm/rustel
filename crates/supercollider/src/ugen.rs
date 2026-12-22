@@ -1339,6 +1339,16 @@ pub struct SynthDef {
     pub graph: SynthGraph,
 }
 
+/// Name of one channel of a control. A control with an array of values has the channels
+/// `name`, `name_1`, `name_2` and so on.
+pub(crate) fn control_channel(name: &str, channel: usize) -> String {
+    if channel == 0 {
+        name.to_owned()
+    } else {
+        format!("{name}_{channel}")
+    }
+}
+
 /// Helper visiting every node index read by a [`UgenOp`].
 impl UgenOp {
     pub(crate) fn for_each_input(&self, mut f: impl FnMut(usize)) {

@@ -10,7 +10,7 @@ use crate::server::{BufferRequest, BusHandle, ServerState};
 use crate::ugen::{
     BusOutMode, ChaosKind, DemandSpec, EnvCurve, EnvParam, EnvShape, KlankMode, MAX_DEMAND_DEPTH,
     MAX_DEMAND_NODES, MAX_DEMAND_TABLE_LEN, MAX_ENV_SEGMENTS, MAX_KLANK_MODES, MAX_SELECT_INPUTS,
-    Rate, SynthGraph, UgenOp,
+    Rate, SynthGraph, UgenOp, control_channel,
 };
 
 use crate::compile::MAX_EVAL_VALUES;
@@ -493,36 +493,72 @@ impl<'r> GraphBuilder<'r> {
                 );
                 continue;
             }
-            let explicit_default = p.default.as_ref().and_then(eval_literal_num);
-            let default = explicit_default.unwrap_or(match p.name.as_str() {
-                "freq" => 440.0,
-                "amp" => 0.25,
-                "gate" => 1.0,
-                "rq" => 0.3,
-                "cutoff" => 1200.0,
-                _ => 0.0,
+            let defaults = p.default.as_ref().and_then(|e| match &e.kind {
+                ExprKind::Array(items) => Some(
+                    items
+                        .iter()
+                        .map(|item| eval_literal_num(item).unwrap_or(0.0))
+                        .collect(),
+                ),
+                _ => eval_literal_num(e).map(|v| vec![v]),
             });
-            if let Some(d) = explicit_default {
-                if p.name == "freq" {
-                    builder.graph.default_freq = Some(d);
-                } else if p.name == "gate" {
-                    builder.graph.default_gate = Some(d);
-                }
-            }
-            let op = match p.name.as_str() {
-                "freq" => UgenOp::Freq,
-                "gate" => UgenOp::Gate,
-                _ => UgenOp::Param {
-                    name: p.name.clone(),
-                    default,
-                },
-            };
-            let id = builder.push(Rate::Control, op, p.span)?;
-            builder
-                .locals
-                .insert(p.name.clone(), GraphVal::Sig(Signal::Mono(id)));
+            let implicit = implicit_param_default(&p.name);
+            let sig =
+                builder.push_control(&p.name, Rate::Control, defaults, implicit, None, p.span)?;
+            builder.locals.insert(p.name.clone(), GraphVal::Sig(sig));
         }
         Ok(builder)
+    }
+
+    /// The control `name` with a channel for each of its `defaults`, or with one channel that
+    /// starts at `implicit`.
+    fn push_control(
+        &mut self,
+        name: &str,
+        rate: Rate,
+        defaults: Option<Vec<f64>>,
+        implicit: f64,
+        lag: Option<f64>,
+        span: Span,
+    ) -> Result<Signal, Diagnostic> {
+        let explicit = defaults.is_some();
+        let defaults = defaults.unwrap_or_else(|| vec![implicit]);
+        let mut channels = Vec::with_capacity(defaults.len().min(MAX_DUP_VOICES));
+        for (channel, default) in defaults.into_iter().take(MAX_DUP_VOICES).enumerate() {
+            let name = control_channel(name, channel);
+            let op = match name.as_str() {
+                "freq" => {
+                    self.graph.default_freq =
+                        explicit.then_some(default).or(self.graph.default_freq);
+                    UgenOp::Freq
+                }
+                "gate" => {
+                    self.graph.default_gate =
+                        explicit.then_some(default).or(self.graph.default_gate);
+                    UgenOp::Gate
+                }
+                _ => UgenOp::Param { name, default },
+            };
+            let mut id = self.push(rate, op, span)?;
+            if let Some(lag) = lag {
+                let time = self.push_const(lag, span)?;
+                let input = id;
+                id = self.push(
+                    rate,
+                    UgenOp::Lag {
+                        input,
+                        time,
+                        order: 1,
+                    },
+                    span,
+                )?;
+            }
+            channels.push(id);
+        }
+        match Signal::from_ids(channels) {
+            Some(sig) => Ok(sig),
+            None => Ok(Signal::Mono(self.push_const(0.0, span)?)),
+        }
     }
 
     fn charge_budget(&mut self, weight: usize, span: Span) -> Result<(), Diagnostic> {
@@ -702,6 +738,18 @@ fn is_env_expr(expr: &Expr) -> bool {
         ExprKind::Call { callee, .. } => ident_name(callee) == Some("Env"),
         ExprKind::MethodCall { receiver, .. } => ident_name(receiver) == Some("Env"),
         _ => false,
+    }
+}
+
+/// The default of a parameter that a function gives none.
+pub(crate) fn implicit_param_default(name: &str) -> f64 {
+    match name {
+        "freq" => 440.0,
+        "amp" => 0.25,
+        "gate" => 1.0,
+        "rq" => 0.3,
+        "cutoff" => 1200.0,
+        _ => 0.0,
     }
 }
 

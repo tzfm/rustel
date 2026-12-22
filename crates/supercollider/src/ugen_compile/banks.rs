@@ -128,85 +128,26 @@ impl<'r> GraphBuilder<'r> {
             None
         };
         // Array default `\freqs.kr([220, 330, 440])` (including variable/computed arrays).
-        let array_defaults: Option<Vec<f64>> = match &first_val {
+        let defaults: Option<Vec<f64>> = match &first_val {
             Some(GraphVal::List(items)) => Some(
                 items
                     .iter()
-                    .take(MAX_DUP_VOICES)
                     .filter_map(|v| self.try_const_num_val(v))
                     .collect(),
             ),
-            Some(GraphVal::Sig(Signal::Multi(ids))) => Some(
-                ids.iter()
-                    .take(MAX_DUP_VOICES)
-                    .filter_map(|&id| self.const_val(id))
-                    .collect(),
-            ),
-            _ => None,
-        };
-        if let Some(vals) = array_defaults {
-            let mut chs = Vec::with_capacity(vals.len().max(1));
-            for (i, v) in vals.into_iter().enumerate() {
-                let name = if i == 0 {
-                    ctrl_name.to_owned()
-                } else {
-                    format!("{ctrl_name}_{i}")
-                };
-                let mut id = self.push(rate, UgenOp::Param { name, default: v }, span)?;
-                if let Some(lag) = lag_secs {
-                    let t_id = self.push_const(lag, span)?;
-                    id = self.push(
-                        rate,
-                        UgenOp::Lag {
-                            input: id,
-                            time: t_id,
-                            order: 1,
-                        },
-                        span,
-                    )?;
-                }
-                chs.push(id);
+            Some(GraphVal::Sig(Signal::Multi(ids))) => {
+                Some(ids.iter().filter_map(|&id| self.const_val(id)).collect())
             }
-            return Ok(GraphVal::Sig(match Signal::from_ids(chs) {
-                Some(sig) => sig,
-                None => Signal::Mono(self.push_const(0.0, span)?),
-            }));
-        }
-        let explicit_default = first_val.as_ref().and_then(|v| self.try_const_num_val(v));
-        let default = explicit_default.unwrap_or(match ctrl_name {
+            Some(v) => self.try_const_num_val(v).map(|v| vec![v]),
+            None => None,
+        };
+        let implicit = match ctrl_name {
             "freq" => 440.0,
             "gate" => 1.0,
             "amp" => 0.25,
             _ => 0.0,
-        });
-        if let Some(d) = explicit_default {
-            if ctrl_name == "freq" {
-                self.graph.default_freq = Some(d);
-            } else if ctrl_name == "gate" {
-                self.graph.default_gate = Some(d);
-            }
-        }
-        let op = match ctrl_name {
-            "freq" => UgenOp::Freq,
-            "gate" => UgenOp::Gate,
-            _ => UgenOp::Param {
-                name: ctrl_name.to_owned(),
-                default,
-            },
         };
-        let mut id = self.push(rate, op, span)?;
-        if let Some(lag) = lag_secs {
-            let t_id = self.push_const(lag, span)?;
-            id = self.push(
-                rate,
-                UgenOp::Lag {
-                    input: id,
-                    time: t_id,
-                    order: 1,
-                },
-                span,
-            )?;
-        }
-        Ok(GraphVal::Sig(Signal::Mono(id)))
+        let sig = self.push_control(ctrl_name, rate, defaults, implicit, lag_secs, span)?;
+        Ok(GraphVal::Sig(sig))
     }
 }

@@ -389,14 +389,8 @@ impl ProgramCompiler {
                                 let mut next_ev = events[idx].clone();
                                 next_ev.start_beat = *beat;
                                 next_ev.dur_beats = 0.5;
-                                let mut i = 0;
-                                while i + 1 < args.len() {
-                                    if let Some(k) = self.eval_sym_or_str(&args[i].value)
-                                        && let Some(val) = self
-                                            .eval_top_value(&args[i + 1].value)?
-                                            .as_num()
-                                            .filter(|v| v.is_finite())
-                                    {
+                                for (k, val) in self.parse_param_pairs(args)? {
+                                    if val.is_finite() {
                                         match k.as_str() {
                                             "freq" => {
                                                 next_ev.freq_hz = val.clamp(8.0, 20_000.0);
@@ -430,7 +424,6 @@ impl ProgramCompiler {
                                             }
                                         }
                                     }
-                                    i += 2;
                                 }
                                 let new_idx = events.len();
                                 events.push(next_ev);
@@ -520,12 +513,15 @@ impl ProgramCompiler {
                                         instrument: inst,
                                         ..MaterializedEvent::default()
                                     };
-                                    let mut i = 5;
-                                    while i + 1 < msg_items.len() {
-                                        if let (TopVal::Sym(k) | TopVal::Str(k), Some(val)) = (
-                                            &msg_items[i],
-                                            msg_items[i + 1].as_num().filter(|v| v.is_finite()),
-                                        ) {
+                                    let mut params = Vec::new();
+                                    for pair in msg_items[5.min(msg_items.len())..].chunks_exact(2)
+                                    {
+                                        if let TopVal::Sym(k) | TopVal::Str(k) = &pair[0] {
+                                            push_control_values(&mut params, k, &pair[1]);
+                                        }
+                                    }
+                                    for (k, val) in params {
+                                        if val.is_finite() {
                                             match k.as_str() {
                                                 "freq" => {
                                                     ev.freq_hz = val.clamp(8.0, 20_000.0);
@@ -538,12 +534,11 @@ impl ProgramCompiler {
                                                 }
                                                 "pan" => ev.pan = Some(val.clamp(-1.0, 1.0)),
                                                 _ if ev.extra_params.len() < 128 => {
-                                                    ev.extra_params.push((k.clone(), val));
+                                                    ev.extra_params.push((k, val));
                                                 }
                                                 _ => {}
                                             }
                                         }
-                                        i += 2;
                                     }
                                     events.push(ev);
                                 }

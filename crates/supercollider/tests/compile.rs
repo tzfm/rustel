@@ -1574,3 +1574,30 @@ fn play_starts_a_synth_def_or_a_function_with_its_arguments() {
         );
     }
 }
+
+#[test]
+fn an_array_gives_each_channel_of_a_control_its_own_value() {
+    let play = |control: &str, after: &str| {
+        let score = format!(
+            "SynthDef(\\t, {{ {control} Out.ar(0, Mix(SinOsc.ar(freqs)) * 0.15) }}).add; {after}"
+        );
+        render(&score, 512).0
+    };
+    let defaults = "|freqs = #[220, 440]|";
+    assert!(
+        play(defaults, "Synth(\\t);") == play("var freqs = \\freqs.kr([220, 440]);", "Synth(\\t);")
+    );
+    let other = play("|freqs = #[330, 660]|", "Synth(\\t);");
+    for after in [
+        "Synth(\\t, [\\freqs, [330, 660]]);",
+        "a = [\\freqs, [330, 660]]; Synth(\\t, a);",
+        "x = Synth(\\t); x.set(\\freqs, [330, 660]);",
+        "x = Synth(\\t); x.setn(\\freqs, [330, 660]);",
+        "s.sendMsg(\"/s_new\", \\t, -1, 0, 1, \\freqs, [330, 660]);",
+    ] {
+        assert!(play(defaults, after) == other, "{after}");
+    }
+    let freq = "|freq = #[220, 440]| var freqs = freq;";
+    assert!(play(freq, "Synth(\\t);") == play(defaults, "Synth(\\t);"));
+    assert!(play(freq, "Synth(\\t, [\\freq, [330, 660]]);") == other);
+}

@@ -1,5 +1,19 @@
 use super::*;
-use crate::ugen_compile::find_arg;
+use crate::ugen::control_channel;
+use crate::ugen_compile::{find_arg, implicit_param_default};
+
+/// Adds `value` for the control `name`. The values of an array go to the channels of the control.
+pub(super) fn push_control_values(params: &mut Vec<(String, f64)>, name: &str, value: &TopVal) {
+    let values = match value {
+        TopVal::Array(items) => items.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    for (channel, value) in values.iter().enumerate() {
+        if let Some(v) = value.as_num() {
+            params.push((control_channel(name, channel), v));
+        }
+    }
+}
 
 impl ProgramCompiler {
     /// The node next to which a constructor puts its new node, and on which side.
@@ -173,18 +187,13 @@ impl ProgramCompiler {
         &mut self,
         expr: &Expr,
     ) -> Result<Vec<(String, f64)>, Diagnostic> {
-        let ExprKind::Array(items) = &expr.kind else {
-            return Ok(Vec::new());
-        };
         let mut out = Vec::new();
-        let mut i = 0;
-        while i + 1 < items.len() {
-            if let Some(k) = self.eval_sym_or_str(&items[i])
-                && let Some(v) = self.eval_top_value(&items[i + 1])?.as_num()
-            {
-                out.push((k, v));
+        if let TopVal::Array(items) = self.eval_top_value(expr)? {
+            for pair in items.chunks_exact(2) {
+                if let Some(name) = pair[0].as_str_or_sym() {
+                    push_control_values(&mut out, name, &pair[1]);
+                }
             }
-            i += 2;
         }
         Ok(out)
     }
@@ -196,10 +205,8 @@ impl ProgramCompiler {
         let mut out = Vec::new();
         let mut i = 0;
         while i + 1 < args.len() {
-            if let Some(k) = self.eval_sym_or_str(&args[i].value)
-                && let Some(v) = self.eval_top_value(&args[i + 1].value)?.as_num()
-            {
-                out.push((k, v));
+            if let Some(k) = self.eval_sym_or_str(&args[i].value) {
+                push_control_values(&mut out, &k, &self.eval_top_value(&args[i + 1].value)?);
             }
             i += 2;
         }
@@ -336,25 +343,16 @@ impl ProgramCompiler {
             &mut self.server,
             &mut self.rng,
         )?;
-        let controls = params
-            .iter()
-            .map(|p| {
-                let default = p
-                    .default
-                    .as_ref()
-                    .and_then(|e| self.eval_top_value(e).ok())
-                    .and_then(|v| v.as_num())
-                    .unwrap_or(match p.name.as_str() {
-                        "freq" => 440.0,
-                        "amp" => 0.25,
-                        "gate" => 1.0,
-                        "rq" => 0.3,
-                        "cutoff" => 1200.0,
-                        _ => 0.0,
-                    });
-                (p.name.clone(), default)
-            })
-            .collect();
+        let mut controls = Vec::with_capacity(params.len());
+        for p in params {
+            let default = p
+                .default
+                .as_ref()
+                .and_then(|e| self.eval_top_value(e).ok())
+                .filter(|v| matches!(v, TopVal::Array(_)) || v.as_num().is_some())
+                .unwrap_or_else(|| TopVal::Num(implicit_param_default(&p.name)));
+            push_control_values(&mut controls, &p.name, &default);
+        }
         Ok(Some(SynthDef {
             name,
             controls,
