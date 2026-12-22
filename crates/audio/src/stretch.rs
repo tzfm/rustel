@@ -17,7 +17,7 @@
 //! that scaling is part of the effect's sound. Do not normalize it away.
 
 use rustfft::num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
+use rustfft::{Fft, FftDirection};
 use std::sync::Arc;
 
 /// Analysis window and FFT length.
@@ -147,9 +147,9 @@ impl std::fmt::Debug for Stretch {
 }
 
 impl Stretch {
-    pub fn new(planner: &mut FftPlanner<f32>) -> Self {
-        let forward = planner.plan_fft_forward(BLOCK);
-        let inverse = planner.plan_fft_inverse(BLOCK);
+    pub(crate) fn new() -> Self {
+        let forward = crate::fft::plan(BLOCK, FftDirection::Forward);
+        let inverse = crate::fft::plan(BLOCK, FftDirection::Inverse);
         let window: Arc<[f32]> = (0..BLOCK)
             .map(|i| {
                 let phase = std::f32::consts::TAU * i as f32 / BLOCK as f32;
@@ -406,8 +406,7 @@ mod pitch_property {
         for (factor, expected_hz, cents_tol) in
             [(0.0, 440.0, 20.0), (1.0, 880.0, 20.0), (0.5, 660.0, 40.0)]
         {
-            let mut planner = FftPlanner::new();
-            let mut stretch = Stretch::new(&mut planner);
+            let mut stretch = Stretch::new();
             let frames = BLOCK * 8;
             let tone: Vec<f32> = (0..frames)
                 .map(|n| (std::f32::consts::TAU * input_hz * n as f32 / sample_rate).sin())
@@ -437,8 +436,7 @@ mod pitch_property {
     #[test]
     fn a_negative_factor_shifts_the_tone_down() {
         let sample_rate = 48_000.0;
-        let mut planner = FftPlanner::new();
-        let mut stretch = Stretch::new(&mut planner);
+        let mut stretch = Stretch::new();
         let tone: Vec<f32> = (0..BLOCK * 8)
             .map(|n| (std::f32::consts::TAU * 440.0 * n as f32 / sample_rate).sin())
             .collect();
