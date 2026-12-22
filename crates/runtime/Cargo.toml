@@ -135,7 +135,7 @@ rustel-voice = { path = "../voice" }
 # The talkit speech synthesizer, from its own repository. Default features
 # stay off: the runtime renders, it never plays through an output device of
 # its own.
-rustel-talkit = { git = "https://github.com/tzfm/rustel-talkit.git", tag = "v0.1.1", default-features = false }
+rustel-talkit = { git = "https://github.com/tzfm/rustel-talkit.git", tag = "v0.1.2", default-features = false }
 rustel-serial = { path = "../serial", optional = true }
 # The wire planner and encoder are always available. The `midi` feature adds
 # the platform device stack through `rustel-midi/device`.

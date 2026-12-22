@@ -4723,8 +4723,8 @@ dependencies = [
 
 [[package]]
 name = "rustel-talkit"
-version = "0.1.1"
-source = "git+https://github.com/tzfm/rustel-talkit.git?tag=v0.1.1#6d6e5cd1bf81ce2def1ebf1a9a5eaa027d7d2c73"
+version = "0.1.2"
+source = "git+https://github.com/tzfm/rustel-talkit.git?tag=v0.1.2#7097c90ff8807affe24ffbc2a24c85c6b5130173"
 
 [[package]]
 name = "rustel-transpiler"

@@ -87,7 +87,7 @@ playing score uses and renders them again when a score asks.
 Install the command from its own repository, at the release rustel uses:
 
 ```sh
-cargo install --git https://github.com/tzfm/rustel-talkit --tag v0.1.1
+cargo install --git https://github.com/tzfm/rustel-talkit --tag v0.1.2
 ```
 
 Then:
@@ -172,7 +172,10 @@ digits are a count: `42` is `forty two`. Four digits are a year: `1999` is
 `nineteen ninety nine`, and `2005` is `two thousand five`. Five or more
 digits are read one by one. Thousands commas make a count with a pause at
 each comma: `1,500` is `one thousand, five hundred`. A point reads its digits
-one by one: `3.14` is `three point one four`.
+one by one: `3.14` is `three point one four`, and `1.2.3` is `one point two
+point three`.
+
+An accented letter has its own sound in English: `café` ends as `day` does.
 
 Spanish numbers follow the same engine. Up to four digits are a count:
 `2024` is `dos mil veinte y cuatro`. Five or more digits are read one by
