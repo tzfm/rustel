@@ -22,9 +22,7 @@ impl DspGraph {
             UgenOp::Const(v) => *v,
             UgenOp::Freq => eff_freq,
             UgenOp::Gate => eff_gate,
-            UgenOp::Param { default, .. } => self.param_map[idx]
-                .and_then(|slot| self.param_values.get(slot).copied())
-                .unwrap_or(*default),
+            UgenOp::Param { .. } | UgenOp::TrigParam { .. } => self.param_value(idx),
             UgenOp::Add(a, b) => self.values[*a] + self.values[*b],
             UgenOp::Sub(a, b) => self.values[*a] - self.values[*b],
             UgenOp::Mul(a, b) => self.values[*a] * self.values[*b],

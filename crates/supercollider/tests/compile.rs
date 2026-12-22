@@ -1606,3 +1606,48 @@ fn an_array_gives_each_channel_of_a_control_its_own_value() {
     assert!(play(freq, "Synth(\\t);") == play(defaults, "Synth(\\t);"));
     assert!(play(freq, "Synth(\\t, [\\freq, [330, 660]]);") == other);
 }
+
+#[test]
+fn a_trigger_control_reads_zero_after_one_control_block() {
+    let ping = |control: &str| {
+        let score = format!(
+            "SynthDef(\\t, {{ {control} Out.ar(0, SinOsc.ar(440) * Decay2.kr(trig, 0.01, 0.2)) }}).add;
+            Synth(\\t);"
+        );
+        render(&score, 4096).0
+    };
+    let once = ping("var trig = Impulse.kr(0);");
+    for control in [
+        "|t_trig = 1| var trig = t_trig;",
+        "var trig = \\trig.tr(1);",
+        "var trig = NamedControl.tr(\\trig, 1);",
+    ] {
+        assert!(ping(control) == once, "{control}");
+    }
+
+    let def = "SynthDef(\\t, { |t_trig = 1| Out.ar(0, K2A.ar(t_trig)) }).add;";
+    let engine = |play: &str| {
+        let compiled = compile(&format!("{def} {play}")).unwrap();
+        ScVoiceEngine::new(&compiled.programs[0], 48_000.0)
+    };
+    let peak_and_end = |engine: &mut ScVoiceEngine| {
+        let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
+        engine.process_block(&mut l, &mut r);
+        (l.iter().copied().fold(0.0, f32::max), l[255])
+    };
+    let mut mono = engine("Pmono(\\t, \\dur, 1).play;");
+    mono.trigger_note(69.0, 1.0, 48_000, true);
+    assert_eq!(peak_and_end(&mut mono), (1.0, 0.0));
+    assert_eq!(peak_and_end(&mut mono), (0.0, 0.0));
+    mono.queue_param(0, 0.5);
+    assert_eq!(peak_and_end(&mut mono), (0.5, 0.0), "a set fires again");
+
+    let mut synth = engine("Synth(\\t, [\\t_trig, 0.5]);");
+    assert_eq!(peak_and_end(&mut synth), (0.5, 0.0));
+    synth.reset();
+    assert_eq!(
+        peak_and_end(&mut synth),
+        (0.5, 0.0),
+        "a new start fires again"
+    );
+}

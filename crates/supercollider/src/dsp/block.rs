@@ -88,9 +88,7 @@ impl DspGraph {
                 let val = match &self.graph.nodes[idx].op {
                     UgenOp::Freq => eff_freq,
                     UgenOp::Gate => eff_gate,
-                    UgenOp::Param { default, .. } => self.param_map[idx]
-                        .and_then(|slot| self.param_values.get(slot).copied())
-                        .unwrap_or(*default),
+                    UgenOp::Param { .. } => self.param_value(idx),
                     _ => self.values[idx],
                 };
                 self.values[idx] = sanitize_value(val);
@@ -151,6 +149,9 @@ impl DspGraph {
             }
         }
 
+        if eval_kr {
+            self.trig_fired.fill(true);
+        }
         self.scalar_initialized = true;
 
         // 3. Audio-rate (`ar`) pass: tight per-node `0..len` inner loops writing directly into `bufs[idx]`.
@@ -162,12 +163,7 @@ impl DspGraph {
                 UgenOp::Const(v) => out.fill(sanitize_value(*v)),
                 UgenOp::Freq => out.fill(eff_freq),
                 UgenOp::Gate => out.fill(eff_gate),
-                UgenOp::Param { default, .. } => {
-                    let v = self.param_map[idx]
-                        .and_then(|slot| self.param_values.get(slot).copied())
-                        .unwrap_or(*default);
-                    out.fill(sanitize_value(v));
-                }
+                UgenOp::Param { .. } => out.fill(sanitize_value(self.param_value(idx))),
                 UgenOp::Add(a, b) => {
                     let a_sc = self.graph.nodes[*a].rate == Rate::Scalar;
                     let b_sc = self.graph.nodes[*b].rate == Rate::Scalar;

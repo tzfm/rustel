@@ -134,12 +134,8 @@ impl<'r> GraphBuilder<'r> {
             "amp" => 0.25,
             _ => 0.0,
         };
-        let rate = match method {
-            "ar" => Rate::Audio,
-            "ir" => Rate::Scalar,
-            _ => Rate::Control,
-        };
-        let sig = self.push_control(ctrl_name, rate, defaults, implicit, lag_secs, span)?;
+        let kind = ControlKind::new(ctrl_name, method);
+        let sig = self.push_control(ctrl_name, kind, defaults, implicit, lag_secs, span)?;
         Ok(GraphVal::Sig(sig))
     }
 }

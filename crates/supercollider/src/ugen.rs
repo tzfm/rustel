@@ -388,6 +388,11 @@ pub enum UgenOp {
         name: String,
         default: f64,
     },
+    /// A control that gives its value for one control block after a set, then 0.
+    TrigParam {
+        name: String,
+        default: f64,
+    },
     Add(usize, usize),
     Sub(usize, usize),
     Mul(usize, usize),
@@ -1315,10 +1320,10 @@ impl SynthGraph {
     pub fn param_names(&self) -> Vec<(String, f64)> {
         let mut out: Vec<(String, f64)> = Vec::new();
         for node in &self.nodes {
-            if let UgenOp::Param { name, default } = &node.op
+            if let Some((name, default)) = node.op.named_control()
                 && !out.iter().any(|(existing, _)| existing == name)
             {
-                out.push((name.clone(), *default));
+                out.push((name.to_owned(), default));
             }
         }
         out
@@ -1349,14 +1354,25 @@ pub(crate) fn control_channel(name: &str, channel: usize) -> String {
     }
 }
 
-/// Helper visiting every node index read by a [`UgenOp`].
 impl UgenOp {
+    /// Name and default of a control that a score sets by its name.
+    pub(crate) fn named_control(&self) -> Option<(&str, f64)> {
+        match self {
+            UgenOp::Param { name, default } | UgenOp::TrigParam { name, default } => {
+                Some((name, *default))
+            }
+            _ => None,
+        }
+    }
+
+    /// Visits every node index that the op reads.
     pub(crate) fn for_each_input(&self, mut f: impl FnMut(usize)) {
         match self {
             UgenOp::Const(_)
             | UgenOp::Freq
             | UgenOp::Gate
             | UgenOp::Param { .. }
+            | UgenOp::TrigParam { .. }
             | UgenOp::SampleRate
             | UgenOp::SampleDur
             | UgenOp::ControlRate

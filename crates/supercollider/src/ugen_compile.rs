@@ -448,6 +448,27 @@ impl GraphVal {
     }
 }
 
+/// How a control gives its value to the graph.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlKind {
+    Held(Rate),
+    /// For one control block after each set.
+    Trigger,
+}
+
+impl ControlKind {
+    /// The kind of `\name.method`, where the prefix `t_` gives a trigger too.
+    fn new(name: &str, method: &str) -> Self {
+        match method {
+            "ar" => Self::Held(Rate::Audio),
+            "tr" => Self::Trigger,
+            _ if name.starts_with("t_") => Self::Trigger,
+            "ir" => Self::Held(Rate::Scalar),
+            _ => Self::Held(Rate::Control),
+        }
+    }
+}
+
 struct GraphBuilder<'r> {
     graph: SynthGraph,
     locals: HashMap<String, GraphVal>,
@@ -502,9 +523,9 @@ impl<'r> GraphBuilder<'r> {
                 ),
                 _ => eval_literal_num(e).map(|v| vec![v]),
             });
+            let kind = ControlKind::new(&p.name, "kr");
             let implicit = implicit_param_default(&p.name);
-            let sig =
-                builder.push_control(&p.name, Rate::Control, defaults, implicit, None, p.span)?;
+            let sig = builder.push_control(&p.name, kind, defaults, implicit, None, p.span)?;
             builder.locals.insert(p.name.clone(), GraphVal::Sig(sig));
         }
         Ok(builder)
@@ -515,18 +536,23 @@ impl<'r> GraphBuilder<'r> {
     fn push_control(
         &mut self,
         name: &str,
-        rate: Rate,
+        kind: ControlKind,
         defaults: Option<Vec<f64>>,
         implicit: f64,
         lag: Option<f64>,
         span: Span,
     ) -> Result<Signal, Diagnostic> {
+        let rate = match kind {
+            ControlKind::Held(rate) => rate,
+            ControlKind::Trigger => Rate::Control,
+        };
         let explicit = defaults.is_some();
         let defaults = defaults.unwrap_or_else(|| vec![implicit]);
         let mut channels = Vec::with_capacity(defaults.len().min(MAX_DUP_VOICES));
         for (channel, default) in defaults.into_iter().take(MAX_DUP_VOICES).enumerate() {
             let name = control_channel(name, channel);
             let op = match name.as_str() {
+                _ if kind == ControlKind::Trigger => UgenOp::TrigParam { name, default },
                 "freq" => {
                     self.graph.default_freq =
                         explicit.then_some(default).or(self.graph.default_freq);
