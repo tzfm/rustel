@@ -170,30 +170,84 @@ impl ProgramCompiler {
         Ok(())
     }
 
-    /// Play the proxies of a `ProxySpace` whose variable holds a pattern or another proxy.
-    /// Each one plays the last source that the score gave it.
+    /// Play the patterns of the proxies. Each proxy plays what the score gave it last.
     pub(super) fn play_proxies(&mut self) -> Result<(), Diagnostic> {
+        let playing = self.jit.ndefs.values().filter(|proxy| proxy.playing);
+        let mut playing: Vec<_> = playing
+            .map(|proxy| (proxy.order, proxy.name.clone()))
+            .collect();
+        playing.sort();
+        for (_, name) in playing {
+            let proxy = &self.jit.ndefs[&name];
+            if proxy.graph.is_none() {
+                self.play_proxy_source(&name, proxy.span)?;
+            } else if !proxy.patterns.is_empty() {
+                self.play_set_slots(&name, proxy.span)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Play the pattern or the other proxy that a variable of a `ProxySpace` holds.
+    fn play_proxy_source(&mut self, proxy: &str, span: Span) -> Result<(), Diagnostic> {
         if !self.jit.proxy_space_active {
             return Ok(());
         }
-        let proxies = self.jit.ndefs.values();
-        let mut playing: Vec<_> = proxies
-            .filter(|proxy| proxy.playing && proxy.graph.is_none())
-            .map(|proxy| (proxy.order, proxy.name.clone(), proxy.span))
+        let source = self.env_vars.get(proxy).cloned();
+        if let Ok(Some(pattern)) = self.event_pattern_of(source.clone(), 0) {
+            self.deferred_plays.push(DeferredPlay {
+                pattern,
+                span,
+                tempo_bps: None,
+            });
+        } else if let Some(TopVal::Expr(other)) = source
+            && let Some(other) = self.extract_ndef_name(&other)
+        {
+            self.jit.ensure_ndef(&other, span)?.playing = true;
+        }
+        Ok(())
+    }
+
+    /// Play the patterns in the `\set` slots of a proxy. In place of its node, a synth with
+    /// its graph and its filters plays each pattern.
+    fn play_set_slots(&mut self, proxy: &str, span: Span) -> Result<(), Diagnostic> {
+        let entry = self.jit.ensure_ndef(proxy, span)?;
+        let Some(graph) = entry.graph.clone() else {
+            return Ok(());
+        };
+        entry.playing = false;
+        let filters: Vec<_> = entry
+            .filters
+            .iter()
+            .map(|(_, graph)| graph.clone())
             .collect();
-        playing.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        for (_, name, span) in playing {
-            let source = self.env_vars.get(&name).cloned();
-            if let Ok(Some(pattern)) = self.event_pattern_of(source.clone(), 0) {
-                self.deferred_plays.push(DeferredPlay {
-                    pattern,
-                    span,
-                    tempo_bps: None,
-                });
-            } else if let Some(TopVal::Expr(other)) = source
-                && let Some(other) = self.extract_ndef_name(&other)
+        let patterns = entry.patterns.clone();
+        // With the `::` it cannot be the name of a `SynthDef(\ident, ...)`.
+        let synth = format!("::ndef::{proxy}");
+        let def = SynthDef {
+            name: synth.clone(),
+            controls: Vec::new(),
+            graph,
+        };
+        self.synth_defs.insert(synth.clone(), def);
+        for (_, over) in patterns {
+            let instrument = ValueStream::Const(PatVal::Sym(synth.clone()));
+            let base = Arc::new(EventPattern::Bind(EventPatternSpec {
+                pairs: vec![("instrument".to_owned(), instrument)],
+                mono: true,
+                articulate: false,
+            }));
+            let pattern = Arc::new(EventPattern::Chain { over, base });
+            let lane = self.pattern_lane(&pattern, None, span)?;
+            self.push_lane(lane, span)?;
+        }
+        for program in &mut self.programs {
+            if program
+                .synth_def
+                .as_ref()
+                .is_some_and(|def| def.name == synth)
             {
-                self.jit.ensure_ndef(&other, span)?.playing = true;
+                program.post_filters = filters.clone();
             }
         }
         Ok(())

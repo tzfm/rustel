@@ -497,6 +497,7 @@ fn a_key_that_an_event_does_not_set_starts_from_its_default() {
 
 #[test]
 fn a_proxy_plays_its_last_source_until_it_stops() {
+    let set = r"~out = { |freq| SinOsc.ar(freq) }; ~out[1] = \set -> Pbind(\midinote, 60);";
     for (src, expected) in [
         (r"~out = Pbind(\midinote, 60);", vec![60.0; 4]),
         (r"~out = Pbind(\midinote, 60); ~out.stop;", vec![]),
@@ -512,6 +513,13 @@ fn a_proxy_plays_its_last_source_until_it_stops() {
         (
             r"~out = Pbind(\midinote, 60); ~out = { SinOsc.ar(220) };",
             vec![],
+        ),
+        (set, vec![60.0; 4]),
+        (&format!(r"{set} ~out.stop;"), vec![]),
+        (&format!(r"{set} ~out[1] = nil;"), vec![]),
+        (
+            &format!(r"{set} ~out[1] = \set -> Pbind(\midinote, 72);"),
+            vec![72.0; 4],
         ),
     ] {
         let src = format!("ProxySpace.push(s); ~out.play; {src}");

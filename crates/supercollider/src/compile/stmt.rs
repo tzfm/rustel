@@ -168,52 +168,10 @@ impl ProgramCompiler {
                             return Ok(());
                         }
                         if role == "set" || role == "xset" {
-                            // `Ndef(\x)[1] = \set -> Pbind(...)`: schedule a mono pattern
-                            // controlling this Ndef's DSP graph, preserving any `\filter` slots.
-                            if let Some((graph, ndef_filters)) =
-                                self.jit.ndefs.get(&ndef_name).and_then(|e| {
-                                    e.graph.clone().map(|g| {
-                                        let flts: Vec<SynthGraph> =
-                                            e.filters.iter().map(|(_, fg)| fg.clone()).collect();
-                                        (g, flts)
-                                    })
-                                })
-                            {
-                                // Prefix with `::` so internal proxy synth names cannot collide
-                                // with user `SynthDef(\ident, ...)` declarations.
-                                let synth_name = format!("::ndef::{ndef_name}");
-                                self.program_cache
-                                    .retain(|(name, _, _), _| name != &synth_name);
-                                self.synth_defs.insert(
-                                    synth_name.clone(),
-                                    SynthDef {
-                                        name: synth_name.clone(),
-                                        controls: Vec::new(),
-                                        graph,
-                                    },
-                                );
-                                let proxy = EventPatternSpec {
-                                    pairs: vec![(
-                                        "instrument".to_owned(),
-                                        ValueStream::Const(PatVal::Sym(synth_name.clone())),
-                                    )],
-                                    mono: true,
-                                    articulate: false,
-                                };
-                                let pattern = Arc::new(EventPattern::Chain {
-                                    over: self.compile_event_pattern(right, 0)?,
-                                    base: Arc::new(EventPattern::Bind(proxy)),
-                                });
-                                let lane = self.pattern_lane(&pattern, None, span)?;
-                                for p in &mut self.programs {
-                                    if p.synth_def.as_ref().is_some_and(|d| d.name == synth_name) {
-                                        p.post_filters = ndef_filters.clone();
-                                    }
-                                }
-                                self.push_lane(lane, span)?;
-                                self.jit.ensure_ndef(&ndef_name, span)?.playing = false;
-                                self.push_span(span);
-                            }
+                            let pattern = self.compile_event_pattern(right, 0)?;
+                            self.jit
+                                .ensure_ndef(&ndef_name, span)?
+                                .set_pattern(slot, pattern);
                             return Ok(());
                         }
                     }
@@ -620,6 +578,7 @@ impl ProgramCompiler {
                         if method == "clear" {
                             entry.graph = None;
                             entry.filters.clear();
+                            entry.patterns.clear();
                             entry.routed_out_bus = None;
                             entry.routed_in_bus = None;
                             entry.params.clear();
