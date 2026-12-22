@@ -186,11 +186,7 @@ pub(super) fn synth_source(
                     "unison {unison} exceeds the native supersaw's 32-voice ceiling"
                 ));
             }
-            // `detune = detune ?? n ?? 0.18`.
-            let detune = match optional_f64(object.get("detune"), "detune")? {
-                Some(detune) => detune,
-                None => optional_f64(object.get("n"), "n")?.unwrap_or(0.18),
-            };
+            let detune = supersaw_detune(object)?;
             let spread = optional_f64(object.get("spread"), "spread")?.unwrap_or(0.6);
             Ok(Some(rustel_audio::SynthSource::Supersaw {
                 voices: voices as f32,
@@ -327,6 +323,16 @@ pub(super) struct FilterLfoKeys {
     pub(super) shape: &'static str,
     pub(super) skew: &'static str,
     pub(super) dc: &'static str,
+}
+
+/// The detune of a supersaw: `detune ?? n ?? 0.18`.
+pub(super) fn supersaw_detune(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<f64, String> {
+    Ok(match optional_f64(object.get("detune"), "detune")? {
+        Some(detune) => detune,
+        None => optional_f64(object.get("n"), "n")?.unwrap_or(0.18),
+    })
 }
 
 pub(super) const fn filter_lfo_keys(kind: rustel_audio::FilterLfoKind) -> FilterLfoKeys {
@@ -538,6 +544,13 @@ pub fn js_number_spelling(number: &serde_json::Number) -> String {
     }
 }
 
+/// Whether `name` is the name of a wavetable: `wt_` begins it, in small or
+/// capital letters.
+pub fn is_wavetable_name(name: &str) -> bool {
+    name.get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wt_"))
+}
+
 /// `wt_`-named sounds route to the wavetable oscillator.
 pub(super) fn wavetable_controls(
     object: &serde_json::Map<String, serde_json::Value>,
@@ -556,22 +569,15 @@ pub(super) fn wavetable_controls(
     // on the raw `s` would send that spelling down the sample path and play
     // the table's raw PCM as a one-shot. The documented example for `warp`
     // uses the bank form.
-    let banked;
-    let name = match bank_prefixed(object, name)? {
-        Some(prefixed) => {
-            banked = prefixed;
-            banked.as_str()
-        }
-        None => name,
-    };
-    if !name.starts_with("wt_") {
+    let banked = bank_prefixed(object, name)?;
+    let Some(name) = samples.wavetable_name(banked.as_deref().unwrap_or(name)) else {
         return Ok(None);
-    }
+    };
     let n = optional_f64(object.get("n"), "n")?.unwrap_or(0.0);
     // Table selection uses the same bank index math; pitch comes from the
     // frequency path, so the midi argument only matters for note-keyed
     // banks, which wavetable collections do not use.
-    let id = match samples.resolve(name, n, 36.0) {
+    let id = match samples.resolve(&name, n, 36.0) {
         SampleResolution::Found { id, .. } => id,
         SampleResolution::Loading => {
             return Err(VoiceError::SampleLoading(format!(
@@ -1472,7 +1478,7 @@ pub fn ignored_loop_points(value: &serde_json::Value) -> Option<(f64, f64)> {
     let sent = ["midiport", "oscport", "serialport"]
         .iter()
         .any(|key| value.get(*key).is_some_and(|port| !port.is_null()));
-    if sent || is_synth_only_sound(sound) || sound.starts_with("gm_") || sound.starts_with("wt_") {
+    if sent || is_synth_only_sound(sound) || sound.starts_with("gm_") || is_wavetable_name(sound) {
         return None;
     }
     let begin = number("loopBegin").unwrap_or(0.0);
@@ -1519,7 +1525,7 @@ pub(super) fn partials_controls(
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let (requested, mags): (usize, Vec<f64>) = match raw {
+    let (requested, mut mags): (usize, Vec<f64>) = match raw {
         serde_json::Value::Array(items) => (
             items.len(),
             items
@@ -1541,6 +1547,14 @@ pub(super) fn partials_controls(
     };
     if mags.is_empty() {
         return Ok(None);
+    }
+    // The wave is normalized, so only the ratios count. Magnitudes with a
+    // sum near the end of the f32 range are scaled down.
+    let loudest = mags
+        .iter()
+        .fold(0.0_f64, |loudest, mag| loudest.max(mag.abs()));
+    if loudest > 1e30 {
+        mags.iter_mut().for_each(|mag| *mag /= loudest);
     }
     if mags.len() < requested {
         report_notice(

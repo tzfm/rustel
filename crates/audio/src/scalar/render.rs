@@ -3824,7 +3824,7 @@ impl ScalarBackend {
                         }
                         let source_frames = decoded.frames() as f64;
                         let playback_rate = f64::from(sample.playback_rate);
-                        let begin = begin_frame(sample.begin, source_frames, playback_rate);
+                        let mut begin = begin_frame(sample.begin, source_frames, playback_rate);
                         let (duration_secs, natural_stop_secs) =
                             sample.duration_and_natural_stop(decoded, e.duration_secs);
                         let loop_frames = sample.loop_secs.map(|(start, end)| {
@@ -3833,6 +3833,14 @@ impl ScalarBackend {
                                 f64::from(end) * f64::from(decoded.sample_rate()),
                             )
                         });
+                        // A begin past the end of the loop starts at the
+                        // start of the loop, as in Chrome.
+                        if let Some((loop_start, loop_end)) = loop_frames
+                            && loop_end > loop_start
+                            && begin >= loop_end
+                        {
+                            begin = loop_start;
+                        }
                         let increment = playback_rate * f64::from(decoded.sample_rate()) / sr;
                         let (delay, lead) = nudged_start(sample.nudge_secs, e.onset_lead, sr);
                         (

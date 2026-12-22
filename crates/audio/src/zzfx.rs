@@ -187,6 +187,13 @@ fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
 
+/// Whether a phase of so many turns still holds a part of a turn. A huge
+/// slide takes the phase past 2^52 turns, where each value is a whole turn,
+/// and a triangle or a saw would then hold one level.
+fn has_part_turn(turns: f64) -> bool {
+    turns.abs() < f64::from(1u32 << 26) * f64::from(1u32 << 26)
+}
+
 impl ZzfxVoice {
     #[must_use]
     pub fn new(params: &ZzfxParams, sample_rate: f64) -> Self {
@@ -298,12 +305,20 @@ impl ZzfxVoice {
                     } else {
                         // 2: saw. The `+2) % 2` normalises a negative
                         // remainder; keep the double modulus as written.
-                        1.0 - (((2.0 * t / pi2) % 2.0 + 2.0) % 2.0)
+                        if has_part_turn(t / pi2) {
+                            1.0 - (((2.0 * t / pi2) % 2.0 + 2.0) % 2.0)
+                        } else {
+                            0.0
+                        }
                     }
                 } else {
                     // 1: triangle - and -1 (z_square / bare zzfx) lands here
                     // too. `js_round`, not `f64::round`: t goes negative.
-                    1.0 - 4.0 * (js_round(t / pi2) - t / pi2).abs()
+                    if has_part_turn(t / pi2) {
+                        1.0 - 4.0 * (js_round(t / pi2) - t / pi2).abs()
+                    } else {
+                        0.0
+                    }
                 }
             } else {
                 t.sin()

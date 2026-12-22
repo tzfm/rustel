@@ -147,31 +147,74 @@ pub fn stretched_region(
         // A cut needs its own body so it can outlive a larger source.
         return DecodedSample::from_parts(source.sample_rate(), source.channels(), input.to_vec());
     }
-    let mut output = vec![0.0; samples];
-    if region.len() == 1 || frames == 1 {
+    let output = if region.len() == 1 || frames == 1 {
         // A single frame has no pitch to stretch. Keep the transient in both channels.
         let peak = |frame: &[f32]| frame.iter().map(|s| s.abs()).fold(0.0, f32::max);
         let transient = input
             .chunks_exact(channels)
             .max_by(|a, b| peak(a).total_cmp(&peak(b)))
             .unwrap_or(&input[..channels]);
+        let mut output = vec![0.0; samples];
         output[..channels].copy_from_slice(transient);
+        output
     } else {
-        let mut stretcher = signalsmith_stretch::Stretch::preset_default(
-            u32::from(source.channels()),
-            source.sample_rate(),
-        );
-        let playback_rate = region.len() as f64 / frames as f64;
-        if region.len() < stretcher.output_seek_length(playback_rate) {
-            let block = region.len().min(frames);
-            stretcher.configure(u32::from(source.channels()), block, (block / 4).max(1));
-        }
-        stretcher.set_transpose_factor(1.0, None);
-        if !stretcher.exact(input, &mut output) {
-            return Err("timeStretch: the stretcher could not fill the output".to_owned());
-        }
-    }
+        rendered(input, source.channels(), source.sample_rate(), frames)
+    };
     DecodedSample::from_parts(source.sample_rate(), source.channels(), output)
+}
+
+/// Stretch the interleaved `input` to `frames` frames.
+///
+/// The first and last output of a phase vocoder needs the sound on both sides
+/// of it. With silence there, a sound that starts at its full level comes out
+/// too loud or fades in. Its mirror image goes on at the same level, so the
+/// stretcher runs through one at each end, and the output of the first is
+/// dropped.
+fn rendered(input: &[f32], channels: u16, sample_rate: u32, frames: usize) -> Vec<f32> {
+    let width = usize::from(channels);
+    let length = input.len() / width;
+    let playback_rate = length as f64 / frames as f64;
+    let mut stretcher =
+        signalsmith_stretch::Stretch::preset_default(u32::from(channels), sample_rate);
+    if length < stretcher.output_seek_length(playback_rate) {
+        let block = length.min(frames);
+        stretcher.configure(u32::from(channels), block, (block / 4).max(1));
+    }
+    stretcher.set_transpose_factor(1.0, None);
+    // The output follows this far behind the input.
+    let latency = stretcher.output_seek_length(playback_rate);
+    let lead = (latency as f64 / playback_rate).round() as usize;
+    let mut output = vec![0.0; (frames + lead) * width];
+    let (body, rest) = output.split_at_mut(frames * width);
+    stretcher.output_seek(&mirror(input, width, latency, false));
+    stretcher.process(input, body);
+    stretcher.process(&mirror(input, width, latency, true), rest);
+    output.drain(..lead * width);
+    output
+}
+
+/// The `frames` frames before the interleaved `input`, or after it: the sound
+/// played back from that end and upside down, so that a wave goes on through
+/// the end. A sound shorter than that turns round again at its other end.
+fn mirror(input: &[f32], channels: usize, frames: usize, after: bool) -> Vec<f32> {
+    let last = input.len() / channels - 1;
+    let frame = |away: usize| {
+        let turned = away % (2 * last);
+        let (from_end, sign) = if turned <= last {
+            (turned, -1.0)
+        } else {
+            (2 * last - turned, 1.0)
+        };
+        let at = if after { last - from_end } else { from_end } * channels;
+        input[at..at + channels]
+            .iter()
+            .map(move |sample| sample * sign)
+    };
+    if after {
+        (1..=frames).flat_map(frame).collect()
+    } else {
+        (1..=frames).rev().flat_map(frame).collect()
+    }
 }
 
 #[cfg(test)]
@@ -218,6 +261,25 @@ mod tests {
                 (measured - 80.0).abs() < 1.0,
                 "ratio {ratio} rendered {measured} Hz instead of 80 Hz"
             );
+        }
+    }
+
+    /// A tone has its full level from the first moment to the last, at each
+    /// duration.
+    #[test]
+    fn a_stretch_starts_and_ends_at_the_level_of_the_source() {
+        let source = sine(440.0, 0.5);
+        for ratio in [0.5_f32, 0.75, 1.5, 2.0] {
+            let stretched = stretched(&source, ratio).expect("a sine stretches");
+            // Two periods of the tone.
+            for (index, part) in stretched.pcm().as_chunks::<200>().0.iter().enumerate() {
+                let level = rms(part) / rms(source.pcm());
+                assert!(
+                    (0.85..1.15).contains(&level),
+                    "ratio {ratio}: {level} of the level at frame {}",
+                    index * 200
+                );
+            }
         }
     }
 

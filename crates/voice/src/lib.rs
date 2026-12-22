@@ -11,6 +11,8 @@
 mod bus_names;
 mod csound;
 
+use std::borrow::Cow;
+
 pub use bus_names::BusNames;
 pub use csound::CsoundRequest;
 
@@ -31,8 +33,8 @@ use modulators::modulator_controls_with_samples;
 use modulators::{filter_lfo_control, modulator_controls};
 pub use reference::SOUND_REFERENCE;
 pub use sources::{
-    bank_prefixed, banked_name, ignored_loop_points, js_number_spelling, sample_default_midi,
-    talkit_refusal,
+    bank_prefixed, banked_name, ignored_loop_points, is_wavetable_name, js_number_spelling,
+    sample_default_midi, talkit_refusal,
 };
 use sources::{
     fm_controls, oscillator_waveform, partials_controls, pulse_width_lfo_controls,
@@ -387,6 +389,47 @@ mod tests {
             12,
             "a short note keeps half"
         );
+    }
+
+    /// A controller beside a value of the plugin reaches the plugin, unless
+    /// that value is the one that the controller moves.
+    #[test]
+    fn a_controller_is_left_out_only_when_the_score_sets_its_value() {
+        struct Plugin(std::cell::RefCell<Vec<(String, f64)>>);
+        impl super::SampleLookup for Plugin {
+            fn resolve(&self, _s: &str, _n: f64, _midi: f64) -> super::SampleResolution {
+                super::SampleResolution::Unknown
+            }
+            fn insert(
+                &self,
+                request: &super::PluginRequest<'_>,
+            ) -> Result<Option<rustel_audio::InsertControls>, String> {
+                let values = request.params.iter();
+                *self.0.borrow_mut() = values.map(|(key, v)| (key.to_string(), *v)).collect();
+                Ok(None)
+            }
+            fn insert_param(&self, _: &str, _: bool, param: &str) -> Option<(u32, f64)> {
+                // `modulation` is a knob of this plugin.
+                let id = match param {
+                    "modulation" => 7,
+                    "modwheel" | "cc1" => 100,
+                    _ => return None,
+                };
+                Some((id, 0.0))
+            }
+        }
+        for (key, sent) in [("modulation", 2), ("modwheel", 1)] {
+            let plugin = Plugin(Default::default());
+            let value = serde_json::json!({
+                "note": 60, "ccn": 1, "ccv": 0.8,
+                "vsti": { "name": "piano", "params": { key: 0.9 } },
+            });
+            super::resolve_voice_with_samples(&value, 1, 0.5, 0.0, 48_000, 0.5, &plugin)
+                .expect("the note plays");
+            let values = plugin.0.into_inner();
+            assert_eq!(values.len(), sent, "{key}: {values:?}");
+            assert_eq!(values[0], (key.to_owned(), 0.9));
+        }
     }
 
     /// A library still fetching a manifest answers Loading for every name
@@ -1397,6 +1440,76 @@ mod tests {
         }
     }
 
+    /// A modulator finds the value the voice plays, however the score set it.
+    #[test]
+    fn a_modulator_rides_the_value_the_voice_plays() {
+        use rustel_audio::ModTarget;
+        let aim = |sound: &str, control: &str| {
+            let json = format!(
+                r#"{{"s": "sine", {sound}, "lfo": {{"a": {{"control": "{control}", "rate": 2}}}}}}"#
+            );
+            let (lfos, _, _) =
+                modulator_controls(&object(&json), 1.0, 0.1, 0.0, 0.5, 220.0).expect("no refusal");
+            lfos[0].map(|lfo| (lfo.target, lfo.param_base))
+        };
+
+        let sweep = r#""cutoff": 600, "lpshape": "saw""#;
+        let lowpass = rustel_audio::FilterLfoKind::Lowpass;
+        let matrix = r#""fmi80": 2, "fmh8": 1.5"#;
+        let diode = r#""distort": 2, "distorttype": "diode""#;
+        let pair = r#""diode": [2, 0.5]"#;
+        for (sound, control, found) in [
+            (
+                sweep,
+                "lpdepth",
+                Some((ModTarget::FilterLfoDepth(lowpass), 600.0)),
+            ),
+            (matrix, "fmh8", Some((ModTarget::FmFreq(7), 330.0))),
+            (matrix, "fmi8", None),
+            (diode, "diode", Some((ModTarget::Distort, 2.0))),
+            (diode, "distorttype", None),
+            (pair, "distort", Some((ModTarget::Distort, 2.0))),
+            (pair, "distortvol", Some((ModTarget::DistortVol, 0.5))),
+            (r#""distort": 2"#, "diode", None),
+            (
+                r#""s": "supersaw", "n": 2"#,
+                "detune",
+                Some((ModTarget::SourceFreqspread, 2.0)),
+            ),
+        ] {
+            assert_eq!(aim(sound, control), found, "{control} on {sound}");
+        }
+    }
+
+    /// A bus modulator aims as an LFO does: at a stage by its number, and at
+    /// another modulator by its name.
+    #[test]
+    fn a_bus_modulator_reaches_a_stage_and_another_modulator() {
+        use rustel_audio::{ModTarget, ModulatorParam};
+        let aim = |bmod: &str| {
+            let json = format!(
+                r#"{{"cutoff": 1200, "FX": [{{"cutoff": 400}}],
+                    "lfo": {{"wob": {{"control": "cutoff", "rate": 2}}}}, "bmod": {{"a": {bmod}}}}}"#
+            );
+            let (_, _, buses) =
+                modulator_controls(&object(&json), 1.0, 0.1, 0.0, 0.5, 220.0).expect("no refusal");
+            buses[0].map(|bus| (bus.fxi, bus.target, bus.param_base))
+        };
+
+        assert_eq!(
+            aim(r#"{"bus": 1, "control": "cutoff"}"#),
+            Some((None, ModTarget::LowpassFreq, 1200.0))
+        );
+        assert_eq!(
+            aim(r#"{"bus": 1, "control": "cutoff", "fxi": 0}"#),
+            Some((Some(0), ModTarget::LowpassFreq, 400.0))
+        );
+        assert_eq!(
+            aim(r#"{"bus": 1, "control": "lfo_wob", "subControl": "rate"}"#),
+            Some((None, ModTarget::LfoParam(0, ModulatorParam::Rate), 2.0))
+        );
+    }
+
     // Synth pitch modulation uses frequency; samples use detune in cents with base 0.
     #[test]
     fn a_pitch_modulator_rides_detune_on_a_sample_and_frequency_on_a_synth() {
@@ -2356,7 +2469,7 @@ pub fn onset_host_lookup_need(value: &serde_json::Value) -> HostLookupNeed {
     match object.get("s") {
         None => HostLookupNeed::None,
         Some(serde_json::Value::String(name)) => {
-            if !name.starts_with("wt_") && is_synth_only_sound(name) {
+            if !is_wavetable_name(name) && is_synth_only_sound(name) {
                 HostLookupNeed::None
             } else {
                 HostLookupNeed::Probe
@@ -2377,7 +2490,10 @@ pub fn onset_host_lookup_need(value: &serde_json::Value) -> HostLookupNeed {
 ///
 /// Samples and soundfonts land here. The oscillators, the wavetable and the
 /// other worklet synths all declare a real `frequency`.
-fn source_pitch_rides_detune(object: &serde_json::Map<String, serde_json::Value>) -> bool {
+fn source_pitch_rides_detune(
+    object: &serde_json::Map<String, serde_json::Value>,
+    samples: &dyn SampleLookup,
+) -> bool {
     match object.get("s").and_then(serde_json::Value::as_str) {
         // No sound named at all is the default oscillator.
         None => false,
@@ -2387,11 +2503,8 @@ fn source_pitch_rides_detune(object: &serde_json::Map<String, serde_json::Value>
             // under a bank that lacks it, and an oscillator rides its
             // frequency: only a sample rides detune.
             let banked = bank_prefixed(object, name).ok().flatten();
-            let wavetable = name.starts_with("wt_")
-                || banked
-                    .as_deref()
-                    .is_some_and(|banked| banked.starts_with("wt_"));
-            !wavetable && !is_native_synth_sound(name)
+            let wavetable = samples.wavetable_name(banked.as_deref().unwrap_or(name));
+            wavetable.is_none() && !is_native_synth_sound(name)
         }
     }
 }
@@ -2515,6 +2628,12 @@ pub trait SampleLookup {
         _ratio: f64,
     ) -> SampleResolution {
         SampleResolution::Unknown
+    }
+
+    /// The name of the wavetable that `name` plays, or `None` when `name` is
+    /// another sound. A host with bank aliases gives the name they stand for.
+    fn wavetable_name<'a>(&self, name: &'a str) -> Option<Cow<'a, str>> {
+        is_wavetable_name(name).then_some(Cow::Borrowed(name))
     }
 
     /// The bus names of this host. Without them a named bus is refused.
