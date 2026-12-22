@@ -70,8 +70,8 @@ pub(super) fn speak(
         }
         _ => {}
     }
-    // Some words and numbers panic in the synthesizer. The boundary keeps the
-    // score and the speech table alive, as the decoders do.
+    // A panic in the synthesizer must not stop the score or poison the speech
+    // table. The decoders have the same boundary.
     let render = || rustel_talkit::render::render(request.text, &request.params);
     let pcm = std::panic::catch_unwind(std::panic::AssertUnwindSafe(render))
         .map_err(|_| format!("talkit cannot speak \"{}\"", request.text))?;
@@ -230,15 +230,11 @@ mod tests {
     }
 
     #[test]
-    fn text_the_synthesizer_cannot_take_is_refused_and_later_words_still_speak() {
+    fn accented_words_and_odd_numbers_are_spoken() {
         let library = library();
         for text in ["caf\u{e9}", "1.2.3", "1234,567", "1000:30"] {
-            let Err(error) = speak(&library.shared, &request(text)) else {
-                panic!("{text:?} is refused");
-            };
-            assert!(error.contains("cannot speak"), "{error}");
+            seated(speak(&library.shared, &request(text)).expect("spoken"));
         }
-        seated(speak(&library.shared, &request("hello")).expect("spoken"));
     }
 
     #[test]
