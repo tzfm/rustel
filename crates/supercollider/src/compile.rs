@@ -11,7 +11,7 @@ use crate::ast::{
     Arg, AssignTarget, BinOp, CompClause, Expr, ExprKind, Param, Program, Stmt, UnaryOp,
 };
 use crate::dsp::{PersistentNodeSpec, ScProgramSpec};
-use crate::event_tree::{EventPattern, KeyOp, MAX_PATTERN_LANES, unroll};
+use crate::event_tree::{EventPattern, KeyOp, MAX_PATTERN_LANES, Parts, unroll};
 use crate::jitlib::{
     JitState, MAX_BRIDGE_DEFS, MAX_JIT_ENTRIES, MidiDefKind, MidiDefSpec, MidiOutHandle,
     NDEF_ORDER_BASE, NetAddrHandle, OscDefSpec,

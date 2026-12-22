@@ -75,7 +75,31 @@ fn in_order(items: Vec<Arc<EventPattern>>) -> EventPattern {
             repeats: 1,
             offset: 0,
         },
-        items,
+        parts: Parts::Items(items),
+    }
+}
+
+/// `Padd`, `Pset` and others take a value for each event. The classes with a `p` at the end
+/// take one for each time that the pattern plays to its end.
+fn changed_key(
+    class: &str,
+    key: String,
+    op: KeyOp,
+    value: ValueStream,
+    inner: Arc<EventPattern>,
+) -> EventPattern {
+    if class.ends_with('p') {
+        EventPattern::List {
+            parts: Parts::Keyed { key, op, inner },
+            order: value,
+        }
+    } else {
+        EventPattern::Key {
+            key,
+            op,
+            value,
+            inner,
+        }
     }
 }
 
@@ -313,25 +337,25 @@ impl ProgramCompiler {
                 quant: Some(self.eval_arg_num(args, 1).unwrap_or(4.0)),
                 inner: self.event_arg(args, 0, depth)?,
             },
-            "Pset" | "Psetp" | "Padd" | "Paddp" | "Pmul" | "Pmulp" => EventPattern::Key {
-                key: args
+            "Pset" | "Psetp" | "Padd" | "Paddp" | "Pmul" | "Pmulp" => {
+                let key = args
                     .first()
                     .and_then(|a| self.eval_sym_or_str(&a.value))
-                    .unwrap_or_else(|| "mtranspose".to_owned()),
-                op: match class {
+                    .unwrap_or_else(|| "mtranspose".to_owned());
+                let op = match class {
                     "Pset" | "Psetp" => KeyOp::Set,
                     "Padd" | "Paddp" => KeyOp::Add,
                     _ => KeyOp::Mul,
-                },
-                value: self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?,
-                inner: self.event_arg(args, 2, depth)?,
-            },
-            "Pstretch" | "Pstretchp" => EventPattern::Key {
-                key: "dur".to_owned(),
-                op: KeyOp::Stretch,
-                value: self.compile_arg_stream_or_num(args, 0, depth + 1, 1.0)?,
-                inner: self.event_arg(args, 1, depth)?,
-            },
+                };
+                let value = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
+                let inner = self.event_arg(args, 2, depth)?;
+                changed_key(class, key, op, value, inner)
+            }
+            "Pstretch" | "Pstretchp" => {
+                let value = self.compile_arg_stream_or_num(args, 0, depth + 1, 1.0)?;
+                let inner = self.event_arg(args, 1, depth)?;
+                changed_key(class, "dur".to_owned(), KeyOp::Stretch, value, inner)
+            }
             "PfadeIn" | "PfadeOut" => {
                 let (from, to) = if class == "PfadeIn" {
                     (0.0, 1.0)
@@ -381,7 +405,7 @@ impl ProgramCompiler {
             }
             "Psym" => match args.first() {
                 Some(names) => EventPattern::List {
-                    items: Vec::new(),
+                    parts: Parts::Names,
                     order: self.compile_value_stream(&names.value, depth + 1)?,
                 },
                 None => EventPattern::Par(Vec::new()),
@@ -541,7 +565,10 @@ impl ProgramCompiler {
         }];
         order_args.extend_from_slice(&args[1..]);
         let order = self.compile_pattern_class(class, &order_args, depth + 1, expr)?;
-        Ok(EventPattern::List { items, order })
+        Ok(EventPattern::List {
+            parts: Parts::Items(items),
+            order,
+        })
     }
 
     /// The patterns that the body of a `Pspawner` starts, in the order that they play.

@@ -396,6 +396,15 @@ fn a_played_pattern_follows_later_changes_of_its_pdefs() {
 }
 
 #[test]
+fn a_changed_pattern_keeps_its_length_and_paddp_repeats_it() {
+    let two = r"Pbind(\midinote, Pseq([60, 64], 1), \dur, 0.25)";
+    let set = format!(r"Pset(\midinote, 72, {two}).play;");
+    assert_eq!(notes(&set, 1), [72.0, 72.0]);
+    let add = format!(r"Paddp(\midinote, Pseq([0, 12], 1), {two}).play;");
+    assert_eq!(notes(&add, 1), [60.0, 64.0, 72.0, 76.0]);
+}
+
+#[test]
 fn a_pattern_without_a_length_plays_nothing() {
     for src in [
         r"Pfindur(0, Pbind(\midinote, 60, \dur, 0.25)).play;",

@@ -53,12 +53,8 @@ pub enum EventPattern {
     Bind(EventPatternSpec),
     /// `Pdef(\name)`. The name is looked up when the pattern plays.
     Named(String),
-    /// Patterns that play one after the other. `order` gives the index of an item. For a
-    /// `Psym` it gives a name, or an array of names that play together.
-    List {
-        items: Vec<Arc<EventPattern>>,
-        order: ValueStream,
-    },
+    /// Patterns that play one after the other, one for each value of `order`.
+    List { parts: Parts, order: ValueStream },
     /// Patterns that play together, each from its own beat on.
     Par(Vec<(f64, Arc<EventPattern>)>),
     /// `over <> base`.
@@ -82,6 +78,49 @@ pub enum EventPattern {
     },
 }
 
+/// What a list plays for one value of its order.
+#[derive(Clone, Debug)]
+pub enum Parts {
+    /// The item at the index.
+    Items(Vec<Arc<EventPattern>>),
+    /// The `Pdef` of the name, or together the `Pdef`s of an array of names.
+    Names,
+    /// `inner` with one key changed by the value, as in `Paddp`.
+    Keyed {
+        key: String,
+        op: KeyOp,
+        inner: Arc<EventPattern>,
+    },
+}
+
+impl Parts {
+    fn pick(&self, value: PatVal) -> Option<Arc<EventPattern>> {
+        let named = |name| Arc::new(EventPattern::Named(name));
+        Some(match self {
+            Self::Items(items) => Arc::clone(items.get(value.as_f64()? as usize)?),
+            Self::Names => match value {
+                PatVal::Sym(name) => named(name),
+                PatVal::Array(names) => Arc::new(EventPattern::Par(
+                    names
+                        .into_iter()
+                        .filter_map(|name| match name {
+                            PatVal::Sym(name) => Some((0.0, named(name))),
+                            _ => None,
+                        })
+                        .collect(),
+                )),
+                _ => return None,
+            },
+            Self::Keyed { key, op, inner } => Arc::new(EventPattern::Key {
+                key: key.clone(),
+                op: *op,
+                value: ValueStream::Const(value),
+                inner: Arc::clone(inner),
+            }),
+        })
+    }
+}
+
 impl EventPattern {
     /// A pattern that plays nothing for `beats`.
     pub(crate) fn silence(beats: f64) -> Self {
@@ -91,7 +130,11 @@ impl EventPattern {
     fn children(&self) -> Vec<&Arc<Self>> {
         match self {
             Self::Bind(_) | Self::Named(_) => Vec::new(),
-            Self::List { items, .. } => items.iter().collect(),
+            Self::List { parts, .. } => match parts {
+                Parts::Items(items) => items.iter().collect(),
+                Parts::Names => Vec::new(),
+                Parts::Keyed { inner, .. } => vec![inner],
+            },
             Self::Par(parts) => parts.iter().map(|(_, part)| part).collect(),
             Self::Chain { base, over } => vec![base, over],
             Self::Key { inner, .. } | Self::Limit { inner, .. } => vec![inner],
@@ -124,8 +167,11 @@ impl EventPattern {
     /// True when a part of the pattern is looked up by its name.
     pub(crate) fn uses_names(&self) -> bool {
         match self {
-            Self::Named(_) => true,
-            Self::List { items, .. } if items.is_empty() => true,
+            Self::Named(_)
+            | Self::List {
+                parts: Parts::Names,
+                ..
+            } => true,
             _ => self.children().iter().any(|child| child.uses_names()),
         }
     }
@@ -136,8 +182,16 @@ impl EventPattern {
         Arc::new(match &**self {
             Self::Named(n) if n == name => return Arc::clone(source),
             Self::Bind(_) | Self::Named(_) => return Arc::clone(self),
-            Self::List { items, order } => Self::List {
-                items: items.iter().map(sub).collect(),
+            Self::List { parts, order } => Self::List {
+                parts: match parts {
+                    Parts::Items(items) => Parts::Items(items.iter().map(sub).collect()),
+                    Parts::Names => Parts::Names,
+                    Parts::Keyed { key, op, inner } => Parts::Keyed {
+                        key: key.clone(),
+                        op: *op,
+                        inner: sub(inner),
+                    },
+                },
                 order: order.clone(),
             },
             Self::Par(parts) => Self::Par(parts.iter().map(|(at, p)| (*at, sub(p))).collect()),
@@ -167,26 +221,6 @@ impl EventPattern {
                 quant: *quant,
                 inner: sub(inner),
             },
-        })
-    }
-
-    /// The pattern that a list plays for one value of its order.
-    fn picked(&self, pick: PatVal) -> Option<Arc<Self>> {
-        let Self::List { items, .. } = self else {
-            return None;
-        };
-        Some(match pick {
-            PatVal::Sym(name) => Arc::new(Self::Named(name)),
-            PatVal::Array(names) => Arc::new(Self::Par(
-                names
-                    .into_iter()
-                    .filter_map(|name| match name {
-                        PatVal::Sym(name) => Some((0.0, Arc::new(Self::Named(name)))),
-                        _ => None,
-                    })
-                    .collect(),
-            )),
-            index => Arc::clone(items.get(index.as_f64()? as usize)?),
         })
     }
 }
@@ -384,10 +418,11 @@ impl Run<'_> {
                 .pdefs
                 .get(name)
                 .is_some_and(|source| self.endless(source, depth)),
-            EventPattern::List { items, order } => {
-                order.endless() || items.iter().any(|item| self.endless(item, depth))
+            EventPattern::List { order, .. } if order.endless() => true,
+            EventPattern::List { .. } | EventPattern::Par(_) => {
+                let mut parts = pattern.children().into_iter();
+                parts.any(|part| self.endless(part, depth))
             }
-            EventPattern::Par(parts) => parts.iter().any(|(_, part)| self.endless(part, depth)),
             EventPattern::Chain { base, over } => {
                 self.endless(base, depth) && self.endless(over, depth)
             }
@@ -479,12 +514,12 @@ impl Run<'_> {
                 }
                 return self.open(&source, lane, last, below);
             }
-            EventPattern::List { order, .. } => Node::Parts {
+            EventPattern::List { parts, order } => Node::List {
+                parts: parts.clone(),
                 order: StreamCursor::new(order.clone(), self.rng),
                 single: order.is_single(),
                 pass_len: order.pass_len(),
                 loops: last && order.endless(),
-                source: Arc::clone(pattern),
                 picks: 0,
                 ahead: None,
                 part: None,
@@ -610,8 +645,8 @@ enum Node {
         loops: bool,
         count: usize,
     },
-    Parts {
-        source: Arc<EventPattern>,
+    List {
+        parts: Parts,
         order: StreamCursor,
         /// The order always picks the same pattern.
         single: bool,
@@ -678,8 +713,8 @@ impl Player {
                 event.lane = self.lane;
                 Some(event)
             }
-            Node::Parts {
-                source,
+            Node::List {
+                parts,
                 order,
                 single,
                 pass_len,
@@ -714,7 +749,7 @@ impl Player {
                         None => run.pull(order, &input.keys, now)?,
                     };
                     *picks += 1;
-                    let mut pattern = source.picked(pick)?;
+                    let mut pattern = parts.pick(pick)?;
                     let mut place = (self.lane, false);
                     if run.endless(&pattern, self.depth) {
                         if !*single {
