@@ -771,17 +771,18 @@ that is the value of a plugin key moves the parameter value at once: see
 next note.
 
 Ctrl+J opens the quick action at the caret or selection. On a number, it can
-create a slider. On a slider, it can change or remove the control. When two or
-more lanes are selected (including from Vim Visual mode), it folds them into a
-single `stack(...)` lane while keeping comments and muted lanes silent. When
-the caret or selection sits on a `stack(...)` or `.stack(...)` lane, it splits
-the voices back into separate lanes and carries any trailing method chain onto
-each voice. Selecting a subset of voices inside a three-or-more voice
-`stack(...)` also offers pulling just the selected voices out into separate
-lanes. The action is not offered when the score has a syntax error, or when the
-edit would change which lanes play: for example, a soloed lane with one that is
-not, or a named lane when another lane has the same name. These source edits
-require an update before they change playback.
+create a slider. On a slider, it can change or remove the control. It creates
+no slider in a KabelSalat graph `K(...)`, because a slider cannot become a
+control there. When two or more lanes are selected (including from Vim Visual
+mode), it folds them into a single `stack(...)` lane while keeping comments and
+muted lanes silent. When the caret or selection sits on a `stack(...)` or
+`.stack(...)` lane, it splits the voices back into separate lanes and carries
+any trailing method chain onto each voice. Selecting a subset of voices inside
+a three-or-more voice `stack(...)` also offers pulling just the selected voices
+out into separate lanes. The action is not offered when the score has a syntax
+error, or when the edit would change which lanes play: for example, a soloed
+lane with one that is not, or a named lane when another lane has the same name.
+These source edits require an update before they change playback.
 
 The sliders page in Settings can bind a MIDI knob or controller axis to a
 slider. The keybinds page can bind a button to any studio action, Update and
