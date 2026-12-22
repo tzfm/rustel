@@ -838,24 +838,13 @@ impl App {
             || (self.layout_due.is_some() && self.layout_due_is_live_reinstall)
     }
 
-    /// Where the audible spans lost a live number to a write - its literal
-    /// replaced after the text it was evaluated in - the number's own place
-    /// stands in, found by its id.
-    pub(super) fn live_number_spans(&self) -> Vec<SliderSpan> {
-        let Some(scene) = self.audible_scene else {
-            return Vec::new();
-        };
+    /// Where the live numbers of `scene` stand in its text now, by id. A rail
+    /// can take a number out of the text and put it back, so only its id
+    /// tells where a layout's number went.
+    pub(super) fn live_number_places(&self, scene: SceneId) -> Vec<(String, Range<usize>)> {
         self.live_numbers_now(scene)
             .into_iter()
-            .map(|number| SliderSpan {
-                id: number.id,
-                from: number.range.start,
-                to: number.range.end,
-                min: f64::MIN,
-                max: f64::MAX,
-                step: f64::MIN_POSITIVE,
-                value: 0.0,
-            })
+            .map(|number| (number.id, number.range))
             .collect()
     }
 

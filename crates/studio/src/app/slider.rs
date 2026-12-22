@@ -128,29 +128,64 @@ fn decimal_value(value: f64, decimals: usize) -> f64 {
 impl App {
     /// Place the audible generation's sliders in its own text.
     pub(super) fn rebuild_slider_spans(&mut self) {
-        self.follow_slider_spans();
-        let mut previous = self.live_number_spans();
-        previous.extend(std::mem::take(&mut self.sliders));
+        self.sliders.clear();
         self.sliders_revision = None;
-        let Some(revision) = self.visual_revision else {
-            return;
+        if let (Some(scene), Some(revision)) = (self.audible_scene, self.visual_revision) {
+            (self.sliders, self.sliders_revision) = self.place_slider_spans(scene, revision, "");
+            self.sync_scene_pins(scene);
+        }
+    }
+
+    /// The sliders of the layout that landed, in the text of `scene` as it
+    /// stands now. `revision` is the text the layout was made against.
+    /// `prefix` goes in front of each id: one part of a multi-part stack has
+    /// `part:<scene>:`, so identical byte-offset ids across panes route
+    /// independently in `JsRuntime`.
+    pub(super) fn place_slider_spans(
+        &self,
+        scene: SceneId,
+        revision: Revision,
+        prefix: &str,
+    ) -> (Vec<SliderSpan>, Option<Revision>) {
+        let (Some(layout), Some(editor)) = (
+            self.visual.layout(),
+            self.scenes.get(scene).map(|scene| &scene.editor),
+        ) else {
+            return (Vec::new(), None);
         };
-        let Some(layout) = self.visual.layout() else {
-            return;
+        let controls = self.control_spans(scene);
+        let numbers = self.live_number_places(scene);
+        let spans = layout.sliders.iter().filter_map(|slider| {
+            let number = || numbers.iter().find(|(id, _)| *id == slider.id);
+            let range = slider_span_range(editor, revision, slider, &controls)
+                .or_else(|| number().map(|(_, range)| range.clone()))?;
+            Some(SliderSpan {
+                id: format!("{prefix}{}", slider.id),
+                from: range.start,
+                to: range.end,
+                min: slider.min,
+                max: slider.max,
+                step: slider.step,
+                value: slider.value,
+            })
+        });
+        (spans.collect(), Some(editor.revision()))
+    }
+
+    /// Where the controls of `scene` stand in its text now, each with the
+    /// value it was evaluated at or a move wrote since. A number typed over
+    /// is not that value.
+    fn control_spans(&self, scene: SceneId) -> Vec<SliderSpan> {
+        let (Some(set), Some(entry)) = (self.live_sliders.get(&scene), self.scenes.get(scene))
+        else {
+            return Vec::new();
         };
-        let Some(audible) = self.audible_scene else {
-            return;
-        };
-        let Some(editor) = self.scenes.get(audible).map(|scene| &scene.editor) else {
-            return;
-        };
-        let mut spans = Vec::with_capacity(layout.sliders.len());
-        for slider in &layout.sliders {
-            let Some(range) = slider_span_range(editor, revision, slider, &slider.id, &previous)
-            else {
-                continue;
-            };
-            spans.push(SliderSpan {
+        let spans = set.sliders.iter().filter_map(|live| {
+            let slider = &live.slider;
+            let range = entry
+                .editor
+                .map_range_since(set.revision, slider.from..slider.to)?;
+            Some(SliderSpan {
                 id: slider.id.clone(),
                 from: range.start,
                 to: range.end,
@@ -158,45 +193,9 @@ impl App {
                 max: slider.max,
                 step: slider.step,
                 value: slider.value,
-            });
-        }
-        self.sliders = spans;
-        self.sliders_revision = Some(editor.revision());
-        self.sync_scene_pins(audible);
-    }
-
-    /// Build slider spans for one part of a multi-part stack, scoping each
-    /// slider id with `part:<scene>:` so identical byte-offset ids across
-    /// panes route independently in `JsRuntime`.
-    pub(super) fn build_part_slider_spans(
-        &self,
-        scene: SceneId,
-        revision: Revision,
-        previous: &[SliderSpan],
-    ) -> (Vec<SliderSpan>, Option<Revision>) {
-        let Some(layout) = self.visual.layout() else {
-            return (Vec::new(), None);
-        };
-        let Some(editor) = self.scenes.get(scene).map(|scene| &scene.editor) else {
-            return (Vec::new(), None);
-        };
-        let mut spans = Vec::with_capacity(layout.sliders.len());
-        for slider in &layout.sliders {
-            let id = format!("part:{}:{}", scene.0, slider.id);
-            let Some(range) = slider_span_range(editor, revision, slider, &id, previous) else {
-                continue;
-            };
-            spans.push(SliderSpan {
-                id,
-                from: range.start,
-                to: range.end,
-                min: slider.min,
-                max: slider.max,
-                step: slider.step,
-                value: slider.value,
-            });
-        }
-        (spans, Some(editor.revision()))
+            })
+        });
+        spans.collect()
     }
 
     /// Carry the slider spans through whatever was edited since they were
@@ -1169,14 +1168,16 @@ impl App {
     /// Send the owed slider values in the order they were owed. A value
     /// the full command queue refuses stays owed for the next turn.
     pub(super) fn flush_pending_sliders(&mut self) {
-        if !self.engine_connected || !self.is_playing() {
+        // A start has its layout before the first snapshot that says it plays.
+        let sounding = self.is_playing() || self.layout_generation.is_some();
+        if !self.engine_connected || !sounding {
             self.pending_sliders.clear();
             return;
         }
         // A score on its way names its sliders by their new places, and the
         // engine refuses the old names. The move waits for the layout, which
-        // renames it: see [`Self::rename_owed_sliders`].
-        if self.whole_score_is_landing() {
+        // hands it over: see [`Self::sync_moved_sliders`].
+        if self.score_is_landing() {
             return;
         }
         let worker = &self.worker;
@@ -1190,56 +1191,40 @@ impl App {
         });
     }
 
-    /// Whether the engine takes a new whole score now, or took one whose
-    /// layout is not here yet. A launch that waits for its line, or an update
-    /// that waits for its sounds, leaves the score in play as it is.
-    fn whole_score_is_landing(&self) -> bool {
-        self.playing_parts.is_empty()
-            && (self.layout_due.is_some()
-                || (!self.inflight.is_empty()
-                    && self.pending_evaluation.is_none()
-                    && self.is_evaluating()))
+    /// Whether the engine takes a new score now, or took one whose layout is
+    /// not here yet. A launch that waits for its line, or an update that
+    /// waits for its sounds, leaves the score in play as it is.
+    fn score_is_landing(&self) -> bool {
+        self.layout_due.is_some()
+            || (!self.inflight.is_empty()
+                && self.pending_evaluation.is_none()
+                && self.is_evaluating())
     }
 
-    /// Where each owed move of a whole score stands in the text, before its
-    /// layout replaces the names.
-    pub(super) fn take_owed_sliders(&mut self) -> Vec<(usize, f64, bool)> {
-        if self.pending_sliders.is_empty() {
-            return Vec::new();
-        }
-        self.follow_slider_spans();
+    /// Once a layout lands, every slider of `scene` plays the value a control
+    /// last moved it to: a move made after the score's text was evaluated is
+    /// handed over now, under the name the slider has in this score. A number
+    /// typed over and not evaluated stays out of the sound.
+    pub(super) fn sync_moved_sliders(&mut self, scene: SceneId) {
+        let controls = self.control_spans(scene);
+        let spans = match self.playing_parts.get_mut(&scene) {
+            Some(part) => &mut part.sliders,
+            None => &mut self.sliders,
+        };
         let mut owed = Vec::new();
-        let spans = &self.sliders;
-        self.pending_sliders.retain(|(id, value, smooth)| {
-            let Some(span) = spans.iter().find(|span| span.id == *id) else {
-                return true;
-            };
-            owed.push((span.from, *value, *smooth));
-            false
-        });
-        owed
-    }
-
-    /// Owe the moves of [`Self::take_owed_sliders`] under the names of the
-    /// layout that is here now. A layout of another scene than `scene`, whose
-    /// sliders moved, has no place for them.
-    pub(super) fn rename_owed_sliders(
-        &mut self,
-        scene: Option<SceneId>,
-        owed: Vec<(usize, f64, bool)>,
-    ) {
-        if self.audible_scene != scene {
-            return;
-        }
-        for (at, value, smooth) in owed {
-            let moved = self
-                .sliders
-                .iter()
-                .find(|span| span.from == at)
-                .map(|span| (span.id.clone(), span.clamp(value)));
-            if let Some((id, value)) = moved {
-                self.owe_slider(id, value, smooth);
+        for span in spans {
+            if let Some(control) = controls.iter().find(|control| control.from == span.from)
+                && control.value != span.value
+            {
+                span.value = control.value;
+                owed.push((span.id.clone(), span.clamp(control.value)));
             }
+        }
+        if !owed.is_empty() {
+            self.slider_tape_due = Some(Instant::now() + TAPE_GESTURE_SETTLE);
+        }
+        for (id, value) in owed {
+            self.owe_slider(id, value, false);
         }
     }
 
@@ -1632,23 +1617,23 @@ pub(super) fn pointer_value(
 /// against. Moving a slider replaces its literal outright, and a range whose
 /// every byte was replaced maps forward to nothing - so a slider the studio
 /// has already placed keeps the span `set_slider` maintains by hand, rather
-/// than dying on the very move that proved it works. Nothing to map and
-/// nothing remembered is a slider the score no longer has, and stays a drop.
-/// `id` is the id of its span, which names the part of a stack.
-pub(super) fn slider_span_range(
+/// than dying on the very move that proved it works. Its place in the text
+/// tells which span that is: its id is another one in a score where a number
+/// has another length. Nothing to map and nothing placed is a slider the
+/// score no longer has, and stays a drop.
+fn slider_span_range(
     editor: &Editor,
     revision: Revision,
     slider: &rustel_runtime::ui_events::UiSlider,
-    id: &str,
-    previous: &[SliderSpan],
+    placed: &[SliderSpan],
 ) -> Option<std::ops::Range<usize>> {
-    if let Some(range) = editor.map_range_since(revision, slider.from..slider.to) {
-        return Some(range);
-    }
-    previous
-        .iter()
-        .find(|span| span.id == id)
-        .map(|span| span.from..span.to)
+    editor
+        .map_range_since(revision, slider.from..slider.to)
+        .or_else(|| {
+            let from = editor.map_offset_since(revision, slider.from)?;
+            let span = placed.iter().find(|span| span.from == from)?;
+            Some(span.from..span.to)
+        })
 }
 
 #[cfg(test)]
@@ -1680,7 +1665,7 @@ mod tests {
             // Untouched, the layout's own range maps through and no memory is
             // consulted.
             assert_eq!(
-                slider_span_range(&editor, revision, slider, &slider.id, &[]),
+                slider_span_range(&editor, revision, slider, &[]),
                 Some(slider.from..slider.to)
             );
 
@@ -1718,7 +1703,6 @@ mod tests {
                 &editor,
                 revision,
                 slider,
-                &slider.id,
                 std::slice::from_ref(&hand_placed),
             )
             .expect("the slider is not dropped");
@@ -1727,10 +1711,7 @@ mod tests {
 
             // A slider nobody has placed stays a drop: an unknown id is not
             // invented a position.
-            assert_eq!(
-                slider_span_range(&editor, revision, slider, &slider.id, &[]),
-                None
-            );
+            assert_eq!(slider_span_range(&editor, revision, slider, &[]), None);
         }
 
         #[test]
@@ -2125,6 +2106,60 @@ mod tests {
                     .any(|(id, value, _)| *id == gain_id && *value == 0.75),
                 "the gain's final value is owed"
             );
+        }
+
+        /// A step made while a new score is on its way reaches the slider of
+        /// that score: over a score that plays, in a stack, and from a stop.
+        /// Its name there is new, because its number has another length.
+        #[test]
+        fn a_step_during_an_evaluation_moves_the_slider_of_the_new_score() {
+            use crate::engine::{LayoutOwner, LayoutText};
+            use rustel_runtime::ui_events::{literal_sliders, visual_layout};
+            let directory = tempfile::tempdir().expect("temp dir");
+            let source = "$: s(\"sine\").lpf(slider(990, 200, 2000, 10))\n";
+            for (stacked, stopped) in [(false, false), (true, false), (false, true)] {
+                let (mut app, scene, call) = slider_app_with_source(directory.path(), source);
+                let part = stacked.then_some(rustel_runtime::PartId(scene.0));
+                let land = |app: &mut App, generation, revision, source: &str| {
+                    app.evaluation_revisions.remember_as(
+                        part,
+                        source_revision(source),
+                        revision,
+                        source.into(),
+                        scene,
+                        None,
+                    );
+                    app.handle_control(StudioControlEvent::Layout(
+                        visual_layout(source, generation).expect("layout"),
+                        LayoutOwner {
+                            origin: rustel_runtime::ScoreOrigin::Own,
+                            text: part.map_or(LayoutText::Score, LayoutText::Part),
+                        },
+                    ));
+                };
+                let step = |app: &mut App, value| {
+                    let chip = app.live_chip_at(scene, call).expect("a control");
+                    app.set_slider(scene, &chip, value);
+                };
+                let revision = app.editor().revision();
+                land(&mut app, 1, revision, source);
+                app.snapshot = Some(sounding(!stopped, false));
+                step(&mut app, 1000.0);
+                let (revision, evaluated) = (app.editor().revision(), app.editor().source());
+                if stopped {
+                    app.end_playback();
+                }
+                // The engine took that text, and its layout is not here yet.
+                app.layout_due = Some(2);
+                step(&mut app, 990.0);
+                app.flush_pending_sliders();
+                // The engine takes no command from here on: a move stays owed.
+                app.worker.shutdown();
+                land(&mut app, 2, revision, &evaluated);
+                let name = &literal_sliders(&evaluated)[0].slider.id;
+                let name = part.map_or(name.clone(), |part| format!("part:{}:{name}", part.0));
+                assert_eq!(app.pending_sliders, [(name, 990.0, false)]);
+            }
         }
 
         /// One Backspace at the pill's right edge takes the whole control;

@@ -202,6 +202,11 @@ const UPDATE_PLAYING: &str = "updated - playing";
 /// How the producer begins the line for a replacement it refused.
 const REPLACEMENT_REFUSED: &str = "the new score could not be played";
 
+/// What the slider ids of one part of a multi-part stack start with.
+fn part_prefix(scene: SceneId) -> String {
+    format!("part:{}:", scene.0)
+}
+
 /// Per-part visual and live slider state while a multi-part stack plays.
 pub(super) struct PartVisual {
     pub(super) revision: Revision,
@@ -1181,10 +1186,22 @@ impl App {
 
     /// Show the part of `scene` as silent. The other parts play on.
     fn forget_playing_part(&mut self, scene: SceneId) {
-        self.playing_parts.remove(&scene);
+        if self.playing_parts.remove(&scene).is_some() {
+            self.forget_part_moves(scene);
+        }
         if let Some(entry) = self.scenes.get_mut(scene) {
             entry.editor.clear_virtual_rows();
         }
+    }
+
+    /// Drop the slider moves of one part, whose sliders left the stack or have
+    /// new names in it. Those of a whole score before the stack go too.
+    fn forget_part_moves(&mut self, scene: SceneId) {
+        let prefix = part_prefix(scene);
+        let of_another_part = |id: &str| id.starts_with("part:") && !id.starts_with(&prefix);
+        self.moved_slider_values.retain(|id, _| of_another_part(id));
+        self.pending_sliders
+            .retain(|(id, _, _)| of_another_part(id));
     }
 
     pub(super) fn flush_pending_evaluation(&mut self) {
@@ -1345,7 +1362,6 @@ impl App {
                 // evaluation time.
                 self.installed_revision = Some(hash.clone());
                 let generation = layout.ui_layout.generation;
-                let (owed_by, owed_sliders) = (self.audible_scene, self.take_owed_sliders());
                 self.layout_generation = Some(generation);
                 if self.layout_due.is_some_and(|due| due <= generation) {
                     self.layout_due = None;
@@ -1372,9 +1388,7 @@ impl App {
                 match evaluated {
                     Some(entry) if entry.part.is_some() => {
                         is_part_layout = true;
-                        let part_prefix = format!("part:{}:", entry.scene.0);
-                        self.moved_slider_values
-                            .retain(|id, _| !id.starts_with(&part_prefix));
+                        self.forget_part_moves(entry.scene);
                         self.visual_revision = entry.revision;
                         self.visual_replay_block = entry.replay_block;
                         self.evaluated_source = Some(entry.source);
@@ -1386,13 +1400,11 @@ impl App {
                                 .layout()
                                 .map(|layout| layout.mini_locations.clone())
                                 .unwrap_or_default();
-                            let previous = self
-                                .playing_parts
-                                .remove(&entry.scene)
-                                .map(|part| part.sliders)
-                                .unwrap_or_default();
-                            let (sliders, sliders_revision) =
-                                self.build_part_slider_spans(entry.scene, revision, &previous);
+                            let (sliders, sliders_revision) = self.place_slider_spans(
+                                entry.scene,
+                                revision,
+                                &part_prefix(entry.scene),
+                            );
                             self.playing_parts.insert(
                                 entry.scene,
                                 PartVisual {
@@ -1455,10 +1467,13 @@ impl App {
                 }
                 if !is_part_layout && !part_left {
                     self.moved_slider_values.clear();
+                    self.pending_sliders.clear();
                 }
                 if !part_left {
                     self.rebuild_slider_spans();
-                    self.rename_owed_sliders(owed_by, owed_sliders);
+                    if let Some(scene) = self.audible_scene {
+                        self.sync_moved_sliders(scene);
+                    }
                     self.sync_live_numbers();
                 }
                 self.invalidate_maps();
