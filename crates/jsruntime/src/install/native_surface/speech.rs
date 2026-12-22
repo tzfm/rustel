@@ -352,9 +352,8 @@ pub(super) fn speak_method<'js>(
     apply_speak(ctx, receiver, sidecars, args.0.first(), args.0.get(1))
 }
 
-/// `speak(lang, voice, pat)` (or curried `speak(lang, voice)(pat)`), matching
-/// strudel.cc's `register('speak', (lang, voice, pat) => ...)`. The voice can
-/// be left out, as in `speak('es', s("hola"))`.
+/// `speak(lang, voice, pat)`, or curried `speak(lang, voice)(pat)`. The voice
+/// can be left out, as in `speak('es', s("hola"))`.
 pub(super) fn speak_free<'js>(
     ctx: Ctx<'js>,
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,

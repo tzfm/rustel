@@ -685,7 +685,7 @@ fn events(source: &str, language: Language) -> Vec<String> {
     events
 }
 
-/// Each Tidal score plays what the Strudel score beside it plays.
+/// Each Tidal score plays what the score beside it plays.
 fn assert_plays_as(rows: &[(&str, &str)]) {
     for (tidal, strudel) in rows {
         assert_eq!(

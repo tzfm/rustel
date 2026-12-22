@@ -17,9 +17,9 @@ pub(in crate::install) use plugin::plugin_from_words;
 /// The pattern a free call acts on, and the arguments before it.
 type Piped<'a, 'js> = (Option<(Pattern, Sidecar<'js>)>, &'a [rquickjs::Value<'js>]);
 
-/// A Mondo pipe passes the pattern that a call acts on last, as upstream's
-/// free form takes it: `fold(2, s("bd"))`. A call with nothing piped starts
-/// its own pattern.
+/// The pattern that a free call acts on comes last, as in `fold(2, s("bd"))`,
+/// and a Mondo pipe adds it there. A call with nothing piped starts its own
+/// pattern.
 fn piped<'a, 'js>(args: &'a [rquickjs::Value<'js>]) -> Piped<'a, 'js> {
     match args.split_last() {
         Some((last, before)) if !before.is_empty() => match unwrap_pattern(last) {

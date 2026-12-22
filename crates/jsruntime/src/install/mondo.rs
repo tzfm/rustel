@@ -574,8 +574,8 @@ fn call_method<'js>(
 
 /// A call. A name is called once, when the score is built, so its result
 /// keeps its steps, and a call that sets the tempo or takes a sample map
-/// runs while the score is read. Strudel maps the call over a pattern of the
-/// function instead, which loses the steps of the result.
+/// runs while the score is read. Only a callee that changes, as
+/// `<rev (fast 2)>`, is called for each of its events.
 fn eval_call<'js>(
     ctx: &Ctx<'js>,
     callee: &MondoExpr,
@@ -649,8 +649,8 @@ fn call_value<'js>(
 /// The result of a call, with the places of its callee on each event.
 ///
 /// A signal answers for the span that asks, and so does a random choice, as
-/// `(chooseIn bd sd)`. Strudel asks a call cycle by cycle, so the choice holds
-/// for a cycle, and here it does too.
+/// `(chooseIn bd sd)`. A call is asked cycle by cycle, so the choice holds for
+/// a cycle.
 fn result_of<'js>(
     ctx: &Ctx<'js>,
     called: rquickjs::Value<'js>,
