@@ -1170,6 +1170,48 @@ fn dynamic_register_names_are_not_guessed_and_static_typos_still_are() {
     );
 }
 
+/// A text that does not parse does not say what it registers, assigns or
+/// imports, so while a line is typed only the syntax is a finding. A typo in
+/// a score that parses is one, beside a broken mini-notation string too.
+#[test]
+fn calls_are_not_judged_while_a_line_is_typed() {
+    let compat = LintContext {
+        web_strudel_compat: true,
+        ..LintContext::default()
+    };
+    for (score, context) in [
+        (
+            "register('myWarp', (a, p) => p.lpf(a))\n$: note(\"c4\").myWarp(900)",
+            LintContext::default(),
+        ),
+        (
+            "await import('https://example.com/lib.js')\n$: riff(\"0 2\")",
+            LintContext::default(),
+        ),
+        (
+            "register('limit', (a, p) => p.gain(a))\n$: note(\"c4\").limit(1)",
+            compat,
+        ),
+    ] {
+        let checked = |source: &str| lint_with(source, Language::Strudel, None, &context);
+        assert!(checked(score).is_empty(), "{score}: {:?}", checked(score));
+        let typed = checked(&format!("{score}\n$: note(\"c4\""));
+        assert_eq!(typed.len(), 1, "{score}: {typed:?}");
+        assert_eq!(typed[0].level, Level::Syntax, "{score}: {typed:?}");
+    }
+
+    let typo = "$: note(\"c4\").lpff(900)";
+    for source in [typo.to_owned(), format!("{typo}\n$: s(\"bd [hh\")")] {
+        assert!(
+            check(&source)
+                .iter()
+                .any(|finding| finding.message.contains("unknown function `lpff`")),
+            "{source}: {:?}",
+            check(&source)
+        );
+    }
+}
+
 /// A tagged template is a call, so an unknown tag is an unknown call,
 /// while strudel.cc stand-in tags pass lint.
 #[test]
@@ -2148,13 +2190,6 @@ fn a_regex_never_runs_past_the_end_of_its_line() {
         "let a = 1 + /\n$: s(    ).zzzq().slow(3/2)"
     );
     assert_eq!(literal_texts(source), [("hh", false)]);
-    assert!(
-        check(source)
-            .iter()
-            .any(|diagnostic| diagnostic.message == "unknown function `zzzq`"),
-        "{:?}",
-        check(source)
-    );
     // An escape cannot carry it over the newline either.
     let source = "let a = 1 + /\\\n$: s(\"hh\").slow(3/2)";
     assert_eq!(code_only(source), "let a = 1 + /\\\n$: s(    ).slow(3/2)");

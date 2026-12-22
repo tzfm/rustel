@@ -1006,6 +1006,10 @@ fn lint_with_scan(
         });
     }
 
+    // The names a score registers, assigns or imports come from its parse. A
+    // text that does not parse, as while a line is typed, says none of them,
+    // so no call in it is judged by its name.
+    let names_known = output.diagnostics.is_empty() || rustel_transpiler::outline(source).is_ok();
     // A call to a name nothing answers to fails the moment the update
     // runs (`lpff is not a function`), so it is a finding now, with the
     // nearest real name beside it.
@@ -1108,7 +1112,12 @@ fn lint_with_scan(
         // The graph compiler resolves them when an event is queried. The
         // score checker does not execute graph code or guess its namespace.
         let in_graph = |at: usize| in_kabelsalat_graph(&output.kabelsalat_calls, at);
-        let unknown: Vec<(usize, usize)> = unknown_calls(source, known, &registered)
+        let calls = if names_known {
+            unknown_calls(source, known, &registered)
+        } else {
+            Vec::new()
+        };
+        let unknown: Vec<(usize, usize)> = calls
             .into_iter()
             .filter(|&(from, to)| {
                 if in_graph(from) {
@@ -1270,7 +1279,7 @@ fn lint_with_scan(
         }
     }
 
-    if context.web_strudel_compat && context.mode == LintMode::Score {
+    if context.web_strudel_compat && context.mode == LintMode::Score && names_known {
         let setup_names: &[String] = if context.room {
             &[]
         } else {
