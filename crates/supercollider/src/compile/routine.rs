@@ -514,10 +514,10 @@ impl ProgramCompiler {
                                         ..MaterializedEvent::default()
                                     };
                                     let mut params = Vec::new();
-                                    for pair in msg_items[5.min(msg_items.len())..].chunks_exact(2)
-                                    {
-                                        if let TopVal::Sym(k) | TopVal::Str(k) = &pair[0] {
-                                            push_control_values(&mut params, k, &pair[1]);
+                                    let pairs = &msg_items[5.min(msg_items.len())..];
+                                    for [key, value] in pairs.as_chunks().0 {
+                                        if let TopVal::Sym(k) | TopVal::Str(k) = key {
+                                            push_control_values(&mut params, k, value);
                                         }
                                     }
                                     for (k, val) in params {

@@ -189,9 +189,9 @@ impl ProgramCompiler {
     ) -> Result<Vec<(String, f64)>, Diagnostic> {
         let mut out = Vec::new();
         if let TopVal::Array(items) = self.eval_top_value(expr)? {
-            for pair in items.chunks_exact(2) {
-                if let Some(name) = pair[0].as_str_or_sym() {
-                    push_control_values(&mut out, name, &pair[1]);
+            for [key, value] in items.as_chunks().0 {
+                if let Some(name) = key.as_str_or_sym() {
+                    push_control_values(&mut out, name, value);
                 }
             }
         }
