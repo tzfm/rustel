@@ -320,9 +320,61 @@ fn an_index_past_an_end_of_a_list_wraps_around() {
         assert_eq!(notes(&src, 2), want, "{list}");
     }
     // Without a step the walk goes up or down by chance.
-    let walk = notes(r"Pbind(\midinote, Pwalk([60, 62, 64, 65, 67]), \dur, 0.25).play;", 2);
+    let walk = notes(
+        r"Pbind(\midinote, Pwalk([60, 62, 64, 65, 67]), \dur, 0.25).play;",
+        2,
+    );
     for step in [[60.0, 62.0], [62.0, 60.0]] {
-        assert!(walk.windows(2).any(|pair| pair == step), "{step:?} {walk:?}");
+        assert!(
+            walk.windows(2).any(|pair| pair == step),
+            "{step:?} {walk:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_plays_all_of_its_parts_inside_another_pattern() {
+    let bind = |notes: &str| format!(r"Pbind(\midinote, Pseq([{notes}], 1), \dur, 0.25)");
+    let (a, b) = (bind("60, 64"), bind("67, 72"));
+    let up = [60.0, 64.0, 67.0, 72.0];
+    for (src, want) in [
+        (
+            format!("var p = Pseq([{a}, {b}], 2); p.play;"),
+            up.repeat(2),
+        ),
+        (format!("~p = Pn({a}, 3); ~p.play;"), up[..2].repeat(3)),
+        (
+            format!(r"Pbindf(Pseq([{a}, {b}], 1), \amp, 0.3).play;"),
+            up.to_vec(),
+        ),
+        (
+            format!("Pseq([{a}, {b}], 1, 1).play;"),
+            vec![67.0, 72.0, 60.0, 64.0],
+        ),
+        (
+            format!("var parts = [{a}, {b}]; Pseq(parts, 1).play;"),
+            up.to_vec(),
+        ),
+        (
+            format!(
+                r"Pdef(\a, {a}); Pdef(\b, {b});
+                Pdef(\main, Psym(Pseq([\a, \b], inf))).play;"
+            ),
+            up.repeat(4),
+        ),
+    ] {
+        assert_eq!(notes(&src, 1), want, "{src}");
+    }
+
+    let layers = r"[0, Pbind(\midinote, 60, \dur, 2), 0.5, Pbind(\midinote, 67, \dur, 2)]";
+    let want = [(0.0, 60.0), (0.5, 67.0), (2.0, 60.0), (2.5, 67.0)];
+    for src in [
+        format!("~p = Ptpar({layers}); ~p.play;"),
+        format!(r"Pset(\amp, 0.3, Ptpar({layers})).play;"),
+        format!(r"(Pbind(\amp, 0.3) <> Ptpar({layers})).play;"),
+        format!("Pfindur(4, Ptpar({layers})).play;"),
+    ] {
+        assert_eq!(timed(&src, 1, "note"), want, "{src}");
     }
 }
 

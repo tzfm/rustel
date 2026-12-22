@@ -301,16 +301,21 @@ impl ProgramCompiler {
                                     ev.start_beat += *beat;
                                     events.push(ev);
                                 }
-                            } else if let Ok(spec) = self.compile_event_pattern(receiver, 0) {
-                                let target = spec.max_dur.unwrap_or(4.0);
-                                let (evs, _, _) =
-                                    materialize_event_pattern_ex(&spec, target, &mut self.pat_rng);
-                                for mut ev in evs {
-                                    if events.len() >= MAX_ROUTINE_STEPS {
-                                        break;
+                            } else if let Ok(pattern) = self.compile_event_pattern(receiver, 0) {
+                                let lanes = unroll(&pattern, &self.jit, &mut self.pat_rng);
+                                for lane in lanes.into_iter().flatten() {
+                                    // The routine goes on, so a pattern without an end plays
+                                    // its first beats only.
+                                    let beats = if lane.loops { 4.0 } else { lane.beats };
+                                    for mut ev in lane.notes {
+                                        if events.len() >= MAX_ROUTINE_STEPS {
+                                            break;
+                                        }
+                                        if ev.start_beat < beats {
+                                            ev.start_beat += *beat + lane.start_beat;
+                                            events.push(ev);
+                                        }
                                     }
-                                    ev.start_beat += *beat;
-                                    events.push(ev);
                                 }
                             }
                         }

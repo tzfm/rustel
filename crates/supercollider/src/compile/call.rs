@@ -53,38 +53,6 @@ impl ProgramCompiler {
                 }
                 Ok(TopVal::Nil)
             }
-            "Pdef" => {
-                if let Some(pdef_name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value)) {
-                    if let Some(pat_arg) = args.get(1) {
-                        if matches!(
-                            &pat_arg.value.kind,
-                            ExprKind::Call { callee, .. }
-                                if matches!(
-                                    ident_name(callee),
-                                    Some("Ppar" | "Ptpar" | "Pspawner" | "Pseq" | "Pn")
-                                )
-                        ) {
-                            let (lane, weight) =
-                                self.compile_playable_pattern_weighted(&pat_arg.value, 0)?;
-                            self.jit.pdefs.remove(&pdef_name);
-                            self.insert_pdef_composite(pdef_name, lane, weight, span)?;
-                            return Ok(TopVal::Nil);
-                        }
-                        let mut spec = self.compile_event_pattern(&pat_arg.value, 0)?;
-                        if let Some(&q) = self.jit.pdef_quants.get(&pdef_name) {
-                            spec.quant = Some(q);
-                        }
-                        self.pdef_composites.remove(&pdef_name);
-                        self.pdef_composite_weights.remove(&pdef_name);
-                        self.insert_pdef(pdef_name.clone(), spec.clone(), span)?;
-                        return Ok(TopVal::EventPattern(spec));
-                    }
-                    if let Some(existing) = self.jit.pdefs.get(&pdef_name).cloned() {
-                        return Ok(TopVal::EventPattern(existing));
-                    }
-                }
-                Ok(TopVal::Nil)
-            }
             "Pdefn" => {
                 if let Some(name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value))
                     && let Some(val_arg) = args.get(1)
@@ -92,19 +60,6 @@ impl ProgramCompiler {
                     let stream = self.compile_value_stream(&val_arg.value, 0)?;
                     self.insert_pdefn(name.clone(), stream, span)?;
                     self.post(format!("-> Pdefn('{name}')"));
-                }
-                Ok(TopVal::Nil)
-            }
-            "Pbindef" => {
-                if let Some(pdef_name) = args.first().and_then(|a| self.eval_sym_or_str(&a.value)) {
-                    let mut spec = self.jit.pdefs.get(&pdef_name).cloned().unwrap_or_default();
-                    let pairs = &args[1..];
-                    self.apply_kv_pairs_to_spec(&mut spec, pairs)?;
-                    if let Some(&q) = self.jit.pdef_quants.get(&pdef_name) {
-                        spec.quant = Some(q);
-                    }
-                    self.insert_pdef(pdef_name, spec.clone(), span)?;
-                    return Ok(TopVal::EventPattern(spec));
                 }
                 Ok(TopVal::Nil)
             }
@@ -375,10 +330,9 @@ impl ProgramCompiler {
                 let hi = self.eval_arg_num(args, 1).unwrap_or(1.0);
                 Ok(TopVal::Num(self.rng.exprange(lo, hi)))
             }
-            "Pbind" | "Pmono" | "PmonoArtic" | "Pchain" | "Pbindf" | "Pfindur" | "Pfin"
-            | "Psync" | "Ppar" | "Ptpar" | "Padd" | "Paddp" | "Pmul" | "Pmulp" | "Pset"
-            | "Psetp" | "Pstretch" | "Pstretchp" | "PfadeIn" | "PfadeOut" | "Psym" | "Pfx"
-            | "Pfxb" | "Pgroup" | "Pbus" | "Plambda" => {
+            _ if is_event_class(name)
+                || is_list_class(name) && self.arg_plays_events(name, args, 0) =>
+            {
                 let synthetic = Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(callee.clone()),
@@ -386,31 +340,16 @@ impl ProgramCompiler {
                     },
                     span,
                 };
-                let spec = self.compile_event_pattern(&synthetic, 0)?;
-                Ok(TopVal::EventPattern(spec))
+                let pattern = self.compile_event_pattern(&synthetic, 0)?;
+                Ok(TopVal::EventPattern(pattern))
             }
-            "Pseq" | "Pn" => {
-                let synthetic = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(callee.clone()),
-                        args: args.to_vec(),
-                    },
-                    span,
-                };
-                if let Ok(spec) = self.compile_event_pattern(&synthetic, 0) {
-                    Ok(TopVal::EventPattern(spec))
-                } else {
-                    let stream = self.compile_value_stream(&synthetic, 0)?;
-                    Ok(TopVal::ValueStream(Box::new(stream)))
-                }
-            }
-            "Prout" | "Pser" | "Prand" | "Pxrand" | "Pwrand" | "Pshuf" | "Pwhite" | "Pexprand"
-            | "Pbrown" | "Pgbrown" | "Pgauss" | "Pbeta" | "Pcauchy" | "Ppoisson" | "Pmeanrand"
-            | "Pseries" | "Pgeom" | "Pseg" | "Penv" | "Pstep" | "Pstutter" | "Pdup" | "Pclump"
-            | "Pclutch" | "Pslide" | "Pwalk" | "Pswitch" | "Pswitch1" | "Ppatlace" | "Pplace"
-            | "Pindex" | "Pfunc" | "Pfuncn" | "Pkey" | "Pcollect" | "Pselect" | "Preject"
-            | "Pdiff" | "Pwrap" | "Ptime" | "Plazy" | "Ptuple" | "Pconst" | "Prorate" | "Pdrop"
-            | "Pfinval" | "Pif" | "Pgate" => {
+            "Prout" | "Pseq" | "Pn" | "Pfin" | "Pser" | "Prand" | "Pxrand" | "Pwrand" | "Pshuf"
+            | "Pwhite" | "Pexprand" | "Pbrown" | "Pgbrown" | "Pgauss" | "Pbeta" | "Pcauchy"
+            | "Ppoisson" | "Pmeanrand" | "Pseries" | "Pgeom" | "Pseg" | "Penv" | "Pstep"
+            | "Pstutter" | "Pdup" | "Pclump" | "Pclutch" | "Pslide" | "Pwalk" | "Pswitch"
+            | "Pswitch1" | "Ppatlace" | "Pplace" | "Pindex" | "Pfunc" | "Pfuncn" | "Pkey"
+            | "Pcollect" | "Pselect" | "Preject" | "Pdiff" | "Pwrap" | "Ptime" | "Plazy"
+            | "Ptuple" | "Pconst" | "Prorate" | "Pdrop" | "Pfinval" | "Pif" | "Pgate" => {
                 let synthetic = Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(callee.clone()),

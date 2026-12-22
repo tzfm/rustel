@@ -10,6 +10,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::event_tree::EventPattern;
+use crate::jitlib::JitState;
 pub use crate::tuning::scale_intervals;
 use crate::tuning::{ScScale, ScTuning};
 use rustel_core::{OrderedMap, Pattern, Value};
@@ -19,7 +21,7 @@ use rustel_fraction::Fraction;
 pub const MAX_PATTERN_EVENTS: usize = 512;
 
 /// Maximum recursive stream pull steps per event to prevent unbounded loops.
-const MAX_CURSOR_STEPS: usize = 65_536;
+pub(crate) const MAX_CURSOR_STEPS: usize = 65_536;
 /// Maximum structural nesting depth of a [`ValueStream`] tree.
 pub(crate) const MAX_STREAM_DEPTH: usize = 32;
 /// Maximum total AST/value nodes inside a single [`ValueStream`].
@@ -465,6 +467,124 @@ impl ValueStream {
         match cursor.next(&HashMap::new(), 0.0, &mut rng) {
             Some(value) => Self::Const(value),
             None => cursor.stream,
+        }
+    }
+
+    /// True when the stream never ends by itself.
+    pub(crate) fn endless(&self) -> bool {
+        // A value in a list is one item, and as an argument it repeats for ever.
+        let item = |s: &Self| !matches!(s, Self::Const(_) | Self::Key(_)) && s.endless();
+        let forever = |count: usize| count == usize::MAX;
+        match self {
+            Self::Const(_) | Self::Key(_) => true,
+            Self::Seq { repeats: n, .. }
+            | Self::Ser { length: n, .. }
+            | Self::Rand { repeats: n, .. }
+            | Self::Xrand { repeats: n, .. }
+            | Self::Wrand { repeats: n, .. }
+            | Self::Shuf { repeats: n, .. }
+            | Self::Slide { repeats: n, .. } => forever(*n) || self.list_items().iter().any(item),
+            Self::Walk { step, items, .. } => step.endless() || items.iter().any(item),
+            Self::Switch {
+                items,
+                which,
+                single_step,
+            } => match single_step {
+                true => which.endless() && items.iter().all(Self::endless),
+                false => which.endless() || items.iter().any(item),
+            },
+            Self::White { lo, hi, length }
+            | Self::Exprand { lo, hi, length }
+            | Self::Gauss {
+                mean: lo,
+                dev: hi,
+                length,
+            } => forever(*length) && lo.endless() && hi.endless(),
+            Self::Meanrand { length, .. }
+            | Self::Lprand { length, .. }
+            | Self::Hprand { length, .. }
+            | Self::Beta { length, .. }
+            | Self::Cauchy { length, .. }
+            | Self::Poisson { length, .. }
+            | Self::Brown { length, .. }
+            | Self::Geom { length, .. }
+            | Self::Series { length, .. } => forever(*length),
+            Self::Patlace { items, repeats, .. } => {
+                forever(*repeats) && items.iter().any(Self::endless)
+            }
+            Self::Tuple { items, repeats } => forever(*repeats) || items.iter().all(Self::endless),
+            Self::Clutch {
+                inner: a,
+                connected: b,
+            }
+            | Self::Prorate {
+                proportion: a,
+                inner: b,
+            }
+            | Self::Stutter { n: a, inner: b }
+            | Self::Binary {
+                left: a, right: b, ..
+            } => a.endless() && b.endless(),
+            Self::If {
+                cond,
+                if_true,
+                if_false,
+                default,
+            } => cond.endless() && (default.is_some() || if_true.endless() && if_false.endless()),
+            Self::ConstSum { sum, inner, .. } => sum.is_infinite() && inner.endless(),
+            Self::Fin { count, inner } => forever(*count) && inner.endless(),
+            Self::Filter { inner, .. }
+            | Self::Drop { inner, .. }
+            | Self::Clump { inner, .. }
+            | Self::LinMap { inner, .. }
+            | Self::UnaryTransform { inner, .. }
+            | Self::Diff { inner } => inner.endless(),
+            Self::Seg {
+                levels, repeats, ..
+            } => levels.len() == 1 || forever(*repeats),
+            Self::Step { repeats, .. } | Self::Time { repeats } => forever(*repeats),
+            Self::Index { index, repeats, .. } => forever(*repeats) || index.endless(),
+            Self::Repeat { inner, repeats } => forever(*repeats) || item(inner),
+            Self::Func { repeats, input, .. } => {
+                forever(*repeats) && input.as_ref().is_none_or(|input| input.endless())
+            }
+        }
+    }
+
+    /// How many values a list gives before it starts over. A stream without a list
+    /// starts over with every value.
+    pub(crate) fn pass_len(&self) -> usize {
+        let len = match self {
+            Self::Seq { items, .. } | Self::Ser { items, .. } | Self::Shuf { items, .. } => {
+                items.iter().map(Self::value_count).sum()
+            }
+            Self::Slide { len, .. } => *len,
+            Self::Repeat { inner, .. } => inner.value_count(),
+            _ => 1,
+        };
+        len.max(1)
+    }
+
+    /// How many values the stream gives as an item of a list.
+    fn value_count(&self) -> usize {
+        match self {
+            Self::Seq { repeats, .. }
+            | Self::Shuf { repeats, .. }
+            | Self::Repeat { repeats, .. } => repeats.saturating_mul(self.pass_len()),
+            Self::Ser { length: n, .. }
+            | Self::Rand { repeats: n, .. }
+            | Self::Xrand { repeats: n, .. }
+            | Self::Wrand { repeats: n, .. } => *n,
+            _ => 1,
+        }
+    }
+
+    /// True when the stream can give one value only, as `Pseq([x], inf)` does.
+    pub(crate) fn is_single(&self) -> bool {
+        match self {
+            Self::Const(_) => true,
+            Self::Repeat { inner, .. } | Self::Fin { inner, .. } => inner.is_single(),
+            _ => matches!(self.list_items(), [item] if item.is_single()),
         }
     }
 
@@ -1185,7 +1305,7 @@ impl StreamCursor {
             .map_or(1, |direction| direction.round() as i64)
     }
 
-    fn next_budgeted(
+    pub(crate) fn next_budgeted(
         &mut self,
         event: &HashMap<String, PatVal>,
         beat_time: f64,
@@ -1961,7 +2081,8 @@ impl StreamCursor {
                     return None;
                 }
                 self.index += 1;
-                Some(PatVal::Num(beat_time))
+                let start = *self.start_beat.get_or_insert(beat_time);
+                Some(PatVal::Num(beat_time - start))
             }
         }
     }
@@ -2036,6 +2157,13 @@ fn apply_stream_unary_op(kind: UnaryStreamOp, x: f64) -> f64 {
         }
     };
     if out.is_finite() { out } else { 0.0 }
+}
+
+/// `left op right` for two values of an event.
+pub(crate) fn combine_pat_vals(op: StreamBinOp, left: &PatVal, right: &PatVal) -> PatVal {
+    let mut budget = MAX_PAT_VAL_WEIGHT;
+    let apply = |a, b| apply_stream_bin_op(op, a, b);
+    map_pat_val_binary(left, right, apply, &mut budget, &mut 0, 0).unwrap_or(PatVal::Nil)
 }
 
 fn map_pat_val_unary(val: &PatVal, f: impl Fn(f64) -> f64 + Copy) -> PatVal {
@@ -2335,14 +2463,6 @@ pub struct EventPatternSpec {
     pub pairs: Vec<(String, ValueStream)>,
     pub mono: bool,
     pub articulate: bool,
-    /// Optional duration limit from `Pfindur(dur, pat)`.
-    pub max_dur: Option<f64>,
-    /// Optional event count limit from `Pfin(count, pat)`.
-    pub max_events: Option<usize>,
-    /// Optional quantization grid from `Pdef(\x).quant` or `Psync`.
-    pub quant: Option<f64>,
-    /// Optional time offset in beats (from `Ptpar`).
-    pub beat_offset: f64,
 }
 
 impl EventPatternSpec {
@@ -2351,10 +2471,6 @@ impl EventPatternSpec {
             pairs,
             mono: false,
             articulate: false,
-            max_dur: None,
-            max_events: None,
-            quant: None,
-            beat_offset: 0.0,
         }
     }
 
@@ -2370,40 +2486,6 @@ impl EventPatternSpec {
             }
         }
         total
-    }
-
-    /// Layer overrides from `other` (`Pchain` `other <> self` / `Pbindf`) so override
-    /// streams run after base streams in the same event and `Pkey(\degree)` reads the
-    /// base layer's computed value before replacing it.
-    pub fn chain_override(mut self, overrides: Self) -> Self {
-        let mut nodes = self.stream_node_count_capped(MAX_PATTERN_STREAM_NODES + 1);
-        for (k, s) in overrides.pairs {
-            if self.pairs.len() >= MAX_PATTERN_PAIRS {
-                break;
-            }
-            let cost = 1usize
-                .saturating_add(k.len() / 64)
-                .saturating_add(s.node_count_capped(MAX_PATTERN_STREAM_NODES + 1));
-            if nodes.saturating_add(cost) > MAX_PATTERN_STREAM_NODES {
-                break;
-            }
-            nodes += cost;
-            self.pairs.push((k, s));
-        }
-        let beat_offset = self.beat_offset + overrides.beat_offset;
-        Self {
-            pairs: self.pairs,
-            mono: self.mono || overrides.mono,
-            articulate: self.articulate || overrides.articulate,
-            max_dur: overrides.max_dur.or(self.max_dur),
-            max_events: overrides.max_events.or(self.max_events),
-            quant: overrides.quant.or(self.quant),
-            beat_offset: if beat_offset.is_finite() {
-                beat_offset
-            } else {
-                0.0
-            },
-        }
     }
 }
 
@@ -2466,335 +2548,274 @@ impl Default for MaterializedEvent {
     }
 }
 
-/// Unroll an [`EventPatternSpec`] over one natural loop span (in beats) with
-/// true per-event `Pkey` / `Pfunc` / `Pchain` / `\strum` / `\scale` evaluation.
+/// Unroll the first `target_beats` of a `Pbind`. Also returns the beat that it ends at.
 pub fn materialize_event_pattern(
     spec: &EventPatternSpec,
     target_beats: f64,
     rng: &mut PatRng,
 ) -> (Vec<MaterializedEvent>, f64) {
-    let (events, loop_beats, _) = materialize_event_pattern_ex(spec, target_beats, rng);
-    (events, loop_beats)
+    let pattern = Arc::new(EventPattern::Limit {
+        count: None,
+        beats: Some(target_beats),
+        quant: None,
+        inner: Arc::new(EventPattern::Bind(spec.clone())),
+    });
+    let lane = crate::event_tree::unroll(&pattern, &JitState::default(), rng)
+        .into_iter()
+        .flatten()
+        .next();
+    lane.map_or((Vec::new(), 0.25), |lane| (lane.notes, lane.beats))
 }
 
-/// Unroll an [`EventPatternSpec`], also reporting whether the stream terminated
-/// finitely (`true` when any value stream exhausted or `Pfin`/`Pfindur` ended it).
-pub fn materialize_event_pattern_ex(
-    spec: &EventPatternSpec,
-    target_beats: f64,
-    rng: &mut PatRng,
-) -> (Vec<MaterializedEvent>, f64, bool) {
-    let mut cursors: Vec<(String, StreamCursor)> = spec
-        .pairs
-        .iter()
-        .map(|(k, s)| (k.clone(), StreamCursor::new(s.clone(), rng)))
-        .collect();
-
-    let fallback_beats = if target_beats.is_finite() {
-        target_beats
-    } else {
-        16.0
-    };
-    let max_beats = match spec.max_dur.filter(|d| d.is_finite()) {
-        Some(limit) => limit.clamp(0.0, 1024.0),
-        None => fallback_beats.clamp(0.25, 1024.0),
-    };
-    let mut events = Vec::new();
-    let mut beat = 0.0;
-    let mut prev_legato: Option<f64> = None;
-    let mut stream_exhausted = false;
-
-    let max_steps = spec
-        .max_events
-        .map_or(MAX_PATTERN_EVENTS, |n| n.min(MAX_PATTERN_EVENTS));
-    for step_idx in 0..max_steps {
-        if beat >= max_beats - 1e-6 {
-            break;
-        }
-        let mut ev_map: HashMap<String, PatVal> = HashMap::new();
-        let mut ended = false;
-        // Evaluate keys strictly in written/layered order so `Pkey` reads earlier
-        // keys (including `\dur` when written first, or base-layer keys in `Pchain`).
-        let mut step_budget = MAX_CURSOR_STEPS;
-        for (k, cur) in &mut cursors {
-            match cur.next_budgeted(&ev_map, beat, rng, &mut step_budget) {
-                Some(v) => {
-                    ev_map.insert(k.clone(), v);
-                }
-                None => {
-                    ended = true;
-                    break;
-                }
-            }
-        }
-        if ended {
-            stream_exhausted = true;
-            break;
-        }
-
-        let stretch = ev_map
-            .get("stretch")
-            .and_then(PatVal::as_f64)
-            .filter(|s| *s > 0.0)
-            .unwrap_or(1.0);
-        let base_dur = match ev_map.get("dur") {
-            Some(PatVal::Nil) => Some(REST_BEATS),
-            dur => dur.and_then(PatVal::as_f64),
-        }
-        .filter(|d| *d > 0.0)
+/// The beats from an event to the next one, as its own keys give them.
+pub(crate) fn event_dur(event: &HashMap<String, PatVal>) -> f64 {
+    let stretch = event
+        .get("stretch")
+        .and_then(PatVal::as_f64)
+        .filter(|s| *s > 0.0)
         .unwrap_or(1.0);
-        let dur = (base_dur * stretch).max(1e-4);
-        let remaining = (max_beats - beat).max(1e-4);
-        let clipped_dur = dur.min(remaining);
-
-        let event_type = match ev_map.get("type") {
-            Some(PatVal::Sym(s)) => s.clone(),
-            _ => "note".to_owned(),
-        };
-        let instrument = match ev_map.get("instrument") {
-            Some(PatVal::Sym(s)) => s.clone(),
-            _ => "default".to_owned(),
-        };
-
-        let is_rest = event_is_rest(&ev_map);
-
-        let val_f64_at = |v: &PatVal, idx: usize| -> Option<f64> {
-            match v {
-                PatVal::Array(items) if !items.is_empty() => items[idx % items.len()].as_f64(),
-                other => other.as_f64(),
-            }
-        };
-        let val_len = |v: &PatVal| -> usize {
-            match v {
-                PatVal::Array(items) if !items.is_empty() => items.len(),
-                _ => 1,
-            }
-        };
-
-        let explicit_amp_val = ev_map
-            .get("amp")
-            .and_then(PatVal::as_f64)
-            .or_else(|| {
-                ev_map
-                    .get("db")
-                    .and_then(PatVal::as_f64)
-                    .map(|db| libm::pow(10.0, db.clamp(-160.0, 24.0) / 20.0))
-            })
-            .filter(|a| a.is_finite());
-        let explicit_pitch = PITCH_KEYS.iter().any(|k| ev_map.contains_key(*k));
-        let explicit_amp = !is_rest && explicit_amp_val.is_some();
-        let amp = explicit_amp_val.unwrap_or(0.5);
-        let pan = ev_map.get("pan").and_then(PatVal::as_f64);
-        let legato = ev_map.get("legato").and_then(PatVal::as_f64).or_else(|| {
-            ev_map
-                .get("sustain")
-                .and_then(PatVal::as_f64)
-                .map(|sus| (sus / dur).clamp(0.005, 16.0))
-        });
-        let lpf = ev_map
-            .get("cutoff")
-            .or_else(|| ev_map.get("lpf"))
-            .or_else(|| ev_map.get("ffreq"))
-            .and_then(PatVal::as_f64);
-        let lpq = ev_map
-            .get("rq")
-            .and_then(PatVal::as_f64)
-            .filter(|r| r.abs() > 1e-6)
-            .map(|r| 1.0 / r);
-        // `\midichan` is the control of Rustel, which counts from 1.
-        let midi_chan = ev_map
-            .get("chan")
-            .and_then(PatVal::as_f64)
-            .or_else(|| Some(ev_map.get("midichan")?.as_f64()? - 1.0));
-        let midi_port = match ev_map.get("midiout") {
-            Some(PatVal::Sym(s)) => Some(s.clone()),
-            _ => None,
-        };
-        let strum = ev_map.get("strum").and_then(PatVal::as_f64).unwrap_or(0.0);
-        let timing_offset = ev_map
-            .get("timingOffset")
-            .and_then(PatVal::as_f64)
-            .unwrap_or(0.0);
-        let lag = ev_map.get("lag").and_then(PatVal::as_f64).unwrap_or(0.0);
-        let time_shift = (timing_offset + lag).max(0.0);
-
-        let is_extra_key = |k: &str| {
-            !k.starts_with("__")
-                && !matches!(
-                    k,
-                    "instrument"
-                        | "type"
-                        | "dur"
-                        | "stretch"
-                        | "legato"
-                        | "sustain"
-                        | "amp"
-                        | "db"
-                        | "freq"
-                        | "midinote"
-                        | "note"
-                        | "degree"
-                        | "scale"
-                        | "root"
-                        | "octave"
-                        | "mtranspose"
-                        | "ctranspose"
-                        | "detune"
-                        | "harmonic"
-                        | "strum"
-                        | "lag"
-                        | "timingOffset"
-                        | "midiout"
-                )
-        };
-
-        let mut extra_params = Vec::new();
-        for (k, v) in &ev_map {
-            if is_extra_key(k.as_str())
-                && let Some(num) = v.as_f64()
-            {
-                extra_params.push((k.clone(), num));
-            }
-        }
-        extra_params.sort_by(|a, b| a.0.cmp(&b.0));
-
-        // For `PmonoArtic`, retrigger when the PREVIOUS event released (legato < 1.0).
-        let retrigger = !spec.mono
-            || step_idx == 0
-            || (spec.articulate && prev_legato.is_some_and(|l| l < 1.0));
-        prev_legato = if is_rest { Some(0.0) } else { legato };
-
-        if is_rest {
-            events.push(MaterializedEvent {
-                start_beat: beat,
-                dur_beats: clipped_dur,
-                instrument,
-                event_type,
-                is_rest: true,
-                freq_hz: 440.0,
-                midi_note: 69.0,
-                amp: 0.0,
-                explicit_amp: false,
-                explicit_pitch: false,
-                pan,
-                legato,
-                lpf,
-                lpq,
-                midi_chan,
-                midi_port,
-                osc_host: None,
-                osc_port: None,
-                osc_path: None,
-                mono: spec.mono,
-                retrigger,
-                extra_params,
-            });
-        } else {
-            let pitches = resolve_event_pitches(&ev_map);
-            let mut voice_count = pitches.len();
-            for k in [
-                "pan", "amp", "db", "legato", "sustain", "cutoff", "lpf", "ffreq", "rq",
-            ] {
-                if let Some(v) = ev_map.get(k) {
-                    voice_count = voice_count.max(val_len(v));
-                }
-            }
-            for (k, v) in &ev_map {
-                if is_extra_key(k.as_str()) {
-                    voice_count = voice_count.max(val_len(v));
-                }
-            }
-            voice_count = voice_count.clamp(1, 16);
-            for chord_idx in 0..voice_count {
-                let (freq_hz, midi_note) = pitches[chord_idx % pitches.len()];
-                let offset = (chord_idx as f64) * strum.max(0.0) + time_shift;
-                let note_start = beat + offset;
-                if note_start >= max_beats {
-                    continue;
-                }
-                let note_dur = (clipped_dur - offset).max(0.02);
-                let amp_i = ev_map
-                    .get("amp")
-                    .and_then(|v| val_f64_at(v, chord_idx))
-                    .or_else(|| {
-                        ev_map
-                            .get("db")
-                            .and_then(|v| val_f64_at(v, chord_idx))
-                            .map(|db| libm::pow(10.0, db.clamp(-160.0, 24.0) / 20.0))
-                    })
-                    .filter(|a| a.is_finite())
-                    .unwrap_or(amp);
-                let pan_i = ev_map.get("pan").and_then(|v| val_f64_at(v, chord_idx));
-                let legato_i = ev_map
-                    .get("legato")
-                    .and_then(|v| val_f64_at(v, chord_idx))
-                    .or_else(|| {
-                        ev_map
-                            .get("sustain")
-                            .and_then(|v| val_f64_at(v, chord_idx))
-                            .map(|sus| (sus / dur).clamp(0.005, 16.0))
-                    });
-                let lpf_i = ev_map
-                    .get("cutoff")
-                    .or_else(|| ev_map.get("lpf"))
-                    .or_else(|| ev_map.get("ffreq"))
-                    .and_then(|v| val_f64_at(v, chord_idx));
-                let lpq_i = ev_map
-                    .get("rq")
-                    .and_then(|v| val_f64_at(v, chord_idx))
-                    .filter(|r| r.abs() > 1e-6)
-                    .map(|r| 1.0 / r);
-                let extra_i = if voice_count == 1 {
-                    extra_params.clone()
-                } else {
-                    let mut ep = Vec::with_capacity(extra_params.len());
-                    for (k, v) in &ev_map {
-                        if is_extra_key(k.as_str())
-                            && let Some(num) = val_f64_at(v, chord_idx)
-                        {
-                            ep.push((k.clone(), num));
-                        }
-                    }
-                    ep.sort_by(|a, b| a.0.cmp(&b.0));
-                    ep
-                };
-                events.push(MaterializedEvent {
-                    start_beat: note_start,
-                    dur_beats: note_dur,
-                    instrument: instrument.clone(),
-                    event_type: event_type.clone(),
-                    is_rest: false,
-                    freq_hz,
-                    midi_note,
-                    amp: amp_i,
-                    explicit_amp,
-                    explicit_pitch,
-                    pan: pan_i,
-                    legato: legato_i,
-                    lpf: lpf_i,
-                    lpq: lpq_i,
-                    midi_chan,
-                    midi_port: midi_port.clone(),
-                    osc_host: None,
-                    osc_port: None,
-                    osc_path: None,
-                    mono: spec.mono,
-                    retrigger,
-                    extra_params: extra_i,
-                });
-            }
-        }
-
-        beat += clipped_dur;
+    let dur = match event.get("dur") {
+        Some(PatVal::Nil) => Some(REST_BEATS),
+        dur => dur.and_then(PatVal::as_f64),
     }
+    .filter(|d| *d > 0.0)
+    .unwrap_or(1.0);
+    (dur * stretch).max(1e-4)
+}
 
-    let loop_beats = if let Some(q) = spec.quant.filter(|q| q.is_finite() && *q > 0.0) {
-        ((beat / q).ceil() * q).max(q)
-    } else {
-        beat.max(0.25)
+/// Add what one event plays to `out`: a rest, or a note for each voice of its chord.
+/// No note lasts longer than `room` beats.
+pub(crate) fn push_event_notes(
+    ev_map: &HashMap<String, PatVal>,
+    beat: f64,
+    room: f64,
+    out: &mut Vec<MaterializedEvent>,
+) {
+    let dur = event_dur(ev_map);
+    let clipped_dur = dur.min(room);
+
+    let event_type = match ev_map.get("type") {
+        Some(PatVal::Sym(s)) => s.clone(),
+        _ => "note".to_owned(),
     };
-    let finite = stream_exhausted || spec.max_events.is_some() || spec.max_dur.is_some();
-    (events, loop_beats, finite)
+    let instrument = match ev_map.get("instrument") {
+        Some(PatVal::Sym(s)) => s.clone(),
+        _ => "default".to_owned(),
+    };
+
+    let is_rest = event_is_rest(ev_map);
+
+    let val_f64_at = |v: &PatVal, idx: usize| -> Option<f64> {
+        match v {
+            PatVal::Array(items) if !items.is_empty() => items[idx % items.len()].as_f64(),
+            other => other.as_f64(),
+        }
+    };
+    let val_len = |v: &PatVal| -> usize {
+        match v {
+            PatVal::Array(items) if !items.is_empty() => items.len(),
+            _ => 1,
+        }
+    };
+
+    let explicit_amp_val = ev_map
+        .get("amp")
+        .and_then(PatVal::as_f64)
+        .or_else(|| {
+            ev_map
+                .get("db")
+                .and_then(PatVal::as_f64)
+                .map(|db| libm::pow(10.0, db.clamp(-160.0, 24.0) / 20.0))
+        })
+        .filter(|a| a.is_finite());
+    let explicit_pitch = PITCH_KEYS.iter().any(|k| ev_map.contains_key(*k));
+    let explicit_amp = !is_rest && explicit_amp_val.is_some();
+    let amp = explicit_amp_val.unwrap_or(0.5);
+    let pan = ev_map.get("pan").and_then(PatVal::as_f64);
+    let legato = ev_map.get("legato").and_then(PatVal::as_f64).or_else(|| {
+        ev_map
+            .get("sustain")
+            .and_then(PatVal::as_f64)
+            .map(|sus| (sus / dur).clamp(0.005, 16.0))
+    });
+    let lpf = ev_map
+        .get("cutoff")
+        .or_else(|| ev_map.get("lpf"))
+        .or_else(|| ev_map.get("ffreq"))
+        .and_then(PatVal::as_f64);
+    let lpq = ev_map
+        .get("rq")
+        .and_then(PatVal::as_f64)
+        .filter(|r| r.abs() > 1e-6)
+        .map(|r| 1.0 / r);
+    // `\midichan` is the control of Rustel, which counts from 1.
+    let midi_chan = ev_map
+        .get("chan")
+        .and_then(PatVal::as_f64)
+        .or_else(|| Some(ev_map.get("midichan")?.as_f64()? - 1.0));
+    let midi_port = match ev_map.get("midiout") {
+        Some(PatVal::Sym(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let strum = ev_map.get("strum").and_then(PatVal::as_f64).unwrap_or(0.0);
+    let timing_offset = ev_map
+        .get("timingOffset")
+        .and_then(PatVal::as_f64)
+        .unwrap_or(0.0);
+    let lag = ev_map.get("lag").and_then(PatVal::as_f64).unwrap_or(0.0);
+    let time_shift = (timing_offset + lag).max(0.0);
+
+    let is_extra_key = |k: &str| {
+        !k.starts_with("__")
+            && !matches!(
+                k,
+                "instrument"
+                    | "type"
+                    | "dur"
+                    | "stretch"
+                    | "legato"
+                    | "sustain"
+                    | "amp"
+                    | "db"
+                    | "freq"
+                    | "midinote"
+                    | "note"
+                    | "degree"
+                    | "scale"
+                    | "root"
+                    | "octave"
+                    | "mtranspose"
+                    | "ctranspose"
+                    | "detune"
+                    | "harmonic"
+                    | "strum"
+                    | "lag"
+                    | "timingOffset"
+                    | "midiout"
+            )
+    };
+
+    let mut extra_params = Vec::new();
+    for (k, v) in ev_map {
+        if is_extra_key(k.as_str())
+            && let Some(num) = v.as_f64()
+        {
+            extra_params.push((k.clone(), num));
+        }
+    }
+    extra_params.sort_by(|a, b| a.0.cmp(&b.0));
+
+    if is_rest {
+        out.push(MaterializedEvent {
+            start_beat: beat,
+            dur_beats: clipped_dur,
+            instrument,
+            event_type,
+            is_rest: true,
+            freq_hz: 440.0,
+            midi_note: 69.0,
+            amp: 0.0,
+            explicit_amp: false,
+            explicit_pitch: false,
+            pan,
+            legato,
+            lpf,
+            lpq,
+            midi_chan,
+            midi_port,
+            extra_params,
+            ..MaterializedEvent::default()
+        });
+    } else {
+        let pitches = resolve_event_pitches(ev_map);
+        let mut voice_count = pitches.len();
+        for k in [
+            "pan", "amp", "db", "legato", "sustain", "cutoff", "lpf", "ffreq", "rq",
+        ] {
+            if let Some(v) = ev_map.get(k) {
+                voice_count = voice_count.max(val_len(v));
+            }
+        }
+        for (k, v) in ev_map {
+            if is_extra_key(k.as_str()) {
+                voice_count = voice_count.max(val_len(v));
+            }
+        }
+        voice_count = voice_count.clamp(1, 16);
+        for chord_idx in 0..voice_count {
+            let (freq_hz, midi_note) = pitches[chord_idx % pitches.len()];
+            let offset = (chord_idx as f64) * strum.max(0.0) + time_shift;
+            if offset >= room {
+                continue;
+            }
+            let note_dur = (clipped_dur - offset).max(0.02);
+            let amp_i = ev_map
+                .get("amp")
+                .and_then(|v| val_f64_at(v, chord_idx))
+                .or_else(|| {
+                    ev_map
+                        .get("db")
+                        .and_then(|v| val_f64_at(v, chord_idx))
+                        .map(|db| libm::pow(10.0, db.clamp(-160.0, 24.0) / 20.0))
+                })
+                .filter(|a| a.is_finite())
+                .unwrap_or(amp);
+            let pan_i = ev_map.get("pan").and_then(|v| val_f64_at(v, chord_idx));
+            let legato_i = ev_map
+                .get("legato")
+                .and_then(|v| val_f64_at(v, chord_idx))
+                .or_else(|| {
+                    ev_map
+                        .get("sustain")
+                        .and_then(|v| val_f64_at(v, chord_idx))
+                        .map(|sus| (sus / dur).clamp(0.005, 16.0))
+                });
+            let lpf_i = ev_map
+                .get("cutoff")
+                .or_else(|| ev_map.get("lpf"))
+                .or_else(|| ev_map.get("ffreq"))
+                .and_then(|v| val_f64_at(v, chord_idx));
+            let lpq_i = ev_map
+                .get("rq")
+                .and_then(|v| val_f64_at(v, chord_idx))
+                .filter(|r| r.abs() > 1e-6)
+                .map(|r| 1.0 / r);
+            let extra_i = if voice_count == 1 {
+                extra_params.clone()
+            } else {
+                let mut ep = Vec::with_capacity(extra_params.len());
+                for (k, v) in ev_map {
+                    if is_extra_key(k.as_str())
+                        && let Some(num) = val_f64_at(v, chord_idx)
+                    {
+                        ep.push((k.clone(), num));
+                    }
+                }
+                ep.sort_by(|a, b| a.0.cmp(&b.0));
+                ep
+            };
+            out.push(MaterializedEvent {
+                start_beat: beat + offset,
+                dur_beats: note_dur,
+                instrument: instrument.clone(),
+                event_type: event_type.clone(),
+                is_rest: false,
+                freq_hz,
+                midi_note,
+                amp: amp_i,
+                explicit_amp,
+                explicit_pitch,
+                pan: pan_i,
+                legato: legato_i,
+                lpf: lpf_i,
+                lpq: lpq_i,
+                midi_chan,
+                midi_port: midi_port.clone(),
+                extra_params: extra_i,
+                ..MaterializedEvent::default()
+            });
+        }
+    }
 }
 
 /// Convert materialized SuperCollider events into a `rustel_core::Pattern`
@@ -2884,14 +2905,14 @@ where
         0
     };
 
-    // Finite SuperCollider streams (e.g. `Pseq([...], 2)`, `Pfin`, `Pfindur`) stop cleanly
-    // after their last event rather than wrapping into an infinite cyclic pattern.
-    if finite {
+    // A pattern has no notes before its start, and one that ends has none after its last
+    // event, so it must not repeat as a cyclic pattern does.
+    if finite || shift_ticks > 0 {
         let start_cycle = Fraction::new(shift_ticks.max(0), 384);
         let end_cycle = Fraction::new(loop_ticks.saturating_add(shift_ticks).max(1), 384);
         combined = combined.filter_haps(move |hap| {
             let begin = hap.whole_or_part().begin;
-            begin >= start_cycle && begin < end_cycle
+            begin >= start_cycle && (!finite || begin < end_cycle)
         });
     }
 
@@ -2990,12 +3011,21 @@ mod tests {
                 exp_curve: false,
             },
         )]);
-        let chained = base.chain_override(over);
+        let chained = Arc::new(EventPattern::Limit {
+            count: None,
+            beats: Some(2.0),
+            quant: None,
+            inner: Arc::new(EventPattern::Chain {
+                base: Arc::new(EventPattern::Bind(base)),
+                over: Arc::new(EventPattern::Bind(over)),
+            }),
+        });
         let mut rng = PatRng::new(7);
-        let (events, _) = materialize_event_pattern(&chained, 2.0, &mut rng);
+        let lanes = crate::event_tree::unroll(&chained, &JitState::default(), &mut rng);
+        let events = &lanes.unwrap()[0].notes;
         assert_eq!(events.len(), 4);
         assert!(events[0].amp < events[3].amp);
-        for ev in &events {
+        for ev in events {
             assert!((48.0..=72.0).contains(&ev.midi_note));
         }
     }

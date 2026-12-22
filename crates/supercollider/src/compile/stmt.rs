@@ -120,8 +120,8 @@ impl ProgramCompiler {
                     && self.jit.ndefs.get(name).is_some_and(|e| e.playing)
                 {
                     match &val {
-                        TopVal::EventPattern(spec) => {
-                            let lane = self.materialize_spec_to_pattern(spec);
+                        TopVal::EventPattern(pattern) => {
+                            let lane = self.pattern_lane(pattern, None, value.span)?;
                             self.push_lane(lane, value.span)?;
                             self.push_span(value.span);
                         }
@@ -196,16 +196,19 @@ impl ProgramCompiler {
                                         graph,
                                     },
                                 );
-                                let mut spec = self.compile_event_pattern(right, 0)?;
-                                spec.mono = true;
-                                spec.pairs.insert(
-                                    0,
-                                    (
+                                let proxy = EventPatternSpec {
+                                    pairs: vec![(
                                         "instrument".to_owned(),
                                         ValueStream::Const(PatVal::Sym(synth_name.clone())),
-                                    ),
-                                );
-                                let lane = self.materialize_spec_to_pattern(&spec);
+                                    )],
+                                    mono: true,
+                                    articulate: false,
+                                };
+                                let pattern = Arc::new(EventPattern::Chain {
+                                    over: self.compile_event_pattern(right, 0)?,
+                                    base: Arc::new(EventPattern::Bind(proxy)),
+                                });
+                                let lane = self.pattern_lane(&pattern, None, span)?;
                                 for p in &mut self.programs {
                                     if p.synth_def.as_ref().is_some_and(|d| d.name == synth_name) {
                                         p.post_filters = ndef_filters.clone();
@@ -633,8 +636,6 @@ impl ProgramCompiler {
                     self.deferred_pdef_plays.retain(|e| e.name != pdef_name);
                     if method == "clear" {
                         self.jit.pdefs.remove(&pdef_name);
-                        self.pdef_composites.remove(&pdef_name);
-                        self.pdef_composite_weights.remove(&pdef_name);
                     }
                     self.post(format!("-> Pdef('{pdef_name}') {method}"));
                     return Ok(());

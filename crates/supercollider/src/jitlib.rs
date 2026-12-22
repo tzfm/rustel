@@ -3,10 +3,12 @@
 //! `NetAddr`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::dsp::PersistentNodeSpec;
+use crate::event_tree::EventPattern;
 use crate::lexer::{Diagnostic, Span};
-use crate::pattern::{EventPatternSpec, MaterializedEvent};
+use crate::pattern::MaterializedEvent;
 use crate::ugen::SynthGraph;
 
 /// Maximum distinct `Ndef` proxies tracked per `.scd` score.
@@ -151,7 +153,7 @@ pub struct MidiOutHandle {
 pub struct JitState {
     pub proxy_space_active: bool,
     pub ndefs: HashMap<String, NdefEntry>,
-    pub pdefs: HashMap<String, EventPatternSpec>,
+    pub pdefs: HashMap<String, Arc<EventPattern>>,
     pub pdef_quants: HashMap<String, f64>,
     pub tdefs: HashMap<String, Vec<MaterializedEvent>>,
     pub midi_defs: Vec<MidiDefSpec>,

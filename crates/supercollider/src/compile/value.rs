@@ -21,7 +21,7 @@ pub(super) enum TopVal {
     Tuning(ScTuning),
     NetAddr(NetAddrHandle),
     MidiOut(MidiOutHandle),
-    EventPattern(EventPatternSpec),
+    EventPattern(Arc<EventPattern>),
     ValueStream(Box<ValueStream>),
     RoutineEvents(Vec<MaterializedEvent>),
     Closure {
@@ -381,7 +381,7 @@ fn top_val_weight_inner(val: &TopVal, depth: usize, limit: usize) -> usize {
             acc
         }
         TopVal::ValueStream(vs) => vs.node_count_capped(limit),
-        TopVal::EventPattern(spec) => spec.stream_node_count_capped(limit).max(1),
+        TopVal::EventPattern(pattern) => pattern.node_count_capped(limit),
         TopVal::RoutineEvents(evs) => 1usize.saturating_add(evs.len()).min(limit),
         TopVal::Scale(sc) => 1usize
             .saturating_add(sc.degrees.len())
