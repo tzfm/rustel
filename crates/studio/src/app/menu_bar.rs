@@ -144,24 +144,41 @@ impl App {
         // Help is modal only for input, not for application state. Esc
         // closes it; navigation scrolls its lower list; everything else
         // is swallowed so it cannot act on the preserved surface below.
-        let alias = self.list_navigation_alias(key);
-        if let Some(help) = self.help.as_mut() {
-            if key.code == KeyCode::Esc {
-                self.help = None;
-                #[cfg(feature = "hydra")]
-                self.sync_settings_webcam_preview();
-                self.dirty_frame = true;
-            } else {
-                if !help.scroll_key(key.code, self.frame, self.capabilities)
-                    && let Some(alias) = alias
-                {
-                    let _ = help.scroll_key(alias.code, self.frame, self.capabilities);
-                }
-                self.dirty_frame = true;
-            }
-            return true;
+        if self.help.is_none() {
+            return false;
         }
-        false
+        if key.code == KeyCode::Esc {
+            self.help = None;
+            #[cfg(feature = "hydra")]
+            self.sync_settings_webcam_preview();
+        } else {
+            self.scroll_help(key);
+        }
+        self.dirty_frame = true;
+        true
+    }
+
+    /// The help sheet as the next frame draws it. `None` while the frame has
+    /// no room for it.
+    fn help_layout(&self) -> Option<HelpLayout> {
+        HelpLayout::new(
+            self.frame,
+            self.help_context(),
+            self.capabilities,
+            &self.keybinds,
+        )
+    }
+
+    /// Scrolls the open help with a key, or with the list key it stands for.
+    fn scroll_help(&mut self, key: &KeyEvent) {
+        let alias = self.list_navigation_alias(key);
+        let layout = self.help_layout();
+        if let (Some(help), Some(layout)) = (self.help.as_mut(), layout)
+            && !help.scroll_key(key.code, &layout)
+            && let Some(alias) = alias
+        {
+            let _ = help.scroll_key(alias.code, &layout);
+        }
     }
 
     /// An open menu's share of what the press ladder never sees: a held
@@ -209,36 +226,29 @@ impl App {
     /// the wheel, clicks and pastes - belongs to the overlay. `true` while
     /// help is open.
     pub(super) fn help_event(&mut self, terminal_event: &Event) -> bool {
-        let alias = match terminal_event {
-            Event::Key(key) if key.kind == KeyEventKind::Repeat => self.list_navigation_alias(key),
-            _ => None,
-        };
-        if let Some(help) = self.help.as_mut() {
-            match terminal_event {
-                Event::Key(key) if key.kind == KeyEventKind::Repeat => {
-                    if !help.scroll_key(key.code, self.frame, self.capabilities)
-                        && let Some(alias) = alias
-                    {
-                        let _ = help.scroll_key(alias.code, self.frame, self.capabilities);
-                    }
-                    self.dirty_frame = true;
-                }
-                Event::Mouse(mouse) => match mouse.kind {
-                    MouseEventKind::ScrollUp | MouseEventKind::ScrollRight => {
-                        help.wheel(true, self.frame, self.capabilities);
-                        self.dirty_frame = true;
-                    }
-                    MouseEventKind::ScrollDown | MouseEventKind::ScrollLeft => {
-                        help.wheel(false, self.frame, self.capabilities);
-                        self.dirty_frame = true;
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-            return true;
+        if self.help.is_none() {
+            return false;
         }
-        false
+        match terminal_event {
+            Event::Key(key) if key.kind == KeyEventKind::Repeat => {
+                self.scroll_help(key);
+                self.dirty_frame = true;
+            }
+            Event::Mouse(mouse) => {
+                let upwards = match mouse.kind {
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollRight => true,
+                    MouseEventKind::ScrollDown | MouseEventKind::ScrollLeft => false,
+                    _ => return true,
+                };
+                let layout = self.help_layout();
+                if let (Some(help), Some(layout)) = (self.help.as_mut(), layout) {
+                    help.wheel(upwards, &layout);
+                }
+                self.dirty_frame = true;
+            }
+            _ => {}
+        }
+        true
     }
 
     /// The bar's row, computed from the frame rather than read off

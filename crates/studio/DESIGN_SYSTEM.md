@@ -759,19 +759,28 @@ Owner: `help.rs` `HelpView`. State: `App.help` (`help::HelpState`), context
 from `App::help_context` (`help::HelpContext`).
 
 ```text
-╭─ keyboard help ─────────────────────────────── editor ─╮
-│ F1 / Esc                close help and return exactly where you were
-│ NOW  Type normally; this is a modeless source editor.
-│ ^Enter / F5             save and play the current scene
-│ ─ all studio shortcuts ───────────────────────────────
-│ F1                      open the menu bar
-│ Up/Down · PgUp/PgDn · Home/End · wheel          1-14 / 75
-╰────────────────────────────────────────────────────────╯
+╭─ keyboard help ────────────────────────────────────── visuals panel ─╮
+│ F1 / Esc               close help and return exactly where you were  │
+│ ^Enter/F5 · ^./F8      update and stop stay live while help is open  │
+│ NOW  Widgets that move with the music, in two docks - a column down  │
+│      a side or a band across the top or the bottom, each - kept wi…  │
+│ Tab · Up/Down · ←/→ ·  choose a widget / its kind / its style / its  │
+│ Space                  colour                                        │
+│ ─ all studio shortcuts ───────────────────────────────────────────── │
+│ F1                     open the menu bar; Help opens keyboard        │
+│                        reference                                     │
+│ Up/Down · PgUp/PgDn · Home/End · wheel                      1-2 / 91 │
+╰──────────────────────────────────────────────────────────────────────╯
 ```
 
 - Centred, at most 96 by 30, at least 28 by 11.
 - The top card is the context of the surface that had the keyboard. The
   list under the rule holds every studio shortcut, read from `Keybinds`.
+- The keys take a third of the width, 10 to 24 cells. Keys, actions and the
+  summary wrap in their columns with `view::wrap_text`. `HelpLayout` holds
+  the drawn rows, and the list scrolls by row.
+- The list keeps 3 rows. A short sheet first cuts the summary with
+  `ellipsize`, then gives each binding of the card one row.
 - Keys: `Esc` or `F1` closes. `Up`, `Down`, `PgUp`, `PgDn`, `Home`, `End` and the wheel
   scroll. Update and stop keep working.
 
@@ -1566,7 +1575,7 @@ code. Do not add another copy.
 | Sheet clear | `devices::draw_border` cleared the area again after `clear_overlay`. The theme editor cleared to `surface` before the overlay fill. The popups used ratatui `Clear` and `cover_images`. The set panel sheet used `clear_surface` | `view::draw_sheet` | Done |
 | Sheet title | `set_stringn(x + 2, y, " title ", width - 4, accent BOLD)` in 11 files | `view::draw_sheet_title` | Done |
 | Hint line fit | `reference/view.rs` `render_footer` (drop whole segments), and a cut in the middle of a word in the export, jobs, devices, file picker, remote, visuals add, Settings, theme editor, mixer, log, set panel, outline and knobs hints | `view::draw_hint_line` | Done |
-| Hint line fit, open sites | export render face, theme picker rows, Settings vst, keybinds and permissions footers, memory band, help footer, visuals dock (`fit_hints`, flows over rows), replay `TimelineShortcuts` | `view::draw_hint_line` | Open |
+| Hint line fit, open sites | export render face, theme picker rows, Settings vst, keybinds and permissions footers, memory band, visuals dock (`fit_hints`, flows over rows), replay `TimelineShortcuts` | `view::draw_hint_line` | Open |
 | Hint row position | most sheets `bottom - 2`, jobs and memory band on the bottom border, visuals add sheet at the top | 3.4 | Open |
 | Ellipsis at the end | `settings/view.rs` (two copies, `char` count), `app/remote_panel.rs` `token_label`, `view/header.rs` `launch_chip` | `view::ellipsize` | Done |
 | Ellipsis at the front | `export.rs` `tail`, `file_picker.rs` heading (`char` count) | `view::ellipsize_front` | Done |

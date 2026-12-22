@@ -100,7 +100,7 @@ use super::export::{
     ExportJob, ExportSamples, ExportScore, ExportSettings, ExportSheet, SheetAction,
 };
 use super::file_picker::{Candidate, FilePicker, PickerChoice};
-use super::help::{HelpContext, HelpState, HelpView};
+use super::help::{HelpContext, HelpLayout, HelpState, HelpView};
 use super::jobs::{BackgroundJob, JobsPanel, JobsPanelView};
 use super::keybinds::BindAction;
 use super::lint::{LintRequest, LintResult, Linter};

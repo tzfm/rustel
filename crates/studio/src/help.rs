@@ -3,7 +3,8 @@
 //! Help is an overlay rather than a [`super::view::PanelKind`]: opening it
 //! never moves the caret, changes panel focus, dismisses a nested sheet, or
 //! lets a click reach whatever it covers.  The small context card stays put
-//! while the complete shortcut list beneath it scrolls.
+//! while the complete shortcut list beneath it scrolls.  Text wider than its
+//! column wraps, and the list scrolls by drawn line.
 
 use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
@@ -15,6 +16,7 @@ use unicode_width::UnicodeWidthStr;
 use super::editor::{EditorKeybindings, KeyboardCapabilities};
 use super::keybinds::{BindAction, KeyCombo, Keybinds};
 use super::theme::Theme;
+use super::view::{ellipsize, wrap_text};
 
 /// What owns the keyboard underneath the help overlay.
 ///
@@ -520,10 +522,6 @@ fn join_hints(hints: impl IntoIterator<Item = String>, separator: &str) -> Strin
 
 /// The complete studio-wide list. Context-only keys stay in the pinned card;
 /// this list is the map back to features from anywhere in the studio.
-fn shortcut_rows(capabilities: KeyboardCapabilities) -> Vec<HelpRow> {
-    shortcut_rows_with_keybinds(capabilities, &Keybinds::default())
-}
-
 fn shortcut_rows_with_keybinds(
     capabilities: KeyboardCapabilities,
     keybinds: &Keybinds,
@@ -794,47 +792,172 @@ pub struct HelpState {
 }
 
 impl HelpState {
-    fn max_scroll(area: Rect, capabilities: KeyboardCapabilities) -> usize {
-        shortcut_rows(capabilities)
-            .len()
-            .saturating_sub(usize::from(
-                HelpView::list_area(area).map_or(0, |area| area.height),
-            ))
-    }
-
-    fn move_by(&mut self, delta: isize, area: Rect, capabilities: KeyboardCapabilities) {
-        let next = if delta < 0 {
-            self.scroll.saturating_sub(delta.unsigned_abs())
-        } else {
-            self.scroll.saturating_add(delta as usize)
-        };
-        self.scroll = next.min(Self::max_scroll(area, capabilities));
+    fn move_by(&mut self, delta: isize, layout: &HelpLayout) {
+        self.scroll = self
+            .scroll
+            .saturating_add_signed(delta)
+            .min(layout.max_scroll());
     }
 
     /// Handle a navigation key. Closing is deliberately left to the app so
     /// `Esc` and `F1` have one obvious routing point.
-    pub fn scroll_key(
-        &mut self,
-        code: KeyCode,
-        area: Rect,
-        capabilities: KeyboardCapabilities,
-    ) -> bool {
-        let page = usize::from(HelpView::list_area(area).map_or(1, |area| area.height)).max(1);
+    pub fn scroll_key(&mut self, code: KeyCode, layout: &HelpLayout) -> bool {
+        let page = layout.list.height.max(1) as isize;
         match code {
-            KeyCode::Up => self.move_by(-1, area, capabilities),
-            KeyCode::Down => self.move_by(1, area, capabilities),
-            KeyCode::PageUp => self.move_by(-(page as isize), area, capabilities),
-            KeyCode::PageDown => self.move_by(page as isize, area, capabilities),
+            KeyCode::Up => self.move_by(-1, layout),
+            KeyCode::Down => self.move_by(1, layout),
+            KeyCode::PageUp => self.move_by(-page, layout),
+            KeyCode::PageDown => self.move_by(page, layout),
             KeyCode::Home => self.scroll = 0,
-            KeyCode::End => self.scroll = Self::max_scroll(area, capabilities),
+            KeyCode::End => self.scroll = layout.max_scroll(),
             _ => return false,
         }
         true
     }
 
-    pub fn wheel(&mut self, upwards: bool, area: Rect, capabilities: KeyboardCapabilities) {
-        self.move_by(if upwards { -3 } else { 3 }, area, capabilities);
+    pub fn wheel(&mut self, upwards: bool, layout: &HelpLayout) {
+        self.move_by(if upwards { -3 } else { 3 }, layout);
     }
+}
+
+/// One drawn line of a binding: its part of the key column, then of the
+/// action column.
+type BindingLine = (String, String);
+
+/// Where the sheet stands and every line it holds, wrapped to its columns.
+/// The drawing and the scroll keys share it, so a key stops where the
+/// screen does.
+pub struct HelpLayout {
+    panel: Rect,
+    /// How to leave help, then the transport.
+    pinned: Vec<BindingLine>,
+    /// What has the keyboard under the sheet, and its keys.
+    summary: Vec<String>,
+    context: Vec<BindingLine>,
+    /// The room under the rule, and the list that scrolls in it.
+    list: Rect,
+    rows: Vec<BindingLine>,
+}
+
+impl HelpLayout {
+    /// What stands before the summary, and how far its other lines go in.
+    const SUMMARY_LABEL: &'static str = "NOW  ";
+    /// The card with each of its texts on one line.
+    const SHORT_CARD: usize = 6;
+    /// The lines the list keeps before the card gives up some of its own.
+    const LIST_LINES: usize = 3;
+
+    /// `None` where the frame has no room for the sheet.
+    pub fn new(
+        available: Rect,
+        context: HelpContext,
+        capabilities: KeyboardCapabilities,
+        keybinds: &Keybinds,
+    ) -> Option<Self> {
+        let panel = HelpView::geometry(available)?;
+        // Inside the border, over the footer line.
+        let inner = Rect::new(panel.x + 2, panel.y + 1, panel.width - 4, panel.height - 3);
+        let width = usize::from(inner.width);
+
+        let leave = join_hints(
+            [
+                shortcut_hint(keybinds, BindAction::MenuBar),
+                "Esc".to_owned(),
+            ],
+            " / ",
+        );
+        let transport = format!(
+            "{} · {}",
+            shortcut_with_alias(keybinds, BindAction::Evaluate).replace(" / ", "/"),
+            shortcut_with_alias(keybinds, BindAction::Stop).replace(" / ", "/")
+        );
+        let fixed = [
+            (leave, "close help and return exactly where you were"),
+            (transport, "update and stop stay live while help is open"),
+        ];
+        let own = context.live_bindings(keybinds);
+        // The rule takes a line. A short sheet cuts the card, the summary
+        // first, before the list goes.
+        let most = (usize::from(inner.height) - 1)
+            .saturating_sub(Self::LIST_LINES)
+            .max(Self::SHORT_CARD);
+        let lines = |rows: &[(String, &str)], most| -> Vec<BindingLine> {
+            rows.iter()
+                .flat_map(|(keys, action)| binding_lines(keys, action, width, most))
+                .collect()
+        };
+        let mut pinned = lines(&fixed, most);
+        let mut bindings = lines(&own, most);
+        if pinned.len() + bindings.len() >= most {
+            pinned = lines(&fixed, 1);
+            bindings = lines(&own, 1);
+        }
+        let summary = wrap_within(
+            &super::keybinds::shortcut_label(context.summary(keybinds))
+                .replace("{timeline}", &keybinds.hint(BindAction::FocusTimeline))
+                .replace("{rename}", &keybinds.hint(BindAction::RenameFile))
+                .replace("{show}", &keybinds.hint(BindAction::ShowFile)),
+            width - Self::SUMMARY_LABEL.len(),
+            most - pinned.len() - bindings.len(),
+        );
+        let card = (pinned.len() + summary.len() + bindings.len()) as u16;
+        let rows = shortcut_rows_with_keybinds(capabilities, keybinds)
+            .iter()
+            .flat_map(|row| binding_lines(&row.keys, row.action, width, usize::MAX))
+            .collect();
+        Some(Self {
+            panel,
+            pinned,
+            summary,
+            context: bindings,
+            list: Rect::new(
+                inner.x,
+                inner.y + card + 1,
+                inner.width,
+                inner.height - card - 1,
+            ),
+            rows,
+        })
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.rows
+            .len()
+            .saturating_sub(usize::from(self.list.height))
+    }
+}
+
+/// Wraps `text` into at most `most` lines. What the last line has no room
+/// for ends in an ellipsis.
+fn wrap_within(text: &str, width: usize, most: usize) -> Vec<String> {
+    let mut lines = wrap_text(text, width);
+    if lines.len() > most {
+        let rest = lines.split_off(most.saturating_sub(1)).join(" ");
+        lines.push(ellipsize(&rest, width as u16));
+    }
+    lines
+}
+
+/// The key column of a sheet `width` cells wide inside.
+fn key_width(width: usize) -> usize {
+    (width / 3).clamp(10, 24)
+}
+
+/// A binding's lines, at most `most` of them. The keys and the action wrap
+/// each in its own column.
+fn binding_lines(keys: &str, action: &str, width: usize, most: usize) -> Vec<BindingLine> {
+    // The reference is the one page whose whole job is naming keys, so a
+    // modifier the console cannot draw is a box where the answer should
+    // be. Every row and the learn strip alike are spelled through here.
+    let keys = super::keybinds::shortcut_label(keys);
+    let keys = crate::terminal::safe_text(&keys);
+    let key_width = key_width(width);
+    let mut keys = wrap_within(&keys, key_width, most);
+    let mut actions = wrap_within(action, width - key_width - 1, most);
+    let count = keys.len().max(actions.len());
+    keys.resize(count, String::new());
+    actions.resize(count, String::new());
+    keys.into_iter().zip(actions).collect()
 }
 
 /// The top-most modal help sheet.
@@ -862,62 +985,45 @@ impl HelpView<'_> {
             height,
         ))
     }
-
-    fn list_area(available: Rect) -> Option<Rect> {
-        let panel = Self::geometry(available)?;
-        let y = panel.y + 8;
-        Some(Rect::new(
-            panel.x + 2,
-            y,
-            panel.width.saturating_sub(4),
-            panel.bottom().saturating_sub(2).saturating_sub(y),
-        ))
-    }
 }
 
+/// Draws one line of a binding on row `y`, in the columns of `list`.
 fn draw_binding(
     buffer: &mut Buffer,
-    area: Rect,
-    keys: &str,
-    action: &str,
+    list: Rect,
+    y: u16,
+    (keys, action): &BindingLine,
+    style: Style,
     theme: &Theme,
-    muted: bool,
 ) {
-    if area.is_empty() {
-        return;
-    }
-    let key_width = if area.width >= 62 { 24 } else { 18 }.min(area.width);
-    // The reference is the one page whose whole job is naming keys, so a
-    // modifier the console cannot draw is a box where the answer should
-    // be. Every row and the learn strip alike are spelled through here.
-    let keys = super::keybinds::shortcut_label(keys);
-    let keys = crate::terminal::safe_text(&keys);
+    let key_width = key_width(usize::from(list.width)) as u16;
     buffer.set_stringn(
-        area.x,
-        area.y,
-        keys.as_ref(),
+        list.x,
+        y,
+        keys,
         usize::from(key_width),
         Style::default()
             .fg(theme.accent)
             .add_modifier(Modifier::BOLD),
     );
-    if area.width > key_width + 1 {
-        buffer.set_stringn(
-            area.x + key_width + 1,
-            area.y,
-            action,
-            usize::from(area.width - key_width - 1),
-            Style::default().fg(if muted { theme.muted } else { theme.foreground }),
-        );
-    }
+    buffer.set_stringn(
+        list.x + key_width + 1,
+        y,
+        action,
+        usize::from(list.width - key_width - 1),
+        style,
+    );
 }
 
 impl Widget for HelpView<'_> {
     fn render(self, available: Rect, buffer: &mut Buffer) {
-        let Some(panel) = Self::geometry(available) else {
+        let Some(layout) =
+            HelpLayout::new(available, self.context, self.capabilities, self.keybinds)
+        else {
             return;
         };
         let theme = self.theme;
+        let panel = layout.panel;
         super::view::draw_sheet(buffer, panel, theme);
 
         let title = "keyboard help";
@@ -935,129 +1041,73 @@ impl Widget for HelpView<'_> {
             );
         }
 
-        let inner = Rect::new(
-            panel.x + 2,
-            panel.y + 1,
-            panel.width.saturating_sub(4),
-            panel.height.saturating_sub(2),
-        );
-        draw_binding(
-            buffer,
-            Rect::new(inner.x, inner.y, inner.width, 1),
-            &join_hints(
-                [
-                    shortcut_hint(self.keybinds, BindAction::MenuBar),
-                    "Esc".to_owned(),
-                ],
-                " / ",
-            ),
-            "close help and return exactly where you were",
-            theme,
-            false,
-        );
-        let transport = format!(
-            "{} · {}",
-            shortcut_with_alias(self.keybinds, BindAction::Evaluate).replace(" / ", "/"),
-            shortcut_with_alias(self.keybinds, BindAction::Stop).replace(" / ", "/")
-        );
-        draw_binding(
-            buffer,
-            Rect::new(inner.x, inner.y + 1, inner.width, 1),
-            &transport,
-            "update and stop stay live while help is open",
-            theme,
-            false,
-        );
-        buffer.set_stringn(
-            inner.x,
-            inner.y + 2,
-            format!(
-                "NOW  {}",
-                super::keybinds::shortcut_label(self.context.summary(self.keybinds))
-                    .replace("{timeline}", &self.keybinds.hint(BindAction::FocusTimeline))
-                    .replace("{rename}", &self.keybinds.hint(BindAction::RenameFile))
-                    .replace("{show}", &self.keybinds.hint(BindAction::ShowFile))
-            ),
-            usize::from(inner.width),
-            Style::default().fg(theme.ok).add_modifier(Modifier::BOLD),
-        );
-        for (offset, (keys, action)) in self
-            .context
-            .live_bindings(self.keybinds)
-            .into_iter()
-            .enumerate()
-        {
-            draw_binding(
-                buffer,
-                Rect::new(inner.x, inner.y + 3 + offset as u16, inner.width, 1),
-                &keys,
-                action,
-                theme,
-                true,
-            );
+        let list = layout.list;
+        let foreground = Style::default().fg(theme.foreground);
+        let muted = Style::default().fg(theme.muted);
+        let now = Style::default().fg(theme.ok).add_modifier(Modifier::BOLD);
+        let mut y = panel.y + 1;
+        for line in &layout.pinned {
+            draw_binding(buffer, list, y, line, foreground, theme);
+            y += 1;
+        }
+        let label = HelpLayout::SUMMARY_LABEL;
+        buffer.set_string(list.x, y, label, now);
+        for line in &layout.summary {
+            buffer.set_string(list.x + label.len() as u16, y, line, now);
+            y += 1;
+        }
+        for line in &layout.context {
+            draw_binding(buffer, list, y, line, muted, theme);
+            y += 1;
         }
 
-        let divider_y = panel.y + 7;
-        for x in inner.x..inner.right() {
+        let divider_y = list.y - 1;
+        for x in list.x..list.right() {
             if let Some(cell) = buffer.cell_mut((x, divider_y)) {
                 cell.set_symbol("─")
                     .set_style(Style::default().fg(theme.rule).bg(theme.overlay));
             }
         }
         buffer.set_stringn(
-            inner.x + 1,
+            list.x + 1,
             divider_y,
             " all studio shortcuts ",
-            usize::from(inner.width.saturating_sub(2)),
+            usize::from(list.width.saturating_sub(2)),
             Style::default()
                 .fg(theme.foreground)
                 .bg(theme.overlay)
                 .add_modifier(Modifier::BOLD),
         );
 
-        let rows = shortcut_rows_with_keybinds(self.capabilities, self.keybinds);
-        let list = Self::list_area(available).unwrap_or_default();
-        let max_scroll = rows.len().saturating_sub(usize::from(list.height));
-        let first = self.state.scroll.min(max_scroll);
-        for (offset, row) in rows
-            .iter()
-            .skip(first)
-            .take(usize::from(list.height))
-            .enumerate()
-        {
-            draw_binding(
-                buffer,
-                Rect::new(list.x, list.y + offset as u16, list.width, 1),
-                &row.keys,
-                row.action,
-                theme,
-                false,
-            );
+        let first = self.state.scroll.min(layout.max_scroll());
+        for (y, line) in (list.y..list.bottom()).zip(&layout.rows[first..]) {
+            draw_binding(buffer, list, y, line, foreground, theme);
         }
 
-        let shown = usize::from(list.height).min(rows.len().saturating_sub(first));
-        let position = if rows.is_empty() {
-            "0 / 0".to_owned()
-        } else {
-            format!("{}-{} / {}", first + 1, first + shown, rows.len())
-        };
+        let count = layout.rows.len();
+        let last = count.min(first + usize::from(list.height));
+        let position = format!("{}-{last} / {count}", first + 1);
         let position_width = UnicodeWidthStr::width(position.as_str()) as u16;
-        let footer_y = panel.bottom() - 2;
-        let hint = "Up/Down · PgUp/PgDn · Home/End · wheel";
-        buffer.set_stringn(
-            inner.x,
-            footer_y,
-            hint,
-            usize::from(inner.width.saturating_sub(position_width + 2)),
-            Style::default().fg(theme.muted),
+        let footer = Rect::new(
+            list.x,
+            list.y,
+            list.width.saturating_sub(position_width + 2),
+            panel.bottom() - 1 - list.y,
         );
-        if position_width < inner.width {
+        super::view::draw_hint_line(
+            buffer,
+            footer,
+            list.bottom(),
+            ["Up/Down", "PgUp/PgDn", "Home/End", "wheel"],
+            theme,
+        );
+        if position_width < list.width {
             buffer.set_stringn(
-                inner.right().saturating_sub(position_width),
-                footer_y,
+                list.right().saturating_sub(position_width),
+                list.bottom(),
                 &position,
                 usize::from(position_width),
-                Style::default().fg(theme.muted),
+                muted,
             );
         }
     }
@@ -1116,8 +1166,15 @@ mod tests {
         let theme = Theme::built_in_default();
         let keybinds = Keybinds::default();
         let area = Rect::new(0, 0, 90, 20);
+        let layout = HelpLayout::new(
+            area,
+            HelpContext::ThemePicker,
+            KeyboardCapabilities::legacy(),
+            &keybinds,
+        )
+        .expect("the sheet fits");
         let mut state = HelpState::default();
-        state.scroll_key(KeyCode::End, area, KeyboardCapabilities::legacy());
+        state.scroll_key(KeyCode::End, &layout);
         let mut buffer = Buffer::empty(area);
         HelpView {
             state,
@@ -1147,22 +1204,85 @@ mod tests {
 
     #[test]
     fn every_supported_scroll_key_clamps_to_the_list() {
-        let area = Rect::new(0, 0, 80, 18);
-        let capabilities = KeyboardCapabilities::legacy();
+        let layout = HelpLayout::new(
+            Rect::new(0, 0, 80, 18),
+            HelpContext::Editor,
+            KeyboardCapabilities::legacy(),
+            &Keybinds::default(),
+        )
+        .expect("the sheet fits");
         let mut state = HelpState::default();
-        assert!(state.scroll_key(KeyCode::Down, area, capabilities));
+        assert!(state.scroll_key(KeyCode::Down, &layout));
         assert_eq!(state.scroll, 1);
-        assert!(state.scroll_key(KeyCode::PageDown, area, capabilities));
+        assert!(state.scroll_key(KeyCode::PageDown, &layout));
         assert!(state.scroll > 1);
-        assert!(state.scroll_key(KeyCode::End, area, capabilities));
+        assert!(state.scroll_key(KeyCode::End, &layout));
         let end = state.scroll;
-        state.wheel(false, area, capabilities);
+        state.wheel(false, &layout);
         assert_eq!(state.scroll, end);
-        state.wheel(true, area, capabilities);
+        state.wheel(true, &layout);
         assert!(state.scroll < end);
-        assert!(state.scroll_key(KeyCode::Home, area, capabilities));
+        assert!(state.scroll_key(KeyCode::Home, &layout));
         assert_eq!(state.scroll, 0);
-        assert!(!state.scroll_key(KeyCode::Char('x'), area, capabilities));
+        assert!(!state.scroll_key(KeyCode::Char('x'), &layout));
+    }
+
+    /// What a column has no room for goes on in the next line, so a terminal
+    /// of 80 columns shows every key, action and summary whole.
+    #[test]
+    fn no_text_of_the_sheet_is_cut_at_the_usual_sizes() {
+        let theme = Theme::built_in_default();
+        let keybinds = Keybinds::default();
+        let capabilities = KeyboardCapabilities::legacy();
+        for (area, context) in [
+            (Rect::new(0, 0, 80, 24), HelpContext::Viz),
+            (Rect::new(0, 0, 80, 24), HelpContext::SettingsPermissions),
+            (Rect::new(0, 0, 150, 40), HelpContext::Knobs),
+        ] {
+            let panel = HelpView::geometry(area).expect("the sheet fits");
+            // The keys, the actions and the summary, each read down its own
+            // column at every place the list scrolls to.
+            let mut read = [String::new(), String::new(), String::new()];
+            for scroll in 0..90 {
+                let mut buffer = Buffer::empty(area);
+                HelpView {
+                    state: HelpState { scroll },
+                    context,
+                    capabilities,
+                    keybinds: &keybinds,
+                    theme: &theme,
+                }
+                .render(area, &mut buffer);
+                let right = panel.right() - 2;
+                for (column, (from, to)) in read.iter_mut().zip([
+                    (panel.x + 2, panel.x + 26),
+                    (panel.x + 27, right),
+                    (panel.x + 7, right),
+                ]) {
+                    let strip = Rect::new(from, panel.y, to - from, panel.height);
+                    let mut lines = Buffer::empty(strip);
+                    for at in strip.positions() {
+                        lines[at] = buffer[at].clone();
+                    }
+                    for word in text_of(&lines).split_whitespace() {
+                        column.push_str(word);
+                        column.push(' ');
+                    }
+                }
+            }
+            let [keys, actions, summary] = read;
+            assert!(summary.contains(context.summary(&keybinds)), "{summary}");
+            let own = context.live_bindings(&keybinds);
+            let list = shortcut_rows_with_keybinds(capabilities, &keybinds);
+            for (chord, action) in own
+                .into_iter()
+                .chain(list.into_iter().map(|row| (row.keys, row.action)))
+            {
+                let chord = crate::terminal::safe_text(&chord).into_owned();
+                assert!(keys.contains(&chord), "{area}: {chord:?} is cut");
+                assert!(actions.contains(action), "{area}: {action:?} is cut");
+            }
+        }
     }
 
     #[test]
