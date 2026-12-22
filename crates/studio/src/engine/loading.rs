@@ -97,7 +97,7 @@ pub(super) struct HeldEdit {
     source: String,
     language: Language,
     rewind: bool,
-    mark: InstallMark,
+    pub(super) mark: InstallMark,
     followed: Vec<Followed>,
 }
 
@@ -350,6 +350,9 @@ impl StudioEngine {
             || self.live.is_none()
             || self.is_stopping()
             || self.start_is_held()
+            // One update waits at a time, so this part plays at once and
+            // its sounds join as they load.
+            || self.another_part_waits(self.next_install.part)
         {
             return false;
         }

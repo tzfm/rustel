@@ -18,8 +18,8 @@ use rustel_runtime::ui_events::{
 use rustel_transpiler::Language;
 
 use super::{
-    AUDITION_VISUALS, PendingDiagnostics, StudioDiagnostic, StudioUpdate, StudioUpdateSendResult,
-    queue_diagnostic,
+    AUDITION_VISUALS, LayoutOwner, LayoutText, PendingDiagnostics, StudioDiagnostic, StudioUpdate,
+    StudioUpdateSendResult, queue_diagnostic,
 };
 
 const MAX_PENDING_UI_TRACES: usize = 8_192;
@@ -41,7 +41,12 @@ pub(super) struct LayoutDelivery {
     delivered_generation: Option<u64>,
     source_revision: Option<String>,
     sliders: BTreeMap<String, UiSlider>,
-    pub(super) pending: Option<(UiLayoutEnvelope, rustel_runtime::ScoreOrigin)>,
+    /// The sliders of every part in play, by the id the display moves them
+    /// with: `part:<part>:<slider>`.
+    part_sliders: BTreeMap<String, UiSlider>,
+    /// What the ids of `sliders` have in front of them in `part_sliders`.
+    part_prefix: Option<String>,
+    pub(super) pending: Option<(UiLayoutEnvelope, LayoutOwner)>,
     visual_audio_mask: u64,
 }
 
@@ -52,12 +57,12 @@ impl LayoutDelivery {
         source: &str,
         language: Language,
         generation: u64,
-        install: impl FnOnce() -> (Arc<[LiveNumber]>, rustel_runtime::ScoreOrigin),
+        install: impl FnOnce() -> (Arc<[LiveNumber]>, LayoutOwner),
     ) -> Result<bool, UiLayoutValidationError> {
         if self.observed_generation == Some(generation) {
             return Ok(false);
         }
-        let (live_numbers, origin) = install();
+        let (live_numbers, owner) = install();
         let parsed = visual_layout_with_live_numbers(source, language, generation, &live_numbers);
         self.observed_generation = Some(generation);
         self.delivered_generation = None;
@@ -81,7 +86,7 @@ impl LayoutDelivery {
                         Vec::new(),
                         Vec::new(),
                     )?),
-                    origin,
+                    owner,
                 ));
                 return Err(error);
             }
@@ -108,8 +113,27 @@ impl LayoutDelivery {
                 .cloned()
                 .map(|slider| (slider.id.clone(), slider)),
         );
-        self.pending = Some((layout, origin));
+        self.pending = Some((layout, owner));
         Ok(true)
+    }
+
+    /// Give the sliders just observed their values in play, and keep them
+    /// beside the ones of the other parts. `part` is the part they are of,
+    /// and a whole score ends the parts.
+    fn install_sliders(&mut self, session: &Session, part: Option<rustel_runtime::PartId>) {
+        self.part_prefix = part.map(|part| format!("part:{}:", part.0));
+        match &self.part_prefix {
+            Some(prefix) => {
+                self.part_sliders.retain(|id, _| !id.starts_with(prefix));
+                self.part_sliders.extend(
+                    self.sliders
+                        .iter()
+                        .map(|(id, slider)| (format!("{prefix}{id}"), slider.clone())),
+                );
+            }
+            None => self.part_sliders.clear(),
+        }
+        self.sync_slider_values(session);
     }
 
     fn sync_slider_values(&mut self, session: &Session) {
@@ -117,6 +141,10 @@ impl LayoutDelivery {
         for id in ids {
             let Some(slider) = self.sliders.get(&id) else {
                 continue;
+            };
+            let id = match &self.part_prefix {
+                Some(prefix) => format!("{prefix}{id}"),
+                None => id,
             };
             let Ok(Some(value)) = session.slider_value(&id) else {
                 continue;
@@ -131,10 +159,18 @@ impl LayoutDelivery {
     /// The bounds of a slider the evaluated generation registered - the one
     /// `observe` last read, which may still be waiting to cut over.
     pub(super) fn slider(&self, id: &str) -> Option<&UiSlider> {
-        self.sliders.get(id)
+        self.sliders.get(id).or_else(|| self.part_sliders.get(id))
     }
 
     pub(super) fn set_slider_value(&mut self, id: &str, value: f64) {
+        if let Some(slider) = self.part_sliders.get_mut(id) {
+            slider.value = value;
+        }
+        let id = self
+            .part_prefix
+            .as_deref()
+            .and_then(|prefix| id.strip_prefix(prefix))
+            .unwrap_or(id);
         if let Some(slider) = self.sliders.get_mut(id) {
             slider.value = value;
         }
@@ -153,17 +189,17 @@ impl LayoutDelivery {
         &mut self,
         emit: &mut dyn FnMut(StudioUpdate) -> StudioUpdateSendResult,
     ) -> bool {
-        let Some((layout, origin)) = self.pending.take() else {
+        let Some((layout, owner)) = self.pending.take() else {
             return false;
         };
         let generation = layout.ui_layout.generation;
-        match emit(StudioUpdate::Layout(Box::new(layout), origin)) {
+        match emit(StudioUpdate::Layout(Box::new(layout), owner)) {
             Ok(()) => {
                 self.delivered_generation = Some(generation);
                 true
             }
-            Err((_, StudioUpdate::Layout(layout, origin))) => {
-                self.pending = Some((*layout, origin));
+            Err((_, StudioUpdate::Layout(layout, owner))) => {
+                self.pending = Some((*layout, owner));
                 false
             }
             Err(_) => unreachable!("layout handoff returned a different update kind"),
@@ -431,14 +467,23 @@ impl StudioUiState {
             match self
                 .layout
                 .observe(source, language, session_generation, || {
-                    (session.live_numbers(source), session.score_origin())
+                    let text = match session.changed_part() {
+                        Some(part) if session.plays_part(part) => LayoutText::Part(part),
+                        Some(part) => LayoutText::Left(part),
+                        None => LayoutText::Score,
+                    };
+                    let origin = session.score_origin();
+                    (session.live_numbers(source), LayoutOwner { origin, text })
                 }) {
-                Ok(true) => self.layout.sync_slider_values(session),
+                Ok(true) => self.layout.install_sliders(session, session.changed_part()),
                 Ok(false) => {}
-                Err(error) => queue_diagnostic(
-                    diagnostics,
-                    StudioDiagnostic::message("ui-layout", error.to_string()),
-                ),
+                Err(error) => {
+                    self.layout.install_sliders(session, session.changed_part());
+                    queue_diagnostic(
+                        diagnostics,
+                        StudioDiagnostic::message("ui-layout", error.to_string()),
+                    );
+                }
             }
         }
 
@@ -567,6 +612,11 @@ mod tests {
     use crate::engine::tests::accepted;
     use rustel_audio::TakeoverCut;
 
+    const WHOLE: LayoutOwner = LayoutOwner {
+        origin: rustel_runtime::ScoreOrigin::Own,
+        text: LayoutText::Score,
+    };
+
     /// A widget is placed from the score that was evaluated, not from the one
     /// still coming out of the speakers.
     ///
@@ -647,10 +697,7 @@ mod tests {
         let source = "note(\"c4\").scope()";
         assert!(
             delivery
-                .observe(source, Default::default(), 7, || (
-                    Arc::from([]),
-                    rustel_runtime::ScoreOrigin::Shared
-                ))
+                .observe(source, Default::default(), 7, || (Arc::from([]), WHOLE))
                 .expect("layout")
         );
         assert!(!delivery.ready_for(7));
@@ -664,10 +711,7 @@ mod tests {
         assert!(delivery.pending.is_some());
 
         assert!(delivery.try_deliver(&mut |update| {
-            assert!(matches!(
-                update,
-                StudioUpdate::Layout(_, rustel_runtime::ScoreOrigin::Shared)
-            ));
+            assert!(matches!(update, StudioUpdate::Layout(_, WHOLE)));
             Ok(())
         }));
         assert!(delivery.ready_for(7));
@@ -680,7 +724,7 @@ mod tests {
         assert!(
             delivery
                 .observe("note(60)._pianoroll()", Default::default(), 1, || {
-                    (Arc::from([]), rustel_runtime::ScoreOrigin::Own)
+                    (Arc::from([]), WHOLE)
                 })
                 .expect("initial layout")
         );
@@ -694,10 +738,7 @@ mod tests {
         .join(";\n");
         assert!(
             delivery
-                .observe(&invalid, Default::default(), 2, || (
-                    Arc::from([]),
-                    rustel_runtime::ScoreOrigin::Own
-                ))
+                .observe(&invalid, Default::default(), 2, || (Arc::from([]), WHOLE))
                 .is_err()
         );
         let (reset, _) = delivery.pending.as_ref().expect("empty reset layout");

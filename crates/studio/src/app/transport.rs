@@ -506,13 +506,7 @@ impl App {
 
     /// Withdraw a deleted score while its launch still waits for a line or sounds.
     pub(super) fn withdraw_launches_of(&mut self, scene: SceneId) {
-        if self
-            .pending_evaluation
-            .as_ref()
-            .is_some_and(|pending| pending.scene == scene)
-        {
-            self.discard_pending_evaluation();
-        }
+        self.discard_unsent_of(scene);
         self.withdraw_deferred_update(scene);
         for pending in self
             .inflight

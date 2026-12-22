@@ -516,14 +516,13 @@ impl App {
         }
     }
 
-    /// Lay the studio out over the terminal's area, and bring the visuals
-    /// docks and the set panel to the room they got. The regions come back
-    /// for the panes to be laid out in.
-    fn lay_out_regions(&mut self, terminal_area: Rect) -> StudioRegions {
-        let regions = view::regions_with_collab(
+    /// Where everything on screen stands with the panes of `grid`. The panels
+    /// give the panes the room that their number needs.
+    pub(super) fn regions_for(&self, terminal_area: Rect, grid: view::PaneGrid) -> StudioRegions {
+        view::regions_with_collab(
             terminal_area,
             view::ChromeLayout::from_settings(&self.ui_settings),
-            self.panes.grid(),
+            grid,
             self.reference_panel.is_some(),
             self.ui_settings.minimap,
             self.set_sidebar(),
@@ -538,7 +537,14 @@ impl App {
             self.collab_panel_visible(),
             self.footer_notice_rows(),
             self.has_piano_notes(),
-        );
+        )
+    }
+
+    /// Lay the studio out over the terminal's area, and bring the visuals
+    /// docks and the set panel to the room they got. The regions come back
+    /// for the panes to be laid out in.
+    fn lay_out_regions(&mut self, terminal_area: Rect) -> StudioRegions {
+        let regions = self.regions_for(terminal_area, self.panes.grid());
         self.frame = terminal_area;
         self.regions = regions;
         let hidden_focus = match self.focus {

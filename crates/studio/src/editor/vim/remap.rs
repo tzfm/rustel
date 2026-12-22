@@ -119,6 +119,14 @@ impl Editor {
             let keys = mapping.replacement.clone();
             self.vim_remap.pending.drain(..mapping.keys.len());
             Some((keys, std::mem::take(&mut self.vim_remap.pending)))
+        } else if pending.len() > 1
+            && pending[0] == KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)
+        {
+            // Ctrl+W is the prefix of the pane mappings. A second key with no
+            // meaning after it ends the sequence. The prefix must not run as
+            // the shortcut it is alone, which closes a scene.
+            self.vim_remap.pending.clear();
+            Some((Vec::new(), Vec::new()))
         } else {
             // No mapping can match this sequence. Its first key goes out
             // as a built-in key, and the rest go back through the
@@ -257,6 +265,34 @@ mod tests {
                 KeyModifiers::NONE
             ))],
             "jk leaves Insert"
+        );
+    }
+
+    /// Ctrl+W starts the pane mappings, and alone it closes a scene. With a
+    /// second key that means nothing, neither key runs. Any other first key
+    /// runs as itself.
+    #[test]
+    fn ctrl_w_with_an_unknown_second_key_does_nothing() {
+        let mut editor = Editor::new("one\n").expect("editor");
+        editor.set_keybindings(EditorKeybindings::Vim);
+        editor.set_vim_mappings(Arc::new(
+            VimMappings::parse("nnoremap <C-w>h <Action:pane-left>\nnnoremap <C-d>x dd\n")
+                .expect("mappings"),
+        ));
+        let prefix = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert!(editor.vim_queue_mapped_key(prefix, HistoryMoment(0)));
+        assert!(editor.vim_queue_mapped_key(key('o'), HistoryMoment(1)));
+        assert_eq!(
+            editor.vim_take_mapped_keys(false),
+            Some((Vec::new(), Vec::new()))
+        );
+        assert_eq!(editor.vim_take_mapped_keys(true), None);
+        let half_page = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        assert!(editor.vim_queue_mapped_key(half_page, HistoryMoment(2)));
+        assert!(editor.vim_queue_mapped_key(half_page, HistoryMoment(3)));
+        assert_eq!(
+            editor.vim_take_mapped_keys(false),
+            Some((vec![VimMappedKey::Key(half_page)], vec![half_page]))
         );
     }
 

@@ -123,9 +123,8 @@ struct PaneScene {
     heard: Option<Heard>,
     /// When an evaluation from the session last played here.
     played: Option<Instant>,
-    /// The text last evaluated in the pane, here or by someone else: a
-    /// press of the same text plays it here without sending it again.
-    last_room_source: Option<String>,
+    /// Whether anyone evaluated the pane, here or in the session.
+    evaluated: bool,
 }
 
 /// An evaluation someone sent: who, what, and when it arrived.
@@ -1252,7 +1251,7 @@ impl App {
     ) {
         let label = self.server_label(session.link(), server);
         let stage = Stage::Joining {
-            folder: collab_set_folder(server.display_name(), &today()),
+            folder: collab_set_folder(&label, &today()),
             hosting,
         };
         let view = CollabView::new(session, protocol, label, server.dialect, stage);
@@ -1456,8 +1455,11 @@ impl App {
             None => return,
         };
         let changed = !events.is_empty();
+        // Panes that took the session's whole text, which holds every edit
+        // of this batch.
+        let mut whole = Vec::new();
         for event in events {
-            self.take_collab_event(event);
+            self.take_collab_event(event, &mut whole);
         }
         self.settle_joined_panes();
         self.play_heard_evaluations();
@@ -1514,7 +1516,7 @@ impl App {
         }
     }
 
-    fn take_collab_event(&mut self, event: CollabEvent) {
+    fn take_collab_event(&mut self, event: CollabEvent, whole: &mut Vec<SceneId>) {
         let Some(view) = self.collab.as_mut() else {
             return;
         };
@@ -1582,8 +1584,11 @@ impl App {
             } => self.retarget_pane(&pane, kind, language),
             CollabEvent::PaneRemoved { pane } => self.drop_pane(&pane),
             CollabEvent::Edits { pane, edits } => {
-                if let Some(scene) = view.index_of(&pane).map(|at| view.panes[at].scene) {
-                    self.apply_room_edits(scene, edits);
+                if let Some(scene) = view.index_of(&pane).map(|at| view.panes[at].scene)
+                    && !whole.contains(&scene)
+                    && !self.apply_room_edits(scene, edits)
+                {
+                    whole.push(scene);
                 }
             }
             CollabEvent::Evaluated { pane, user, body } => {
@@ -1704,7 +1709,7 @@ impl App {
             pushed: Some(pushed),
             heard: None,
             played: None,
-            last_room_source: None,
+            evaluated: false,
         });
         if std::mem::take(&mut view.adding)
             && let Some(index) = self.scenes.index_of(scene)
@@ -1823,7 +1828,7 @@ impl App {
         if stopped_playing {
             entry.heard = None;
             entry.played = None;
-            entry.last_room_source = None;
+            entry.evaluated = false;
             self.withdraw_launches_of(scene);
             self.queue_remove_part(scene);
             return;
@@ -1849,9 +1854,8 @@ impl App {
         let entry = &view.panes[at];
         let scene = entry.scene;
         let was_playable = entry.language.is_some();
-        let was_active = entry.played.is_some()
-            || entry.last_room_source.is_some()
-            || self.playing_parts.contains_key(&scene);
+        let was_active =
+            entry.played.is_some() || entry.evaluated || self.playing_parts.contains_key(&scene);
         view.panes.remove(at);
         let emptied = view.panes.is_empty();
         if view.caret.is_some_and(|(caret, ..)| caret == scene) {
@@ -1892,13 +1896,14 @@ impl App {
     /// Put text from the session into a pane's scene, each edit where it
     /// was made. An edit the editor cannot place starts the scene over from
     /// the session's whole text for the pane, so the two never drift apart.
-    fn apply_room_edits(&mut self, id: SceneId, edits: Vec<ByteEdit>) {
+    /// Returns whether each edit was placed.
+    fn apply_room_edits(&mut self, id: SceneId, edits: Vec<ByteEdit>) -> bool {
         if edits.is_empty() {
-            return;
+            return true;
         }
         let moment = self.moment();
         let Some(scene) = self.scenes.get_mut(id) else {
-            return;
+            return true;
         };
         let mut placed = true;
         for edit in edits {
@@ -1935,9 +1940,10 @@ impl App {
                 "an edit from the session did not fit here - took the pane's whole text",
             );
             self.take_room_text(id, &text);
-            return;
+            return false;
         }
         self.after_room_text(id);
+        true
     }
 
     /// Replace the scene's text with the session's. The caret stays where
@@ -2089,7 +2095,7 @@ impl App {
         let said = format!("{} evaluated pane {}", heard.user, pane.pane);
         // A block plays alone at the offsets it has in the editor: the
         // sliders and the highlights of the evaluation are bound to them.
-        pane.last_room_source = Some(heard.body.clone());
+        pane.evaluated = true;
         let source: Arc<str> = match block {
             _ if arrived => Arc::from(text),
             Some(block) => Arc::from(only_block(&text, block)),
@@ -2156,8 +2162,8 @@ impl App {
     }
 
     /// An evaluation this person made in a pane plays for everyone in the
-    /// session when the text changed since the pane last played. The same
-    /// text again plays here without being sent again.
+    /// session. The same text goes out again too: someone may have stopped,
+    /// joined since, or missed the last one.
     pub(super) fn share_evaluation(&mut self, scene: SceneId, source: &str, kind: &str) {
         if kind == FROM_THE_ROOM {
             return;
@@ -2168,18 +2174,11 @@ impl App {
         let Some(at) = view.panes.iter().position(|pane| pane.scene == scene) else {
             return;
         };
-        if view.panes[at]
-            .last_room_source
-            .as_deref()
-            .is_some_and(|last| last.trim_end() == source.trim_end())
-        {
-            return;
-        }
         let id = view.panes[at].pane.clone();
         if !view.session.publish_evaluation(&id, source) {
             return;
         }
-        view.panes[at].last_room_source = Some(source.to_owned());
+        view.panes[at].evaluated = true;
         let (name, colour) = view.session.me();
         let (text, colour) = (format!("{name} ran pane {id}"), hex_colour(colour));
         view.note(colour, "▶", text);
@@ -2940,7 +2939,7 @@ mod tests {
     }
 
     #[test]
-    fn update_on_a_pane_plays_it_and_sends_it_to_that_pane_once() {
+    fn each_update_on_a_pane_plays_it_and_sends_it_to_that_pane() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut app = app_over(dir.path());
         app.ui_settings.auto_evaluate = true;
@@ -2959,12 +2958,12 @@ mod tests {
             [("2".to_owned(), "$: s(\"hh\")".to_owned())]
         );
 
-        // The same text again plays here and is not sent again.
+        // The same text again plays for everyone again.
         app.inflight.clear();
         app.pending_evaluation = None;
         evaluate(&mut app);
         assert!(queued(&app));
-        assert_eq!(room.published.borrow().len(), 1);
+        assert_eq!(room.published.borrow().len(), 2);
 
         // Typing in a pane never arms auto evaluate.
         let scene = app.scenes.current().id;

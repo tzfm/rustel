@@ -23,6 +23,11 @@ nnoremap <C-w>j <Action:pane-down>
 nnoremap <C-w>k <Action:pane-up>
 nnoremap <C-w>l <Action:pane-right>
 nnoremap <C-w>w <Action:hop-pane>
+nnoremap <C-w><C-h> <Action:pane-left>
+nnoremap <C-w><C-j> <Action:pane-down>
+nnoremap <C-w><C-k> <Action:pane-up>
+nnoremap <C-w><C-l> <Action:pane-right>
+nnoremap <C-w><C-w> <Action:hop-pane>
 nnoremap <C-w>s <Action:open-pane>
 nnoremap <C-w>v <Action:open-pane>
 nnoremap <C-w>q <Action:close-pane>

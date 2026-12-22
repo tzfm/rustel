@@ -359,6 +359,9 @@ pub struct Editor {
     /// An undo since the last [`Self::take_undid_external`] took back text
     /// another program saved.
     undid_external: bool,
+    /// The text went back or forward in the history since the last
+    /// [`Self::take_history_step`].
+    history_step: bool,
 }
 
 /// The most undos or redos one Vim count asks of a shared text.
@@ -401,6 +404,7 @@ impl Editor {
             find: find::FindState::default(),
             shared_steps: None,
             undid_external: false,
+            history_step: false,
         })
     }
 
@@ -596,6 +600,12 @@ impl Editor {
     /// saved. The answer is read once.
     pub(crate) fn take_undid_external(&mut self) -> bool {
         std::mem::take(&mut self.undid_external)
+    }
+
+    /// Whether an undo or a redo changed the text since the last call. The
+    /// answer is read once.
+    pub(crate) fn take_history_step(&mut self) -> bool {
+        std::mem::take(&mut self.history_step)
     }
 
     pub fn close_history_group(&mut self) {
@@ -999,6 +1009,7 @@ impl Editor {
             return Ok(false);
         };
         self.undid_external |= change.external;
+        self.history_step = true;
         self.edits_since
             .record(before, self.document.revision(), &change.edit_steps);
         self.selections = change.selection;
@@ -1021,6 +1032,7 @@ impl Editor {
         let Some(change) = self.history.redo(&mut self.document)? else {
             return Ok(false);
         };
+        self.history_step = true;
         self.edits_since
             .record(before, self.document.revision(), &change.edit_steps);
         self.selections = change.selection;

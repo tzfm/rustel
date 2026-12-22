@@ -93,11 +93,9 @@ impl CollabSession {
                 }
                 Down::Doc(frame) => {
                     let received = self.room.receive(&frame);
-                    if received.oversized {
+                    if let Some(reason) = received.refused {
                         events.clear();
-                        events.push(CollabEvent::Refused(
-                            "the session's text exceeds the editor size limit".into(),
-                        ));
+                        events.push(CollabEvent::Refused(reason.into()));
                         return events;
                     }
                     for reply in received.replies {

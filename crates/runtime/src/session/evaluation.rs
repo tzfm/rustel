@@ -1252,7 +1252,7 @@ impl Session {
     /// It then does not go in play, and the session holds its text.
     #[allow(clippy::too_many_arguments)]
     #[cfg(any(feature = "device-audio", test))]
-    fn install_evaluated_score_with_clock(
+    pub(super) fn install_evaluated_score_with_clock(
         &mut self,
         evaluated: EvaluatedScore,
         source: &str,
@@ -1722,8 +1722,15 @@ impl Session {
         // A part install puts its change in play. An install of a whole
         // score ends the parts.
         match part {
-            Some(_) => self.js.commit_part(),
-            None => self.js.clear_parts(),
+            Some(change) => {
+                self.js.commit_part();
+                let generation = self.generation();
+                self.part_texts.commit(change, source, language, generation);
+            }
+            None => {
+                self.js.clear_parts();
+                self.part_texts = parts::PartTexts::default();
+            }
         }
         // The score in play changed: the chains of its orchestra, if a
         // session ever made one, end with it.
@@ -2386,7 +2393,7 @@ impl Session {
             return Ok(RollbackAttempt::Deferred);
         }
         let Some(previous) = self.audible_source.clone() else {
-            return Ok(RollbackAttempt::Unavailable);
+            return self.rollback_part(clock);
         };
         if previous.generation == self.generation() {
             return Ok(RollbackAttempt::Unavailable);
@@ -2477,7 +2484,7 @@ impl Session {
     }
 
     #[cfg(any(feature = "device-audio", test))]
-    fn evaluate_live_score_cancellable_seeded<F>(
+    pub(super) fn evaluate_live_score_cancellable_seeded<F>(
         &mut self,
         source: &str,
         language: Language,
@@ -2614,6 +2621,7 @@ impl Session {
         #[cfg(feature = "device-audio")]
         {
             self.audible_source = None;
+            self.part_texts.settle(self.generation());
             self.compensated_onsets.clear();
             self.forget_handed_out();
         }

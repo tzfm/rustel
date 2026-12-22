@@ -445,6 +445,7 @@ impl Session {
         // candidate reaches the device, but do not let a later successful
         // cutover mislabel the Pattern as the last JavaScript/mini source.
         self.last_source = None;
+        self.part_texts = parts::PartTexts::default();
         self.last_path = EvaluateSource::Pattern;
         self.js.snapshot_active_as_last_good();
         Ok(())

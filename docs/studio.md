@@ -1440,10 +1440,10 @@ In the session:
   does, and a session keeps at least one pane.
 - Each configured server has a subset, `strudel` or `rustel`. A session
   you host uses the subset of its server, and everyone who joins it uses
-  that subset too, whatever their own entry says. A session started on the
-  Flok page uses `strudel`. The `strudel` subset refuses Rustel-only calls
-  and dims Rustel-only entries in the reference and suggestions, so the
-  score stays playable in the browser.
+  that subset too. An entry set to `strudel` keeps you on `strudel`, also in
+  a `rustel` session. A session started on the Flok page uses `strudel`. The
+  `strudel` subset refuses Rustel-only calls and dims Rustel-only entries in
+  the reference and suggestions, so the score stays playable in the browser.
 - Tempo in a shared session comes from the session's own score text. If the
   score calls `setcps`, `setcpm`, or `setbpm`, that tempo plays. If the score
   sets no tempo, Studio plays it at 0.5 cps (120 bpm) instead of carrying

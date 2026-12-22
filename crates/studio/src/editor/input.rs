@@ -531,6 +531,8 @@ pub fn key_to_command_with_binds(
             motion: Motion::PageDown,
             extend: shift,
         }),
+        // Alt+Enter arms a slider or updates the score, and is never text.
+        KeyCode::Enter if alt => None,
         KeyCode::Enter => Some(Command::Newline),
         KeyCode::Backspace => Some(Command::DeleteBackward),
         KeyCode::Delete => Some(Command::DeleteForward),

@@ -203,6 +203,8 @@ fn dispatch_builtin(app: &mut App, key: KeyEvent) -> Result<bool, RuntimeError> 
             app.sync_settings_webcam_preview();
             app.disarm_slider();
             app.drop_pane_selection();
+        } else if app.editor().primary_selection().head.0 != previous_caret {
+            app.disarm_slider();
         }
         app.after_document_change(before, true);
         app.warp_caret_over_sliders(previous_caret);
@@ -248,6 +250,24 @@ mod tests {
             .expect("caret");
         app.focus = Focus::Editor;
         app
+    }
+
+    /// Only an update makes a slider a control. A delete is no undo.
+    #[test]
+    fn a_normal_mode_edit_makes_no_control_of_an_unevaluated_slider() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut app = vim_app(directory.path(), "xs(\"bd\").gain(slider(0.5, 0, 1))\n", "");
+        let scene = app.scenes.current().id;
+        app.live_sliders.insert(
+            scene,
+            LiveSliderSet {
+                revision: app.editor().revision(),
+                sliders: Vec::new(),
+            },
+        );
+        typed(&mut app, "x");
+        assert!(app.editor().source().starts_with("s("));
+        assert!(app.live_chips(scene).is_empty());
     }
 
     fn typed(app: &mut App, keys: &str) {

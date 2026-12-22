@@ -140,7 +140,7 @@ pub enum StudioControlEvent {
     Prebake(PrebakeOutcome),
     Recording(RecordingOutcome),
     SampleRecording(SampleRecordingOutcome),
-    Layout(UiLayoutEnvelope, rustel_runtime::ScoreOrigin),
+    Layout(UiLayoutEnvelope, crate::engine::LayoutOwner),
     Diagnostic(StudioDiagnostic),
     Snapshot(Box<StudioSnapshot>),
     Stopped(Box<StudioStop>),
@@ -1634,9 +1634,12 @@ fn process_command(
                 engine.fire_due_launch();
                 answer_launch(engine, armed, pending);
             }
+            // Another part of the stack that waits keeps its line, and this
+            // part plays at once beside it.
+            let apart = engine.another_part_waits(part);
             // A newer launch, or an edit played now, answers the one that
             // was still waiting.
-            if let Some(previous) = armed.take() {
+            if !apart && let Some(previous) = armed.take() {
                 // Only the launch still waiting: one that already fired
                 // was answered (so it is not `armed`) and owns its line.
                 // Dropping its landing here made an A-B-A pad roll restart
@@ -1682,6 +1685,7 @@ fn process_command(
                 engine.set_live_numbers(&source, numbers.to_vec());
             }
             if let Launch::Quantised { unit_cycles } = launch
+                && !apart
                 && !cancelled()
             {
                 match engine.arm_launch(&source, language, unit_cycles, rewind) {
@@ -2208,12 +2212,12 @@ fn route_update(
                 StudioUpdate::Traces(request),
             )),
         },
-        StudioUpdate::Layout(layout, origin) => send_structural(
+        StudioUpdate::Layout(layout, owner) => send_structural(
             controls,
-            StudioControlEvent::Layout(*layout, origin),
+            StudioControlEvent::Layout(*layout, owner),
             |event| match event {
-                StudioControlEvent::Layout(layout, origin) => {
-                    StudioUpdate::Layout(Box::new(layout), origin)
+                StudioControlEvent::Layout(layout, owner) => {
+                    StudioUpdate::Layout(Box::new(layout), owner)
                 }
                 _ => unreachable!(),
             },
@@ -3399,6 +3403,85 @@ mod tests {
     /// One beat of [`rewind_evaluate`]'s quantise unit at the playing tempo.
     fn beat_seconds(engine: &mut StudioEngine) -> f64 {
         0.25 / engine.snapshot().cps
+    }
+
+    /// The panes of a shared session change apart. A pane played now leaves the
+    /// launch of another pane waiting for its line, each pane shows its own
+    /// text, and the sliders of both stay live.
+    #[test]
+    fn a_part_played_now_leaves_the_launch_of_another_part_waiting() {
+        use super::super::engine::{LayoutText, tests::hold_clock};
+        use rustel_runtime::PartId;
+        let mut engine = super::super::engine::tests::silent_engine_for_output_selection();
+        let evaluate = |request_id, part, source: &str, launch| {
+            let mut command = rewind_evaluate(request_id, source);
+            if let EngineCommand::Evaluate {
+                part: of,
+                launch: when,
+                rewind,
+                ..
+            } = &mut command
+            {
+                (*of, *when, *rewind) = (Some(PartId(part)), launch, false);
+            }
+            command
+        };
+        let mut armed = None;
+        let mut pending = VecDeque::new();
+        let mut outcomes = Vec::new();
+        let first = "s(\"sine\").gain(slider(0.5, 0, 1, 0.1))";
+        let second = "s(\"saw\").gain(slider(0.4, 0, 1, 0.1))";
+
+        let command = evaluate(1, 1, first, Launch::Now);
+        press(&mut engine, command, &mut armed, &mut pending);
+        hold_clock(&engine, true);
+        let waiting = evaluate(2, 1, "s(\"tri\")", Launch::Quantised { unit_cycles: 1.0 });
+        press(&mut engine, waiting, &mut armed, &mut pending);
+        assert!(armed.is_some(), "part 1 waits for its line");
+        let command = evaluate(3, 2, second, Launch::Now);
+        press(&mut engine, command, &mut armed, &mut pending);
+        assert!(!superseded(&pending));
+        assert_eq!(armed.as_ref().map(|armed| armed.request_id), Some(2));
+        collect_outcomes(&mut pending, &mut outcomes);
+        assert!(
+            outcomes
+                .iter()
+                .any(|one| one.request_id == 3 && one.result.is_ok()),
+            "part 2 plays at once"
+        );
+
+        let shown = |engine: &mut StudioEngine| {
+            let mut last = None;
+            engine
+                .tick(|update| {
+                    if let StudioUpdate::Layout(layout, owner) = update {
+                        last = Some((owner.text, layout.ui_layout.sliders.clone()));
+                    }
+                    Ok(())
+                })
+                .expect("tick");
+            last.expect("the change shows its layout")
+        };
+        let (text, sliders) = shown(&mut engine);
+        assert_eq!(text, LayoutText::Part(PartId(2)));
+        let id = format!("part:2:{}", sliders[0].id);
+        engine
+            .set_slider(&id, 0.7)
+            .expect("the slider of the part is live");
+
+        hold_clock(&engine, false);
+        drive_worker(
+            &mut engine,
+            &mut armed,
+            &mut pending,
+            &mut outcomes,
+            |_, _, _, outcomes| outcomes.iter().any(|one| one.request_id == 2),
+        );
+        let landed = outcomes.iter().find(|one| one.request_id == 2);
+        assert!(landed.is_some_and(|one| one.result.is_ok()), "part 1 lands");
+        let command = EngineCommand::RemovePart(PartId(2));
+        press(&mut engine, command, &mut armed, &mut pending);
+        assert_eq!(shown(&mut engine).0, LayoutText::Left(PartId(2)));
     }
 
     /// Press 2 arrives while press 1 is still pending, outside its head-room.

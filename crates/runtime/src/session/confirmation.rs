@@ -185,6 +185,7 @@ impl Session {
             {
                 book.confirmed_token = entry.key.token;
                 book.confirmed_generation = Some((terminal.key, terminal.generation));
+                self.part_texts.settle(terminal.generation);
                 if !entry.replay_invalidated {
                     self.install_rollback_source(entry.source);
                 }
@@ -412,7 +413,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use rustel_audio::device::ManualLiveOutput;
@@ -421,7 +422,7 @@ mod tests {
     use rustel_core::settings::RuntimeSettings;
     use rustel_fraction::Fraction;
 
-    use super::super::SessionConfig;
+    use super::super::{RollbackAttempt, SessionConfig};
     use super::*;
     use crate::Language;
     use rustel_audio::TakeoverCut;
@@ -561,6 +562,36 @@ mod tests {
             session.audible_source.as_ref().unwrap().generation,
             generation
         );
+    }
+
+    /// A rollback undoes a change that the output never played, and no other.
+    #[test]
+    fn a_rollback_keeps_the_part_that_the_output_played() {
+        let (mut session, mut output) = silent_session();
+        let change = |session: &mut Session, part, text| {
+            session
+                .reload_part_at_cancellable(
+                    crate::PartId(part),
+                    text,
+                    Language::Mini,
+                    0.0,
+                    &AtomicBool::new(false),
+                )
+                .expect("part")
+        };
+        change(&mut session, 1, "~");
+        change(&mut session, 2, "~ ~");
+        let played = change(&mut session, 1, "~ ~ ~");
+        let key = reserve(&mut session);
+        publish_silence(&mut session, key, 0, 128);
+        output.device().set_generation(played, 0, TakeoverCut::None);
+        copy_silence(&mut output);
+        assert!(session.consume_audio_confirmations());
+        assert!(matches!(
+            session.rollback_to_previous_source(0.0),
+            Ok(RollbackAttempt::Unavailable)
+        ));
+        assert_eq!(session.active_score().map(|(text, _)| text), Some("~ ~ ~"));
     }
 
     fn settings_view(settings: &RuntimeSettings) -> (RngMode, Alignment, String) {

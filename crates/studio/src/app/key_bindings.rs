@@ -513,6 +513,11 @@ impl App {
     /// A panel's close alias is the same configurable action as opening it.
     /// Contextual commands such as deleting a set row keep their own keys.
     pub(super) fn retired_panel_toggle(&self, key: &KeyEvent) -> bool {
+        self.keybinds.action_for(key).is_none() && self.was_panel_toggle(key)
+    }
+
+    /// Whether `key` closed the focused panel before it was bound anew.
+    pub(super) fn was_panel_toggle(&self, key: &KeyEvent) -> bool {
         let action = match self.focus {
             Focus::Panel(PanelKind::Log) => BindAction::Log,
             Focus::Panel(PanelKind::Devices) => BindAction::Devices,
@@ -520,7 +525,7 @@ impl App {
             Focus::Panel(PanelKind::Theme) => BindAction::ThemePicker,
             _ => return false,
         };
-        self.keybinds.action_for(key).is_none()
+        self.keybinds.action_for(key) != Some(action)
             && self.keybinds.overrules(key)
             && std::iter::once(action.default_binding())
                 .chain(action.fallback_bindings())

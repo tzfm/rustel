@@ -268,6 +268,16 @@ impl StudioEngine {
         }
     }
 
+    /// Whether the update that waits for its line or its sounds is of
+    /// another part of the stack than `part`. It keeps waiting then, since
+    /// the parts of a stack change apart.
+    pub fn another_part_waits(&self, part: Option<rustel_runtime::PartId>) -> bool {
+        let launch = self.pending_launch.as_ref().map(|launch| launch.mark);
+        let held = self.load.held_edit.as_ref().map(|held| held.mark);
+        let waiting = launch.or(held).and_then(|mark| mark.part);
+        part.is_some() && waiting.is_some() && waiting != part
+    }
+
     /// End every launch in flight: an edit played now, or a stop. The
     /// pending launch is cancelled, and a fired launch that has not been
     /// heard gives back its line cut. A cut that stays armed silences what

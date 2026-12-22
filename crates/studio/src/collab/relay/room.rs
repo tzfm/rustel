@@ -5,6 +5,7 @@
 //! editor's text and its pane's shared text change in the same order. The
 //! network thread only carries frames to and from it.
 
+use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -18,8 +19,8 @@ use yrs::undo::Options as UndoOptions;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
-    Assoc, Doc, GetString, IndexedSequence, Map, MapRef, Observable, OffsetKind, Options, Origin,
-    ReadTxn, StickyIndex, Text, TextRef, Transact, UndoManager,
+    Assoc, ClientID, Doc, GetString, IndexedSequence, Map, MapRef, Observable, OffsetKind, Options,
+    Origin, ReadTxn, StickyIndex, Text, TextRef, Transact, UndoManager,
 };
 
 /// The Flok web client's palette: each person's caret colour, and the light
@@ -105,14 +106,24 @@ pub struct Received {
     pub joined: bool,
     /// A change to the session's subset after join.
     pub subset: Option<CollabDialect>,
-    /// The remote document exceeded the editor's maximum size.
-    pub oversized: bool,
+    /// Why this session cannot go on: the document broke a safety limit.
+    pub refused: Option<&'static str>,
 }
 
+/// The document holds more text than the editor takes.
+const OVERSIZED: &str = "the session's text exceeds the editor size limit";
+
+/// A pane holds an object among its text, which no text editor writes. The
+/// document counts it as one unit, so no position after it would match.
+const NOT_TEXT: &str = "a pane of the session holds something that is not text";
+
+/// The server named more people than any session holds.
+const CROWDED: &str = "the session names too many people";
+
 impl Received {
-    fn refused() -> Self {
+    fn refused(reason: &'static str) -> Self {
         Self {
-            oversized: true,
+            refused: Some(reason),
             ..Self::default()
         }
     }
@@ -124,14 +135,14 @@ pub struct PaneSync {
     pub changes: Vec<PaneChange>,
     /// Presence frame owed to peers when the removed pane held the local caret.
     pub presence: Option<Vec<u8>>,
-    /// Set when `targets` or the resulting pane text exceeded safety limits.
-    pub oversized: bool,
+    /// Set when `targets` or a pane's text broke a safety limit.
+    pub refused: Option<&'static str>,
 }
 
 impl PaneSync {
-    fn oversized() -> Self {
+    fn refused(reason: &'static str) -> Self {
         Self {
-            oversized: true,
+            refused: Some(reason),
             ..Self::default()
         }
     }
@@ -169,6 +180,10 @@ pub struct Room {
     renewed: Instant,
     renewals: u64,
     peers: Vec<Peer>,
+    /// People from before a drop whom the server has not named again. Their
+    /// state stays, because removing it raises its clock, and the state the
+    /// server sends again would then read as old.
+    absent: HashSet<ClientID>,
     sync_bytes_since_check: usize,
 }
 
@@ -233,6 +248,7 @@ impl Room {
             renewed: Instant::now(),
             renewals: 0,
             peers: Vec::new(),
+            absent: HashSet::new(),
             sync_bytes_since_check: 0,
         };
         room.publish_presence();
@@ -324,8 +340,10 @@ impl Room {
     /// The frames a fresh connection starts with: what this document has,
     /// and who this is. Only this Studio's own presence goes out: the
     /// others' is the server's to send, and a copy kept from before a drop
-    /// would bring back people who left meanwhile.
-    pub fn opening(&self) -> Vec<Vec<u8>> {
+    /// would bring back people who left meanwhile. It goes out as a new
+    /// state: a server that saw the last connection close ignores the old one.
+    pub fn opening(&mut self) -> Vec<Vec<u8>> {
+        self.publish_presence();
         let state = self.awareness.doc().transact().state_vector();
         let mut frames = vec![Message::Sync(SyncMessage::SyncStep1(state)).encode_v1()];
         frames.extend(self.presence_frame());
@@ -333,7 +351,7 @@ impl Room {
     }
 
     /// Replace missed deltas with the whole document and the current local presence.
-    pub fn resync(&self) -> Vec<Vec<u8>> {
+    pub fn resync(&mut self) -> Vec<Vec<u8>> {
         let update = self
             .awareness
             .doc()
@@ -349,15 +367,12 @@ impl Room {
     /// the server says again.
     pub fn forget_peers(&mut self) -> bool {
         let local = self.awareness.client_id();
-        let others = self
+        self.absent = self
             .awareness
             .iter()
             .map(|(client, _)| client)
             .filter(|client| *client != local)
-            .collect::<Vec<_>>();
-        for client in others {
-            self.awareness.remove_state(client);
-        }
+            .collect();
         self.refresh_peers()
     }
 
@@ -365,7 +380,7 @@ impl Room {
     pub fn receive(&mut self, frame: &[u8]) -> Received {
         let mut received = Received::default();
         if frame.len() > MAX_ROOM_FRAME_BYTES {
-            return Received::refused();
+            return Received::refused(OVERSIZED);
         }
         let Ok(message) = Message::decode_v1(frame) else {
             return received;
@@ -382,6 +397,10 @@ impl Room {
         if presence && frame.len() > MAX_AWARENESS_BYTES {
             return received;
         }
+        if let Message::Awareness(update) = &message {
+            self.absent
+                .retain(|client| !update.clients.contains_key(client));
+        }
         let handled = match DefaultProtocol.handle_message(&mut self.awareness, message) {
             Ok(Some(reply)) => {
                 received.replies.push(reply.encode_v1());
@@ -395,6 +414,10 @@ impl Room {
         }
         if presence {
             self.trim_awareness();
+            // A removed state keeps its entry, so only this bounds the table.
+            if self.awareness.iter().count() > MAX_AWARENESS_ENTRIES {
+                return Received::refused(CROWDED);
+            }
         } else {
             self.sync_bytes_since_check = self.sync_bytes_since_check.saturating_add(frame.len());
             if self.sync_bytes_since_check >= MAX_ROOM_DOC_BYTES {
@@ -405,7 +428,7 @@ impl Room {
                     .transact()
                     .encode_state_as_update_v1(&yrs::StateVector::default());
                 if encoded.len() > MAX_ROOM_DOC_BYTES {
-                    return Received::refused();
+                    return Received::refused(OVERSIZED);
                 }
             }
         }
@@ -413,7 +436,10 @@ impl Room {
         // reaches its editor before the pane is gone.
         received.edits = self.drain_changes();
         if total_pane_bytes(&self.panes) > MAX_ROOM_DOC_BYTES {
-            return Received::refused();
+            return Received::refused(OVERSIZED);
+        }
+        if !self.mirrors_match(&received.edits) {
+            return Received::refused(NOT_TEXT);
         }
         if first_sync {
             self.synced = true;
@@ -421,11 +447,12 @@ impl Room {
             received.replies.extend(self.start_if_empty());
         }
         let synced = self.sync_panes();
-        if synced.oversized || total_pane_bytes(&self.panes) > MAX_ROOM_DOC_BYTES {
+        let oversized = (total_pane_bytes(&self.panes) > MAX_ROOM_DOC_BYTES).then_some(OVERSIZED);
+        if let Some(reason) = synced.refused.or(oversized) {
             if first_sync {
                 self.synced = false;
             }
-            return Received::refused();
+            return Received::refused(reason);
         }
         received.panes = synced.changes;
         received.replies.extend(synced.presence);
@@ -546,7 +573,7 @@ impl Room {
         let (wanted, precheck_oversized) = {
             let txn = doc.transact();
             if targets.len(&txn) as usize > MAX_TARGETS_ENTRIES {
-                return PaneSync::oversized();
+                return PaneSync::refused(OVERSIZED);
             }
             let mut entries = targets
                 .iter(&txn)
@@ -602,7 +629,7 @@ impl Room {
             (deduped, over)
         };
         if precheck_oversized {
-            return PaneSync::oversized();
+            return PaneSync::refused(OVERSIZED);
         }
         let mut changes = Vec::new();
         self.panes.retain(|pane| {
@@ -628,8 +655,9 @@ impl Room {
                 Some(_) => {}
                 None => {
                     let budget = MAX_ROOM_DOC_BYTES.saturating_sub(total_bytes);
-                    let Some(pane) = open_pane(&doc, id, target, budget) else {
-                        return PaneSync::oversized();
+                    let pane = match open_pane(&doc, id, target, budget) {
+                        Ok(pane) => pane,
+                        Err(reason) => return PaneSync::refused(reason),
                     };
                     total_bytes = total_bytes.saturating_add(pane.mirror.len());
                     changes.push(PaneChange::Added {
@@ -653,7 +681,7 @@ impl Room {
         PaneSync {
             changes,
             presence,
-            oversized: false,
+            refused: None,
         }
     }
 
@@ -695,7 +723,7 @@ impl Room {
         let others = self
             .awareness
             .iter()
-            .filter(|(client, _)| client.get() != local)
+            .filter(|(client, _)| client.get() != local && !self.absent.contains(client))
             .filter_map(|(client, state)| {
                 let state: PeerState = serde_json::from_str(state.data.as_deref()?).ok()?;
                 let user = state.user?;
@@ -908,6 +936,17 @@ impl Room {
         all
     }
 
+    /// Whether the editor's copy of each edited pane is as long as the
+    /// document's text. They part on an object among the text, and an edit
+    /// at a position the document lacks panics.
+    fn mirrors_match(&self, edited: &[(String, Vec<ByteEdit>)]) -> bool {
+        let txn = self.awareness.doc().transact();
+        edited
+            .iter()
+            .filter_map(|(id, _)| self.pane(id))
+            .all(|pane| is_plain_text(&pane.text, &pane.mirror, &txn))
+    }
+
     fn refresh_peers(&mut self) -> bool {
         let local = self.awareness.client_id();
         let doc = self.awareness.doc();
@@ -915,7 +954,7 @@ impl Room {
         let mut peers = self
             .awareness
             .iter()
-            .filter(|(client, _)| *client != local)
+            .filter(|(client, _)| *client != local && !self.absent.contains(client))
             .filter_map(|(client, state)| {
                 let state: PeerState = serde_json::from_str(state.data.as_deref()?).ok()?;
                 let user = state.user.unwrap_or(PeerUser {
@@ -975,20 +1014,23 @@ impl Room {
 /// Open pane `id` of the document if its text fits within `budget` bytes:
 /// watch its text for other people's edits, and keep an undo history of
 /// this Studio's own.
-fn open_pane(doc: &Doc, id: &str, target: &str, budget: usize) -> Option<Pane> {
+fn open_pane(doc: &Doc, id: &str, target: &str, budget: usize) -> Result<Pane, &'static str> {
     let key = format!("text:{id}");
     {
         let txn = doc.transact();
         if let Some(existing) = txn.get_text(key.as_str())
             && existing.len(&txn) as usize > budget
         {
-            return None;
+            return Err(OVERSIZED);
         }
     }
     let text = doc.get_or_insert_text(key);
     let mirror = text.get_string(&doc.transact());
     if mirror.len() > budget {
-        return None;
+        return Err(OVERSIZED);
+    }
+    if !is_plain_text(&text, &mirror, &doc.transact()) {
+        return Err(NOT_TEXT);
     }
     let (sender, changes) = channel();
     text.observe(LOCAL, move |txn, event: &TextEvent| {
@@ -1017,7 +1059,7 @@ fn open_pane(doc: &Doc, id: &str, target: &str, budget: usize) -> Option<Pane> {
     });
     undo.expand_scope(doc, &text);
     undo.include_origin(LOCAL);
-    Some(Pane {
+    Ok(Pane {
         id: id.to_owned(),
         target: target.to_owned(),
         text,
@@ -1025,6 +1067,11 @@ fn open_pane(doc: &Doc, id: &str, target: &str, budget: usize) -> Option<Pane> {
         undo,
         changes,
     })
+}
+
+/// Whether `mirror` holds every unit that `text` counts.
+fn is_plain_text(text: &TextRef, mirror: &str, txn: &impl ReadTxn) -> bool {
+    mirror.encode_utf16().count() == text.len(txn) as usize
 }
 
 fn total_pane_bytes(panes: &[Pane]) -> usize {
@@ -1071,6 +1118,9 @@ const MAX_PEERS: usize = 64;
 
 /// Maximum retained awareness clients per room.
 const MAX_AWARENESS_CLIENTS: usize = 256;
+
+/// Maximum awareness entries per room, with the ones of people who left.
+const MAX_AWARENESS_ENTRIES: usize = 4096;
 
 /// Maximum byte length of a single remote peer's awareness payload.
 const MAX_AWARENESS_CLIENT_BYTES: usize = 4 * 1024;
@@ -1395,6 +1445,45 @@ mod tests {
         assert_eq!(ben.editor("1"), ana.editor("1"));
     }
 
+    /// Another client can put an object among the text. The document counts
+    /// it as one unit, so a later local edit would name units it lacks.
+    #[test]
+    fn a_pane_that_holds_an_object_ends_the_session() {
+        let mut ana = Side::host("ana");
+        let mut ben = Side::guest("ben");
+        meet(&mut ana, &mut ben);
+        let doc = ben.room.awareness.doc().clone();
+        let text = doc.get_or_insert_text("text:1");
+        let mut txn = doc.transact_mut();
+        text.insert_embed(&mut txn, 0, yrs::Any::from("an object"));
+        let update = txn.encode_update_v1();
+        drop(txn);
+        let frame = Message::Sync(SyncMessage::Update(update)).encode_v1();
+        assert_eq!(ana.room.receive(&frame).refused, Some(NOT_TEXT));
+
+        let mut joiner = Side::guest("cy");
+        let state = doc
+            .transact()
+            .encode_state_as_update_v1(&yrs::StateVector::default());
+        let frame = Message::Sync(SyncMessage::SyncStep2(state)).encode_v1();
+        assert_eq!(joiner.room.receive(&frame).refused, Some(NOT_TEXT));
+    }
+
+    /// The server sends the same state again after a drop. It must bring the
+    /// person back at once, while one who left meanwhile stays away.
+    #[test]
+    fn a_reconnect_brings_back_the_people_the_server_names() {
+        let mut ana = Side::host("ana");
+        let mut ben = Side::guest("ben");
+        meet(&mut ana, &mut ben);
+        let frame = ben.room.presence_frame().expect("presence");
+        assert_eq!(ana.room.peers().len(), 1);
+        ana.room.forget_peers();
+        assert!(ana.room.peers().is_empty());
+        ana.room.receive(&frame);
+        assert_eq!(ana.room.peers().len(), 1, "the same state counts");
+    }
+
     #[test]
     fn a_caret_and_name_reach_the_other_side() {
         let mut ana = Side::host("ana");
@@ -1576,7 +1665,7 @@ mod tests {
 
         let mut guest = Room::new("guest".into(), None, CollabDialect::Rustel);
         let received = guest.receive(&sync_step2_frame(&remote));
-        assert!(!received.oversized);
+        assert_eq!(received.refused, None);
         assert_eq!(
             guest.panes().collect::<Vec<_>>(),
             vec![("1", "hydra"), ("A", "strudel")]
@@ -1601,7 +1690,7 @@ mod tests {
 
         let mut guest = Room::new("guest".into(), None, CollabDialect::Rustel);
         let received = guest.receive(&sync_step2_frame(&remote));
-        assert!(received.oversized);
+        assert_eq!(received.refused, Some(OVERSIZED));
         assert!(received.replies.is_empty());
         assert!(!received.joined);
         assert!(received.panes.is_empty());
@@ -1620,7 +1709,7 @@ mod tests {
         }
         let mut bounded = Room::new("bounded".into(), None, CollabDialect::Rustel);
         let received = bounded.receive(&sync_step2_frame(&capped_doc));
-        assert!(!received.oversized);
+        assert_eq!(received.refused, None);
         assert_eq!(bounded.panes().count(), MAX_PANES);
         let ids: Vec<&str> = bounded.panes().map(|(id, _)| id).collect();
         assert_eq!(ids, ["1", "2", "3", "4", "5", "6", "7", "8"]);
@@ -1724,7 +1813,7 @@ mod tests {
         };
         let frame = Message::Sync(SyncMessage::Update(add_pane2)).encode_v1();
         let received = guest.receive(&frame);
-        assert!(received.oversized);
+        assert_eq!(received.refused, Some(OVERSIZED));
         assert!(received.replies.is_empty());
         assert!(received.panes.is_empty());
         assert!(received.edits.is_empty());

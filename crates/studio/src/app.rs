@@ -2984,7 +2984,13 @@ mod tests {
             pub(in crate::app) fn local_layout(
                 layout: rustel_runtime::ui_events::UiLayoutEnvelope,
             ) -> Self {
-                Self::Layout(layout, rustel_runtime::ScoreOrigin::Own)
+                Self::Layout(
+                    layout,
+                    crate::engine::LayoutOwner {
+                        origin: rustel_runtime::ScoreOrigin::Own,
+                        text: crate::engine::LayoutText::Score,
+                    },
+                )
             }
         }
 
