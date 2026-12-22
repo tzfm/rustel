@@ -669,3 +669,48 @@ fn tidal_list_functions_spread_their_list_as_the_library_call_does() {
         );
     }
 }
+
+/// The events of the first two cycles of a score, as texts.
+fn events(source: &str, language: Language) -> Vec<String> {
+    let mut config = SessionConfig::default();
+    config.score_import_access.permit_csound();
+    let mut session = Session::with_config(config).expect("session");
+    session.evaluate_as(source, language).expect(source);
+    let haps = session
+        .query(Fraction::ZERO, Fraction::int(2))
+        .expect(source);
+    let mut events: Vec<String> = haps.iter().map(|hap| hap.show()).collect();
+    assert!(!events.is_empty(), "{source}");
+    events.sort_unstable();
+    events
+}
+
+/// Each Tidal score plays what the Strudel score beside it plays.
+fn assert_plays_as(rows: &[(&str, &str)]) {
+    for (tidal, strudel) in rows {
+        assert_eq!(
+            events(tidal, Language::Tidal),
+            events(strudel, Language::Strudel),
+            "{tidal}"
+        );
+    }
+}
+
+/// `pick` and `squeeze` wait for their second argument, in both languages.
+#[test]
+fn a_pick_can_get_its_arguments_one_at_a_time() {
+    assert_plays_as(&[
+        (
+            r#"d1 $ pick [note "c3 e3", note "g3 b3"] "0 1""#,
+            r#""0 1".pick([note("c3 e3"), note("g3 b3")])"#,
+        ),
+        (
+            r#"d1 $ pick "0 1" $ [note "c3 e3", note "g3 b3"]"#,
+            r#"pick([note("c3 e3"), note("g3 b3")])("0 1")"#,
+        ),
+        (
+            r#"d1 $ squeeze "0 1" $ [note "c3 e3", note "g3 b3"]"#,
+            r#"squeeze("0 1")([note("c3 e3"), note("g3 b3")])"#,
+        ),
+    ]);
+}
