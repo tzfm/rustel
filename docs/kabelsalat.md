@@ -130,7 +130,10 @@ expression compilation, and audio processing are implemented in Rust.
 No KabelSalat JavaScript implementation is loaded or run.
 
 Random sources use a deterministic seed for each node and voice, so their
-samples can differ from the upstream process's shared random history.
+samples can differ from the upstream process's shared random history. A `saw`
+starts at a phase that comes from its place in the graph. Two `saw` nodes do
+not start together, and a change in their order changes the sum. `sine` and
+`zaw` start at phase zero.
 Nonfinite samples become silence at the graph output. This library version's
 `floatbeat` helper expands to `bytebeat`, and that behavior is preserved.
 

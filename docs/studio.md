@@ -1587,7 +1587,8 @@ it again to finish. A take is a 24-bit stereo WAV of the final master mix at
 the device sample rate. Studio saves it in the recordings folder. The default folder is
 `<rustel-config>/recordings/`. Use the **recordings folder** row in Settings
 to change it. With the default folder, a finished take also appears in the
-`recordings` bank.
+`recordings` bank. The status line names the sound that plays it, such as
+`s("recordings:2")`. The file name is not a sound name.
 
 Recording includes the silence between Stop and the next update. A sample-rate
 change or a disk error ends the take and adds a Log message. Normal quit closes

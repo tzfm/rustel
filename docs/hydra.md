@@ -72,6 +72,7 @@ solid([0.8, 4].smooth(), [5, 3].smooth(), [1, 20].smooth().fast(0.1)).out()
 
 Use `.fast()` for rate, `.smooth()` for transitions, `.ease('sin')` for
 transition shape, `.offset()` for position, and `.fit(low, high)` for range.
+Call `.fit()` before `.offset()`: it makes a new array with no offset.
 Array entries must be finite numbers. Invalid numeric arguments refuse the
 new score and leave the committed score in place. Raw shelf snippets do not
 accept arrays.
