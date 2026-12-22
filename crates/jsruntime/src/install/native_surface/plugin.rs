@@ -730,6 +730,9 @@ mod tests {
             "mondo`s bd # vst ott # vst comp`",
             r#"tidal`s "bd" # vst "ott" # vst "comp"`"#,
             r#"tidal`every 1 (# vst "comp") $ s "bd" # vst "ott"`"#,
+            r#"tidal`every 1 (|> vst "comp") $ s "bd" |> vst "ott"`"#,
+            r#"tidal`s "bd" |>| vst "ott" > vst "comp"`"#,
+            r#"tidal`s "bd" >| vst "ott" ||> vst "comp"`"#,
         ] {
             let chain = bindings(&runtime, source);
             assert_eq!(chain.len(), 1, "{chain:?}");
