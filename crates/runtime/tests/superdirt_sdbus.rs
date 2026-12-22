@@ -3,10 +3,12 @@
 #![cfg(feature = "osc")]
 
 use std::net::UdpSocket;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
 use rustel_osc::{C_SET, DIRT_PLAY, OscSender, OscValue, decode_bundle};
-use rustel_runtime::{Session, SessionConfig};
+use rustel_runtime::score_check::check_score;
+use rustel_runtime::{Language, Session, SessionConfig};
 
 #[test]
 fn superdirt_sdbus_sends_onset_and_mid_note_c_set_updates_over_udp() {
@@ -110,6 +112,46 @@ fn superdirt_sdbus_sends_onset_and_mid_note_c_set_updates_over_udp() {
         ],
         "expected four discrete bus updates per cycle across the 2-cycle sustaining note"
     );
+}
+
+/// SuperCollider numbers its control buses from 0. Any other bus is refused
+/// with the score, so no `/dirt/play` goes out with a broken bus name.
+#[test]
+fn sdbus_refuses_what_no_bus_message_can_carry() {
+    for (arguments, needs) in [
+        (r#"-1, "lpf", 800"#, "a whole bus number from 0, not -1"),
+        (r#"1.5, "lpf", 800"#, "a whole bus number from 0, not 1.5"),
+        (
+            r#""abc", "lpf", 800"#,
+            "a whole bus number from 0, not \"abc\"",
+        ),
+        (r#"0, 5, 800"#, "a control name in quotes, not 5"),
+        (
+            r#"0, "lpf", "loud""#,
+            "a number for the bus value, not \"loud\"",
+        ),
+    ] {
+        let mut session = Session::new().expect("session");
+        session.set_direct_diagnostic_logging(false);
+        let score = format!(r#"s("sawtooth").sdbus({arguments}).superdirt()"#);
+        let check = check_score(
+            &score,
+            Language::Strudel,
+            None,
+            &mut session,
+            &AtomicBool::new(false),
+        );
+        let refusal = check.eval_error.map(|error| error.message);
+        assert!(
+            refusal
+                .as_ref()
+                .is_some_and(|refusal| refusal.contains(&format!("sdbus needs {needs}"))),
+            "{score}: {refusal:?}"
+        );
+        let _ = session.schedule_audio_through(0.0, 0.5, 48_000);
+        let sent = session.take_pending_osc();
+        assert!(sent.is_empty(), "{score}: {} messages", sent.len());
+    }
 }
 
 #[test]

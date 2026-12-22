@@ -2311,25 +2311,43 @@ pub fn superdirt<P: PatOps>(pat: &P, port: f64, bus_port: Option<f64>) -> P {
 
 /// `.sdbus(busid, control_name, busval)` - bind a SuperDirt control to a
 /// SuperCollider control bus so it can change while a note is sounding.
+///
+/// SuperCollider numbers its control buses from 0. A bus, a name or a value
+/// that no message can carry is refused here, because the note would sound
+/// without the control and nothing would say why.
 pub fn sdbus<P: PatOps>(pat: &P, bus_id: &Value, control_name: &Value, bus_val: &Value) -> P {
-    let raw_name = match control_name {
-        Value::Str(s) => s.as_ref().trim(),
-        _ => return pat.clone(),
+    let refused = |needs: &str, got: &Value| {
+        let got = match got {
+            Value::Str(text) => format!("\"{}\"", text.as_ref()),
+            got => got.show(),
+        };
+        P::pat_query_error(format!("sdbus needs {needs}, not {got}").into())
     };
-    if raw_name.is_empty() {
-        return pat.clone();
+    let number = |value: &Value| match value {
+        Value::F64(number) => Some(*number),
+        Value::Str(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    let buses = 0.0..=f64::from(i32::MAX);
+    let Some(bus) = number(bus_id).filter(|bus| bus.fract() == 0.0 && buses.contains(bus)) else {
+        return refused("a whole bus number from 0", bus_id);
+    };
+    let Some(raw_name) = control_name
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return refused("a control name in quotes", control_name);
+    };
+    let sendable = |value: f64| (value as f32).is_finite();
+    if !matches!(bus_val, Value::Bool(_)) && !number(bus_val).is_some_and(sendable) {
+        return refused("a number for the bus value", bus_val);
     }
     let canonical = crate::controls::default_control_registry()
         .get(raw_name)
         .and_then(|spec| spec.names.first().map(std::sync::Arc::as_ref))
         .unwrap_or(raw_name);
-    let bus_suffix = match bus_id {
-        Value::F64(n) if n.is_finite() && n.fract() == 0.0 => format!("{}", *n as i64),
-        Value::F64(n) => format!("{n}"),
-        Value::Str(s) => s.to_string(),
-        other => other.show(),
-    };
-    let bus_ref = Value::Str(format!("c{bus_suffix}").into());
+    let bus_ref = Value::Str(format!("c{}", bus as i32).into());
     let control_key = canonical.to_owned();
     let bus_key = format!("^{canonical}");
     let bus_pair = Value::list(vec![bus_id.clone(), bus_val.clone()]);
