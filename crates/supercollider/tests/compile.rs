@@ -1336,3 +1336,18 @@ fn named_arguments_give_the_same_result_as_positional_ones() {
         assert_eq!(post(named), post(positional), "{named}");
     }
 }
+
+#[test]
+fn local_in_starts_each_channel_at_its_own_default() {
+    let (l, r) = render(
+        "{ var x = LocalIn.ar(2, [0.5, 0.25]); LocalOut.ar(x); x }.play;",
+        64,
+    );
+    assert_eq!((l[0], r[0]), (0.5, 0.25));
+
+    let (l, r) = render(
+        "{ var x = LocalIn.kr(3, [0.5, 0.25]); LocalOut.kr(x); K2A.ar([x[2], x[1]]) }.play;",
+        64,
+    );
+    assert_eq!((l[0], r[0]), (0.5, 0.25));
+}

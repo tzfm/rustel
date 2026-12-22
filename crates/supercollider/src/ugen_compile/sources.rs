@@ -95,9 +95,19 @@ impl<'r> GraphBuilder<'r> {
             }
             "LocalIn" => {
                 let num_ch = clamp_count(self.const_arg_num(args, 0, "numChannels", 1.0), 1, 8, 1);
-                let default = self.const_arg_num(args, 1, "default", 0.0);
+                let defaults = match find_arg(args, 1, "default") {
+                    Some(e) => match self.eval_const_num_in_graph(e) {
+                        Some(n) => vec![n],
+                        None => self.extract_const_array(e),
+                    },
+                    None => Vec::new(),
+                };
                 let mut chs = Vec::with_capacity(num_ch);
                 for ch in 0..num_ch {
+                    let default = match defaults.len() {
+                        0 => 0.0,
+                        len => defaults[ch % len],
+                    };
                     chs.push(self.push(
                         rate,
                         UgenOp::LocalIn {
