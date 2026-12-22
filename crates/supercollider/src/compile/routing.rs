@@ -24,6 +24,17 @@ fn parse_ndef_marker(param_name: &str) -> Option<(bool, usize, String)> {
     Some((is_control, ch, src_name.to_owned()))
 }
 
+/// The channel of the control that `<>>` feeds, if `param_name` is one of its channels.
+fn input_channel(param_name: &str) -> Option<usize> {
+    let rest = param_name
+        .strip_prefix("input")
+        .or_else(|| param_name.strip_prefix("in"))?;
+    if rest.is_empty() {
+        return Some(0);
+    }
+    rest.strip_prefix('_')?.parse().ok()
+}
+
 impl ProgramCompiler {
     /// Gives `Ndef(\name)` its source. A proxy that had none takes its place in the tree.
     pub(super) fn set_ndef_graph(
@@ -138,21 +149,16 @@ impl ProgramCompiler {
             if let Some(entry) = self.jit.ndefs.get_mut(&name)
                 && let Some(graph) = &mut entry.graph
             {
-                // Rewrite any `Param { name: "in" }` node to `InBus` using the fixed bus index.
-                let mut in_ch = 0usize;
-                for idx in 0..graph.nodes.len() {
-                    let is_in_param = matches!(
-                        &graph.nodes[idx].op,
-                        UgenOp::Param { name, .. } if name == "in" || name == "input"
-                    );
-                    if is_in_param {
-                        graph.nodes[idx].rate = Rate::Audio;
-                        graph.nodes[idx].op = UgenOp::InBus {
+                for node in &mut graph.nodes {
+                    if let UgenOp::Param { name, .. } = &node.op
+                        && let Some(channel) = input_channel(name)
+                    {
+                        node.rate = Rate::Audio;
+                        node.op = UgenOp::InBus {
                             bus,
-                            channel: in_ch & 1,
+                            channel: channel % BUS_CHANNELS,
                             is_control: false,
                         };
-                        in_ch += 1;
                     }
                 }
             }

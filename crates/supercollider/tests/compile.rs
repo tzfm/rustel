@@ -1862,3 +1862,20 @@ fn a_proxy_plays_on_both_speakers_when_another_node_reads_it() {
         );
     }
 }
+
+#[test]
+fn a_routed_proxy_feeds_each_channel_of_the_input_control() {
+    let routed = |source: &str, input: &str| {
+        let (l, r) = render(
+            &format!(
+                "Ndef(\\a, {{ {source} }}); Ndef(\\b, {{ {input} }});
+                 Ndef(\\a) <>> Ndef(\\b); Ndef(\\b).play;"
+            ),
+            128,
+        );
+        (l[127], r[127])
+    };
+    assert_eq!(routed("DC.ar([0.5, 0.25])", "\\in.ar([0, 0])"), (0.5, 0.25));
+    assert_eq!(routed("DC.ar(0.5)", "\\in.ar([0, 0])"), (0.5, 0.5));
+    assert_eq!(routed("DC.ar([0.5, 0.25])", "\\in.ar(0)"), (0.5, 0.5));
+}
