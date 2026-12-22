@@ -56,7 +56,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
             },
             ReferenceParam {
                 name: "range",
-                r#type: "Array",
+                r#type: "string[]",
                 description: "min, max note",
             },
         ],
@@ -1580,7 +1580,7 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "Immediate boolean lookup of held host keys used by `keyDown` and `whenKey`.",
         params: &[ReferenceParam {
             name: "key",
-            r#type: "string | Array",
+            r#type: "string | string[]",
             description: "key name or chord to test",
         }],
         examples: &[],

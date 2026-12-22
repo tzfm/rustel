@@ -10,7 +10,7 @@ pub(super) const REFERENCE: ReferenceEntry = simple_reference!(
     "Finds the relative major key for a scale: minor and phrygian shift the root up three semitones, locrian up one, everything else keeps it. Give a root string, or a [root, scale] pair; unknown roots return undefined, and because the result is a plain string, wrap the call in a control to see it in the query console.",
     params: [ReferenceParam {
         name: "scale",
-        r#type: "scale | array",
+        r#type: "scale | string[]",
         description: "a root name like 'c', or a [root, scale] pair such as ['c','minor']; the scale defaults to major.",
     }],
     examples: ["note(\"c e g\").n(toMajorKey(['c','minor']))"],

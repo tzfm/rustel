@@ -733,6 +733,10 @@ fn a_call_takes_texts_and_values_where_its_entry_declares_them() {
             r#"n("0 1 2 3").edoScale(['C4', 'LLsLLLs', 2, 1])"#,
         ),
         (
+            r#"d1 $ as ["note", "clip"] $ "c:.5 a:1""#,
+            r#""c:.5 a:1".as(['note', 'clip'])"#,
+        ),
+        (
             "setDefaultJoin \"squeeze\"\nd1 $ note \"c4 e4\" # gain \"0.2 0.3 0.4\"",
             "setDefaultJoin('squeeze')\nnote(\"c4 e4\").gain(\"0.2 0.3 0.4\")",
         ),

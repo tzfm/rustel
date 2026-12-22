@@ -36,7 +36,7 @@ pub(crate) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         description: "Requests sample fetching and decoding before the sounds are played. Accepts space-separated names such as 'bd sd hh:4', an array, or a pattern. Place it with the score's setup calls. Studio's Settings ▸ Samples can preload whole sample sets.",
         params: &[ReferenceParam {
             name: "names",
-            r#type: "string | Array | Pattern",
+            r#type: "string | string[] | Pattern",
             description: "sample names, optionally with an index such as hh:4.",
         }],
         examples: &["preload(\"bd hh:4\")"],
