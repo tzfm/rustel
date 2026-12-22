@@ -847,7 +847,7 @@ pub(super) fn build_bridge_hap_controls(ev: &MaterializedEvent) -> OrderedMap {
             Value::F64(finite_or(ev.amp, 0.5).clamp(0.0, 1.0)),
         );
         if let Some(ch) = ev.midi_chan.filter(|c| c.is_finite()) {
-            map.insert("midichan".to_owned(), Value::F64(ch.clamp(0.0, 15.0)));
+            map.insert("midichan".to_owned(), Value::F64(ch.clamp(0.0, 15.0) + 1.0));
         }
     } else if ev.event_type == "osc" {
         map.insert("osc".to_owned(), Value::F64(1.0));

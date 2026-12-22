@@ -3,26 +3,27 @@ use rustel_fraction::Fraction;
 use rustel_supercollider::compile;
 use rustel_supercollider::dsp::ScVoiceEngine;
 
-/// The MIDI notes of the first `cycles` cycles as (beat, note), in the order they sound.
-fn timed_notes(src: &str, cycles: i128) -> Vec<(f64, f64)> {
+/// What the events of the first `cycles` cycles set `key` to, as (beat, value),
+/// in the order they sound.
+fn timed(src: &str, cycles: i128, key: &str) -> Vec<(f64, f64)> {
     let compiled = compile(src).unwrap_or_else(|e| panic!("{src}: {}", e.message));
-    let mut notes: Vec<(f64, f64)> = compiled
+    let mut values: Vec<(f64, f64)> = compiled
         .pattern
         .query_arc(Fraction::new(0, 1), Fraction::new(cycles, 1))
         .iter()
         .filter(|hap| hap.has_onset())
         .filter_map(|hap| {
-            let note = hap.value.get("note").and_then(Value::as_f64)?;
-            Some((hap.part().begin.to_f64() * 4.0, note))
+            let value = hap.value.get(key).and_then(Value::as_f64)?;
+            Some((hap.part().begin.to_f64() * 4.0, value))
         })
         .collect();
-    notes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    notes
+    values.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    values
 }
 
 /// The MIDI notes of the first `cycles` cycles, in the order they sound.
 fn notes(src: &str, cycles: i128) -> Vec<f64> {
-    timed_notes(src, cycles)
+    timed(src, cycles, "note")
         .into_iter()
         .map(|(_, n)| n)
         .collect()
@@ -263,7 +264,7 @@ fn a_rest_in_any_key_silences_its_event() {
         r"\pan, Pseq([0, Rest(1)], inf)",
     ] {
         let src = format!(r"Pbind(\midinote, 60, \dur, 0.5, {key}).play;");
-        let beats: Vec<f64> = timed_notes(&src, 1).iter().map(|(beat, _)| *beat).collect();
+        let beats: Vec<f64> = timed(&src, 1, "note").iter().map(|(b, _)| *b).collect();
         assert_eq!(beats, [0.0, 1.0, 2.0, 3.0], "{key}");
     }
     assert!(notes(r"(midinote: 60, type: \rest).play;", 1).is_empty());
@@ -271,6 +272,24 @@ fn a_rest_in_any_key_silences_its_event() {
         notes(r"Pbind(\midinote, Pseq([[60, \rest, 67]], 1)).play;", 1),
         [60.0, 67.0]
     );
+}
+
+#[test]
+fn sclang_midi_channels_count_from_zero() {
+    for (src, want) in [
+        (
+            r"Pbind(\type, \midi, \chan, Pseq([0, 1, 15], 1)).play;",
+            vec![1.0, 2.0, 16.0],
+        ),
+        (
+            r"Pbind(\type, \midi, \midichan, Pseq([1, 16], 1)).play;",
+            vec![1.0, 16.0],
+        ),
+        ("var m = MIDIOut(0); m.noteOn(15, 60, 100);", vec![16.0]),
+    ] {
+        let channels: Vec<f64> = timed(src, 1, "midichan").iter().map(|(_, c)| *c).collect();
+        assert_eq!(channels, want, "{src}");
+    }
 }
 
 #[test]

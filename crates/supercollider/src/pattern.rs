@@ -2421,6 +2421,7 @@ pub struct MaterializedEvent {
     pub legato: Option<f64>,
     pub lpf: Option<f64>,
     pub lpq: Option<f64>,
+    /// MIDI channel, counted from 0 as in sclang.
     pub midi_chan: Option<f64>,
     pub midi_port: Option<String>,
     pub osc_host: Option<String>,
@@ -2596,10 +2597,11 @@ pub fn materialize_event_pattern_ex(
             .and_then(PatVal::as_f64)
             .filter(|r| r.abs() > 1e-6)
             .map(|r| 1.0 / r);
+        // `\midichan` is the control of Rustel, which counts from 1.
         let midi_chan = ev_map
             .get("chan")
-            .or_else(|| ev_map.get("midichan"))
-            .and_then(PatVal::as_f64);
+            .and_then(PatVal::as_f64)
+            .or_else(|| Some(ev_map.get("midichan")?.as_f64()? - 1.0));
         let midi_port = match ev_map.get("midiout") {
             Some(PatVal::Sym(s)) => Some(s.clone()),
             _ => None,
