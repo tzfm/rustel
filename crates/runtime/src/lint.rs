@@ -1113,7 +1113,7 @@ fn lint_with_scan(
         // score checker does not execute graph code or guess its namespace.
         let in_graph = |at: usize| in_kabelsalat_graph(&output.kabelsalat_calls, at);
         let calls = if names_known {
-            unknown_calls(source, known, &registered)
+            unknown_calls(source, known, &registered, &context.setup_names)
         } else {
             Vec::new()
         };

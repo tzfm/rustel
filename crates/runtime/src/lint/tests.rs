@@ -1212,6 +1212,49 @@ fn calls_are_not_judged_while_a_line_is_typed() {
     }
 }
 
+/// An object has methods of its own that this text does not name, so only a
+/// method of a pattern is judged.
+#[test]
+fn a_method_of_an_object_is_not_an_unknown_function() {
+    let setup =
+        LintContext::from_setup_sources(["globalThis.kit = () => ({ kick: () => s('bd') })"]);
+    let checked = |source: &str| lint_with(source, Language::Strudel, None, &setup);
+    for source in [
+        "$: note(\"c4\").mask(gamepad(0).btnSequence('dra'))",
+        "const gp = gamepad(0)\n$: note(\"c4\").mask(gp?.btnSequence('dra'))",
+        "$: note(\"c4\").mask(gamepad(0) // the \"left\" pad\n  .btnSequence('dra'))",
+        "$: note(new Date().getHours())",
+        "$: note((new Date()).getHours())",
+        "$: note(Fraction(1, 3).add(1).wholeCycle())",
+        "const haps = note(\"c4\").queryArc(0, 1)\n$: note(haps[0].wholeOrPart().begin)",
+        "$: note(\"c4\").filterHaps(h => h.hasOnset())",
+        "$: note(Array.from([60, 62]).toReversed()[0])",
+        "$: kit().kick()",
+    ] {
+        assert!(
+            checked(source).is_empty(),
+            "{source}: {:?}",
+            checked(source)
+        );
+    }
+    for source in [
+        "$: note(\"c4\").lpf(200).lpff(3)",
+        "$: (note(\"c4\")).lpff(3)",
+        "$: FXr(\"2\").lpff(3)",
+        "$: note(\"c4\").every(2, x => x.lpff(3))",
+        "const Bass = () => note(\"c2\")\n$: Bass().lpff(200)",
+        "const notes = [60, 62]\n\"<0 1>\".pick(notes).lpff(200)",
+        "const pad = gamepad(0)\n\"60 62\" // the lead\n  .lpff(200)",
+    ] {
+        let findings = checked(source);
+        assert_eq!(findings.len(), 1, "{source}: {findings:?}");
+        assert!(
+            findings[0].message.contains("unknown function `lpff`"),
+            "{source}: {findings:?}"
+        );
+    }
+}
+
 /// A tagged template is a call, so an unknown tag is an unknown call,
 /// while strudel.cc stand-in tags pass lint.
 #[test]
