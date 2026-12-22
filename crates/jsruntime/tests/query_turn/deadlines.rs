@@ -534,11 +534,13 @@ fn scheduler_style_caught_heap_then_spin(
     cancellation: &AtomicBool,
     before_query: impl FnOnce(),
 ) -> (JsRuntime, Result<Vec<rustel_core::Hap>, QueryLimit>) {
+    // One large string is refused at once. The deadline can stop a loop that
+    // fills the heap before the heap is full.
     let runtime = semantic_runtime(
         r#"
           new Pattern(state => {
             try {
-              globalThis.__queryTurnHog = new Array(2000000).fill(7);
+              globalThis.__queryTurnHog = 'x'.repeat(16 * 1024 * 1024);
             } catch (_) {
               globalThis.queryTurnHeapCaught =
                 (globalThis.queryTurnHeapCaught || 0) + 1;
