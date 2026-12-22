@@ -26,6 +26,30 @@ fn function(args: &[Value], index: usize) -> Option<&FunctionRef> {
     args.get(index).and_then(Value::as_function)
 }
 
+const fn param(
+    name: &'static str,
+    r#type: &'static str,
+    description: &'static str,
+) -> rustel_core::reference::ReferenceParam {
+    rustel_core::reference::ReferenceParam {
+        name,
+        r#type,
+        description,
+    }
+}
+
+const CHUNK_PARAMS: &[rustel_core::reference::ReferenceParam] = &[
+    param(
+        "n",
+        "number | Pattern",
+        "number of parts to divide the pattern into",
+    ),
+    param("func", "function", "function to apply to each part in turn"),
+];
+
+const FUNC_PARAM: &[rustel_core::reference::ReferenceParam] =
+    &[param("func", "Function", "the function to apply")];
+
 /// The compatibility shims' documentation, carried beside their
 /// registrations: Documentation text from the Strudel project
 /// (AGPL-3.0-or-later), https://strudel.cc.
@@ -85,7 +109,11 @@ const LOOP_AT: rustel_core::reference::ReferenceEntry = rustel_core::reference::
     synonyms: &["loopat"],
     summary: "Makes the sample fit the given number of cycles by changing the speed.",
     description: "Makes the sample fit the given number of cycles by changing the speed.",
-    params: &[],
+    params: &[param(
+        "factor",
+        "number | Pattern",
+        "number of cycles to fit the sample into",
+    )],
     examples: &[
         "samples({ rhodes: 'https://cdn.freesound.org/previews/132/132051_316502-lq.mp3' })\ns(\"rhodes\").loopAt(2)",
     ],
@@ -115,7 +143,7 @@ const CHUNK_INTO: rustel_core::reference::ReferenceEntry = rustel_core::referenc
     synonyms: &["chunkinto"],
     summary: "Like `chunk`, but the function is applied to a looped subcycle of the source pattern.",
     description: "Like `chunk`, but the function is applied to a looped subcycle of the source pattern.",
-    params: &[],
+    params: CHUNK_PARAMS,
     examples: &["sound(\"bd sd ht lt bd - cp lt\").chunkInto(4, hurry(2))\n  .bank(\"tr909\")"],
     tags: &["temporal"],
     no_autocomplete: false,
@@ -129,7 +157,7 @@ const CHUNK_BACK_INTO: rustel_core::reference::ReferenceEntry =
         synonyms: &["chunkbackinto"],
         summary: "Like `chunkInto`, but moves backwards through the chunks.",
         description: "Like `chunkInto`, but moves backwards through the chunks.",
-        params: &[],
+        params: CHUNK_PARAMS,
         examples: &[
             "sound(\"bd sd ht lt bd - cp lt\").chunkBackInto(4, hurry(2))\n  .bank(\"tr909\")",
         ],
@@ -208,7 +236,11 @@ const COMPRESS_SPAN: rustel_core::reference::ReferenceEntry =
         synonyms: &["compressspan"],
         summary: "Compresses each cycle into the given TimeSpan.",
         description: "Equivalent to `compress(span.begin, span.end)`.",
-        params: &[],
+        params: &[param(
+            "span",
+            "TimeSpan",
+            "part of the cycle to compress into",
+        )],
         examples: &[],
         tags: &["temporal"],
         no_autocomplete: false,
@@ -221,7 +253,7 @@ const FOCUS_SPAN: rustel_core::reference::ReferenceEntry = rustel_core::referenc
     synonyms: &["focusspan"],
     summary: "Focuses each cycle into the given TimeSpan.",
     description: "Equivalent to `focus(span.begin, span.end)`.",
-    params: &[],
+    params: &[param("span", "TimeSpan", "part of the cycle to focus on")],
     examples: &[],
     tags: &["temporal"],
     no_autocomplete: false,
@@ -234,7 +266,7 @@ const ZOOM_ARC: rustel_core::reference::ReferenceEntry = rustel_core::reference:
     synonyms: &["zoomarc"],
     summary: "Zooms into the given TimeSpan of each cycle.",
     description: "Equivalent to `zoom(span.begin, span.end)`.",
-    params: &[],
+    params: &[param("span", "TimeSpan", "part of the cycle to play")],
     examples: &[],
     tags: &["temporal"],
     no_autocomplete: false,
@@ -248,7 +280,7 @@ const RESCALE_REF: rustel_core::reference::ReferenceEntry =
         synonyms: &[],
         summary: "Scales `x`, `y`, `w`, and `h` pattern controls by a factor.",
         description: "Equivalent to `pat.mul(x(f).w(f).y(f).h(f))`.",
-        params: &[],
+        params: &[param("f", "number | Pattern", "scale factor")],
         examples: &[],
         tags: &["visualization"],
         no_autocomplete: true,
@@ -262,7 +294,10 @@ const MOVE_XY_REF: rustel_core::reference::ReferenceEntry =
         synonyms: &[],
         summary: "Offsets `x` and `y` pattern controls.",
         description: "Equivalent to `pat.add(x(dx).y(dy))`.",
-        params: &[],
+        params: &[
+            param("dx", "number | Pattern", "amount to add to `x`"),
+            param("dy", "number | Pattern", "amount to add to `y`"),
+        ],
         examples: &[],
         tags: &["visualization"],
         no_autocomplete: true,
@@ -276,7 +311,7 @@ const ZOOM_IN_REF: rustel_core::reference::ReferenceEntry =
         synonyms: &[],
         summary: "Scales and recenters `x`, `y`, `w`, and `h` pattern controls.",
         description: "Rescales by `f` and shifts `x` and `y` by `(1 - f) / 2`.",
-        params: &[],
+        params: &[param("f", "number | Pattern", "scale factor")],
         examples: &[],
         tags: &["visualization"],
         no_autocomplete: true,
@@ -288,6 +323,7 @@ const fn pattern_helper_ref(
     name: &'static str,
     summary: &'static str,
     description: &'static str,
+    params: &'static [rustel_core::reference::ReferenceParam],
     tags: &'static [&'static str],
     no_autocomplete: bool,
 ) -> rustel_core::reference::ReferenceEntry {
@@ -296,7 +332,7 @@ const fn pattern_helper_ref(
         synonyms: &[],
         summary,
         description,
-        params: &[],
+        params,
         examples: &[],
         tags,
         no_autocomplete,
@@ -306,6 +342,11 @@ const fn pattern_helper_ref(
 }
 
 pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = &[
+    PLY_WITH,
+    PLY_FOR_EACH,
+    LOOP_AT,
+    FIT,
+    CHUNK_INTO,
     CHUNK_BACK_INTO,
     HSL_REF,
     HSLA_REF,
@@ -319,6 +360,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "appRight",
         "Applies a pattern of functions to a pattern of values, keeping the right structure.",
         "Applies each function hap from the left pattern to intersecting value haps on the right, preserving the right pattern's whole spans.",
+        &[param("pat_val", "Pattern", "")],
         &["internals"],
         true,
     ),
@@ -326,6 +368,10 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "appWhole",
         "Applies a pattern of functions to a pattern of values with a custom whole-combining function.",
         "Combines intersecting function and value haps using `wholeFunc(wholeA, wholeB)` to build each output hap's whole span.",
+        &[
+            param("wholeFunc", "Function", "combines the two whole spans"),
+            param("pat_val", "Pattern", ""),
+        ],
         &["internals"],
         true,
     ),
@@ -333,6 +379,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "asNumber",
         "Converts each event value to a JavaScript number.",
         "Maps each hap value through `Number(value)`.",
+        &[],
         &["values"],
         false,
     ),
@@ -340,6 +387,10 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "bindWhole",
         "Monadic bind with a custom whole-combining function.",
         "Maps each event value to a pattern and joins the inner haps using `wholeFunc(outerWhole, innerWhole)`.",
+        &[
+            param("wholeFunc", "Function", "combines the two whole spans"),
+            param("func", "Function", "returns a pattern for each value"),
+        ],
         &["internals"],
         true,
     ),
@@ -347,6 +398,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "defragmentHaps",
         "Merges adjacent hap fragments that share the same whole span and value.",
         "Combines split parts of identical discrete haps back into single contiguous haps.",
+        &[],
         &["internals"],
         true,
     ),
@@ -354,6 +406,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "discreteOnly",
         "Removes continuous (whole-less) haps from a pattern.",
         "Filters a pattern to keep only discrete events that carry a `whole` timespan.",
+        &[],
         &["internals"],
         true,
     ),
@@ -361,6 +414,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "firstCycle",
         "Queries the pattern over its first cycle (0 to 1).",
         "Returns the array of haps in cycle `[0, 1)`. Pass `true` to keep source context metadata.",
+        &[param("withContext", "boolean", "keep the source context")],
         &["internals"],
         true,
     ),
@@ -368,6 +422,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "firstCycleValues",
         "Array of event values in the pattern's first cycle.",
         "Getter returning `this.firstCycle().map((hap) => hap.value)`.",
+        &[],
         &["internals"],
         true,
     ),
@@ -375,6 +430,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "onsetsOnly",
         "Keeps only haps that contain their onset.",
         "Filters a pattern to keep only haps where `hap.hasOnset()` is true (`whole.begin == part.begin`).",
+        &[],
         &["internals"],
         true,
     ),
@@ -382,6 +438,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "showFirstCycle",
         "Human-readable summary lines for the pattern's first cycle.",
         "Getter returning formatted `value: begin - end` strings for each hap in cycle `[0, 1)`.",
+        &[],
         &["internals"],
         true,
     ),
@@ -389,6 +446,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "stripContext",
         "Clears context metadata from every hap in the pattern.",
         "Removes source locations and other context fields from each event.",
+        &[],
         &["internals"],
         true,
     ),
@@ -396,6 +454,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "withContext",
         "Transforms each hap's context object with a function.",
         "Applies `func(context)` to every hap produced by the pattern.",
+        FUNC_PARAM,
         &["internals"],
         true,
     ),
@@ -403,6 +462,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "withHapSpan",
         "Transforms every hap's `whole` and `part` timespans with a function.",
         "Maps each event's timespans via `hap.withSpan(func)`.",
+        FUNC_PARAM,
         &["internals"],
         true,
     ),
@@ -410,6 +470,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "withHapTime",
         "Transforms every hap's timespan endpoints with a time function.",
         "Applies `func` to the `begin` and `end` of each event's `whole` and `part` spans.",
+        FUNC_PARAM,
         &["internals"],
         true,
     ),
@@ -417,6 +478,10 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "withLoc",
         "Attaches a source span `[start, end]` to every hap's context.",
         "Adds `{ start, end }` to each event's `context.locations` for editor highlighting.",
+        &[
+            param("start", "number", "first character of the span"),
+            param("end", "number", "end of the span"),
+        ],
         &["internals"],
         true,
     ),
@@ -424,6 +489,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "withQuerySpanMaybe",
         "Transforms each incoming query timespan, returning no events if the callback returns nullish.",
         "Replaces the query span with `func(span)` before querying, or yields an empty result when `func` returns null/undefined.",
+        FUNC_PARAM,
         &["internals"],
         true,
     ),
@@ -431,6 +497,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "withQueryTime",
         "Transforms each incoming query timespan's endpoints with a time function.",
         "Maps the query span's `begin` and `end` through `func` before querying.",
+        FUNC_PARAM,
         &["internals"],
         true,
     ),
@@ -438,6 +505,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "withState",
         "Transforms the query `State` object before querying the pattern.",
         "Queries the underlying pattern with `func(state)`.",
+        FUNC_PARAM,
         &["internals"],
         true,
     ),
@@ -445,6 +513,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "setContext",
         "Replaces each hap's context object with the given context.",
         "Equivalent to `withContext(() => context)`.",
+        &[param("context", "Object", "")],
         &["internals"],
         true,
     ),
@@ -452,6 +521,10 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "bjorklund",
         "Returns a Euclidean rhythm array of 0s and 1s.",
         "Distributes `pulses` evenly across `steps` using the Bjorklund algorithm. Negative pulses invert the result.",
+        &[
+            param("pulses", "number", "number of ones"),
+            param("steps", "number", "length of the array"),
+        ],
         &["rhythm"],
         false,
     ),
@@ -459,6 +532,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "isPattern",
         "Returns true when the given value is a Pattern.",
         "Checks whether a value is a Pattern instance.",
+        &[param("value", "*", "")],
         &["internals"],
         true,
     ),
@@ -466,6 +540,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "slowcatPrime",
         "Concatenates patterns one cycle at a time without slowing them down.",
         "Switches between patterns each cycle while keeping each pattern's own cycle clock advancing.",
+        &[param("pats", "...any", "the patterns to concatenate")],
         &["combiners"],
         false,
     ),
@@ -473,6 +548,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "createParam",
         "Creates a custom control parameter function and installs it on Pattern.prototype.",
         "Returns a control function `fn(value, pat)` and installs `.name(value)` on `Pattern.prototype`.",
+        &[param("name", "string", "name of the control")],
         &["internals"],
         false,
     ),
@@ -480,6 +556,7 @@ pub(in crate::install) const REFERENCE_ENTRIES: &[rustel_core::reference::Refere
         "createParams",
         "Creates several custom control parameters and returns them in an object.",
         "Calls `createParam` for each given name and returns an object mapping each name to its control function.",
+        &[param("names", "...string", "names of the controls")],
         &["internals"],
         false,
     ),
@@ -572,6 +649,13 @@ fn registration(
     function_argument: FunctionArgument,
     func: CombinatorFn,
 ) -> Registration {
+    // The arity counts the pattern itself.
+    debug_assert_eq!(
+        reference.params.len() + 1,
+        arity,
+        "`{}` documents other arguments than it reads",
+        reference.name
+    );
     Registration {
         names: names.iter().map(|name| Arc::from(*name)).collect(),
         reference,
