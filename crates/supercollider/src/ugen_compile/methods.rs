@@ -12,21 +12,25 @@ impl<'r> GraphBuilder<'r> {
         if let ExprKind::Symbol(ctrl_name) = &receiver.kind
             && matches!(method, "kr" | "ar" | "ir" | "tr")
         {
-            return self.compile_named_control(ctrl_name, method, args, span);
+            let value = find_arg(args, 0, "val");
+            // The second argument of `ir` and `tr` is a spec.
+            let lag = match method {
+                "kr" | "ar" => find_arg(args, 1, "lag"),
+                _ => None,
+            };
+            return self.compile_named_control(ctrl_name, method, value, lag, span);
         }
         // `NamedControl.kr(\cutoff, 1200, 0.1)` / `.ar` / `.ir` / `.tr`
         if ident_name(receiver) == Some("NamedControl")
             && matches!(method, "kr" | "ar" | "ir" | "tr")
         {
-            let ctrl_name = args
-                .first()
-                .and_then(|a| match &a.value.kind {
-                    ExprKind::Symbol(s) | ExprKind::String(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "ctrl".to_owned());
-            let rest = if args.len() > 1 { &args[1..] } else { &[] };
-            return self.compile_named_control(&ctrl_name, method, rest, span);
+            let ctrl_name = match find_arg(args, 0, "name").map(|e| &e.kind) {
+                Some(ExprKind::Symbol(s) | ExprKind::String(s)) => s,
+                _ => "ctrl",
+            };
+            let value = find_arg(args, 1, "values");
+            let lag = find_arg(args, 2, "lags");
+            return self.compile_named_control(ctrl_name, method, value, lag, span);
         }
 
         // Cross-proxy Ndef lookup: `Ndef.kr(\lfo, ch)`, `Ndef.ar(\mod, ch)`, `Ndef(\lfo).kr(ch)`, `Ndef(\mod).ar(ch)`

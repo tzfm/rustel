@@ -103,32 +103,19 @@ impl<'r> GraphBuilder<'r> {
         &mut self,
         ctrl_name: &str,
         method: &str,
-        args: &[Arg],
+        value: Option<&Expr>,
+        lag: Option<&Expr>,
         span: Span,
     ) -> Result<GraphVal, Diagnostic> {
-        let rate = match method {
-            "ar" => Rate::Audio,
-            "ir" => Rate::Scalar,
-            _ => Rate::Control,
-        };
-        let lag_secs = args
-            .get(1)
-            .and_then(|a| self.eval_const_num_in_graph(&a.value))
+        let lag_secs = lag
+            .and_then(|e| self.eval_const_num_in_graph(e))
             .filter(|t| t.is_finite() && *t > 0.0);
-        let first_val = if let Some(first_arg) = args.first() {
-            if matches!(first_arg.value.kind, ExprKind::Nil) {
-                None
-            } else {
-                match self.eval_val(&first_arg.value)? {
-                    GraphVal::Nil => None,
-                    v => Some(v),
-                }
-            }
-        } else {
-            None
+        let value = match value {
+            Some(e) if !matches!(e.kind, ExprKind::Nil) => Some(self.eval_val(e)?),
+            _ => None,
         };
         // Array default `\freqs.kr([220, 330, 440])` (including variable/computed arrays).
-        let defaults: Option<Vec<f64>> = match &first_val {
+        let defaults: Option<Vec<f64>> = match &value {
             Some(GraphVal::List(items)) => Some(
                 items
                     .iter()
@@ -146,6 +133,11 @@ impl<'r> GraphBuilder<'r> {
             "gate" => 1.0,
             "amp" => 0.25,
             _ => 0.0,
+        };
+        let rate = match method {
+            "ar" => Rate::Audio,
+            "ir" => Rate::Scalar,
+            _ => Rate::Control,
         };
         let sig = self.push_control(ctrl_name, rate, defaults, implicit, lag_secs, span)?;
         Ok(GraphVal::Sig(sig))

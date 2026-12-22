@@ -1301,6 +1301,11 @@ fn named_arguments_give_the_same_result_as_positional_ones() {
             "{ |freq, amp| SinOsc.ar(freq) * amp }.value(amp: 0.2, freq: 330)".to_owned(),
             "{ |freq, amp| SinOsc.ar(freq) * amp }.value(330, 0.2)".to_owned(),
         ),
+        (
+            "SinOsc.ar(\\hz.kr(lag: 0.1, val: 330)) * NamedControl.kr(values: 0.2, name: \\amp)"
+                .to_owned(),
+            "SinOsc.ar(\\hz.kr(330, 0.1)) * NamedControl.kr(\\amp, 0.2)".to_owned(),
+        ),
     ] {
         let play = |body: &str| render(&format!("{{ {body} }}.play;"), 2048);
         let audio = play(&named);
