@@ -2188,13 +2188,15 @@ impl Session {
 
     /// The first audio control between `begin` and `end` that a live update
     /// refuses, in the words of that refusal. `check` asks it, so a score
-    /// that passes the check is not refused when it is installed.
+    /// that passes the check is not refused when it is installed. The query
+    /// is a played one, so a `glide` writes its controls: use this only on a
+    /// session that does not play.
     pub fn invalid_audio_control(
         &self,
         begin: rustel_fraction::Fraction,
         end: rustel_fraction::Fraction,
     ) -> Result<Option<String>, RuntimeError> {
-        let haps = self.query(begin, end)?;
+        let haps = self.played_query(begin, end)?;
         Ok(self.invalid_audio_control_in_probe(
             &haps,
             self.cps(),
@@ -2278,12 +2280,6 @@ impl Session {
                 if holds_unexpanded_mini {
                     return None;
                 }
-                // JSON.stringify follows JavaScript and turns NaN/Infinity
-                // into null. Voice validation happens after that boundary,
-                // where null means "control absent" and used to hide a bad
-                // expression such as velocity(Math.pow(0.4, pattern)). Keep
-                // the control name, by the rule a render refuses a voice by.
-                let non_finite = crate::hap_json::non_finite_control(&hap.value);
                 let duration = hap.duration().to_f64();
                 // A negative length stays negative, as the voice refuses it.
                 let duration_secs = if cps.is_finite() && cps > 0.0 && duration.is_finite() {
@@ -2306,7 +2302,7 @@ impl Session {
                     cps: None,
                     value: ValueJson::from_value(&hap.value),
                     value_show: String::new(),
-                    non_finite_control: None,
+                    non_finite_control: crate::hap_json::non_finite_control(&hap.value),
                     ui_visuals: hap.ui_visuals_context(),
                     log_line: None,
                     suppress_local_audio: hap
@@ -2318,9 +2314,6 @@ impl Session {
                 if !crate::render::plays_locally(&onset) {
                     return None;
                 }
-                if let Some(control) = non_finite.as_ref().filter(|control| !control.sample_only) {
-                    return Some(control.refusal());
-                }
                 let event = crate::render::scalar_event_detailed(
                     &onset,
                     self.config.sample_rate,
@@ -2329,10 +2322,6 @@ impl Session {
                 );
                 match event {
                     Err(rustel_voice::VoiceError::InvalidControl(message)) => Some(message),
-                    // NaN reaches a sample's playback rate, which refuses it.
-                    Ok(event) if event.sample.is_some() => {
-                        non_finite.map(|control| control.refusal())
-                    }
                     _ => None,
                 }
             })

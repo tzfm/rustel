@@ -163,27 +163,29 @@ pub struct QueryReport {
 /// A control no voice can sound: see [`non_finite_control`].
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NonFiniteControl {
-    /// The control, as `note`, `freq` or `gain`.
+    /// The control, as `gain`. A number in a list has its place, as
+    /// `partials[1]`.
     pub(crate) name: Box<str>,
-    /// NaN in `note` or `freq`: a synth reads it as absent, and only a
-    /// sample cannot play it.
+    /// Only a sample cannot play it. A synth takes its default.
     pub(crate) sample_only: bool,
 }
 
 impl NonFiniteControl {
-    /// The refusal of the voice, the same in a render and in a live update.
+    /// The refusal of the voice, the same in a render and in live playback.
     pub(crate) fn refusal(&self) -> String {
         format!("{} must be a finite number", self.name)
     }
 }
 
-/// The control of `value` that stops its voice. A control other than the
-/// pitch that is not a finite number stops it, as a live update refuses it.
-/// `n` carries NaN for a rest. For the pitch, an infinite
-/// `freq` stops every voice, and a finite one other than 0 leaves `note`
-/// unread. An infinite `note` stops every voice. NaN is falsy to a synth,
-/// which takes its default, and reaches a sample's playback rate, which
-/// refuses it. A talkit voice reads its own pitch.
+/// The control of `value` that stops its voice. A number that is not finite
+/// stops it in each control, also inside a list, an `.FX()` stage or the
+/// options of a modulator.
+///
+/// The pitch has rules of its own. An infinite `freq` stops every voice, and a
+/// finite one other than 0 leaves `note` unread. An infinite `note` stops
+/// every voice. NaN is falsy to a synth, which takes its default, and reaches
+/// the playback rate of a sample, which refuses it. NaN in `n` is the first
+/// sample, and an infinite `n` is none.
 pub(crate) fn non_finite_control(value: &Value) -> Option<NonFiniteControl> {
     let materialized;
     let value = if matches!(value, Value::JsValue(_)) {
@@ -193,48 +195,65 @@ pub(crate) fn non_finite_control(value: &Value) -> Option<NonFiniteControl> {
         value
     };
     let object = value.as_object()?;
-    // A rest of mini-notation carries `n: NaN`, and the scheduler drops a
-    // voice whose `n` is not finite: no voice plays it.
-    if object
-        .get("n")
-        .and_then(Value::as_f64)
-        .is_some_and(|n| !n.is_finite())
-    {
-        return None;
-    }
     let stops = |name: &str, sample_only| {
         Some(NonFiniteControl {
             name: name.into(),
             sample_only,
         })
     };
-    let other = object.iter().find(|(name, value)| {
-        !matches!(*name, "note" | "freq" | "n")
-            && value.as_f64().is_some_and(|number| !number.is_finite())
-    });
-    if let Some((name, _)) = other {
-        return stops(name, false);
+    let other = object
+        .iter()
+        .filter(|(name, _)| !matches!(*name, "note" | "freq" | "n"))
+        .find_map(|(name, value)| non_finite_name(name, None, value));
+    if let Some(name) = other {
+        return stops(&name, false);
     }
+    let number = |name| object.get(name).and_then(Value::as_f64);
+    let (freq, note) = (number("freq"), number("note"));
+    let reads_note = !freq.is_some_and(|freq| freq != 0.0 && !freq.is_nan());
+    if freq.is_some_and(f64::is_infinite) {
+        return stops("freq", false);
+    }
+    if reads_note && note.is_some_and(f64::is_infinite) {
+        return stops("note", false);
+    }
+    // A talkit voice reads NaN as no pitch.
     if object.get("talkit").is_some() {
         return None;
-    }
-    let freq = object.get("freq").and_then(Value::as_f64);
-    let note = object.get("note").and_then(Value::as_f64);
-    match freq {
-        Some(freq) if freq.is_infinite() => return stops("freq", false),
-        Some(freq) if freq != 0.0 && !freq.is_nan() => return None,
-        _ => {}
-    }
-    if note.is_some_and(f64::is_infinite) {
-        return stops("note", false);
     }
     if freq.is_some_and(f64::is_nan) {
         return stops("freq", true);
     }
-    if note.is_some_and(f64::is_nan) {
+    if reads_note && note.is_some_and(f64::is_nan) {
         return stops("note", true);
     }
-    None
+    number("n")
+        .filter(|n| n.is_infinite())
+        .and_then(|_| stops("n", true))
+}
+
+/// Names the first number in `value` that is not finite. `name` and `place`
+/// are the control and the place in its list. An object names its own values.
+fn non_finite_name(name: &str, place: Option<usize>, value: &Value) -> Option<String> {
+    match value {
+        Value::JsValue(_) => {
+            non_finite_name(name, place, &rustel_core::materialize_js_value(value))
+        }
+        Value::List(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(place, item)| non_finite_name(name, Some(place), item)),
+        Value::Object(entries) => entries
+            .iter()
+            .find_map(|(name, entry)| non_finite_name(name, None, entry)),
+        _ => value
+            .as_f64()
+            .filter(|number| !number.is_finite())
+            .map(|_| match place {
+                Some(place) => format!("{name}[{place}]"),
+                None => name.to_owned(),
+            }),
+    }
 }
 
 /// Cached `f64` evaluation of [`OnsetEventJson::whole_begin`] so audio
@@ -271,10 +290,9 @@ pub struct OnsetEventJson {
     pub cps: Option<f64>,
     pub value: ValueJson,
     pub value_show: String,
-    /// The control that stops this onset's voice in a render. JSON writes
-    /// NaN and infinities as null, which a voice reads as an absent control.
-    /// A live update refuses such a score before it plays, and outputs that
-    /// are no voice read the value as JSON writes it.
+    /// The control that stops the voice of this onset. JSON writes NaN and
+    /// infinities as null, which a voice reads as an absent control. Outputs
+    /// that are no voice read the value as JSON writes it.
     #[serde(skip)]
     pub(crate) non_finite_control: Option<NonFiniteControl>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -501,12 +519,39 @@ mod tests {
                 None,
             ),
             (
-                vec![("note", Value::F64(60.0)), ("gain", inf)],
+                vec![("note", Value::F64(60.0)), ("gain", inf.clone())],
                 stops("gain", false),
             ),
             (
                 vec![("n", nan.clone()), ("s", Value::Str("bd".into()))],
                 None,
+            ),
+            (
+                vec![("n", nan.clone()), ("gain", nan.clone())],
+                stops("gain", false),
+            ),
+            (vec![("n", inf.clone())], stops("n", true)),
+            (
+                vec![("freq", inf.clone()), ("talkit", Value::Str("la".into()))],
+                stops("freq", false),
+            ),
+            (
+                vec![(
+                    "partials",
+                    Value::List([Value::F64(1.0), nan.clone()].into()),
+                )],
+                stops("partials[1]", false),
+            ),
+            (
+                vec![(
+                    "FX",
+                    Value::List([controls(&[("cutoff", nan.clone())])].into()),
+                )],
+                stops("cutoff", false),
+            ),
+            (
+                vec![("lfo", controls(&[("0", controls(&[("rate", nan)]))]))],
+                stops("rate", false),
             ),
         ] {
             assert_eq!(
