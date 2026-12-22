@@ -3,7 +3,6 @@
 # Remaining names receive a no-op stand-in that logs once and returns the
 # pattern unchanged.
 
-angle
 animate
 appRight
 appWhole
@@ -31,7 +30,6 @@ focusSpan
 focusspan
 func
 getPainters
-h
 hsl
 hsla
 isobite
@@ -41,7 +39,6 @@ moveXY
 mqtt
 onPaint
 onsetsOnly
-r
 ratchet
 rawdsp
 removeUndefineds
@@ -56,7 +53,6 @@ stackRepeat
 stackRight
 stripContext
 supradough
-w
 withContext
 withHapSpan
 withHapTime
@@ -65,8 +61,6 @@ withQuerySpanMaybe
 withQueryTime
 withState
 worklet
-x
-y
 zoomArc
 zoomIn
 zoomarc
