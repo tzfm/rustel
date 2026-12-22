@@ -70,10 +70,14 @@ const EXTRA_RAW_METHODS: &[&str] = &[
 ];
 
 /// Existing Pattern methods whose curried global form is also exposed on
-/// strudel.cc (in addition to `ComposeOp::ALL`).
+/// strudel.cc (in addition to `ComposeOp::ALL`). A listed global that has a
+/// native method belongs here: a stand-in would hide the method from Mondo
+/// and Tidal, which call the global.
 const EXTRA_GLOBAL_METHODS: &[(&str, usize)] = &[
     ("bind", 2),
+    ("dough", 1),
     ("innerBind", 2),
+    ("markcss", 2),
     ("outerBind", 2),
     ("squeezeBind", 2),
     ("timeline", 2),
@@ -288,7 +292,6 @@ pub(in crate::install) fn install_standins<'js>(
     })
     .map_err(|error| error.to_string())?;
     let mut standins = runtime.compat_standins.borrow_mut();
-    let mut installed_method_standins: HashSet<&'static str> = HashSet::new();
 
     for name in strudel_compat_methods() {
         if has_own(&has_own_fn, proto, name)? {
@@ -323,7 +326,6 @@ pub(in crate::install) fn install_standins<'js>(
                 )
                 .map_err(|error| error.to_string())?;
         }
-        installed_method_standins.insert(name);
         if !has_own(&has_own_fn, globals, name)? {
             standins.insert(name);
         }
@@ -360,11 +362,7 @@ pub(in crate::install) fn install_standins<'js>(
                 .set(name, function)
                 .map_err(|error| error.to_string())?;
         }
-        let has_native_method =
-            has_own(&has_own_fn, proto, name)? && !installed_method_standins.contains(name);
-        if !has_native_method {
-            standins.insert(name);
-        }
+        standins.insert(name);
     }
 
     Ok(())
