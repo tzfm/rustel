@@ -2692,8 +2692,17 @@ mod tests {
             assert_eq!(panel.confirm(&reference), PanelAction::Insert("C^".into()));
 
             // ← folds the quality from inside it and leaves the reader on it.
+            panel.move_by(3);
             assert!(panel.collapse());
             assert_eq!(panel.chord_rows().len(), qualities.len());
+            assert_eq!(panel.chord_selected, 0);
+
+            // Mini-notation has no `+`, so that chord goes in as `aug`.
+            let plus = qualities.iter().position(|quality| quality.symbol == "+");
+            assert_eq!(
+                panel.chord_of(ChordRow::Quality(plus.expect("augmented"))),
+                Some("Caug".into())
+            );
 
             // The search finds a quality by name, by symbol, or by a whole
             // chord written as a score writes it.
