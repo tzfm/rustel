@@ -830,7 +830,8 @@ fn query_single_layer_sorted_onto(
             };
             let active_slice = &steps[check_lo..check_hi];
             let mut contiguous = true;
-            let mut uniform_loc = true;
+            // The step whose location every active step shares.
+            let mut uniform_loc = Some(check_lo);
             let loc0 = active_slice[0].loc;
             let mut prev = active_slice[0];
             if i64::from(prev.part_end) > period_ticks {
@@ -846,7 +847,7 @@ fn query_single_layer_sorted_onto(
                     contiguous = false;
                 }
                 if s.loc != loc0 {
-                    uniform_loc = false;
+                    uniform_loc = None;
                 }
                 prev = s;
             }
@@ -902,11 +903,11 @@ fn query_single_layer_sorted_onto(
                 && contiguous
                 && bounds_ok_by_ticks
                 && empty_keys
-                && uniform_loc
+                && let Some(located) = uniform_loc
                 && maker.contexts.is_none()
                 && let Values::SingleBuiltin(_, _, named_id, values) = maker.values
             {
-                let step_loc = grid.locations(0);
+                let step_loc = grid.locations(located);
                 let dressed = match maker.loc_dress {
                     Some(dress) => dress.around_owned(step_loc),
                     None => step_loc,
@@ -1018,7 +1019,7 @@ fn emit_single_layer_seq_single_turn(
     layer_idx: u16,
     loc_dress: Option<&Dress>,
     keys: &ContextKeys,
-    uniform_loc: bool,
+    uniform_loc: Option<usize>,
     shift: i64,
     first_start: usize,
     last_end: usize,
@@ -1044,7 +1045,7 @@ fn emit_single_layer_seq_single_turn(
         _ => (0, 0, false),
     };
     let loc_base = grid.base & !Grid::SMALL;
-    let uniform_built = uniform_loc.then(|| grid.locations_dressed(first_start, loc_dress));
+    let uniform_built = uniform_loc.map(|located| grid.locations_dressed(located, loc_dress));
 
     crate::hap::reserve_haps(out, total_haps);
     let mut batch = layers.clone_batch(total_haps);
@@ -1241,7 +1242,7 @@ fn emit_single_layer_seq_fast(
     layer_idx: u16,
     loc_dress: Option<&Dress>,
     keys: &ContextKeys,
-    uniform_loc: bool,
+    uniform_loc: Option<usize>,
     p_i64: i64,
     start_i64: i64,
     end_i64: i64,
@@ -1266,8 +1267,8 @@ fn emit_single_layer_seq_fast(
     let mut spilled_len = 0usize;
     let mut all_packed = true;
     let mut uniform_spill = SPILL_PACKED;
-    let uniform_packed = if uniform_loc {
-        let dressed = grid.locations_dressed(0, loc_dress);
+    let uniform_packed = if let Some(located) = uniform_loc {
+        let dressed = grid.locations_dressed(located, loc_dress);
         if let Some(p) = dressed.as_packed_copy() {
             Some(p)
         } else {
@@ -1348,7 +1349,7 @@ fn emit_single_layer_seq_fast(
                 let (en, ed) = reduce(s.part_end);
                 let (loc, spill) = if let Some(p) = uniform_packed {
                     (p, SPILL_PACKED)
-                } else if uniform_loc {
+                } else if uniform_loc.is_some() {
                     (zero_loc, uniform_spill)
                 } else if s.loc == last_loc_key {
                     (entries[last_loc_idx].loc, entries[last_loc_idx].spill)
@@ -1539,7 +1540,7 @@ fn emit_single_layer_general(
     steps: &[SmallGridStep],
     maker: Maker<'_>,
     contiguous: bool,
-    uniform_loc: bool,
+    uniform_loc: Option<usize>,
     empty_keys: bool,
     bounds_ok_by_ticks: bool,
     p_i64: i64,
@@ -1581,12 +1582,18 @@ fn emit_single_layer_general(
     let mut base_b = [Fraction::ZERO; MAX_STEPS];
     let mut base_e = [Fraction::ZERO; MAX_STEPS];
     if contiguous {
-        base_b[0] = at0(steps[0].part_begin);
-        if !bounds_ok_by_ticks
-            && (base_b[0].checked_add_i64(first_shift).is_none()
-                || base_b[0].checked_add_i64(last_shift).is_none())
-        {
-            return false;
+        // A turn starts at its first step, or at `first_start`: a rest can
+        // stand between that step and the one before it.
+        for i in [0, first_start] {
+            let Some(step) = steps.get(i) else { continue };
+            let b = at0(step.part_begin);
+            if !bounds_ok_by_ticks
+                && (b.checked_add_i64(first_shift).is_none()
+                    || b.checked_add_i64(last_shift).is_none())
+            {
+                return false;
+            }
+            base_b[i] = b;
         }
         for i in 0..len {
             let e = at0(steps[i].part_end);
@@ -1617,7 +1624,7 @@ fn emit_single_layer_general(
 
     if !partial
         && empty_keys
-        && uniform_loc
+        && let Some(located) = uniform_loc
         && maker.contexts.is_none()
         && let Values::SingleBuiltin(_, _, named_id, values) = maker.values
     {
@@ -1635,7 +1642,7 @@ fn emit_single_layer_general(
             }
         }
         if all_ints {
-            let step_loc = grid.locations(0);
+            let step_loc = grid.locations(located);
             let dressed = match maker.loc_dress {
                 Some(dress) => dress.around_owned(step_loc),
                 None => step_loc,
@@ -1745,13 +1752,15 @@ fn emit_single_layer_general(
             .get(usize::from(s.value))
             .expect("a step holds a value of its layer");
     }
-    let single_loc = (uniform_loc && maker.contexts.is_none()).then(|| {
-        let step_loc = grid.locations(0);
-        match maker.loc_dress {
-            Some(dress) => dress.around_owned(step_loc),
-            None => step_loc,
-        }
-    });
+    let single_loc = uniform_loc
+        .filter(|_| maker.contexts.is_none())
+        .map(|located| {
+            let step_loc = grid.locations(located);
+            match maker.loc_dress {
+                Some(dress) => dress.around_owned(step_loc),
+                None => step_loc,
+            }
+        });
     let mut base_locs: [Locations; MAX_STEPS] = [const { Locations::new() }; MAX_STEPS];
     let mut packed_locs = [Locations::new().as_packed_copy().expect("empty packed"); MAX_STEPS];
     let mut all_packed = false;
@@ -1801,8 +1810,7 @@ fn emit_single_layer_general(
         let shift = turn_idx * p_i64;
         if let Some(packed_loc) = single_packed {
             if contiguous {
-                let first_b = if lo == 0 { base_b[0] } else { base_e[lo - 1] };
-                let mut cur_b = first_b.add_i64_in_bounds(shift);
+                let mut cur_b = base_b[lo].add_i64_in_bounds(shift);
                 out.extend(
                     base_e[lo..hi]
                         .iter()
@@ -1847,8 +1855,7 @@ fn emit_single_layer_general(
                 }));
             }
         } else if all_packed && contiguous {
-            let first_b = if lo == 0 { base_b[0] } else { base_e[lo - 1] };
-            let mut cur_b = first_b.add_i64_in_bounds(shift);
+            let mut cur_b = base_b[lo].add_i64_in_bounds(shift);
             out.extend((lo..hi).map(|i| {
                 let b = cur_b;
                 let e = base_e[i].add_i64_in_bounds(shift);
@@ -1868,8 +1875,7 @@ fn emit_single_layer_general(
                 )
             }));
         } else if contiguous {
-            let first_b = if lo == 0 { base_b[0] } else { base_e[lo - 1] };
-            let mut cur_b = first_b.add_i64_in_bounds(shift);
+            let mut cur_b = base_b[lo].add_i64_in_bounds(shift);
             out.extend((lo..hi).map(|i| {
                 let b = cur_b;
                 let e = base_e[i].add_i64_in_bounds(shift);

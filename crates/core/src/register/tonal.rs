@@ -32,7 +32,7 @@ const SCALE_TRANSPOSE: crate::reference::ReferenceEntry = crate::reference::Refe
     name: "scaleTranspose",
     synonyms: &["scaleTrans", "strans"],
     summary: "Transposes notes inside the scale by the number of steps.",
-    description: "Transposes notes inside the scale by the number of steps.\nExpected to be called on a Pattern which already has a {@link Pattern#scale}",
+    description: "Transposes notes inside the scale by the number of steps.\nExpected to be called on a Pattern which already has a `scale`.",
     params: &[crate::reference::ReferenceParam {
         name: "offset",
         r#type: "offset",
@@ -102,7 +102,7 @@ const SCALE: crate::reference::ReferenceEntry = crate::reference::ReferenceEntry
     name: "scale",
     synonyms: &[],
     summary: "Turns numbers into notes in the scale (zero indexed) or quantizes notes to a scale.",
-    description: "Turns numbers into notes in the scale (zero indexed) or quantizes notes to a scale.\n\nWhen describing notes via numbers, note that negative numbers can be used to wrap backwards\nin the scale as well as sharps or flats to produce notes outside of the scale.\n\nAlso sets scale for other scale operations, like {@link Pattern#scaleTranspose}.\n\nA scale consists of a root note (e.g. `c4`, `c`, `f#`, `bb4`) followed by semicolon (':') and then a [scale type](https://github.com/tonaljs/tonal/blob/main/packages/scale-type/data.ts).\n\nThe scale name must be written without spaces (because it would be interpreted as a multi-step pattern otherwise).\nIf your scale name includes spaces, replace them with colons.\n\nThe root note defaults to octave 3, if no octave number is given.",
+    description: "Turns numbers into notes in the scale (zero indexed) or quantizes notes to a scale.\n\nWhen describing notes via numbers, note that negative numbers can be used to wrap backwards\nin the scale as well as sharps or flats to produce notes outside of the scale.\n\nAlso sets scale for other scale operations, like `scaleTranspose`.\n\nA scale consists of a root note (e.g. `c4`, `c`, `f#`, `bb4`) followed by a colon (`:`) and then a [scale type](https://github.com/tonaljs/tonal/blob/main/packages/scale-type/data.ts).\n\nThe scale name must be written without spaces (because it would be interpreted as a multi-step pattern otherwise).\nIf your scale name includes spaces, replace them with colons, as in `C:augmented:heptatonic`.\n\nThe root note defaults to octave 3, if no octave number is given.",
     params: &[crate::reference::ReferenceParam {
         name: "scale",
         r#type: "scale",

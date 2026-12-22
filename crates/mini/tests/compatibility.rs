@@ -1,3 +1,5 @@
+use rustel_core::Hap;
+use rustel_core::controls::ControlSpec;
 use rustel_fraction::Fraction;
 use rustel_mini::mini;
 
@@ -49,6 +51,47 @@ fn feet_step_metadata_counts_feet_not_the_childrens_lcm() {
     for (source, expected) in cases {
         assert_eq!(mini(source).unwrap().steps(), Some(expected), "{source}");
     }
+}
+
+/// A query of one cycle gives the events that a query of all cycles gives for
+/// it, with the same times, values and source places.
+#[test]
+fn one_cycle_of_a_longer_pattern_matches_the_whole() {
+    let note = ControlSpec::new(["note"]);
+    for source in [
+        "<c4 d4 e4 f4>",
+        "<[c4 d4] [~ e4]>",
+        "<[c4 ~ d4] ~ [~ ~ e4] [~ f4 g4]>",
+        "<[c4 e4] [~ [g4 g4]]>*2",
+        "<1 [~ 2] [3 4]>",
+    ] {
+        let values = mini(source).unwrap();
+        for pattern in [values.clone(), note.pattern(&values)] {
+            let whole = pattern.query_arc(Fraction::ZERO, Fraction::int(12));
+            for cycle in 0..12 {
+                let (begin, end) = (Fraction::int(cycle), Fraction::int(cycle + 1));
+                let expected = whole
+                    .iter()
+                    .filter(|hap| (begin..end).contains(&hap.part().begin));
+                let one = pattern.query_arc(begin, end);
+                assert_eq!(
+                    one.iter().map(told).collect::<Vec<_>>(),
+                    expected.map(told).collect::<Vec<_>>(),
+                    "{source} in cycle {cycle}"
+                );
+            }
+        }
+    }
+}
+
+fn told(hap: &Hap) -> String {
+    format!(
+        "{:?} {:?} {:?} {:?}",
+        hap.whole(),
+        hap.part(),
+        hap.value.show(),
+        hap.context
+    )
 }
 
 #[test]

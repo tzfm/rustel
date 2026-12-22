@@ -352,7 +352,7 @@ pub(super) const PAN: ControlRow = ControlRow {
 };
 
 pub(super) const ROOM: ControlRow = ControlRow {
-    names: &["room", "size"],
+    names: &["room", "roomsize"],
     aliases: &[],
     reference: ReferenceEntry {
         name: "room",

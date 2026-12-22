@@ -297,7 +297,7 @@ pub fn group_mod<P: PatOps>(pat: &P, modulator: &P) -> P {
     let voices = pat.map_haps_native_static(|hap| Some(hap.clone().without_outputs()));
     let groups = voices.fmap(|note| {
         let mut marks = vec![("dough".into(), Value::Str("update_group".into()))];
-        if let Value::Object(note) = note
+        if let Value::Object(note) = crate::materialize_js_value(note)
             && let Some(group) = note.get("group")
         {
             marks.push(("group".into(), group.clone()));
@@ -2309,6 +2309,14 @@ pub fn superdirt<P: PatOps>(pat: &P, port: f64, bus_port: Option<f64>) -> P {
     compose(&routed, &P::pat_pure(marker), ComposeOp::Set, Alignment::In)
 }
 
+/// The controls of one event: its object, or `{ value }` for any other value.
+fn controls_of(value: &Value) -> crate::OrderedMap {
+    match crate::materialize_js_value(value) {
+        Value::Object(controls) => controls,
+        value => crate::OrderedMap::from_entries([("value".to_string(), value)]),
+    }
+}
+
 /// `.sdbus(busid, control_name, busval)` - bind a SuperDirt control to a
 /// SuperCollider control bus so it can change while a note is sounding.
 ///
@@ -2352,10 +2360,7 @@ pub fn sdbus<P: PatOps>(pat: &P, bus_id: &Value, control_name: &Value, bus_val: 
     let bus_key = format!("^{canonical}");
     let bus_pair = Value::list(vec![bus_id.clone(), bus_val.clone()]);
     pat.fmap(move |value| {
-        let mut controls = match value {
-            Value::Object(controls) => controls.clone(),
-            other => crate::OrderedMap::from_entries([("value".to_string(), other.clone())]),
-        };
+        let mut controls = controls_of(value);
         controls.insert(control_key.clone(), bus_ref.clone());
         controls.insert(bus_key.clone(), bus_pair.clone());
         Value::Object(controls)
@@ -2370,10 +2375,7 @@ pub fn csound<P: PatOps>(pat: &P, instrument: &Value, midi: bool) -> P {
         instrument.clone()
     };
     pat.fmap(move |value| {
-        let mut controls = match value {
-            Value::Object(controls) => controls.clone(),
-            value => crate::OrderedMap::from_entries([("value".to_string(), value.clone())]),
-        };
+        let mut controls = controls_of(value);
         let (route, previous) = if midi {
             ("csoundm", "csound")
         } else {
@@ -2393,10 +2395,7 @@ pub fn scsynth<P: PatOps>(pat: &P, instrument: &Value) -> P {
         instrument.clone()
     };
     pat.fmap(move |value| {
-        let mut controls = match value {
-            Value::Object(controls) => controls.clone(),
-            value => crate::OrderedMap::from_entries([("value".to_string(), value.clone())]),
-        };
+        let mut controls = controls_of(value);
         controls.insert("scsynth".to_string(), instrument.clone());
         Value::Object(controls)
     })

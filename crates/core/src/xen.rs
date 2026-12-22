@@ -28,6 +28,8 @@ fn js_mod(n: f64, m: f64) -> f64 {
     ((n % m) + m) % m
 }
 
+const NO_WHOLE_DEGREE: &str = "a scale degree must be a whole number";
+
 /// Trims a frequency to 10 significant digits.
 fn trim_freq(freq: f64) -> f64 {
     if freq == 0.0 || !freq.is_finite() {
@@ -375,7 +377,7 @@ pub(crate) fn query_xen_patterns(
             return Vec::new();
         }
         if !index.is_finite() || index.fract() != 0.0 {
-            signal_query_error(|| "xen scale degree must be an integer".into());
+            signal_query_error(|| NO_WHOLE_DEGREE.into());
             return Vec::new();
         }
         for (voice_index, ratio) in voices.into_iter().enumerate() {
@@ -383,8 +385,9 @@ pub(crate) fn query_xen_patterns(
                 signal_query_error(|| "xen scale has no value for a selected ratio event".into());
                 return Vec::new();
             };
-            let scale = match get_xen_scale(&scale.value) {
-                Ok(scale) => scale,
+            let tuned = get_xen_scale(&scale.value).and_then(|scale| xen_offset(&scale, offset));
+            let frequency = match tuned {
+                Ok(frequency) => frequency,
                 Err(message) => {
                     signal_query_error(move || message);
                     return Vec::new();
@@ -393,10 +396,7 @@ pub(crate) fn query_xen_patterns(
             if crate::query_error_pending() || crate::budget_exhausted() {
                 return Vec::new();
             }
-            controls.insert(
-                "freq".into(),
-                Value::F64(trim_freq(xen_offset(&scale, offset))),
-            );
+            controls.insert("freq".into(), Value::F64(trim_freq(frequency)));
             // Pair scale events by position and keep the source spans.
             let voice = outer
                 .combine_context(&ratio)
@@ -422,20 +422,18 @@ fn xen_note(value: &Value) -> Result<(f64, OrderedMap), String> {
     Ok((parse_numeral(&step)?, others))
 }
 
-/// Scale lookup with octave folding. Fractional offsets miss the table and
-/// yield NaN - kept, not "fixed": scores can observe it.
-fn xen_offset(scale: &[f64], offset: f64) -> f64 {
+/// Scale lookup with octave folding. A degree between two steps has no pitch
+/// in the scale, so it is refused.
+fn xen_offset(scale: &[f64], degree: f64) -> Result<f64, String> {
     if scale.is_empty() {
-        return f64::NAN;
+        return Err("a scale must have at least one step".into());
     }
-    let index = js_mod(offset, scale.len() as f64);
-    let octave = (offset / scale.len() as f64).floor();
-    let ratio = if index.fract() == 0.0 && index >= 0.0 && (index as usize) < scale.len() {
-        scale[index as usize]
-    } else {
-        f64::NAN
-    };
-    ratio * 2f64.powf(octave)
+    let steps = scale.len() as f64;
+    let index = js_mod(degree, steps);
+    if index.fract() != 0.0 {
+        return Err(NO_WHOLE_DEGREE.into());
+    }
+    Ok(scale[index as usize] * 2f64.powf((degree / steps).floor()))
 }
 
 /// Aborts the query the way a thrown score error would.
@@ -463,7 +461,10 @@ pub fn xen<P: PatOps>(pat: &P, arg: Value) -> P {
             Ok(note) => note,
             Err(message) => return query_error(move || message),
         };
-        let freq = trim_freq(xen_offset(&scale, offset));
+        let freq = match xen_offset(&scale, offset) {
+            Ok(freq) => trim_freq(freq),
+            Err(message) => return query_error(move || message),
+        };
         let mut rest = others;
         rest.insert("freq".into(), Value::F64(freq));
         let value = Value::Object(rest);
@@ -600,7 +601,7 @@ pub fn ftrans<P: PatOps>(pat: &P, arg: Value) -> P {
 pub fn tuning<P: PatOps>(pat: &P, arg: Value) -> P {
     let arg = materialized_arg(arg);
     // Indexed directly, no base scaling; a non-list argument is an empty
-    // table, which makes every lookup NaN.
+    // table, which refuses every lookup.
     let ratios: Vec<f64> = match &arg {
         Value::List(items) => items.iter().map(js_number).collect(),
         _ => Vec::new(),
@@ -611,8 +612,10 @@ pub fn tuning<P: PatOps>(pat: &P, arg: Value) -> P {
             Ok(step) => step,
             Err(message) => return query_error(move || message),
         };
-        let frequency = xen_offset(&ratios, step);
-        Some(hap.with_value(move |_| Value::F64(frequency)))
+        match xen_offset(&ratios, step) {
+            Ok(frequency) => Some(hap.with_value(move |_| Value::F64(frequency))),
+            Err(message) => query_error(move || message),
+        }
     })
 }
 
@@ -1310,16 +1313,12 @@ mod tests {
         assert!(js_number(&Value::list(vec![Value::F64(1.0), Value::F64(2.0)])).is_nan());
     }
 
-    /// Fractional offsets miss the table and stay NaN through the octave
-    /// scaling.
     #[test]
-    fn fractional_offsets_yield_nan_like_javascript() {
-        let five_edo = edo("5edo").unwrap();
-        let base = get_xen_scale(&Value::Str("5edo".into())).unwrap();
-        assert!((xen_offset(&base, 0.0) - 220.0).abs() < 1e-9);
-        assert_eq!(xen_offset(&base, 5.0), 440.0);
-        assert!(xen_offset(&base, 0.5).freq_is_nan());
-        let _ = five_edo;
+    fn a_degree_between_two_steps_is_refused() {
+        let scale = get_xen_scale(&Value::Str("5edo".into())).unwrap();
+        assert!((xen_offset(&scale, 0.0).unwrap() - 220.0).abs() < 1e-9);
+        assert_eq!(xen_offset(&scale, 5.0), Ok(440.0));
+        assert!(xen_offset(&scale, 0.5).is_err());
     }
 
     #[cfg(feature = "tuning-list")]
@@ -1348,15 +1347,6 @@ mod tests {
                 matches!(&haps[0].value, Value::F64(freq) if freq.is_nan()),
                 "tiny negative step should yield NaN for {scale:?}: {haps:?}"
             );
-        }
-    }
-
-    trait FreqIsNan {
-        fn freq_is_nan(self) -> bool;
-    }
-    impl FreqIsNan for f64 {
-        fn freq_is_nan(self) -> bool {
-            self.is_nan()
         }
     }
 

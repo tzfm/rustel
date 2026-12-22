@@ -260,6 +260,51 @@ fn arp_with_a_tiny_negative_index_selects_the_first_voice() {
     assert_eq!(values, vec![Value::Str("c".into())]);
 }
 
+/// A mode plays the voices in its order and shares the chord between them.
+#[test]
+fn an_arp_mode_shares_the_chord_between_its_voices() {
+    let play = |mode: &str| {
+        let chord = stack(
+            ["c", "e", "g"]
+                .map(|note| pure(Value::Str(note.into())))
+                .to_vec(),
+        );
+        rustel_core::arp(chord, pure(Value::Str(mode.into())))
+            .try_query_arc_sorted_outcome_with_budget(
+                Fraction::ZERO,
+                Fraction::ONE,
+                rustel_core::DEFAULT_HAP_BUDGET,
+            )
+            .expect("arp queries")
+    };
+    for (mode, voices) in [
+        ("up", "ceg"),
+        ("down", "gec"),
+        ("updown", "cege"),
+        ("downup", "gece"),
+        ("up&down", "ceggec"),
+        ("down&up", "gecceg"),
+        ("converge", "cge"),
+        ("diverge", "egc"),
+        ("disconverge", "cgegc"),
+        ("pinkyup", "cgeg"),
+        ("pinkyupdown", "cgegeg"),
+        ("thumbup", "cecg"),
+        ("thumbupdown", "cecgce"),
+    ] {
+        let QueryArcOutcome::Haps(haps) = play(mode) else {
+            panic!("{mode} is a mode");
+        };
+        let played: String = haps.iter().map(|hap| hap.value.show()).collect();
+        assert_eq!(played, voices, "{mode}");
+        let share = Fraction::new(1, voices.len() as i128);
+        assert!(haps.iter().all(|hap| hap.duration() == share), "{mode}");
+    }
+    assert!(
+        matches!(play("sideways"), QueryArcOutcome::Thrown(error) if error.contains("sideways"))
+    );
+}
+
 /// A tiny negative anchored scale step wraps to degree 0 one octave down, as
 /// JavaScript's `_mod` does, and never indexes past the scale.
 #[test]

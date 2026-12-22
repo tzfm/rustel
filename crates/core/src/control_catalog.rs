@@ -55,7 +55,7 @@ pub const LIMIT_REFERENCE: ReferenceEntry = ReferenceEntry {
     name: "limit",
     synonyms: &[],
     summary: "Brickwall limiter on one voice: a ceiling in dBFS, and a character.",
-    description: "A brickwall limiter on one voice. Called as `limit(-6, \"hard\")` or as `limit(\"-6:hard\")`: the ceiling in dBFS first, then the character - `transparent`, `punchy`, `warm` or `hard` - which may be left off. The ceiling is an ordinary argument, so `limit(slider(-6, -24, 0), \"hard\")` puts a fader on it.\n\nIt holds one voice at a time, so several voices each under the ceiling can still add up over it. Use `all(x => x.limit(\"-3\"))` to put it across the whole stack.\n\nOne sample of lookahead, the same for every character, so a limited voice stays in time with an unlimited one.\n\nIt runs after the voice\'s gain and `stretch`, and before its delay and reverb sends.",
+    description: "A brickwall limiter on one voice. Called as `limit(-6, \"hard\")` or as `limit(\"-6:hard\")`: the ceiling in dBFS first, then the character - `transparent`, `punchy`, `warm` or `hard` - which may be left off. The ceiling is an ordinary argument, so `limit(slider(-6, -24, 0), \"hard\")` puts a fader on it.\n\nIt holds one voice at a time, so several voices each under the ceiling can still add up over it. `all(x => x.limit(\"-3\"))` puts one on each voice of the score. The limiter of the mixer holds the whole mix.\n\nOne sample of lookahead, the same for every character, so a limited voice stays in time with an unlimited one.\n\nIt runs after the voice\'s gain and `stretch`, and before its delay and reverb sends.",
     params: &[
         ReferenceParam {
             name: "ceiling",

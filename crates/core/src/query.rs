@@ -1,6 +1,7 @@
 //! Pattern query execution, wave chains, and value-side reading.
 
 use super::*;
+use crate::arp::Arp;
 
 /// How the value side of an `appLeft` is read with no query of its graph for
 /// each function hap, found once by the first query that meets the side.
@@ -8887,31 +8888,55 @@ impl Pattern {
                     // `innerJoin` contributes only the index hap's context.
                     let carrier = &group[0];
                     for index_hap in indices.query(&state.set_span(carrier.part())) {
-                        // Negative integers wrap; a fractional index misses
-                        // and the following dereference throws.
-                        let Some(picked) = js_index(&index_hap.value, group.len()) else {
-                            signal_query_error(|| {
-                                "Cannot read properties of undefined (reading 'value')".into()
-                            });
-                            return Vec::new();
+                        let arp = match Arp::of(&index_hap.value, group.len()) {
+                            Ok(arp) => arp,
+                            Err(message) => {
+                                signal_query_error(move || message);
+                                return Vec::new();
+                            }
                         };
-                        let picked = &group[picked];
-                        // `withHap`: the joined hap's context first, then the
-                        // selected hap's - `h.combineContext(h.value)`.
-                        let mut context = index_hap.context.clone();
-                        context.append(&picked.context);
-                        if !push_budgeted(
-                            &mut out,
-                            Hap::from_parts(
-                                // `innerJoin`: the INNER (index) hap's whole.
-                                index_hap.whole(),
-                                index_hap.part(),
-                                picked.value.clone(),
-                                context,
-                                ContextKeys::merge(&picked.keys, &index_hap.keys),
-                            ),
-                        ) {
-                            return Vec::new();
+                        let mut play = |whole, part, voice: usize| {
+                            let picked = &group[voice];
+                            // `withHap`: the joined hap's context first, then the
+                            // selected hap's - `h.combineContext(h.value)`.
+                            let mut context = index_hap.context.clone();
+                            context.append(&picked.context);
+                            push_budgeted(
+                                &mut out,
+                                Hap::from_parts(
+                                    whole,
+                                    part,
+                                    picked.value.clone(),
+                                    context,
+                                    ContextKeys::merge(&picked.keys, &index_hap.keys),
+                                ),
+                            )
+                        };
+                        match arp {
+                            // `innerJoin`: the INNER (index) hap's whole.
+                            Arp::Voice(voice) => {
+                                if !play(index_hap.whole(), index_hap.part(), voice) {
+                                    return Vec::new();
+                                }
+                            }
+                            Arp::Run(voices) => {
+                                // A chord without a whole has no length to share out.
+                                let Some(chord) = carrier.whole() else {
+                                    continue;
+                                };
+                                let step =
+                                    chord.duration().div(Fraction::int(voices.len() as i128));
+                                for (place, voice) in voices.into_iter().enumerate() {
+                                    let begin =
+                                        chord.begin.add(step.mul(Fraction::int(place as i128)));
+                                    let whole = TimeSpan::new(begin, begin.add(step));
+                                    if let Some(part) = whole.intersection(&index_hap.part())
+                                        && !play(Some(whole), part, voice)
+                                    {
+                                        return Vec::new();
+                                    }
+                                }
+                            }
                         }
                     }
                 }

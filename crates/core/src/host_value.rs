@@ -189,6 +189,12 @@ pub fn parse_key_chord(value: &Value) -> Vec<String> {
                 }
             }
             Value::Null | Value::Undefined | Value::Bool(_) => {}
+            // Double quotes make a pattern of the name.
+            Value::Pattern(pattern) => {
+                if let Some(name) = pattern.pattern().as_pure() {
+                    collect(&name, out, depth + 1);
+                }
+            }
             other => push_str(&other.show(), out),
         }
     }
