@@ -101,6 +101,46 @@ fn arming_scrolls_to_a_slider_off_screen() {
     );
 }
 
+/// Arming a slider past the right edge, or walking to it, scrolls the whole
+/// call into view: the track and its numbers, not only its first letter.
+#[test]
+fn arming_scrolls_sideways_to_the_whole_slider() {
+    let score = format!(
+        "$: s(\"bd\"){}.gain(slider(0.25,0,1,0.05))\n  .lpf(slider(800,100,9000,50))",
+        ".pan(0.5)".repeat(30)
+    );
+    let mut studio = with_score(&score);
+    studio.set_caret(0);
+    studio.chord("ctrl+u");
+    studio.settle();
+    assert!(
+        !studio.screen().contains("(0.25,0,1,0.05)"),
+        "the slider starts off screen"
+    );
+    for (code, modifiers) in [
+        (KeyCode::Enter, KeyModifiers::ALT),
+        (KeyCode::Down, KeyModifiers::NONE),
+        (KeyCode::Up, KeyModifiers::NONE),
+    ] {
+        studio.press(code, modifiers);
+        studio.settle();
+        let numbers = if code == KeyCode::Down {
+            "(800,100,9000,50)"
+        } else {
+            "(0.25,0,1,0.05)"
+        };
+        let screen = studio.screen();
+        let (before, _) = screen
+            .split_once(numbers)
+            .unwrap_or_else(|| panic!("{code:?} left {numbers} off screen:\n{screen}"));
+        let track: String = before.chars().rev().take(20).collect();
+        assert!(
+            track.chars().all(|cell| "─█".contains(cell)) && track.contains('█'),
+            "{code:?} cut the track of {numbers}: {track}"
+        );
+    }
+}
+
 /// Commenting out an armed slider disarms it so Enter inserts a newline.
 #[test]
 fn commenting_while_armed_disarms_the_slider() {
