@@ -42,11 +42,24 @@ fn number(map: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option
     map.get(key)?.as_f64()
 }
 
-/// `nrpnn` as `[msb, lsb]` and `nrpv` as a data byte or `[data, fine]`, each
-/// from 0 to 127. A data byte drops its fraction. Anything else sends no NRPN.
-fn nrpn(map: &serde_json::Map<String, serde_json::Value>) -> Option<Nrpn> {
-    let [msb, lsb] = map.get("nrpnn")?.as_array()?.as_slice() else {
-        return None;
+/// The controller number of an event: `ccn`, or SuperDirt's `ctlNum`.
+fn controller(map: &serde_json::Map<String, serde_json::Value>) -> Option<f64> {
+    number(map, "ccn").or_else(|| number(map, "ctlNum"))
+}
+
+/// The MIDI program of `progNum`: 0 to 127, rounded.
+pub(crate) fn program_number(program: f64) -> Option<u8> {
+    (0.0..=127.0)
+        .contains(&program)
+        .then(|| program.round() as u8)
+}
+
+/// The NRPN of an event with both `nrpnn` and `nrpv`, or the one of the two
+/// that holds no bytes. `nrpnn` is `[msb, lsb]`, and `nrpv` is a data byte or
+/// `[data, fine]`, each from 0 to 127. A data byte drops its fraction.
+fn nrpn(map: &serde_json::Map<String, serde_json::Value>) -> Result<Option<Nrpn>, &'static str> {
+    let (Some(number), Some(value)) = (map.get("nrpnn"), map.get("nrpv")) else {
+        return Ok(None);
     };
     let in_range =
         |value: &serde_json::Value| value.as_f64().filter(|value| (0.0..=127.0).contains(value));
@@ -56,19 +69,81 @@ fn nrpn(map: &serde_json::Map<String, serde_json::Value>) -> Option<Nrpn> {
             .map(|value| value as u8)
     };
     let data_byte = |value| in_range(value).map(|value| value as u8);
-    let (data, fine) = match map.get("nrpv")? {
-        serde_json::Value::Array(values) => match values.as_slice() {
-            [data] => (data_byte(data)?, None),
-            [data, fine] => (data_byte(data)?, Some(data_byte(fine)?)),
-            _ => return None,
-        },
-        value => (data_byte(value)?, None),
+    let number = match number.as_array().map(Vec::as_slice) {
+        Some([msb, lsb]) => number_byte(msb).zip(number_byte(lsb)),
+        _ => None,
     };
-    Some(Nrpn {
-        number: [number_byte(msb)?, number_byte(lsb)?],
+    let data = match value.as_array().map(Vec::as_slice) {
+        None => data_byte(value).map(|data| (data, None)),
+        Some([data]) => data_byte(data).map(|data| (data, None)),
+        Some([data, fine]) => data_byte(data)
+            .zip(data_byte(fine))
+            .map(|(data, fine)| (data, Some(fine))),
+        Some(_) => None,
+    };
+    let (msb, lsb) = number.ok_or("nrpnn")?;
+    let (data, fine) = data.ok_or("nrpv")?;
+    Ok(Some(Nrpn {
+        number: [msb, lsb],
         data,
         fine,
+    }))
+}
+
+/// What a score is told about one MIDI control of an event when its value
+/// sends no message.
+type Refusal = fn(&serde_json::Map<String, serde_json::Value>) -> Option<String>;
+
+/// The controls whose value can send no message. `check` and the file export
+/// say so. The note of the event plays.
+pub(crate) const REFUSALS: [Refusal; 3] = [refused_controller, refused_program, refused_nrpn];
+
+fn refused_controller(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let ccn = controller(map)?;
+    number(map, "ccv")?;
+    rustel_midi::cc_number(ccn)
+        .is_none()
+        .then(|| rustel_midi::cc_number_refused(ccn))
+}
+
+fn refused_program(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let program = number(map, "progNum")?;
+    program_number(program).is_none().then(|| {
+        format!("progNum {program} is not a program number from 0 to 127, so it selects no program")
     })
+}
+
+fn refused_nrpn(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let control = nrpn(map).err()?;
+    let needs = match control {
+        "nrpnn" => "two whole numbers",
+        _ => "one or two numbers",
+    };
+    let value = shown(map.get(control)?);
+    Some(format!(
+        "{control} {value} is not {needs} from 0 to 127, so no NRPN is sent"
+    ))
+}
+
+/// A control value as a score writes it, with a list as `1:8`. The score
+/// decides how long it is, so the text stops after a few items.
+fn shown(value: &serde_json::Value) -> String {
+    let item = |value: &serde_json::Value| match value {
+        serde_json::Value::String(text) => text.clone(),
+        value => value
+            .as_f64()
+            .map_or_else(|| value.to_string(), |number| number.to_string()),
+    };
+    let text = match value.as_array() {
+        Some(values) => values
+            .iter()
+            .take(4)
+            .map(item)
+            .collect::<Vec<_>>()
+            .join(":"),
+        None => item(value),
+    };
+    crate::midi_export::truncate(&text, 48)
 }
 
 /// A pitch control. The score can write it as a number or as a note name.
@@ -157,12 +232,12 @@ pub fn midi_onset_with_port(onset: &OnsetEventJson, port: String) -> Option<Midi
             gain: number(map, "gain").or_else(|| option_number("gain")),
             velocity: number(map, "velocity").or_else(|| option_number("velocity")),
             midichan: number(map, "midichan").or_else(|| option_number("midichannel")),
-            ccn: number(map, "ccn").or_else(|| number(map, "ctlNum")),
+            ccn: controller(map),
             ccv: number(map, "ccv"),
             prog_num: number(map, "progNum"),
             midibend: number(map, "midibend"),
             miditouch: number(map, "miditouch"),
-            nrpn: nrpn(map),
+            nrpn: nrpn(map).ok().flatten(),
             midicmd: midi_command(map),
             is_controller: options
                 .and_then(|options| options.get("isController"))

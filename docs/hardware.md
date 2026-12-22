@@ -61,6 +61,9 @@ byte. Each byte is from 0 to 127. The NRPN goes out as CC 99 and 98 with the
 parameter, CC 6 with the value, CC 38 with the fine byte when there is one,
 then CC 101 and 100 at 127, which deselect the parameter.
 
+A `ccn`, `progNum`, `nrpnn` or `nrpv` value that fits no MIDI message is not
+sent. The note still plays. `rustel check` and a MIDI export name the value.
+
 ### Publishing a virtual output
 
 On macOS and Linux:
