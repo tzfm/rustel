@@ -4320,7 +4320,7 @@ dependencies = [
 [[package]]
 name = "rquickjs"
 version = "0.14.0"
-source = "git+https://github.com/tzfm/rquickjs?rev=ed2337c6f187996ef97f7e4e44458cfbc33266f4#ed2337c6f187996ef97f7e4e44458cfbc33266f4"
+source = "git+https://github.com/tzfm/rquickjs?rev=3d009e0fe45e99ac7d2137b42292561e0c750ef6#3d009e0fe45e99ac7d2137b42292561e0c750ef6"
 dependencies = [
  "rquickjs-core",
  "rquickjs-macro",
@@ -4329,7 +4329,7 @@ dependencies = [
 [[package]]
 name = "rquickjs-core"
 version = "0.14.0"
-source = "git+https://github.com/tzfm/rquickjs?rev=ed2337c6f187996ef97f7e4e44458cfbc33266f4#ed2337c6f187996ef97f7e4e44458cfbc33266f4"
+source = "git+https://github.com/tzfm/rquickjs?rev=3d009e0fe45e99ac7d2137b42292561e0c750ef6#3d009e0fe45e99ac7d2137b42292561e0c750ef6"
 dependencies = [
  "hashbrown 0.17.1",
  "relative-path",
@@ -4339,7 +4339,7 @@ dependencies = [
 [[package]]
 name = "rquickjs-macro"
 version = "0.14.0"
-source = "git+https://github.com/tzfm/rquickjs?rev=ed2337c6f187996ef97f7e4e44458cfbc33266f4#ed2337c6f187996ef97f7e4e44458cfbc33266f4"
+source = "git+https://github.com/tzfm/rquickjs?rev=3d009e0fe45e99ac7d2137b42292561e0c750ef6#3d009e0fe45e99ac7d2137b42292561e0c750ef6"
 dependencies = [
  "convert_case",
  "indexmap",
@@ -4353,7 +4353,7 @@ dependencies = [
 [[package]]
 name = "rquickjs-sys"
 version = "0.14.0"
-source = "git+https://github.com/tzfm/rquickjs?rev=ed2337c6f187996ef97f7e4e44458cfbc33266f4#ed2337c6f187996ef97f7e4e44458cfbc33266f4"
+source = "git+https://github.com/tzfm/rquickjs?rev=3d009e0fe45e99ac7d2137b42292561e0c750ef6#3d009e0fe45e99ac7d2137b42292561e0c750ef6"
 dependencies = [
  "cc",
 ]
