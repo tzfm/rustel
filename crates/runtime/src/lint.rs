@@ -665,7 +665,7 @@ fn lint_with_scan(
             continue;
         }
         let content = &source[literal.content.clone()];
-        if let Err(error) = rustel_mini::mini(content) {
+        if is_pattern && let Err(error) = rustel_mini::mini(content) {
             // Underline from the point the parser gave up to the end of the
             // string. An unclosed bracket fails at the very end, where a
             // one-character mark would sit on the closing quote.
@@ -699,9 +699,10 @@ fn lint_with_scan(
         // The words as the engine builds them from the mini-notation: an
         // atom with every `:tail` hung on it, whether written on the atom
         // (`D:major`) or on a group it sits in (`<A1 D2>/4:minor`).
-        let Some(words) = mini_words_of(content) else {
-            continue;
-        };
+        // The text of `chord('C+')` is one name, so it need not parse.
+        let words = mini_words_of(content);
+        let one_name = words.is_none();
+        let words = words.unwrap_or_else(|| vec![MiniWord::whole(content)]);
         if matches!(callee, "s" | "sound") {
             input_channels::check_literal(
                 source,
@@ -953,7 +954,7 @@ fn lint_with_scan(
         let verdicts = words
             .iter()
             .map(|word| {
-                is_plain_atom(&word.text)
+                (one_name || is_plain_atom(&word.text))
                     .then(|| judge(&word.text))
                     .flatten()
             })

@@ -392,6 +392,20 @@ pub struct MiniWord {
     pub ranged: bool,
 }
 
+impl MiniWord {
+    /// A text that is one word from its start to its end.
+    pub(super) fn whole(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            from: 0,
+            to: text.len(),
+            tail: None,
+            written_index: false,
+            ranged: false,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Tail {
     text: String,

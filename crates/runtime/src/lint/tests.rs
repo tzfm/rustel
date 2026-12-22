@@ -147,6 +147,23 @@ fn single_quoted_pattern_constructor_names_are_checked() {
     );
 }
 
+/// A text in single quotes is one name, so it need not be mini-notation.
+#[test]
+fn a_single_quoted_name_that_does_not_parse_is_judged_whole() {
+    let messages = |source: &str| {
+        lint(source, Language::Strudel, None)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect::<Vec<_>>()
+    };
+    assert!(messages("chord('C+').voicing()").is_empty());
+    let refused = messages("chord('C+ F7').voicing()");
+    assert!(
+        refused[0].contains("unknown chord \"C+ F7\""),
+        "{refused:?}"
+    );
+}
+
 /// A score may call what the setup that ran before it defined.
 #[test]
 fn a_score_may_call_what_the_setup_defined() {
