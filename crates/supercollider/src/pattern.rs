@@ -1606,34 +1606,20 @@ impl StreamCursor {
                 repeats,
                 exp_curve,
             } => {
-                if levels.is_empty() || *repeats == 0 {
-                    return None;
+                // A number as the levels, as in `Pseg(60, 4)`, is a constant without an end.
+                if let [level] = levels[..]
+                    && durs.iter().any(|d| *d > 0.0)
+                {
+                    return Some(PatVal::Num(level));
                 }
-                if levels.len() == 1 || durs.is_empty() {
-                    return Some(PatVal::Num(levels[0]));
-                }
-                let seg_count = levels.len().saturating_sub(1).max(1);
-                let total: f64 = (0..seg_count).map(|i| durs[i % durs.len()].max(0.0)).sum();
-                if total <= 0.0 {
-                    return Some(PatVal::Num(levels[0]));
-                }
-                let start = *self.start_beat.get_or_insert(beat_time);
-                let rel_beat = (beat_time - start).max(0.0);
-                let t = if *repeats == usize::MAX {
-                    rel_beat.rem_euclid(total)
-                } else {
-                    let max_t = total * (*repeats as f64);
-                    if rel_beat > max_t {
-                        return None;
-                    }
-                    rel_beat.rem_euclid(total)
-                };
+                let seg_count = levels.len().saturating_sub(1);
+                let t = beat_in_pass(&mut self.start_beat, beat_time, durs, seg_count, *repeats)?;
                 let mut acc = 0.0;
                 for i in 0..seg_count {
-                    let dur = durs[i % durs.len()].max(1e-6);
+                    let dur = durs[i % durs.len()].max(0.0);
                     let l0 = levels[i % levels.len()];
                     let l1 = levels[(i + 1) % levels.len()];
-                    if t <= acc + dur {
+                    if t < acc + dur {
                         let frac = ((t - acc) / dur).clamp(0.0, 1.0);
                         let val = if *exp_curve && l0 > 0.0 && l1 > 0.0 {
                             l0 * libm::pow(l1 / l0, frac)
@@ -1651,35 +1637,22 @@ impl StreamCursor {
                 durs,
                 repeats,
             } => {
-                if levels.is_empty() || durs.is_empty() || *repeats == 0 {
-                    return None;
-                }
-                let seg_count = levels.len();
-                let total: f64 = (0..seg_count).map(|i| durs[i % durs.len()].max(0.0)).sum();
-                if total <= 0.0 {
-                    return charge_pat_val(&levels[0], budget).then(|| levels[0].clone());
-                }
-                let start = *self.start_beat.get_or_insert(beat_time);
-                let rel_beat = (beat_time - start).max(0.0);
-                let t = if *repeats == usize::MAX {
-                    rel_beat.rem_euclid(total)
-                } else {
-                    let max_t = total * (*repeats as f64);
-                    if rel_beat >= max_t {
-                        return None;
+                let t = beat_in_pass(
+                    &mut self.start_beat,
+                    beat_time,
+                    durs,
+                    levels.len(),
+                    *repeats,
+                )?;
+                let mut end = 0.0;
+                for (i, level) in levels.iter().enumerate() {
+                    end += durs[i % durs.len()].max(0.0);
+                    // The last level also takes what rounding leaves over.
+                    if t < end || i + 1 == levels.len() {
+                        return charge_pat_val(level, budget).then(|| level.clone());
                     }
-                    rel_beat.rem_euclid(total)
-                };
-                let mut acc = 0.0;
-                for i in 0..seg_count {
-                    let dur = durs[i % durs.len()].max(1e-6);
-                    if t < acc + dur {
-                        return charge_pat_val(&levels[i], budget).then(|| levels[i].clone());
-                    }
-                    acc += dur;
                 }
-                let last = &levels[levels.len() - 1];
-                charge_pat_val(last, budget).then(|| last.clone())
+                None
             }
             ValueStream::Stutter { .. } => {
                 while self.stutter_left == 0 {
@@ -1707,7 +1680,7 @@ impl StreamCursor {
                 Some(v.clone())
             }
             ValueStream::Clump { n, .. } => {
-                let n = (*n).clamp(1, 256);
+                let n = (*n).min(256);
                 let mut group = Vec::with_capacity(n);
                 let mut weight = 1usize;
                 for _ in 0..n {
@@ -1825,7 +1798,8 @@ impl StreamCursor {
                         return Some(idx_val);
                     };
                     return match list_val {
-                        PatVal::Array(xs) if !xs.is_empty() => {
+                        PatVal::Array(xs) if xs.is_empty() => None,
+                        PatVal::Array(xs) => {
                             let i = (i_f.floor().clamp(-1e15, 1e15) as i64)
                                 .rem_euclid(xs.len() as i64)
                                 as usize;
@@ -2170,6 +2144,26 @@ pub(crate) fn event_is_rest(event: &HashMap<String, PatVal>) -> bool {
             .iter()
             .chain(&["dur"])
             .any(|k| event.get(*k) == Some(&PatVal::Nil))
+}
+
+/// The beat inside the current pass of `Pseg` or `Pstep`. `None` after the last pass,
+/// and for a pass that takes no time.
+fn beat_in_pass(
+    start: &mut Option<f64>,
+    beat_time: f64,
+    durs: &[f64],
+    segments: usize,
+    repeats: usize,
+) -> Option<f64> {
+    if durs.is_empty() {
+        return None;
+    }
+    let pass: f64 = (0..segments).map(|i| durs[i % durs.len()].max(0.0)).sum();
+    if pass <= 0.0 {
+        return None;
+    }
+    let beat = (beat_time - *start.get_or_insert(beat_time)).max(0.0);
+    (beat < pass * repeats as f64).then(|| beat.rem_euclid(pass))
 }
 
 /// Resolve the full SuperCollider `Event` pitch hierarchy into one or more frequencies (Hz)

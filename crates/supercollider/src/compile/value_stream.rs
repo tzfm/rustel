@@ -334,7 +334,7 @@ impl ProgramCompiler {
                     }
                     "clump" => {
                         let n =
-                            self.eval_arg_num(args, 0).unwrap_or(2.0).clamp(1.0, 256.0) as usize;
+                            self.eval_arg_num(args, 0).unwrap_or(2.0).clamp(0.0, 256.0) as usize;
                         Ok(ValueStream::Clump {
                             n,
                             inner: Box::new(inner),
@@ -769,7 +769,7 @@ impl ProgramCompiler {
                 })
             }
             "Pclump" => {
-                let n = self.eval_arg_num(args, 0).unwrap_or(2.0).clamp(1.0, 256.0) as usize;
+                let n = self.eval_arg_num(args, 0).unwrap_or(2.0).clamp(0.0, 256.0) as usize;
                 let inner = self.compile_arg_stream_or_num(args, 1, depth + 1, 0.0)?;
                 Ok(ValueStream::Clump {
                     n,

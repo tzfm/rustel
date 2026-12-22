@@ -299,9 +299,15 @@ fn a_pattern_without_a_length_plays_nothing() {
         r"Pfindur(-1, Pbind(\midinote, 60, \dur, 0.25)).play;",
         r"Pbind(\midinote, 60, \dur, Pconst(0, 0.25)).play;",
         r"Pbind(\midinote, Pslide([60, 62, 64], 4, 0, 1, 0), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pindex([], Pseq([0, 1], 1)), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pclump(0, Pseq([60, 64, 67], 1)), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pstep([60, 64], [0, 0], 1), \dur, 0.25).play;",
+        r"Pbind(\midinote, Pseg([60, 72], [0], \lin, 1), \dur, 0.25).play;",
     ] {
         assert!(notes(src, 2).is_empty(), "{src}");
     }
+    let no_time_between = r"Pbind(\midinote, Pseg([60, 64, 72, 76], [1, 0, 1]), \dur, 0.5).play;";
+    assert_eq!(notes(no_time_between, 2), [60.0, 62.0, 72.0, 74.0]);
 }
 
 #[test]
