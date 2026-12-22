@@ -239,3 +239,37 @@ fn each_rejects_non_function_and_undefined_results() {
         "{undef_returned}"
     );
 }
+
+/// `.p(name)` under a label names the lane of the label. It makes no second
+/// lane that plays the pattern again.
+#[test]
+fn a_pattern_named_under_a_label_is_one_lane() {
+    let runtime = runtime();
+    for (source, expected) in [
+        ("$: s('bd').p('x')", &["bd"][..]),
+        ("drums: s('bd').p('x').p('y')", &["bd"]),
+        ("$: s('hh');\n$: tidal('d1 $ s \"bd\"')", &["bd", "hh"]),
+        ("$: tidal('d1 $ s \"bd\"\\nd2 $ s \"hh\"')", &["bd", "hh"]),
+        ("$: s('bd').p('x');\n$: s('hh').p('x')", &["bd", "hh"]),
+        // The label mutes the lane, or plays it solo.
+        ("_$: s('bd').p('x');\n$: s('hh')", &["hh"]),
+        ("$: s('bd').p('x').q();\n$: s('hh')", &["hh"]),
+        ("S$: s('bd').p('x');\n$: s('hh')", &["bd"]),
+        // Two labels are two lanes, and so are two names.
+        ("const drums = s('bd');\n$: drums;\n$: drums", &["bd", "bd"]),
+        ("s('bd').p('x').p('y')", &["bd", "bd"]),
+    ] {
+        runtime
+            .evaluate_score(source, &TranspileOptions::default())
+            .expect(source);
+        let haps = runtime
+            .query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
+            .expect(source);
+        let mut sounds: Vec<&str> = haps
+            .iter()
+            .filter_map(|hap| hap.value.get("s")?.as_str())
+            .collect();
+        sounds.sort_unstable();
+        assert_eq!(sounds, expected, "{source}");
+    }
+}
