@@ -26,6 +26,9 @@ pub(super) struct Reading {
     pub(super) flag: bool,
     /// The argument is a number and never a list.
     pub(super) number: bool,
+    /// The type names a number, a text or other data, and may also name
+    /// `Pattern`. A pattern of notes is no such argument.
+    pub(super) data: bool,
 }
 
 impl Reading {
@@ -39,20 +42,25 @@ impl Reading {
         };
         let mut list = false;
         for alternative in alternatives(written.trim_start_matches("...")) {
+            let mut data = true;
             if let Some(items) = alternative.strip_suffix("[]") {
                 reading.texts |= Self::declared(items.trim_matches(['(', ')'])).text;
                 list = true;
-                continue;
-            }
-            match alternative.split([' ', ',']).next().unwrap_or_default() {
-                "Pattern" | "pattern" | "any" | "value" | "*" => reading.value = false,
-                "number" | "integer" => reading.number = true,
-                "boolean" | "bool" => reading.flag = true,
-                "array" | "Array" => list = true,
-                "function" | "Function" | "object" | "Object" | "TimeSpan" | "Fraction" | "Hap" => {
+            } else {
+                match alternative.split([' ', ',']).next().unwrap_or_default() {
+                    "Pattern" | "pattern" | "any" | "value" | "*" => {
+                        reading.value = false;
+                        data = false;
+                    }
+                    "function" | "Function" => data = false,
+                    "number" | "integer" => reading.number = true,
+                    "boolean" | "bool" => reading.flag = true,
+                    "array" | "Array" => list = true,
+                    "object" | "Object" | "TimeSpan" | "Fraction" | "Hap" => {}
+                    _ => reading.text = true,
                 }
-                _ => reading.text = true,
             }
+            reading.data |= data;
         }
         reading.text &= reading.value;
         reading.number &= !list;
@@ -293,16 +301,30 @@ mod tests {
             texts: false,
             flag: false,
             number: false,
+            data: false,
         };
         const VALUE: Reading = Reading {
             value: true,
+            data: true,
             ..PATTERN
         };
         for (written, expected) in [
             ("Pattern", PATTERN),
-            ("string | Pattern", PATTERN),
+            (
+                "string | Pattern",
+                Reading {
+                    data: true,
+                    ..PATTERN
+                },
+            ),
             ("...any", PATTERN),
-            ("function", VALUE),
+            (
+                "function",
+                Reading {
+                    data: false,
+                    ..VALUE
+                },
+            ),
             (
                 "boolean",
                 Reading {
@@ -321,6 +343,7 @@ mod tests {
                 "number | Pattern",
                 Reading {
                     number: true,
+                    data: true,
                     ..PATTERN
                 },
             ),

@@ -282,9 +282,9 @@ impl_callable_js_class!(TidalLane, "TidalLane", |this, params| {
     method.call((This(pattern), &*name))
 });
 
-/// A name that only a pattern has, as `midi` or `sc`, with the arguments it
-/// has so far. The pattern comes after them, as in `midi 0 $ s "bd"`, or on
-/// the left of `#`.
+/// A method of a pattern, as `midi` or `sc`, with the arguments it has so far.
+/// The pattern comes after them, as in `midi 0 $ s "bd"`, or on the left of
+/// `#`.
 #[derive(Trace, JsLifetime)]
 struct TidalMethod<'js> {
     #[qjs(skip_trace)]
@@ -308,8 +308,8 @@ impl_callable_js_class!(TidalMethod<'js>, "TidalMethod", |this, params| {
     for idx in 0..params.len() {
         let Some(arg) = params.arg(idx) else { break };
         let wanted = reading(ctx, &name, collected.len())?;
-        // Controls are no value and no number, so an argument was left out.
-        let left_out = (wanted.value || wanted.number) && holds_controls(&arg)?;
+        // Notes are no value, so the other arguments are left out.
+        let left_out = (wanted.value || wanted.data) && holds_controls(&arg)?;
         if collected.len() >= declared || left_out {
             return call_method(ctx, &name, arg, collected);
         }
@@ -979,23 +979,9 @@ fn eval_get<'js>(
     let library_name = rustel_transpiler::tidal_library_name(name);
     let value: rquickjs::Value = ctx.globals().get(library_name)?;
     if value.is_undefined() {
-        let pattern: rquickjs::Object = ctx.globals().get("silence")?;
-        if let Some(declared) = declared_arguments(library_name)
-            && pattern
-                .get::<_, rquickjs::Value>(library_name)?
-                .is_function()
-        {
-            let method = TidalMethod {
-                name: Arc::from(library_name),
-                declared,
-                collected: Vec::new(),
-            };
-            return Ok(rquickjs::Class::instance(ctx.clone(), method)?.into_value());
-        }
-        return Err(rquickjs::Exception::throw_reference(
-            ctx,
-            &format!("tidal: unknown identifier {name}"),
-        ));
+        return library_method(ctx, library_name)?.ok_or_else(|| {
+            rquickjs::Exception::throw_reference(ctx, &format!("tidal: unknown identifier {name}"))
+        });
     }
     if LIST_FNS.contains(&name)
         && let Some(target) = value.as_function().cloned()
@@ -1005,6 +991,28 @@ fn eval_get<'js>(
         );
     }
     Ok(value)
+}
+
+/// The method `name` of a pattern, as a function that waits for the pattern.
+fn library_method<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
+    let pattern: rquickjs::Object = ctx.globals().get("silence")?;
+    let Some(declared) = declared_arguments(name) else {
+        return Ok(None);
+    };
+    if !pattern.get::<_, rquickjs::Value>(name)?.is_function() {
+        return Ok(None);
+    }
+    let method = TidalMethod {
+        name: Arc::from(name),
+        declared,
+        collected: Vec::new(),
+    };
+    Ok(Some(
+        rquickjs::Class::instance(ctx.clone(), method)?.into_value(),
+    ))
 }
 
 fn eval_neg<'js>(
@@ -1234,8 +1242,10 @@ fn eval_expr<'js>(
     }
 }
 
-/// The right side of an operator. `# gain` names a control and no value for
-/// it, and the pattern on the left is not that value.
+/// The right side of an operator. A name alone there has none of its
+/// arguments, and the notes on the left are not one of them. A call that is a
+/// method too is the method, as `.noisehat()` for `# noisehat`. Any other one,
+/// and each control, needs its value.
 fn eval_right<'js>(
     ctx: &Ctx<'js>,
     op: &str,
@@ -1244,18 +1254,30 @@ fn eval_right<'js>(
     base_offset: Option<usize>,
     depth: usize,
 ) -> rquickjs::Result<rquickjs::Value<'js>> {
-    if let TidalExpr::Var(name) = right
-        && takes_right(split_bars(op).0)
-        && !env.contains_key(name.as_str())?
-        && let library_name = rustel_transpiler::tidal_library_name(name)
-        && let Some(BuiltinGlobal::Control(_)) = prove_builtin_global(ctx, library_name)
+    let value = eval_expr(ctx, right, env, base_offset, depth)?;
+    let TidalExpr::Var(name) = right else {
+        return Ok(value);
+    };
+    let library_name = rustel_transpiler::tidal_library_name(name);
+    if !takes_right(split_bars(op).0)
+        || env.contains_key(name.as_str())?
+        || !js_util::strict_equal(ctx, &value, &ctx.globals().get(library_name)?)
     {
-        return Err(throw_type_error(
-            ctx,
-            &format!("tidal: {name} on the right of {op} needs a value"),
-        ));
+        return Ok(value);
     }
-    eval_expr(ctx, right, env, base_offset, depth)
+    let control = prove_builtin_global(ctx, library_name);
+    if !matches!(control, Some(BuiltinGlobal::Control(_))) {
+        if !reading(ctx, library_name, 0)?.data {
+            return Ok(value);
+        }
+        if let Some(method) = library_method(ctx, library_name)? {
+            return Ok(method);
+        }
+    }
+    Err(throw_type_error(
+        ctx,
+        &format!("tidal: {name} on the right of {op} needs a value"),
+    ))
 }
 
 /// The parts of a call: `every 2 rev $ p` is `every` and three words, and two

@@ -2177,7 +2177,11 @@ pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
         synonyms: &[],
         summary: "A discrete pattern of numbers from 0 to n-1",
         description: "A discrete pattern of numbers from 0 to n-1",
-        params: &[],
+        params: &[ReferenceParam {
+            name: "n",
+            r#type: "number | Pattern",
+            description: "how many numbers",
+        }],
         examples: &[
             "n(run(4)).scale(\"C4:pentatonic\")\n// n(\"0 1 2 3\").scale(\"C4:pentatonic\")",
         ],

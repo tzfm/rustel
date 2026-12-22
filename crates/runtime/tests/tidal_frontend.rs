@@ -836,6 +836,8 @@ fn a_function_on_the_right_of_hash_gets_the_pattern() {
         ("midi", "midi()"),
         ("serial 9600", "serial(9600)"),
         (r#"over (n "0 3")"#, r#"over(n("0 3"))"#),
+        ("noisehat", "noisehat()"),
+        ("dough", "dough()"),
         ("fast 2", "fast(2)"),
     ] {
         let strudel = events(&format!(r#"note("c3 e3").{method}"#), Language::Strudel);
@@ -865,6 +867,10 @@ fn a_right_side_that_changes_nothing_is_an_error() {
         (
             r#"d1 $ note "c3 e3" # gain"#,
             "gain on the right of # needs a value",
+        ),
+        (
+            r#"d1 $ note "c3 e3" # run"#,
+            "run on the right of # needs a value",
         ),
         (r#"d1 $ note "c3 e3" # sdbus 0"#, "still needs an argument"),
         (
