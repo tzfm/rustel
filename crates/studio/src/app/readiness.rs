@@ -679,24 +679,11 @@ impl App {
     /// per-onset log messages. They yield to the existing status and errors.
     pub(super) fn footer_status(&self) -> String {
         let mut status = self.status.clone();
-        // A live slider is text until the caret touches its control. Say what
-        // that extra state unlocks while it is true, and put the useful part
-        // first so a narrow terminal clips old status rather than the key.
-        // Once armed, the status already names the keys.
-        if self.editor_accepts_raw_paste()
-            && !self.editor().find_open()
-            && self.live_armed_slider().is_none()
-            && self.slider_at_caret().is_some()
+        // The slider's keys go first, so a narrow terminal clips old status
+        // rather than the keys. An armed quit asks a question: it goes alone.
+        if !self.quit_armed
+            && let Some(hint) = self.slider_keys_hint()
         {
-            let mut hint =
-                super::super::keybinds::shortcut_label("Alt+Up/Down changes slider").into_owned();
-            let arm = self
-                .keybinds
-                .hint(super::super::keybinds::BindAction::ArmSlider);
-            let can_arm = !self.editor().uses_modal_keys() || self.editor().vim_is_normal();
-            if !arm.is_empty() && can_arm {
-                hint = format!("{hint} · {arm} arms it");
-            }
             status = if status.is_empty() {
                 hint
             } else {
@@ -730,6 +717,30 @@ impl App {
         } else {
             status
         }
+    }
+
+    /// The keys a slider has now: those of the armed one for as long as it
+    /// holds them, or those the caret unlocks where it touches a control.
+    fn slider_keys_hint(&self) -> Option<String> {
+        if let Some((_, chip)) = self.live_armed_slider() {
+            return Some(self.slider_hint(&chip));
+        }
+        if !self.editor_accepts_raw_paste()
+            || self.editor().find_open()
+            || self.slider_at_caret().is_none()
+        {
+            return None;
+        }
+        let hint = super::super::keybinds::shortcut_label("Alt+Up/Down changes slider");
+        let arm = self
+            .keybinds
+            .hint(super::super::keybinds::BindAction::ArmSlider);
+        let can_arm = !self.editor().uses_modal_keys() || self.editor().vim_is_normal();
+        Some(if !arm.is_empty() && can_arm {
+            format!("{hint} · {arm} arms it")
+        } else {
+            hint.into_owned()
+        })
     }
 
     /// Zero means no verified input; keep the documented silent-input

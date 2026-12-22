@@ -373,11 +373,6 @@ impl App {
         } else {
             match key.code {
                 KeyCode::Esc => {
-                    // The arrows still move the slider, and the footer says so.
-                    if self.armed_slider == Some((state.scene, state.call_from)) {
-                        self.status =
-                            self.slider_hint(chip.span.value, chip.span.step, chip.travel);
-                    }
                     self.dirty_frame = true;
                     return true;
                 }
@@ -418,12 +413,6 @@ impl App {
                         && chip.span.min > 0.0 =>
                 {
                     self.ui_settings.frequency_slider_log = !self.ui_settings.frequency_slider_log;
-                    if self.armed_slider == Some((state.scene, state.call_from))
-                        && let Some(updated) = self.live_chip_at(state.scene, state.call_from)
-                    {
-                        self.status =
-                            self.slider_hint(updated.span.value, updated.span.step, updated.travel);
-                    }
                     self.prefs.set_ui_settings(&self.ui_settings);
                     self.save_prefs_soon();
                 }

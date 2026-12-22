@@ -304,8 +304,10 @@ impl App {
             })
     }
 
-    pub(super) fn slider_hint(&self, value: f64, step: f64, travel: Travel) -> String {
-        let scale = if travel == Travel::Logarithmic {
+    /// What an armed slider reads and which keys it holds, for the footer.
+    pub(super) fn slider_hint(&self, chip: &LiveChip) -> String {
+        let value = format_value(chip.span.value);
+        let scale = if chip.travel == Travel::Logarithmic {
             " · Log"
         } else {
             ""
@@ -317,11 +319,7 @@ impl App {
             } else {
                 "cells"
             };
-            return format!(
-                "{}{scale} · mouse: {mouse}{}",
-                format_value(value),
-                self.fine_drag_hint()
-            );
+            return format!("{value}{scale} · mouse: {mouse}{}", self.fine_drag_hint());
         }
         let (adjust, step_keys, walk) =
             if self.editor().uses_modal_keys() && self.editor().vim_is_normal() {
@@ -331,9 +329,9 @@ impl App {
                 ("←/→", format!("{shift}←/→"), "↑/↓")
             };
         format!(
-            "{}{scale} · {adjust} adjust · {step_keys} {} · {walk} other sliders{ARMED_HINT_TAIL}",
-            format_value(value),
-            format_value(step),
+            "{value}{scale} · {adjust} adjust · {step_keys} {} · {walk} other sliders \
+             · Enter opens popup · Esc lets go",
+            format_value(chip.span.step),
         )
     }
 
@@ -532,18 +530,10 @@ impl App {
                 .is_some_and(|pane| pane.scene == scene)
     }
 
-    /// Clear the armed slider, its repeat-speed run, and any armed footer hint.
+    /// Clear the armed slider and its repeat-speed run.
     pub(super) fn disarm_slider(&mut self) {
-        let mut cleared = false;
         if let Some(armed) = self.armed_slider.take() {
             self.slider_key_run.take_if(|run| run.slider == armed);
-            cleared = true;
-        }
-        if self.status.ends_with(ARMED_HINT_TAIL) {
-            self.status.clear();
-            cleared = true;
-        }
-        if cleared {
             self.dirty_frame = true;
         }
     }
@@ -566,7 +556,8 @@ impl App {
     }
 
     /// The armed slider while the focused editor pane still shows its scene
-    /// and its call still starts at the recorded byte offset.
+    /// and its call still starts at the recorded byte offset. The keys, the
+    /// help and the footer all ask here.
     pub(super) fn live_armed_slider(&self) -> Option<(SceneId, LiveChip)> {
         let (scene, call_from) = self.armed_slider?;
         if !self.editor_shows(scene) {
@@ -638,16 +629,12 @@ impl App {
             }
             KeyCode::Down | KeyCode::Char('j') => self.arm_neighbour_slider(scene, call_from, 1),
             KeyCode::Up | KeyCode::Char('k') => self.arm_neighbour_slider(scene, call_from, -1),
-            _ => match step {
-                Some(direction) => {
+            _ => {
+                if let Some(direction) = step {
                     let notches = self.slider_key_notches(scene, call_from, direction);
                     self.nudge_live_slider(scene, &chip, notches, shift);
                 }
-                None => {
-                    self.status = self.slider_hint(chip.span.value, chip.span.step, chip.travel);
-                    self.dirty_frame = true;
-                }
-            },
+            }
         }
         true
     }
@@ -679,8 +666,14 @@ impl App {
                 editor.reveal_selection();
             }
         }
-        self.armed_slider = Some((scene, chip.call.start));
-        self.status = self.slider_hint(chip.span.value, chip.span.step, chip.travel);
+        self.put_on_the_arrows(scene, chip.call.start);
+    }
+
+    /// Arm the slider whose call starts at `call_from`. The footer names its
+    /// keys for as long as it holds them, see [`App::footer_status`].
+    fn put_on_the_arrows(&mut self, scene: SceneId, call_from: usize) {
+        self.armed_slider = Some((scene, call_from));
+        self.status.clear();
         self.dirty_frame = true;
     }
 
@@ -805,18 +798,13 @@ impl App {
                 track,
             });
             self.drag_slider(scene, chip.call.start, track, x);
-            self.armed_slider = Some((scene, chip.call.start));
+            self.put_on_the_arrows(scene, chip.call.start);
             // The pill is the score's: a click on it takes the
             // keyboard back from whatever panel had it, or the
             // panel keeps the arrows and the control never steps.
             self.focus = Focus::Editor;
             #[cfg(feature = "hydra")]
             self.sync_settings_webcam_preview();
-            let value = self
-                .live_chip_at(scene, chip.call.start)
-                .map_or(chip.span.value, |live| live.span.value);
-            self.status = self.slider_hint(value, chip.span.step, chip.travel);
-            self.dirty_frame = true;
             return true;
         }
         false
@@ -961,9 +949,6 @@ impl App {
             if let Some(armed) = rearm {
                 self.slider_key_run.take_if(|run| run.slider == armed);
             }
-            if self.status.ends_with(ARMED_HINT_TAIL) {
-                self.status.clear();
-            }
             return;
         };
         let mapped_armed = rearm.and_then(|(_, start)| {
@@ -1040,7 +1025,8 @@ impl App {
             self.auto_evaluate_due = update_owed;
         }
         self.status = if self.armed_slider == Some((scene_id, chip.call.start)) {
-            self.slider_hint(value, chip.span.step, chip.travel)
+            // The footer reads the value beside the keys.
+            String::new()
         } else {
             // Named by the call it sits in, where it has one: a score with
             // four faders in it says which one just moved.
@@ -1370,10 +1356,6 @@ impl App {
         }
     }
 }
-
-/// Tail appended to the footer while a slider is armed, so `disarm_slider`
-/// clears only its own hint.
-const ARMED_HINT_TAIL: &str = " · Enter opens popup · Esc lets go";
 
 /// Keyboard steps closer together than this make one run: a held key.
 const SLIDER_KEY_RUN_GAP: Duration = Duration::from_millis(150);
@@ -2361,7 +2343,6 @@ mod tests {
     mod slider_interaction {
         //! Tests for slider interaction.
 
-        use crate::app::slider::ARMED_HINT_TAIL;
         use crate::app::tests::support::*;
         use crate::app::*;
         use crate::editor::{GridRect, MemoryClipboard, Selection};
@@ -2905,7 +2886,7 @@ mod tests {
             );
             // A cell holds hundreds of hertz here, so it lands on a whole one.
             assert_eq!(value(&app, scene, call), 1142.0);
-            assert!(app.status.starts_with("1142 · mouse: cells"));
+            assert!(app.footer_status().starts_with("1142 · mouse: cells"));
             mouse(
                 &mut app,
                 MouseEventKind::Drag(MouseButton::Left),
@@ -2913,7 +2894,7 @@ mod tests {
                 row,
             );
             assert_eq!(value(&app, scene, call), 1663.0);
-            assert!(app.status.starts_with("1663 · mouse: cells"));
+            assert!(app.footer_status().starts_with("1663 · mouse: cells"));
             mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 3, row);
 
             // A terminal supplying pixels provides distinct positions within
@@ -2941,7 +2922,7 @@ mod tests {
                 mouse(&mut app, kind, pixel, pixel_row);
                 let current = value(&app, scene, call);
                 assert_eq!(current, expected);
-                assert!(app.status.starts_with(&format!(
+                assert!(app.footer_status().starts_with(&format!(
                     "{} · mouse: pixels",
                     slider::format_value(expected)
                 )));
@@ -2969,8 +2950,9 @@ mod tests {
                     expected,
                     "Shift+arrow moves exactly one .01 step"
                 );
-                assert!(app.status.starts_with(&slider::format_value(expected)));
-                assert!(app.status.contains("⇧←/→ 0.01"));
+                let footer = app.footer_status();
+                assert!(footer.starts_with(&slider::format_value(expected)));
+                assert!(footer.contains("⇧←/→ 0.01"));
             }
         }
 
@@ -3002,7 +2984,7 @@ mod tests {
                 "the expanded '(' supplies the full rail"
             );
             assert!(
-                app.status.starts_with("1 · mouse: cells"),
+                app.footer_status().starts_with("1 · mouse: cells"),
                 "the footer must show the value when its source literal is offscreen"
             );
             mouse(
@@ -3430,7 +3412,7 @@ mod tests {
             precision_key(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
             assert!(!app.ui_settings.frequency_slider_log);
             assert_eq!(app.prefs.frequency_slider_log, Some(false));
-            assert!(!app.status.contains(" · Log"));
+            assert!(!app.footer_status().contains(" · Log"));
             assert!(
                 app.prefs_pending,
                 "the global preference is scheduled for persistence"
@@ -3444,7 +3426,7 @@ mod tests {
             assert!(text.contains("frequency travel Linear"));
             precision_key(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
             assert_eq!(app.prefs.frequency_slider_log, Some(true));
-            assert!(app.status.contains(" · Log"));
+            assert!(app.footer_status().contains(" · Log"));
             assert_eq!(app.editor().revision(), revision);
             assert_eq!(render(&app).0, (left + last) / 2);
 
@@ -4200,7 +4182,7 @@ mod tests {
         }
 
         #[test]
-        fn audible_slider_move_preserves_auto_evaluate_due_and_disarm_clears_hint() {
+        fn moving_an_audible_slider_schedules_no_full_evaluation() {
             let directory = tempfile::tempdir().expect("temp dir");
             let (mut app, scene, call) = slider_app(directory.path());
             let chip = app.live_chip_at(scene, call).expect("slider");
@@ -4210,21 +4192,40 @@ mod tests {
             app.auto_evaluate_due = false;
 
             press(&mut app, KeyCode::Enter, KeyModifiers::ALT);
-            assert!(app.status.ends_with(ARMED_HINT_TAIL), "{}", app.status);
             press(&mut app, KeyCode::Right, KeyModifiers::NONE);
-            assert!(
-                !app.auto_evaluate_due,
-                "moving an audible slider does not schedule a full re-evaluation"
-            );
-            assert!(app.status.ends_with(ARMED_HINT_TAIL), "{}", app.status);
+            assert!(!app.auto_evaluate_due);
+        }
+
+        /// The footer names the keys of an armed slider for as long as it
+        /// holds them. A later message once took their place, so the arrows
+        /// moved a slider that nothing on screen said was armed.
+        #[test]
+        fn the_footer_names_an_armed_sliders_keys_until_it_lets_go() {
+            const KEYS: &str = "Enter opens popup · Esc lets go";
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, scene, call) = slider_app(directory.path());
+            app.editor_mut()
+                .set_selection(Selection::caret(ByteOffset(call)))
+                .expect("caret on slider");
+            press(&mut app, KeyCode::Enter, KeyModifiers::ALT);
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+            press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            assert!(app.slider_precision.is_none(), "Esc closed the popup");
+            assert_eq!(app.armed_slider, Some((scene, call)));
+            let footer = app.footer_status();
+            assert!(footer.contains(KEYS), "{footer}");
+            assert!(footer.contains(" · fine drag on"), "{footer}");
+
+            press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+            assert_eq!(app.armed_slider, Some((scene, call)));
+            let footer = app.footer_status();
+            assert!(footer.contains(KEYS), "{footer}");
 
             app.focus_panel(PanelKind::Log);
             assert_eq!(app.armed_slider, None);
-            assert!(
-                !app.status.ends_with(ARMED_HINT_TAIL),
-                "stale armed hint cleared: {}",
-                app.status
-            );
+            let footer = app.footer_status();
+            assert!(!footer.contains(KEYS), "{footer}");
         }
 
         #[test]
@@ -4314,7 +4315,6 @@ mod tests {
 
             press(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
             assert_eq!(app.armed_slider, None);
-            assert!(!app.status.ends_with(ARMED_HINT_TAIL), "{}", app.status);
             assert_value(&app, scene, call, 0.5);
             assert_eq!(app.sliders[0].value, 0.5);
             assert_eq!(app.moved_slider_values.get(&id).copied(), Some(0.5));

@@ -755,7 +755,8 @@ follows), Enter opens the precision popup and Esc lets it go. A held key moves
 it further the longer it is held. In Vim's Normal mode, `h`, `l`,
 `k` and `j` do what the arrows do, `H` and `L` what Shift+Left and
 Shift+Right do, and the other keys wait until Esc lets the slider go. Alt+Enter
-arms only in Normal mode: in Insert the letters are text. Settings ▸ Keybinds
+arms only in Normal mode: in Insert the letters are text. The footer names the
+keys for as long as a slider is armed. Settings ▸ Keybinds
 can move Alt+Enter to another key, and a vimrc line such as
 `nnoremap <Space>s <Action:arm-slider>` gives it a Vim key.
 A live change updates the code and is recorded in the session tape.

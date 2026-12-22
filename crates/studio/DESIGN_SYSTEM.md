@@ -650,7 +650,8 @@ $: s("bd").lpf(─────█──────────────(800,
   arm key. Armed, it shows the value and the keys, spelt for the mode: `0.5
   · h/l adjust · H/L 0.01 · k/j other sliders · Enter opens popup · Esc lets
   go`. During a drag it shows the value, the mouse resolution and the fine
-  drag state instead.
+  drag state instead. `App::footer_status` puts them in front of the status
+  for as long as the slider is armed, so a later one does not hide them.
 - Mouse: a press moves the knob there and arms the slider. Drag moves it.
   Shift or Alt drag, or the fine lock, moves it at 0.1 speed. The wheel
   moves one notch.
