@@ -796,3 +796,18 @@ fn a_condition_compares_the_values_of_both_sides() {
         r#"s("sine").note("c3 e3").keep(gain("0.2 0.8"))"#,
     )]);
 }
+
+#[test]
+fn a_mapped_function_gives_a_value_or_a_pattern() {
+    assert_plays_as(&[
+        (r#"d1 $ note ((+ 12) <$> "48 52")"#, "note(\"60 64\")"),
+        (
+            r#"d1 $ note (fmap (\x -> x * 2) "24 26")"#,
+            "note(\"48 52\")",
+        ),
+        (
+            r#"d1 $ (# gain 0.5) <$> s "bd sn""#,
+            "s(\"bd sn\").gain(0.5)",
+        ),
+    ]);
+}

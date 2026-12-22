@@ -269,6 +269,23 @@ impl_callable_js_class!(TidalLane, "TidalLane", |this, params| {
     p_method.call((This(obj), name))
 });
 
+/// Maps a function over the values of a pattern. The function can give a
+/// value, as `(+ 12) <$> "48 52"`, or a pattern.
+#[derive(Trace, JsLifetime)]
+struct TidalMap<'js> {
+    function: rquickjs::Value<'js>,
+}
+
+impl_callable_js_class!(TidalMap<'js>, "TidalMap", |this, params| {
+    let ctx = params.ctx();
+    let function = this.borrow().function.clone();
+    let value = params
+        .arg(0)
+        .unwrap_or_else(|| rquickjs::Value::new_undefined(ctx.clone()));
+    let mapped = eval_app(ctx, function, value)?;
+    Ok(reify_value(ctx, mapped)?.into_value())
+});
+
 /// Result of `theme <pat>` inside Tidal: acts both as a function
 /// (`theme "<t1 t2>" $ s "hh*4"`) and on the right-hand side of `#`
 /// (`s "hh*4" # theme "<q1 q2>"`), attaching `ui_theme` per event.
@@ -550,9 +567,16 @@ fn eval_op<'js>(
             return early.call((This(pattern), left));
         }
         "<$>" => {
-            let r = reify_value(ctx, right)?;
-            let fmap: Function = r.get("fmap")?;
-            let mapped: rquickjs::Object = fmap.call((This(r), left))?;
+            if !left.is_function() {
+                return Err(throw_type_error(
+                    ctx,
+                    "tidal: <$> expects a function on its left",
+                ));
+            }
+            let pattern = reify_value(ctx, right)?;
+            let map = rquickjs::Class::instance(ctx.clone(), TidalMap { function: left })?;
+            let fmap: Function = pattern.get("fmap")?;
+            let mapped: rquickjs::Object = fmap.call((This(pattern), map))?;
             let outer_join: Function = mapped.get("outerJoin")?;
             return outer_join.call((This(mapped),));
         }
@@ -714,6 +738,16 @@ fn eval_tidal_builtin<'js>(
                 },
             )?;
             return Ok(Some(f.into_value()));
+        }
+        "fmap" => {
+            let map = TidalOpFn {
+                op: "<$>".to_owned(),
+                left: None,
+                right: None,
+            };
+            return Ok(Some(
+                rquickjs::Class::instance(ctx.clone(), map)?.into_value(),
+            ));
         }
         "fst" => {
             let f = Function::new(
