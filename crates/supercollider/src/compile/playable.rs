@@ -180,7 +180,13 @@ impl ProgramCompiler {
         let lanes =
             unroll(pattern, &self.jit, &mut self.pat_rng).ok_or_else(|| layer_limit_err(span))?;
         let mut parts = Vec::with_capacity(lanes.len());
+        let mut voice = None;
         for lane in lanes {
+            // A mono program has one voice, so each `Pmono` needs a program of its own.
+            if lane.voice.is_some() && lane.voice != voice {
+                voice = lane.voice;
+                self.program_cache.retain(|(_, mono, _), _| !mono);
+            }
             parts.push(self.materialized_events_to_pattern_with_finite(
                 lane.notes,
                 lane.beats,

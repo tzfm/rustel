@@ -233,6 +233,8 @@ pub(crate) struct Lane {
     /// Beats that one pass takes.
     pub beats: f64,
     pub loops: bool,
+    /// The first `Pmono` that plays in it. Lanes with the same one share its synth.
+    pub voice: Option<usize>,
     /// Beats after which it starts over when its pattern has no end.
     loop_at: f64,
 }
@@ -368,6 +370,7 @@ impl Run<'_> {
             notes: Vec::new(),
             beats: 0.0,
             loops: false,
+            voice: None,
             loop_at,
         });
         if self.lanes.len() > MAX_PATTERN_LANES {
@@ -420,8 +423,9 @@ impl Run<'_> {
     /// Let the voice of a `Pmono` play the notes from `first` on. Its gate stays open until the
     /// pattern ends. The gate of a `PmonoArtic` closes when `\legato` is less than 1.
     fn hold(&mut self, voice: usize, lane_index: usize, first: usize) {
-        let voice = &mut self.voices[voice];
         let lane = &mut self.lanes[lane_index];
+        lane.voice.get_or_insert(voice);
+        let voice = &mut self.voices[voice];
         let event = &lane.notes[first];
         let start = lane.start_beat + event.start_beat;
         let end = start + event.dur_beats;

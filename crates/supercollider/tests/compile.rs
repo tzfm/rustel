@@ -461,6 +461,26 @@ fn a_pmono_keeps_its_gate_open_and_a_pmonoartic_closes_it() {
 }
 
 #[test]
+fn each_pmono_plays_its_own_synth() {
+    for (src, synths) in [
+        (
+            r"Ppar([Pmono(\default, \degree, 0), Pmono(\default, \degree, 4)]).play;",
+            2,
+        ),
+        (
+            r"Pmono(\default, \degree, 0).play; Pmono(\default, \degree, 4).play;",
+            2,
+        ),
+        (
+            r"(Pmono(\default) <> Ppar([Pbind(\degree, 0), Pbind(\pan, 1)])).play;",
+            1,
+        ),
+    ] {
+        assert_eq!(compile(src).expect(src).programs.len(), synths, "{src}");
+    }
+}
+
+#[test]
 fn a_key_that_an_event_does_not_set_starts_from_its_default() {
     for src in [
         r"Padd(\octave, 1, Pbind(\degree, 0, \dur, 4)).play;",
