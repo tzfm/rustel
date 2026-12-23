@@ -319,7 +319,9 @@ impl StudioEngine {
             return;
         };
         let now_instant = Instant::now();
-        let Some(estimate) = clock.estimate(now_instant) else {
+        // A clock that was told to stop is dropped, though it still ticks.
+        let heard = clock.estimate(now_instant);
+        let Some(estimate) = heard.filter(|heard| heard.running) else {
             self.clock_locked = false;
             self.clock_external_cps = None;
             // A dropped clock leads no more, unless Link does. Stopped, the
@@ -334,7 +336,7 @@ impl StudioEngine {
             }
             return;
         };
-        self.clock_led |= estimate.running;
+        self.clock_led = true;
         self.clock_external_cps = Some(estimate.cps);
         self.steer_to(estimate, now_instant);
     }

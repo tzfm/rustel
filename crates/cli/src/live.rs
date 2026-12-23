@@ -2721,9 +2721,9 @@ pub(super) fn play_live(
         #[cfg(feature = "midi")]
         if let Some(follower) = clock_in.as_ref() {
             let now_instant = Instant::now();
-            let estimate = follower.estimate(now_instant);
-            let running = estimate.is_some_and(|heard| heard.running);
-            clock_led |= running;
+            // A clock that was told to stop is dropped, though it still ticks.
+            let estimate = follower.estimate(now_instant).filter(|heard| heard.running);
+            clock_led |= estimate.is_some();
             // A dropped clock leads no more, unless Link does. Stopped, the
             // score's tempo waits for the next play.
             if estimate.is_none()
@@ -2738,7 +2738,7 @@ pub(super) fn play_live(
                     producer.arm_control_requery(before, after);
                 }
             }
-            if clock_locked && !running {
+            if clock_locked && estimate.is_none() {
                 clock_locked = false;
                 output.event(
                     LiveDetail::Essential,
@@ -2748,7 +2748,6 @@ pub(super) fn play_live(
                 );
             }
             if let Some(estimate) = estimate
-                && running
                 && !session.transport().is_stopped()
                 && now_instant.duration_since(clock_followed_at)
                     >= rustel_runtime::midi_clock::FOLLOW_INTERVAL
