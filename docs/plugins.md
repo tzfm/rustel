@@ -405,7 +405,9 @@ that is not ready prints one `waiting:` line, and the last score plays on.
 waits for its plugin copies.
 
 Memory grows with the number of chains. The Studio memory viewer lists each
-loaded plugin with its copies and its load time. The row of a plugin with a
+loaded plugin with its copies and its load time. A bundle loads as one, with
+all its plugins. The plugins with a copy come first, and the list leaves the
+others out when it has no room for them. The row of a plugin with a
 latency above 0 also shows the largest latency of its copies since the plugin
 loaded, as `latency 1024 samples`. The last copy of each preset at each
 sample rate counts, also after the copy ends. `rustel vst` shows no latency,

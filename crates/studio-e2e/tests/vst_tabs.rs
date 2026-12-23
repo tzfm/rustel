@@ -365,9 +365,9 @@ fn the_reference_tab_loads_a_plugin_and_writes_its_call() {
     studio.chord("shift+f9");
     studio.settle();
     let rows = studio.rows();
-    assert!(rows[row_containing(&rows, "plugins")].contains("2 loaded"));
-    assert!(rows[row_containing(&rows, "Rustel Fixture · effect")].contains("in process"));
-    assert!(rows[row_containing(&rows, "Rustel Fixture Tone · ")].contains("in process"));
+    assert!(rows[row_containing(&rows, "plugins")].contains("2 loaded in process"));
+    assert!(rows[row_containing(&rows, "Rustel Fixture · ")].contains("0 running"));
+    assert!(rows[row_containing(&rows, "Rustel Fixture Tone · ")].contains("0 running"));
 }
 
 /// Put `text` in the editor with the caret after its first `before`, and

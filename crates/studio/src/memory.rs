@@ -182,12 +182,15 @@ impl VisualsMemory {
 /// One plugin of the plugin host, as a row of the breakdown.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PluginMemory {
-    /// The name, then the kind, the state, the running copies, the time of
-    /// the load and the latency, as far as the host knows them.
+    /// The name, then the state, the running copies, the time of the load
+    /// and the latency, as far as the host knows them.
     pub label: String,
     /// The host loaded the plugin. The plugin is in the Studio process, and
     /// its memory is part of the figure.
     pub loaded: bool,
+    /// Loaded with no copy. A bundle loads as one, so one plugin of it can
+    /// bring a hundred such rows.
+    pub idle: bool,
 }
 
 /// Which part a detail row belongs to, which decides when it goes on a
@@ -202,6 +205,8 @@ pub enum Detail {
     Visuals,
     Interface,
     Plugins,
+    /// The plugins with no copy.
+    IdlePlugins,
 }
 
 /// What a row is, which decides how it is drawn and when it is dropped.
@@ -458,14 +463,11 @@ pub fn rows(figures: &MemoryFigures) -> Vec<Row> {
     if !figures.plugins.is_empty() {
         let loaded = figures.plugins.iter().filter(|plugin| plugin.loaded);
         let mut heading = Row::text(Part, "plugins");
-        heading.value = format!("{} loaded", loaded.count());
+        heading.value = format!("{} loaded in process", loaded.count());
         rows.push(heading);
-        for plugin in &figures.plugins {
-            let mut row = Row::text(Of(Detail::Plugins), &plugin.label);
-            if plugin.loaded {
-                row.value = "in process".to_owned();
-            }
-            rows.push(row);
+        for (kind, idle) in [(Detail::Plugins, false), (Detail::IdlePlugins, true)] {
+            let listed = figures.plugins.iter().filter(|plugin| plugin.idle == idle);
+            rows.extend(listed.map(|plugin| Row::text(Of(kind), &plugin.label)));
         }
     }
     let resident = match figures.resident {
@@ -490,13 +492,14 @@ pub fn rows(figures: &MemoryFigures) -> Vec<Row> {
     rows
 }
 
-/// When a row goes on a short terminal, earliest first: the hints, then
-/// what is outside the figure, then the interface's, the audio's, the
-/// visuals' and the plugins' details, then the sounds'. `None` stays
-/// whatever the height: the figure, its parts and the remainder.
+/// When a row goes on a short terminal, earliest first: the hints and the
+/// plugins with no copy, then what is outside the figure, then the
+/// interface's, the audio's, the visuals' and the plugins' details, then the
+/// sounds'. `None` stays whatever the height: the figure, its parts and the
+/// remainder.
 fn drop_rank(kind: RowKind) -> Option<u8> {
     match kind {
-        RowKind::Hint => Some(0),
+        RowKind::Hint | RowKind::Detail(Detail::IdlePlugins) => Some(0),
         RowKind::Outside => Some(1),
         RowKind::Detail(Detail::Interface | Detail::Audio | Detail::Visuals | Detail::Plugins) => {
             Some(2)
@@ -541,6 +544,7 @@ pub fn sidecar_rows(figures: &MemoryFigures, room: usize) -> Vec<Row> {
             RowKind::Detail(Detail::Script) => 2,
             RowKind::Detail(Detail::Plugins) => 5,
             RowKind::Outside => 6,
+            RowKind::Detail(Detail::IdlePlugins) => 9,
             RowKind::Detail(_) => 7,
             RowKind::Hint => 8,
         };
