@@ -3006,9 +3006,10 @@ mod tests {
             assert!(!check.is_ok());
         }
 
-        /// The map of a server takes its time, and the check waits for it.
+        /// The map of a server takes its time, and the check waits for it,
+        /// also when the setup imports it and the score names no import.
         #[test]
-        fn check_reports_a_misspelled_sound_of_a_served_bank() {
+        fn check_reports_a_misspelled_sound_of_a_bank_the_setup_imports() {
             use std::io::{BufRead, Write};
 
             let server = std::net::TcpListener::bind("127.0.0.1:0").expect("server");
@@ -3029,11 +3030,14 @@ mod tests {
                 )
                 .expect("answer");
             });
-            let check = check_score(
-                &format!(
-                    "samples('{origin}/check-{}.json'); s(\"kik\")",
+            session
+                .evaluate_prebake(&format!(
+                    "samples('{origin}/check-{}.json')",
                     std::process::id()
-                ),
+                ))
+                .expect("setup");
+            let check = check_score(
+                "s(\"kik\")",
                 Language::Strudel,
                 Some(&library),
                 &mut session,

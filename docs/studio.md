@@ -1154,8 +1154,9 @@ session only.
 Edit > Format (bindable as `format` in Keybinds or `<Action:format>` in Vim
 mappings, and served over LSP `textDocument/formatting` and
 `textDocument/rangeFormatting`) formats the whole score. With a selection, it
-formats the selected line(s), expanding best-effort to the enclosing statement
-or lane root so untouched lanes stay as written. The caret stays on its code
+formats each statement or lane that the selection touches. The indentation
+before a lane and the comment after it on the same line are a part of the lane.
+All other lanes stay as written. The caret stays on its code
 and the page does not scroll. With auto evaluate on, the formatted score is
 applied after the typing pause. Format on save also runs on update (Ctrl+S).
 Strudel quote semantics (`"..."`
